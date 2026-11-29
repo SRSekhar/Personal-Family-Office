@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, rm, unlink, writeFile } from 'node:fs/promises';
+import { symlinkSync } from 'node:fs';
+import { mkdtemp, mkdir, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { dirname, join } from 'node:path';
@@ -10,6 +11,7 @@ import { Currency } from '@pfo/models';
 import type { BacktestDatasetCsvImportMetadata } from '../src/csv-import.js';
 import type { BacktestStorageFaultPoint } from '../src/storage.js';
 import { importBacktestDatasetCsv } from '../src/csv-import.js';
+import { resolveBacktestRepositoryRoot } from '../src/host-storage-paths.js';
 import { BacktestDatasetStore } from '../src/storage.js';
 
 const manifest = '#PFO-BACKTEST-DATASET,1,OHLCV';
@@ -354,5 +356,129 @@ describe('BacktestDatasetStore', () => {
             catalogPath: join(process.cwd(), 'catalog', 'datasets.sqlite'),
             artifactDirectory: '/tmp/pfo-artifacts'
         })).toThrow(/outside the repository/i);
+    });
+
+    it('creates the catalog with owner-only (0600) permissions under umask 022', async () => {
+        const previousUmask = process.umask(0o022);
+        try {
+            const { root } = await createStore();
+            expect((await stat(join(root, 'catalog', 'datasets.sqlite'))).mode & 0o777).toBe(0o600);
+        } finally {
+            process.umask(previousUmask);
+        }
+    });
+
+    it('creates backup catalog snapshots with owner-only (0600) permissions under umask 022', async () => {
+        const previousUmask = process.umask(0o022);
+        try {
+            const { store, root } = await createStore();
+            const dataset = importBacktestDatasetCsv(csv, metadata);
+            await store.importDataset(dataset, Buffer.from(csv, 'utf8'));
+            const backupPath = join(root, 'backup-bundle');
+            await store.createBackup(backupPath);
+            expect((await stat(join(backupPath, 'catalog.sqlite'))).mode & 0o777).toBe(0o600);
+        } finally {
+            process.umask(previousUmask);
+        }
+    });
+
+    it('restores a catalog with owner-only (0600) permissions under umask 022', async () => {
+        const previousUmask = process.umask(0o022);
+        try {
+            const { store, root } = await createStore();
+            const dataset = importBacktestDatasetCsv(csv, metadata);
+            await store.importDataset(dataset, Buffer.from(csv, 'utf8'));
+            const backupPath = join(root, 'restore-source');
+            await store.createBackup(backupPath);
+            const restoreRoot = join(root, 'restored');
+            const restored = await BacktestDatasetStore.restoreBackup(backupPath, {
+                catalogPath: join(restoreRoot, 'catalog', 'datasets.sqlite'),
+                artifactDirectory: join(restoreRoot, 'artifacts')
+            });
+            stores.push(restored);
+            expect((await stat(join(restoreRoot, 'catalog', 'datasets.sqlite'))).mode & 0o777).toBe(0o600);
+        } finally {
+            process.umask(previousUmask);
+        }
+    });
+
+    it('rejects symlinked catalog and artifact paths that resolve inside the repository', async () => {
+        const repositoryRoot = resolveBacktestRepositoryRoot();
+        const root = await mkdtemp(join(tmpdir(), 'pfo-backtest-symlink-'));
+        directories.push(root);
+        const catalogLink = join(root, 'catalog-link.sqlite');
+        symlinkSync(join(repositoryRoot, 'package.json'), catalogLink);
+        expect(() => new BacktestDatasetStore({
+            catalogPath: catalogLink, artifactDirectory: join(root, 'artifacts')
+        })).toThrow(/outside the repository/i);
+        const artifactLink = join(root, 'artifact-link');
+        symlinkSync(join(repositoryRoot, 'packages'), artifactLink);
+        expect(() => new BacktestDatasetStore({
+            catalogPath: join(root, 'catalog', 'datasets.sqlite'), artifactDirectory: artifactLink
+        })).toThrow(/outside the repository/i);
+    });
+
+    it('rejects a symlinked backup destination that resolves inside the repository', async () => {
+        const { store, root } = await createStore();
+        const dataset = importBacktestDatasetCsv(csv, metadata);
+        await store.importDataset(dataset, Buffer.from(csv, 'utf8'));
+        const destinationLink = join(root, 'backup-link');
+        symlinkSync(join(resolveBacktestRepositoryRoot(), 'packages'), destinationLink);
+        await expect(store.createBackup(destinationLink)).rejects.toThrow(/outside the repository/i);
+    });
+
+    it('rejects a symlinked restore bundle that resolves inside the repository', async () => {
+        const { store, root } = await createStore();
+        const dataset = importBacktestDatasetCsv(csv, metadata);
+        await store.importDataset(dataset, Buffer.from(csv, 'utf8'));
+        const backupPath = join(root, 'restore-source');
+        await store.createBackup(backupPath);
+        const bundleLink = join(root, 'bundle-link');
+        symlinkSync(join(resolveBacktestRepositoryRoot(), 'packages'), bundleLink);
+        const restoreRoot = join(root, 'restored');
+        await expect(BacktestDatasetStore.restoreBackup(bundleLink, {
+            catalogPath: join(restoreRoot, 'catalog', 'datasets.sqlite'),
+            artifactDirectory: join(restoreRoot, 'artifacts')
+        })).rejects.toThrow(/outside the repository/i);
+    });
+
+    it('anchors repository exclusion to the explicit repositoryRoot, not the working directory', async () => {
+        const repositoryRoot = await mkdtemp(join(tmpdir(), 'pfo-backtest-repo-'));
+        const cwdDirectory = await mkdtemp(join(tmpdir(), 'pfo-backtest-cwd-'));
+        directories.push(repositoryRoot, cwdDirectory);
+        const previousCwd = process.cwd();
+        process.chdir(cwdDirectory);
+        try {
+            expect(() => new BacktestDatasetStore({
+                catalogPath: join(repositoryRoot, 'catalog.sqlite'),
+                artifactDirectory: join(cwdDirectory, 'artifacts'),
+                repositoryRoot
+            })).toThrow(/outside the repository/i);
+            const store = new BacktestDatasetStore({
+                catalogPath: join(cwdDirectory, 'catalog', 'datasets.sqlite'),
+                artifactDirectory: join(cwdDirectory, 'artifacts'),
+                repositoryRoot
+            });
+            stores.push(store);
+            expect(store.listDatasets()).toHaveLength(0);
+        } finally {
+            process.chdir(previousCwd);
+        }
+    });
+
+    it('anchors the default repository root to the real checkout, not the working directory', async () => {
+        const repositoryRoot = resolveBacktestRepositoryRoot();
+        const cwdDirectory = await mkdtemp(join(tmpdir(), 'pfo-backtest-cwd-'));
+        directories.push(cwdDirectory);
+        const previousCwd = process.cwd();
+        process.chdir(cwdDirectory);
+        try {
+            expect(() => new BacktestDatasetStore({
+                catalogPath: join(repositoryRoot, 'catalog', 'datasets.sqlite'),
+                artifactDirectory: join(cwdDirectory, 'artifacts')
+            })).toThrow(/outside the repository/i);
+        } finally {
+            process.chdir(previousCwd);
+        }
     });
 });

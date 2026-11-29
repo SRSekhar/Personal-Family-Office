@@ -107,6 +107,9 @@ Automated cloud backup, encryption, scheduling, retention rotation and remote sy
 ## 4. Security, privacy and licensing requirements
 
 - All catalog and artifact paths default outside the Git repository and are configurable through a documented local setting.
+- Catalog SQLite files and their `-wal`/`-shm`/`-journal` sidecars are restricted to owner-only `0600` permissions (non-Windows) on store open, backup staging and restore staging/publication, mirroring the household workspace database.
+- All catalog, artifact, backup-destination and restore-bundle paths are canonicalized with `realpath` before containment checks, so symlinked paths resolving inside the repository are rejected.
+- Repository exclusion is anchored to the repository root located by walking up from the backtesting module for a `pnpm-workspace.yaml` ancestor (falling back to `process.cwd()`), not to the caller's working directory; an explicit `repositoryRoot` override is supported.
 - Never commit real market-data files, credentials or user financial data.
 - Apply restrictive directory/file permissions where supported; do not claim encryption unless implemented and verified.
 - Treat source URLs, license text, attribution and retention permissions as evidence, not as proof that redistribution is allowed.
@@ -123,9 +126,10 @@ Implemented in `packages/backtesting/src/storage.ts`:
 - Exact-byte SHA-256 content-addressed CSV artifacts, flushed staging files and no-overwrite hard-link publication.
 - Append-only dataset ID/version records, raw-artifact deduplication and preserved per-import provenance.
 - Digest/byte-length verification before dataset load, and non-destructive missing/corrupt/orphan/staging integrity reporting.
+- Owner-only (`0600`) catalog file permissions, `realpath` canonicalization before repository-containment checks, and a repository-root anchor (a `pnpm-workspace.yaml` ancestor of the module, not `process.cwd()`) with an explicit `repositoryRoot` override; see the package README.
 - Regression tests cover persistence/reload, provenance-preserving deduplication, immutable version rejection, source-byte mismatch, missing-artifact blocking, orphan detection and repository-path isolation.
 
-Backup/restore bundle, crash-injection coverage at every filesystem/SQLite boundary, resource limits and measured performance baselines remain outstanding. The storage module does not alter workspace schema or real investment collections.
+Backup/restore bundles, crash-injection coverage at every filesystem/SQLite boundary, resource limits and measured performance baselines are implemented; see the package README. The storage module does not alter workspace schema or real investment collections.
 
 ## 6. Required validation before release
 

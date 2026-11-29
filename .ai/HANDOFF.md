@@ -1,3 +1,35 @@
+# Handoff — 2026-11-29 (IPM-08 hardening)
+
+Branch `feature/ipm-08-backtesting-contracts`, PR #458 remains draft/open/unmerged. Implementation head: `5ee1d0db094aa94a8cbbbc2348fcb843321a4bbd`.
+
+**Naming note:** this increment is called "IPM-08 hardening", not "IPM-08.6" — that number already denotes paper reporting in the original IPM-08 plan (see the sub-numbering note in `.ai/BACKLOG.md`). The delivered increments so far are 08.2 = storage hardening/path resolution, 08.3 = dataset workflow, 08.4 = managed backup/restore, 08.5 = browser acceptance, plus this hardening increment; the original plan's engine/analytics/paper items remain open.
+
+### Delivered — security hardening of backtesting storage + dashboard restore
+- **Catalog file permissions (0600):** `BacktestDatasetStore` now chmods the catalog SQLite file and its `-wal`/`-shm`/`-journal` sidecars to owner-only `0600` (non-Windows) on store open, after staging a backup catalog snapshot, and after staging and publishing a restored catalog — mirroring `scripts/dashboard/workspace-database.mjs`.
+- **Path canonicalization:** catalog, artifact, backup-destination and restore-bundle paths are canonicalized with `realpath` (nearest existing ancestor + remaining segments when the path does not exist yet) before any repository-containment check, so symlinked paths resolving inside the repository are rejected.
+- **Repository-root anchor:** the outside-the-repository check is anchored to the repository root found by walking up from the backtesting module for a `pnpm-workspace.yaml` ancestor (falling back to `process.cwd()`), not to the caller's working directory. An explicit `repositoryRoot` override was added to `BacktestDatasetStorageOptions`, threaded through `BacktestDatasetWorkspace.open()`/`restoreBackup()` and `resolveBacktestStoragePaths()`; the anchor walk uses the module's real filesystem path, never a caller-supplied platform path API, so the win32-platform test cases are unaffected.
+- **Content-Type parity on `/restore`:** `POST /api/v1/backtesting/restore` now requires `Content-Type: application/json` and returns 415 with the same message as `/import` before reading the body. `/backup` takes no request body, so no check applies there.
+
+### Files
+- `packages/backtesting/src/storage.ts`, `src/host-storage-paths.ts`, `src/dataset-workspace.ts`
+- `packages/backtesting/tests/storage.test.ts`, `tests/host-storage-paths.test.ts`
+- `scripts/dashboard/serve.mjs`, `scripts/dashboard/serve.test.mjs`
+- Docs: `.ai/HANDOFF.md`, `.ai/PROJECT_STATE.md`, `.ai/CURRENT_SPRINT.md`, `.ai/BACKLOG.md`, `packages/backtesting/README.md`, `docs/architecture/IPM-08-HISTORICAL-DATASET-STORAGE.md`, `CHANGELOG.md`
+
+### Tests
+- New coverage: catalog/backup/restored catalog mode is `0600` under umask `022`; symlinked catalog, artifact-dir, backup-destination and restore-bundle paths resolving inside the repository are rejected; explicit-`repositoryRoot` exclusion is not cwd-dependent; the default anchor resolves to the real checkout when cwd is changed.
+- Existing test at `storage.test.ts` (catalog under `process.cwd()` rejected) still passes, as do all `host-storage-paths` tests that pass `repositoryRoot` explicitly.
+
+### Verification on exact head
+- Local (Node v24.22.1, pnpm 11.25.0 installed via npm because `npx pnpm` refused the repo's Node `>=22.16 <23` engine range; repo engine requirements unchanged): `pnpm install --frozen-lockfile`, `pnpm build`, full `pnpm test` — **105 test files / 994 tests passed** (was 984 at `0b0f4144`; +10 new tests), `@pfo/backtesting` typecheck passed, ESLint clean on changed files. The first full-suite run failed 7 dashboard files only because the generated `apps/dashboard/*-runtime/` files were missing; running `node scripts/dashboard/prepare-calculators.mjs` (the step CI runs before tests) fixed it — a local-environment gap, not a code failure. CI was not run from here (no Actions access); do not claim CI passed.
+- Secret Scan / dashboard packaging not run locally.
+
+### Limitations / next steps
+- No automatic backup pruning/deletion, no active-store switching, no auth-token system, no backup-count cap, no retention-policy deletion logic, no simulation engine, no BSE/intraday, no broker/live orders, no household-ledger changes. Backtesting stays isolated from household data.
+- Retention/licensing/pruning policy still needs a product decision before any deletion behavior.
+- Restore candidate still requires manual restart with the displayed environment commands; crash-safe activation remains a separate design.
+- Keep PR #458 draft/open/unmerged absent explicit owner approval.
+
 # Handoff — 2026-11-24
 
 ## Active branch and PR

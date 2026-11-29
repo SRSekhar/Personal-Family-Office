@@ -185,6 +185,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
             }
             if (pathname === '/api/v1/backtesting/restore' && request.method === 'POST') {
                 if (!backtestBackupDirectory || !restoreBacktestBackup) { sendJson(response, 503, { error: 'Safe managed restore is not configured.' }); return; }
+                if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
                 try {
                     const body = await readJsonRequest(request, 16 * 1024);
                     if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).join(',') !== 'backupId' || typeof body.backupId !== 'string' || !BACKTEST_BACKUP_ID.test(body.backupId)) {

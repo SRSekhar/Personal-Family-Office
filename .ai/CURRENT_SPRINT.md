@@ -1,3 +1,21 @@
+## IPM-08 hardening — security hardening of backtesting storage + dashboard restore (2026-11-29)
+
+- Catalog SQLite files and their `-wal`/`-shm`/`-journal` sidecars are restricted to owner-only `0600` (non-Windows) on store open, backup staging and restore staging/publication, mirroring the household workspace database.
+- Catalog, artifact, backup-destination and restore-bundle paths are canonicalized with `realpath` before repository-containment checks; symlinked paths resolving inside the repository are rejected.
+- Repository exclusion is anchored to the repository root located by walking up from the backtesting module for a `pnpm-workspace.yaml` ancestor (falling back to `process.cwd()`), not to the caller's working directory; an explicit `repositoryRoot` override is threaded through `BacktestDatasetWorkspace.open()`/`restoreBackup()` and `resolveBacktestStoragePaths()`.
+- `POST /api/v1/backtesting/restore` requires `Content-Type: application/json` (415 otherwise), matching `/import`; `/backup` takes no body, so no check applies there.
+- Named "IPM-08 hardening", not "IPM-08.6" — that number already denotes paper reporting in the original IPM-08 plan (see the sub-numbering note in `.ai/BACKLOG.md`).
+- Local verification only (Node v24.22.1 / pnpm 11.25.0): full test suite 105 files / 994 tests passed, backtesting typecheck passed, ESLint clean on changed files. CI was not run from this environment; do not claim CI passed.
+- Still open: retention/licensing/pruning policy (product decision required before any deletion), crash-safe restore activation, simulator assumptions. PR #458 remains draft/open/unmerged.
+
+## IPM-08.5 — browser acceptance for managed backup and restore (complete and verified, 2026-11-27)
+
+- Added `scripts/dashboard/backtesting-backup-browser-smoke.mjs` using Playwright/Chromium and an injected synthetic workspace: opens the real dashboard page, verifies the dataset and empty managed-backup list, creates a managed backup through the UI, verifies the backup card, invokes restore, checks the verified-candidate message and both restart command blocks, and confirms the active dataset list remains unchanged.
+- Verifies a cross-origin restore request is rejected without invoking the restore operation.
+- CI now runs this smoke after the FIRE planner and investment statement reconciliation browser tests.
+- Verified implementation head `0b0f4144bd77e833e8fd61c0b03cd4769bbf4ee3`; CI #2168 passed (lint, typecheck, package build, 105 test files / 984 tests, synthetic storage benchmark, bootstrap safety, all three Chromium browser smoke tests), Secret Scan #1964 passed, dashboard packaging #1251 passed.
+- Restore remains a candidate and never switches the active catalog. No automated deletion, retention pruning, provider, simulator, broker or household-ledger mutation.
+
 ## Sprint 20 — IPM-08.3 explicit local dataset-management workflow (complete and verified, 2026-11-24)
 
 - Added `BacktestDatasetWorkspace` as a single explicit host-facing library API for opening the dedicated local catalog, importing exact UTF-8 CSV bytes with explicit metadata, listing immutable versions, verified loading, integrity checks, standalone backup and non-overwriting restore.

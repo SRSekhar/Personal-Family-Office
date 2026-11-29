@@ -1,4 +1,7 @@
+import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { posix, win32 } from 'node:path';
 
 export interface BacktestStoragePaths {
@@ -10,8 +13,26 @@ export interface ResolveBacktestStoragePathsOptions {
     readonly env?: NodeJS.ProcessEnv;
     readonly homeDirectory?: string;
     readonly platform?: NodeJS.Platform;
-    /** Override only for deterministic host tests; production defaults to process.cwd(). */
+    /** Override only for deterministic host tests; production defaults to the repository anchor. */
     readonly repositoryRoot?: string;
+}
+
+/**
+ * Locate the repository root by walking up from this module looking for an
+ * ancestor containing `pnpm-workspace.yaml`. Works for both the `src/` and
+ * built `dist/` layouts. Falls back to `process.cwd()` when no marker is
+ * found (for example, a standalone install outside a checkout). The walk
+ * always uses the real filesystem path of this module, never a caller-supplied
+ * fake platform path API, so win32-platform test cases are unaffected.
+ */
+export function resolveBacktestRepositoryRoot(): string {
+    let directory = dirname(fileURLToPath(import.meta.url));
+    for (;;) {
+        if (existsSync(join(directory, 'pnpm-workspace.yaml'))) { return directory; }
+        const parent = dirname(directory);
+        if (parent === directory) { return resolve(process.cwd()); }
+        directory = parent;
+    }
 }
 
 type PathApi = typeof posix;
@@ -32,7 +53,7 @@ export function resolveBacktestStoragePaths(
     const pathApi: PathApi = platform === 'win32' ? win32 : posix;
     const env = options.env ?? process.env;
     const home = options.homeDirectory ?? homedir();
-    const repositoryRootInput = options.repositoryRoot ?? process.cwd();
+    const repositoryRootInput = options.repositoryRoot ?? resolveBacktestRepositoryRoot();
 
     const catalogOverride = env['PFO_BACKTEST_CATALOG_PATH'];
     const artifactOverride = env['PFO_BACKTEST_ARTIFACT_DIRECTORY'];

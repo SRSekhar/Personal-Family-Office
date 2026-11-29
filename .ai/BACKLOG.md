@@ -26,6 +26,8 @@
 
 ## Next Epic — IPM-08 Point-in-Time Backtesting and Paper Portfolio
 
+**Sub-numbering note (2026-11-29):** the delivered increments use a different sub-numbering than the original plan below, and history is not renamed. Delivered: 08.2 = storage hardening/path resolution, 08.3 = dataset workflow, 08.4 = managed backup/restore, 08.5 = browser acceptance, plus an "IPM-08 hardening" increment (catalog `0600` permissions, `realpath` canonicalization, repository-root anchor, `/restore` Content-Type parity) that is deliberately *not* called 08.6. Original plan: 08.2 = import, 08.3 = engine, 08.4 = analytics, 08.5 = paper portfolio, 08.6 = paper reporting — the original engine/analytics/paper items remain open.
+
 ### IPM-08.1 — Architecture and domain contracts
 - [ ] Inspect and reuse the existing `@pfo/market-data`, portfolio ledger, cash ledger, XIRR, drawdown and reporting contracts.
 - [ ] Define immutable historical observations with instrument/exchange identity, OHLCV, currency, adjustment basis, source/licensing, publication/availability/retrieval/knowledge timestamps and explicit point-in-time guarantees.
@@ -70,7 +72,7 @@
 - [x] Merge PR #457 — evidence-grounded research and AI review — merge commit `7db56531b353baa45983e88ed0ef54517740c414`.
 - [x] Extend migration-chain tests to verify protected recovery artifacts for every v10→v11→v12→v13 step.
 - [x] PR-head CI and Secret Scan passed before each merge. PR #455 dashboard packaging passed.
-- [ ] Confirm final post-merge main CI #2018 succeeds on `7db56531b353baa45983e88ed0ef54517740c414`.
+- [x] Confirm final post-merge main CI #2018 succeeds on `7db56531b353baa45983e88ed0ef54517740c414`. — Retired: superseded by CI #2025 on main closeout head `db739ff0d38fb0da965fd063de4560c54a85a9f6` per `.ai/PROJECT_STATE.md`; #2018 was still running when this item was recorded.
 
 ---
 
@@ -934,4 +936,15 @@ No in-kind flows, corporate actions, thresholds, alerts, scores, recommendations
 - [x] Verify head `e550989da792fdd1179cb93098add8a575d7ef0e`: CI #2160 (105 files / 984 tests), Secret Scan #1956 and dashboard deploy #1243 all passed.
 - [ ] Add a reviewed retention and backup-pruning policy; no backups are automatically deleted.
 - [ ] Consider a one-click activation workflow only after explicit confirmation and a crash-safe catalog/artifact swap design.
-- [ ] Add end-to-end browser tests for backup creation and restore candidate presentation.
+- [x] Add end-to-end browser tests for backup creation and restore candidate presentation. — Done in IPM-08.5: `scripts/dashboard/backtesting-backup-browser-smoke.mjs`, verified in code and by CI #2168 per the PR body (implementation head `0b0f4144`).
+
+
+## 2026-11-29 — IPM-08 hardening completed
+
+- [x] Restrict backtesting catalog SQLite files and WAL/SHM/journal sidecars to owner-only `0600` (non-Windows) on store open, backup staging and restore staging/publication.
+- [x] Canonicalize catalog, artifact, backup-destination and restore-bundle paths with `realpath` before repository-containment checks; symlinked paths resolving inside the repository are rejected.
+- [x] Anchor repository exclusion to the repository root (a `pnpm-workspace.yaml` ancestor of the module, falling back to `process.cwd()`) instead of the caller's working directory, with an explicit `repositoryRoot` override threaded through the workspace API and path resolver.
+- [x] Require `Content-Type: application/json` (415 otherwise) on `POST /api/v1/backtesting/restore`, matching `/import`; `/backup` takes no body, so no check applies there.
+- [x] Local verification only: full suite 105 files / 994 tests passed, backtesting typecheck passed, ESLint clean on changed files. CI was not run from this environment.
+- [ ] Decide retention/licensing/pruning policy before any deletion behavior; no backups are automatically deleted.
+- [ ] Consider a one-click activation workflow only after explicit confirmation and a crash-safe catalog/artifact swap design.

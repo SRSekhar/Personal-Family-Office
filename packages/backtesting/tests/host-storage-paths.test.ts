@@ -1,6 +1,9 @@
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+
 import { describe, expect, it } from 'vitest';
 
-import { resolveBacktestStoragePaths } from '../src/host-storage-paths.js';
+import { resolveBacktestRepositoryRoot, resolveBacktestStoragePaths } from '../src/host-storage-paths.js';
 
 describe('resolveBacktestStoragePaths', (): void => {
     it('uses Windows LocalAppData and sibling catalog/artifact roots', (): void => {
@@ -90,6 +93,24 @@ describe('resolveBacktestStoragePaths', (): void => {
         expect((): ReturnType<typeof resolveBacktestStoragePaths> => resolveBacktestStoragePaths({
             platform: 'linux', repositoryRoot: '/work/pfo', env: { XDG_DATA_HOME: 'relative-data' }
         })).toThrow(/XDG_DATA_HOME/i);
+    });
+
+    it('defaults the repository root to the real checkout, not the working directory', (): void => {
+        const repositoryRoot = resolveBacktestRepositoryRoot();
+        const previousCwd = process.cwd();
+        process.chdir(tmpdir());
+        try {
+            expect((): ReturnType<typeof resolveBacktestStoragePaths> => resolveBacktestStoragePaths({
+                platform: 'linux',
+                homeDirectory: '/home/sekhar',
+                env: {
+                    PFO_BACKTEST_CATALOG_PATH: join(repositoryRoot, 'catalog.sqlite'),
+                    PFO_BACKTEST_ARTIFACT_DIRECTORY: '/var/lib/pfo-artifacts'
+                }
+            })).toThrow(/outside the repository/i);
+        } finally {
+            process.chdir(previousCwd);
+        }
     });
 
     it('rejects nested storage trees and any path inside the repository', (): void => {

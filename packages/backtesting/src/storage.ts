@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { constants, createReadStream, mkdirSync } from 'node:fs';
+import { chmodSync, constants, createReadStream, existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { copyFile, mkdir, open, link, unlink, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -8,6 +8,7 @@ import { Currency } from '@pfo/models';
 
 import type { BacktestBarObservation, BacktestDataset } from './contracts.js';
 import { importBacktestDatasetCsv } from './csv-import.js';
+import { resolveBacktestRepositoryRoot } from './host-storage-paths.js';
 import { validateBacktestDataset } from './validation.js';
 
 export type BacktestStorageFaultPoint =
@@ -23,6 +24,12 @@ export interface BacktestDatasetStorageOptions {
     readonly catalogPath: string;
     /** Absolute path to the immutable source-artifact directory, outside the repository. */
     readonly artifactDirectory: string;
+    /**
+     * Repository root for the outside-the-repository containment checks. Defaults to
+     * the `pnpm-workspace.yaml` ancestor of this module (falling back to
+     * `process.cwd()`), so the check does not depend on the caller's working directory.
+     */
+    readonly repositoryRoot?: string;
     /** Optional deterministic interruption hook for host recovery tests; omit in production. */
     readonly faultInjector?: (point: BacktestStorageFaultPoint) => void;
 }
@@ -155,20 +162,61 @@ function isWithin(parent: string, candidate: string): boolean {
     return path === '' || (!path.startsWith('..' + sep) && path !== '..' && !isAbsolute(path));
 }
 
-function validatePaths(options: BacktestDatasetStorageOptions): { catalogPath: string; artifactDirectory: string } {
+/**
+ * Canonicalize a path for containment checks: resolve it lexically, then
+ * resolve symlinks with `realpathSync`. When the path itself does not exist
+ * yet, canonicalize the nearest existing ancestor and append the remaining
+ * segments, so a symlinked parent directory cannot smuggle a repository
+ * path past the check. Returns the lexically resolved path when nothing
+ * along it exists yet.
+ */
+function canonicalizePath(path: string): string {
+    const resolved = resolve(path);
+    try {
+        return realpathSync(resolved);
+    } catch (error) {
+        if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') { throw error; }
+    }
+    const segments: string[] = [];
+    let current = resolved;
+    for (;;) {
+        if (existsSync(current)) {
+            return segments.length === 0 ? realpathSync(current) : join(realpathSync(current), ...segments);
+        }
+        const parent = dirname(current);
+        if (parent === current) { return resolved; }
+        segments.unshift(basename(current));
+        current = parent;
+    }
+}
+
+/**
+ * Restrict a catalog SQLite file and its WAL/SHM/journal sidecars to
+ * owner-only access (0600), mirroring the household workspace database in
+ * `scripts/dashboard/workspace-database.mjs`. No-op on win32, where POSIX
+ * permission bits do not apply.
+ */
+function secureCatalogFilePermissions(catalogPath: string): void {
+    if (process.platform === 'win32') { return; }
+    for (const filePath of [catalogPath, catalogPath + '-wal', catalogPath + '-shm', catalogPath + '-journal']) {
+        if (existsSync(filePath)) { chmodSync(filePath, 0o600); }
+    }
+}
+
+function validatePaths(options: BacktestDatasetStorageOptions): { catalogPath: string; artifactDirectory: string; repositoryRoot: string } {
     if (!isAbsolute(options.catalogPath) || !isAbsolute(options.artifactDirectory)) {
         throw new RangeError('Backtest storage paths must be absolute.');
     }
-    const catalogPath = resolve(options.catalogPath);
-    const artifactDirectory = resolve(options.artifactDirectory);
-    const repositoryRoot = resolve(process.cwd());
+    const catalogPath = canonicalizePath(options.catalogPath);
+    const artifactDirectory = canonicalizePath(options.artifactDirectory);
+    const repositoryRoot = canonicalizePath(options.repositoryRoot ?? resolveBacktestRepositoryRoot());
     if (isWithin(repositoryRoot, catalogPath) || isWithin(repositoryRoot, artifactDirectory)) {
         throw new RangeError('Backtest catalog and artifacts must be stored outside the repository.');
     }
     if (isWithin(dirname(catalogPath), artifactDirectory) || isWithin(artifactDirectory, dirname(catalogPath))) {
         throw new RangeError('Backtest catalog and artifact directories must have separate directory trees.');
     }
-    return { catalogPath, artifactDirectory };
+    return { catalogPath, artifactDirectory, repositoryRoot };
 }
 
 function artifactRelativePath(digest: string): string {
@@ -225,6 +273,7 @@ export class BacktestDatasetStore {
     private readonly database: DatabaseSync;
     private readonly catalogPath: string;
     private readonly artifactDirectory: string;
+    private readonly repositoryRoot: string;
     private readonly faultInjector: ((point: BacktestStorageFaultPoint) => void) | undefined;
     private closed = false;
 
@@ -234,8 +283,8 @@ export class BacktestDatasetStore {
         options: BacktestDatasetStorageOptions
     ): Promise<BacktestDatasetStore> {
         if (!isAbsolute(backupDirectory)) { throw new RangeError('Backtest restore source must be an absolute path.'); }
-        const bundlePath = resolve(backupDirectory);
-        const repositoryRoot = resolve(process.cwd());
+        const bundlePath = canonicalizePath(backupDirectory);
+        const repositoryRoot = canonicalizePath(options.repositoryRoot ?? resolveBacktestRepositoryRoot());
         if (isWithin(repositoryRoot, bundlePath)) {
             throw new RangeError('Backtest restore source must be outside the repository.');
         }
@@ -323,6 +372,7 @@ export class BacktestDatasetStore {
         let catalogPublished = false;
         try {
             await copyFile(backupCatalogPath, stagedCatalogPath, constants.COPYFILE_EXCL);
+            secureCatalogFilePermissions(stagedCatalogPath);
             for (const artifact of manifest.artifacts) {
                 const expectedRelativePath = artifactRelativePath(artifact.digest);
                 if (artifact.relativePath !== expectedRelativePath || !Number.isSafeInteger(artifact.byteLength)
@@ -359,6 +409,7 @@ export class BacktestDatasetStore {
             await link(stagedCatalogPath, paths.catalogPath);
             catalogPublished = true;
             await unlink(stagedCatalogPath);
+            secureCatalogFilePermissions(paths.catalogPath);
             const restored = new BacktestDatasetStore(options);
             const report = await restored.checkIntegrity();
             if (!report.ok || report.referencedArtifacts !== report.verifiedArtifacts) {
@@ -380,6 +431,7 @@ export class BacktestDatasetStore {
         const paths = validatePaths(options);
         this.catalogPath = paths.catalogPath;
         this.artifactDirectory = paths.artifactDirectory;
+        this.repositoryRoot = paths.repositoryRoot;
         this.faultInjector = options.faultInjector;
         mkdirSyncPrivate(dirname(this.catalogPath));
         mkdirSyncPrivate(this.artifactDirectory);
@@ -388,6 +440,7 @@ export class BacktestDatasetStore {
         this.database = new DatabaseSync(this.catalogPath);
         this.database.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
         this.initializeSchema();
+        secureCatalogFilePermissions(this.catalogPath);
     }
 
     private initializeSchema(): void {
@@ -784,9 +837,8 @@ export class BacktestDatasetStore {
         if (!isAbsolute(destinationDirectory)) {
             throw new RangeError('Backtest backup destination must be an absolute path.');
         }
-        const destination = resolve(destinationDirectory);
-        const repositoryRoot = resolve(process.cwd());
-        if (isWithin(repositoryRoot, destination)
+        const destination = canonicalizePath(destinationDirectory);
+        if (isWithin(this.repositoryRoot, destination)
             || isWithin(this.artifactDirectory, destination)
             || isWithin(dirname(this.catalogPath), destination)) {
             throw new RangeError('Backtest backup destination must be outside the repository and active storage directories.');
@@ -804,6 +856,7 @@ export class BacktestDatasetStore {
         try {
             const catalogBackupPath = join(stagingDirectory, 'catalog.sqlite');
             await backup(this.database, catalogBackupPath);
+            secureCatalogFilePermissions(catalogBackupPath);
             const catalogDigest = (await hashFile(catalogBackupPath)).digest;
             const backupDatabase = new DatabaseSync(catalogBackupPath);
             let artifactRows: ArtifactRecord[];

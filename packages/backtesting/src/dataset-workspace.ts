@@ -1,7 +1,7 @@
 import type { BacktestDataset } from './contracts.js';
 import type { BacktestDatasetCsvImportMetadata } from './csv-import.js';
 import { importBacktestDatasetCsv } from './csv-import.js';
-import { resolveBacktestStoragePaths } from './host-storage-paths.js';
+import { resolveBacktestRepositoryRoot, resolveBacktestStoragePaths } from './host-storage-paths.js';
 import type { ResolveBacktestStoragePathsOptions } from './host-storage-paths.js';
 import { BACKTEST_STORAGE_LIMITS, BacktestDatasetStore } from './storage.js';
 import type {
@@ -21,7 +21,12 @@ export class BacktestDatasetWorkspace {
 
     /** Explicitly initialize/open the dedicated local dataset catalog and artifact store. */
     static open(options: ResolveBacktestStoragePathsOptions = {}): BacktestDatasetWorkspace {
-        return new BacktestDatasetWorkspace(new BacktestDatasetStore(resolveBacktestStoragePaths(options)));
+        const paths = resolveBacktestStoragePaths(options);
+        const storeOptions: BacktestDatasetStorageOptions = {
+            ...paths,
+            repositoryRoot: options.repositoryRoot ?? resolveBacktestRepositoryRoot()
+        };
+        return new BacktestDatasetWorkspace(new BacktestDatasetStore(storeOptions));
     }
 
     /** Restore into unused, explicitly resolved destinations; existing data is never overwritten. */
@@ -30,7 +35,10 @@ export class BacktestDatasetWorkspace {
         options: ResolveBacktestStoragePathsOptions = {}
     ): Promise<BacktestDatasetWorkspace> {
         const paths = resolveBacktestStoragePaths(options);
-        const storeOptions: BacktestDatasetStorageOptions = paths;
+        const storeOptions: BacktestDatasetStorageOptions = {
+            ...paths,
+            repositoryRoot: options.repositoryRoot ?? resolveBacktestRepositoryRoot()
+        };
         const store = await BacktestDatasetStore.restoreBackup(backupDirectory, storeOptions);
         return new BacktestDatasetWorkspace(store);
     }

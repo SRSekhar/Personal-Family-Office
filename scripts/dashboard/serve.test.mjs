@@ -347,6 +347,23 @@ describe('managed historical dataset backup and restore API', () => {
         expect(arbitraryPath.status).toBe(400);
     });
 
+    it('rejects restore requests without a JSON Content-Type and never invokes restore', async () => {
+        const root = await createRoot();
+        let restoreCalls = 0;
+        const origin = await startServer(root, {
+            backtestWorkspace: { listDatasets: () => [], checkIntegrity: async () => ({ ok: true }), importCsv: async () => ({}), close: () => {} },
+            backtestBackupDirectory: join(root, '..', 'backups'),
+            createBacktestBackup: async () => ({}),
+            restoreBacktestBackup: async () => { restoreCalls += 1; return {}; }
+        });
+        const response = await fetch(`${origin}/api/v1/backtesting/restore`, {
+            method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ backupId: 'backup-0000000000000-00000000-0000-0000-0000-000000000000' })
+        });
+        expect(response.status).toBe(415);
+        expect(await response.json()).toMatchObject({ error: 'Content-Type must be application/json.' });
+        expect(restoreCalls).toBe(0);
+    });
+
     it('rejects cross-origin backup and restore requests', async () => {
         const root = await createRoot();
         const workspace = { listDatasets: () => [], checkIntegrity: async () => ({ ok: true }), importCsv: async () => ({}), close: () => {} };
