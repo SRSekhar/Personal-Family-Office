@@ -1,5 +1,14 @@
 # Product Backlog
 
+## 2026-11-29 — TIME-005/TIME-006 historical backtesting simulator
+
+- [x] Add deterministic `runSimulation()` to `@pfo/backtesting` (`packages/backtesting/src/simulation.ts`), driven by a run configuration + validation context + decision times + strategy + explicit execution assumptions, with `buildDecisionTimeViews()` as its only source of market data and universe membership.
+- [x] Execute at the visible bar close for the latest session ended by each decision time, with the deviation from the ADR's next-bar-open proposal (TIME-006/EXEC-001) documented in code, in every run result, in the ADR (§6) and in the acceptance document (§J); no next-bar execution, no intraday, no broker, no live trading.
+- [x] Record explicit shortfalls for partial fills (cash/holdings/volume-cap limited); reject non-member orders, missing-price orders (never a stale close), missing-volume orders and unconfigured costs/slippage; integer-paise INR cash accounting; reuse existing drawdown and XIRR calculators with unavailable-reason reporting.
+- [x] Document that corporate actions are not supported (contracts carry no corporate-action event evidence; total-return-adjusted prices rejected) and carry the projection's survivorship-bias statement into every run result.
+- [x] Add 18 synthetic-fixture tests in `packages/backtesting/tests/simulation.test.ts`; local verification counts to be recorded in `.ai/PROJECT_STATE.md` and `CHANGELOG.md` after the full validation run. CI not run from this environment.
+- [ ] Build the next-bar-open execution engine (TIME-006/EXEC-001), corporate-action evidence/enforcement, lot/tick policies, benchmark/risk-adjusted metrics, walk-forward evaluation, run-result persistence and dashboard integration. PR #458 remains draft/open/unmerged; no household-ledger mutation, provider or broker integration.
+
 ## 2026-11-24 — IPM-08.3 explicit local dataset-management workflow
 
 - [x] Add explicit `BacktestDatasetWorkspace.open()` initialization using OS-resolved paths; no dashboard-startup auto-initialization.
@@ -43,13 +52,16 @@
 - [ ] Evaluate a provider adapter only after official API documentation, authentication, licensing, redistribution, rate limits and point-in-time guarantees are reviewed.
 
 ### IPM-08.3 — Deterministic backtesting engine
-- [ ] Process observations chronologically with explicit as-of universe selection and reproducible strategy versions.
-- [ ] Apply declared execution, cost, slippage, liquidity and corporate-action assumptions.
-- [ ] Maintain isolated simulated cash/positions and immutable event journal.
-- [ ] Validate against independently hand-calculated cases; no look-ahead or survivorship leakage.
+- [x] Process observations chronologically with explicit as-of universe selection and reproducible strategy versions. Implemented 2026-11-29: `runSimulation()` in `@pfo/backtesting` consumes only `buildDecisionTimeViews()` projections (TIME-007/UNI-007); the strategy sees one projected view per decision time.
+- [x] Apply declared execution, cost, slippage, liquidity and corporate-action assumptions. Implemented 2026-11-29 with an explicit, documented deviation: same-bar-close fills at the latest session bar's close (not the ADR-proposed next-bar-open fill, so TIME-006/EXEC-001 remain open); costs/slippage must be explicitly configured including zero, otherwise the run is rejected; volume cap `floor(volume * participation)` with partial fills and explicit shortfalls.
+- [x] Maintain isolated simulated cash/positions and immutable event journal. Implemented 2026-11-29: integer-paise (INR-only) cash accounting, whole-share holdings, per-decision audit trails; no household-ledger mutation.
+- [x] Validate against independently hand-calculated cases; no look-ahead or survivorship leakage. Implemented 2026-11-29: 18 tests in `packages/backtesting/tests/simulation.test.ts` with hand-calculated cash/cost/slippage expectations, TIME-005 eligible-prefix proof, late-arriving/corrected-bar cases via the real projection, and the projection's survivorship-bias statement carried into every run result.
+- [ ] Build the next-bar-open execution engine required by TIME-006/EXEC-001; the same-bar-close slice overstates executability and must not be presented as satisfying them.
+- [ ] Define the corporate-action evidence contract and enforcement (CORP-002–CORP-006): the current contracts carry no corporate-action events, so the simulator records the limitation and rejects total-return-adjusted prices only.
+- [ ] Decide lot-size, tick-size, fractional-share and short-position policies; the current slice assumes whole shares, no lots/ticks, no shorts.
 
 ### IPM-08.4 — Analytics and validation
-- [ ] Reuse existing CAGR, XIRR, drawdown and risk calculations where their definitions fit.
+- [x] Reuse existing CAGR, XIRR, drawdown and risk calculations where their definitions fit. Partially implemented 2026-11-29 for the simulator: max drawdown via `analyzeInvestmentDrawdownMath` and XIRR via `calculateXirr`, with unavailable-reason reporting; volatility, Sharpe/Sortino, turnover and benchmark comparison remain open.
 - [ ] Report returns, drawdown, volatility, Sharpe/Sortino with explicit assumptions, turnover, transaction costs and benchmark comparisons.
 - [ ] Add in-sample/out-of-sample and walk-forward evaluation with parameter stability checks.
 - [ ] Persist dataset, strategy, engine and assumption versions for reproducibility.

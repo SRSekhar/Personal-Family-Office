@@ -1,6 +1,6 @@
 # IPM-08 — Backtesting Contract and Acceptance Scenarios
 
-- **Status:** Proposed acceptance contract; dataset contracts/validation and offline CSV ingestion are implemented, but no simulation engine is implemented.
+- **Status:** Proposed acceptance contract; dataset contracts/validation, offline CSV ingestion, the decision-time projection and the historical simulation engine are implemented, but no provider integration is included. The simulator (§J) deliberately uses same-bar-close execution and does NOT satisfy TIME-006 or EXEC-001 as written; those remain open for a next-bar-open engine.
 - **Date:** 2026-11-21
 - **Approved first-release scope:** NSE-focused daily OHLCV. BSE and intraday intervals are deferred. Provider, instrument segment/universe, adjustment basis, calendar source and execution/cost assumptions remain unapproved until separately reviewed.
 - **Related ADR:** `ADR-IPM-08-BACKTESTING-ARCHITECTURE.md`
@@ -36,6 +36,8 @@ The first implementation slice accepts NSE daily OHLCV datasets only. A dataset 
 | TIME-004 | A later revision to an earlier fundamental is recorded after the cutoff | Preserve revision history; earlier run cannot see it. |
 | TIME-005 | Strategy callback attempts to inspect future observations | Strategy context must not contain future bars; test harness proves only the eligible prefix is supplied. |
 | TIME-006 | Signal is produced at a bar close | Earliest proposed fill is the next eligible bar open; same-bar close fill is prohibited. |
+
+> TIME-005 implemented 2026-11-29 in the simulator (`packages/backtesting/tests/simulation.test.ts` test 7: the strategy observes 1, 2, 3, 4 visible bars across four decisions). TIME-006 is NOT satisfied by the first simulator slice: `runSimulation()` deliberately fills at the visible bar close at the decision time (see §J); a next-bar-open engine remains open.
 | TIME-007 | A bar is already recorded before the run's global cutoff but its evidenced `availableAt` is later than a particular strategy decision timestamp | The bar remains unavailable to that decision until its availability timestamp; a global recorded-at cutoff must not leak future market information into an earlier decision. |
 
 > Implemented 2026-11-29 (`packages/backtesting/src/decision-time-projection.ts`; 17 tests in `packages/backtesting/tests/decision-time-projection.test.ts`, including the late-arriving-bar, corrected-bar, missing-availability, recorded-cutoff, boundary and determinism cases).
@@ -57,6 +59,8 @@ The first implementation slice accepts NSE daily OHLCV datasets only. A dataset 
 ## D. Execution, liquidity and costs
 
 The following numeric example is an acceptance fixture, not a market-data claim or a recommended trading rule.
+
+> EXEC-001 is NOT satisfied by the first simulator slice: the fixture requires a Day 2 open fill, while `runSimulation()` fills at the visible bar close at the decision time (see §J). The fixture remains the acceptance case for a future next-bar-open engine; the simulator's own hand-calculated cases (buy/sell at visible closes with explicit fees, commission and slippage) are in `packages/backtesting/tests/simulation.test.ts` tests 1–2.
 
 **Synthetic fixture:**
 - Initial virtual cash: INR 1,000.
@@ -165,4 +169,28 @@ The CSV importer is offline and non-persistent. Storage, backup/restore, import 
 | STORE-010 | Backtest storage is imported, backed up, restored or deleted | Do not change any real investment ledger or household workspace collection. |
 | STORE-011 | Storage paths resolve inside the repository or overlap the household workspace store | Reject configuration. |
 | STORE-012 | Staging files remain after an interrupted artifact publication | Report them; do not silently delete files whose ownership/age is not established. |
+
+## J. Historical simulation engine (TIME-005/TIME-006) — implemented 2026-11-29
+
+`runSimulation()` in `packages/backtesting/src/simulation.ts` (`@pfo/backtesting`, engine version `simulation-v1-visible-bar-close`), tested in `packages/backtesting/tests/simulation.test.ts` (18 tests, synthetic fixtures only). The simulator's only information source is the TIME-007/UNI-007 projection via `buildDecisionTimeViews()`; the strategy receives one projected view per decision time.
+
+| ID | Scenario | Required outcome | Status in this slice |
+|---|---|---|---|
+| SIM-001 | Multiple sequential decisions, buy then sell | Exact cash, holdings and portfolio value at every decision; total return, max drawdown and XIRR from the existing calculators | Implemented (tests 1, 17) |
+| SIM-002 | Explicit fixed fee, proportional commission, slippage | Exact per-fill cost breakdowns; slippage against the trader recorded separately | Implemented (test 2) |
+| SIM-003 | Buy exceeds cash after costs; sell exceeds holdings | Partial fill to what cash/holdings allow; shortfall recorded explicitly; no negative cash, no short position | Implemented (tests 3–4) |
+| SIM-004 | Session bar missing at a decision | Order rejected, never filled at a stale close; valuation still uses last visible close | Implemented (test 5) |
+| SIM-005 | Order for a non-member instrument | Rejected at that decision; filled once membership is effective and knowable | Implemented (test 6) |
+| SIM-006 | Late-arriving bar; corrected bar | Earlier decisions do not see the late/corrected bar; later decisions use it via the projection | Implemented (tests 8–9) |
+| SIM-007 | Missing volume; volume-participation cap | Missing volume rejects the order; cap partially fills or (under `reject-order`) rejects the whole order | Implemented (tests 10–11) |
+| SIM-008 | Costs/slippage not configured, negative, or inconsistent with the run configuration | Run rejected; zero is never assumed | Implemented (test 14) |
+| SIM-009 | Unknown instrument, non-member order, out-of-order or empty decision list, strategy/config mismatch | Run rejected (unknown instrument, invalid decisions, mismatched strategy); non-member orders rejected per decision | Implemented (tests 6, 15) |
+| SIM-010 | Decisions at the beginning and end of the dataset | No session ended yet rejects orders; a decision after the last session executes at the last session's close | Implemented (test 16) |
+| SIM-011 | Corporate actions | Limitation recorded in every run; total-return-adjusted prices rejected | Implemented (test 12); event enforcement remains open — the contracts carry no corporate-action event evidence |
+| SIM-012 | Deterministic reruns, shuffled input order | Identical results; inputs unmutated | Implemented (test 13) |
+| SIM-013 | Fewer than two decision valuations | Max drawdown reported unavailable with a reason, never guessed | Implemented (test 17) |
+
+**Execution-timing deviation (read before relying on any result):** this slice fills at the visible bar close at the decision time. That deviates from TIME-006 and EXEC-001, which require the earliest fill to be the next eligible bar open; a signal computed from a bar's close cannot execute at that same close in a real market. Results from this engine therefore overstate executability and must never be presented as satisfying TIME-006 or EXEC-001. The deviation is recorded in every run result. A next-bar-open engine is a separate open increment.
+
+**Remaining simulator gaps:** next-bar-open execution (TIME-006/EXEC-001); corporate-action event evidence and enforcement (CORP-002–CORP-006 beyond total-return rejection); lot/tick-size and short/fractional policies; benchmark and risk-adjusted metrics beyond total return/drawdown/XIRR; walk-forward/out-of-sample evaluation; run-result persistence; dashboard integration.
 

@@ -10,6 +10,7 @@
     "ignoreDeprecations": "6.0"
   },
   "references": [
+    { "path": "../calculators" },
     { "path": "../models" },
     { "path": "../market-data" }
   ],

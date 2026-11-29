@@ -279,6 +279,9 @@ importers:
 
   packages/backtesting:
     dependencies:
+      '@pfo/calculators':
+        specifier: workspace:*
+        version: link:../calculators
       '@pfo/market-data':
         specifier: workspace:*
         version: link:../market-data
