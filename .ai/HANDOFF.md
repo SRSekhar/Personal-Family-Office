@@ -1,6 +1,8 @@
 # Handoff — 2026-11-29 (decision-time projection, TIME-007/UNI-007)
 
-Branch `feature/ipm-08-backtesting-contracts`, PR #458 remains draft/open/unmerged. Implementation head: `c7cfcea5` ("feat(backtesting): add pure deterministic decision-time projection (TIME-007/UNI-007)"). Previous head: `312a954d` (Phase 1 doc correction, local only — its push via the GitHub MCP `push_files` route timed out waiting for approval on 2026-11-29 and was not performed; the remote branch head is still `69419bc2` and the push remains pending user approval. Do not retry it unasked). This section's own docs-commit SHA cannot be named here — a commit cannot name its own SHA — and will be recorded in the next increment after push.
+Branch `feature/ipm-08-backtesting-contracts`, PR #458 remains draft/open/unmerged. Implementation head: `d90d6ee10c0fe27123939906c4d6b35e9e0c7dbb` ("feat(backtesting): add pure deterministic decision-time projection (TIME-007/UNI-007)"). Previous head: `69419bc2f967aae3fabde1c33236e63f9cfb50c4` (dashboard build/test/preview reliability). The local commits `312a954d`, `c7cfcea5` and `5952e22c` were consolidated by the GitHub `push_files` snapshot push into remote commit `d90d6ee1`; the local branch was reset to that remote head, so the tree is identical.
+
+**HANDOFF head correction (2026-11-29):** the previous HANDOFF named implementation head `c7cfcea5` (a local-only commit); this corrects it to the delivered, pushed head `d90d6ee10c0fe27123939906c4d6b35e9e0c7dbb`, verified against the remote branch and PR #458 (head `d90d6ee1`, base `main`). CI verified independently via the public GitHub API on this exact head: CI run 46262299865 (run 2172, `.github/workflows/ci.yml`, completed/success, updated 2026-11-29T12:29:35Z), Secret Scan run 46262299837 (run 1968, completed/success, updated 2026-11-29T12:27:00Z), Deploy PFO OS Dashboard run 46262299867 (run 1255, completed/success, updated 2026-11-29T12:27:19Z); all three created 2026-11-29T12:26:47Z. This correction commit's own SHA cannot be named here — a commit cannot accurately name its own SHA in its own tree — and will be recorded in the next increment after push, per the established pattern.
 
 ### Delivered
 - **Pure, deterministic decision-time projection** (`packages/backtesting/src/decision-time-projection.ts`, exported from `@pfo/backtesting`): `projectDecisionView()` resolves one decision timestamp, `projectDecisionTimeline()` resolves a strictly increasing timeline, and `buildDecisionTimeViews()` is the contract-validated run entry point a future simulator calls before any decision.
@@ -16,16 +18,16 @@ Branch `feature/ipm-08-backtesting-contracts`, PR #458 remains draft/open/unmerg
 ### Tests
 - New `packages/backtesting/tests/decision-time-projection.test.ts`: 17 tests, all passing — the 12 mandated cases (normal visibility, late-arriving bars, corrected bars, future-dated membership, retroactive corrections, membership effective before known, exact boundaries, missing availability, recorded-time cutoff, multi-decision timeline, survivorship disclosure, determinism including input-order independence) plus an ambiguous-correction case and 4 run-entry-point integration tests proving `buildDecisionTimeViews()` validates first and fail-closes. No existing test was weakened.
 
-### Verification on exact head `c7cfcea5` (local, Node v24.22.1, pnpm 11.25.0)
+### Verification on exact head `d90d6ee10c0fe27123939906c4d6b35e9e0c7dbb` (pushed, Node v24.22.1, pnpm 11.25.0)
 - `pnpm build` passed; `pnpm typecheck` passed; `pnpm lint` (ESLint, whole repo) passed.
 - `pnpm test` — **106 test files / 1015 tests passed** (was 105/998; +1 file, +17 tests). Backtesting package alone: 6 files / 83 tests passed.
 - Dashboard smoke tests: `scripts/dashboard/serve.test.mjs` passed inside the suite. The three Chromium browser smoke tests were NOT run locally — Chromium download failed twice in this sandbox (no system Chromium; Playwright download error), so they are covered by CI only.
 - `pnpm audit --audit-level=high` could not run here — the sandbox registry policy denies the audit endpoint (403 `policy_denied`); CI's audit step covers it.
-- CI on the final head is UNVERIFIED: no new GitHub Actions runs exist yet for the unpushed local commits (remote head still `69419bc2`, whose CI runs 46244101499/46244101491/46244101496 all passed). Do not claim CI green on the final head until the push lands and runs are observed via the public GitHub API.
+- CI verified independently via the public GitHub API on the pushed head `d90d6ee10c0fe27123939906c4d6b35e9e0c7dbb`: CI run 46262299865 (run 2172, completed/success, updated 2026-11-29T12:29:35Z), Secret Scan run 46262299837 (run 1968, completed/success, updated 2026-11-29T12:27:00Z), Deploy PFO OS Dashboard run 46262299867 (run 1255, completed/success, updated 2026-11-29T12:27:19Z); all three created 2026-11-29T12:26:47Z.
 
 ### Limitations / next steps
 - There is still no simulator: `buildDecisionTimeViews()` is the contract-validated entry point the future simulator must call, but no strategy callback consumes views yet (TIME-005/TIME-006 remain open). Retention/licensing/pruning policy still needs a product decision; crash-safe restore activation remains separate.
-- Push is blocked on user approval (MCP `push_files` approval timed out 2026-11-29). Local commits `312a954d` (Phase 1) and `c7cfcea5` (Phase 2) are unpushed; remote head remains `69419bc2`.
+- Push landed 2026-11-29 as consolidated remote commit `d90d6ee10c0fe27123939906c4d6b35e9e0c7dbb` (from local `312a954d`, `c7cfcea5`, `5952e22c`); local branch reset to the remote head, tree identical. CI green on that head (see Verification above).
 - Keep PR #458 draft/open/unmerged absent explicit owner approval.
 
 # Handoff — 2026-11-29 (dashboard build/test/preview reliability)
