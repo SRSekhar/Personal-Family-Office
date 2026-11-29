@@ -1,13 +1,13 @@
 import { Buffer } from 'node:buffer';
 /* global fetch */
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { createDashboardServer, parsePort } from './serve.mjs';
+import { createDashboardServer, findMissingRuntimeModules, parsePort, startDashboardServer } from './serve.mjs';
 
 const temporaryDirectories = [];
 const servers = [];
@@ -373,5 +373,53 @@ describe('managed historical dataset backup and restore API', () => {
         });
         const response = await fetch(`${origin}/api/v1/backtesting/backup`, { method: 'POST', headers: { Origin: 'https://attacker.example' } });
         expect(response.status).toBe(403);
+    });
+});
+
+describe('generated dashboard runtime modules', () => {
+    it('reports a missing generated runtime module as a 404 that names the regeneration step', async () => {
+        const origin = await startServer(await createRoot());
+        const response = await fetch(`${origin}/calculators-runtime/Cagr.js`);
+        expect(response.status).toBe(404);
+        expect(await response.text()).toContain('node scripts/dashboard/prepare-calculators.mjs');
+    });
+
+    it('serves the dashboard through a symlinked root directory', async () => {
+        const root = await createRoot();
+        const linkedRoot = join(root, '..', 'linked-public');
+        await symlink(root, linkedRoot, 'junction');
+        const origin = await startServer(linkedRoot);
+        expect((await fetch(`${origin}/`)).status).toBe(200);
+        const app = await fetch(`${origin}/app.js`);
+        expect(app.status).toBe(200);
+        expect(await app.text()).toContain('localOnly');
+    });
+
+    it('lists missing generated runtime modules and shrinks as they appear', async () => {
+        const root = await createRoot();
+        const missing = findMissingRuntimeModules(root);
+        expect(missing).toContain('calculators-runtime/Cagr.js');
+        expect(missing).toContain('analytics-runtime/RiskAnalysis.js');
+        expect(missing).toContain('analytics-runtime/DiversificationAnalysis.js');
+        expect(missing).toContain('reports-runtime/FireScenarioReport.js');
+        await mkdir(join(root, 'calculators-runtime'), { recursive: true });
+        await writeFile(join(root, 'calculators-runtime', 'Cagr.js'), 'export const prepared = true;', 'utf8');
+        expect(findMissingRuntimeModules(root)).not.toContain('calculators-runtime/Cagr.js');
+        expect(findMissingRuntimeModules(root)).toContain('analytics-runtime/RiskAnalysis.js');
+    });
+
+    it('warns on startup when generated runtime modules are missing', async () => {
+        const root = await createRoot();
+        const output = [];
+        const server = await startDashboardServer({
+            rootDirectory: root,
+            port: 0,
+            databasePath: join(root, '..', 'startup-warning.sqlite'),
+            output: { write: (text) => { output.push(text); } }
+        });
+        servers.push(server);
+        await once(server, 'listening');
+        expect(output.join('')).toContain('generated runtime modules are missing');
+        expect(output.join('')).toContain('calculators-runtime/Cagr.js');
     });
 });

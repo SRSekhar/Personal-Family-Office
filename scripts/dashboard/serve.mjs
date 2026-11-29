@@ -3,7 +3,7 @@
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { Buffer } from 'node:buffer';
-import { realpathSync } from 'node:fs';
+import { realpathSync, existsSync } from 'node:fs';
 import { readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { pathToFileURL, URL } from 'node:url';
@@ -11,6 +11,34 @@ import process from 'node:process';
 import { WorkspaceConflictError, WorkspaceDatabase, WorkspaceValidationError, resolveDatabasePath } from './workspace-database.mjs';
 
 const dashboardRoot = realpathSync(new URL('../../apps/dashboard/', import.meta.url));
+
+// Browser modules copied from built package output by
+// `scripts/dashboard/prepare-calculators.mjs`. They are generated, not
+// committed: a preview server started before `pnpm build` and the
+// preparation step serves 404 for exactly these paths. The server names the
+// missing files on startup and in the 404 body instead of failing silently.
+export const EXPECTED_RUNTIME_MODULES = {
+    'calculators-runtime': ['CompoundGrowth.js', 'Cagr.js', 'FireReadiness.js', 'FireScenarioComparison.js', 'RequiredFireContribution.js', 'GoalProgress.js', 'ProgressiveTaxMath.js', 'LoanAmortizationMath.js', 'Xirr.js', 'InvestmentPerformanceMath.js', 'InvestmentDrawdownMath.js'],
+    'analytics-runtime': ['RiskAnalysis.js', 'DiversificationAnalysis.js', 'FinancialRatios.js'],
+    'reports-runtime': ['FireScenarioReport.js']
+};
+
+export function findMissingRuntimeModules(rootDirectory = dashboardRoot) {
+    const missing = [];
+    for (const [directory, names] of Object.entries(EXPECTED_RUNTIME_MODULES)) {
+        for (const name of names) {
+            if (!existsSync(join(resolve(rootDirectory), directory, name))) {
+                missing.push(`${directory}/${name}`);
+            }
+        }
+    }
+    return missing;
+}
+
+function isGeneratedRuntimePath(relativePath) {
+    const [directory] = relativePath.split(/[\\/]+/);
+    return Object.hasOwn(EXPECTED_RUNTIME_MODULES, directory);
+}
 
 const contentTypes = new Map([
     ['.html', 'text/html; charset=utf-8'],
@@ -327,7 +355,12 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
             const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
             const status = code === 'ENOENT' || code === 'ENOTDIR' ? 404 : 500;
             response.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' });
-            response.end(request.method === 'HEAD' ? undefined : status === 404 ? 'Not found\n' : 'Internal server error\n');
+            const body = status === 404
+                ? (isGeneratedRuntimePath(relativePath)
+                    ? 'Not found: generated dashboard runtime module is missing. Run `pnpm build` and then `node scripts/dashboard/prepare-calculators.mjs` to regenerate it.\n'
+                    : 'Not found\n')
+                : 'Internal server error\n';
+            response.end(request.method === 'HEAD' ? undefined : body);
         }
     });
     if (database || backtestWorkspace) server.once('close', () => { database?.close(); backtestWorkspace?.close(); });
@@ -365,6 +398,11 @@ export async function startDashboardServer(options = {}) {
         });
     }
     const server = createDashboardServer(rootDirectory, { databasePath, backtestWorkspace, backtestBackupDirectory, createBacktestBackup, restoreBacktestBackup });
+
+    const missingRuntimeModules = findMissingRuntimeModules(rootDirectory);
+    if (missingRuntimeModules.length > 0) {
+        output.write(`PFO dashboard warning: generated runtime modules are missing (${missingRuntimeModules.join(', ')}). Run 'pnpm build' and then 'node scripts/dashboard/prepare-calculators.mjs' to regenerate them; dashboard calculator and analytics features will return 404 until then.\n`);
+    }
 
     server.on('error', (error) => {
         output.write(`PFO dashboard server failed: ${error instanceof Error ? error.message : String(error)}\n`);

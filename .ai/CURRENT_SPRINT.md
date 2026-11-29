@@ -1,3 +1,11 @@
+## Dashboard build/test/preview reliability (2026-11-29)
+
+- Reproduced all reported failures from a fresh-checkout state (deleted `dist/` and `apps/dashboard/*-runtime/`): 46 test files failed (59 passed; 1 failed test / 635 passed) with `Failed to resolve entry for package "@pfo/core"/"@pfo/models"` and ENOENT on `analytics-runtime/DiversificationAnalysis.js`; the preview server returned 404 for every `*-runtime/*.js` path.
+- Root causes: tests resolved `@pfo/*` through `dist/` (build output) instead of source, nothing guaranteed the build/generation preconditions before `pnpm test` or the preview server, and the root `build`/`typecheck` scripts used single-quoted `pnpm --filter` globs that Windows `cmd.exe` passes literally (`No projects matched the filters`). No separate Windows/Linux path-normalization defect was found; all inspected path handling uses platform-native `node:path` APIs.
+- Fixed by: a shared `vitest.workspace-alias.ts` resolving `@pfo/*` to TypeScript source in every test project (new configs for analytics, calculators, reports, CLI); `pnpm test`/`test:watch`/`test:coverage` now chain `pnpm build` and the runtime preparation step first; double-quoted workspace filters; an actionable missing-`dist` error in `prepare-calculators.mjs`; a preview-server startup warning plus regeneration hint in missing-runtime 404s; generated runtime dirs gitignored.
+- New serve tests: missing-runtime 404 hint, symlinked-root 200, missing-module listing, startup warning. Local verification only (Node v24.22.1 / pnpm 11.25.0): from a clean state, full test suite 105 files / 998 tests passed (+4 new), typecheck and ESLint passed; all probed preview endpoints return 200. CI was not run from this environment; do not claim CI passed.
+- Still open: retention/licensing/pruning policy (product decision required before any deletion), crash-safe restore activation, simulator assumptions, and the bitemporal decision-time projection (TIME-007/UNI-007). PR #458 remains draft/open/unmerged.
+
 ## IPM-08 hardening — security hardening of backtesting storage + dashboard restore (2026-11-29)
 
 - Catalog SQLite files and their `-wal`/`-shm`/`-journal` sidecars are restricted to owner-only `0600` (non-Windows) on store open, backup staging and restore staging/publication, mirroring the household workspace database.

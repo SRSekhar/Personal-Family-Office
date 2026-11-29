@@ -22,6 +22,14 @@ dist/
 coverage/
 out/
 
+# Generated dashboard runtime modules: copies of built package output made by
+# scripts/dashboard/prepare-calculators.mjs. They are never committed; a
+# fresh checkout regenerates them with `pnpm build` followed by the
+# preparation step (both are part of `pnpm test` and `pnpm dashboard:serve`).
+apps/dashboard/analytics-runtime/
+apps/dashboard/calculators-runtime/
+apps/dashboard/reports-runtime/
+
 # ============================================================================
 # TypeScript
 # ============================================================================

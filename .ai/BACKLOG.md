@@ -948,3 +948,15 @@ No in-kind flows, corporate actions, thresholds, alerts, scores, recommendations
 - [x] Local verification only: full suite 105 files / 994 tests passed, backtesting typecheck passed, ESLint clean on changed files. CI was not run from this environment.
 - [ ] Decide retention/licensing/pruning policy before any deletion behavior; no backups are automatically deleted.
 - [ ] Consider a one-click activation workflow only after explicit confirmation and a crash-safe catalog/artifact swap design.
+
+
+## 2026-11-29 — Dashboard build/test/preview reliability completed
+
+- [x] Reproduced the reported fresh-checkout failures: 46 test files failed (59 passed; 1 failed test / 635 passed) with `Failed to resolve entry for package "@pfo/core"/"@pfo/models"` and ENOENT on `analytics-runtime/DiversificationAnalysis.js`; preview server returned 404 for every `*-runtime/*.js` path.
+- [x] Resolve `@pfo/*` to TypeScript source in tests via shared `vitest.workspace-alias.ts` (matching tsconfig `paths`); each test project's own `vitest.config.ts` imports it, since workspace projects do not inherit root aliases. New configs for `packages/analytics`, `packages/calculators`, `packages/reports` and `apps/cli`.
+- [x] Chain `pnpm build` and the dashboard runtime preparation step into `pnpm test` / `test:watch` / `test:coverage`, so a fresh checkout regenerates `dist/` and `apps/dashboard/*-runtime/` before tests run.
+- [x] Use double-quoted `pnpm --filter` globs in root `build`/`typecheck` scripts; single quotes are passed literally by Windows `cmd.exe` (`No projects matched the filters`).
+- [x] Fail `prepare-calculators.mjs` with an actionable missing-built-files message instead of a bare ENOENT; warn on preview-server startup and name the regeneration step in missing-runtime 404s; gitignore the generated runtime dirs.
+- [x] No separate Windows/Linux path-normalization defect found; all inspected path handling uses platform-native `node:path` APIs. Added a symlinked-root preview regression test.
+- [x] Local verification only: from a clean state, full suite 105 files / 998 tests passed (+4 new serve tests), typecheck and ESLint passed, all probed preview endpoints return 200. CI was not run from this environment.
+- [ ] Next: bitemporal decision-time projection (TIME-007/UNI-007) and the retention/licensing policy proposal; both remain open.

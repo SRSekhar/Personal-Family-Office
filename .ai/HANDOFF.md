@@ -1,3 +1,53 @@
+# Handoff — 2026-11-29 (dashboard build/test/preview reliability)
+
+Branch `feature/ipm-08-backtesting-contracts`, PR #458 remains draft/open/unmerged. Implementation head: `33622b492e8141fbe227043d92044cd7cab3ba6d`.
+
+**HANDOFF head note:** the previous HANDOFF named implementation head `5ee1d0db094aa94a8cbbbc2348fcb843321a4bbd` (an earlier incarnation of the same hardening commit); this corrects it to the pushed remote head `33622b49...`, folding in the unpushed local fix commit `82352a47` instead of duplicating it as a separate commit. This increment's own commit SHA is not yet known at write time; a follow-up correction naming it will be needed after push, per the established pattern.
+
+### Reported failures investigated — all reproduced from a fresh-checkout state
+- (1) Dashboard analytics runtime modules missing (`RiskAnalysis.js`, `DiversificationAnalysis.js`): reproduced — `apps/dashboard/*-runtime/` are generated, untracked files; a fresh checkout has none and nothing generated them before tests or the preview server except the CI steps and `pnpm dashboard:serve`.
+- (2) Analytics/calculator tests receiving undefined exports (`InvestmentAccountType`, `analyzeInvestmentPerformanceMath`): reproduced in the same state — Vitest resolved `@pfo/*` through each package's `exports` entry (`./dist/index.js`), so with `dist/` missing every cross-package test failed with `Failed to resolve entry for package "@pfo/core"/"@pfo/models"`; a stale `dist/` would instead serve outdated or undefined exports. The exports themselves exist in source; nothing was missing from the source modules.
+- (3) Dashboard preview endpoints returning 404 instead of 200: reproduced — the local preview server returned 200 for `/`, `/index.html` and `/app.js` but 404 for every `*-runtime/*.js` path until the preparation step ran.
+- (4) Windows/Linux path normalization incompatibility: no separate defect found. All path handling inspected (`serve.mjs` containment via `realpath` + `sep`, `storage.ts` canonicalization, `host-storage-paths.ts`, `workspace-database.mjs`, `prepare-calculators.mjs`) uses platform-native `node:path` APIs; the win32 resolver tests pass. The Windows-side symptoms are explained by (1), (2) and (5). Hardened with a symlinked-root preview regression test.
+- (5) Workspace build command reporting no projects match the configured filters: reproduced mechanism — passing literal single quotes in filter arguments (`pnpm --filter "'./packages/**'" ...`) yields `No projects matched the filters`; on Windows `cmd.exe` (pnpm's default script shell) does not strip single quotes, so the single-quoted filters in the root `build`/`typecheck` scripts failed there.
+- (6) Additional failure found during investigation: a sandbox-only `pnpm install` EPERM (`chown` of `node_modules/.pnpm/lock.yaml` to gid `65534`, unmapped in this user namespace) blocked every `pnpm` command after the `package.json` edit; fixed in the environment by `chown 0:0` on the three pnpm state files. Not a repo defect; no repo change for it.
+
+### Root causes fixed
+- Tests resolved workspace packages to build output instead of source, and no repo command guaranteed the build/generation preconditions before tests or the preview server.
+- Root `build`/`typecheck` scripts used single-quoted `pnpm --filter` globs, which `cmd.exe` passes literally.
+- The preparation step failed with a bare ENOENT when `dist/` was missing, and the preview server 404'd generated modules silently.
+
+### Delivered
+- **Tests resolve workspace packages to source:** new shared `vitest.workspace-alias.ts` maps every `@pfo/*` package to its `packages/*/src/index.ts` (matching the tsconfig `paths` mapping). Each test project's own `vitest.config.ts` imports it — workspace projects run their own Vite server and do not inherit `resolve.alias`/`test.alias` from the root config (verified empirically). New configs created for `packages/analytics`, `packages/calculators`, `packages/reports` and `apps/cli`, which had tests but no config.
+- **`pnpm test`/`test:watch`/`test:coverage` now chain `pnpm build && node scripts/dashboard/prepare-calculators.mjs && vitest ...`**, so a fresh checkout regenerates `dist/` and the runtime modules before any test runs. CI keeps its existing explicit build → prepare → test order.
+- **Root `build`/`typecheck` scripts use double-quoted filters** (`"./packages/**"`, `"./apps/cli"`), which `cmd.exe`, PowerShell and `sh` all strip.
+- **`prepare-calculators.mjs` fails with an actionable message** listing every missing built file and telling the user to run `pnpm build` first, instead of a bare ENOENT.
+- **Preview server names the problem:** `startDashboardServer` warns on startup listing missing runtime modules with the regeneration command; a missing `*-runtime/` request returns 404 with the same regeneration hint in the body. New `findMissingRuntimeModules()` helper is exported for tests.
+- **Generated runtime dirs are now gitignored** (`apps/dashboard/{analytics,calculators,reports}-runtime/`), so they no longer show as untracked clutter.
+- No test was suppressed or weakened, no assertion relaxed, no mock added, no financial logic touched.
+
+### Files
+- `vitest.workspace-alias.ts` (new), `vitest.config.ts`
+- `packages/{analytics,calculators,reports}/vitest.config.ts`, `apps/cli/vitest.config.ts` (new), `packages/{backtesting,core,market-data,models,research}/vitest.config.ts`
+- `package.json`, `.gitignore`
+- `scripts/dashboard/prepare-calculators.mjs`, `scripts/dashboard/serve.mjs`, `scripts/dashboard/serve.test.mjs`
+- Docs: `.ai/HANDOFF.md`, `.ai/PROJECT_STATE.md`, `.ai/CURRENT_SPRINT.md`, `.ai/BACKLOG.md`, `CHANGELOG.md`
+
+### Tests
+- New coverage in `scripts/dashboard/serve.test.mjs`: missing runtime module returns 404 naming the regeneration step; dashboard serves 200 through a symlinked root; `findMissingRuntimeModules()` lists missing modules and shrinks as they appear; server warns on startup when runtime modules are missing.
+- The alias was verified in isolation: with `dist/` deleted, all 54 package/CLI test files (417 tests) pass via source resolution; before the fix the same state failed 46 files.
+
+### Verification on exact head
+- Local (Node v24.22.1, pnpm 11.25.0 installed via npm; repo engine range unchanged): from a clean state (`packages/*/dist`, `apps/cli/dist`, `apps/dashboard/*-runtime/` deleted), `pnpm test` — **105 test files / 998 tests passed** (was 994; +4 new serve tests), `pnpm typecheck` passed, `pnpm lint` (ESLint) passed. Preview server (prepared state): `/`, `/index.html`, `/app.js`, `/calculators-runtime/InvestmentPerformanceMath.js`, `/calculators-runtime/Cagr.js`, `/analytics-runtime/RiskAnalysis.js`, `/analytics-runtime/DiversificationAnalysis.js`, `/reports-runtime/FireScenarioReport.js` all return 200 with no startup warning; with runtime files removed the server warns on startup and the runtime 404 carries the regeneration hint. CI was not run from here (no Actions access); do not claim CI passed.
+- Before the fix, the same clean state failed 46 test files (59 passed; 1 failed test / 635 passed). Secret Scan / dashboard packaging / browser smoke not run locally.
+
+### Limitations / next steps
+- No simulation engine, provider, broker, live orders, household-ledger or backup/restore changes. Backtesting stays isolated from household data.
+- Retention/licensing/pruning policy still needs a product decision before any deletion behavior; crash-safe restore activation remains a separate design.
+- `pnpm test` now builds first, so it is slower on a cold checkout (incremental `tsc -b` is fast on repeat runs). CI duplicates the build (explicit build step plus the chained test script); harmless but could be simplified later.
+- The next major backlog item is the bitemporal decision-time projection (TIME-007/UNI-007): per-decision `availableAt` filtering and per-decision universe membership — run-level `recordedAt` cutoff alone is insufficient. The retention/licensing policy proposal remains open alongside it.
+- Keep PR #458 draft/open/unmerged absent explicit owner approval.
+
 # Handoff — 2026-11-29 (IPM-08 hardening)
 
 Branch `feature/ipm-08-backtesting-contracts`, PR #458 remains draft/open/unmerged. Implementation head: `5ee1d0db094aa94a8cbbbc2348fcb843321a4bbd`.
