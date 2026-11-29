@@ -38,6 +38,8 @@ The first implementation slice accepts NSE daily OHLCV datasets only. A dataset 
 | TIME-006 | Signal is produced at a bar close | Earliest proposed fill is the next eligible bar open; same-bar close fill is prohibited. |
 | TIME-007 | A bar is already recorded before the run's global cutoff but its evidenced `availableAt` is later than a particular strategy decision timestamp | The bar remains unavailable to that decision until its availability timestamp; a global recorded-at cutoff must not leak future market information into an earlier decision. |
 
+> Implemented 2026-11-29 (`packages/backtesting/src/decision-time-projection.ts`; 17 tests in `packages/backtesting/tests/decision-time-projection.test.ts`, including the late-arriving-bar, corrected-bar, missing-availability, recorded-cutoff, boundary and determinism cases).
+
 ## C. Universe and survivorship
 
 | ID | Scenario | Required outcome |
@@ -49,6 +51,8 @@ The first implementation slice accepts NSE daily OHLCV datasets only. A dataset 
 | UNI-005 | Membership revisions are bitemporal and a later correction arrives after the cutoff | Earlier run must retain the originally knowable membership. |
 | UNI-006 | Included membership is effective only after the requested run window or expired before it | Reject the selected instrument; membership evidence must overlap the requested window. |
 | UNI-007 | Membership changes (inclusion, exclusion, delisting or a retroactive correction) occur during a run, with different effective/available/recorded timestamps | At every strategy decision timestamp, select only the membership state effective then and knowable by that decision's information cutoff; later-recorded corrections must not rewrite earlier decisions. A run-level overlap check alone does not satisfy this scenario. |
+
+> Implemented 2026-11-29 (same module and test file; covers future-dated membership, retroactive corrections, membership effective before known, exact boundaries and survivorship-bias disclosure).
 
 ## D. Execution, liquidity and costs
 

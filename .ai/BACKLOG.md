@@ -923,7 +923,7 @@ No in-kind flows, corporate actions, thresholds, alerts, scores, recommendations
 - [x] Verify final head `265178639eb4d0d81a753da5ec883a743a273afe`: CI #2159, Secret Scan #1955 and dashboard packaging/deploy #1242 all passed.
 - [ ] Decide and implement reviewed data-retention/licensing policy before any automated purge; source artifacts remain immutable and are never automatically deleted.
 - [ ] Review host-specific filesystem permission hardening and private local-server threat model before exposing this service beyond loopback.
-- [ ] Future separate scope: market data provider selection, strategy simulator, bitemporal per-decision projection, execution/fill model and run persistence. No authorization is implied by dataset UI completion.
+- [ ] Future separate scope: market data provider selection, strategy simulator, execution/fill model and run persistence. (Bitemporal per-decision projection delivered 2026-11-29 as TIME-007/UNI-007; see below.) No authorization is implied by dataset UI completion.
 
 
 ## 2026-11-25 — IPM-08.4 completed
@@ -958,5 +958,6 @@ No in-kind flows, corporate actions, thresholds, alerts, scores, recommendations
 - [x] Use double-quoted `pnpm --filter` globs in root `build`/`typecheck` scripts; single quotes are passed literally by Windows `cmd.exe` (`No projects matched the filters`).
 - [x] Fail `prepare-calculators.mjs` with an actionable missing-built-files message instead of a bare ENOENT; warn on preview-server startup and name the regeneration step in missing-runtime 404s; gitignore the generated runtime dirs.
 - [x] No separate Windows/Linux path-normalization defect found; all inspected path handling uses platform-native `node:path` APIs. Added a symlinked-root preview regression test.
-- [x] Local verification only: from a clean state, full suite 105 files / 998 tests passed (+4 new serve tests), typecheck and ESLint passed, all probed preview endpoints return 200. CI was not run from this environment.
-- [ ] Next: bitemporal decision-time projection (TIME-007/UNI-007) and the retention/licensing policy proposal; both remain open.
+- [x] Local verification only: from a clean state, full suite 105 files / 998 tests passed (+4 new serve tests), typecheck and ESLint passed, all probed preview endpoints return 200. CI verified via the public GitHub API on head `69419bc2`: CI run 46244101499 (run 2171, success), Secret Scan run 46244101491 (run 1967, success), Deploy PFO OS Dashboard run 46244101496 (run 1254, success).
+- [x] Bitemporal decision-time projection (TIME-007/UNI-007) delivered 2026-11-29: pure deterministic projection layer with per-decision `availableAt` filtering, correction resolution, per-decision universe membership, fail-closed withholding/disclosure and survivorship-bias statements; 17 new tests, full suite 106 files / 1015 tests passed locally. CI on the final head UNVERIFIED until push lands.
+- [ ] Next: retention/licensing policy proposal; remains open.
