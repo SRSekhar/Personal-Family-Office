@@ -349,10 +349,10 @@ importers:
       '@pfo/analytics':
         specifier: workspace:*
         version: link:../analytics
-    devDependencies:
       '@pfo/models':
         specifier: workspace:*
         version: link:../models
+    devDependencies:
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
