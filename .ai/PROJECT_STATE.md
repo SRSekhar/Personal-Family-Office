@@ -1,5 +1,9 @@
 # Project State
 
+## 24h mission cycle 5 — PRs #489–#494 merged (2026-11-30)
+
+- Main head `353638cf` (merge of #494). Cycle 5 merged #489–#494 (auth session + login form D-2, versioned-store disk persistence, findings log in backup bundle v2, security fixes C5-1–C5-4, per-real-account cash splitting + paper-portfolio snapshot round-trip, dataset content-digest gate verification + walk-forward ranking groundwork). Full suite on main: **153 files / 1762 tests passed** (was 148 / 1656 at cycle-5 start; 124 / 1292 at mission start `0ef67113`). Open PRs: 0. Known open items: F4 workflow pinning blocked by the App lacking `workflows` permission; retention/licensing and restore-activation proposals still Proposed (D1–D8 open); authenticated-dashboard decisions D-1–D-6 open (D-2 implemented); walk-forward stability-threshold proposal Proposed, NOT approved (D1–D7 open); live AI provider decisions still open; FIRE-planner smoke flake has not recurred since run 46355421535.
+
 ## 24h mission cycles 3–4 — PRs #476–#487 merged (2026-11-30)
 
 - Main head `5d320735` (merge of #487). Cycle 3 merged #476–#481 (docs, security F-S1–F-S5, data-quality gate, ledger findings log, consolidated family holdings, dashboard operator-token gate). Cycle 4 merged #482–#487 (security C4-1/C4-2, versioned universe/calendar, ledger round-trip hardening + findings-log home, paper cash ledger + CORP-008 dividends, exportable backtest reports, strategy-definition contract + AI harness config). Full suite on main: **148 files / 1656 tests passed** (was 133 / 1424 at cycle-3 start). Open PRs: 0. Known open items: F4 workflow pinning blocked by the App lacking `workflows` permission; retention/licensing and restore-activation proposals still Proposed; authenticated-dashboard decisions D-1–D-6 open; versioned stores in-memory only; findings log not yet in backup/restore.
