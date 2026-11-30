@@ -3,6 +3,8 @@ import type {
     BacktestRunConfiguration,
     BacktestRunValidationContext,
     BacktestTradingCalendar,
+    BacktestUniverse,
+    BacktestUniverseMembership,
     CorporateActionEvidence,
     IsoTimestamp,
 } from './contracts.js';
@@ -14,6 +16,7 @@ import {
     validateDatasetSetConsistency,
     validateHistoricalDataset,
 } from './market-data-validation.js';
+import { validateBacktestTradingCalendar, validateBacktestUniverse } from './validation.js';
 
 /**
  * Combined dataset + instrument-master + corporate-action-evidence
@@ -72,6 +75,28 @@ import {
  * gate: unattributable evidence cannot be trusted for any
  * instrument.
  *
+ * Cycle-4 follow-ups (verified against run validation before
+ * changing: each was first demonstrated as a run the gate passed
+ * and `validateBacktestRunConfiguration()` rejected). The gate
+ * previously never looked at the run's universe or at run-context
+ * facts about the datasets themselves, so it passed runs that
+ * could never execute. It now also fails, per instrument, on a
+ * dataset recorded after the run cutoff, an unreviewed license,
+ * dataset coverage that does not cover the run window, and — for a
+ * point-in-time selection — a selected instrument with no included
+ * membership evidence overlapping the window and knowable by the
+ * cutoff. It fails at run level on a universe/calendar reference
+ * that does not match the configuration, a universe or calendar
+ * recorded after the cutoff, a contract-invalid universe or
+ * calendar, a non-NSE or non-1d calendar, a calendar that does not
+ * cover the run window, and a point-in-time selection against a
+ * universe that is not point-in-time-complete. Two cases the probe
+ * showed were already covered and were deliberately NOT changed:
+ * a short calendar already fails on `calendar-mismatch` (the
+ * dataset expects a session the calendar does not list), and a
+ * non-INR dataset currency already fails on the instrument-master
+ * identity check (the master is INR-only).
+ *
  * Wiring into the run-validation path: `validateBacktestRunConfiguration()`
  * (in `./validation.ts`, where the existing run validation lives)
  * runs this gate when the validation context carries an
@@ -93,9 +118,13 @@ import {
  * replays, audits) must pass an explicit `asOf`.
  */
 
-/** Which of the three combined checks a finding comes from. */
+/** Which of the combined checks a finding comes from. */
 export type QualityGateCheck =
-    'dataset-validation' | 'instrument-master' | 'corporate-action-evidence';
+    | 'dataset-validation'
+    | 'instrument-master'
+    | 'corporate-action-evidence'
+    | 'universe-membership'
+    | 'calendar';
 
 export type QualityGateFindingSeverity = 'error' | 'warning';
 
@@ -121,6 +150,16 @@ export interface InstrumentQualityGateResult {
     readonly datasetValidationPassed: boolean;
     readonly instrumentMasterPassed: boolean;
     readonly corporateActionEvidencePassed: boolean;
+    /**
+     * Point-in-time universe membership for this instrument (cycle 4).
+     * True when no membership check ran (no universe / selection /
+     * window / cutoff supplied, or a static-exploratory selection,
+     * which does not require membership) or when the instrument has
+     * included membership evidence overlapping the run window and
+     * knowable by the cutoff. False when the check ran and the
+     * instrument has no such membership.
+     */
+    readonly universeMembershipPassed: boolean;
     readonly findings: readonly RunReadinessFinding[];
 }
 
@@ -153,6 +192,18 @@ export interface CheckInstrumentReadinessInput {
     readonly window?: { readonly startAt: IsoTimestamp; readonly endAt: IsoTimestamp };
     /** Run knowledge-state cutoff; evidence recorded after it fails the gate. */
     readonly recordedAtCutoff?: IsoTimestamp;
+    /**
+     * Universe the run selects from, and the run's universe
+     * selection mode (cycle 4). When both are supplied together
+     * with `window` and `recordedAtCutoff` and the selection is
+     * `point-in-time`, the instrument must have included membership
+     * evidence overlapping the window and knowable by the cutoff —
+     * the same rule run validation enforces. A static-exploratory
+     * selection never requires membership. When any of these is
+     * absent the membership check does not run.
+     */
+    readonly universe?: BacktestUniverse;
+    readonly universeSelection?: 'point-in-time' | 'static-exploratory';
     /** Reference time for future-dated checks; defaults to now. */
     readonly asOf?: IsoTimestamp;
 }
@@ -268,7 +319,65 @@ export function checkInstrumentReadiness(
     for (const defectItem of datasetReport.defects) {
         findings.push(defectToFinding(defectItem, instrumentId, datasetId));
     }
-    const datasetValidationPassed = datasetReport.valid;
+    let datasetValidationPassed = datasetReport.valid;
+
+    // 1b. Run-context dataset checks (cycle 4 follow-up: the gate
+    // previously passed datasets run validation would reject). These
+    // run only when the caller supplied the run context; a standalone
+    // per-instrument check without a window or cutoff is unchanged.
+    // Every read is guarded: defective data is reported, never a throw.
+    const datasetRecordPartial = datasetRecord as Partial<BacktestDataset>;
+    if (
+        input.recordedAtCutoff !== undefined &&
+        typeof datasetRecordPartial.recordedAt === 'string' &&
+        datasetRecordPartial.recordedAt > input.recordedAtCutoff
+    ) {
+        datasetValidationPassed = false;
+        findings.push(
+            finding(
+                instrumentId,
+                datasetId,
+                'dataset-validation',
+                'error',
+                `Dataset ${datasetId} was recorded at ${datasetRecordPartial.recordedAt}, after the run recordedAt cutoff ${input.recordedAtCutoff}; a dataset recorded after the cutoff belongs to a later knowledge state, not to this run.`,
+            ),
+        );
+    }
+    const licenseStatus: unknown = (
+        datasetRecordPartial.source as { licenseStatus?: unknown } | undefined
+    )?.licenseStatus;
+    if (typeof licenseStatus === 'string' && licenseStatus !== 'reviewed') {
+        datasetValidationPassed = false;
+        findings.push(
+            finding(
+                instrumentId,
+                datasetId,
+                'dataset-validation',
+                'error',
+                `Dataset ${datasetId} license status is '${licenseStatus}', not 'reviewed'; a dataset license must be reviewed before backtest execution.`,
+            ),
+        );
+    }
+    if (input.window !== undefined) {
+        const coverage = datasetRecordPartial.coverage;
+        if (
+            coverage !== undefined &&
+            typeof coverage.startAt === 'string' &&
+            typeof coverage.endAt === 'string' &&
+            (coverage.startAt > input.window.startAt || coverage.endAt < input.window.endAt)
+        ) {
+            datasetValidationPassed = false;
+            findings.push(
+                finding(
+                    instrumentId,
+                    datasetId,
+                    'dataset-validation',
+                    'error',
+                    `Dataset ${datasetId} covers ${coverage.startAt} to ${coverage.endAt}, which does not cover the run window ${input.window.startAt} to ${input.window.endAt}; every selected dataset must cover the complete requested backtest window.`,
+                ),
+            );
+        }
+    }
 
     // 2. Instrument-master lookup. A missing master fails
     // fail-closed; a present master must know the instrument and
@@ -392,8 +501,60 @@ export function checkInstrumentReadiness(
         }
     }
 
+    // 4. Point-in-time universe membership (cycle 4 follow-up: the
+    // gate previously passed instruments with no membership evidence
+    // at all). Runs only when the caller supplied the universe, the
+    // selection mode, the run window and the cutoff, and only for a
+    // point-in-time selection — a static-exploratory selection does
+    // not require membership. The rule mirrors run validation
+    // exactly: an included membership fact overlapping the window,
+    // recorded by the cutoff, and knowable (availableAt) by the
+    // cutoff. A missing membership is an error, never a warning:
+    // without it the instrument cannot be shown to belong to the
+    // run's universe at any point in the window.
+    let universeMembershipPassed = true;
+    const membershipWindow = input.window;
+    const membershipCutoff = input.recordedAtCutoff;
+    if (
+        input.universe !== undefined &&
+        input.universeSelection === 'point-in-time' &&
+        membershipWindow !== undefined &&
+        membershipCutoff !== undefined
+    ) {
+        const memberships: readonly BacktestUniverseMembership[] = Array.isArray(
+            input.universe.memberships,
+        )
+            ? input.universe.memberships
+            : [];
+        const hasMembership = memberships.some(
+            (item) =>
+                item.instrumentId === instrumentId &&
+                item.status === 'included' &&
+                item.effectiveFrom <= membershipWindow.endAt &&
+                (item.effectiveTo === undefined || item.effectiveTo > membershipWindow.startAt) &&
+                item.recordedAt <= membershipCutoff &&
+                item.availableAt !== undefined &&
+                item.availableAt <= membershipCutoff,
+        );
+        if (!hasMembership) {
+            universeMembershipPassed = false;
+            findings.push(
+                finding(
+                    instrumentId,
+                    datasetId,
+                    'universe-membership',
+                    'error',
+                    `Instrument ${instrumentId} has no point-in-time included membership evidence overlapping the run window ${membershipWindow.startAt} to ${membershipWindow.endAt} and knowable by the recordedAt cutoff ${membershipCutoff}; every selected dataset instrument must have such membership evidence.`,
+                ),
+            );
+        }
+    }
+
     const passed =
-        datasetValidationPassed && instrumentMasterPassed && corporateActionEvidencePassed;
+        datasetValidationPassed &&
+        instrumentMasterPassed &&
+        corporateActionEvidencePassed &&
+        universeMembershipPassed;
     return {
         instrumentId,
         datasetId,
@@ -401,6 +562,7 @@ export function checkInstrumentReadiness(
         datasetValidationPassed,
         instrumentMasterPassed,
         corporateActionEvidencePassed,
+        universeMembershipPassed,
         findings: Object.freeze(findings),
     };
 }
@@ -431,14 +593,140 @@ export function runDatasetQualityGate(input: RunDatasetQualityGateInput): Datase
             calendar: context.calendar,
             window: { startAt: configuration.startAt, endAt: configuration.endAt },
             recordedAtCutoff: configuration.recordedAtCutoff,
+            universe: context.universe,
+            universeSelection: configuration.universeSelection,
             asOf: checkedAt,
         }),
     );
 
-    // Run-level findings: cross-dataset consistency, and evidence
-    // for instruments the run does not select (an unknown-instrument
-    // defect the per-instrument check deliberately skipped).
+    // Run-level findings: cross-dataset consistency, evidence for
+    // instruments the run does not select (an unknown-instrument
+    // defect the per-instrument check deliberately skipped), and —
+    // cycle 4 follow-up — the universe/calendar reference checks the
+    // gate previously never made, although run validation rejects on
+    // every one of them: the context universe/calendar must be the
+    // versions the configuration pins, must be recorded by the
+    // cutoff, must themselves be contract-valid, the calendar must
+    // be NSE daily and cover the run window, and a point-in-time
+    // selection requires a point-in-time-complete universe. A
+    // failing reference here is a run-level error: no single
+    // instrument is at fault, but the run cannot be evidenced.
     const runLevelFindings: RunReadinessFinding[] = [];
+    try {
+        validateBacktestUniverse(context.universe);
+    } catch (error) {
+        runLevelFindings.push(
+            finding(
+                null,
+                null,
+                'universe-membership',
+                'error',
+                `Run universe fails contract validation: ${error instanceof Error ? error.message : 'unknown validation failure.'}`,
+            ),
+        );
+    }
+    try {
+        validateBacktestTradingCalendar(context.calendar);
+    } catch (error) {
+        runLevelFindings.push(
+            finding(
+                null,
+                null,
+                'calendar',
+                'error',
+                `Run trading calendar fails contract validation: ${error instanceof Error ? error.message : 'unknown validation failure.'}`,
+            ),
+        );
+    }
+    if (
+        context.universe.id !== configuration.universeId ||
+        context.universe.version !== configuration.universeVersion
+    ) {
+        runLevelFindings.push(
+            finding(
+                null,
+                null,
+                'universe-membership',
+                'error',
+                `Run universe reference does not match the supplied universe version: the configuration pins universe ${configuration.universeId} version ${String(configuration.universeVersion)} but the context supplies universe ${context.universe.id} version ${String(context.universe.version)}.`,
+            ),
+        );
+    }
+    if (context.universe.recordedAt > configuration.recordedAtCutoff) {
+        runLevelFindings.push(
+            finding(
+                null,
+                null,
+                'universe-membership',
+                'error',
+                `Run universe ${context.universe.id} version ${String(context.universe.version)} was recorded at ${context.universe.recordedAt}, after the run recordedAt cutoff ${configuration.recordedAtCutoff}; the universe must be recorded by the selected PFO knowledge-state cutoff.`,
+            ),
+        );
+    }
+    if (
+        configuration.universeSelection === 'point-in-time' &&
+        !context.universe.pointInTimeComplete
+    ) {
+        runLevelFindings.push(
+            finding(
+                null,
+                null,
+                'universe-membership',
+                'error',
+                'Point-in-time universe selection requires complete bitemporal membership evidence, but the run universe is not point-in-time-complete.',
+            ),
+        );
+    }
+    if (
+        context.calendar.id !== configuration.calendarId ||
+        context.calendar.version !== configuration.calendarVersion
+    ) {
+        runLevelFindings.push(
+            finding(
+                null,
+                null,
+                'calendar',
+                'error',
+                `Run calendar reference does not match the supplied calendar version: the configuration pins calendar ${configuration.calendarId} version ${String(configuration.calendarVersion)} but the context supplies calendar ${context.calendar.id} version ${String(context.calendar.version)}.`,
+            ),
+        );
+    }
+    if (context.calendar.recordedAt > configuration.recordedAtCutoff) {
+        runLevelFindings.push(
+            finding(
+                null,
+                null,
+                'calendar',
+                'error',
+                `Run calendar ${context.calendar.id} version ${String(context.calendar.version)} was recorded at ${context.calendar.recordedAt}, after the run recordedAt cutoff ${configuration.recordedAtCutoff}; the calendar must be recorded by the selected PFO knowledge-state cutoff.`,
+            ),
+        );
+    }
+    if (context.calendar.exchange !== 'NSE' || context.calendar.interval !== '1d') {
+        runLevelFindings.push(
+            finding(
+                null,
+                null,
+                'calendar',
+                'error',
+                `Run calendar ${context.calendar.id} uses exchange '${context.calendar.exchange}' and interval '${context.calendar.interval}'; this release accepts NSE daily (1d) calendars only.`,
+            ),
+        );
+    }
+    if (
+        context.calendar.coverage.startAt > configuration.startAt ||
+        context.calendar.coverage.endAt < configuration.endAt
+    ) {
+        runLevelFindings.push(
+            finding(
+                null,
+                null,
+                'calendar',
+                'error',
+                `Run calendar ${context.calendar.id} covers ${context.calendar.coverage.startAt} to ${context.calendar.coverage.endAt}, which does not cover the run window ${configuration.startAt} to ${configuration.endAt}; the trading calendar must cover the complete requested backtest window.`,
+            ),
+        );
+    }
     const consistency = validateDatasetSetConsistency(datasets);
     for (const defectItem of consistency.defects) {
         runLevelFindings.push(
@@ -512,6 +800,7 @@ export function runDatasetQualityGate(input: RunDatasetQualityGateInput): Datase
                 `dataset-validation:${instrument.datasetValidationPassed ? 'pass' : 'fail'}`,
                 `instrument-master:${instrument.instrumentMasterPassed ? 'pass' : 'fail'}`,
                 `corporate-action-evidence:${instrument.corporateActionEvidencePassed ? 'pass' : 'fail'}`,
+                `universe-membership:${instrument.universeMembershipPassed ? 'pass' : 'fail'}`,
             ].join(', ');
             return `${instrument.instrumentId} (${instrument.datasetId}): ${instrument.passed ? 'PASS' : 'FAIL'} [${checks}]`;
         })
