@@ -452,7 +452,25 @@ export function runDatasetQualityGate(input: RunDatasetQualityGateInput): Datase
             ),
         );
     }
-    const knownInstrumentIds = new Set(datasets.map((dataset) => dataset.instrument.instrumentId));
+    // A dataset whose instrument is not a record with a usable id
+    // (notably `instrument: null` from untrusted import data)
+    // contributes no known id: the per-instrument check already
+    // reported it as a finding, and evidence for an instrument the
+    // run does not identify is an unknown-instrument run-level
+    // error. Reading `.instrument.instrumentId` unguarded here
+    // threw a TypeError for exactly that defective data, breaking
+    // this gate's never-throws-for-defective-data contract.
+    const knownInstrumentIds = new Set(
+        datasets.flatMap((dataset) => {
+            const instrument: unknown = (dataset as Partial<BacktestDataset> | null | undefined)
+                ?.instrument;
+            if (typeof instrument !== 'object' || instrument === null) {
+                return [];
+            }
+            const instrumentId: unknown = (instrument as { instrumentId?: unknown }).instrumentId;
+            return typeof instrumentId === 'string' && instrumentId !== '' ? [instrumentId] : [];
+        }),
+    );
     const evidenceReport = validateCorporateActionEvidenceSet(events, {
         asOf: checkedAt,
         knownInstrumentIds: [...knownInstrumentIds],

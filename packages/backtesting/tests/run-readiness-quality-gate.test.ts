@@ -649,4 +649,28 @@ describe('combined dataset + instrument-master + evidence quality gate', () => {
             }),
         ).toThrow(/adjustment-ambiguity|quality gate failed/i);
     });
+
+    it('(16) runDatasetQualityGate reports a null-instrument dataset as findings instead of throwing', () => {
+        // Cycle 4: the per-instrument check handled `instrument: null`
+        // as findings, but the run-level gate read
+        // `dataset.instrument.instrumentId` unguarded while building
+        // the known-instrument set and threw a TypeError, breaking
+        // the gate's never-throws-for-defective-data contract.
+        const broken = { ...dataset(), instrument: null } as unknown as BacktestDataset;
+        const report = runDatasetQualityGate(
+            gateInput({
+                context: {
+                    datasets: [broken],
+                    universe: universe(),
+                    calendar: calendar(),
+                    corporateActions: [],
+                },
+            }),
+        );
+        expect(report.passed).toBe(false);
+        expect(report.instruments).toHaveLength(1);
+        expect(report.instruments[0]?.passed).toBe(false);
+        expect(report.instruments[0]?.instrumentId).toBe('unknown');
+        expect(report.findings.length).toBeGreaterThan(0);
+    });
 });
