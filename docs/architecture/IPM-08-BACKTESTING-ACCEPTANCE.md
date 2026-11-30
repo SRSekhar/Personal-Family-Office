@@ -283,3 +283,37 @@ The CSV importer is offline and non-persistent. Storage, backup/restore, import 
 | RUN-020 | Run paths resolve under the host data root | Sibling `backtesting-run-catalog`/`backtesting-run-artifacts` directories, never the dataset paths; both-or-neither env overrides | Implemented (host-storage-paths tests) |
 
 **Deliberately left out of this slice:** a dashboard read endpoint (not required; a future one must sit behind the existing `PFO_BACKTESTING_ENABLED` opt-in and loopback-only check, with no auth or fake login added); run backup/restore bundles; restore activation / active-store switching (Workstream G's D1, needs owner approval); automatic retention or deletion of any kind.
+
+## N. Combined quality gate, walk-forward adjustment forwarding, screening — implemented 2026-11-30 (24h mission cycle 3)
+
+`runDatasetQualityGate()` / `checkInstrumentReadiness()` in `packages/backtesting/src/run-readiness-quality-gate.ts` (ADR §10), walk-forward forwarding in `packages/backtesting/src/walk-forward.ts` (ADR §8/§10), and `screenInstruments()` in `packages/backtesting/src/research-screening.ts` (ADR §10). All synthetic fixtures only; no dashboard route, provider, broker, live trading or household-ledger mutation.
+
+| ID | Scenario | Required outcome | Status in this slice |
+|---|---|---|---|
+| QG-001 | Clean dataset with a matching instrument master, no corporate-action evidence | Gate passes for the instrument (all three checks pass); the absence of evidence is recorded as a warning finding, not a failure | Implemented (gate test 1) |
+| QG-002 | No instrument master supplied | Gate fails fail-closed for every instrument, with an explicit error finding | Implemented (gate test 2) |
+| QG-003 | Instrument not in the master | Instrument-master check fails with an explicit "not in the instrument master" finding | Implemented (gate test 3) |
+| QG-004 | Master/dataset identity mismatch (name) | Instrument-master check fails with the disagreement named | Implemented (gate test 4) |
+| QG-005 | Master entry without lot/tick references | Warnings only — no value is defaulted or assumed — and the gate still passes | Implemented (gate test 5) |
+| QG-006 | Missing session in a complete-coverage dataset | Dataset-validation check fails with a `missing-session` error; the gap is reported, never synthesised | Implemented (gate test 6) |
+| QG-007 | Unadjusted prices plus an in-window split event | Gate fails on adjustment ambiguity (pre/post-split prices are not comparable) | Implemented (gate test 7) |
+| QG-008 | Split-adjusted prices plus a separately supplied split event | Gate fails on double counting (CORP-005) | Implemented (gate test 8) |
+| QG-009 | Ambiguous corporate-action correction (tied timestamps, differing content) | Evidence check fails with an `ambiguous-correction` error | Implemented (gate test 9) |
+| QG-010 | Evidence for an instrument the run does not select | Gate fails overall on a run-level `unknown-instrument` finding; the selected instrument's own checks still pass | Implemented (gate test 10) |
+| QG-011 | Evidence recorded after the run `recordedAtCutoff` | Evidence check fails with the cutoff named | Implemented (gate test 11) |
+| QG-012 | Dataset schedule disagrees with the run calendar | Gate fails on `calendar-mismatch` | Implemented (gate test 12) |
+| QG-013 | Gate enforced through run validation | `runSimulation()` with a matching master succeeds; with a mismatched master it throws naming the gate failure; without a master behaviour is unchanged | Implemented (gate test 15) |
+| QG-014 | Determinism and malformed input | Identical inputs produce identical reports; a non-canonical `asOf` or malformed master throws, while defective data is reported as findings, never thrown | Implemented (gate tests 13–14) |
+| WF-013 | Walk-forward evaluation, no adjustment opt-ins supplied | Both opt-ins recorded as disabled in the evaluation and in every window; no adjustment applied in any window | Implemented (walk-forward test 18) |
+| WF-014 | Walk-forward evaluation, split opt-in, split event in the in-sample window | In-sample window restates 10 → 20 shares (final 1,140,000, +14% vs +2% without the opt-in); the opt-in and the applied record are recorded per window; later windows record the zero-holding restatement once each and hold only cash (the exclusion rejects their buys) | Implemented (walk-forward test 19) |
+| WF-015 | Walk-forward evaluation, dividend opt-in; per-window records vs standalone runs; digest coverage | In-sample window credits 5,000 paise (final 1,025,000, +2.5%); per-window applied records equal the standalone `runSimulation()` records for that window; the evaluation digest and per-window configuration digests change when the opt-ins change | Implemented (walk-forward tests 20–21) |
+| WF-016 | Walk-forward evaluation, opt-in under `reject-any-action` or with an unknown field | Whole evaluation rejected before any window runs, with an explicit reason; no partial result | Implemented (walk-forward tests 22–23) |
+| SCR-001 | Screening of an explicit universe with a benchmark | Passing instruments report total return from first to last observed close and arithmetic alpha vs the benchmark (instrument-1 +20%, benchmark +10%, alpha +10%); gate failures and non-members are excluded with reasons; universe instruments with no dataset are listed as missing | Implemented (screening test 1) |
+| SCR-002 | Screening without an instrument master | Gate fails fail-closed; nothing is included | Implemented (screening test 2) |
+| SCR-003 | Screening with an invalid benchmark | Benchmark total return is null with its reason; instrument returns are still reported and alphas are unavailable with their reason | Implemented (screening test 3) |
+| SCR-004 | Screening with no benchmark | Benchmark is null; alphas are unavailable with the "no benchmark supplied" reason | Implemented (screening test 4) |
+| SCR-005 | Duplicate dataset for one instrument | Second dataset excluded with a duplicate reason; only the first is screened; nothing is merged | Implemented (screening test 5) |
+| SCR-006 | Single-bar dataset | Passes the gate; total return is null with a "fewer than two bars" reason, never zero | Implemented (screening test 6) |
+| SCR-007 | Determinism and malformed input | Identical inputs produce identical reports; empty screening id, empty universe, non-array datasets or a non-canonical `asOf` throw fail-closed | Implemented (screening tests 7–8) |
+
+**Deliberately left out of this slice:** any dashboard route for the gate or the screening (both are library entry points); any change to the base run validator's behaviour when no instrument master is supplied; any stability threshold or optimiser for walk-forward evaluation; any ranking, score or recommendation from screening; any provider adapter, credentials or outbound calls.

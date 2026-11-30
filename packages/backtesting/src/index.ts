@@ -18,5 +18,7 @@ export * from './dataset-workspace.js';
 export * from './market-data-validation.js';
 export * from './corporate-action-validation.js';
 export * from './instrument-master.js';
+export * from './run-readiness-quality-gate.js';
+export * from './research-screening.js';
 export * from './ai-advisory.js';
 export * from './ai-provider-evaluation.js';

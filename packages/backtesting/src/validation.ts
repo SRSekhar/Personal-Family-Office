@@ -9,6 +9,13 @@ import type {
     CorporateActionEvidence,
     CorporateActionType
 } from './contracts.js';
+// The quality gate reuses the validators in this file (via
+// market-data-validation / corporate-action-validation), so this
+// import is part of a module cycle (validation -> gate ->
+// market-data-validation -> validation). It is safe: every module in
+// the cycle only defines functions at load time, and the gate is
+// invoked at runtime, after all modules have been evaluated.
+import { runDatasetQualityGate } from './run-readiness-quality-gate.js';
 
 const currencies = new Set<string>(Object.values(Currency));
 const intervals = new Set<string>(['1m', '5m', '15m', '30m', '1h', '1d', '1w', '1mo']);
@@ -613,4 +620,35 @@ export function validateBacktestRunConfiguration(
     // require-complete-events, actions knowable only after their
     // effective time (CORP-004) all reject the run here.
     validateCorporateActionPolicy(configuration, context);
+
+    // Combined quality gate (cycle 3): when the caller supplies an
+    // instrument master, the run is rejected unless the combined
+    // dataset + instrument-master + evidence gate passes for every
+    // selected instrument. The gate is enforced here — inside the
+    // existing run validation every run already passes through —
+    // not as a parallel validation. A context without a master keeps
+    // the previous behaviour. The gate is stricter than the checks
+    // above by design: it also fails on adjustment ambiguity
+    // (unadjusted prices plus an in-window split event, whose
+    // pre/post-split prices are not comparable), calendar mismatch
+    // between a dataset schedule and the run calendar, an ambiguous
+    // corporate-action correction, or evidence for an instrument the
+    // run does not select. The failure lists every failing finding,
+    // so the caller can see exactly what to fix; nothing is
+    // auto-corrected.
+    if (context.instrumentMaster !== undefined) {
+        const gate = runDatasetQualityGate({
+            configuration,
+            context,
+            instrumentMaster: context.instrumentMaster
+        });
+        if (!gate.passed) {
+            const failures = gate.findings
+                .filter((item) => item.severity === 'error')
+                .map((item) => `${item.instrumentId ?? 'run'} [${item.check}]: ${item.message}`);
+            throw new RangeError(
+                `Dataset quality gate failed for run ${configuration.id}: ${gate.summary} Failures: ${failures.join(' | ')}`
+            );
+        }
+    }
 }

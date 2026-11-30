@@ -7,8 +7,10 @@ import type {
     BacktestRunConfiguration,
     BacktestTradingCalendar,
     BacktestUniverse,
-    BacktestUniverseMembership
+    BacktestUniverseMembership,
+    CorporateActionEvidence
 } from '../src/contracts.js';
+import type { CorporateActionAdjustmentPolicies } from '../src/corporate-action-adjustments.js';
 import type { SimulationOrderIntent, SimulationRunResult, SimulationStrategy } from '../src/simulation.js';
 import { runSimulation } from '../src/simulation.js';
 import type { WalkForwardEvaluationInput, WalkForwardEvaluationResult, WalkForwardWindow } from '../src/walk-forward.js';
@@ -572,5 +574,281 @@ describe('walk-forward / out-of-sample evaluation', () => {
             expect(windowResult.decisionTimes).toHaveLength(4);
             expect(windowResult.limitations.join(' ')).toMatch(/corporate actions are enforced from supplied evidence/i);
         }
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Walk-forward forwarding of the corporate-action adjustment opt-ins
+// (CORP-007 split restatement, CORP-008 dividend cash credit, cycle 3).
+//
+// A split 2:1 / dividend INR 5.00 per share effective at the open of
+// 2026-01-03 (the third session of the in-sample window) and knowable
+// from 2026-01-02 is first visible at the Jan-3 decision. The
+// buy-and-hold strategy below buys 10 at the first decision of every
+// window, so the in-sample window holds 10 shares across the event
+// while the out-of-sample windows do not touch it:
+//
+// - Split opt-in, in-sample window: 10 -> 20 shares at the Jan-3
+//   decision; final 900,000 + 20 x 12,000 (Jan-4 close 120) =
+//   1,140,000 (+14%). Without the opt-in: 900,000 + 10 x 12,000 =
+//   1,020,000 (+2%).
+// - Dividend opt-in, in-sample window: 10 x 500 = 5,000 paise credited
+//   at the Jan-3 decision; final 905,000 + 10 x 12,000 = 1,025,000
+//   (+2.5%).
+// - Out-of-sample windows: the event stays effective and knowable,
+//   so under exclude-affected-periods the instrument is excluded
+//   from orders at every out-of-sample decision and the buy is
+//   rejected — those windows hold only cash (final 1,000,000, 0%).
+//   Each window is still an independent run, so the adjustment
+//   applies once per window run: at the first out-of-sample decision
+//   it applies to zero holdings (a zero-quantity record, cash
+//   unchanged), exactly as the single-run contract specifies for a
+//   no-holding adjustment.
+function splitEvent(overrides: Partial<CorporateActionEvidence> = {}): CorporateActionEvidence {
+    return {
+        id: 'evt-ca-1',
+        eventId: 'ca-split-1',
+        instrumentId: 'instrument-1',
+        type: 'split',
+        effectiveAt: '2026-01-03T00:00:00.000Z',
+        availableAt: '2026-01-02T00:00:00.000Z',
+        recordedAt: '2026-01-02T00:00:00.000Z',
+        sourceKind: 'exchange',
+        sourceEvidenceId: 'synthetic-ca-evidence-1',
+        factor: 2,
+        ...overrides
+    };
+}
+
+function dividendEvent(overrides: Partial<CorporateActionEvidence> = {}): CorporateActionEvidence {
+    return {
+        id: 'evt-ca-2',
+        eventId: 'ca-dividend-1',
+        instrumentId: 'instrument-1',
+        type: 'dividend',
+        effectiveAt: '2026-01-03T00:00:00.000Z',
+        availableAt: '2026-01-02T00:00:00.000Z',
+        recordedAt: '2026-01-02T00:00:00.000Z',
+        sourceKind: 'exchange',
+        sourceEvidenceId: 'synthetic-ca-evidence-1',
+        amountPerShareMinorUnits: 500,
+        ...overrides
+    };
+}
+
+function buyHoldStrategy(): SimulationStrategy {
+    const script: Record<string, readonly SimulationOrderIntent[]> = {};
+    for (const offset of [0, 4, 8] as const) {
+        const first = DECISION[offset];
+        if (first !== undefined) {
+            script[first] = [{ instrumentId: 'instrument-1', side: 'buy', quantity: 10 }];
+        }
+    }
+    return scriptedStrategy(script, digest);
+}
+
+function evaluateWithAdjustments(overrides: {
+    events?: readonly CorporateActionEvidence[];
+    adjustments?: CorporateActionAdjustmentPolicies;
+    policy?: 'exclude-affected-periods' | 'require-complete-events' | 'reject-any-action';
+} = {}): WalkForwardEvaluationResult {
+    return runWalkForwardEvaluation({
+        evaluationId: 'eval-1',
+        baseConfiguration: configuration({
+            corporateActionPolicy: overrides.policy ?? 'exclude-affected-periods'
+        }),
+        context: {
+            datasets: [dataset()],
+            universe: universe(),
+            calendar: calendar(),
+            corporateActions: overrides.events ?? []
+        },
+        windows,
+        parameterSets: [{ id: 'params-a', strategy: buyHoldStrategy() }],
+        executionAssumptions: zeroAssumptions,
+        ...(overrides.adjustments !== undefined ? { corporateActionAdjustments: overrides.adjustments } : {})
+    });
+}
+
+describe('walk-forward forwarding of the corporate-action adjustment opt-ins (CORP-007/008)', () => {
+    it('(18) default OFF: no adjustment is applied in any window and the opt-ins are recorded as disabled', () => {
+        const result = evaluateWithAdjustments({ events: [splitEvent(), dividendEvent()] });
+        expect(result.corporateActionAdjustments).toEqual({
+            splitRestatementEnabled: false,
+            dividendCashCreditEnabled: false
+        });
+        expect(result.corporateActionAdjustmentLimitation).toMatch(/both disabled/i);
+        for (const windowResult of result.results) {
+            expect(windowResult.corporateActionAdjustments).toEqual({
+                splitRestatementEnabled: false,
+                dividendCashCreditEnabled: false
+            });
+            expect(windowResult.corporateActionAdjustmentsApplied).toEqual([]);
+        }
+        // Buy-and-hold with no adjustment: in-sample final 1,020,000.
+        expect(result.results[0]?.metrics.finalPortfolioValueMinorUnits).toBe(1_020_000);
+        expect(result.results[0]?.metrics.totalReturn).toBeCloseTo(0.02, 10);
+        // The event excludes the instrument from orders at/after its
+        // effective time, so the out-of-sample windows cannot buy it
+        // and hold only cash.
+        expect(result.results[1]?.metrics.finalPortfolioValueMinorUnits).toBe(1_000_000);
+        expect(result.results[1]?.metrics.totalReturn).toBeCloseTo(0, 10);
+        expect(result.results[2]?.metrics.finalPortfolioValueMinorUnits).toBe(1_000_000);
+        expect(result.results[2]?.metrics.totalReturn).toBeCloseTo(0, 10);
+    });
+
+    it('(19) split opt-in: the in-sample window restates 10 -> 20 shares (+14% vs +2% without it); later windows record the zero-holding restatement once each', () => {
+        const result = evaluateWithAdjustments({
+            events: [splitEvent()],
+            adjustments: { splitRestatement: { enabled: true } }
+        });
+        expect(result.corporateActionAdjustments).toEqual({
+            splitRestatementEnabled: true,
+            dividendCashCreditEnabled: false
+        });
+        expect(result.corporateActionAdjustmentLimitation).toMatch(/caller assumption/i);
+        expect(result.corporateActionAdjustmentLimitation).toMatch(/split restatement is enabled/i);
+
+        const [isResult, oos1, oos2] = result.results;
+        expect(isResult?.windowId).toBe('window-is');
+        expect(isResult?.corporateActionAdjustments.splitRestatementEnabled).toBe(true);
+        expect(isResult?.corporateActionAdjustmentsApplied).toHaveLength(1);
+        expect(isResult?.corporateActionAdjustmentsApplied[0]).toEqual({
+            eventId: 'ca-split-1',
+            instrumentId: 'instrument-1',
+            type: 'split',
+            effectiveAt: '2026-01-03T00:00:00.000Z',
+            appliedAt: DECISION[2],
+            quantityBeforeShares: 10,
+            quantityAfterShares: 20,
+            cashCreditMinorUnits: 0,
+            factor: 2,
+            amountPerShareMinorUnits: null
+        });
+        expect(isResult?.metrics.finalPortfolioValueMinorUnits).toBe(1_140_000);
+        expect(isResult?.metrics.totalReturn).toBeCloseTo(0.14, 10);
+
+        // No event falls in the out-of-sample windows, but the event
+        // stays effective and knowable there: each window is an
+        // independent run, so the restatement applies once per window
+        // run — to zero holdings, since the exclusion rejects the buy
+        // — and the windows hold only cash.
+        expect(oos1?.corporateActionAdjustmentsApplied).toHaveLength(1);
+        expect(oos1?.corporateActionAdjustmentsApplied[0]).toEqual({
+            eventId: 'ca-split-1',
+            instrumentId: 'instrument-1',
+            type: 'split',
+            effectiveAt: '2026-01-03T00:00:00.000Z',
+            appliedAt: DECISION[4],
+            quantityBeforeShares: 0,
+            quantityAfterShares: 0,
+            cashCreditMinorUnits: 0,
+            factor: 2,
+            amountPerShareMinorUnits: null
+        });
+        expect(oos1?.metrics.finalPortfolioValueMinorUnits).toBe(1_000_000);
+        expect(oos1?.metrics.totalReturn).toBeCloseTo(0, 10);
+        expect(oos2?.corporateActionAdjustmentsApplied).toHaveLength(1);
+        expect(oos2?.corporateActionAdjustmentsApplied[0]?.appliedAt).toBe(DECISION[8]);
+        expect(oos2?.corporateActionAdjustmentsApplied[0]?.quantityBeforeShares).toBe(0);
+        expect(oos2?.metrics.finalPortfolioValueMinorUnits).toBe(1_000_000);
+        expect(oos2?.metrics.totalReturn).toBeCloseTo(0, 10);
+
+        // The opt-in changes the evaluation digest: the recorded
+        // definition now includes the adjustment configuration.
+        const withoutOptIn = evaluateWithAdjustments({ events: [splitEvent()] });
+        expect(result.evaluationDigest).not.toBe(withoutOptIn.evaluationDigest);
+        expect(isResult?.configurationDigest).not.toBe(withoutOptIn.results[0]?.configurationDigest);
+    });
+
+    it('(20) dividend opt-in: the in-sample window credits 5,000 paise (+2.5% vs +2% without it)', () => {
+        const result = evaluateWithAdjustments({
+            events: [dividendEvent()],
+            adjustments: { dividendCashCredit: { enabled: true } }
+        });
+        expect(result.corporateActionAdjustments).toEqual({
+            splitRestatementEnabled: false,
+            dividendCashCreditEnabled: true
+        });
+        const isResult = result.results[0];
+        expect(isResult?.corporateActionAdjustmentsApplied).toHaveLength(1);
+        expect(isResult?.corporateActionAdjustmentsApplied[0]).toEqual({
+            eventId: 'ca-dividend-1',
+            instrumentId: 'instrument-1',
+            type: 'dividend',
+            effectiveAt: '2026-01-03T00:00:00.000Z',
+            appliedAt: DECISION[2],
+            quantityBeforeShares: 10,
+            quantityAfterShares: 10,
+            cashCreditMinorUnits: 5000,
+            factor: null,
+            amountPerShareMinorUnits: 500
+        });
+        expect(isResult?.metrics.finalCashMinorUnits).toBe(905_000);
+        expect(isResult?.metrics.finalPortfolioValueMinorUnits).toBe(1_025_000);
+        expect(isResult?.metrics.totalReturn).toBeCloseTo(0.025, 10);
+        // Later windows record the zero-holding dividend once each
+        // (no cash is credited on zero holdings) and hold only cash,
+        // because the exclusion rejects their buys.
+        expect(result.results[1]?.corporateActionAdjustmentsApplied).toHaveLength(1);
+        expect(result.results[1]?.corporateActionAdjustmentsApplied[0]?.appliedAt).toBe(DECISION[4]);
+        expect(result.results[1]?.corporateActionAdjustmentsApplied[0]?.cashCreditMinorUnits).toBe(0);
+        expect(result.results[1]?.metrics.finalPortfolioValueMinorUnits).toBe(1_000_000);
+        expect(result.results[2]?.corporateActionAdjustmentsApplied).toHaveLength(1);
+        expect(result.results[2]?.corporateActionAdjustmentsApplied[0]?.appliedAt).toBe(DECISION[8]);
+        expect(result.results[2]?.metrics.finalPortfolioValueMinorUnits).toBe(1_000_000);
+    });
+
+    it('(21) per-window applied records match a standalone runSimulation of that window with the same opt-ins', () => {
+        const result = evaluateWithAdjustments({
+            events: [splitEvent()],
+            adjustments: { splitRestatement: { enabled: true } }
+        });
+        const standalone = runSimulation({
+            configuration: configuration({
+                id: 'run-1::window-is::params-a',
+                startAt: windows[0]?.startAt as string,
+                endAt: windows[0]?.endAt as string,
+                corporateActionPolicy: 'exclude-affected-periods'
+            }),
+            context: {
+                datasets: [dataset()],
+                universe: universe(),
+                calendar: calendar(),
+                corporateActions: [splitEvent()]
+            },
+            decisionTimes: windows[0]?.decisionTimes ?? [],
+            strategy: buyHoldStrategy(),
+            executionAssumptions: zeroAssumptions,
+            corporateActionAdjustments: { splitRestatement: { enabled: true } }
+        });
+        expect(result.results[0]?.runId).toBe(standalone.runId);
+        expect(result.results[0]?.corporateActionAdjustmentsApplied)
+            .toEqual([...standalone.corporateActionAdjustmentsApplied]);
+        expect(result.results[0]?.metrics.finalPortfolioValueMinorUnits)
+            .toBe(standalone.metrics.finalPortfolioValueMinorUnits);
+    });
+
+    it('(22) an opt-in enabled under reject-any-action rejects the whole evaluation before any window runs', () => {
+        expect(() => evaluateWithAdjustments({
+            events: [splitEvent()],
+            adjustments: { splitRestatement: { enabled: true } },
+            policy: 'reject-any-action'
+        })).toThrow(/reject-any-action/i);
+        expect(() => evaluateWithAdjustments({
+            events: [dividendEvent()],
+            adjustments: { dividendCashCredit: { enabled: true } },
+            policy: 'reject-any-action'
+        })).toThrow(/reject-any-action/i);
+    });
+
+    it('(23) an unknown adjustment field rejects the evaluation before any window runs', () => {
+        expect(() => evaluateWithAdjustments({
+            events: [splitEvent()],
+            adjustments: {
+                splitRestatement: { enabled: true },
+                unknown: true
+            } as unknown as CorporateActionAdjustmentPolicies
+        })).toThrow(/unknown field/i);
     });
 });
