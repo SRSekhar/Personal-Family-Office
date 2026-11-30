@@ -1,4 +1,5 @@
-import type { BacktestBarObservation, BacktestDataset, IsoTimestamp } from './contracts.js';
+import type { BacktestBarObservation, BacktestDataset, BacktestTradingCalendar, CorporateActionEvidence, IsoTimestamp } from './contracts.js';
+import { findDatasetAdjustmentConflicts } from './corporate-action-validation.js';
 import { validateBacktestDataset } from './validation.js';
 
 /**
@@ -40,6 +41,35 @@ import { validateBacktestDataset } from './validation.js';
  * claims `complete` coverage and a warning otherwise — the claim, not
  * the gap alone, decides the severity.
  *
+ * Two optional cross-checks are available through
+ * `MarketDataValidationOptions` and run only when the caller supplies
+ * the context — nothing is inferred when it is absent:
+ * - `corporateActions`: each supplied event is checked against the
+ *   dataset's declared `adjustmentBasis` (see
+ *   `findDatasetAdjustmentConflicts` in
+ *   `./corporate-action-validation.ts`): an in-window split event
+ *   against `unadjusted` prices is `adjustment-ambiguity` (prices
+ *   before and after the split are not comparable and no restatement
+ *   is applied), and an event already reflected in the prices
+ *   (`split-adjusted` + split, `total-return-adjusted` + split or
+ *   dividend) is `double-counting` (CORP-005). Without supplied
+ *   evidence no adjustment claim is made — absent evidence cannot be
+ *   detected.
+ * - `calendar`: the dataset's expected schedule is checked against
+ *   the supplied trading calendar's explicit schedule (sessions the
+ *   dataset expects but the calendar does not list, calendar sessions
+ *   inside the dataset window the dataset does not expect, and
+ *   exchange/interval/timezone disagreement are all
+ *   `calendar-mismatch` defects). The calendar never supplies a
+ *   session the dataset lacks — a gap stays a gap.
+ *
+ * Conflicting duplicates are distinguished from identical ones: a
+ * session observed more than once with the same values is a
+ * `duplicate-session` defect; a repeat whose OHLC, volume or window
+ * differs from the first observation of that session is additionally
+ * a `conflicting-duplicate` defect, because no repeat can be chosen
+ * as the true value without guessing.
+ *
  * The reference time for future-dated checks defaults to the current
  * wall-clock time. Callers that need a deterministic report (tests,
  * replays, audits) must pass an explicit `asOf`; the default is a
@@ -50,6 +80,7 @@ export type MarketDataDefectCode =
     | 'malformed-dataset'
     | 'contract-violation'
     | 'duplicate-session'
+    | 'conflicting-duplicate'
     | 'missing-session'
     | 'unexpected-session'
     | 'invalid-ohlc'
@@ -59,6 +90,9 @@ export type MarketDataDefectCode =
     | 'currency-mismatch'
     | 'interval-mismatch'
     | 'adjustment-basis-mismatch'
+    | 'adjustment-ambiguity'
+    | 'double-counting'
+    | 'calendar-mismatch'
     | 'timezone-mismatch'
     | 'future-dated-data'
     | 'incomplete-coverage'
@@ -85,6 +119,8 @@ export interface MarketDataDefect {
     readonly barEndAt?: IsoTimestamp;
     /** Expected session end the defect concerns, for missing/duplicate sessions. */
     readonly expectedSessionEndAt?: IsoTimestamp;
+    /** Corporate-action effective time the defect concerns, for adjustment defects. */
+    readonly effectiveAt?: IsoTimestamp;
     readonly detail?: string;
 }
 
@@ -94,6 +130,17 @@ export interface MarketDataValidationOptions {
      * ISO-8601 timestamp when supplied; defaults to now.
      */
     readonly asOf?: IsoTimestamp;
+    /**
+     * Corporate-action evidence to check against the dataset's
+     * declared adjustment basis. Absent means no adjustment claim is
+     * checked — absent evidence cannot be detected.
+     */
+    readonly corporateActions?: readonly CorporateActionEvidence[];
+    /**
+     * Trading calendar to check the dataset's expected schedule
+     * against. Absent means no calendar cross-check runs.
+     */
+    readonly calendar?: BacktestTradingCalendar;
 }
 
 export interface MarketDataValidationReport {
@@ -149,8 +196,9 @@ function resolveAsOf(options: MarketDataValidationOptions | undefined): string {
 /**
  * Validates one imported historical dataset and reports every defect
  * found. Never throws for defective data — defects are returned in the
- * report. It throws only for a malformed `options.asOf`. It never
- * synthesizes, fills or alters any price or session.
+ * report. It throws only for malformed options (`asOf`,
+ * `corporateActions` or `calendar`). It never synthesizes, fills or
+ * alters any price or session.
  */
 export function validateHistoricalDataset(
     dataset: BacktestDataset,
@@ -335,6 +383,8 @@ export function validateHistoricalDataset(
     const unexpectedSessions: string[] = [];
     const seenEndAtCounts = new Map<string, number>();
     const seenBarKeys = new Set<string>();
+    const firstBarByEndAt = new Map<string, BacktestBarObservation>();
+    const conflictingDuplicateSessions = new Set<string>();
     let previousStartAt: string | undefined;
 
     for (const bar of bars ?? []) {
@@ -359,6 +409,26 @@ export function validateHistoricalDataset(
             }
             // A third or later repeat of the same session adds no
             // further defect: one defect per duplicated session.
+            // A repeat whose values differ from the first observation
+            // of the session is additionally a conflicting duplicate:
+            // no repeat can be chosen as the true value without
+            // guessing, so the conflict is reported, never resolved.
+            const firstBar = firstBarByEndAt.get(bar.endAt);
+            if (firstBar === undefined) {
+                firstBarByEndAt.set(bar.endAt, bar);
+            } else if (count >= 2 && !conflictingDuplicateSessions.has(bar.endAt)
+                && (bar.open !== firstBar.open || bar.high !== firstBar.high || bar.low !== firstBar.low
+                    || bar.close !== firstBar.close || bar.volume !== firstBar.volume
+                    || bar.adjustmentBasis !== firstBar.adjustmentBasis || bar.currency !== firstBar.currency
+                    || bar.instrumentId !== firstBar.instrumentId || bar.startAt !== firstBar.startAt)) {
+                conflictingDuplicateSessions.add(bar.endAt);
+                defects.push(defect(
+                    'conflicting-duplicate',
+                    'error',
+                    `Session ending ${bar.endAt} is observed more than once with differing values (first close ${String(firstBar.close)}, repeat close ${String(bar.close)}); conflicting duplicates have no principled winner and are reported, never resolved by choosing first or last.`,
+                    { ...barExtra, expectedSessionEndAt: bar.endAt }
+                ));
+            }
             observedEndAt.add(bar.endAt);
             if (expected.length > 0 && !expected.includes(bar.endAt)) {
                 unexpectedSessions.push(bar.endAt);
@@ -573,6 +643,138 @@ export function validateHistoricalDataset(
             `Dataset claims complete coverage but observes ${String(bars.length)} bar(s) for ${String(expected.length)} expected session(s); ${String(missingSessions.length)} session(s) are missing and ${String(unexpectedSessions.length)} unexpected.`,
             { instrumentId }
         ));
+    }
+
+    // Adjustment cross-check against supplied corporate-action
+    // evidence (see the module header): an in-window split against
+    // unadjusted prices is ambiguous, and an event already reflected
+    // in adjusted prices is double counting. Without supplied
+    // evidence no adjustment claim is checked.
+    if (options?.corporateActions !== undefined) {
+        if (!Array.isArray(options.corporateActions)) {
+            throw new RangeError('Market-data validation corporateActions must be an array when supplied.');
+        }
+        for (const conflict of findDatasetAdjustmentConflicts([dataset], options.corporateActions)) {
+            if (conflict.kind === 'unadjusted-split') {
+                defects.push(defect(
+                    'adjustment-ambiguity',
+                    'error',
+                    `Dataset ${conflict.datasetId} uses unadjusted prices and a split event for ${conflict.instrumentId} (event ${conflict.eventId}, effective ${conflict.effectiveAt}) falls inside its coverage; prices before and after the split are not comparable and no restatement is applied, so the series cannot be read as one continuous price history.`,
+                    { instrumentId: conflict.instrumentId, effectiveAt: conflict.effectiveAt }
+                ));
+            } else {
+                const basis = conflict.kind === 'split-adjusted-split' ? 'split-adjusted' : 'total-return-adjusted';
+                defects.push(defect(
+                    'double-counting',
+                    'error',
+                    `Dataset ${conflict.datasetId} uses ${basis} prices and a ${conflict.eventType} event for ${conflict.instrumentId} (event ${conflict.eventId}, effective ${conflict.effectiveAt}) is supplied separately for the same window; the same action represented in adjusted prices and as an event is rejected as double counting (CORP-005).`,
+                    { instrumentId: conflict.instrumentId, effectiveAt: conflict.effectiveAt }
+                ));
+            }
+        }
+    }
+
+    // Calendar cross-check against a supplied trading calendar. The
+    // calendar's explicit schedule is the authority for which sessions
+    // exist; a dataset schedule that disagrees with it is reported,
+    // never relabelled to fit, and the calendar never supplies a
+    // session the dataset lacks.
+    if (options?.calendar !== undefined) {
+        const calendar: unknown = options.calendar;
+        if (calendar === null || typeof calendar !== 'object') {
+            throw new RangeError('Market-data validation calendar must be an object when supplied.');
+        }
+        const calendarRecord = calendar as Partial<BacktestTradingCalendar>;
+        const calendarExpectedRaw: unknown = calendarRecord.coverage?.expectedBarEndAt;
+        const calendarExpected: string[] = [];
+        let calendarScheduleUsable = true;
+        if (!Array.isArray(calendarExpectedRaw) || calendarExpectedRaw.length === 0) {
+            calendarScheduleUsable = false;
+            defects.push(defect(
+                'calendar-mismatch',
+                'error',
+                'Supplied trading calendar has no explicit expected bar schedule; the dataset schedule cannot be cross-checked and no schedule was inferred.',
+                { instrumentId }
+            ));
+        } else {
+            for (let index = 0; index < calendarExpectedRaw.length; index += 1) {
+                const timestamp = calendarExpectedRaw[index] as string;
+                if (!isCanonicalTimestamp(timestamp)) {
+                    calendarScheduleUsable = false;
+                    defects.push(defect(
+                        'calendar-mismatch',
+                        'error',
+                        `Trading calendar expected session ${String(index)} is not a canonical UTC ISO-8601 timestamp.`,
+                        { instrumentId }
+                    ));
+                    continue;
+                }
+                const previous = index > 0 ? (calendarExpectedRaw[index - 1] as string) : undefined;
+                if (previous !== undefined && isCanonicalTimestamp(previous) && timestamp <= previous) {
+                    calendarScheduleUsable = false;
+                    defects.push(defect(
+                        'calendar-mismatch',
+                        'error',
+                        `Trading calendar expected sessions must be strictly increasing; ${timestamp} does not follow ${previous}.`,
+                        { instrumentId, expectedSessionEndAt: timestamp }
+                    ));
+                }
+                calendarExpected.push(timestamp);
+            }
+        }
+        if (calendarRecord.interval !== undefined && candidate.interval !== undefined
+            && calendarRecord.interval !== candidate.interval) {
+            defects.push(defect(
+                'calendar-mismatch',
+                'error',
+                `Trading calendar interval ${calendarRecord.interval} does not match dataset interval ${candidate.interval}.`,
+                { instrumentId }
+            ));
+        }
+        if (calendarRecord.marketTimeZone !== undefined && candidate.marketTimeZone !== undefined
+            && calendarRecord.marketTimeZone !== candidate.marketTimeZone) {
+            defects.push(defect(
+                'calendar-mismatch',
+                'error',
+                `Trading calendar market timezone ${calendarRecord.marketTimeZone} does not match dataset timezone ${candidate.marketTimeZone}.`,
+                { instrumentId }
+            ));
+        }
+        if (typeof calendarRecord.exchange === 'string' && typeof candidate.instrument?.exchange === 'string'
+            && calendarRecord.exchange !== candidate.instrument.exchange) {
+            defects.push(defect(
+                'calendar-mismatch',
+                'error',
+                `Trading calendar exchange ${calendarRecord.exchange} does not match dataset instrument exchange ${candidate.instrument.exchange}.`,
+                { instrumentId }
+            ));
+        }
+        if (calendarScheduleUsable) {
+            const calendarSet = new Set(calendarExpected);
+            for (const timestamp of expected) {
+                if (!calendarSet.has(timestamp)) {
+                    defects.push(defect(
+                        'calendar-mismatch',
+                        'error',
+                        `Expected session ending ${timestamp} is on the dataset schedule but not on the supplied trading calendar; the session was not relabelled to fit the calendar.`,
+                        { instrumentId, expectedSessionEndAt: timestamp }
+                    ));
+                }
+            }
+            if (coverage !== undefined && isCanonicalTimestamp(coverage.startAt) && isCanonicalTimestamp(coverage.endAt)) {
+                const expectedSet = new Set(expected);
+                for (const timestamp of calendarExpected) {
+                    if (timestamp >= coverage.startAt && timestamp <= coverage.endAt && !expectedSet.has(timestamp)) {
+                        defects.push(defect(
+                            'calendar-mismatch',
+                            'error',
+                            `Trading calendar session ending ${timestamp} falls inside the dataset coverage window but is not on the dataset schedule; the calendar never supplies a session the dataset lacks.`,
+                            { instrumentId, expectedSessionEndAt: timestamp }
+                        ));
+                    }
+                }
+            }
+        }
     }
 
     const errorCount = defects.filter((item) => item.severity === 'error').length;

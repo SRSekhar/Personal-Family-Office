@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { Currency } from '@pfo/models';
-import type { BacktestDataset } from '../src/contracts.js';
+import type { BacktestDataset, BacktestTradingCalendar, CorporateActionEvidence } from '../src/contracts.js';
 import {
     validateDatasetSetConsistency,
     validateHistoricalDataset
@@ -295,5 +295,143 @@ describe('historical-data validation hardening', () => {
         ]);
         expect(intervalMixed.valid).toBe(false);
         expect(intervalMixed.defects.map((item) => item.code)).toContain('cross-dataset-mismatch');
+    });
+});
+
+describe('historical-data validation: adjustment and calendar cross-checks', () => {
+    function makeSplitEvent(overrides?: Partial<CorporateActionEvidence>): CorporateActionEvidence {
+        return {
+            id: 'evidence-1',
+            eventId: 'event-1',
+            instrumentId: 'instrument-1',
+            type: 'split',
+            effectiveAt: '2026-01-02T10:00:00.000Z',
+            availableAt: '2026-01-01T10:00:00.000Z',
+            recordedAt: '2026-01-01T11:00:00.000Z',
+            sourceKind: 'exchange',
+            sourceEvidenceId: 'synthetic-evidence-1',
+            factor: 2,
+            ...overrides
+        };
+    }
+
+    function makeCalendar(overrides?: Partial<BacktestTradingCalendar>): BacktestTradingCalendar {
+        return {
+            id: 'calendar-1',
+            version: 1,
+            exchange: 'NSE',
+            interval: '1d',
+            marketTimeZone: 'Asia/Kolkata',
+            sourceName: 'Synthetic fixture',
+            sourceEvidenceId: 'synthetic-evidence-1',
+            recordedAt: '2026-01-02T12:00:00.000Z',
+            coverage: {
+                startAt: '2025-12-31T00:00:00.000Z',
+                endAt: '2026-01-02T23:59:59.000Z',
+                expectedBarEndAt: ['2026-01-01T10:00:00.000Z', '2026-01-02T10:00:00.000Z']
+            },
+            ...overrides
+        };
+    }
+
+    it('distinguishes conflicting duplicates from identical duplicates', () => {
+        const dataset = makeDataset();
+        const firstBar = dataset.bars[0];
+        if (!firstBar) {
+            throw new Error('Fixture requires a first bar.');
+        }
+        const conflicting = validateHistoricalDataset(
+            { ...dataset, bars: [{ ...firstBar, close: 999 }, firstBar, dataset.bars[1] as never] }, { asOf: AS_OF }
+        );
+        expect(codes(conflicting)).toContain('duplicate-session');
+        expect(codes(conflicting)).toContain('conflicting-duplicate');
+        expect(conflicting.defects.find((item) => item.code === 'conflicting-duplicate')?.message).toMatch(/no principled winner/iu);
+        const identical = validateHistoricalDataset(
+            { ...dataset, bars: [firstBar, firstBar, dataset.bars[1] as never] }, { asOf: AS_OF }
+        );
+        expect(codes(identical)).toContain('duplicate-session');
+        expect(codes(identical)).not.toContain('conflicting-duplicate');
+    });
+
+    it('flags an in-window split against unadjusted prices as adjustment ambiguity', () => {
+        const dataset = makeDataset();
+        const report = validateHistoricalDataset(dataset, { asOf: AS_OF, corporateActions: [makeSplitEvent()] });
+        expect(report.valid).toBe(false);
+        expect(codes(report)).toContain('adjustment-ambiguity');
+        expect(report.defects.find((item) => item.code === 'adjustment-ambiguity')?.message).toMatch(/not comparable/iu);
+        // Without supplied evidence no adjustment claim is checked.
+        expect(codes(validateHistoricalDataset(dataset, { asOf: AS_OF }))).not.toContain('adjustment-ambiguity');
+        // A split effective outside the dataset coverage is not in-window.
+        const outside = validateHistoricalDataset(dataset, {
+            asOf: AS_OF,
+            corporateActions: [makeSplitEvent({ effectiveAt: '2026-01-05T10:00:00.000Z' })]
+        });
+        expect(codes(outside)).not.toContain('adjustment-ambiguity');
+    });
+
+    it('flags an event already reflected in adjusted prices as double counting', () => {
+        const dataset = makeDataset({ adjustmentBasis: 'split-adjusted' });
+        const report = validateHistoricalDataset(dataset, { asOf: AS_OF, corporateActions: [makeSplitEvent()] });
+        expect(codes(report)).toContain('double-counting');
+        expect(report.defects.find((item) => item.code === 'double-counting')?.message).toMatch(/CORP-005/iu);
+    });
+
+    it('accepts a dataset whose schedule matches the supplied calendar', () => {
+        const report = validateHistoricalDataset(makeDataset(), { asOf: AS_OF, calendar: makeCalendar() });
+        expect(report.valid).toBe(true);
+        expect(codes(report)).not.toContain('calendar-mismatch');
+    });
+
+    it('detects dataset sessions the calendar does not list and calendar sessions the dataset omits', () => {
+        const dataset = makeDataset();
+        const calendarMissing = validateHistoricalDataset(dataset, {
+            asOf: AS_OF,
+            calendar: makeCalendar({
+                coverage: {
+                    startAt: '2025-12-31T00:00:00.000Z',
+                    endAt: '2026-01-02T23:59:59.000Z',
+                    expectedBarEndAt: ['2026-01-01T10:00:00.000Z']
+                }
+            })
+        });
+        expect(codes(calendarMissing)).toContain('calendar-mismatch');
+        expect(calendarMissing.defects.find((item) => item.code === 'calendar-mismatch')?.expectedSessionEndAt)
+            .toBe('2026-01-02T10:00:00.000Z');
+        const datasetMissing = validateHistoricalDataset(dataset, {
+            asOf: AS_OF,
+            calendar: makeCalendar({
+                coverage: {
+                    startAt: '2025-12-31T00:00:00.000Z',
+                    endAt: '2026-01-02T23:59:59.000Z',
+                    expectedBarEndAt: ['2026-01-01T10:00:00.000Z', '2026-01-02T10:00:00.000Z', '2026-01-02T15:00:00.000Z']
+                }
+            })
+        });
+        expect(codes(datasetMissing)).toContain('calendar-mismatch');
+        expect(datasetMissing.defects.find((item) => item.code === 'calendar-mismatch')?.expectedSessionEndAt)
+            .toBe('2026-01-02T15:00:00.000Z');
+    });
+
+    it('detects calendar interval, timezone and exchange disagreement', () => {
+        const dataset = makeDataset();
+        expect(codes(validateHistoricalDataset(dataset, {
+            asOf: AS_OF, calendar: makeCalendar({ interval: '1h' })
+        }))).toContain('calendar-mismatch');
+        expect(codes(validateHistoricalDataset(dataset, {
+            asOf: AS_OF, calendar: makeCalendar({ marketTimeZone: 'UTC' })
+        }))).toContain('calendar-mismatch');
+        expect(codes(validateHistoricalDataset(dataset, {
+            asOf: AS_OF, calendar: makeCalendar({ exchange: 'BSE' })
+        }))).toContain('calendar-mismatch');
+    });
+
+    it('rejects malformed cross-check options', () => {
+        const dataset = makeDataset();
+        expect(() => validateHistoricalDataset(dataset, {
+            asOf: AS_OF, corporateActions: 'not-an-array' as unknown as readonly CorporateActionEvidence[]
+        })).toThrow(/must be an array/i);
+        expect(() => validateHistoricalDataset(dataset, {
+            asOf: AS_OF, calendar: null as unknown as BacktestTradingCalendar
+        })).toThrow(/must be an object/i);
     });
 });
