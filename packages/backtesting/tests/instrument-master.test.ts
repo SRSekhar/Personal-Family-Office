@@ -205,3 +205,36 @@ describe('instrument-master registry', () => {
         expect(checkDatasetInstrument(noSymbolDataset, master).mismatches).toEqual([]);
     });
 });
+
+describe('instrument-master registry immutability', () => {
+    it('freezes registered entries: later caller mutation cannot rewrite the registry', () => {
+        const entry = makeEntry();
+        const master = createInstrumentMaster([entry]);
+        const mutableEntry = entry as unknown as { name: string; lotSize: number; tickSizeMinorUnits: number };
+        mutableEntry.name = 'Rewritten after registration';
+        mutableEntry.lotSize = 1;
+        mutableEntry.tickSizeMinorUnits = 1;
+        expect(master.get('instrument-1')?.name).toBe('Synthetic Instrument');
+        expect(master.get('instrument-1')?.lotSize).toBe(100);
+        expect(master.get('instrument-1')?.tickSizeMinorUnits).toBe(5);
+        expect(resolveQuantityReferences(master, 'instrument-1').lotSize).toBe(100);
+        expect(Object.isFrozen(master.get('instrument-1'))).toBe(true);
+        expect(() => {
+            (master.get('instrument-1') as unknown as { name: string }).name = 'Mutated through the registry';
+        }).toThrow();
+        expect(master.get('instrument-1')?.name).toBe('Synthetic Instrument');
+    });
+
+    it('reports a non-object dataset instrument as unknown instead of throwing', () => {
+        const master = createInstrumentMaster([makeEntry()]);
+        const dataset = makeDataset();
+        const check = checkDatasetInstrument(
+            { ...dataset, instrument: null } as unknown as BacktestDataset,
+            master
+        );
+        expect(check.known).toBe(false);
+        expect(check.instrumentId).toBe('unknown');
+        expect(check.mismatches).toHaveLength(1);
+        expect(check.mismatches[0]).toMatch(/not an object/iu);
+    });
+});

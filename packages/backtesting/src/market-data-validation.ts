@@ -174,6 +174,17 @@ function isCanonicalTimestamp(value: unknown): value is string {
         && new Date(value).toISOString() === value;
 }
 
+/**
+ * True for a non-null, non-array object. Used for nested dataset
+ * fields (`coverage`, `instrument`) that arrive as untrusted import
+ * data: `typeof null === 'object'`, so a plain `typeof` check would
+ * admit `null` and the next property read would throw, breaking this
+ * module's never-throws-for-defective-data contract.
+ */
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 function defect(
     code: MarketDataDefectCode,
     severity: MarketDataDefectSeverity,
@@ -267,7 +278,12 @@ export function validateHistoricalDataset(
         ));
     }
 
-    const coverage = candidate.coverage;
+    // A non-object coverage value (notably `null`, which `typeof`
+    // reports as `'object'`) is malformed data, not a missing window:
+    // it is reported as a defect and treated as absent below, so no
+    // later `coverage.startAt` read can throw on it.
+    const coverage = isRecord(candidate.coverage) ? candidate.coverage : undefined;
+    const coverageMalformed = candidate.coverage !== undefined && coverage === undefined;
     const rawExpected: unknown = coverage !== undefined ? coverage.expectedBarEndAt : undefined;
     const expectedRaw = Array.isArray(rawExpected) ? (rawExpected as string[]) : undefined;
     const expected: string[] = [];
@@ -364,7 +380,9 @@ export function validateHistoricalDataset(
         defects.push(defect(
             'invalid-coverage-window',
             'error',
-            'Dataset has no coverage window.',
+            coverageMalformed
+                ? 'Dataset coverage is not an object; no coverage window could be checked and none was inferred.'
+                : 'Dataset has no coverage window.',
             { instrumentId }
         ));
     }
@@ -526,8 +544,12 @@ export function validateHistoricalDataset(
         }
 
         // Instrument / currency / interval / adjustment / timezone
-        // mismatch: every bar must match its dataset.
-        if (candidate.instrument !== undefined) {
+        // mismatch: every bar must match its dataset. A non-object
+        // instrument (notably `null`) is defective data, not a match
+        // target: the contract-violation defect above already reports
+        // it, and the mismatch checks are skipped rather than throwing
+        // on a property read of `null`.
+        if (isRecord(candidate.instrument)) {
             if (bar.instrumentId !== candidate.instrument.instrumentId) {
                 defects.push(defect(
                     'instrument-mismatch',
@@ -856,7 +878,7 @@ export function validateDatasetSetConsistency(
         }
         if (
             candidate.instrument === undefined
-            || typeof candidate.instrument !== 'object'
+            || !isRecord(candidate.instrument)
         ) {
             defects.push(defect(
                 'malformed-dataset',
