@@ -152,6 +152,39 @@ describe('detectDuplicateInvestmentTransactions', () => {
         expect(detectDuplicateInvestmentTransactions([first, second])).toHaveLength(0);
     });
 
+    it('flags a reference that differs only by case as a suspected near-duplicate', () => {
+        const first = purchase('tx-1', { externalReference: 'BROKER-REF-7' });
+        const second = purchase('tx-2', { externalReference: 'broker-ref-7' });
+        const groups = detectDuplicateInvestmentTransactions([first, second]);
+
+        expect(groups).toHaveLength(1);
+        expect(groups[0]?.classification).toBe('suspected-near-duplicate');
+        expect(groups[0]?.transactionIds).toEqual(['tx-1', 'tx-2']);
+        expect(groups[0]?.reason).toMatch(/differ only by case/);
+        expect(groups[0]?.reason).toContain('"BROKER-REF-7"');
+        expect(groups[0]?.reason).toContain('"broker-ref-7"');
+    });
+
+    it('flags a reference that differs only by surrounding whitespace as a suspected near-duplicate', () => {
+        // InvestmentTransaction trims the reference, so this reaches the
+        // detector through a case variant combined with a fresh id; the
+        // whitespace-only variant is covered by the normalized
+        // fingerprint, which trims before comparing.
+        const first = purchase('tx-1', { externalReference: 'BROKER-REF-7' });
+        const second = purchase('tx-2', { externalReference: ' Broker-Ref-7 ' });
+        const groups = detectDuplicateInvestmentTransactions([first, second]);
+
+        expect(groups).toHaveLength(1);
+        expect(groups[0]?.classification).toBe('suspected-near-duplicate');
+    });
+
+    it('reports identical-fields twins as identical-fields, never also as near-duplicates', () => {
+        const groups = detectDuplicateInvestmentTransactions([purchase('tx-1'), purchase('tx-2')]);
+
+        expect(groups).toHaveLength(1);
+        expect(groups[0]?.classification).toBe('suspected-identical-fields');
+    });
+
     it('is deterministic regardless of input order', () => {
         const transactions = [purchase('tx-1'), purchase('tx-2'), purchase('tx-3')];
         const forward = detectDuplicateInvestmentTransactions(transactions);
@@ -211,9 +244,7 @@ describe('InvestmentLedger', () => {
 
         expect(ledger.size).toBe(2);
         expect(() =>
-            ledger.append(
-                purchase('tx-3', { accountId: 'A\nB', externalReference: 'C' }),
-            ),
+            ledger.append(purchase('tx-3', { accountId: 'A\nB', externalReference: 'C' })),
         ).toThrow('already contains external reference "C" for account "A\nB"');
     });
 
@@ -387,6 +418,47 @@ describe('importInvestmentTransactions', () => {
         expect(result.rejected[0]?.classification).toBe('invalid-transaction');
         expect(result.rejected[0]?.index).toBe(0);
         expect(result.rejected[0]?.reason).toMatch(/Purchase cash amount must be negative/);
+    });
+
+    it('rejects a case-variant external reference as a suspected near-duplicate by default', () => {
+        const existing = InvestmentLedger.empty().append(
+            purchase('tx-1', { externalReference: 'BROKER-REF-7' }),
+        );
+        const result = importInvestmentTransactions(
+            existing,
+            [candidate('tx-2', { externalReference: 'broker-ref-7' })],
+            options,
+        );
+
+        expect(result.accepted).toHaveLength(0);
+        expect(result.rejected).toHaveLength(1);
+        expect(result.rejected[0]?.classification).toBe('suspected-near-duplicate');
+        expect(result.suspected[0]?.disposition).toBe('rejected');
+        expect(result.ledger.size).toBe(1);
+    });
+
+    it('accepts a near-duplicate only with the reviewed override, and rejects it within a batch', () => {
+        const withinBatch = importInvestmentTransactions(
+            InvestmentLedger.empty(),
+            [
+                candidate('tx-1', { externalReference: 'BROKER-REF-7' }),
+                candidate('tx-2', { externalReference: 'broker-ref-7' }),
+            ],
+            options,
+        );
+        expect(withinBatch.accepted).toHaveLength(1);
+        expect(withinBatch.rejected[0]?.classification).toBe('suspected-near-duplicate');
+
+        const reviewed = importInvestmentTransactions(
+            InvestmentLedger.empty(),
+            [
+                candidate('tx-1', { externalReference: 'BROKER-REF-7' }),
+                candidate('tx-2', { externalReference: 'broker-ref-7' }),
+            ],
+            { ...options, allowSuspectedDuplicates: true, reviewedBy: 'ledger-reviewer' },
+        );
+        expect(reviewed.acceptedWithReview).toHaveLength(1);
+        expect(reviewed.ledger.size).toBe(2);
     });
 
     it('requires a source name and a valid import timestamp', () => {

@@ -405,9 +405,7 @@ export function createInvestmentLedgerReconciliationReport(
     }
     const sortedCashKeys = [...new Set([...cashKeysInScope, ...usableCash.keys()])].sort();
     for (const key of sortedCashKeys) {
-        const separator = key.indexOf('\n');
-        const accountId = key.slice(0, separator);
-        const currencyText = key.slice(separator + 1);
+        const { accountId, currency: currencyText } = parseCashKey(key);
         if (!isCurrencyText(currencyText)) {
             throw new RangeError(
                 `Ledger reconciliation cash key has an unsupported currency "${currencyText}".`,
@@ -512,9 +510,7 @@ export function createInvestmentLedgerReconciliationReport(
         );
         const allKeys = [...new Set([...positionByKey.keys(), ...usableHoldings.keys()])].sort();
         for (const key of allKeys) {
-            const separator = key.indexOf('\n');
-            const accountId = key.slice(0, separator);
-            const instrumentId = key.slice(separator + 1);
+            const { accountId, instrumentId } = parseHoldingKey(key);
             const position = positionByKey.get(key);
             const expected = usableHoldings.get(key);
             if (position !== undefined && expected === undefined) {
@@ -1225,12 +1221,45 @@ function findOversoldTransactions(
     return oversold;
 }
 
+/**
+ * Unambiguous composite keys. A separator join (for example
+ * `${accountId}\n${instrumentId}`) is ambiguous: account "A" with
+ * instrument "B\nC" collides with account "A\nB" and instrument "C"
+ * (the F1 composite-key collision class). A JSON array encoding cannot
+ * collide; the `parse*Key` helpers are its exact inverses.
+ */
 function holdingKey(accountId: string, instrumentId: string): string {
-    return `${accountId}\n${instrumentId}`;
+    return JSON.stringify([accountId, instrumentId]);
+}
+
+function parseHoldingKey(key: string): { accountId: string; instrumentId: string } {
+    const parsed: unknown = JSON.parse(key);
+    if (
+        !Array.isArray(parsed) ||
+        parsed.length !== 2 ||
+        typeof parsed[0] !== 'string' ||
+        typeof parsed[1] !== 'string'
+    ) {
+        throw new RangeError('Invalid ledger reconciliation holding key.');
+    }
+    return { accountId: parsed[0], instrumentId: parsed[1] };
 }
 
 function cashKey(accountId: string, currency: Currency): string {
-    return `${accountId}\n${currency}`;
+    return JSON.stringify([accountId, currency]);
+}
+
+function parseCashKey(key: string): { accountId: string; currency: string } {
+    const parsed: unknown = JSON.parse(key);
+    if (
+        !Array.isArray(parsed) ||
+        parsed.length !== 2 ||
+        typeof parsed[0] !== 'string' ||
+        typeof parsed[1] !== 'string'
+    ) {
+        throw new RangeError('Invalid ledger reconciliation cash key.');
+    }
+    return { accountId: parsed[0], currency: parsed[1] };
 }
 
 function categoryRank(category: LedgerReconciliationFindingCategory): number {

@@ -49,3 +49,19 @@ export type {
     LedgerReconciliationReportInput,
     LedgerReconciliationStatus
 } from './InvestmentLedgerReconciliationReport.js';
+
+export {
+    appendReconciliationCheckToLog,
+    createLedgerReconciliationFindingsLog,
+    isReconciliationCheckDue,
+    latestReconciliationCheck,
+    nextScheduledReconciliationCheck,
+    planReconciliationChecks,
+    validateLedgerReconciliationFindingsLog
+} from './LedgerReconciliationFindingsLog.js';
+export type {
+    AppendReconciliationCheckOptions,
+    LedgerReconciliationFindingsLog,
+    LedgerReconciliationFindingsLogEntry,
+    LedgerReconciliationSchedule
+} from './LedgerReconciliationFindingsLog.js';

@@ -200,6 +200,7 @@ const classifications: readonly DuplicateInvestmentTransactionClassification[] =
     'duplicate-id',
     'duplicate-external-reference',
     'suspected-identical-fields',
+    'suspected-near-duplicate',
 ];
 
 function validateInvestmentLedgerDuplicateReport(value: unknown): void {
