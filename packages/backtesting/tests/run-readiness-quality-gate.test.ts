@@ -12,6 +12,7 @@ import type {
 } from '../src/contracts.js';
 import { createInstrumentMaster } from '../src/instrument-master.js';
 import type { InstrumentMasterEntry } from '../src/instrument-master.js';
+import { computeDatasetContentDigest } from '../src/dataset-content-digest.js';
 import type { RunDatasetQualityGateInput } from '../src/run-readiness-quality-gate.js';
 import {
     checkInstrumentReadiness,
@@ -88,7 +89,15 @@ const source = {
 };
 
 function dataset(overrides: Partial<BacktestDataset> = {}): BacktestDataset {
-    return {
+    // Fixture datasets carry their true content digest: the gate
+    // verifies the recorded digest against the bars (cycle 5), so a
+    // placeholder digest would fail every passing-fixture test. The
+    // digest is computed after overrides are applied, so a test that
+    // edits bars still gets a matching digest — unless the test
+    // deliberately overrides `contentDigest` itself, in which case the
+    // override is honoured and the gate is expected to fail on it.
+    const { contentDigest: overriddenDigest, ...otherOverrides } = overrides;
+    const bare: Omit<BacktestDataset, 'contentDigest'> = {
         id: 'dataset-1',
         version: 1,
         instrument: {
@@ -102,7 +111,6 @@ function dataset(overrides: Partial<BacktestDataset> = {}): BacktestDataset {
         adjustmentBasis: 'unadjusted',
         marketTimeZone: 'Asia/Kolkata',
         source,
-        contentDigest: digest,
         recordedAt: '2026-01-05T00:00:00.000Z',
         coverage: {
             startAt: '2025-12-31T00:00:00.000Z',
@@ -149,7 +157,11 @@ function dataset(overrides: Partial<BacktestDataset> = {}): BacktestDataset {
                 recordedAt: '2026-01-04T11:00:00.000Z',
             }),
         ],
-        ...overrides,
+        ...otherOverrides,
+    };
+    return {
+        ...bare,
+        contentDigest: overriddenDigest ?? computeDatasetContentDigest(bare),
     };
 }
 
@@ -316,6 +328,7 @@ describe('combined dataset + instrument-master + evidence quality gate', () => {
         expect(instrument?.datasetValidationPassed).toBe(true);
         expect(instrument?.instrumentMasterPassed).toBe(true);
         expect(instrument?.corporateActionEvidencePassed).toBe(true);
+        expect(instrument?.contentDigestPassed).toBe(true);
         // The only finding is the no-evidence warning: absence of
         // evidence is not evidence that no action occurred.
         expect(report.findings).toHaveLength(1);
@@ -672,5 +685,91 @@ describe('combined dataset + instrument-master + evidence quality gate', () => {
         expect(report.instruments[0]?.passed).toBe(false);
         expect(report.instruments[0]?.instrumentId).toBe('unknown');
         expect(report.findings.length).toBeGreaterThan(0);
+    });
+
+    it('(17) bars edited after the digest was recorded fail the gate on content-digest only', () => {
+        // Cycle 5: the gate verifies the recorded digest against the
+        // bars. The clean dataset's second bar closes at 110; editing
+        // it to 111 without recomputing the digest leaves every other
+        // check passing (the edited bar is still valid OHLCV on the
+        // calendar) and fails exactly the content-digest check.
+        const clean = dataset();
+        const tampered: BacktestDataset = {
+            ...clean,
+            bars: clean.bars.map((item, index) => (index === 1 ? { ...item, close: 111 } : item)),
+        };
+        expect(tampered.contentDigest).toBe(clean.contentDigest);
+        const report = runDatasetQualityGate(
+            gateInput({
+                context: {
+                    datasets: [tampered],
+                    universe: universe(),
+                    calendar: calendar(),
+                    corporateActions: [],
+                },
+            }),
+        );
+        expect(report.passed).toBe(false);
+        const instrument = report.instruments[0];
+        expect(instrument?.passed).toBe(false);
+        expect(instrument?.contentDigestPassed).toBe(false);
+        expect(instrument?.datasetValidationPassed).toBe(true);
+        expect(instrument?.instrumentMasterPassed).toBe(true);
+        expect(instrument?.corporateActionEvidencePassed).toBe(true);
+        expect(instrument?.universeMembershipPassed).toBe(true);
+        const digestFindings = report.findings.filter((item) => item.check === 'content-digest');
+        expect(digestFindings).toHaveLength(1);
+        expect(digestFindings[0]?.severity).toBe('error');
+        expect(digestFindings[0]?.code).toBe('content-digest-mismatch');
+        expect(digestFindings[0]?.message).toMatch(/does not match the digest/);
+        expect(report.summary).toMatch(/content-digest:fail/);
+    });
+
+    it('(18) a well-formed but wrong digest fails, and a digest recomputed after the edit passes', () => {
+        // A recorded digest that names different content fails even
+        // though it is a well-formed SHA-256 value.
+        const wrongDigest = runDatasetQualityGate(
+            gateInput({
+                context: {
+                    datasets: [dataset({ contentDigest: 'b'.repeat(64) })],
+                    universe: universe(),
+                    calendar: calendar(),
+                    corporateActions: [],
+                },
+            }),
+        );
+        expect(wrongDigest.passed).toBe(false);
+        expect(wrongDigest.instruments[0]?.contentDigestPassed).toBe(false);
+        expect(
+            wrongDigest.findings.some(
+                (item) =>
+                    item.check === 'content-digest' && item.code === 'content-digest-mismatch',
+            ),
+        ).toBe(true);
+        // The check verifies consistency, not provenance: the same edit
+        // with its digest recomputed passes, because the recorded digest
+        // then names exactly the bars in hand.
+        const clean = dataset();
+        const editedBars = clean.bars.map((item, index) =>
+            index === 1 ? { ...item, close: 111 } : item,
+        );
+        const resigned: BacktestDataset = {
+            ...clean,
+            bars: editedBars,
+            contentDigest: computeDatasetContentDigest({ ...clean, bars: editedBars }),
+        };
+        const resignedReport = runDatasetQualityGate(
+            gateInput({
+                context: {
+                    datasets: [resigned],
+                    universe: universe(),
+                    calendar: calendar(),
+                    corporateActions: [],
+                },
+            }),
+        );
+        expect(resignedReport.passed).toBe(true);
+        expect(resignedReport.instruments[0]?.contentDigestPassed).toBe(true);
+        expect(resignedReport.findings).toHaveLength(1);
     });
 });
