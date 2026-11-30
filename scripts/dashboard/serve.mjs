@@ -15,6 +15,8 @@ import {
     PAPER_PORTFOLIO_BODY_LIMIT_BYTES,
     buildPaperPortfolioConfiguration,
     createPaperPortfolioStore,
+    validateConsolidatedExportFormat,
+    validateConsolidatedFamilyRequest,
     validatePaperAdvanceInput,
     validatePaperCancelInput,
     validatePaperOrderInput,
@@ -83,6 +85,27 @@ function sendJson(response, status, value) {
     const body = JSON.stringify(value);
     response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body) });
     response.end(body);
+}
+
+/**
+ * Send a consolidated family holdings export document (standalone
+ * script-free HTML or spreadsheet-safe CSV, rendered by the library
+ * from the validated report). The filename carries the family as-of
+ * date; the document itself states it is private.
+ */
+async function sendConsolidatedExport(response, report, format) {
+    const backtesting = await import('../../packages/backtesting/dist/index.js');
+    const document = format === 'html'
+        ? backtesting.renderConsolidatedHoldingsHtml(report)
+        : backtesting.renderConsolidatedHoldingsCsv(report);
+    const extension = format === 'html' ? 'html' : 'csv';
+    const contentType = format === 'html' ? 'text/html; charset=utf-8' : 'text/csv; charset=utf-8';
+    response.writeHead(200, {
+        'Content-Type': contentType,
+        'Content-Length': Buffer.byteLength(document),
+        'Content-Disposition': `attachment; filename="pfo-consolidated-holdings-${report.asOf.slice(0, 10)}.${extension}"`,
+    });
+    response.end(document);
 }
 
 function isLoopbackHostname(hostname) {
@@ -244,6 +267,47 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 try { sendJson(response, 200, { paperPortfolios: paperPortfolioStore.list() }); }
                 catch { sendJson(response, 500, { error: 'Paper portfolios could not be listed.' }); }
                 return;
+            }
+            // Consolidated family holdings. This exact path must be
+            // checked before the generic `/paper-portfolios/<id>`
+            // branch below, or `consolidated` would be read as a
+            // paper account id. GET consolidates every in-memory paper
+            // account (paper-only — the real ledger lives in the
+            // browser); POST consolidates selected paper accounts plus
+            // caller-supplied per-currency real-ledger overview
+            // summaries. `?format=html|csv` (GET) or `format` in the
+            // POST body returns the standalone export document instead
+            // of JSON. Nothing is persisted and no real ledger record
+            // is read or written by the server.
+            if (pathname === '/api/v1/backtesting/paper-portfolios/consolidated') {
+                if (!paperPortfolioStore) { sendJson(response, 503, { error: 'Paper portfolios are not configured for this server instance.' }); return; }
+                if (request.method === 'GET') {
+                    try {
+                        const format = new URL(request.url ?? '/', 'http://127.0.0.1').searchParams.get('format');
+                        const report = await paperPortfolioStore.consolidated();
+                        if (format === null || format === 'json') { sendJson(response, 200, { consolidatedHoldings: report }); return; }
+                        await sendConsolidatedExport(response, report, validateConsolidatedExportFormat(format));
+                    } catch (error) {
+                        const status = Number.isInteger(error?.statusCode) ? error.statusCode : 400;
+                        sendJson(response, status, { error: error instanceof Error ? error.message : 'Consolidated family holdings could not be built.' });
+                    }
+                    return;
+                }
+                if (request.method === 'POST') {
+                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
+                    try {
+                        const body = await readJsonRequest(request, PAPER_PORTFOLIO_BODY_LIMIT_BYTES);
+                        const { paperAccountIds, realLedgerCurrencies, format } = validateConsolidatedFamilyRequest(body);
+                        const report = await paperPortfolioStore.consolidatedWithReal(paperAccountIds, realLedgerCurrencies);
+                        if (format === 'json') { sendJson(response, 200, { consolidatedHoldings: report }); return; }
+                        await sendConsolidatedExport(response, report, format);
+                    } catch (error) {
+                        const status = Number.isInteger(error?.statusCode) ? error.statusCode : 400;
+                        sendJson(response, status, { error: error instanceof Error ? error.message : 'Consolidated family holdings could not be built.' });
+                    }
+                    return;
+                }
+                sendJson(response, 404, { error: 'Unknown local backtesting endpoint.' }); return;
             }
             if (pathname.startsWith('/api/v1/backtesting/paper-portfolios/')) {
                 if (!paperPortfolioStore) { sendJson(response, 503, { error: 'Paper portfolios are not configured for this server instance.' }); return; }

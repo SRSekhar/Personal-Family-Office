@@ -1,6 +1,7 @@
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { validateInvestmentCashCollections } from './investment-cash-ledger.js';
 import { analyzeInvestmentPortfolio, analyzeInvestmentPortfolioPerformance } from './investment-portfolio.js';
+import { buildConsolidatedFamilyRequest, validateConsolidatedFamilyReport } from './consolidated-holdings.js';
 
 const EPSILON = 1e-10;
 const COLORS = ['#176b4d', '#4d8b70', '#9dbb9f', '#c4a15d', '#7898b6', '#a18cb5', '#d18b70', '#7c8a82'];
@@ -8,6 +9,8 @@ const DRAWDOWN_UNAVAILABLE_REASON = 'Drawdown needs a dated series of portfolio 
 const $ = (selector) => document.querySelector(selector);
 
 let latestOverview = null;
+let latestConsolidated = null;
+let latestConsolidatedRequest = null;
 
 function finite(value, label, { minimum = Number.NEGATIVE_INFINITY } = {}) {
     if (typeof value !== 'number' || !Number.isFinite(value) || value < minimum) {
@@ -387,6 +390,25 @@ function clearOverview() {
     if (exportHtmlButton) exportHtmlButton.disabled = true;
     const exportButton = $('#investment-portfolio-overview-export-csv');
     if (exportButton) exportButton.disabled = true;
+    clearConsolidatedFamily();
+}
+
+function clearConsolidatedFamily() {
+    latestConsolidated = null;
+    latestConsolidatedRequest = null;
+    const summaries = $('#investment-consolidated-summaries');
+    if (summaries) summaries.replaceChildren();
+    const accounts = $('#investment-consolidated-accounts');
+    if (accounts) accounts.replaceChildren();
+    const error = $('#investment-consolidated-error');
+    if (error) {
+        error.hidden = true;
+        error.textContent = '';
+    }
+    const exportHtmlButton = $('#investment-consolidated-export-html');
+    if (exportHtmlButton) exportHtmlButton.disabled = true;
+    const exportCsvButton = $('#investment-consolidated-export-csv');
+    if (exportCsvButton) exportCsvButton.disabled = true;
 }
 
 function addLine(card, label, value) {
@@ -646,12 +668,241 @@ function downloadOverviewCsv() {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function minorToMajor(minorUnits) {
+    return minorUnits / 100;
+}
+
+function renderConsolidatedFamily(report) {
+    const summaries = $('#investment-consolidated-summaries');
+    const accounts = $('#investment-consolidated-accounts');
+    summaries.replaceChildren();
+    accounts.replaceChildren();
+    for (const family of report.currencies) {
+        const card = document.createElement('article');
+        card.className = 'investment-portfolio-card';
+        const title = document.createElement('h4');
+        title.textContent = 'Family totals · ' + family.currency;
+        card.append(title);
+        addLine(card, 'Total family value', family.totalValueMinorUnits === null
+            ? 'Unavailable — see note below' : formatMoney(minorToMajor(family.totalValueMinorUnits), family.currency));
+        addLine(card, 'Holdings market value', family.holdingsValueMinorUnits === null
+            ? 'Unavailable — valuation missing' : formatMoney(minorToMajor(family.holdingsValueMinorUnits), family.currency));
+        addLine(card, 'Cash', family.cashMinorUnits === null
+            ? 'Unavailable — ' + (family.cashUnavailableReason ?? 'no reason recorded') : formatMoney(minorToMajor(family.cashMinorUnits), family.currency));
+        addLine(card, 'Open cost basis', formatMoney(minorToMajor(family.costBasisMinorUnits), family.currency));
+        addLine(card, 'Unrealised P&L', family.unrealizedPnlMinorUnits === null
+            ? 'Unavailable — valuation missing' : formatMoney(minorToMajor(family.unrealizedPnlMinorUnits), family.currency));
+        addLine(card, 'Realised P&L', formatMoney(minorToMajor(family.realizedPnlMinorUnits), family.currency));
+        addLine(card, 'Income (dividends + interest)', formatMoney(minorToMajor(family.dividendIncomeMinorUnits + family.interestIncomeMinorUnits), family.currency));
+        addLine(card, 'Fees + taxes recorded', formatMoney(minorToMajor(family.feesMinorUnits + family.taxesMinorUnits), family.currency));
+        addLine(card, 'Net gain', family.netGainMinorUnits === null
+            ? 'Unavailable — valuation missing' : formatMoney(minorToMajor(family.netGainMinorUnits), family.currency));
+        addLine(card, 'Total return on open cost', family.totalReturnOnCost === null
+            ? 'Unavailable — ' + (family.totalReturnOnCostUnavailableReason ?? 'no reason recorded') : formatPercent(family.totalReturnOnCost));
+        addLine(card, 'Family XIRR', 'Unavailable — needs a combined dated cash-flow series (see note below)');
+        addLine(card, 'Family maximum drawdown', 'Unavailable — needs a dated series of family values (see note below)');
+        const meta = document.createElement('p');
+        meta.className = 'form-note';
+        meta.textContent = family.accountCount + ' account' + (family.accountCount === 1 ? '' : 's')
+            + ' · Family as-of ' + new Date(report.asOf).toLocaleDateString('en-IN', { timeZone: 'UTC' })
+            + ' · Accounts are as of their own dates where they differ.';
+        card.append(meta);
+        summaries.append(card);
+
+        const accountTable = document.createElement('div');
+        accountTable.className = 'table-wrap';
+        const table = document.createElement('table');
+        const caption = document.createElement('caption');
+        caption.textContent = 'Accounts · ' + family.currency + ' — paper accounts carry virtual cash; the real-ledger entry reports recorded holdings.';
+        table.append(caption);
+        const head = document.createElement('thead');
+        const headRow = document.createElement('tr');
+        for (const label of ['Account', 'Kind', 'As of', 'Cash', 'Holdings value', 'Cost basis', 'Realised P&L', 'Unrealised P&L', 'Net gain', 'Total value', 'Completeness']) {
+            const cell = document.createElement('th');
+            cell.textContent = label;
+            headRow.append(cell);
+        }
+        head.append(headRow);
+        table.append(head);
+        const body = document.createElement('tbody');
+        for (const account of family.accounts) {
+            const row = document.createElement('tr');
+            const addCell = (value, align = false) => {
+                const cell = document.createElement('td');
+                cell.textContent = value;
+                if (align) cell.className = 'align-right';
+                row.append(cell);
+            };
+            addCell(account.accountName);
+            addCell(account.kind);
+            addCell(new Date(account.asOf).toLocaleDateString('en-IN', { timeZone: 'UTC' }));
+            addCell(account.cashMinorUnits === null ? 'Unavailable' : formatMoney(minorToMajor(account.cashMinorUnits), family.currency), true);
+            addCell(account.holdingsValueMinorUnits === null ? 'Unavailable' : formatMoney(minorToMajor(account.holdingsValueMinorUnits), family.currency), true);
+            addCell(formatMoney(minorToMajor(account.costBasisMinorUnits), family.currency), true);
+            addCell(formatMoney(minorToMajor(account.realizedPnlMinorUnits), family.currency), true);
+            addCell(account.unrealizedPnlMinorUnits === null ? 'Unavailable' : formatMoney(minorToMajor(account.unrealizedPnlMinorUnits), family.currency), true);
+            addCell(account.netGainMinorUnits === null ? 'Unavailable' : formatMoney(minorToMajor(account.netGainMinorUnits), family.currency), true);
+            addCell(account.totalValueMinorUnits === null ? 'Unavailable' : formatMoney(minorToMajor(account.totalValueMinorUnits), family.currency), true);
+            addCell(account.complete ? 'Complete' : account.incompletenessReasons.join('; '));
+            body.append(row);
+        }
+        table.append(body);
+        accountTable.append(table);
+        accounts.append(accountTable);
+
+        const allocationHeading = document.createElement('h4');
+        allocationHeading.textContent = 'Allocation by instrument · ' + family.currency;
+        accounts.append(allocationHeading);
+        const allocationWrap = document.createElement('div');
+        allocationWrap.className = 'table-wrap';
+        const allocationTable = document.createElement('table');
+        const allocationHead = document.createElement('thead');
+        const allocationHeadRow = document.createElement('tr');
+        for (const label of ['Instrument', 'Asset class', 'Quantity', 'Cost basis', 'Value', 'Weight', 'Accounts']) {
+            const cell = document.createElement('th');
+            cell.textContent = label;
+            allocationHeadRow.append(cell);
+        }
+        allocationHead.append(allocationHeadRow);
+        allocationTable.append(allocationHead);
+        const allocationBody = document.createElement('tbody');
+        for (const row of family.allocationByInstrument) {
+            const tableRow = document.createElement('tr');
+            const addCell = (value, align = false) => {
+                const cell = document.createElement('td');
+                cell.textContent = value;
+                if (align) cell.className = 'align-right';
+                tableRow.append(cell);
+            };
+            addCell(row.label);
+            addCell(row.assetClass ?? '—');
+            addCell(row.quantity === null ? '—' : String(row.quantity), true);
+            addCell(formatMoney(minorToMajor(row.costBasisMinorUnits), family.currency), true);
+            addCell(row.valueMinorUnits === null ? 'Unavailable' : formatMoney(minorToMajor(row.valueMinorUnits), family.currency), true);
+            addCell(row.weight === null ? '—' : (row.weight * 100).toFixed(1) + '%', true);
+            addCell(String(row.accountCount), true);
+            allocationBody.append(tableRow);
+        }
+        if (!allocationBody.childElementCount) {
+            const tableRow = document.createElement('tr');
+            const cell = document.createElement('td');
+            cell.colSpan = 7;
+            cell.textContent = 'No holdings in this currency.';
+            tableRow.append(cell);
+            allocationBody.append(tableRow);
+        }
+        allocationTable.append(allocationBody);
+        allocationWrap.append(allocationTable);
+        accounts.append(allocationWrap);
+        for (const holding of family.unvaluedHoldings) {
+            const warning = document.createElement('p');
+            warning.className = 'investment-reconciliation-warning';
+            warning.textContent = holding.instrumentName + ' in ' + holding.accountId
+                + ' (' + family.currency + ') has no eligible valuation: ' + holding.reason;
+            accounts.append(warning);
+        }
+        if (family.totalValueUnavailableReason) {
+            const warning = document.createElement('p');
+            warning.className = 'investment-reconciliation-warning';
+            warning.textContent = family.currency + ': ' + family.totalValueUnavailableReason;
+            accounts.append(warning);
+        }
+    }
+    const note = document.createElement('p');
+    note.className = 'form-note';
+    note.textContent = 'Family XIRR is not computed: it would require one combined dated investor cash-flow series across accounts. '
+        + 'Family drawdown is not computed: it would require a dated series of family portfolio values. '
+        + 'Total return on open cost is family net gain divided by family open cost basis — a descriptive ratio, not a time-weighted return.';
+    accounts.append(note);
+}
+
+async function loadConsolidatedFamily() {
+    const error = $('#investment-consolidated-error');
+    const loadButton = $('#investment-consolidated-load');
+    error.hidden = true;
+    error.textContent = '';
+    if (!$('#workspace-label')?.textContent.includes('PRIVATE')) {
+        error.textContent = 'Switch to the private workspace to view consolidated family holdings.';
+        error.hidden = false;
+        return;
+    }
+    if (!latestOverview) {
+        error.textContent = 'Load the portfolio overview above first: the family view needs the real-ledger overview.';
+        error.hidden = false;
+        return;
+    }
+    loadButton.disabled = true;
+    try {
+        const listed = await fetch('/api/v1/backtesting/paper-portfolios');
+        if (!listed.ok) {
+            const detail = await listed.json().catch(() => ({}));
+            throw new Error(detail.error ?? 'Paper portfolios could not be listed. Start the server with PFO_BACKTESTING_ENABLED=true.');
+        }
+        const paperAccountIds = (await listed.json()).paperPortfolios.map((item) => item.paperAccountId);
+        const request = buildConsolidatedFamilyRequest(paperAccountIds, latestOverview);
+        const response = await fetch('/api/v1/backtesting/paper-portfolios/consolidated', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(request),
+        });
+        if (!response.ok) {
+            const detail = await response.json().catch(() => ({}));
+            throw new Error(detail.error ?? 'Consolidated family holdings could not be built.');
+        }
+        const report = validateConsolidatedFamilyReport((await response.json()).consolidatedHoldings);
+        latestConsolidated = report;
+        latestConsolidatedRequest = request;
+        renderConsolidatedFamily(report);
+        $('#investment-consolidated-export-html').disabled = false;
+        $('#investment-consolidated-export-csv').disabled = false;
+    } catch (failure) {
+        error.textContent = failure instanceof Error ? failure.message : 'Consolidated family holdings could not be loaded.';
+        error.hidden = false;
+    } finally {
+        loadButton.disabled = false;
+    }
+}
+
+async function downloadConsolidatedExport(format) {
+    if (!latestConsolidated || !latestConsolidatedRequest) return;
+    const error = $('#investment-consolidated-error');
+    error.hidden = true;
+    error.textContent = '';
+    try {
+        const response = await fetch('/api/v1/backtesting/paper-portfolios/consolidated', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ...latestConsolidatedRequest, format }),
+        });
+        if (!response.ok) {
+            const detail = await response.json().catch(() => ({}));
+            throw new Error(detail.error ?? 'Consolidated family export could not be built.');
+        }
+        const blob = await response.blob();
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = 'pfo-consolidated-holdings-' + latestConsolidated.asOf.slice(0, 10) + '.' + format;
+        anchor.hidden = true;
+        document.body.append(anchor);
+        anchor.click();
+        anchor.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (failure) {
+        error.textContent = failure instanceof Error ? failure.message : 'Consolidated family export could not be downloaded.';
+        error.hidden = false;
+    }
+}
+
 export function initializeInvestmentPortfolioOverviewView(performanceCalculator) {
     if (!$('#investment-portfolio-overview')) return;
     $('#investment-portfolio-overview-as-of').value = new Date().toISOString().slice(0, 10);
     $('#investment-portfolio-overview-as-of').addEventListener('change', () => renderOverview(performanceCalculator));
     $('#investment-portfolio-overview-export-html').addEventListener('click', downloadOverviewHtml);
     $('#investment-portfolio-overview-export-csv').addEventListener('click', downloadOverviewCsv);
+    $('#investment-consolidated-load').addEventListener('click', () => loadConsolidatedFamily());
+    $('#investment-consolidated-export-html').addEventListener('click', () => downloadConsolidatedExport('html'));
+    $('#investment-consolidated-export-csv').addEventListener('click', () => downloadConsolidatedExport('csv'));
     window.addEventListener('pfo:investment-updated', () => renderOverview(performanceCalculator));
     window.addEventListener('pfo:workspace-updated', () => renderOverview(performanceCalculator));
     renderOverview(performanceCalculator);
