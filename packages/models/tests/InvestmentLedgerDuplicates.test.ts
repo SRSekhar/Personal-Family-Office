@@ -105,6 +105,32 @@ describe('detectDuplicateInvestmentTransactions', () => {
         expect(detectDuplicateInvestmentTransactions([first, second])).toHaveLength(0);
     });
 
+    it('does not confuse account/reference pairs that only collide under a separator join', () => {
+        // Account "A" with reference "B\nC" and account "A\nB" with
+        // reference "C" are distinct pairs; a separator-joined composite
+        // key would report them as one shared external reference.
+        const first = purchase('tx-1', { accountId: 'A', externalReference: 'B\nC' });
+        const second = purchase('tx-2', { accountId: 'A\nB', externalReference: 'C' });
+
+        expect(detectDuplicateInvestmentTransactions([first, second])).toHaveLength(0);
+    });
+
+    it('still names the account and reference of a genuine repeated external reference', () => {
+        const first = purchase('tx-1', { accountId: 'A\nB', externalReference: 'C' });
+        const second = purchase('tx-2', {
+            accountId: 'A\nB',
+            externalReference: 'C',
+            date: new Date('2026-02-01T00:00:00.000Z'),
+        });
+        const groups = detectDuplicateInvestmentTransactions([first, second]);
+
+        expect(groups).toHaveLength(1);
+        expect(groups[0]?.classification).toBe('duplicate-external-reference');
+        expect(groups[0]?.reason).toBe(
+            'External reference "C" appears more than once for account "A\nB".',
+        );
+    });
+
     it('does not flag genuinely distinct trades', () => {
         const trades = [
             purchase('tx-1'),
@@ -177,6 +203,20 @@ describe('InvestmentLedger', () => {
         );
     });
 
+    it('constructs a ledger from distinct pairs that only collide under a separator join', () => {
+        const ledger = new InvestmentLedger([
+            purchase('tx-1', { accountId: 'A', externalReference: 'B\nC' }),
+            purchase('tx-2', { accountId: 'A\nB', externalReference: 'C' }),
+        ]);
+
+        expect(ledger.size).toBe(2);
+        expect(() =>
+            ledger.append(
+                purchase('tx-3', { accountId: 'A\nB', externalReference: 'C' }),
+            ),
+        ).toThrow('already contains external reference "C" for account "A\nB"');
+    });
+
     it('finds a transaction by account-scoped external reference', () => {
         const ledger = InvestmentLedger.empty().append(
             purchase('tx-1', { externalReference: 'BROKER-REF-7' }),
@@ -246,6 +286,21 @@ describe('importInvestmentTransactions', () => {
         expect(existing.size).toBe(1);
         expect(result.sourceName).toBe('Synthetic broker export');
         expect(result.importedAt).toBe('2026-11-30T03:15:00.000Z');
+    });
+
+    it('imports distinct account/reference pairs that only collide under a separator join', () => {
+        const result = importInvestmentTransactions(
+            InvestmentLedger.empty(),
+            [
+                candidate('tx-1', { accountId: 'A', externalReference: 'B\nC' }),
+                candidate('tx-2', { accountId: 'A\nB', externalReference: 'C' }),
+            ],
+            options,
+        );
+
+        expect(result.accepted).toHaveLength(2);
+        expect(result.rejected).toHaveLength(0);
+        expect(result.ledger.size).toBe(2);
     });
 
     it('rejects a candidate whose id already exists instead of double-counting it', () => {

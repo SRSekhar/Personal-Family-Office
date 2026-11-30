@@ -184,6 +184,54 @@ describe('AI advisory layer (advisory only)', () => {
         })).toThrow(/unknown key/i);
     });
 
+    it('rejects provider endpoints that embed credentials in the URL userinfo', () => {
+        // A credential smuggled into the endpoint URL would otherwise be
+        // echoed verbatim by describe(); this layer accepts no
+        // credentials in any form.
+        expect(() => createBedrockAdvisoryProvider({
+            endpoint: 'https://user:secret@bedrock.example.invalid/invoke', region: 'ap-south-1', modelId: 'model-1'
+        })).toThrow(/must not embed credentials/iu);
+        expect(() => createBedrockAdvisoryProvider({
+            endpoint: 'https://user@bedrock.example.invalid/invoke', region: 'ap-south-1', modelId: 'model-1'
+        })).toThrow(/must not embed credentials/iu);
+        expect(() => createClaudeAdvisoryProvider({
+            endpoint: 'https://token:secret@api.example.invalid/v1/messages', model: 'claude-model-1'
+        })).toThrow(/must not embed credentials/iu);
+        const provider = createBedrockAdvisoryProvider({
+            endpoint: 'https://bedrock.example.invalid/invoke', region: 'ap-south-1', modelId: 'model-1'
+        });
+        expect(provider.describe()).not.toMatch(/user|secret|password/iu);
+    });
+
+    it('rejects non-object holdings and close series with a RangeError, not a TypeError', () => {
+        expect(() => {
+            validateAdviseRequest(makeRequest({
+                portfolio: {
+                    holdings: [null as unknown as never],
+                    asOf: '2026-01-02T10:00:00.000Z'
+                }
+            }));
+        }).toThrow(RangeError);
+        expect(() => {
+            validateAdviseRequest(makeRequest({
+                portfolio: {
+                    holdings: [null as unknown as never],
+                    asOf: '2026-01-02T10:00:00.000Z'
+                }
+            }));
+        }).toThrow(/holding must be an object/iu);
+        expect(() => {
+            validateAdviseRequest(makeRequest({
+                suppliedCloses: [null as unknown as never]
+            }));
+        }).toThrow(RangeError);
+        expect(() => {
+            validateAdviseRequest(makeRequest({
+                suppliedCloses: [null as unknown as never]
+            }));
+        }).toThrow(/close series must be an object/iu);
+    });
+
     it('Bedrock adapter with valid config is unconnected and never calls the network', () => {
         const provider = createBedrockAdvisoryProvider({
             endpoint: 'https://bedrock.example.invalid/invoke', region: 'ap-south-1', modelId: 'model-1'

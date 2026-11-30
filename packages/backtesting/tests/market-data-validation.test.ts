@@ -262,6 +262,22 @@ describe('historical-data validation hardening', () => {
         expect(codes(empty)).toContain('empty-dataset');
     });
 
+    it('reports a non-object bar as a defect instead of throwing', () => {
+        const dataset = makeDataset();
+        const report = validateHistoricalDataset(
+            { ...dataset, bars: [null as unknown as (typeof dataset.bars)[number], dataset.bars[1] as never] },
+            { asOf: AS_OF },
+        );
+
+        expect(report.valid).toBe(false);
+        expect(codes(report)).toContain('malformed-dataset');
+        const malformed = report.defects.find((item) => item.code === 'malformed-dataset');
+        expect(malformed?.severity).toBe('error');
+        expect(malformed?.message).toMatch(/not an object/iu);
+        // The surviving bar is still checked: its session is present, the null bar's is missing.
+        expect(report.missingSessions).toEqual(['2026-01-01T10:00:00.000Z']);
+    });
+
     it('rejects an invalid expected schedule and a malformed reference time', () => {
         const dataset = makeDataset();
         const duplicated = validateHistoricalDataset({
@@ -295,6 +311,37 @@ describe('historical-data validation hardening', () => {
         ]);
         expect(intervalMixed.valid).toBe(false);
         expect(intervalMixed.defects.map((item) => item.code)).toContain('cross-dataset-mismatch');
+    });
+
+    it('reports malformed set entries as defects instead of throwing', () => {
+        const first = makeDataset();
+        const withNull = validateDatasetSetConsistency(
+            [first, null as unknown as BacktestDataset],
+        );
+
+        expect(withNull.valid).toBe(false);
+        expect(withNull.defects.map((item) => item.code)).toContain('malformed-dataset');
+        expect(withNull.summary).toMatch(/error/i);
+
+        const withoutId = validateDatasetSetConsistency([
+            first,
+            { ...first, id: '' },
+        ]);
+        expect(withoutId.valid).toBe(false);
+        expect(withoutId.defects.map((item) => item.code)).toContain('malformed-dataset');
+
+        // The well-formed entries are still compared against each other.
+        const second = makeDataset({
+            id: 'dataset-2',
+            instrument: { ...first.instrument, instrumentId: 'instrument-2', currency: Currency.USD },
+            bars: first.bars.map((bar) => ({ ...bar, instrumentId: 'instrument-2', currency: Currency.USD }))
+        });
+        const mixedWithNull = validateDatasetSetConsistency(
+            [first, null as unknown as BacktestDataset, second],
+        );
+        expect(mixedWithNull.valid).toBe(false);
+        expect(mixedWithNull.defects.map((item) => item.code)).toContain('malformed-dataset');
+        expect(mixedWithNull.defects.map((item) => item.code)).toContain('currency-mismatch');
     });
 });
 
