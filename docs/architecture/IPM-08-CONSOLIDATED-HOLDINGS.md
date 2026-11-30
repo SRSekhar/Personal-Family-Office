@@ -2,7 +2,10 @@
 
 Status: Implemented (24h mission cycle 3, 2026-11-30). Library, dashboard
 server routes and the portfolio-overview family view are delivered; see
-§7 for what remains open.
+§7 for what remains open. Cycle 5 (2026-11-30) adds per-real-account
+cash splitting (§4): the real ledger now contributes one entry per real
+account where cash is attributable to the account, otherwise one entry
+per currency as before.
 
 ## 1. Problem
 
@@ -40,6 +43,11 @@ One pure consolidator in `@pfo/backtesting`
   figures — never rounding a real household figure) and recomputes
   every total from the positions instead of trusting the summary's
   precomputed totals.
+- `realLedgerCurrencyToConsolidatedAccounts(summary)` (cycle 5) maps
+  the same summary to one account input per real account when the
+  summary carries the per-account breakdown (§4), otherwise to the
+  single currency-level input above. The server route uses the plural
+  adapter; the singular adapter remains the validated fallback.
 - `validateConsolidatedHoldingsReport()` validates a report fail-closed
   (identities, family sums, allocation weights, metric pairing).
 - `renderConsolidatedHoldingsHtml()` / `renderConsolidatedHoldingsCsv()`
@@ -52,30 +60,83 @@ One pure consolidator in `@pfo/backtesting`
   reads a paper portfolio object: callers supply plain account inputs.
 - A paper account and the real ledger are never merged into one entry.
   The account table lists each paper account separately and the real
-  ledger as one entry per currency (see §4).
+  ledger as one entry per real account where cash is attributable to
+  the account, otherwise one entry per currency (see §4).
 - Paper cash never mixes with real cash except through the per-currency
   family sums, which keep currencies separate — no FX conversion is
   ever performed.
 - Paper activity cannot reference a real account, and the consolidation
   never mutates a real ledger record.
 
-## 4. Why the real ledger contributes one entry per currency
+## 4. Per-real-account cash splitting (cycle 5)
 
-Reconciled cash is known per currency, not per real account: splitting
-a currency cash balance across real accounts would invent an
-allocation. The real entry is therefore `real-ledger:<currency>` with
-holdings aggregated per instrument across real accounts. Its holdings
-are keyed by instrument name and type, because the overview summary
-carries no instrument id; holdings with the same name and type held in
-several real accounts are aggregated, and the family limitations say
-so. The aggregation rejects holdings of the same instrument at
-different per-unit prices across accounts instead of averaging them.
-The instrument type is used as the caller-supplied asset class for
-real holdings. Unvalued real holdings carry quantity 0 in the entry
-(the overview summary does not itemise their quantities); their cost
-basis is included in the account cost basis, and the limitations say
-so — which is why the account cost basis is an explicit input field
-rather than a sum over holdings.
+Reconciled cash is recorded per cash account, and each cash account
+belongs to exactly one investment account
+(`validateInvestmentCashCollections()` enforces that, and that a cash
+account's currency equals its owning investment account's currency), so
+cash *is* attributable per real account — no allocation rule is needed
+and none is invented. The evidence chain is:
+
+- `analyzeInvestmentPortfolioPerformance()` computes a reconciled
+  balance per cash account and now returns it as `cashByAccount`
+  (`[{ cashAccountId, cashAccountName, investmentAccountId,
+  investmentAccountName, balance }]`, sorted by cash account id),
+  alongside the currency sum. The per-account balances sum exactly to
+  the currency total; each is a reconciled balance, never a share of
+  one.
+- `buildPortfolioOverview()` groups the currency's positions by
+  `accountId` (attribution is by id, never by name — account names are
+  not enforced unique) and carries a per-account `accounts` breakdown
+  on each currency summary: cost basis, market value, realised and
+  unrealised gains, dividends, interest, fees, taxes, cash (with
+  status/balance/reason), and that account's top and unvalued holdings.
+  Cash-only accounts (a cash account with no positions) are included
+  with zero position figures. Per-account market value / unrealised
+  gain are null when any open position of that account lacks a
+  valuation, mirroring the currency rule.
+- `realLedgerCurrencyToConsolidatedAccounts(summary)` splits the
+  currency into one entry per real account
+  (`real-ledger:<currency>:<investmentAccountId>`) only when every
+  breakdown account has available cash *and* the currency cash is
+  available. The split is cross-checked fail-closed against the
+  currency-level entry: per-account sums of cost basis, realised gain,
+  dividends, interest, fees and taxes must equal the currency figures
+  exactly, re-aggregating per-account holdings per instrument must
+  reproduce the currency holdings exactly, and unvalued instruments
+  must match as a multiset. Any disagreement throws — inconsistency is
+  never a fallback trigger.
+- Where cash cannot be attributed to an account (a breakdown account's
+  cash is unavailable, the currency cash is unavailable, or the
+  summary carries no breakdown at all), the adapter returns the single
+  currency-level entry `real-ledger:<currency>` and appends a note
+  stating that per-account cash splitting was not applied, why, and
+  that no cash was allocated between accounts. The currency-level
+  reconciled cash figure is reported instead; cash is never split by
+  an assumed proportion.
+- A split real entry's XIRR is null with a documented reason: the
+  currency XIRR is computed from the combined dated investor cash
+  flows of all accounts in the currency, and the overview summary
+  carries no per-account dated cash-flow series, so a per-account XIRR
+  is not computed. Its drawdown is likewise null (no dated series of
+  portfolio values). Family totals are identical whether the currency
+  is split or not.
+- The report validator forbids a currency family from containing both
+  the unsplit entry `real-ledger:<currency>` and split entries
+  `real-ledger:<currency>:<id>`: both would claim the same reconciled
+  cash and the family cash would double-count.
+
+The holdings rules from cycle 3 still apply within each split entry:
+holdings are keyed by instrument name and type, because the overview
+summary carries no instrument id; holdings with the same name and type
+held in several real accounts are aggregated at the family level, and
+the family limitations say so. The aggregation rejects holdings of the
+same instrument at different per-unit prices across accounts instead
+of averaging them. The instrument type is used as the caller-supplied
+asset class for real holdings. Unvalued real holdings carry quantity 0
+in the entry (the overview summary does not itemise their quantities);
+their cost basis is included in the account cost basis, and the
+limitations say so — which is why the account cost basis is an explicit
+input field rather than a sum over holdings.
 
 ## 5. Completeness and unavailable figures
 
@@ -157,9 +218,11 @@ Browser (`apps/dashboard/`):
 - Paper-portfolio persistence or backup/restore bundling (retention
   decision open — keep-all until approved, no auto-store). The
   consolidated view is computed from live in-memory paper accounts and
-  the current real overview; it persists nothing itself.
-- Per-real-account cash splitting (would require cash balances per real
-  account, which the ledger does not record per account today).
+  the current real overview; it persists nothing itself. Cycle 5 adds
+  only the pure snapshot serialize/validate round-trip
+  (`packages/backtesting/src/paper-portfolio-snapshot.ts`, design in
+  `docs/architecture/IPM-08-PAPER-PORTFOLIO-PERSISTENCE.md`): no store,
+  no save route, no delete/prune/expire API.
 - Per-holding quantities for unvalued real holdings in the consolidated
   input (the overview summary does not itemise them; the ledger has
   them — a future adapter could take positions directly).
@@ -199,3 +262,23 @@ Browser (`apps/dashboard/`):
   error in untouched `packages/calculators/tests/LoanAmortization.test.ts`:
   rule definition `@typescript-eslint/no-unsafe-class-instance-assignment`
   not found). No existing test weakened.
+- Cycle 5 (2026-11-30) adds per-real-account cash splitting (§4): 8
+  new library tests in `consolidated-holdings.test.ts` (split, same
+  instrument in two accounts, no-breakdown fallback, unavailable-cash
+  fallback, unvalued-only-in-one-account, five rejection cases,
+  validator mixed-family rejection, HTML/CSV split rows), 3 new
+  performance tests (`cashByAccount`, two-account and unavailable
+  cases), 3 new overview tests (two-account split, cash-only account,
+  unavailable cash), request-builder breakdown assertions, and 1 new
+  store test (split via `consolidatedWithReal` with family totals
+  unchanged). The paper-portfolio snapshot round-trip adds 9 tests in
+  `packages/backtesting/tests/paper-portfolio-snapshot.test.ts`
+  (round-trip incl. a CORP-008 dividend report, digest stability and
+  key-order independence, one-paise cash tamper, non-canonical
+  rejection, oversized/non-string/invalid inputs, unknown-field /
+  format / version rejection, invalid-report rejection,
+  export-surface pin). Full suite 149 files / 1680 tests passed
+  locally (baseline 148 / 1656; +1 file, +24 tests). Backtesting
+  typecheck, per-package typecheck and ESLint clean on changed files;
+  added lines Prettier-clean (the dashboard files carry pre-existing
+  Prettier drift at base). No existing test weakened.

@@ -324,6 +324,7 @@ export function analyzeInvestmentPortfolioPerformance({
         if (unlinkedTransactions.length > 0) return unavailable('One or more investment transactions are not linked to an explicit cash account.');
 
         let cashBalance = 0;
+        const cashByAccount = [];
         const externalFlows = [];
         for (const account of cashAccounts) {
             const statement = cash.investmentCashStatements
@@ -356,6 +357,26 @@ export function analyzeInvestmentPortfolioPerformance({
                 }
             }
             cashBalance += currentBalance;
+            // Per-cash-account reconciled balances, kept individually:
+            // each cash account belongs to exactly one investment
+            // account (`investmentAccountId`, validated in
+            // `validateInvestmentCashCollections()`), so the per-account
+            // balances below are the evidence for per-real-account cash
+            // splitting downstream (portfolio overview breakdown,
+            // consolidated family holdings). They are exact reconciled
+            // balances, never an allocation of the currency total.
+            const owner = accountById.get(account.investmentAccountId);
+            if (!owner)
+                throw new RangeError(
+                    'Cash account "' + account.name + '" references an unknown investment account.',
+                );
+            cashByAccount.push({
+                cashAccountId: account.id,
+                cashAccountName: account.name,
+                investmentAccountId: account.investmentAccountId,
+                investmentAccountName: owner.name,
+                balance: currentBalance,
+            });
 
             for (const movement of cash.investmentCashMovements) {
                 if (movement.cashAccountId === account.id && movement.effectiveAt <= asOf && movement.recordedAt <= cutoff
@@ -376,10 +397,24 @@ export function analyzeInvestmentPortfolioPerformance({
         externalFlows.push({ date: asOfDate, amount: terminalValue });
         try {
             const result = performanceCalculator({ cashFlows: externalFlows });
-            return { currency, status: 'available', reason: null, xirr: result.annualizedMoneyWeightedReturn,
-                terminalValue, cashBalance, holdingsValue, cashFlowCount: result.cashFlowCount,
-                grossContributions: result.grossContributions, grossProceeds: result.grossProceeds,
-                netGain: result.netGain, startDate: result.startDate, endDate: result.endDate };
+            return {
+                currency,
+                status: 'available',
+                reason: null,
+                xirr: result.annualizedMoneyWeightedReturn,
+                terminalValue,
+                cashBalance,
+                holdingsValue,
+                cashFlowCount: result.cashFlowCount,
+                cashByAccount: [...cashByAccount].sort((a, b) =>
+                    a.cashAccountId.localeCompare(b.cashAccountId),
+                ),
+                grossContributions: result.grossContributions,
+                grossProceeds: result.grossProceeds,
+                netGain: result.netGain,
+                startDate: result.startDate,
+                endDate: result.endDate,
+            };
         } catch (error) {
             return unavailable(error instanceof Error ? error.message : 'XIRR could not be calculated for this cash-flow series.');
         }

@@ -146,4 +146,134 @@ describe('investment portfolio money-weighted performance', () => {
         expect(result.reason).toMatch(/not linked to an explicit cash account/i);
     });
 
+    it('reports reconciled cash per cash account so the family view can split cash per real account', () => {
+        // Second investment account (a2, ISA) with its own cash
+        // account: buy 5 @ 40 on 2026-01-05 (cash -200), valued at 50
+        // on 2026-03-31 (market value 250, cost 200, unrealised +50).
+        // Its statement closes at 4800 = opening 5000 - the 200
+        // purchase, so its reconciled balance is 4800; a1 stays 10513.
+        const input = performanceFixture();
+        input.accounts.push({
+            id: 'a2',
+            name: 'ISA',
+            institution: 'Example broker',
+            type: 'Brokerage',
+            currency: 'INR',
+        });
+        input.instruments.push({
+            id: 'i2',
+            name: 'Example bond fund',
+            type: 'Bond',
+            currency: 'INR',
+        });
+        input.transactions.push({
+            id: 't8',
+            accountId: 'a2',
+            instrumentId: 'i2',
+            type: 'Purchase',
+            cashAmount: { amount: -200, currency: 'INR' },
+            quantity: 5,
+            unitPrice: { amount: 40, currency: 'INR' },
+            date: '2026-01-05T00:00:00.000Z',
+            recordedAt: '2026-01-05T00:00:00.000Z',
+            cashAccountId: 'cash-2',
+        });
+        input.valuations.push({
+            instrumentId: 'i2',
+            price: { amount: 50, currency: 'INR' },
+            asOf: '2026-03-31T00:00:00.000Z',
+            recordedAt: '2026-03-31T00:00:00.000Z',
+            sourceType: 'manual',
+            sourceName: 'User-entered',
+        });
+        input.investmentCashAccounts.push({
+            id: 'cash-2',
+            investmentAccountId: 'a2',
+            name: 'ISA cash',
+            currency: 'INR',
+            createdAt: '2026-01-01T00:00:00.000Z',
+        });
+        input.investmentCashMovements.push({
+            id: 'opening-2',
+            cashAccountId: 'cash-2',
+            type: 'OpeningBalance',
+            amount: { amount: 5000, currency: 'INR' },
+            effectiveAt: '2026-01-01T00:00:00.000Z',
+            recordedAt: '2026-01-01T00:00:00.000Z',
+            openingBalanceSource: 'statement',
+        });
+        input.investmentCashStatements.push({
+            id: 'statement-2',
+            cashAccountId: 'cash-2',
+            closingBalance: { amount: 4800, currency: 'INR' },
+            periodStart: '2026-01-01T00:00:00.000Z',
+            periodEnd: '2026-03-31T00:00:00.000Z',
+            statementAsOf: '2026-03-31T00:00:00.000Z',
+            recordedAt: '2026-03-31T12:00:00.000Z',
+            sourceName: 'Broker statement',
+        });
+        const result = analyzeInvestmentPortfolioPerformance({
+            ...input,
+            asOfDate,
+            recordedAt,
+            performanceCalculator: analyzeInvestmentPerformanceMath,
+        })[0];
+        expect(result.status).toBe('available');
+        expect(result.cashBalance).toBe(15313);
+        expect(result.holdingsValue).toBe(1530);
+        expect(result.terminalValue).toBe(16843);
+        expect(result.cashByAccount).toEqual([
+            {
+                cashAccountId: 'cash-1',
+                cashAccountName: 'Broker cash',
+                investmentAccountId: 'a1',
+                investmentAccountName: 'Brokerage',
+                balance: 10513,
+            },
+            {
+                cashAccountId: 'cash-2',
+                cashAccountName: 'ISA cash',
+                investmentAccountId: 'a2',
+                investmentAccountName: 'ISA',
+                balance: 4800,
+            },
+        ]);
+        // The per-account balances sum exactly to the currency total:
+        // each is a reconciled balance, never an allocation of it.
+        expect(result.cashByAccount.reduce((total, entry) => total + entry.balance, 0)).toBe(
+            result.cashBalance,
+        );
+    });
+
+    it('reports one per-account cash balance for a single cash account', () => {
+        const result = analyzeInvestmentPortfolioPerformance({
+            ...performanceFixture(),
+            asOfDate,
+            recordedAt,
+            performanceCalculator: analyzeInvestmentPerformanceMath,
+        })[0];
+        expect(result.status).toBe('available');
+        expect(result.cashByAccount).toEqual([
+            {
+                cashAccountId: 'cash-1',
+                cashAccountName: 'Broker cash',
+                investmentAccountId: 'a1',
+                investmentAccountName: 'Brokerage',
+                balance: 10513,
+            },
+        ]);
+    });
+
+    it('carries no per-account cash balances when the currency result is unavailable', () => {
+        const input = performanceFixture();
+        input.investmentCashStatements = [];
+        const result = analyzeInvestmentPortfolioPerformance({
+            ...input,
+            asOfDate,
+            recordedAt,
+            performanceCalculator: analyzeInvestmentPerformanceMath,
+        })[0];
+        expect(result.status).toBe('unavailable');
+        expect(result.cashByAccount).toBeUndefined();
+    });
 });

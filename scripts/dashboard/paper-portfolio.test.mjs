@@ -388,6 +388,127 @@ describe('paper portfolio request boundary', () => {
         await expect(emptyStore.consolidated()).rejects.toThrow(/at least one account/);
     });
 
+    it('splits a real-ledger summary with a per-account breakdown into one entry per real account', async () => {
+        // Same real figures as the test above, with the breakdown the
+        // overview produces: Brokerage holds the equity (8 @ 160,
+        // value 1280, unrealised 320, cost 960) with INR 6000 cash,
+        // and ISA is cash-only with INR 4000. Family totals are
+        // unchanged by the split: cash 1900000, holdings 238000,
+        // total 2138000, net 99300.
+        const realSummaryWithAccounts = {
+            currency: 'INR',
+            asOfDate: '2026-03-31T23:59:59.999Z',
+            costBasis: 960,
+            marketValue: 1280,
+            realizedGain: 560,
+            unrealizedGain: 320,
+            dividendIncome: 25,
+            interestIncome: 3,
+            fees: 10,
+            taxes: 5,
+            cash: { status: 'available', balance: 10000, reason: null },
+            performance: { status: 'available', xirr: 0.05, reason: null },
+            topHoldings: [
+                {
+                    instrumentName: 'Example equity',
+                    accountId: 'a1',
+                    accountName: 'Brokerage',
+                    instrumentType: 'Equity',
+                    quantity: 8,
+                    marketValue: 1280,
+                    unrealizedGain: 320,
+                },
+            ],
+            unvaluedHoldings: [],
+            accounts: [
+                {
+                    accountId: 'a1',
+                    accountName: 'Brokerage',
+                    costBasis: 960,
+                    marketValue: 1280,
+                    realizedGain: 560,
+                    unrealizedGain: 320,
+                    dividendIncome: 25,
+                    interestIncome: 3,
+                    fees: 10,
+                    taxes: 5,
+                    cash: { status: 'available', balance: 6000, reason: null },
+                    topHoldings: [
+                        {
+                            instrumentName: 'Example equity',
+                            accountId: 'a1',
+                            accountName: 'Brokerage',
+                            instrumentType: 'Equity',
+                            quantity: 8,
+                            marketValue: 1280,
+                            unrealizedGain: 320,
+                        },
+                    ],
+                    unvaluedHoldings: [],
+                },
+                {
+                    accountId: 'a2',
+                    accountName: 'ISA',
+                    costBasis: 0,
+                    marketValue: 0,
+                    realizedGain: 0,
+                    unrealizedGain: 0,
+                    dividendIncome: 0,
+                    interestIncome: 0,
+                    fees: 0,
+                    taxes: 0,
+                    cash: { status: 'available', balance: 4000, reason: null },
+                    topHoldings: [],
+                    unvaluedHoldings: [],
+                },
+            ],
+        };
+        const store = createStore();
+        const first = await buildPaperPortfolioConfiguration(syntheticCreateRequest(), loadDataset);
+        await store.create(first);
+        store.placeOrder('paper-1', {
+            instrumentId: 'instrument-1',
+            side: 'buy',
+            quantity: 10,
+            placedAt: DEC1,
+        });
+        store.advanceTo('paper-1', DEC2);
+        const combined = await store.consolidatedWithReal(['paper-1'], [realSummaryWithAccounts]);
+        expect(combined.currencies).toHaveLength(1);
+        const family = combined.currencies[0];
+        expect(family).toMatchObject({
+            currency: 'INR',
+            accountCount: 3,
+            cashMinorUnits: 1_900_000,
+            holdingsValueMinorUnits: 238_000,
+            costBasisMinorUnits: 196_000,
+            realizedPnlMinorUnits: 56_000,
+            netGainMinorUnits: 99_300,
+            totalValueMinorUnits: 2_138_000,
+        });
+        expect(family.accounts.map((account) => account.accountId).sort()).toEqual([
+            'paper-1',
+            'real-ledger:INR:a1',
+            'real-ledger:INR:a2',
+        ]);
+        const brokerage = family.accounts.find(
+            (account) => account.accountId === 'real-ledger:INR:a1',
+        );
+        expect(brokerage).toMatchObject({
+            accountName: 'Brokerage',
+            kind: 'real',
+            cashMinorUnits: 600_000,
+            totalValueMinorUnits: 728_000,
+        });
+        const isa = family.accounts.find((account) => account.accountId === 'real-ledger:INR:a2');
+        expect(isa).toMatchObject({
+            accountName: 'ISA',
+            kind: 'real',
+            cashMinorUnits: 400_000,
+            totalValueMinorUnits: 400_000,
+        });
+    });
+
     it('validates consolidated family request bodies fail-closed', () => {
         expect(() =>
             validateConsolidatedFamilyRequest({ paperAccountIds: 'paper-1' }),
