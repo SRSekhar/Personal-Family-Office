@@ -145,7 +145,7 @@ Methodology: ${escapeHtml(analysis.methodology || 'TWR_CHAIN_LINKED_FLOW_ADJUSTE
 <section><h2>Snapshot completeness evidence</h2><div class="table-wrap"><table><thead><tr><th>Snapshot ID</th><th>Status</th><th class="numeric">Expected components</th><th class="numeric">Actual components</th><th>Reconciliation detail</th></tr></thead>
 <tbody>${completenessRows || '<tr><td colspan="5">No snapshot completeness evidence was available.</td></tr>'}</tbody></table></div></section>
 <section><h2>Limitations</h2><ul>${limitationRows || '<li>No additional ledger-classification limitations were reported for this analysis.</li>'}</ul>
-<p class="muted">In-kind flows and corporate actions are unsupported and are not inferred. Missing or ambiguous evidence makes the calculation unavailable.</p></section>
+<p class="muted">In this real-ledger drawdown calculation, in-kind flows and corporate actions are not modelled and are not inferred; corporate-action enforcement from supplied evidence applies to backtesting simulation runs, not to this ledger calculation. Missing or ambiguous evidence makes the calculation unavailable.</p></section>
 <footer><strong>Interpretation and safeguards</strong><p>This is a descriptive historical calculation using the selected scope, currency, exact observation calendar and recorded-at cutoff. It is not a forecast, risk score, alert, threshold assessment, investment recommendation, rebalancing instruction or trading signal. The report does not imply liquidity or suitability.</p>
 <p>Generated locally as a self-contained document with no scripts, remote assets or network dependencies. It may contain sensitive household financial information; keep it private.</p></footer>
 </main></body></html>`;

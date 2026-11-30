@@ -11,6 +11,13 @@ import process from 'node:process';
 import { WorkspaceConflictError, WorkspaceDatabase, WorkspaceValidationError, resolveDatabasePath } from './workspace-database.mjs';
 import { BACKTEST_RUN_BODY_LIMIT_BYTES, buildBacktestRunInput } from './backtesting-run.mjs';
 import {
+    OPERATOR_AUTH_STATUS_PATH,
+    isOperatorAuthorized,
+    operatorAuthStatus,
+    parseOperatorAuthConfig,
+    resolveOperatorAuthConfig,
+} from './operator-auth.mjs';
+import {
     PAPER_PORTFOLIO_ACTION_BODY_LIMIT_BYTES,
     PAPER_PORTFOLIO_BODY_LIMIT_BYTES,
     buildPaperPortfolioConfiguration,
@@ -184,6 +191,12 @@ async function listManagedBackups(directory) {
 export function createDashboardServer(rootDirectory = dashboardRoot, options = {}) {
     const root = realpathSync(resolve(rootDirectory));
     const database = options.databasePath ? new WorkspaceDatabase(options.databasePath) : null;
+    // Optional operator-token gate (disabled by default). Resolving the
+    // config throws fail-closed when enabled without a usable token, so
+    // a misconfigured server never starts unprotected.
+    const operatorAuth = options.operatorAuth === undefined
+        ? parseOperatorAuthConfig()
+        : resolveOperatorAuthConfig(options.operatorAuth);
     let backtestWorkspace = options.backtestWorkspace ?? null;
     const backtestBackupDirectory = options.backtestBackupDirectory ?? null;
     const runBacktest = options.runBacktest ?? null;
@@ -206,6 +219,31 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
             response.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
             response.end(request.method === 'HEAD' ? undefined : 'Bad request\n');
             return;
+        }
+
+        // The auth-status endpoint is intentionally ungated by the token:
+        // it reveals only whether the gate is on, so the dashboard UI can
+        // say so. It is still loopback-only like every other API route.
+        // Every other /api/v1/ route requires the operator token when the
+        // gate is enabled; the token check runs before any data route so
+        // an unauthenticated caller learns nothing about the workspace.
+        if (pathname === OPERATOR_AUTH_STATUS_PATH) {
+            if (request.method !== 'GET') {
+                sendJson(response, 405, { error: 'Method not allowed.' });
+                return;
+            }
+            if (!isSafeLocalApiRequest(request)) {
+                sendJson(response, 403, { error: 'Auth status accepts requests only from this local dashboard origin.' });
+                return;
+            }
+            sendJson(response, 200, operatorAuthStatus(operatorAuth));
+            return;
+        }
+        if (pathname.startsWith('/api/v1/')) {
+            if (operatorAuth.enabled && !isOperatorAuthorized(request, operatorAuth)) {
+                sendJson(response, 401, { error: 'Operator authentication is required for this local API.' });
+                return;
+            }
         }
 
         if (pathname.startsWith('/api/v1/backtesting/')) {
@@ -565,7 +603,10 @@ export async function startDashboardServer(options = {}) {
                 bash: 'export PFO_BACKTEST_CATALOG_PATH=' + quoteBash(catalogPath) + ' PFO_BACKTEST_ARTIFACT_DIRECTORY=' + quoteBash(artifactDirectory) + ' PFO_BACKTEST_BACKUP_DIRECTORY=' + quoteBash(backtestBackupDirectory) + ' PFO_BACKTESTING_ENABLED=true && pnpm dashboard:serve' };
         });
     }
-    const server = createDashboardServer(rootDirectory, { databasePath, backtestWorkspace, backtestBackupDirectory, createBacktestBackup, restoreBacktestBackup, runBacktest });
+    // Fail-closed: throws before listening when the operator-token gate
+    // is enabled without a usable token (see operator-auth.mjs).
+    const operatorAuth = parseOperatorAuthConfig();
+    const server = createDashboardServer(rootDirectory, { databasePath, backtestWorkspace, backtestBackupDirectory, createBacktestBackup, restoreBacktestBackup, runBacktest, operatorAuth });
 
     const missingRuntimeModules = findMissingRuntimeModules(rootDirectory);
     if (missingRuntimeModules.length > 0) {
@@ -577,7 +618,7 @@ export async function startDashboardServer(options = {}) {
         process.exitCode = 1;
     });
     server.listen(port, '127.0.0.1', () => {
-        output.write(`PFO dashboard: http://127.0.0.1:${port}/\nBacktesting dataset storage: ${backtestWorkspace ? 'enabled' : 'disabled'}\nPress Ctrl+C to stop.\n`);
+        output.write(`PFO dashboard: http://127.0.0.1:${port}/\nBacktesting dataset storage: ${backtestWorkspace ? 'enabled' : 'disabled'}\nOperator authentication: ${operatorAuth.enabled ? 'enabled (local API requires the operator token)' : 'disabled (loopback-only, no login)'}\nPress Ctrl+C to stop.\n`);
     });
 
     return server;

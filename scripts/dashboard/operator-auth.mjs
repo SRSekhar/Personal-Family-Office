@@ -1,0 +1,101 @@
+/**
+ * Optional operator-token gate for the local dashboard API.
+ *
+ * The dashboard is loopback-only by design and ships with NO
+ * authentication: anyone who can reach 127.0.0.1 on this machine can
+ * call the local API. This module adds one narrow, explicitly opted-in
+ * layer on top of that boundary — a single shared operator token
+ * checked on every `/api/v1/` route — and nothing else. It is NOT a
+ * login system, NOT a session system, and NOT a substitute for the
+ * loopback-only binding: the server still binds 127.0.0.1, still
+ * rejects non-loopback and cross-origin API requests, and must still
+ * never be exposed on a LAN or publicly.
+ *
+ * Design and open decisions: see
+ * `docs/architecture/IPM-08-AUTHENTICATED-DASHBOARD.md` (D-1).
+ *
+ * Fail-closed rules, all pinned by tests:
+ * - Disabled by default. `PFO_DASHBOARD_OPERATOR_AUTH_ENABLED` must
+ *   be exactly `true` to enable the gate; any other value leaves it
+ *   off and the token (if present) is ignored.
+ * - When enabled, `PFO_DASHBOARD_OPERATOR_TOKEN` must be present, at
+ *   least 32 characters, and contain no whitespace. A missing, short
+ *   or whitespace-containing token throws at startup instead of
+ *   starting an unprotected server.
+ * - The token is never logged, never echoed in a response, and never
+ *   stored anywhere (no file, no cookie, no browser storage). The
+ *   operator supplies it per request as `Authorization: Bearer <token>`.
+ * - Comparison is timing-safe: both sides are SHA-256 digests compared
+ *   with `timingSafeEqual`, so a wrong token of any length takes the
+ *   same path as a right one. Missing, malformed and wrong credentials
+ *   all receive the same generic 401 body.
+ * - Static files are NOT gated (see the design doc, §5): the dashboard
+ *   HTML/JS/CSS contain no household data. The API is the data
+ *   boundary. A full static + browser-session gate is a deferred,
+ *   separately reviewed design (D-2), not approximated here.
+ */
+
+import { createHash, timingSafeEqual } from 'node:crypto';
+import process from 'node:process';
+
+export const OPERATOR_AUTH_ENV_ENABLED = 'PFO_DASHBOARD_OPERATOR_AUTH_ENABLED';
+export const OPERATOR_AUTH_ENV_TOKEN = 'PFO_DASHBOARD_OPERATOR_TOKEN';
+export const OPERATOR_AUTH_STATUS_PATH = '/api/v1/auth/status';
+export const MIN_OPERATOR_TOKEN_LENGTH = 32;
+
+/**
+ * Validate a resolved `{ enabled, token }` pair. Returns the
+ * normalized config: `{ enabled: false, token: null }` when disabled
+ * (any supplied token is dropped), or `{ enabled: true, token }`
+ * when enabled. Throws when enabled without a usable token.
+ */
+export function resolveOperatorAuthConfig(value = {}) {
+    const enabled = value?.enabled === true;
+    if (!enabled) return { enabled: false, token: null };
+    const token = value?.token;
+    if (typeof token !== 'string' || token.length < MIN_OPERATOR_TOKEN_LENGTH) {
+        throw new Error(
+            `Operator authentication is enabled but ${OPERATOR_AUTH_ENV_TOKEN} is missing or shorter than ${MIN_OPERATOR_TOKEN_LENGTH} characters.`,
+        );
+    }
+    if (/\s/u.test(token)) {
+        throw new Error(
+            `Operator authentication is enabled but ${OPERATOR_AUTH_ENV_TOKEN} contains whitespace.`,
+        );
+    }
+    return { enabled: true, token };
+}
+
+/** Read the gate configuration from the environment. Throws fail-closed. */
+export function parseOperatorAuthConfig(env = process.env) {
+    const enabled =
+        String(env?.[OPERATOR_AUTH_ENV_ENABLED] ?? '')
+            .trim()
+            .toLowerCase() === 'true';
+    return resolveOperatorAuthConfig({ enabled, token: env?.[OPERATOR_AUTH_ENV_TOKEN] });
+}
+
+function sha256(value) {
+    return createHash('sha256').update(value, 'utf8').digest();
+}
+
+/**
+ * True when the request carries the operator token. Returns false
+ * (never throws, never distinguishes the failure) for a missing,
+ * malformed or wrong credential. When the gate is disabled every
+ * request is authorized — the loopback-only check still applies.
+ */
+export function isOperatorAuthorized(request, config) {
+    const resolved = resolveOperatorAuthConfig(config ?? {});
+    if (!resolved.enabled) return true;
+    const header = request?.headers?.authorization;
+    if (typeof header !== 'string' || !header.startsWith('Bearer ')) return false;
+    const presented = header.slice('Bearer '.length);
+    if (presented.length === 0 || /\s/u.test(presented)) return false;
+    return timingSafeEqual(sha256(presented), sha256(resolved.token));
+}
+
+/** Public status payload: reveals only whether the gate is on, never the token. */
+export function operatorAuthStatus(config) {
+    return { operatorAuthEnabled: resolveOperatorAuthConfig(config ?? {}).enabled };
+}

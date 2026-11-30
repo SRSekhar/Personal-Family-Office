@@ -213,6 +213,14 @@ describe('portfolio overview', () => {
         expect(html).toContain('₹11,793.00');
         expect(html).toContain('₹1,280.00');
         expect(html).toContain('₹10,513.00');
+        // Income is shown split by source (dividends ₹25, interest ₹3)
+        // as well as combined, all from the same ledger figures.
+        expect(html).toContain('Dividend income');
+        expect(html).toContain('₹25.00');
+        expect(html).toContain('Interest income');
+        expect(html).toContain('₹3.00');
+        expect(html).toContain('Income (dividends + interest)');
+        expect(html).toContain('₹28.00');
         expect(html).toContain('93.02%');
         expect(html).toContain('Equity');
         expect(html).toContain('Brokerage');

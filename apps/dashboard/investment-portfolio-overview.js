@@ -289,6 +289,8 @@ export function portfolioOverviewToHtml(input, generatedAt = new Date().toISOStr
             ['Open cost basis', formatMoney(finite(summary.costBasis, 'Open cost basis', { minimum: 0 }), summary.currency)],
             ['Unrealised P&L', summary.unrealizedGain === null ? 'Unavailable — valuation missing' : formatMoney(summary.unrealizedGain, summary.currency)],
             ['Realised P&L', formatMoney(finite(summary.realizedGain, 'Realised P&L'), summary.currency)],
+            ['Dividend income', formatMoney(finite(summary.dividendIncome, 'Dividend income', { minimum: 0 }), summary.currency)],
+            ['Interest income', formatMoney(finite(summary.interestIncome, 'Interest income', { minimum: 0 }), summary.currency)],
             ['Income (dividends + interest)', formatMoney(finite(summary.incomeTotal, 'Income total', { minimum: 0 }), summary.currency)],
             ['Fees + taxes recorded', formatMoney(finite(summary.fees, 'Fees', { minimum: 0 }) + finite(summary.taxes, 'Taxes', { minimum: 0 }), summary.currency)],
             ['Net gain', summary.netGain === null ? 'Unavailable — valuation missing' : formatMoney(summary.netGain, summary.currency)],
@@ -540,6 +542,8 @@ function renderOverview(performanceCalculator) {
             addLine(card, 'Unrealised P&L', summary.unrealizedGain === null
                 ? 'Unavailable — valuation missing' : formatMoney(summary.unrealizedGain, summary.currency));
             addLine(card, 'Realised P&L', formatMoney(summary.realizedGain, summary.currency));
+            addLine(card, 'Dividend income', formatMoney(summary.dividendIncome, summary.currency));
+            addLine(card, 'Interest income', formatMoney(summary.interestIncome, summary.currency));
             addLine(card, 'Income (dividends + interest)', formatMoney(summary.incomeTotal, summary.currency));
             addLine(card, 'Fees + taxes recorded', formatMoney(summary.fees + summary.taxes, summary.currency));
             addLine(card, 'Net gain', summary.netGain === null
