@@ -74,10 +74,12 @@ describe('no automatic deletion', () => {
     it('documents the complete public surface so a future deletion method cannot slip in unnoticed', () => {
         expect(prototypeMethodNames(BacktestDatasetStore.prototype).sort()).toEqual([
             'artifactPath', 'assertOpen', 'checkIntegrity', 'close', 'constructor', 'createBackup',
-            'importDataset', 'initializeSchema', 'listDatasets', 'loadDataset', 'publishArtifact', 'verifyArtifact'
+            'importDataset', 'initializeSchema', 'listDatasets', 'loadDataset', 'loadFindingsLog',
+            'publishArtifact', 'saveFindingsLog', 'verifyArtifact'
         ]);
         expect(prototypeMethodNames(BacktestDatasetWorkspace.prototype).sort()).toEqual([
-            'checkIntegrity', 'close', 'constructor', 'createBackup', 'importCsv', 'listDatasets', 'loadDataset'
+            'checkIntegrity', 'close', 'constructor', 'createBackup', 'importCsv', 'listDatasets', 'loadDataset',
+            'loadFindingsLog', 'saveFindingsLog'
         ]);
     });
 

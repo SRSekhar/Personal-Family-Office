@@ -29,7 +29,8 @@
   "dependencies": {
     "@pfo/calculators": "workspace:*",
     "@pfo/market-data": "workspace:*",
-    "@pfo/models": "workspace:*"
+    "@pfo/models": "workspace:*",
+    "@pfo/reports": "workspace:*"
   },
   "devDependencies": {
     "typescript": "^6.0.3"

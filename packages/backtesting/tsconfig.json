@@ -12,7 +12,8 @@
   "references": [
     { "path": "../calculators" },
     { "path": "../models" },
-    { "path": "../market-data" }
+    { "path": "../market-data" },
+    { "path": "../reports" }
   ],
   "include": ["src/**/*.ts"],
   "exclude": ["dist", "node_modules"]

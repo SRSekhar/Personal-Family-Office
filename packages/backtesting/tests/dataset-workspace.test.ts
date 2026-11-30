@@ -3,7 +3,23 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
-import { Currency } from '@pfo/models';
+import { Identifier } from '@pfo/core';
+import {
+    Currency,
+    InvestmentAccount,
+    InvestmentAccountType,
+    InvestmentInstrument,
+    InvestmentTransaction,
+    InvestmentTransactionType,
+    InvestmentType,
+    Money,
+} from '@pfo/models';
+import {
+    appendReconciliationCheckToLog,
+    createInvestmentLedgerReconciliationReport,
+    createLedgerReconciliationFindingsLog,
+    serializeLedgerReconciliationFindingsLog,
+} from '@pfo/reports';
 
 import type { BacktestDatasetCsvImportMetadata } from '../src/csv-import.js';
 import { BacktestDatasetWorkspace } from '../src/dataset-workspace.js';
@@ -137,5 +153,104 @@ describe('BacktestDatasetWorkspace', () => {
             repositoryRoot: process.cwd()
         };
         expect(() => BacktestDatasetWorkspace.open(nestedOptions)).toThrow('separate directory trees');
+    });
+
+    it('saves a findings log through the workspace and restores it from a backup', async (): Promise<void> => {
+        const { workspace, root } = await createWorkspace();
+        await workspace.importCsv(Buffer.from(csv), metadata);
+        const report = createInvestmentLedgerReconciliationReport({
+            transactions: [
+                new InvestmentTransaction({
+                    id: Identifier.create('tx-1'),
+                    accountId: 'account-1',
+                    instrumentId: 'instrument-1',
+                    type: InvestmentTransactionType.Purchase,
+                    quantity: 10,
+                    unitPrice: new Money(100, Currency.INR),
+                    cashAmount: new Money(-1_000, Currency.INR),
+                    date: new Date('2026-01-15T00:00:00.000Z'),
+                    recordedAt: new Date('2026-01-15T00:00:00.000Z'),
+                }),
+            ],
+            accounts: [
+                new InvestmentAccount(
+                    Identifier.create('account-1'),
+                    'Account account-1',
+                    InvestmentAccountType.Brokerage,
+                    Currency.INR,
+                    'Synthetic Bank',
+                ),
+            ],
+            instruments: [
+                new InvestmentInstrument(
+                    Identifier.create('instrument-1'),
+                    'Instrument instrument-1',
+                    InvestmentType.Equity,
+                    Currency.INR,
+                    { symbol: 'SYNTH' },
+                ),
+            ],
+            valuations: [
+                {
+                    instrumentId: 'instrument-1',
+                    price: new Money(110, Currency.INR),
+                    asOf: new Date('2026-02-15T00:00:00.000Z'),
+                    recordedAt: new Date('2026-02-15T00:00:00.000Z'),
+                    sourceType: 'manual',
+                    sourceName: 'Synthetic valuation',
+                },
+            ],
+            asOf: new Date('2026-03-01T00:00:00.000Z'),
+            generatedAt: new Date('2026-03-01T09:00:00.000Z'),
+            sourceName: 'Synthetic reconciliation check',
+            expectedHoldings: [
+                {
+                    accountId: 'account-1',
+                    instrumentId: 'instrument-1',
+                    quantity: 10,
+                    costBasisPaise: 100_000,
+                    currency: Currency.INR,
+                },
+            ],
+            expectedCash: [
+                {
+                    accountId: 'account-1',
+                    currency: Currency.INR,
+                    openingBalancePaise: 500_000,
+                    expectedBalancePaise: 400_000,
+                },
+            ],
+        });
+        const log = appendReconciliationCheckToLog(
+            createLedgerReconciliationFindingsLog(
+                'Synthetic reconciliation check',
+                new Date('2026-03-01T00:00:00.000Z'),
+            ),
+            report,
+            { checkedAt: new Date('2026-03-01T09:30:00.000Z') },
+        );
+        await workspace.saveFindingsLog(log);
+        expect(await workspace.loadFindingsLog()).toEqual(log);
+
+        const backupDirectory = join(root, 'findings-backup');
+        const backup = await workspace.createBackup(backupDirectory);
+        expect(backup).toMatchObject({ findingsLog: { totalChecks: 1, totalFindings: 0 } });
+
+        const restoreRoot = join(root, 'findings-restored');
+        const restored = await BacktestDatasetWorkspace.restoreBackup(
+            backupDirectory, makeOptions(restoreRoot)
+        );
+        workspaces.push(restored);
+        const restoredLog = await restored.loadFindingsLog();
+        expect(restoredLog).toEqual(log);
+        if (restoredLog === null) {
+            throw new Error('Restored findings log was not loaded.');
+        }
+        expect(serializeLedgerReconciliationFindingsLog(restoredLog)).toBe(
+            serializeLedgerReconciliationFindingsLog(log),
+        );
+        expect(await restored.checkIntegrity()).toMatchObject({
+            ok: true, findingsLog: { present: true, valid: true, totalChecks: 1, totalFindings: 0 }
+        });
     });
 });

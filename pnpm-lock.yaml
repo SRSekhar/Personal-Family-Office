@@ -288,6 +288,9 @@ importers:
       '@pfo/models':
         specifier: workspace:*
         version: link:../models
+      '@pfo/reports':
+        specifier: workspace:*
+        version: link:../reports
     devDependencies:
       typescript:
         specifier: ^6.0.3
