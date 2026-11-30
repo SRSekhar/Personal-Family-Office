@@ -24,10 +24,10 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@pfo/analytics": "workspace:*"
+    "@pfo/analytics": "workspace:*",
+    "@pfo/models": "workspace:*"
   },
   "devDependencies": {
-    "@pfo/models": "workspace:*",
     "typescript": "^6.0.3"
   }
 }

@@ -2,6 +2,7 @@ import { analyzeInvestmentPerformanceMath } from './calculators-runtime/Investme
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { validateInvestmentCashCollections } from './investment-cash-ledger.js';
 import { initializeInvestmentPortfolioView } from './investment-portfolio.js';
+import { initializeInvestmentPortfolioOverviewView } from './investment-portfolio-overview.js';
 import { initializeInvestmentCashWorkspace } from './investment-cash-workspace.js';
 import { initializeInvestmentAllocationWorkspace } from './investment-allocation-workspace.js';
 
@@ -207,6 +208,7 @@ export function initializeInvestmentWorkspace() {
     window.addEventListener('pfo:workspace-updated', render);
     render();
     initializeInvestmentPortfolioView(analyzeInvestmentPerformanceMath);
+    initializeInvestmentPortfolioOverviewView(analyzeInvestmentPerformanceMath);
     initializeInvestmentCashWorkspace();
     initializeInvestmentAllocationWorkspace();
 }

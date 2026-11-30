@@ -1,0 +1,62 @@
+{
+    "schemaVersion": 1,
+    "sourceName": "Synthetic broker export (fixture)",
+    "transactions": [
+        {
+            "accountId": "sample-account-1",
+            "cashAmount": { "amount": -1000, "currency": "INR" },
+            "date": "2026-01-15T00:00:00.000Z",
+            "id": "sample-tx-1",
+            "instrumentId": "sample-instrument-1",
+            "quantity": 10,
+            "recordedAt": "2026-01-15T00:00:00.000Z",
+            "type": "Purchase",
+            "unitPrice": { "amount": 100, "currency": "INR" }
+        },
+        {
+            "accountId": "sample-account-1",
+            "cashAmount": { "amount": -1000, "currency": "INR" },
+            "date": "2026-01-15T00:00:00.000Z",
+            "id": "sample-tx-2",
+            "instrumentId": "sample-instrument-1",
+            "notes": "Same trade re-exported under a fresh id; suspected identical-field duplicate of sample-tx-1.",
+            "quantity": 10,
+            "recordedAt": "2026-01-15T00:00:00.000Z",
+            "type": "Purchase",
+            "unitPrice": { "amount": 100, "currency": "INR" }
+        },
+        {
+            "accountId": "sample-account-1",
+            "cashAmount": { "amount": -1000, "currency": "INR" },
+            "date": "2026-01-16T00:00:00.000Z",
+            "id": "sample-tx-3",
+            "instrumentId": "sample-instrument-1",
+            "notes": "Same trade on a different day; a distinct event, not a duplicate.",
+            "quantity": 10,
+            "recordedAt": "2026-01-16T00:00:00.000Z",
+            "type": "Purchase",
+            "unitPrice": { "amount": 100, "currency": "INR" }
+        },
+        {
+            "accountId": "sample-account-1",
+            "cashAmount": { "amount": 125, "currency": "INR" },
+            "date": "2026-01-20T00:00:00.000Z",
+            "externalReference": "SAMPLE-DIV-1",
+            "id": "sample-tx-4",
+            "instrumentId": "sample-instrument-1",
+            "recordedAt": "2026-01-20T00:00:00.000Z",
+            "type": "Dividend"
+        },
+        {
+            "accountId": "sample-account-1",
+            "cashAmount": { "amount": 125, "currency": "INR" },
+            "date": "2026-01-20T00:00:00.000Z",
+            "externalReference": "SAMPLE-DIV-1",
+            "id": "sample-tx-5",
+            "instrumentId": "sample-instrument-1",
+            "notes": "Same dividend re-exported under a fresh id with the same broker reference; hard duplicate of sample-tx-4.",
+            "recordedAt": "2026-01-20T00:00:00.000Z",
+            "type": "Dividend"
+        }
+    ]
+}
