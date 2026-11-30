@@ -420,6 +420,69 @@ export function validatePaperAdvanceInput(body) {
     return { target: body.target };
 }
 
+/**
+ * Validate a consolidated family holdings request body (POST
+ * `/api/v1/backtesting/paper-portfolios/consolidated`).
+ *
+ * `paperAccountIds` selects the in-memory paper accounts to include
+ * (an empty array includes none; omitted means all accounts in this
+ * server session — unknown ids are 404 when resolved). Each entry of
+ * `realLedgerCurrencies` is one per-currency real-ledger overview
+ * summary in major units, exactly as `buildPortfolioOverview()`
+ * produces it; the library's real-ledger adapter validates and
+ * converts it (whole-paise rejection, totals recomputed from
+ * positions), so this boundary only checks the array shape here.
+ * `format` selects the response document: `json` (default), `html`
+ * or `csv`. No filesystem path, dataset reference or ledger mutation
+ * is accepted here.
+ */
+export function validateConsolidatedFamilyRequest(body) {
+    requirePlainObject(body, 'Consolidated family holdings request');
+    requireAllowedKeys(
+        body,
+        [],
+        ['paperAccountIds', 'realLedgerCurrencies', 'format'],
+        'Consolidated family holdings request',
+    );
+    let paperAccountIds;
+    if (body.paperAccountIds !== undefined) {
+        if (!Array.isArray(body.paperAccountIds)) {
+            fail('paperAccountIds must be an array of paper account ids when supplied.');
+        }
+        const seen = new Set();
+        for (const id of body.paperAccountIds) {
+            if (typeof id !== 'string' || id.trim() === '') {
+                fail('Each paperAccountId must be a non-empty string.');
+            }
+            if (seen.has(id)) {
+                fail('paperAccountIds must be unique.');
+            }
+            seen.add(id);
+        }
+        paperAccountIds = [...body.paperAccountIds];
+    }
+    let realLedgerCurrencies = [];
+    if (body.realLedgerCurrencies !== undefined) {
+        if (!Array.isArray(body.realLedgerCurrencies)) {
+            fail('realLedgerCurrencies must be an array of per-currency real-ledger overview summaries when supplied.');
+        }
+        realLedgerCurrencies = [...body.realLedgerCurrencies];
+    }
+    const format = body.format === undefined ? 'json' : body.format;
+    if (format !== 'json' && format !== 'html' && format !== 'csv') {
+        fail("format must be 'json', 'html' or 'csv' when supplied.");
+    }
+    return { paperAccountIds, realLedgerCurrencies, format };
+}
+
+/** Validate a consolidated export format query value (`?format=html|csv`). */
+export function validateConsolidatedExportFormat(value) {
+    if (value !== 'html' && value !== 'csv') {
+        fail("Consolidated export format must be 'html' or 'csv'.");
+    }
+    return value;
+}
+
 function summarizePaperPortfolio(portfolio) {
     const snapshot = portfolio.getSnapshot();
     return {
@@ -486,6 +549,48 @@ export function createPaperPortfolioStore(createPortfolio) {
         },
         report(paperAccountId) {
             return this.get(paperAccountId).getReport();
+        },
+        /**
+         * Consolidated family holdings over every paper account in
+         * this server session (paper-only: the real ledger lives in
+         * the browser, so it cannot be included from here — use
+         * `consolidatedWithReal()` with caller-supplied overview
+         * summaries for the combined family view). The library
+         * validates every paper report fail-closed before it enters a
+         * family total; an empty store rejects with the library's
+         * "at least one account" error rather than reporting an empty
+         * family. Loaded on demand from the built package output,
+         * matching the other validators in this module.
+         */
+        async consolidated() {
+            const backtesting = await import('../../packages/backtesting/dist/index.js');
+            const accounts = [...portfolios.values()].map((portfolio) =>
+                backtesting.paperReportToConsolidatedAccount(portfolio.getReport()),
+            );
+            return backtesting.buildConsolidatedHoldingsReport({ accounts });
+        },
+        /**
+         * Consolidated family holdings over selected paper accounts
+         * plus caller-supplied per-currency real-ledger overview
+         * summaries (major units, as `buildPortfolioOverview()`
+         * produces them). `paperAccountIds` of `undefined` means all
+         * paper accounts in this session; an unknown id is a 404.
+         * Real summaries are validated and converted by the library
+         * adapter (whole-paise rejection, totals recomputed from
+         * positions). Nothing is persisted and no real ledger record
+         * is read or written by this store.
+         */
+        async consolidatedWithReal(paperAccountIds, realLedgerCurrencies) {
+            const backtesting = await import('../../packages/backtesting/dist/index.js');
+            const ids =
+                paperAccountIds === undefined ? [...portfolios.keys()] : paperAccountIds;
+            const accounts = ids.map((id) =>
+                backtesting.paperReportToConsolidatedAccount(this.get(id).getReport()),
+            );
+            for (const summary of realLedgerCurrencies) {
+                accounts.push(backtesting.realLedgerCurrencyToConsolidatedAccount(summary));
+            }
+            return backtesting.buildConsolidatedHoldingsReport({ accounts });
         },
     };
 }

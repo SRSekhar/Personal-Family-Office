@@ -793,6 +793,16 @@
                 <h4>Holdings by market value</h4>
                 <div class="table-wrap"><table><thead><tr><th>Instrument</th><th>Account</th><th>Type</th><th>Currency</th><th class="align-right">Quantity</th><th class="align-right">Market value</th><th class="align-right">Weight</th><th class="align-right">Unrealised P&amp;L</th><th>Valuation</th></tr></thead><tbody id="investment-portfolio-overview-holding-rows"></tbody></table></div>
                 <div id="investment-portfolio-overview-warnings" class="investment-reconciliation-warnings" aria-live="polite"></div>
+                <h3>Consolidated family holdings</h3>
+                <p class="form-note">One per-currency view over your real ledger and every paper portfolio in this server session — per-account figures, family totals, and allocation by instrument, asset class and account. Paper accounts are virtual money; the real-ledger entry reports recorded holdings. Family XIRR and drawdown are not computed: they would need a combined dated cash-flow series and a dated series of family values, which the inputs do not carry. The family view needs the server started with PFO_BACKTESTING_ENABLED=true; loading it again after any ledger or paper change refreshes it, because a loaded family view is cleared whenever this overview re-renders.</p>
+                <div class="button-row" aria-label="Consolidated family holdings actions">
+                    <button class="button button-primary button-small" id="investment-consolidated-load" type="button">Load family view</button>
+                    <button class="button button-secondary button-small" id="investment-consolidated-export-html" type="button" disabled>Download family HTML</button>
+                    <button class="button button-secondary button-small" id="investment-consolidated-export-csv" type="button" disabled>Export family CSV</button>
+                </div>
+                <p class="validation-message" id="investment-consolidated-error" role="alert" hidden></p>
+                <div id="investment-consolidated-summaries" class="investment-portfolio-summaries" aria-live="polite"></div>
+                <div id="investment-consolidated-accounts" aria-live="polite"></div>
                 <p class="form-note">Net gain combines realised and unrealised price gains, dividends and interest, less recorded fees and taxes. It is not XIRR or a tax calculation. Total return on open cost is net gain divided by open cost basis — a descriptive ratio, not a time-weighted return. XIRR is the annualised money-weighted return from explicit investor cash flows and a complete terminal value (reconciled cash plus valued holdings); when cash cannot be reconciled or a holding lacks a valuation, XIRR stays unavailable. Maximum drawdown is not computed for the real ledger: it needs a dated series of portfolio values, and the ledger records valuations only as manual observations; drawdown is available for paper portfolios, which replay dated valuations. Total portfolio value is holdings market value plus reconciled cash, shown only when both are known.</p>
             </section>
             <section class="panel" id="investment-ledger" aria-labelledby="investment-ledger-heading">

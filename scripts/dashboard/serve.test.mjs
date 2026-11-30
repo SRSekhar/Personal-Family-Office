@@ -717,4 +717,131 @@ describe('dashboard paper portfolio API', () => {
         expect(notFound.status).toBe(404);
         expect((await notFound.json()).error).toContain('was not found');
     });
+
+    it('consolidates paper accounts over HTTP and combines them with a real-ledger summary', async () => {
+        const origin = await startServer(await createRoot(), {
+            backtestWorkspace: workspace,
+            runBacktest: (input) => runSimulation(input),
+            paperPortfolioStore: paperStore(),
+        });
+        // An empty store has no family to report.
+        const empty = await fetch(`${origin}/api/v1/backtesting/paper-portfolios/consolidated`);
+        expect(empty.status).toBe(400);
+        expect((await empty.json()).error).toMatch(/at least one account/);
+
+        const first = createRequest();
+        expect((await postPaper(origin, '', first)).status).toBe(201);
+        const second = createRequest();
+        second.paperAccountId = 'paper-2';
+        expect((await postPaper(origin, '', second)).status).toBe(201);
+        expect((await postPaper(origin, '/paper-1/orders', {
+            instrumentId: 'instrument-1', side: 'buy', quantity: 10, placedAt: DEC1,
+        })).status).toBe(201);
+        expect((await postPaper(origin, '/paper-2/orders', {
+            instrumentId: 'instrument-1', side: 'buy', quantity: 5, placedAt: DEC1,
+        })).status).toBe(201);
+        expect((await postPaper(origin, '/paper-1/advance', { target: DEC2 })).status).toBe(200);
+        expect((await postPaper(origin, '/paper-2/advance', { target: DEC2 })).status).toBe(200);
+
+        // Hand-calculated paper family: cash 1850000, holdings 165000, total 2015000.
+        const consolidated = await fetch(`${origin}/api/v1/backtesting/paper-portfolios/consolidated`);
+        expect(consolidated.status).toBe(200);
+        const family = (await consolidated.json()).consolidatedHoldings;
+        expect(family.currencies).toHaveLength(1);
+        expect(family.currencies[0]).toMatchObject({
+            currency: 'INR',
+            accountCount: 2,
+            cashMinorUnits: 1_850_000,
+            holdingsValueMinorUnits: 165_000,
+            totalValueMinorUnits: 2_015_000,
+        });
+
+        const html = await fetch(`${origin}/api/v1/backtesting/paper-portfolios/consolidated?format=html`);
+        expect(html.status).toBe(200);
+        expect(html.headers.get('content-type')).toContain('text/html');
+        expect(html.headers.get('content-disposition')).toContain('pfo-consolidated-holdings-');
+        const htmlText = await html.text();
+        expect(htmlText).toContain('Consolidated family holdings');
+        expect(htmlText).toContain('INR 20,150.00');
+        expect(htmlText).not.toContain('<script');
+
+        const csv = await fetch(`${origin}/api/v1/backtesting/paper-portfolios/consolidated?format=csv`);
+        expect(csv.status).toBe(200);
+        expect(csv.headers.get('content-type')).toContain('text/csv');
+        const csvText = await csv.text();
+        expect(csvText).toContain('"FamilySummary","INR"');
+        expect(csvText).toContain(',2015000,');
+
+        const badFormat = await fetch(`${origin}/api/v1/backtesting/paper-portfolios/consolidated?format=pdf`);
+        expect(badFormat.status).toBe(400);
+
+        // Combined family: paper-1 (cash 900000, holdings 110000) plus the
+        // real summary below (major units: cost 960, value 1280, realised
+        // 560, unrealised 320, dividends 25, interest 3, fees 10, taxes 5,
+        // cash 10000) → cash 1900000, holdings 238000, total 2138000.
+        const realSummary = {
+            currency: 'INR',
+            asOfDate: '2026-03-31T23:59:59.999Z',
+            costBasis: 960,
+            marketValue: 1280,
+            realizedGain: 560,
+            unrealizedGain: 320,
+            dividendIncome: 25,
+            interestIncome: 3,
+            fees: 10,
+            taxes: 5,
+            cash: { status: 'available', balance: 10000, reason: null },
+            performance: { status: 'available', xirr: 0.05, reason: null },
+            topHoldings: [{
+                instrumentName: 'Example equity',
+                accountName: 'Brokerage',
+                instrumentType: 'Equity',
+                quantity: 8,
+                marketValue: 1280,
+                unrealizedGain: 320,
+            }],
+            unvaluedHoldings: [],
+        };
+        const combined = await postPaper(origin, '/consolidated', {
+            paperAccountIds: ['paper-1'],
+            realLedgerCurrencies: [realSummary],
+        });
+        expect(combined.status).toBe(200);
+        const combinedFamily = (await combined.json()).consolidatedHoldings;
+        expect(combinedFamily.currencies[0]).toMatchObject({
+            currency: 'INR',
+            accountCount: 2,
+            cashMinorUnits: 1_900_000,
+            holdingsValueMinorUnits: 238_000,
+            totalValueMinorUnits: 2_138_000,
+        });
+
+        const combinedCsv = await postPaper(origin, '/consolidated', {
+            paperAccountIds: ['paper-1'],
+            realLedgerCurrencies: [realSummary],
+            format: 'csv',
+        });
+        expect(combinedCsv.status).toBe(200);
+        expect(combinedCsv.headers.get('content-type')).toContain('text/csv');
+        expect(await combinedCsv.text()).toContain('"real-ledger:INR"');
+
+        const unknownAccount = await postPaper(origin, '/consolidated', {
+            paperAccountIds: ['paper-missing'],
+            realLedgerCurrencies: [],
+        });
+        expect(unknownAccount.status).toBe(404);
+
+        const badReal = await postPaper(origin, '/consolidated', {
+            paperAccountIds: [],
+            realLedgerCurrencies: [{ ...realSummary, costBasis: 960.005 }],
+        });
+        expect(badReal.status).toBe(400);
+        expect((await badReal.json()).error).toMatch(/whole minor units/);
+
+        const wrongType = await fetch(`${origin}/api/v1/backtesting/paper-portfolios/consolidated`, {
+            method: 'POST', headers: { 'Content-Type': 'text/plain' },
+            body: JSON.stringify({ paperAccountIds: [], realLedgerCurrencies: [] }),
+        });
+        expect(wrongType.status).toBe(415);
+    });
 });

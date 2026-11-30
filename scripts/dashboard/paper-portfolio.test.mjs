@@ -14,6 +14,8 @@ import {
 import {
     buildPaperPortfolioConfiguration,
     createPaperPortfolioStore,
+    validateConsolidatedExportFormat,
+    validateConsolidatedFamilyRequest,
     validatePaperAdvanceInput,
     validatePaperCancelInput,
     validatePaperOrderInput,
@@ -287,5 +289,127 @@ describe('paper portfolio request boundary', () => {
             /canonical UTC ISO-8601/,
         );
         expect(validatePaperAdvanceInput({ target: DEC2 })).toEqual({ target: DEC2 });
+    });
+
+    it('consolidates two paper accounts and combines one with a real-ledger summary', async () => {
+        // Hand-calculated (same figures as the library tests):
+        // paper-1 buy 10 @100 → cash 900000, holding 10x11000=110000, total 1010000.
+        // paper-2 buy 5 @100 → cash 950000, holding 5x11000=55000, total 1005000.
+        // Paper family: cash 1850000, holdings 165000, total 2015000, net gain 15000.
+        // Real summary (major units): cost 960, value 1280, realised 560,
+        // unrealised 320, dividends 25, interest 3, fees 10, taxes 5, cash 10000.
+        // Paper-1 + real family: cash 1900000, holdings 238000, total 2138000, net 99300.
+        const realSummary = {
+            currency: 'INR',
+            asOfDate: '2026-03-31T23:59:59.999Z',
+            costBasis: 960,
+            marketValue: 1280,
+            realizedGain: 560,
+            unrealizedGain: 320,
+            dividendIncome: 25,
+            interestIncome: 3,
+            fees: 10,
+            taxes: 5,
+            cash: { status: 'available', balance: 10000, reason: null },
+            performance: { status: 'available', xirr: 0.05, reason: null },
+            topHoldings: [
+                {
+                    instrumentName: 'Example equity',
+                    accountName: 'Brokerage',
+                    instrumentType: 'Equity',
+                    quantity: 8,
+                    marketValue: 1280,
+                    unrealizedGain: 320,
+                },
+            ],
+            unvaluedHoldings: [],
+        };
+        const store = createStore();
+        const first = await buildPaperPortfolioConfiguration(
+            syntheticCreateRequest(),
+            loadDataset,
+        );
+        await store.create(first);
+        const second = await buildPaperPortfolioConfiguration(
+            syntheticCreateRequest({ paperAccountId: 'paper-2' }),
+            loadDataset,
+        );
+        await store.create(second);
+        store.placeOrder('paper-1', {
+            instrumentId: 'instrument-1',
+            side: 'buy',
+            quantity: 10,
+            placedAt: DEC1,
+        });
+        store.placeOrder('paper-2', {
+            instrumentId: 'instrument-1',
+            side: 'buy',
+            quantity: 5,
+            placedAt: DEC1,
+        });
+        store.advanceTo('paper-1', DEC2);
+        store.advanceTo('paper-2', DEC2);
+
+        const paperFamily = await store.consolidated();
+        expect(paperFamily.currencies).toHaveLength(1);
+        expect(paperFamily.currencies[0]).toMatchObject({
+            currency: 'INR',
+            accountCount: 2,
+            cashMinorUnits: 1_850_000,
+            holdingsValueMinorUnits: 165_000,
+            costBasisMinorUnits: 150_000,
+            netGainMinorUnits: 15_000,
+            totalValueMinorUnits: 2_015_000,
+        });
+        expect(paperFamily.currencies[0].xirr).toBeNull();
+        expect(paperFamily.currencies[0].xirrUnavailableReason).toContain('Family XIRR is not computed');
+
+        const combined = await store.consolidatedWithReal(['paper-1'], [realSummary]);
+        expect(combined.currencies).toHaveLength(1);
+        expect(combined.currencies[0]).toMatchObject({
+            currency: 'INR',
+            accountCount: 2,
+            cashMinorUnits: 1_900_000,
+            holdingsValueMinorUnits: 238_000,
+            costBasisMinorUnits: 196_000,
+            realizedPnlMinorUnits: 56_000,
+            netGainMinorUnits: 99_300,
+            totalValueMinorUnits: 2_138_000,
+        });
+        expect(combined.currencies[0].accounts.map((account) => account.kind).sort()).toEqual([
+            'paper',
+            'real',
+        ]);
+
+        await expect(store.consolidatedWithReal(['paper-missing'], [])).rejects.toMatchObject({
+            statusCode: 404,
+        });
+        const emptyStore = createStore();
+        await expect(emptyStore.consolidated()).rejects.toThrow(/at least one account/);
+    });
+
+    it('validates consolidated family request bodies fail-closed', () => {
+        expect(() =>
+            validateConsolidatedFamilyRequest({ paperAccountIds: 'paper-1' }),
+        ).toThrow(/must be an array/);
+        expect(() =>
+            validateConsolidatedFamilyRequest({ paperAccountIds: ['paper-1', 'paper-1'] }),
+        ).toThrow(/must be unique/);
+        expect(() =>
+            validateConsolidatedFamilyRequest({ realLedgerCurrencies: {} }),
+        ).toThrow(/must be an array/);
+        expect(() => validateConsolidatedFamilyRequest({ format: 'pdf' })).toThrow(
+            /must be 'json', 'html' or 'csv'/,
+        );
+        expect(() => validateConsolidatedFamilyRequest({ unknown: true })).toThrow(
+            /unknown field/,
+        );
+        expect(validateConsolidatedFamilyRequest({})).toEqual({
+            paperAccountIds: undefined,
+            realLedgerCurrencies: [],
+            format: 'json',
+        });
+        expect(validateConsolidatedExportFormat('html')).toBe('html');
+        expect(() => validateConsolidatedExportFormat('json')).toThrow(/must be 'html' or 'csv'/);
     });
 });
