@@ -8,6 +8,7 @@ import type {
 } from '../src/contracts.js';
 import { createInstrumentMaster } from '../src/instrument-master.js';
 import type { InstrumentMasterEntry } from '../src/instrument-master.js';
+import { computeDatasetContentDigest } from '../src/dataset-content-digest.js';
 import type { ScreenInstrumentsInput } from '../src/research-screening.js';
 import { screenInstruments } from '../src/research-screening.js';
 
@@ -86,7 +87,11 @@ function datasetFor(
             recordedAt: `${startAt.slice(0, 10)}T11:00:00.000Z`,
         };
     });
-    return {
+    // Fixture datasets carry their true content digest: screening runs
+    // the quality gate, which verifies the recorded digest against the
+    // bars (cycle 5), so a placeholder digest would exclude every
+    // candidate before any comparison.
+    const bare: Omit<BacktestDataset, 'contentDigest'> = {
         id: datasetId,
         version: 1,
         instrument: { instrumentId, name, currency: Currency.INR, symbol, exchange: 'NSE' },
@@ -94,7 +99,6 @@ function datasetFor(
         adjustmentBasis: 'unadjusted',
         marketTimeZone: 'Asia/Kolkata',
         source,
-        contentDigest: digest,
         recordedAt: '2026-01-05T00:00:00.000Z',
         coverage: {
             startAt: '2025-12-31T00:00:00.000Z',
@@ -104,6 +108,7 @@ function datasetFor(
         },
         bars,
     };
+    return { ...bare, contentDigest: computeDatasetContentDigest(bare) };
 }
 
 function masterEntry(
@@ -308,18 +313,26 @@ describe('screening / research workflow', () => {
             [100],
             'dataset-4',
         );
-        // A single-bar dataset expects a single session.
-        const oneBar = {
+        // A single-bar dataset expects a single session. The coverage
+        // edit changes the dataset content, so the digest is recomputed
+        // for the edited dataset — the gate verifies the recorded
+        // digest against the bars (cycle 5), and a digest recorded for
+        // the pre-edit coverage would fail it.
+        const oneBar: BacktestDataset = {
             ...singleBar,
             coverage: {
                 ...singleBar.coverage,
-                expectedBarEndAt: [DAY_ENDS[0] as string],
+                expectedBarEndAt: [DAY_ENDS[0]],
             },
+        };
+        const resigned: BacktestDataset = {
+            ...oneBar,
+            contentDigest: computeDatasetContentDigest(oneBar),
         };
         const report = screenInstruments(
             screenInput({
                 universeInstrumentIds: ['instrument-4'],
-                datasets: [oneBar],
+                datasets: [resigned],
             }),
         );
         expect(report.included).toHaveLength(1);

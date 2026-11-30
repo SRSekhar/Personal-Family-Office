@@ -12,6 +12,7 @@ import type {
 } from '../src/contracts.js';
 import { createInstrumentMaster } from '../src/instrument-master.js';
 import type { InstrumentMasterEntry } from '../src/instrument-master.js';
+import { computeDatasetContentDigest } from '../src/dataset-content-digest.js';
 import {
     checkInstrumentReadiness,
     runDatasetQualityGate,
@@ -76,7 +77,13 @@ const source = {
 };
 
 function dataset(overrides: Partial<BacktestDataset> = {}): BacktestDataset {
-    return {
+    // Fixture datasets carry their true content digest: the gate
+    // verifies the recorded digest against the bars (cycle 5), so a
+    // placeholder digest would fail every gate-related test. The digest
+    // is computed after overrides are applied, unless the test
+    // deliberately overrides `contentDigest` itself.
+    const { contentDigest: overriddenDigest, ...otherOverrides } = overrides;
+    const bare: Omit<BacktestDataset, 'contentDigest'> = {
         id: 'dataset-1',
         version: 1,
         instrument: {
@@ -90,7 +97,6 @@ function dataset(overrides: Partial<BacktestDataset> = {}): BacktestDataset {
         adjustmentBasis: 'unadjusted',
         marketTimeZone: 'Asia/Kolkata',
         source,
-        contentDigest: digest,
         recordedAt: '2026-01-05T00:00:00.000Z',
         coverage: {
             startAt: '2025-12-31T00:00:00.000Z',
@@ -137,8 +143,9 @@ function dataset(overrides: Partial<BacktestDataset> = {}): BacktestDataset {
                 recordedAt: '2026-01-04T11:00:00.000Z',
             }),
         ],
-        ...overrides,
+        ...otherOverrides,
     };
+    return { ...bare, contentDigest: overriddenDigest ?? computeDatasetContentDigest(bare) };
 }
 
 function membership(

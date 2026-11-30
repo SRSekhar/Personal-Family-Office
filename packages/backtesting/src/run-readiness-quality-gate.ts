@@ -9,6 +9,7 @@ import type {
     IsoTimestamp,
 } from './contracts.js';
 import { validateCorporateActionEvidenceSet } from './corporate-action-validation.js';
+import { verifyDatasetContentDigest } from './dataset-content-digest.js';
 import type { InstrumentMaster } from './instrument-master.js';
 import { checkDatasetInstrument, resolveQuantityReferences } from './instrument-master.js';
 import type { MarketDataDefect } from './market-data-validation.js';
@@ -23,8 +24,9 @@ import { validateBacktestTradingCalendar, validateBacktestUniverse } from './val
  * quality gate (cycle 3, 24h mission priority 2).
  *
  * This is the single pre-run check that must pass before a dataset
- * can be used in a run. It combines, per instrument, the three
- * checks cycle 2 built separately and never combined:
+ * can be used in a run. It combines, per instrument, the checks cycle 2
+ * built separately and never combined, plus the content-digest
+ * verification added in cycle 5:
  *
  * 1. Dataset validation — `validateHistoricalDataset()` from
  *    `./market-data-validation.ts`, run with the supplied
@@ -54,6 +56,30 @@ import { validateBacktestTradingCalendar, validateBacktestUniverse } from './val
  *    limitation is recorded. What fails the gate is evidence that is
  *    malformed, duplicated, ambiguously corrected, for an unknown
  *    instrument, or in adjustment conflict with the dataset.
+ *
+ * 4. Content-digest verification — `verifyDatasetContentDigest()` from
+ *    `./dataset-content-digest.ts` recomputes the dataset's
+ *    `contentDigest` from its bars and metadata under the shared scheme
+ *    the CSV importer records and the store re-derives on import/load
+ *    (SHA-256 of the canonical JSON of id, version, instrument, interval,
+ *    adjustmentBasis, marketTimeZone, source minus its raw-artifact digest,
+ *    recordedAt, coverage and bars). A recorded digest that does not match
+ *    the recomputed one — or a digest that cannot be recomputed at all —
+ *    fails the gate: the bars in hand are not the content the digest
+ *    names, so the dataset cannot be trusted as the version its digest
+ *    claims. This check verifies the normalized digest only; the raw
+ *    source bytes (`source.contentDigest`) are verified by the store
+ *    against the artifact on import and on load, not by this gate.
+ *
+ * Cycle-5 (24h mission market data/AI): the digest scheme itself already
+ * existed in the CSV importer, but it was private, so the gate could not
+ * recompute it — the gate previously never verified a dataset's digest
+ * against its bars at all. The scheme is now the shared definition in
+ * `./dataset-content-digest.ts`, and the gate verifies it per instrument
+ * (new `contentDigestPassed` outcome). A dataset whose bars were edited
+ * after its digest was recorded fails here even if every other check
+ * passes; a dataset whose digest was recomputed after the edit passes
+ * here, because the check verifies consistency, not provenance.
  *
  * The gate REPORTS; it never repairs, restates, deduplicates,
  * synthesises or auto-corrects anything. A gap is a finding with an
@@ -124,6 +150,7 @@ export type QualityGateCheck =
     | 'instrument-master'
     | 'corporate-action-evidence'
     | 'universe-membership'
+    | 'content-digest'
     | 'calendar';
 
 export type QualityGateFindingSeverity = 'error' | 'warning';
@@ -150,6 +177,15 @@ export interface InstrumentQualityGateResult {
     readonly datasetValidationPassed: boolean;
     readonly instrumentMasterPassed: boolean;
     readonly corporateActionEvidencePassed: boolean;
+    /**
+     * Content-digest verification for this instrument (cycle 5). True
+     * when the dataset's recorded `contentDigest` equals the digest
+     * recomputed from its bars and metadata under the shared scheme in
+     * `./dataset-content-digest.ts`. False when the recorded digest does
+     * not match the recomputed one, or when the digest cannot be
+     * recomputed from the dataset at all.
+     */
+    readonly contentDigestPassed: boolean;
     /**
      * Point-in-time universe membership for this instrument (cycle 4).
      * True when no membership check ran (no universe / selection /
@@ -379,6 +415,38 @@ export function checkInstrumentReadiness(
         }
     }
 
+    // 1c. Content-digest verification (cycle 5): the dataset's recorded
+    // `contentDigest` must be the digest of its own bars and metadata
+    // under the shared scheme in `./dataset-content-digest.ts` — the
+    // scheme the CSV importer records and the store re-derives on
+    // import/load. A mismatch means the bars or metadata in hand are not
+    // the content the digest names, so the dataset cannot be trusted as
+    // the version its digest claims. An unverifiable digest (a dataset too
+    // malformed to canonicalize) fails the same way: the gate never
+    // passes content it cannot verify. Verification never throws for
+    // defective data — the failure is a finding. This check covers the
+    // normalized digest only; the raw source bytes are verified by the
+    // store against the artifact, not here.
+    let contentDigestPassed = true;
+    const digestVerification = verifyDatasetContentDigest(datasetRecord);
+    if (!digestVerification.ok) {
+        contentDigestPassed = false;
+        findings.push(
+            finding(
+                instrumentId,
+                datasetId,
+                'content-digest',
+                'error',
+                `Dataset ${datasetId} content digest verification failed: ${digestVerification.reason ?? 'unknown reason'} ` +
+                    'A dataset whose recorded digest does not describe its bars cannot be used in a run; ' +
+                    're-import it from its source artifact so its digest is recomputed from the content it names.',
+                digestVerification.recomputedDigest === null
+                    ? 'content-digest-unverifiable'
+                    : 'content-digest-mismatch',
+            ),
+        );
+    }
+
     // 2. Instrument-master lookup. A missing master fails
     // fail-closed; a present master must know the instrument and
     // agree with the dataset on identity. Missing lot/tick
@@ -554,6 +622,7 @@ export function checkInstrumentReadiness(
         datasetValidationPassed &&
         instrumentMasterPassed &&
         corporateActionEvidencePassed &&
+        contentDigestPassed &&
         universeMembershipPassed;
     return {
         instrumentId,
@@ -562,6 +631,7 @@ export function checkInstrumentReadiness(
         datasetValidationPassed,
         instrumentMasterPassed,
         corporateActionEvidencePassed,
+        contentDigestPassed,
         universeMembershipPassed,
         findings: Object.freeze(findings),
     };
@@ -800,6 +870,7 @@ export function runDatasetQualityGate(input: RunDatasetQualityGateInput): Datase
                 `dataset-validation:${instrument.datasetValidationPassed ? 'pass' : 'fail'}`,
                 `instrument-master:${instrument.instrumentMasterPassed ? 'pass' : 'fail'}`,
                 `corporate-action-evidence:${instrument.corporateActionEvidencePassed ? 'pass' : 'fail'}`,
+                `content-digest:${instrument.contentDigestPassed ? 'pass' : 'fail'}`,
                 `universe-membership:${instrument.universeMembershipPassed ? 'pass' : 'fail'}`,
             ].join(', ');
             return `${instrument.instrumentId} (${instrument.datasetId}): ${instrument.passed ? 'PASS' : 'FAIL'} [${checks}]`;

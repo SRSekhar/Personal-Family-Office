@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 
 import type { BarInterval, InstrumentReference, PriceAdjustmentBasis } from '@pfo/market-data';
 import type { BacktestDataset, BacktestDatasetSource, IsoTimestamp } from './contracts.js';
+import { computeDatasetContentDigest } from './dataset-content-digest.js';
 import { validateBacktestDataset } from './validation.js';
 
 const MANIFEST = ['#PFO-BACKTEST-DATASET', '1', 'OHLCV'] as const;
@@ -138,22 +139,6 @@ function sha256(value: string): string {
     return createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
-function canonicalize(value: unknown): unknown {
-    if (Array.isArray(value)) {
-        return value.map(canonicalize);
-    }
-    if (value !== null && typeof value === 'object') {
-        const record = value as Record<string, unknown>;
-        return Object.fromEntries(
-            Object.keys(record)
-                .sort()
-                .filter((key) => record[key] !== undefined)
-                .map((key) => [key, canonicalize(record[key])])
-        );
-    }
-    return value;
-}
-
 function parseBar(columns: readonly string[], rowNumber: number): ParsedCsvBar {
     if (columns.length !== HEADERS.length) {
         throw new RangeError([
@@ -192,25 +177,6 @@ function parseBar(columns: readonly string[], rowNumber: number): ParsedCsvBar {
         recordedAt: parseTimestamp(rawRecordedAt, 'recordedAt', rowNumber),
         ...(providerInstrumentId === undefined ? {} : { providerInstrumentId })
     };
-}
-
-function normalizedDatasetDigest(dataset: Omit<BacktestDataset, 'contentDigest'>): string {
-    const sourceWithoutArtifactDigest = Object.fromEntries(
-        Object.entries(dataset.source).filter(([key]) => key !== 'contentDigest')
-    );
-    const digestInput = {
-        id: dataset.id,
-        version: dataset.version,
-        instrument: dataset.instrument,
-        interval: dataset.interval,
-        adjustmentBasis: dataset.adjustmentBasis,
-        marketTimeZone: dataset.marketTimeZone,
-        source: sourceWithoutArtifactDigest,
-        recordedAt: dataset.recordedAt,
-        coverage: dataset.coverage,
-        bars: dataset.bars
-    };
-    return sha256(JSON.stringify(canonicalize(digestInput)));
 }
 
 /**
@@ -291,7 +257,12 @@ export function importBacktestDatasetCsv(
 
     const dataset: BacktestDataset = {
         ...datasetWithoutDigest,
-        contentDigest: normalizedDatasetDigest(datasetWithoutDigest)
+        // The normalized content digest, under the shared scheme in
+        // `./dataset-content-digest.ts`: SHA-256 of the canonical JSON of
+        // the dataset's bars and metadata (source minus its raw-artifact
+        // digest). The same function verifies a dataset's digest in the
+        // quality gate.
+        contentDigest: computeDatasetContentDigest(datasetWithoutDigest),
     };
 
     try {

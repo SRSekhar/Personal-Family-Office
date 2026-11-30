@@ -852,3 +852,95 @@ describe('walk-forward forwarding of the corporate-action adjustment opt-ins (CO
         })).toThrow(/unknown field/i);
     });
 });
+
+describe('walk-forward optional descriptive ranking step (cycle 5)', () => {
+    it('(24) a requested ranking orders the sets by the caller-chosen metric and changes nothing else', () => {
+        const parameterSets = [
+            { id: 'params-a', strategy: strategyA() },
+            { id: 'params-b', strategy: strategyB() }
+        ];
+        const ranked = evaluate({
+            parameterSets,
+            ranking: {
+                kind: 'out-of-sample',
+                metric: 'totalReturn',
+                direction: 'higher-is-better',
+            },
+        });
+        const unranked = evaluate({ parameterSets });
+        // The ranking is present only when requested, and it orders the
+        // sets by their out-of-sample mean total return: set B +1.5%
+        // ranks ahead of set A +0.5%.
+        expect(ranked.parameterRanking).toBeDefined();
+        expect(ranked.parameterRanking?.kind).toBe('out-of-sample');
+        expect(ranked.parameterRanking?.metric).toBe('totalReturn');
+        expect(ranked.parameterRanking?.direction).toBe('higher-is-better');
+        expect(ranked.parameterRanking?.ranked).toHaveLength(2);
+        expect(ranked.parameterRanking?.ranked[0]).toMatchObject({
+            rank: 1,
+            parameterSetId: 'params-b',
+        });
+        expect(ranked.parameterRanking?.ranked[0]?.metricValue).toBeCloseTo(0.015, 10);
+        expect(ranked.parameterRanking?.ranked[1]).toMatchObject({
+            rank: 2,
+            parameterSetId: 'params-a',
+        });
+        expect(ranked.parameterRanking?.ranked[1]?.metricValue).toBeCloseTo(0.005, 10);
+        expect(ranked.parameterRanking?.unranked).toHaveLength(0);
+        expect(ranked.parameterRanking?.statement).toMatch(
+            /selects, recommends or endorses no parameter set/i,
+        );
+        // The ranking changes nothing else: the same evaluation without
+        // the request has the same digest, the same window results and
+        // the same aggregates.
+        expect(ranked.evaluationDigest).toBe(unranked.evaluationDigest);
+        expect(ranked.results).toEqual(unranked.results);
+        expect(ranked.aggregates).toEqual(unranked.aggregates);
+        expect(ranked.parameterStability).toEqual(unranked.parameterStability);
+        // The no-optimisation statement is the ranking-aware variant:
+        // it still says no optimisation was performed, but it no longer
+        // claims the evaluation ranks no set, because one is attached.
+        expect(ranked.noOptimisationStatement).toMatch(/no parameter optimisation was performed/i);
+        expect(ranked.noOptimisationStatement).toMatch(/attached parameter ranking/i);
+        expect(ranked.noOptimisationStatement).not.toMatch(/selects, ranks or recommends no parameter set/i);
+    });
+
+    it('(25) without a ranking request the result carries no ranking', () => {
+        const result = evaluate({
+            parameterSets: [
+                { id: 'params-a', strategy: strategyA() },
+                { id: 'params-b', strategy: strategyB() }
+            ]
+        });
+        expect(result).not.toHaveProperty('parameterRanking');
+        expect(result.noOptimisationStatement).toMatch(/no parameter optimisation was performed/i);
+        expect(result.noOptimisationStatement).toMatch(/selects, ranks or recommends no parameter set/i);
+        expect(result.limitations.join(' ')).toMatch(/selects, ranks or recommends no parameter set/i);
+    });
+
+    it('(26) a malformed ranking request rejects the evaluation before any window runs', () => {
+        expect(() =>
+            evaluate({
+                ranking: {
+                    kind: 'out-of-sample',
+                    metric: 'sharpe',
+                    direction: 'higher-is-better',
+                } as never,
+            }),
+        ).toThrow(/metric must be one of totalReturn, maxDrawdown or xirr/i);
+        expect(() =>
+            evaluate({
+                ranking: { kind: 'out-of-sample', metric: 'totalReturn' } as never,
+            }),
+        ).toThrow(/direction must be/i);
+        expect(() =>
+            evaluate({
+                ranking: {
+                    kind: 'all',
+                    metric: 'totalReturn',
+                    direction: 'higher-is-better',
+                } as never,
+            }),
+        ).toThrow(/kind must be/i);
+    });
+});

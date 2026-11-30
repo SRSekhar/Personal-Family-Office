@@ -22,6 +22,11 @@ import {
     SIMULATION_EXECUTION_TIMING
 } from './simulation.js';
 import { validateBacktestRunConfiguration } from './validation.js';
+import type {
+    WalkForwardParameterRanking,
+    WalkForwardParameterRankingRequest,
+} from './walk-forward-ranking.js';
+import { rankWalkForwardParameterSets } from './walk-forward-ranking.js';
 
 /**
  * Walk-forward / out-of-sample evaluation over the deterministic
@@ -52,6 +57,18 @@ import { validateBacktestRunConfiguration } from './validation.js';
  * never ranks sets and never searches parameters. Choosing a parameter
  * set from these results is an explicit owner decision, recorded as
  * open work (see the module limitations).
+ *
+ * One narrow, caller-supplied exception exists (cycle 5): the caller may
+ * request the descriptive ranking step in `./walk-forward-ranking.ts`
+ * (`ranking` on the evaluation input). That step runs after the evaluation,
+ * over the already-computed aggregates only — it re-runs no window, changes
+ * no metric and selects, recommends or endorses nothing — and its result is
+ * attached as `parameterRanking`. The evaluation itself still performs no
+ * ranking: without the request the result carries no ranking at all, and
+ * with it the no-optimisation statement says so. The ranking is not a
+ * stability verdict: no stability threshold is defined here or in the
+ * ranking module (see the threshold proposal in
+ * `docs/architecture/WALK-FORWARD-STABILITY-THRESHOLD-PROPOSAL.md`).
  *
  * Fail-closed: overlapping or non-chronological windows, windows outside
  * the base run window or the dataset/calendar coverage, a missing
@@ -120,6 +137,20 @@ export interface WalkForwardEvaluationInput {
      * any window runs, exactly as it rejects a single run.
      */
     readonly corporateActionAdjustments?: CorporateActionAdjustmentPolicies;
+    /**
+     * Optional caller-supplied descriptive ranking step
+     * (`./walk-forward-ranking.ts`). When absent — the default — the
+     * evaluation performs no ranking and the result carries no
+     * `parameterRanking`. When present, `rankWalkForwardParameterSets()`
+     * runs after the evaluation over the already-computed aggregates
+     * (one metric, one window kind, one direction, all caller-chosen,
+     * none defaulted) and its result is attached as `parameterRanking`.
+     * The ranking re-runs no window, changes no metric and selects,
+     * recommends or endorses no parameter set; it is not a stability
+     * verdict. The request is validated up front, before any window
+     * runs, and it does not enter the evaluation digest.
+     */
+    readonly ranking?: WalkForwardParameterRankingRequest;
 }
 
 /** Descriptive summary of one metric across a set of observations. */
@@ -251,6 +282,13 @@ export interface WalkForwardEvaluationResult {
     readonly corporateActionAdjustmentLimitation: string;
     readonly noOptimisationStatement: string;
     readonly limitations: readonly string[];
+    /**
+     * Descriptive ranking of the candidate parameter sets, present only
+     * when the caller requested the ranking step (`ranking` on the
+     * evaluation input). Absent by default: without the request the
+     * evaluation performs no ranking. See `./walk-forward-ranking.ts`.
+     */
+    readonly parameterRanking?: WalkForwardParameterRanking;
 }
 
 export const WALK_FORWARD_EVALUATION_VERSION = 'walk-forward-v1' as const;
@@ -259,6 +297,21 @@ const NO_OPTIMISATION_STATEMENT =
     'No parameter optimisation was performed: candidate parameter sets supplied by the caller were evaluated as given across every window, '
     + 'and this evaluation selects, ranks or recommends no parameter set. Choosing a parameter set from these results is an explicit owner decision; '
     + 'any future optimiser must be a separately reviewed contract, because searching parameters against in-sample results invites overfitting.';
+
+/**
+ * Variant used only when the caller requested the descriptive ranking
+ * step: the evaluation still performs no optimisation, but the result
+ * does carry a ranking (attached as `parameterRanking`), so the plain
+ * statement that the evaluation "selects, ranks or recommends no
+ * parameter set" would be false. The ranking itself is descriptive only —
+ * it selects, recommends or endorses no parameter set — and the variant
+ * says so.
+ */
+const NO_OPTIMISATION_STATEMENT_WITH_RANKING =
+    'No parameter optimisation was performed: candidate parameter sets supplied by the caller were evaluated as given across every window. ' +
+    'The attached parameter ranking (parameterRanking) is a descriptive ordering by the caller-chosen aggregate metric only — it selects, recommends or endorses no parameter set — ' +
+    'and choosing a parameter set from these results is an explicit owner decision; ' +
+    'any future optimiser must be a separately reviewed contract, because searching parameters against in-sample results invites overfitting.';
 
 const WALK_FORWARD_LIMITATIONS: readonly string[] = [
     'Each window is an independent runSimulation() run that restarts from the base initial capital: cash, holdings and decisions never carry between windows, so aggregate means are arithmetic means of per-window metrics and are NOT a compounded portfolio return.',
@@ -470,6 +523,42 @@ function validateEvaluationInput(input: WalkForwardEvaluationInput): void {
     if (!hasOutOfSample) {
         throw new RangeError('Walk-forward evaluation requires at least one out-of-sample window; no out-of-sample configuration was supplied.');
     }
+    // The optional descriptive ranking step is validated up front, before
+    // any window runs, so a malformed request rejects the whole
+    // evaluation instead of running every window and then failing to
+    // rank. The ranking itself is validated again when it runs (see
+    // `./walk-forward-ranking.ts`); there is no default metric, kind or
+    // direction anywhere.
+    const rankingInput: unknown = input.ranking;
+    if (rankingInput !== undefined) {
+        if (
+            typeof rankingInput !== 'object' ||
+            rankingInput === null ||
+            Array.isArray(rankingInput)
+        ) {
+            throw new RangeError('Walk-forward ranking request must be an object.');
+        }
+        const ranking = rankingInput as Partial<WalkForwardParameterRankingRequest>;
+        if (ranking.kind !== 'in-sample' && ranking.kind !== 'out-of-sample') {
+            throw new RangeError(
+                "Walk-forward ranking kind must be 'in-sample' or 'out-of-sample'.",
+            );
+        }
+        if (
+            ranking.metric !== 'totalReturn' &&
+            ranking.metric !== 'maxDrawdown' &&
+            ranking.metric !== 'xirr'
+        ) {
+            throw new RangeError(
+                'Walk-forward ranking metric must be one of totalReturn, maxDrawdown or xirr; no metric is defaulted.',
+            );
+        }
+        if (ranking.direction !== 'higher-is-better' && ranking.direction !== 'lower-is-better') {
+            throw new RangeError(
+                "Walk-forward ranking direction must be 'higher-is-better' or 'lower-is-better'; no direction is defaulted.",
+            );
+        }
+    }
 }
 
 function derivedConfiguration(
@@ -649,7 +738,16 @@ export function runWalkForwardEvaluation(input: WalkForwardEvaluationInput): Wal
         datasetVersions: firstRun.datasetVersions
     }));
 
-    return {
+    // The no-optimisation statement is the ranking-aware variant only
+    // when the caller requested the descriptive ranking step; the
+    // default result (no ranking requested) is identical to before,
+    // including the statement that the evaluation selects, ranks or
+    // recommends no parameter set.
+    const noOptimisationStatement =
+        input.ranking === undefined
+            ? NO_OPTIMISATION_STATEMENT
+            : NO_OPTIMISATION_STATEMENT_WITH_RANKING;
+    const result: WalkForwardEvaluationResult = {
         evaluationId: input.evaluationId,
         evaluationDigest,
         engineVersion: SIMULATION_ENGINE_VERSION,
@@ -675,7 +773,23 @@ export function runWalkForwardEvaluation(input: WalkForwardEvaluationInput): Wal
         corporateActionLimitation: firstRun.corporateActionLimitation,
         corporateActionAdjustments: { ...corporateActionAdjustments },
         corporateActionAdjustmentLimitation: firstRun.corporateActionAdjustmentLimitation,
-        noOptimisationStatement: NO_OPTIMISATION_STATEMENT,
-        limitations: [...WALK_FORWARD_LIMITATIONS, NO_OPTIMISATION_STATEMENT]
+        noOptimisationStatement,
+        limitations: [...WALK_FORWARD_LIMITATIONS, noOptimisationStatement]
     };
+    if (input.ranking === undefined) {
+        return result;
+    }
+    // The ranking runs over the finished result's aggregates only: it
+    // re-runs no window, changes no metric and does not enter the
+    // evaluation digest. The request was validated up front, so a
+    // failure here would mean the just-computed aggregates are malformed;
+    // the evaluation throws rather than returning a result with a
+    // silently missing ranking.
+    const parameterRanking = rankWalkForwardParameterSets({
+        evaluation: result,
+        kind: input.ranking.kind,
+        metric: input.ranking.metric,
+        direction: input.ranking.direction,
+    });
+    return { ...result, parameterRanking };
 }
