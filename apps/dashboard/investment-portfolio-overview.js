@@ -19,6 +19,69 @@ function finite(value, label, { minimum = Number.NEGATIVE_INFINITY } = {}) {
     return value;
 }
 
+/**
+ * Validate the per-cash-account reconciled balances a performance
+ * result may carry (`cashByAccount`, added by
+ * `analyzeInvestmentPortfolioPerformance()`). Returns the entries
+ * when present, or null when the result carries none — the overview
+ * then reports per-account cash as unavailable rather than
+ * attributing the currency total. The balances must sum exactly to
+ * the reconciled currency cash balance (within 1e-6, for float
+ * addition order); a mismatch is a defective result, not a rounding
+ * to absorb.
+ */
+function validatePerAccountCash(result, cash) {
+    const supplied = result?.cashByAccount;
+    if (supplied === undefined) {
+        return null;
+    }
+    if (cash.status !== 'available') {
+        throw new RangeError(
+            'Per-account cash balances were supplied for a currency whose reconciled cash is unavailable; the balances cannot be reconciled to an unavailable total.',
+        );
+    }
+    if (!Array.isArray(supplied)) {
+        throw new RangeError('Per-account cash balances must be an array when supplied.');
+    }
+    const seen = new Set();
+    let total = 0;
+    for (const [index, entry] of supplied.entries()) {
+        const label = 'Per-account cash balance ' + (index + 1);
+        if (!entry || typeof entry !== 'object') {
+            throw new RangeError(label + ' must be an object.');
+        }
+        if (typeof entry.cashAccountId !== 'string' || !entry.cashAccountId.trim()) {
+            throw new RangeError(label + ' cashAccountId must be a non-empty string.');
+        }
+        if (seen.has(entry.cashAccountId)) {
+            throw new RangeError(
+                'Duplicate per-account cash balance for cash account ' + entry.cashAccountId + '.',
+            );
+        }
+        seen.add(entry.cashAccountId);
+        if (typeof entry.investmentAccountId !== 'string' || !entry.investmentAccountId.trim()) {
+            throw new RangeError(label + ' investmentAccountId must be a non-empty string.');
+        }
+        if (
+            typeof entry.investmentAccountName !== 'string' ||
+            !entry.investmentAccountName.trim()
+        ) {
+            throw new RangeError(label + ' investmentAccountName must be a non-empty string.');
+        }
+        total += finite(entry.balance, label + ' balance');
+    }
+    if (Math.abs(total - cash.balance) > 1e-6) {
+        throw new RangeError(
+            'Per-account cash balances (' +
+                total +
+                ') do not equal the reconciled cash balance (' +
+                cash.balance +
+                ') for this currency.',
+        );
+    }
+    return supplied;
+}
+
 function validatePosition(position, index) {
     const label = 'Portfolio position ' + (index + 1);
     if (!position || typeof position !== 'object'
@@ -51,7 +114,15 @@ function validatePosition(position, index) {
  * Allocation (by instrument type and by account) and total portfolio value
  * are suppressed for a currency when any open position lacks an eligible
  * valuation, or when reconciled cash is unavailable — no partial denominator
- * or partial total is ever substituted.
+ * or partial total is ever substituted. Each currency summary also carries
+ * an `accounts` breakdown (one entry per investment account, with that
+ * account's positions, cost basis, gains, income, fees, taxes and
+ * reconciled cash — the cash being the exact sum of the account's
+ * reconciled cash-account balances from the performance result, or
+ * unavailable with a reason when it cannot be attributed). The breakdown
+ * is what lets the consolidated family holdings report one real entry per
+ * real account instead of one per currency; it adds no figure the
+ * positions and performance result do not already carry.
  */
 export function buildPortfolioOverview({ positions, instruments, performance, asOfDate }) {
     if (!Array.isArray(positions) || !Array.isArray(instruments) || !Array.isArray(performance)) {
@@ -88,12 +159,30 @@ export function buildPortfolioOverview({ positions, instruments, performance, as
         currencies: currencies.map((currency) => {
             const items = positions.filter((item) => item.currency === currency);
             const open = items.filter((item) => item.quantity > EPSILON);
-            const missing = open.filter((item) => item.marketValue === null)
-                .map((item) => ({ instrumentName: item.instrumentName, accountName: item.accountName }))
-                .sort((a, b) => a.instrumentName.localeCompare(b.instrumentName) || a.accountName.localeCompare(b.accountName));
-            const marketValue = missing.length > 0 ? null : open.reduce((total, item) => total + openValue(item), 0);
-            const unrealizedGain = missing.length > 0 ? null
-                : open.reduce((total, item) => total + (item.quantity <= EPSILON ? 0 : item.unrealizedGain), 0);
+            const missing = open
+                .filter((item) => item.marketValue === null)
+                .map((item) => ({
+                    instrumentName: item.instrumentName,
+                    accountId: item.accountId,
+                    accountName: item.accountName,
+                }))
+                .sort(
+                    (a, b) =>
+                        a.instrumentName.localeCompare(b.instrumentName) ||
+                        a.accountName.localeCompare(b.accountName),
+                );
+            const marketValue =
+                missing.length > 0
+                    ? null
+                    : open.reduce((total, item) => total + openValue(item), 0);
+            const unrealizedGain =
+                missing.length > 0
+                    ? null
+                    : open.reduce(
+                          (total, item) =>
+                              total + (item.quantity <= EPSILON ? 0 : item.unrealizedGain),
+                          0,
+                      );
             const realizedGain = sum(items, 'realizedGain');
             const dividendIncome = sum(items, 'dividendIncome');
             const interestIncome = sum(items, 'interestIncome');
@@ -160,13 +249,114 @@ export function buildPortfolioOverview({ positions, instruments, performance, as
             const allocationByAccount = allocate((item) => item.accountId, (item) => item.accountName);
             const topHoldings = open
                 .filter((item) => item.marketValue !== null)
-                .map((item) => ({ instrumentName: item.instrumentName, accountName: item.accountName,
+                .map((item) => ({
+                    instrumentName: item.instrumentName,
+                    accountId: item.accountId,
+                    accountName: item.accountName,
                     instrumentType: instrumentMap.get(item.instrumentId).type,
                     quantity: item.quantity, marketValue: item.marketValue,
                     weightPercent: marketValue !== null && marketValue > EPSILON ? item.marketValue / marketValue * 100 : null,
                     unrealizedGain: item.unrealizedGain,
                     valuationAsOf: item.valuationAsOf ?? null, valuationSource: item.valuationSource ?? null }))
                 .sort((a, b) => b.marketValue - a.marketValue || a.instrumentName.localeCompare(b.instrumentName));
+            // Per-investment-account breakdown, for per-real-account
+            // cash splitting in the consolidated family holdings: every
+            // account with positions in this currency, plus every
+            // account owning a cash account in this currency (a
+            // cash-only account still holds family cash). Positions are
+            // grouped by accountId — account names are labels only and
+            // are not assumed unique. Cash per account is the exact sum
+            // of that account's reconciled cash-account balances from
+            // the performance result; when the result carries no
+            // per-cash-account balances (or cash is unavailable), the
+            // account cash is unavailable with the currency reason and
+            // the consolidator keeps the currency-level entry.
+            const perAccountCash = validatePerAccountCash(result, cash);
+            const accountsById = new Map();
+            for (const item of items) {
+                const bucket = accountsById.get(item.accountId) ?? {
+                    accountId: item.accountId,
+                    accountName: item.accountName,
+                    items: [],
+                };
+                bucket.items.push(item);
+                accountsById.set(item.accountId, bucket);
+            }
+            if (perAccountCash !== null) {
+                for (const entry of perAccountCash) {
+                    if (!accountsById.has(entry.investmentAccountId)) {
+                        accountsById.set(entry.investmentAccountId, {
+                            accountId: entry.investmentAccountId,
+                            accountName: entry.investmentAccountName,
+                            items: [],
+                        });
+                    }
+                }
+            }
+            const accountCashFor = (accountId) => {
+                if (cash.status !== 'available') {
+                    return { status: 'unavailable', balance: null, reason: cash.reason };
+                }
+                if (perAccountCash === null) {
+                    return {
+                        status: 'unavailable',
+                        balance: null,
+                        reason: 'Per-account cash balances were not supplied with the performance result for this currency; only the currency total is known.',
+                    };
+                }
+                const entries = perAccountCash.filter(
+                    (entry) => entry.investmentAccountId === accountId,
+                );
+                if (entries.length === 0) {
+                    return {
+                        status: 'unavailable',
+                        balance: null,
+                        reason: 'No explicit cash account exists for this investment account.',
+                    };
+                }
+                return {
+                    status: 'available',
+                    balance: entries.reduce((total, entry) => total + entry.balance, 0),
+                    reason: null,
+                };
+            };
+            const accounts = [...accountsById.values()]
+                .sort((a, b) => a.accountId.localeCompare(b.accountId))
+                .map((bucket) => {
+                    const accountOpen = bucket.items.filter((item) => item.quantity > EPSILON);
+                    const accountMissing = accountOpen.filter((item) => item.marketValue === null);
+                    const accountMarketValue =
+                        accountMissing.length > 0
+                            ? null
+                            : accountOpen.reduce((total, item) => total + openValue(item), 0);
+                    const accountUnrealizedGain =
+                        accountMissing.length > 0
+                            ? null
+                            : accountOpen.reduce(
+                                  (total, item) =>
+                                      total + (item.quantity <= EPSILON ? 0 : item.unrealizedGain),
+                                  0,
+                              );
+                    return {
+                        accountId: bucket.accountId,
+                        accountName: bucket.accountName,
+                        costBasis: sum(bucket.items, 'costBasis'),
+                        marketValue: accountMarketValue,
+                        realizedGain: sum(bucket.items, 'realizedGain'),
+                        unrealizedGain: accountUnrealizedGain,
+                        dividendIncome: sum(bucket.items, 'dividendIncome'),
+                        interestIncome: sum(bucket.items, 'interestIncome'),
+                        fees: sum(bucket.items, 'fees'),
+                        taxes: sum(bucket.items, 'taxes'),
+                        cash: accountCashFor(bucket.accountId),
+                        topHoldings: topHoldings.filter(
+                            (holding) => holding.accountId === bucket.accountId,
+                        ),
+                        unvaluedHoldings: missing.filter(
+                            (holding) => holding.accountId === bucket.accountId,
+                        ),
+                    };
+                });
             return {
                 currency,
                 positionCount: items.length,
@@ -192,7 +382,8 @@ export function buildPortfolioOverview({ positions, instruments, performance, as
                 allocationByType,
                 allocationByAccount,
                 topHoldings,
-                unvaluedHoldings: missing
+                unvaluedHoldings: missing,
+                accounts,
             };
         })
     };
@@ -717,7 +908,10 @@ function renderConsolidatedFamily(report) {
         accountTable.className = 'table-wrap';
         const table = document.createElement('table');
         const caption = document.createElement('caption');
-        caption.textContent = 'Accounts · ' + family.currency + ' — paper accounts carry virtual cash; the real-ledger entry reports recorded holdings.';
+        caption.textContent =
+            'Accounts · ' +
+            family.currency +
+            ' — paper accounts carry virtual cash; real-ledger entries report recorded holdings, one per real account where cash is attributable to the account (otherwise one entry per currency).';
         table.append(caption);
         const head = document.createElement('thead');
         const headRow = document.createElement('tr');

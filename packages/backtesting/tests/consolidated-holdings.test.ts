@@ -19,7 +19,9 @@ import {
     FAMILY_DRAWDOWN_UNAVAILABLE_REASON,
     FAMILY_XIRR_UNAVAILABLE_REASON,
     paperReportToConsolidatedAccount,
+    REAL_ACCOUNT_XIRR_UNAVAILABLE_REASON,
     realLedgerCurrencyToConsolidatedAccount,
+    realLedgerCurrencyToConsolidatedAccounts,
     renderConsolidatedHoldingsCsv,
     renderConsolidatedHoldingsHtml,
     validateConsolidatedHoldingsReport,
@@ -348,6 +350,68 @@ function realSummary(
         unvaluedHoldings: [],
         ...overrides,
     };
+}
+
+/** Real-ledger currency summary with a per-account breakdown: Brokerage (the holding + INR 6000 cash) and ISA (cash-only, INR 4000). Currency figures are the exact sums of the two accounts. */
+function realSummaryWithAccounts(
+    overrides: Partial<RealLedgerCurrencySummaryInput> = {},
+): RealLedgerCurrencySummaryInput {
+    return realSummary({
+        accounts: [
+            {
+                accountId: 'a1',
+                accountName: 'Brokerage',
+                costBasis: 960,
+                marketValue: 1280,
+                realizedGain: 560,
+                unrealizedGain: 320,
+                dividendIncome: 25,
+                interestIncome: 3,
+                fees: 10,
+                taxes: 5,
+                cash: { status: 'available', balance: 6000, reason: null },
+                topHoldings: [
+                    {
+                        instrumentName: 'Example equity',
+                        accountId: 'a1',
+                        accountName: 'Brokerage',
+                        instrumentType: 'Equity',
+                        quantity: 8,
+                        marketValue: 1280,
+                        unrealizedGain: 320,
+                    },
+                ],
+                unvaluedHoldings: [],
+            },
+            {
+                accountId: 'a2',
+                accountName: 'ISA',
+                costBasis: 0,
+                marketValue: 0,
+                realizedGain: 0,
+                unrealizedGain: 0,
+                dividendIncome: 0,
+                interestIncome: 0,
+                fees: 0,
+                taxes: 0,
+                cash: { status: 'available', balance: 4000, reason: null },
+                topHoldings: [],
+                unvaluedHoldings: [],
+            },
+        ],
+        topHoldings: [
+            {
+                instrumentName: 'Example equity',
+                accountId: 'a1',
+                accountName: 'Brokerage',
+                instrumentType: 'Equity',
+                quantity: 8,
+                marketValue: 1280,
+                unrealizedGain: 320,
+            },
+        ],
+        ...overrides,
+    });
 }
 
 type Mutable<T> = {
@@ -950,6 +1014,495 @@ describe('consolidated family holdings', () => {
         expect(family.totalReturnOnCost).toBeNull();
         expect(family.totalReturnOnCostUnavailableReason).toMatch(/no open cost basis/);
         validateConsolidatedHoldingsReport(report);
+    });
+
+    it('(20) the plural adapter splits one real currency into one entry per real account with exact per-account cash', () => {
+        // Brokerage: holding 8x16000=128000, cost 96000, unrealised +32000, realised +56000, cash 600000 → total 728000, net 89300.
+        // ISA (cash-only): cash 400000 → total 400000, net 0, no cost basis so total return on open cost is unavailable.
+        // Family totals are identical to the unsplit entry in test (3): cash 1000000, holdings 128000, total 1128000, net 89300.
+        const accounts = realLedgerCurrencyToConsolidatedAccounts(realSummaryWithAccounts());
+        expect(accounts).toHaveLength(2);
+        const brokerage = must(
+            accounts.find((account) => account.accountId === 'real-ledger:INR:a1'),
+            'Brokerage entry',
+        );
+        const isa = must(
+            accounts.find((account) => account.accountId === 'real-ledger:INR:a2'),
+            'ISA entry',
+        );
+        expect(brokerage).toMatchObject({
+            accountName: 'Brokerage',
+            kind: 'real',
+            currency: 'INR',
+            cashMinorUnits: 600_000,
+            costBasisMinorUnits: 96_000,
+            realizedPnlMinorUnits: 56_000,
+            dividendIncomeMinorUnits: 2_500,
+            interestIncomeMinorUnits: 300,
+            feesMinorUnits: 1_000,
+            taxesMinorUnits: 500,
+            xirr: null,
+            xirrUnavailableReason: REAL_ACCOUNT_XIRR_UNAVAILABLE_REASON,
+            maxDrawdown: null,
+        });
+        expect(brokerage.holdings).toHaveLength(1);
+        expect(brokerage.maxDrawdownUnavailableReason).toMatch(/dated series of portfolio values/);
+        expect(brokerage.holdings[0]).toMatchObject({
+            instrumentId: 'Example equity (Equity)',
+            quantity: 8,
+            costBasisMinorUnits: 96_000,
+            valueMinorUnits: 128_000,
+            unrealizedPnlMinorUnits: 32_000,
+        });
+        expect(isa).toMatchObject({
+            accountName: 'ISA',
+            kind: 'real',
+            cashMinorUnits: 400_000,
+            costBasisMinorUnits: 0,
+            realizedPnlMinorUnits: 0,
+            xirr: null,
+            xirrUnavailableReason: REAL_ACCOUNT_XIRR_UNAVAILABLE_REASON,
+        });
+        expect(isa.holdings).toHaveLength(0);
+        const report = buildConsolidatedHoldingsReport({ accounts });
+        const family = must(report.currencies[0], 'INR family');
+        expect(family.accountCount).toBe(2);
+        expect(family.cashMinorUnits).toBe(1_000_000);
+        expect(family.holdingsValueMinorUnits).toBe(128_000);
+        expect(family.costBasisMinorUnits).toBe(96_000);
+        expect(family.netGainMinorUnits).toBe(89_300);
+        expect(family.totalValueMinorUnits).toBe(1_128_000);
+        expect(family.totalReturnOnCost).toBeCloseTo(89300 / 96000, 12);
+        expect(family.accounts[0]?.totalValueMinorUnits).toBe(728_000);
+        expect(family.accounts[0]?.netGainMinorUnits).toBe(89_300);
+        expect(family.accounts[1]?.totalValueMinorUnits).toBe(400_000);
+        expect(family.accounts[1]?.netGainMinorUnits).toBe(0);
+        expect(family.accounts[1]?.totalReturnOnCost).toBeNull();
+        expect(family.accounts[1]?.complete).toBe(true);
+        expect(family.allocationByAccount).toHaveLength(2);
+        const weights = family.allocationByAccount.reduce((sum, row) => sum + (row.weight ?? 0), 0);
+        expect(weights).toBeCloseTo(1, 12);
+        validateConsolidatedHoldingsReport(report);
+    });
+
+    it('(21) split and unsplit family totals agree when one instrument is held in two real accounts', () => {
+        // Brokerage 8 @160 (value 1280, unrealised 320, cost 960) + ISA 2 @160 (value 320, unrealised 40, cost 280):
+        // family holdings 1600, cost 1240, unrealised 360, net 933, total 11600 — the same totals test (4) reports unsplit.
+        const splitSummary = realSummaryWithAccounts({
+            costBasis: 1240,
+            marketValue: 1600,
+            unrealizedGain: 360,
+            accounts: [
+                {
+                    accountId: 'a1',
+                    accountName: 'Brokerage',
+                    costBasis: 960,
+                    marketValue: 1280,
+                    realizedGain: 560,
+                    unrealizedGain: 320,
+                    dividendIncome: 25,
+                    interestIncome: 3,
+                    fees: 10,
+                    taxes: 5,
+                    cash: { status: 'available', balance: 6000, reason: null },
+                    topHoldings: [
+                        {
+                            instrumentName: 'Example equity',
+                            accountId: 'a1',
+                            accountName: 'Brokerage',
+                            instrumentType: 'Equity',
+                            quantity: 8,
+                            marketValue: 1280,
+                            unrealizedGain: 320,
+                        },
+                    ],
+                    unvaluedHoldings: [],
+                },
+                {
+                    accountId: 'a2',
+                    accountName: 'ISA',
+                    costBasis: 280,
+                    marketValue: 320,
+                    realizedGain: 0,
+                    unrealizedGain: 40,
+                    dividendIncome: 0,
+                    interestIncome: 0,
+                    fees: 0,
+                    taxes: 0,
+                    cash: { status: 'available', balance: 4000, reason: null },
+                    topHoldings: [
+                        {
+                            instrumentName: 'Example equity',
+                            accountId: 'a2',
+                            accountName: 'ISA',
+                            instrumentType: 'Equity',
+                            quantity: 2,
+                            marketValue: 320,
+                            unrealizedGain: 40,
+                        },
+                    ],
+                    unvaluedHoldings: [],
+                },
+            ],
+            topHoldings: [
+                {
+                    instrumentName: 'Example equity',
+                    accountId: 'a1',
+                    accountName: 'Brokerage',
+                    instrumentType: 'Equity',
+                    quantity: 8,
+                    marketValue: 1280,
+                    unrealizedGain: 320,
+                },
+                {
+                    instrumentName: 'Example equity',
+                    accountId: 'a2',
+                    accountName: 'ISA',
+                    instrumentType: 'Equity',
+                    quantity: 2,
+                    marketValue: 320,
+                    unrealizedGain: 40,
+                },
+            ],
+        });
+        const splitAccounts = realLedgerCurrencyToConsolidatedAccounts(splitSummary);
+        expect(splitAccounts).toHaveLength(2);
+        expect(splitAccounts[1]?.holdings[0]).toMatchObject({
+            quantity: 2,
+            costBasisMinorUnits: 28_000,
+            valueMinorUnits: 32_000,
+            unrealizedPnlMinorUnits: 4_000,
+        });
+        const splitReport = buildConsolidatedHoldingsReport({ accounts: splitAccounts });
+        const splitFamily = must(splitReport.currencies[0], 'INR family');
+        expect(splitFamily.holdingsValueMinorUnits).toBe(160_000);
+        expect(splitFamily.costBasisMinorUnits).toBe(124_000);
+        expect(splitFamily.unrealizedPnlMinorUnits).toBe(36_000);
+        expect(splitFamily.netGainMinorUnits).toBe(93_300);
+        expect(splitFamily.totalValueMinorUnits).toBe(1_160_000);
+        expect(splitFamily.allocationByInstrument).toHaveLength(1);
+        expect(splitFamily.allocationByInstrument[0]).toMatchObject({
+            key: 'Example equity (Equity)',
+            quantity: 10,
+            valueMinorUnits: 160_000,
+            accountCount: 2,
+        });
+        const unsplitReport = buildConsolidatedHoldingsReport({
+            accounts: [realLedgerCurrencyToConsolidatedAccount(splitSummary)],
+        });
+        const unsplitFamily = must(unsplitReport.currencies[0], 'INR family');
+        expect(splitFamily.cashMinorUnits).toBe(unsplitFamily.cashMinorUnits);
+        expect(splitFamily.holdingsValueMinorUnits).toBe(unsplitFamily.holdingsValueMinorUnits);
+        expect(splitFamily.costBasisMinorUnits).toBe(unsplitFamily.costBasisMinorUnits);
+        expect(splitFamily.netGainMinorUnits).toBe(unsplitFamily.netGainMinorUnits);
+        expect(splitFamily.totalValueMinorUnits).toBe(unsplitFamily.totalValueMinorUnits);
+        validateConsolidatedHoldingsReport(splitReport);
+    });
+
+    it('(22) without a breakdown the plural adapter returns the single currency-level entry unchanged', () => {
+        const plural = realLedgerCurrencyToConsolidatedAccounts(realSummary());
+        const singular = realLedgerCurrencyToConsolidatedAccount(realSummary());
+        expect(plural).toHaveLength(1);
+        expect(plural[0]).toEqual(singular);
+    });
+
+    it('(23) when a breakdown account cash is unavailable the currency-level entry is kept and the limitation is stated', () => {
+        const reason =
+            'Cash account "ISA cash" has no statement on or before the selected as-of date.';
+        const accounts = realLedgerCurrencyToConsolidatedAccounts(
+            realSummaryWithAccounts({
+                cash: { status: 'unavailable', balance: null, reason },
+                accounts: [
+                    {
+                        accountId: 'a1',
+                        accountName: 'Brokerage',
+                        costBasis: 960,
+                        marketValue: 1280,
+                        realizedGain: 560,
+                        unrealizedGain: 320,
+                        dividendIncome: 25,
+                        interestIncome: 3,
+                        fees: 10,
+                        taxes: 5,
+                        cash: { status: 'available', balance: 6000, reason: null },
+                        topHoldings: [
+                            {
+                                instrumentName: 'Example equity',
+                                accountId: 'a1',
+                                accountName: 'Brokerage',
+                                instrumentType: 'Equity',
+                                quantity: 8,
+                                marketValue: 1280,
+                                unrealizedGain: 320,
+                            },
+                        ],
+                        unvaluedHoldings: [],
+                    },
+                    {
+                        accountId: 'a2',
+                        accountName: 'ISA',
+                        costBasis: 0,
+                        marketValue: 0,
+                        realizedGain: 0,
+                        unrealizedGain: 0,
+                        dividendIncome: 0,
+                        interestIncome: 0,
+                        fees: 0,
+                        taxes: 0,
+                        cash: { status: 'unavailable', balance: null, reason },
+                        topHoldings: [],
+                        unvaluedHoldings: [],
+                    },
+                ],
+            }),
+        );
+        expect(accounts).toHaveLength(1);
+        expect(accounts[0]?.accountId).toBe('real-ledger:INR');
+        expect(accounts[0]?.cashMinorUnits).toBeNull();
+        expect(accounts[0]?.notes?.join(' ')).toContain(
+            'Per-account cash splitting was not applied',
+        );
+        expect(accounts[0]?.notes?.join(' ')).toContain('a2: ' + reason);
+        expect(accounts[0]?.notes?.join(' ')).toContain('no cash was allocated between accounts');
+        const report = buildConsolidatedHoldingsReport({ accounts });
+        expect(report.limitations.join(' ')).toContain(
+            'Per-account cash splitting was not applied',
+        );
+        validateConsolidatedHoldingsReport(report);
+    });
+
+    it('(24) an unvalued holding in one split account suppresses only that account and the family value-dependent totals', () => {
+        const accounts = realLedgerCurrencyToConsolidatedAccounts(
+            realSummaryWithAccounts({
+                marketValue: null,
+                unrealizedGain: null,
+                unvaluedHoldings: [
+                    {
+                        instrumentName: 'Unvalued fund',
+                        accountId: 'a1',
+                        accountName: 'Brokerage',
+                    },
+                ],
+                accounts: [
+                    {
+                        accountId: 'a1',
+                        accountName: 'Brokerage',
+                        costBasis: 960,
+                        marketValue: null,
+                        realizedGain: 560,
+                        unrealizedGain: null,
+                        dividendIncome: 25,
+                        interestIncome: 3,
+                        fees: 10,
+                        taxes: 5,
+                        cash: { status: 'available', balance: 6000, reason: null },
+                        topHoldings: [
+                            {
+                                instrumentName: 'Example equity',
+                                accountId: 'a1',
+                                accountName: 'Brokerage',
+                                instrumentType: 'Equity',
+                                quantity: 8,
+                                marketValue: 1280,
+                                unrealizedGain: 320,
+                            },
+                        ],
+                        unvaluedHoldings: [
+                            {
+                                instrumentName: 'Unvalued fund',
+                                accountId: 'a1',
+                                accountName: 'Brokerage',
+                            },
+                        ],
+                    },
+                    {
+                        accountId: 'a2',
+                        accountName: 'ISA',
+                        costBasis: 0,
+                        marketValue: 0,
+                        realizedGain: 0,
+                        unrealizedGain: 0,
+                        dividendIncome: 0,
+                        interestIncome: 0,
+                        fees: 0,
+                        taxes: 0,
+                        cash: { status: 'available', balance: 4000, reason: null },
+                        topHoldings: [],
+                        unvaluedHoldings: [],
+                    },
+                ],
+            }),
+        );
+        expect(accounts).toHaveLength(2);
+        const report = buildConsolidatedHoldingsReport({ accounts });
+        const family = must(report.currencies[0], 'INR family');
+        expect(family.holdingsValueMinorUnits).toBeNull();
+        expect(family.netGainMinorUnits).toBeNull();
+        expect(family.totalValueMinorUnits).toBeNull();
+        expect(family.cashMinorUnits).toBe(1_000_000);
+        expect(family.costBasisMinorUnits).toBe(96_000);
+        expect(family.unvaluedHoldings).toHaveLength(1);
+        expect(family.unvaluedHoldings[0]).toMatchObject({
+            accountId: 'real-ledger:INR:a1',
+            instrumentName: 'Unvalued fund',
+        });
+        // The cash-only account stays complete with its own total value.
+        expect(family.accounts[1]?.complete).toBe(true);
+        expect(family.accounts[1]?.totalValueMinorUnits).toBe(400_000);
+        expect(family.accounts[0]?.complete).toBe(false);
+        validateConsolidatedHoldingsReport(report);
+    });
+
+    it('(25) rejects a breakdown that disagrees with its currency summary, a mis-attributed holding and a duplicate account', () => {
+        // Per-account cost basis sums to 961, not the currency 960.
+        expect(() =>
+            realLedgerCurrencyToConsolidatedAccounts(
+                realSummaryWithAccounts({
+                    accounts: [
+                        {
+                            accountId: 'a1',
+                            accountName: 'Brokerage',
+                            costBasis: 961,
+                            marketValue: 1280,
+                            realizedGain: 560,
+                            unrealizedGain: 320,
+                            dividendIncome: 25,
+                            interestIncome: 3,
+                            fees: 10,
+                            taxes: 5,
+                            cash: { status: 'available', balance: 6000, reason: null },
+                            topHoldings: [
+                                {
+                                    instrumentName: 'Example equity',
+                                    accountId: 'a1',
+                                    accountName: 'Brokerage',
+                                    instrumentType: 'Equity',
+                                    quantity: 8,
+                                    marketValue: 1280,
+                                    unrealizedGain: 320,
+                                },
+                            ],
+                            unvaluedHoldings: [],
+                        },
+                        {
+                            accountId: 'a2',
+                            accountName: 'ISA',
+                            costBasis: 0,
+                            marketValue: 0,
+                            realizedGain: 0,
+                            unrealizedGain: 0,
+                            dividendIncome: 0,
+                            interestIncome: 0,
+                            fees: 0,
+                            taxes: 0,
+                            cash: { status: 'available', balance: 4000, reason: null },
+                            topHoldings: [],
+                            unvaluedHoldings: [],
+                        },
+                    ],
+                }),
+            ),
+        ).toThrow(/does not equal the currency summary figure/);
+        // Per-account cash sums to 10001, not the currency 10000.
+        const cashMismatch = structuredClone(
+            realSummaryWithAccounts(),
+        ) as Mutable<RealLedgerCurrencySummaryInput>;
+        must(cashMismatch.accounts?.[0], 'Brokerage breakdown').cash = {
+            status: 'available',
+            balance: 6001,
+            reason: null,
+        };
+        expect(() => realLedgerCurrencyToConsolidatedAccounts(cashMismatch)).toThrow(
+            /does not equal the currency summary figure/,
+        );
+        // A holding attributed to the wrong account id.
+        const misattributed = structuredClone(
+            realSummaryWithAccounts(),
+        ) as Mutable<RealLedgerCurrencySummaryInput>;
+        must(
+            must(misattributed.accounts?.[0], 'Brokerage breakdown').topHoldings[0],
+            'Brokerage holding',
+        ).accountId = 'a2';
+        expect(() => realLedgerCurrencyToConsolidatedAccounts(misattributed)).toThrow(/not to a1/);
+        // Per-account holdings that are self-consistent and sum to the
+        // currency figures, but cover different instruments than the
+        // currency summary: Brokerage holds 7 of the equity (value
+        // 1120, cost 800) and ISA holds 1 of another equity (value
+        // 160, cost 160) — sums still 960/1280/320, coverage differs.
+        const extraHolding = structuredClone(
+            realSummaryWithAccounts(),
+        ) as Mutable<RealLedgerCurrencySummaryInput>;
+        const brokerageExtra = must(extraHolding.accounts?.[0], 'Brokerage breakdown');
+        brokerageExtra.costBasis = 800;
+        brokerageExtra.marketValue = 1120;
+        const brokerageHolding = must(brokerageExtra.topHoldings[0], 'Brokerage holding');
+        brokerageHolding.quantity = 7;
+        brokerageHolding.marketValue = 1120;
+        const isaExtra = must(extraHolding.accounts?.[1], 'ISA breakdown');
+        isaExtra.costBasis = 160;
+        isaExtra.marketValue = 160;
+        isaExtra.topHoldings = [
+            {
+                instrumentName: 'Other equity',
+                accountId: 'a2',
+                accountName: 'ISA',
+                instrumentType: 'Equity',
+                quantity: 1,
+                marketValue: 160,
+                unrealizedGain: 0,
+            },
+        ];
+        expect(() => realLedgerCurrencyToConsolidatedAccounts(extraHolding)).toThrow(
+            /do not cover the currency summary holdings/,
+        );
+        // Duplicate breakdown account ids.
+        const duplicated = structuredClone(
+            realSummaryWithAccounts(),
+        ) as Mutable<RealLedgerCurrencySummaryInput>;
+        duplicated.accounts = [
+            must(duplicated.accounts?.[0], 'Brokerage breakdown'),
+            must(duplicated.accounts?.[0], 'Brokerage breakdown'),
+        ];
+        expect(() => realLedgerCurrencyToConsolidatedAccounts(duplicated)).toThrow(
+            /duplicates investment account/,
+        );
+        // An empty breakdown evidences no account.
+        expect(() =>
+            realLedgerCurrencyToConsolidatedAccounts(realSummaryWithAccounts({ accounts: [] })),
+        ).toThrow(/non-empty array/);
+    });
+
+    it('(26) the validator rejects a family mixing the unsplit real entry with split real entries', () => {
+        const report = buildConsolidatedHoldingsReport({
+            accounts: [
+                realLedgerCurrencyToConsolidatedAccount(realSummary()),
+                ...realLedgerCurrencyToConsolidatedAccounts(realSummaryWithAccounts()),
+            ],
+        });
+        expect(() => {
+            validateConsolidatedHoldingsReport(report);
+        }).toThrow(/both the unsplit real-ledger entry/);
+    });
+
+    it('(27) HTML and CSV render one row per split real account', () => {
+        const report = buildConsolidatedHoldingsReport({
+            accounts: realLedgerCurrencyToConsolidatedAccounts(realSummaryWithAccounts()),
+        });
+        const html = renderConsolidatedHoldingsHtml(report);
+        expect(html).toContain('real-ledger:INR:a1');
+        expect(html).toContain('real-ledger:INR:a2');
+        expect(html).toContain('Brokerage');
+        expect(html).toContain('ISA');
+        expect(html).toContain('one entry per real account');
+        expect(html).toContain('INR 6,000.00');
+        expect(html).toContain('INR 4,000.00');
+        const csv = renderConsolidatedHoldingsCsv(report);
+        const accountLines = csv.split('\r\n').filter((line) => line.startsWith('"Account","INR"'));
+        expect(accountLines).toHaveLength(2);
+        expect(csv).toContain('"real-ledger:INR:a1"');
+        expect(csv).toContain('"real-ledger:INR:a2"');
+        expect(csv).toContain(',600000,');
+        expect(csv).toContain(',400000,');
     });
 
     it('(19) forwards a paper CORP-008 dividend credit into the consolidated account and family income', () => {

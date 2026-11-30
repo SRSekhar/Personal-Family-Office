@@ -577,8 +577,12 @@ export function createPaperPortfolioStore(createPortfolio) {
          * paper accounts in this session; an unknown id is a 404.
          * Real summaries are validated and converted by the library
          * adapter (whole-paise rejection, totals recomputed from
-         * positions). Nothing is persisted and no real ledger record
-         * is read or written by this store.
+         * positions). A summary that evidences reconciled cash per
+         * real account contributes one entry per real account
+         * (`realLedgerCurrencyToConsolidatedAccounts()`); otherwise
+         * it contributes one entry per currency and the currency-level
+         * cash figure is kept. Nothing is persisted and no real ledger
+         * record is read or written by this store.
          */
         async consolidatedWithReal(paperAccountIds, realLedgerCurrencies) {
             const backtesting = await import('../../packages/backtesting/dist/index.js');
@@ -588,7 +592,7 @@ export function createPaperPortfolioStore(createPortfolio) {
                 backtesting.paperReportToConsolidatedAccount(this.get(id).getReport()),
             );
             for (const summary of realLedgerCurrencies) {
-                accounts.push(backtesting.realLedgerCurrencyToConsolidatedAccount(summary));
+                accounts.push(...backtesting.realLedgerCurrencyToConsolidatedAccounts(summary));
             }
             return backtesting.buildConsolidatedHoldingsReport({ accounts });
         },

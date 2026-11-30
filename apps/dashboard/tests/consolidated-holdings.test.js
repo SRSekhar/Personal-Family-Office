@@ -218,11 +218,31 @@ describe('consolidated family holdings browser adapter', () => {
         expect(summary.topHoldings).toHaveLength(1);
         expect(summary.topHoldings[0]).toMatchObject({
             instrumentName: 'Example equity',
+            accountId: 'a1',
             accountName: 'Brokerage',
             instrumentType: 'Equity',
             quantity: 8,
             marketValue: 1280,
         });
+        // The per-account breakdown travels with the summary so the
+        // server can split the real ledger per real account: one
+        // account (a1) with its own reconciled cash 10513.
+        expect(summary.accounts).toHaveLength(1);
+        expect(summary.accounts[0]).toMatchObject({
+            accountId: 'a1',
+            accountName: 'Brokerage',
+            costBasis: 960,
+            marketValue: 1280,
+            realizedGain: 560,
+            unrealizedGain: 320,
+            dividendIncome: 25,
+            interestIncome: 3,
+            fees: 10,
+            taxes: 5,
+            cash: { status: 'available', balance: 10513, reason: null },
+        });
+        expect(summary.accounts[0].topHoldings).toHaveLength(1);
+        expect(summary.accounts[0].unvaluedHoldings).toEqual([]);
         // The request does not mutate the overview it was built from.
         expect(overview.currencies[0].asOfDate).toBeUndefined();
     });

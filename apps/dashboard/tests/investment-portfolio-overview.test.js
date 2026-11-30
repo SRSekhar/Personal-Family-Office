@@ -74,8 +74,237 @@ describe('portfolio overview', () => {
         expect(summary.allocationByAccount).toMatchObject({ status: 'available',
             rows: [{ key: 'a1', label: 'Brokerage', value: 1280, weightPercent: 100 }] });
         expect(summary.topHoldings).toHaveLength(1);
-        expect(summary.topHoldings[0]).toMatchObject({ instrumentName: 'Example equity', marketValue: 1280, weightPercent: 100 });
+        expect(summary.topHoldings[0]).toMatchObject({
+            instrumentName: 'Example equity',
+            accountId: 'a1',
+            marketValue: 1280,
+            weightPercent: 100,
+        });
         expect(summary.missingValuations).toEqual([]);
+        // Per-account breakdown: the one account carries its own
+        // figures and its reconciled cash 10513.
+        expect(summary.accounts).toHaveLength(1);
+        expect(summary.accounts[0]).toMatchObject({
+            accountId: 'a1',
+            accountName: 'Brokerage',
+            costBasis: 960,
+            marketValue: 1280,
+            realizedGain: 560,
+            unrealizedGain: 320,
+            dividendIncome: 25,
+            interestIncome: 3,
+            fees: 10,
+            taxes: 5,
+            cash: { status: 'available', balance: 10513, reason: null },
+        });
+        expect(summary.accounts[0].topHoldings).toHaveLength(1);
+        expect(summary.accounts[0].topHoldings[0]).toMatchObject({
+            accountId: 'a1',
+            instrumentName: 'Example equity',
+        });
+        expect(summary.accounts[0].unvaluedHoldings).toEqual([]);
+    });
+
+    it('splits cash per real account in the breakdown, with family totals unchanged', () => {
+        // Second investment account (a2, ISA) with its own cash
+        // account: buy 5 @ 40 (cash -200), valued at 50 (market value
+        // 250, cost 200, unrealised +50). Its statement closes at 4800
+        // = opening 5000 - the 200 purchase, so its reconciled cash
+        // is 4800; a1 stays 10513 and the family cash is 15313.
+        const input = performanceFixture();
+        input.accounts.push({
+            id: 'a2',
+            name: 'ISA',
+            institution: 'Example broker',
+            type: 'Brokerage',
+            currency: 'INR',
+        });
+        input.instruments.push({
+            id: 'i2',
+            name: 'Example bond fund',
+            type: 'Bond',
+            currency: 'INR',
+        });
+        input.transactions.push({
+            id: 't8',
+            accountId: 'a2',
+            instrumentId: 'i2',
+            type: 'Purchase',
+            cashAmount: { amount: -200, currency: 'INR' },
+            quantity: 5,
+            unitPrice: { amount: 40, currency: 'INR' },
+            date: '2026-01-05T00:00:00.000Z',
+            recordedAt: '2026-01-05T00:00:00.000Z',
+            cashAccountId: 'cash-2',
+        });
+        input.valuations.push({
+            instrumentId: 'i2',
+            price: { amount: 50, currency: 'INR' },
+            asOf: '2026-03-31T00:00:00.000Z',
+            recordedAt: '2026-03-31T00:00:00.000Z',
+            sourceType: 'manual',
+            sourceName: 'User-entered',
+        });
+        input.investmentCashAccounts.push({
+            id: 'cash-2',
+            investmentAccountId: 'a2',
+            name: 'ISA cash',
+            currency: 'INR',
+            createdAt: '2026-01-01T00:00:00.000Z',
+        });
+        input.investmentCashMovements.push({
+            id: 'opening-2',
+            cashAccountId: 'cash-2',
+            type: 'OpeningBalance',
+            amount: { amount: 5000, currency: 'INR' },
+            effectiveAt: '2026-01-01T00:00:00.000Z',
+            recordedAt: '2026-01-01T00:00:00.000Z',
+            openingBalanceSource: 'statement',
+        });
+        input.investmentCashStatements.push({
+            id: 'statement-2',
+            cashAccountId: 'cash-2',
+            closingBalance: { amount: 4800, currency: 'INR' },
+            periodStart: '2026-01-01T00:00:00.000Z',
+            periodEnd: '2026-03-31T00:00:00.000Z',
+            statementAsOf: '2026-03-31T00:00:00.000Z',
+            recordedAt: '2026-03-31T12:00:00.000Z',
+            sourceName: 'Broker statement',
+        });
+        const overview = buildOverview(input);
+        expect(overview.currencies).toHaveLength(1);
+        const summary = overview.currencies[0];
+        expect(summary).toMatchObject({
+            currency: 'INR',
+            costBasis: 1160,
+            marketValue: 1530,
+            realizedGain: 560,
+            unrealizedGain: 370,
+            dividendIncome: 25,
+            interestIncome: 3,
+            fees: 10,
+            taxes: 5,
+            netGain: 943,
+            totalValue: 16843,
+        });
+        expect(summary.cash).toMatchObject({ status: 'available', balance: 15313 });
+        expect(summary.accounts).toHaveLength(2);
+        const brokerage = summary.accounts[0];
+        const isa = summary.accounts[1];
+        expect(brokerage).toMatchObject({
+            accountId: 'a1',
+            accountName: 'Brokerage',
+            costBasis: 960,
+            marketValue: 1280,
+            realizedGain: 560,
+            unrealizedGain: 320,
+            dividendIncome: 25,
+            interestIncome: 3,
+            fees: 10,
+            taxes: 5,
+            cash: { status: 'available', balance: 10513, reason: null },
+        });
+        expect(brokerage.topHoldings).toHaveLength(1);
+        expect(brokerage.topHoldings[0]).toMatchObject({
+            accountId: 'a1',
+            instrumentName: 'Example equity',
+        });
+        expect(isa).toMatchObject({
+            accountId: 'a2',
+            accountName: 'ISA',
+            costBasis: 200,
+            marketValue: 250,
+            realizedGain: 0,
+            unrealizedGain: 50,
+            dividendIncome: 0,
+            interestIncome: 0,
+            fees: 0,
+            taxes: 0,
+            cash: { status: 'available', balance: 4800, reason: null },
+        });
+        expect(isa.topHoldings).toHaveLength(1);
+        expect(isa.topHoldings[0]).toMatchObject({
+            accountId: 'a2',
+            instrumentName: 'Example bond fund',
+        });
+        // Per-account figures sum exactly to the currency figures.
+        const sum = (key) => summary.accounts.reduce((total, account) => total + account[key], 0);
+        expect(sum('costBasis')).toBe(summary.costBasis);
+        expect(sum('marketValue')).toBe(summary.marketValue);
+        expect(sum('realizedGain')).toBe(summary.realizedGain);
+        expect(sum('dividendIncome')).toBe(summary.dividendIncome);
+        expect(summary.accounts.reduce((total, account) => total + account.cash.balance, 0)).toBe(
+            summary.cash.balance,
+        );
+        expect(summary.topHoldings).toHaveLength(2);
+        expect(summary.topHoldings.map((holding) => holding.accountId).sort()).toEqual([
+            'a1',
+            'a2',
+        ]);
+    });
+
+    it('includes a cash-only real account in the breakdown with zero holdings', () => {
+        const input = performanceFixture();
+        input.accounts.push({
+            id: 'a2',
+            name: 'ISA',
+            institution: 'Example broker',
+            type: 'Brokerage',
+            currency: 'INR',
+        });
+        input.investmentCashAccounts.push({
+            id: 'cash-2',
+            investmentAccountId: 'a2',
+            name: 'ISA cash',
+            currency: 'INR',
+            createdAt: '2026-01-01T00:00:00.000Z',
+        });
+        input.investmentCashMovements.push({
+            id: 'opening-2',
+            cashAccountId: 'cash-2',
+            type: 'OpeningBalance',
+            amount: { amount: 5000, currency: 'INR' },
+            effectiveAt: '2026-01-01T00:00:00.000Z',
+            recordedAt: '2026-01-01T00:00:00.000Z',
+            openingBalanceSource: 'statement',
+        });
+        input.investmentCashStatements.push({
+            id: 'statement-2',
+            cashAccountId: 'cash-2',
+            closingBalance: { amount: 5000, currency: 'INR' },
+            periodStart: '2026-01-01T00:00:00.000Z',
+            periodEnd: '2026-03-31T00:00:00.000Z',
+            statementAsOf: '2026-03-31T00:00:00.000Z',
+            recordedAt: '2026-03-31T12:00:00.000Z',
+            sourceName: 'Broker statement',
+        });
+        const overview = buildOverview(input);
+        const summary = overview.currencies[0];
+        expect(summary.cash).toMatchObject({ status: 'available', balance: 15513 });
+        expect(summary.accounts).toHaveLength(2);
+        expect(summary.accounts[1]).toMatchObject({
+            accountId: 'a2',
+            accountName: 'ISA',
+            costBasis: 0,
+            marketValue: 0,
+            realizedGain: 0,
+            unrealizedGain: 0,
+            cash: { status: 'available', balance: 5000, reason: null },
+        });
+        expect(summary.accounts[1].topHoldings).toEqual([]);
+        expect(summary.accounts[1].unvaluedHoldings).toEqual([]);
+    });
+
+    it('reports per-account cash as unavailable when reconciled cash is unavailable', () => {
+        const input = performanceFixture();
+        input.investmentCashStatements = [];
+        const overview = buildOverview(input);
+        const summary = overview.currencies[0];
+        expect(summary.cash.status).toBe('unavailable');
+        expect(summary.cash.reason).toMatch(/no statement/i);
+        expect(summary.accounts).toHaveLength(1);
+        expect(summary.accounts[0].cash).toMatchObject({ status: 'unavailable', balance: null });
+        expect(summary.accounts[0].cash.reason).toMatch(/no statement/i);
     });
 
     it('keeps market value, allocation and total value unavailable when a valuation is missing, without inventing them', () => {
@@ -93,9 +322,29 @@ describe('portfolio overview', () => {
         expect(summary.allocationByType.status).toBe('unavailable');
         expect(summary.allocationByAccount.status).toBe('unavailable');
         expect(summary.topHoldings).toEqual([]);
-        expect(summary.unvaluedHoldings).toEqual([{ instrumentName: 'Example equity', accountName: 'Brokerage' }]);
+        expect(summary.unvaluedHoldings).toEqual([
+            { instrumentName: 'Example equity', accountId: 'a1', accountName: 'Brokerage' },
+        ]);
         expect(summary.performance).toMatchObject({ status: 'unavailable', xirr: null });
         expect(summary.performance.reason).toMatch(/no eligible valuation/i);
+        // The breakdown still attributes the holding to its account;
+        // cash is unavailable per account too, because the performance
+        // result is unavailable for the currency (missing valuation),
+        // so the consolidator keeps the currency-level entry.
+        expect(summary.accounts).toHaveLength(1);
+        expect(summary.accounts[0]).toMatchObject({
+            accountId: 'a1',
+            marketValue: null,
+            unrealizedGain: null,
+            cash: {
+                status: 'unavailable',
+                balance: null,
+                reason: expect.stringMatching(/no eligible valuation/i),
+            },
+        });
+        expect(summary.accounts[0].unvaluedHoldings).toEqual([
+            { instrumentName: 'Example equity', accountId: 'a1', accountName: 'Brokerage' },
+        ]);
     });
 
     it('still shows holdings and income when reconciled cash is unavailable, and suppresses only the total value and XIRR', () => {

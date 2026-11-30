@@ -6,9 +6,11 @@ import { validatePaperPortfolioReport } from './paper-reporting.js';
  *
  * One consolidated view over several accounts of different kinds:
  * any number of in-memory paper portfolios (kind `'paper'`) plus the
- * real investment ledger (kind `'real'`, one entry per currency — see
- * `realLedgerCurrencyToConsolidatedAccount()` for why the real ledger
- * contributes per currency rather than per account). The consolidator
+ * real investment ledger (kind `'real'`, one entry per real account
+ * where the overview summary evidences reconciled cash for that
+ * account — see `realLedgerCurrencyToConsolidatedAccounts()` — and
+ * one entry per currency where it does not, see
+ * `realLedgerCurrencyToConsolidatedAccount()`). The consolidator
  * takes already-computed per-account figures as plain data and adds
  * no financial formula of its own beyond addition: every figure in
  * the report is arithmetic over validated account inputs, and any
@@ -83,7 +85,7 @@ export const FAMILY_TOTAL_RETURN_ON_COST_NOTE =
 
 const CONSOLIDATED_LIMITATIONS: readonly string[] = [
     'Consolidated family holdings (IPM-08 multi-account reporting): one per-currency view over several accounts. Currencies are kept separate; no FX conversion is performed and no price is fetched or inferred.',
-    'Paper accounts are isolated simulated accounts with virtual cash; the real ledger entry reports recorded household holdings. Paper and real figures are never merged into one account entry, and paper activity never reads or writes the real ledger.',
+    'Paper accounts are isolated simulated accounts with virtual cash; real-ledger entries report recorded household holdings — one entry per real account where the overview summary evidences reconciled cash for that account, otherwise one entry per currency. Paper and real figures are never merged into one account entry, and paper activity never reads or writes the real ledger.',
     'A family holdings value, unrealised P&L, net gain or total value is suppressed for a currency when any contributing account is incomplete (an open holding without an eligible valuation, or unavailable cash). Cost basis, realised P&L, dividends, interest, fees and taxes are summed regardless, because they do not depend on valuation.',
     `${FAMILY_XIRR_UNAVAILABLE_REASON} ${FAMILY_DRAWDOWN_UNAVAILABLE_REASON} ${FAMILY_TOTAL_RETURN_ON_COST_NOTE}`,
     'Paper accounts do not report dividend or interest income separately: a dividend cash credit enabled under CORP-008 lands in paper cash and portfolio value and is reflected through the paper P&L identity, not as a separate income line. Paper income is therefore reported as zero with this note, never estimated.',
@@ -648,16 +650,88 @@ export function paperReportToConsolidatedAccount(
  * objects) are ignored — they are presentation of the same data, not
  * inputs to the consolidation.
  *
- * The real ledger contributes ONE account per currency
- * (`real-ledger:<currency>`), because reconciled cash is known per
- * currency, not per real account: splitting the currency cash balance
- * across real accounts would invent an allocation. Its holdings are
- * aggregated per instrument (by instrument name and type — the
- * overview summary carries no instrument id, so holdings with the
- * same name and type held in several real accounts are aggregated
- * and the family limitations say so); the instrument type is used as
- * the caller-supplied asset class for real holdings.
+ * Per-real-account cash splitting. When the summary carries the
+ * per-account breakdown (`accounts`, one entry per investment account
+ * as `buildPortfolioOverview()` produces it) and every breakdown
+ * account carries an available reconciled cash balance,
+ * `realLedgerCurrencyToConsolidatedAccounts()` contributes ONE
+ * account per real investment account
+ * (`real-ledger:<currency>:<investmentAccountId>`), with that
+ * account's own holdings, cost basis, gains, income, fees, taxes and
+ * cash. The cash is the exact sum of the account's reconciled
+ * cash-account balances — each cash account belongs to exactly one
+ * investment account, so no allocation is invented and no currency
+ * total is ever split by proportion. The currency XIRR is NOT
+ * attributed to the split accounts: it is computed from the combined
+ * dated cash flows of all accounts in the currency, and the summary
+ * carries no per-account dated cash-flow series.
+ *
+ * When the summary carries no breakdown, or when any breakdown
+ * account's cash is unavailable, the real ledger contributes ONE
+ * account per currency (`real-ledger:<currency>`) through
+ * `realLedgerCurrencyToConsolidatedAccount()`, and the currency-level
+ * reconciled cash figure is kept as-is with the limitation stated —
+ * splitting an unattributable cash balance across accounts would
+ * invent an allocation. A family never contains both the unsplit
+ * entry and split entries for the same currency: both would claim
+ * the same reconciled cash, and the report validator rejects that
+ * combination.
+ *
+ * Holdings are aggregated per instrument (by instrument name and
+ * type — the overview summary carries no instrument id, so holdings
+ * with the same name and type held in several real accounts are
+ * aggregated within each entry and the family limitations say so);
+ * the instrument type is used as the caller-supplied asset class for
+ * real holdings.
  */
+/** One valued real holding as the overview summary carries it. `accountId` is the owning investment account id; account names are labels only and are not assumed unique, so attribution is by id. */
+export interface RealLedgerHoldingSummaryInput {
+    readonly instrumentName: string;
+    readonly accountId?: string;
+    readonly accountName: string;
+    readonly instrumentType: string;
+    readonly quantity: number;
+    readonly marketValue: number | null;
+    readonly unrealizedGain: number | null;
+    readonly valuationAsOf?: string | null;
+    readonly valuationSource?: string | null;
+}
+
+export interface RealLedgerUnvaluedHoldingSummaryInput {
+    readonly instrumentName: string;
+    readonly accountId?: string;
+    readonly accountName: string;
+}
+
+/**
+ * One investment account's figures within a per-currency real-ledger
+ * summary, as `buildPortfolioOverview()` produces it. Every figure is
+ * that account's own (positions grouped by investment account id,
+ * cash the exact sum of the account's reconciled cash-account
+ * balances); the totals must reconcile to the currency-level summary
+ * figures — the adapter cross-checks every sum and rejects a
+ * breakdown that disagrees with its currency summary.
+ */
+export interface RealLedgerAccountSummaryInput {
+    readonly accountId: string;
+    readonly accountName: string;
+    readonly costBasis: number;
+    readonly marketValue: number | null;
+    readonly realizedGain: number;
+    readonly unrealizedGain: number | null;
+    readonly dividendIncome: number;
+    readonly interestIncome: number;
+    readonly fees: number;
+    readonly taxes: number;
+    readonly cash: {
+        readonly status: 'available' | 'unavailable';
+        readonly balance: number | null;
+        readonly reason: string | null;
+    };
+    readonly topHoldings: readonly RealLedgerHoldingSummaryInput[];
+    readonly unvaluedHoldings: readonly RealLedgerUnvaluedHoldingSummaryInput[];
+}
+
 export interface RealLedgerCurrencySummaryInput {
     readonly currency: string;
     readonly asOfDate: string;
@@ -679,20 +753,17 @@ export interface RealLedgerCurrencySummaryInput {
         readonly xirr: number | null;
         readonly reason: string | null;
     };
-    readonly topHoldings: ReadonlyArray<{
-        readonly instrumentName: string;
-        readonly accountName: string;
-        readonly instrumentType: string;
-        readonly quantity: number;
-        readonly marketValue: number | null;
-        readonly unrealizedGain: number | null;
-        readonly valuationAsOf?: string | null;
-        readonly valuationSource?: string | null;
-    }>;
-    readonly unvaluedHoldings: ReadonlyArray<{
-        readonly instrumentName: string;
-        readonly accountName: string;
-    }>;
+    readonly topHoldings: readonly RealLedgerHoldingSummaryInput[];
+    readonly unvaluedHoldings: readonly RealLedgerUnvaluedHoldingSummaryInput[];
+    /**
+     * Per-investment-account breakdown, when the caller supplies it.
+     * Absent means the summary evidences cash only per currency, and
+     * the adapter contributes one entry per currency. Present with
+     * every account's cash available means the adapter contributes
+     * one entry per real account; present with any account's cash
+     * unavailable means the adapter keeps the currency-level entry.
+     */
+    readonly accounts?: readonly RealLedgerAccountSummaryInput[];
 }
 
 const REAL_SUMMARY_KEYS: readonly string[] = [
@@ -718,11 +789,300 @@ const REAL_SUMMARY_KEYS: readonly string[] = [
     'allocationByAccount',
     'topHoldings',
     'unvaluedHoldings',
+    'accounts',
     'positionCount',
     'openPositionCount',
     'valuedOpenPositionCount',
     'missingValuations',
 ];
+
+export const REAL_ACCOUNT_XIRR_UNAVAILABLE_REASON =
+    'XIRR is computed per currency from the combined dated investor cash flows of all accounts in the currency; the overview summary carries no per-account dated cash-flow series, so a per-account XIRR is not computed.';
+export const REAL_DRAWDOWN_UNAVAILABLE_REASON =
+    'Drawdown needs a dated series of portfolio values; the ledger records valuations only as manual observations, so no portfolio value series is computed and no drawdown is estimated. Drawdown is available for paper portfolios, which replay dated valuations.';
+
+const REAL_HOLDING_KEYS: readonly string[] = [
+    'instrumentName',
+    'accountId',
+    'accountName',
+    'instrumentType',
+    'quantity',
+    'marketValue',
+    'weightPercent',
+    'unrealizedGain',
+    'valuationAsOf',
+    'valuationSource',
+];
+
+const REAL_UNVALUED_HOLDING_KEYS: readonly string[] = [
+    'instrumentName',
+    'accountId',
+    'accountName',
+];
+
+/**
+ * Build consolidated holdings from one real-ledger holding list
+ * (one currency's list, or one breakdown account's list). Valued
+ * holdings aggregate per (instrument name, instrument type): the
+ * overview summary carries no instrument id, so the name+type pair
+ * is the identity. Two different instruments sharing a name and type
+ * would aggregate — the family limitations say so, and the
+ * quantity-weighted price check below rejects inconsistent
+ * aggregations instead of silently averaging them. When
+ * `expectedAccount` is supplied, every holding must be attributed to
+ * that investment account by id and name; a holding placed under the
+ * wrong account is rejected rather than re-attributed. Unvalued
+ * holdings carry quantity 0: the overview summary does not itemise
+ * their quantities.
+ */
+function buildRealHoldings(
+    topHoldings: readonly unknown[],
+    unvaluedHoldings: readonly unknown[],
+    label: string,
+    expectedAccount?: { readonly accountId: string; readonly accountName: string },
+): ConsolidatedHoldingInput[] {
+    interface AggregatedHolding {
+        instrumentName: string;
+        instrumentType: string;
+        quantity: number;
+        costBasisMinorUnits: number;
+        valueMinorUnits: number;
+        unrealizedPnlMinorUnits: number;
+        pricesMinorUnits: number[];
+    }
+    const aggregated = new Map<string, AggregatedHolding>();
+    for (const [index, holding] of topHoldings.entries()) {
+        const holdingLabel = `${label} holding ${String(index)}`;
+        if (!isRecord(holding)) {
+            throw new RangeError(`${holdingLabel} must be an object.`);
+        }
+        rejectUnknownKeys(holding, REAL_HOLDING_KEYS, holdingLabel);
+        const instrumentName = requireNonEmptyString(
+            holding['instrumentName'],
+            `${holdingLabel} instrumentName`,
+        );
+        const accountName = requireNonEmptyString(
+            holding['accountName'],
+            `${holdingLabel} accountName`,
+        );
+        if (expectedAccount !== undefined) {
+            const accountId = requireNonEmptyString(
+                holding['accountId'],
+                `${holdingLabel} accountId`,
+            );
+            if (accountId !== expectedAccount.accountId) {
+                throw new RangeError(
+                    `${holdingLabel} (${instrumentName}) is attributed to investment account ${accountId}, not to ${expectedAccount.accountId}; a holding placed under the wrong account is rejected rather than re-attributed.`,
+                );
+            }
+            if (accountName !== expectedAccount.accountName) {
+                throw new RangeError(
+                    `${holdingLabel} (${instrumentName}) carries account name ${accountName}, not ${expectedAccount.accountName}.`,
+                );
+            }
+        }
+        const instrumentType = requireNonEmptyString(
+            holding['instrumentType'],
+            `${holdingLabel} instrumentType`,
+        );
+        const quantity = requireFiniteNumber(holding['quantity'], `${holdingLabel} quantity`);
+        if (quantity < 0) {
+            throw new RangeError(`${holdingLabel} quantity must not be negative.`);
+        }
+        if (holding['marketValue'] === null || holding['marketValue'] === undefined) {
+            throw new RangeError(
+                `${holdingLabel} (${instrumentName}) is listed as a valued holding but carries no market value; unvalued holdings belong in unvaluedHoldings.`,
+            );
+        }
+        const valueMinorUnits = toMinorUnits(
+            requireFiniteNumber(holding['marketValue'], `${holdingLabel} market value`),
+            `${holdingLabel} market value`,
+        );
+        if (holding['unrealizedGain'] === null || holding['unrealizedGain'] === undefined) {
+            throw new RangeError(
+                `${holdingLabel} (${instrumentName}) is listed as a valued holding but carries no unrealised gain.`,
+            );
+        }
+        const unrealizedPnlMinorUnits = toMinorUnits(
+            requireFiniteNumber(holding['unrealizedGain'], `${holdingLabel} unrealised gain`),
+            `${holdingLabel} unrealised gain`,
+        );
+        if (quantity === 0) {
+            throw new RangeError(
+                `${holdingLabel} (${instrumentName}) quantity must be positive; a zero-quantity holding is not reported.`,
+            );
+        }
+        const priceMinorUnits = valueMinorUnits / quantity;
+        // The aggregation key is the JSON encoding of the
+        // [instrumentName, instrumentType] pair: a separator-joined
+        // key would collide when a name or type itself contains the
+        // separator (the F1 separator-collision class — e.g. a NUL
+        // inside a caller-supplied name), silently merging two
+        // different instruments. JSON-array keys cannot collide for
+        // distinct pairs (C5-1).
+        const key = JSON.stringify([instrumentName, instrumentType]);
+        const existing = aggregated.get(key);
+        if (existing === undefined) {
+            aggregated.set(key, {
+                instrumentName,
+                instrumentType,
+                quantity,
+                costBasisMinorUnits: valueMinorUnits - unrealizedPnlMinorUnits,
+                valueMinorUnits,
+                unrealizedPnlMinorUnits,
+                pricesMinorUnits: [priceMinorUnits],
+            });
+        } else {
+            existing.quantity += quantity;
+            existing.costBasisMinorUnits += valueMinorUnits - unrealizedPnlMinorUnits;
+            existing.valueMinorUnits += valueMinorUnits;
+            existing.unrealizedPnlMinorUnits += unrealizedPnlMinorUnits;
+            existing.pricesMinorUnits.push(priceMinorUnits);
+        }
+    }
+    const holdings: ConsolidatedHoldingInput[] = [];
+    for (const entry of [...aggregated.values()].sort(
+        (a, b) =>
+            a.instrumentName.localeCompare(b.instrumentName) ||
+            a.instrumentType.localeCompare(b.instrumentType),
+    )) {
+        // The aggregated price must be one price: holdings of the same
+        // instrument at different per-unit prices would make the
+        // consolidated current price ambiguous, so the aggregation is
+        // rejected rather than averaged.
+        const firstPrice = entry.pricesMinorUnits[0];
+        if (
+            firstPrice === undefined ||
+            entry.pricesMinorUnits.some((price) => Math.abs(price - firstPrice) > 1e-6)
+        ) {
+            throw new RangeError(
+                `${label} holdings for ${entry.instrumentName} (${entry.instrumentType}) carry different per-unit prices across accounts; the consolidated current price would be ambiguous, so the aggregation is rejected rather than averaged.`,
+            );
+        }
+        // The per-unit price is already in minor units; it must be a
+        // whole number of paise — a fractional-paise price would make
+        // the consolidated holding value unrepresentable.
+        if (Math.abs(firstPrice - Math.round(firstPrice)) > 1e-6) {
+            throw new RangeError(
+                `${label} holding ${entry.instrumentName} (${entry.instrumentType}) has a per-unit price of ${String(firstPrice)} minor units, which is not a whole number of paise; real household figures are never rounded to fit.`,
+            );
+        }
+        const priceMinorUnits = Math.round(firstPrice);
+        if (Math.abs(entry.quantity * priceMinorUnits - entry.valueMinorUnits) > 1e-6) {
+            throw new RangeError(
+                `${label} holding ${entry.instrumentName} (${entry.instrumentType}) value (${String(entry.valueMinorUnits)} minor units) does not equal quantity x current price (${String(entry.quantity)} x ${String(priceMinorUnits)} minor units) in whole paise.`,
+            );
+        }
+        holdings.push({
+            instrumentId: `${entry.instrumentName} (${entry.instrumentType})`,
+            instrumentName: entry.instrumentName,
+            assetClass: entry.instrumentType,
+            quantity: entry.quantity,
+            costBasisMinorUnits: entry.costBasisMinorUnits,
+            currentPriceMinorUnits: priceMinorUnits,
+            valueMinorUnits: entry.valueMinorUnits,
+            unrealizedPnlMinorUnits: entry.unrealizedPnlMinorUnits,
+        });
+    }
+    for (const [index, holding] of unvaluedHoldings.entries()) {
+        const holdingLabel = `${label} unvalued holding ${String(index)}`;
+        if (!isRecord(holding)) {
+            throw new RangeError(`${holdingLabel} must be an object.`);
+        }
+        rejectUnknownKeys(holding, REAL_UNVALUED_HOLDING_KEYS, holdingLabel);
+        const instrumentName = requireNonEmptyString(
+            holding['instrumentName'],
+            `${holdingLabel} instrumentName`,
+        );
+        const accountName = requireNonEmptyString(
+            holding['accountName'],
+            `${holdingLabel} accountName`,
+        );
+        if (expectedAccount !== undefined) {
+            const accountId = requireNonEmptyString(
+                holding['accountId'],
+                `${holdingLabel} accountId`,
+            );
+            if (accountId !== expectedAccount.accountId) {
+                throw new RangeError(
+                    `${holdingLabel} (${instrumentName}) is attributed to investment account ${accountId}, not to ${expectedAccount.accountId}; a holding placed under the wrong account is rejected rather than re-attributed.`,
+                );
+            }
+            if (accountName !== expectedAccount.accountName) {
+                throw new RangeError(
+                    `${holdingLabel} (${instrumentName}) carries account name ${accountName}, not ${expectedAccount.accountName}.`,
+                );
+            }
+        }
+        holdings.push({
+            instrumentId: `${instrumentName} (unvalued holding)`,
+            instrumentName,
+            quantity: 0,
+            costBasisMinorUnits: 0,
+            currentPriceMinorUnits: null,
+            valueMinorUnits: null,
+            unrealizedPnlMinorUnits: null,
+        });
+    }
+    holdings.sort((a, b) => a.instrumentId.localeCompare(b.instrumentId));
+    return holdings;
+}
+
+/**
+ * The summary's unrealised gain and market value must agree with the
+ * recomputed valued holdings: the adapter recomputes, it does not
+ * trust precomputed totals. `marketValue`/`unrealizedGain` are null
+ * exactly when a holding is unvalued; that is the expected shape.
+ */
+function checkRealHoldingTotals(
+    label: string,
+    marketValue: number | null,
+    unrealizedGain: number | null,
+    holdings: readonly ConsolidatedHoldingInput[],
+): void {
+    const valuedHoldings = holdings.filter((holding) => holding.valueMinorUnits !== null);
+    const holdingsUnrealized = valuedHoldings.reduce(
+        (sum, holding) => sum + (holding.unrealizedPnlMinorUnits ?? 0),
+        0,
+    );
+    if (unrealizedGain !== null) {
+        const unrealizedMinorUnits = toMinorUnits(
+            requireFiniteNumber(unrealizedGain, `${label} unrealised gain`),
+            `${label} unrealised gain`,
+        );
+        if (unrealizedMinorUnits !== holdingsUnrealized) {
+            throw new RangeError(
+                `${label} unrealised gain (${String(unrealizedMinorUnits)} minor units) does not equal the holdings unrealised gain recomputed from positions (${String(holdingsUnrealized)} minor units).`,
+            );
+        }
+    } else if (holdings.some((holding) => holding.valueMinorUnits === null)) {
+        // Unrealised gain is null exactly when a holding is unvalued;
+        // that is the expected shape, so no check is needed here.
+    } else {
+        throw new RangeError(
+            `${label} unrealised gain is null but every holding is valued; an unavailable total must be explained by an unvalued holding.`,
+        );
+    }
+    if (marketValue !== null) {
+        const marketValueMinorUnits = toMinorUnits(
+            requireFiniteNumber(marketValue, `${label} market value`),
+            `${label} market value`,
+        );
+        const holdingsValue = valuedHoldings.reduce(
+            (sum, holding) => sum + (holding.valueMinorUnits ?? 0),
+            0,
+        );
+        if (marketValueMinorUnits !== holdingsValue) {
+            throw new RangeError(
+                `${label} market value (${String(marketValueMinorUnits)} minor units) does not equal the holdings value recomputed from positions (${String(holdingsValue)} minor units).`,
+            );
+        }
+    } else if (!holdings.some((holding) => holding.valueMinorUnits === null)) {
+        throw new RangeError(
+            `${label} market value is null but every holding is valued; an unavailable total must be explained by an unvalued holding.`,
+        );
+    }
+}
 
 export function realLedgerCurrencyToConsolidatedAccount(
     summary: RealLedgerCurrencySummaryInput,
@@ -829,173 +1189,11 @@ export function realLedgerCurrencyToConsolidatedAccount(
         throw new RangeError('Real-ledger holdings must be arrays.');
     }
 
-    // Aggregate valued holdings per (instrument name, instrument type):
-    // the overview summary carries no instrument id, so the name+type
-    // pair is the identity. Two different instruments sharing a name
-    // and type would aggregate — the family limitations say so, and
-    // the quantity-weighted price check below rejects inconsistent
-    // aggregations instead of silently averaging them.
-    interface AggregatedHolding {
-        instrumentName: string;
-        instrumentType: string;
-        quantity: number;
-        costBasisMinorUnits: number;
-        valueMinorUnits: number;
-        unrealizedPnlMinorUnits: number;
-        pricesMinorUnits: number[];
-    }
-    const aggregated = new Map<string, AggregatedHolding>();
-    for (const [index, holding] of summary.topHoldings.entries()) {
-        const label = `Real-ledger holding ${String(index)}`;
-        if (!isRecord(holding)) {
-            throw new RangeError(`${label} must be an object.`);
-        }
-        rejectUnknownKeys(
-            holding,
-            [
-                'instrumentName',
-                'accountName',
-                'instrumentType',
-                'quantity',
-                'marketValue',
-                'weightPercent',
-                'unrealizedGain',
-                'valuationAsOf',
-                'valuationSource',
-            ],
-            label,
-        );
-        const instrumentName = requireNonEmptyString(
-            holding['instrumentName'],
-            `${label} instrumentName`,
-        );
-        requireNonEmptyString(holding['accountName'], `${label} accountName`);
-        const instrumentType = requireNonEmptyString(
-            holding['instrumentType'],
-            `${label} instrumentType`,
-        );
-        const quantity = requireFiniteNumber(holding['quantity'], `${label} quantity`);
-        if (quantity < 0) {
-            throw new RangeError(`${label} quantity must not be negative.`);
-        }
-        if (holding['marketValue'] === null || holding['marketValue'] === undefined) {
-            throw new RangeError(
-                `${label} (${instrumentName}) is listed as a valued holding but carries no market value; unvalued holdings belong in unvaluedHoldings.`,
-            );
-        }
-        const valueMinorUnits = toMinorUnits(
-            requireFiniteNumber(holding['marketValue'], `${label} market value`),
-            `${label} market value`,
-        );
-        if (holding['unrealizedGain'] === null || holding['unrealizedGain'] === undefined) {
-            throw new RangeError(
-                `${label} (${instrumentName}) is listed as a valued holding but carries no unrealised gain.`,
-            );
-        }
-        const unrealizedPnlMinorUnits = toMinorUnits(
-            requireFiniteNumber(holding['unrealizedGain'], `${label} unrealised gain`),
-            `${label} unrealised gain`,
-        );
-        if (quantity === 0) {
-            throw new RangeError(
-                `${label} (${instrumentName}) quantity must be positive; a zero-quantity holding is not reported.`,
-            );
-        }
-        const priceMinorUnits = valueMinorUnits / quantity;
-        // The aggregation key is the JSON encoding of the
-        // [instrumentName, instrumentType] pair: a separator-joined
-        // key would collide when a name or type itself contains the
-        // separator (the F1 separator-collision class — e.g. a NUL
-        // inside a caller-supplied name), silently merging two
-        // different instruments. JSON-array keys cannot collide for
-        // distinct pairs.
-        const key = JSON.stringify([instrumentName, instrumentType]);
-        const existing = aggregated.get(key);
-        if (existing === undefined) {
-            aggregated.set(key, {
-                instrumentName,
-                instrumentType,
-                quantity,
-                costBasisMinorUnits: valueMinorUnits - unrealizedPnlMinorUnits,
-                valueMinorUnits,
-                unrealizedPnlMinorUnits,
-                pricesMinorUnits: [priceMinorUnits],
-            });
-        } else {
-            existing.quantity += quantity;
-            existing.costBasisMinorUnits += valueMinorUnits - unrealizedPnlMinorUnits;
-            existing.valueMinorUnits += valueMinorUnits;
-            existing.unrealizedPnlMinorUnits += unrealizedPnlMinorUnits;
-            existing.pricesMinorUnits.push(priceMinorUnits);
-        }
-    }
-    const holdings: ConsolidatedHoldingInput[] = [];
-    for (const entry of [...aggregated.values()].sort(
-        (a, b) =>
-            a.instrumentName.localeCompare(b.instrumentName) ||
-            a.instrumentType.localeCompare(b.instrumentType),
-    )) {
-        // The aggregated price must be one price: holdings of the same
-        // instrument at different per-unit prices would make the
-        // consolidated current price ambiguous, so the aggregation is
-        // rejected rather than averaged.
-        const firstPrice = entry.pricesMinorUnits[0];
-        if (
-            firstPrice === undefined ||
-            entry.pricesMinorUnits.some((price) => Math.abs(price - firstPrice) > 1e-6)
-        ) {
-            throw new RangeError(
-                `Real-ledger holdings for ${entry.instrumentName} (${entry.instrumentType}) carry different per-unit prices across accounts; the consolidated current price would be ambiguous, so the aggregation is rejected rather than averaged.`,
-            );
-        }
-        // The per-unit price is already in minor units; it must be a
-        // whole number of paise — a fractional-paise price would make
-        // the consolidated holding value unrepresentable.
-        if (Math.abs(firstPrice - Math.round(firstPrice)) > 1e-6) {
-            throw new RangeError(
-                `Real-ledger holding ${entry.instrumentName} (${entry.instrumentType}) has a per-unit price of ${String(firstPrice)} minor units, which is not a whole number of paise; real household figures are never rounded to fit.`,
-            );
-        }
-        const priceMinorUnits = Math.round(firstPrice);
-        if (Math.abs(entry.quantity * priceMinorUnits - entry.valueMinorUnits) > 1e-6) {
-            throw new RangeError(
-                `Real-ledger holding ${entry.instrumentName} (${entry.instrumentType}) value (${String(entry.valueMinorUnits)} minor units) does not equal quantity x current price (${String(entry.quantity)} x ${String(priceMinorUnits)} minor units) in whole paise.`,
-            );
-        }
-        holdings.push({
-            instrumentId: `${entry.instrumentName} (${entry.instrumentType})`,
-            instrumentName: entry.instrumentName,
-            assetClass: entry.instrumentType,
-            quantity: entry.quantity,
-            costBasisMinorUnits: entry.costBasisMinorUnits,
-            currentPriceMinorUnits: priceMinorUnits,
-            valueMinorUnits: entry.valueMinorUnits,
-            unrealizedPnlMinorUnits: entry.unrealizedPnlMinorUnits,
-        });
-    }
-    for (const [index, holding] of summary.unvaluedHoldings.entries()) {
-        const label = `Real-ledger unvalued holding ${String(index)}`;
-        if (!isRecord(holding)) {
-            throw new RangeError(`${label} must be an object.`);
-        }
-        rejectUnknownKeys(holding, ['instrumentName', 'accountName'], label);
-        const instrumentName = requireNonEmptyString(
-            holding['instrumentName'],
-            `${label} instrumentName`,
-        );
-        requireNonEmptyString(holding['accountName'], `${label} accountName`);
-        holdings.push({
-            instrumentId: `${instrumentName} (unvalued holding)`,
-            instrumentName,
-            quantity: 0,
-            costBasisMinorUnits: 0,
-            currentPriceMinorUnits: null,
-            valueMinorUnits: null,
-            unrealizedPnlMinorUnits: null,
-        });
-    }
-    holdings.sort((a, b) => a.instrumentId.localeCompare(b.instrumentId));
-
+    const holdings = buildRealHoldings(
+        summary.topHoldings,
+        summary.unvaluedHoldings,
+        'Real-ledger',
+    );
     // The summary's unrealised gain and market value must agree with
     // the recomputed valued holdings: the adapter recomputes, it does
     // not trust precomputed totals. The cost basis is NOT checked
@@ -1004,48 +1202,7 @@ export function realLedgerCurrencyToConsolidatedAccount(
     // cost basis is the summary figure and `buildConsolidatedHoldingsReport()`
     // enforces that it is at least the valued holdings' cost sum and
     // exactly equal to it when nothing is unvalued.
-    const valuedHoldings = holdings.filter((holding) => holding.valueMinorUnits !== null);
-    const holdingsUnrealized = valuedHoldings.reduce(
-        (sum, holding) => sum + (holding.unrealizedPnlMinorUnits ?? 0),
-        0,
-    );
-    if (summary.unrealizedGain !== null) {
-        const unrealizedMinorUnits = toMinorUnits(
-            requireFiniteNumber(summary.unrealizedGain, 'Real-ledger unrealised gain'),
-            'Real-ledger unrealised gain',
-        );
-        if (unrealizedMinorUnits !== holdingsUnrealized) {
-            throw new RangeError(
-                `Real-ledger unrealised gain (${String(unrealizedMinorUnits)} minor units) does not equal the holdings unrealised gain recomputed from positions (${String(holdingsUnrealized)} minor units).`,
-            );
-        }
-    } else if (holdings.some((holding) => holding.valueMinorUnits === null)) {
-        // Unrealised gain is null exactly when a holding is unvalued;
-        // that is the expected shape, so no check is needed here.
-    } else {
-        throw new RangeError(
-            'Real-ledger unrealised gain is null but every holding is valued; an unavailable total must be explained by an unvalued holding.',
-        );
-    }
-    if (summary.marketValue !== null) {
-        const marketValueMinorUnits = toMinorUnits(
-            requireFiniteNumber(summary.marketValue, 'Real-ledger market value'),
-            'Real-ledger market value',
-        );
-        const holdingsValue = valuedHoldings.reduce(
-            (sum, holding) => sum + (holding.valueMinorUnits ?? 0),
-            0,
-        );
-        if (marketValueMinorUnits !== holdingsValue) {
-            throw new RangeError(
-                `Real-ledger market value (${String(marketValueMinorUnits)} minor units) does not equal the holdings value recomputed from positions (${String(holdingsValue)} minor units).`,
-            );
-        }
-    } else if (!holdings.some((holding) => holding.valueMinorUnits === null)) {
-        throw new RangeError(
-            'Real-ledger market value is null but every holding is valued; an unavailable total must be explained by an unvalued holding.',
-        );
-    }
+    checkRealHoldingTotals('Real-ledger', summary.marketValue, summary.unrealizedGain, holdings);
 
     return {
         accountId: `real-ledger:${currency}`,
@@ -1066,8 +1223,7 @@ export function realLedgerCurrencyToConsolidatedAccount(
         xirr,
         xirrUnavailableReason,
         maxDrawdown: null,
-        maxDrawdownUnavailableReason:
-            'Drawdown needs a dated series of portfolio values; the ledger records valuations only as manual observations, so no portfolio value series is computed and no drawdown is estimated. Drawdown is available for paper portfolios, which replay dated valuations.',
+        maxDrawdownUnavailableReason: REAL_DRAWDOWN_UNAVAILABLE_REASON,
         notes: [
             'Real-ledger entry: one entry per currency, because reconciled cash is known per currency, not per real account. Holdings are aggregated per instrument name and type across real accounts.',
             ...(summary.unvaluedHoldings.length > 0
@@ -1077,6 +1233,379 @@ export function realLedgerCurrencyToConsolidatedAccount(
                 : []),
         ],
     };
+}
+
+const REAL_ACCOUNT_BREAKDOWN_KEYS: readonly string[] = [
+    'accountId',
+    'accountName',
+    'costBasis',
+    'marketValue',
+    'realizedGain',
+    'unrealizedGain',
+    'dividendIncome',
+    'interestIncome',
+    'fees',
+    'taxes',
+    'cash',
+    'topHoldings',
+    'unvaluedHoldings',
+];
+
+/**
+ * Map one per-currency real-ledger summary to one consolidated
+ * account input per real investment account, where the summary
+ * evidences per-account cash — and to the single currency-level
+ * entry where it does not.
+ *
+ * Split (one entry per real investment account, id
+ * `real-ledger:<currency>:<investmentAccountId>`): only when the
+ * summary carries a per-account breakdown (`accounts`) and every
+ * breakdown account carries an available reconciled cash balance.
+ * Each split entry carries that account's own holdings (attributed by
+ * investment account id — a holding placed under the wrong account
+ * is rejected), cost basis, gains, income, fees and taxes. The cash
+ * is the exact sum of the account's reconciled cash-account balances;
+ * no currency total is ever split by proportion. The breakdown must
+ * reconcile exactly to the currency-level summary (every figure sum,
+ * and the per-account holdings re-aggregated must reproduce the
+ * currency-level holdings); a breakdown that disagrees with its
+ * currency summary is rejected, never silently preferred.
+ *
+ * Fallback (one entry per currency, id `real-ledger:<currency>`):
+ * when the summary carries no breakdown, or when any breakdown
+ * account's cash is unavailable, or when the currency cash itself is
+ * unavailable. The currency-level entry is then reported as-is and
+ * the limitation is stated in the entry notes: no cash is allocated
+ * between accounts. An inconsistent breakdown is NOT a fallback
+ * trigger — it is rejected.
+ *
+ * The currency XIRR is never attributed to a split account: it is
+ * computed from the combined dated cash flows of all accounts in the
+ * currency, and the summary carries no per-account dated cash-flow
+ * series. Split accounts therefore carry XIRR unavailable with the
+ * per-account reason. Drawdown is unavailable for real accounts for
+ * the same reason as the unsplit entry.
+ */
+export function realLedgerCurrencyToConsolidatedAccounts(
+    summary: RealLedgerCurrencySummaryInput,
+): ConsolidatedAccountInput[] {
+    // The currency-level figures are validated first, exactly as the
+    // unsplit adapter validates them; the returned account is the
+    // fallback when the summary does not evidence per-account cash,
+    // and its figures are the cross-check baseline for the breakdown.
+    const fallback = realLedgerCurrencyToConsolidatedAccount(summary);
+    const breakdown = summary.accounts;
+    if (breakdown === undefined) {
+        return [fallback];
+    }
+    if (!Array.isArray(breakdown) || breakdown.length === 0) {
+        throw new RangeError(
+            'Real-ledger account breakdown must be a non-empty array when supplied; an empty breakdown evidences no account.',
+        );
+    }
+    const currency = fallback.currency;
+    const asOf = fallback.asOf;
+
+    interface ValidatedBreakdownAccount {
+        accountId: string;
+        accountName: string;
+        holdings: ConsolidatedHoldingInput[];
+        costBasisMinorUnits: number;
+        realizedPnlMinorUnits: number;
+        dividendIncomeMinorUnits: number;
+        interestIncomeMinorUnits: number;
+        feesMinorUnits: number;
+        taxesMinorUnits: number;
+        cashMinorUnits: number | null;
+        cashUnavailableReason: string | null;
+    }
+    const seenAccountIds = new Set<string>();
+    const validated: ValidatedBreakdownAccount[] = [];
+    for (const [index, entry] of breakdown.entries()) {
+        const label = `Real-ledger account ${String(index)}`;
+        if (!isRecord(entry)) {
+            throw new RangeError(`${label} must be an object.`);
+        }
+        rejectUnknownKeys(entry, REAL_ACCOUNT_BREAKDOWN_KEYS, label);
+        const accountId = requireNonEmptyString(entry['accountId'], `${label} accountId`);
+        if (seenAccountIds.has(accountId)) {
+            throw new RangeError(
+                `${label} duplicates investment account ${accountId}; each real account may appear once in a breakdown.`,
+            );
+        }
+        seenAccountIds.add(accountId);
+        const accountName = requireNonEmptyString(entry['accountName'], `${label} accountName`);
+        const costBasisMinorUnits = toMinorUnits(
+            requireFiniteNumber(entry['costBasis'], `${label} cost basis`),
+            `${label} cost basis`,
+        );
+        if (costBasisMinorUnits < 0) {
+            throw new RangeError(`${label} cost basis must not be negative.`);
+        }
+        const realizedPnlMinorUnits = toMinorUnits(
+            requireFiniteNumber(entry['realizedGain'], `${label} realised gain`),
+            `${label} realised gain`,
+        );
+        const dividendIncomeMinorUnits = toMinorUnits(
+            requireFiniteNumber(entry['dividendIncome'], `${label} dividend income`),
+            `${label} dividend income`,
+        );
+        const interestIncomeMinorUnits = toMinorUnits(
+            requireFiniteNumber(entry['interestIncome'], `${label} interest income`),
+            `${label} interest income`,
+        );
+        const feesMinorUnits = toMinorUnits(
+            requireFiniteNumber(entry['fees'], `${label} fees`),
+            `${label} fees`,
+        );
+        const taxesMinorUnits = toMinorUnits(
+            requireFiniteNumber(entry['taxes'], `${label} taxes`),
+            `${label} taxes`,
+        );
+        for (const [fieldLabel, value] of [
+            ['dividend income', dividendIncomeMinorUnits],
+            ['interest income', interestIncomeMinorUnits],
+            ['fees', feesMinorUnits],
+            ['taxes', taxesMinorUnits],
+        ] as const) {
+            if (value < 0) {
+                throw new RangeError(`${label} ${fieldLabel} must not be negative.`);
+            }
+        }
+        if (!isRecord(entry['cash'])) {
+            throw new RangeError(
+                `${label} cash must be an object with a status, balance and reason.`,
+            );
+        }
+        rejectUnknownKeys(entry['cash'], ['status', 'balance', 'reason'], `${label} cash`);
+        const cashStatus: unknown = entry['cash']['status'];
+        if (cashStatus !== 'available' && cashStatus !== 'unavailable') {
+            throw new RangeError(`${label} cash status must be 'available' or 'unavailable'.`);
+        }
+        const cashMinorUnits =
+            cashStatus === 'available'
+                ? toMinorUnits(
+                      requireFiniteNumber(entry['cash']['balance'], `${label} cash balance`),
+                      `${label} cash balance`,
+                  )
+                : null;
+        if (cashMinorUnits !== null && cashMinorUnits < 0) {
+            throw new RangeError(`${label} cash balance must not be negative.`);
+        }
+        const cashUnavailableReason =
+            cashStatus === 'available'
+                ? null
+                : requireNonEmptyString(
+                      entry['cash']['reason'],
+                      `${label} cash unavailable reason`,
+                  );
+        if (!Array.isArray(entry['topHoldings']) || !Array.isArray(entry['unvaluedHoldings'])) {
+            throw new RangeError(`${label} holdings must be arrays.`);
+        }
+        const holdings = buildRealHoldings(entry['topHoldings'], entry['unvaluedHoldings'], label, {
+            accountId,
+            accountName,
+        });
+        checkRealHoldingTotals(
+            label,
+            entry['marketValue'] as number | null,
+            entry['unrealizedGain'] as number | null,
+            holdings,
+        );
+        validated.push({
+            accountId,
+            accountName,
+            holdings,
+            costBasisMinorUnits,
+            realizedPnlMinorUnits,
+            dividendIncomeMinorUnits,
+            interestIncomeMinorUnits,
+            feesMinorUnits,
+            taxesMinorUnits,
+            cashMinorUnits,
+            cashUnavailableReason,
+        });
+    }
+
+    // Cross-checks against the currency-level figures: the breakdown
+    // must reconcile exactly to the summary it refines. Any
+    // disagreement is a defective summary and is rejected — the
+    // adapter never silently prefers one level over the other.
+    const sumOf = (pick: (account: ValidatedBreakdownAccount) => number): number =>
+        validated.reduce((total, account) => total + pick(account), 0);
+    const checkSum = (label: string, actual: number, expected: number): void => {
+        if (actual !== expected) {
+            throw new RangeError(
+                `Real-ledger account breakdown ${label} (${String(actual)} minor units) does not equal the currency summary figure (${String(expected)} minor units).`,
+            );
+        }
+    };
+    checkSum(
+        'cost basis',
+        sumOf((account) => account.costBasisMinorUnits),
+        fallback.costBasisMinorUnits,
+    );
+    checkSum(
+        'realised gain',
+        sumOf((account) => account.realizedPnlMinorUnits),
+        fallback.realizedPnlMinorUnits,
+    );
+    checkSum(
+        'dividend income',
+        sumOf((account) => account.dividendIncomeMinorUnits),
+        fallback.dividendIncomeMinorUnits,
+    );
+    checkSum(
+        'interest income',
+        sumOf((account) => account.interestIncomeMinorUnits),
+        fallback.interestIncomeMinorUnits,
+    );
+    checkSum(
+        'fees',
+        sumOf((account) => account.feesMinorUnits),
+        fallback.feesMinorUnits,
+    );
+    checkSum(
+        'taxes',
+        sumOf((account) => account.taxesMinorUnits),
+        fallback.taxesMinorUnits,
+    );
+    // Holdings coverage: re-aggregating the per-account valued
+    // holdings per instrument must reproduce the currency-level
+    // holdings exactly, and the unvalued instrument names must match
+    // as a multiset. A holding missing, duplicated or moved between
+    // accounts changes a sum here. (A swap of identical holdings
+    // between two same-named accounts would not change any figure;
+    // the overview builds both levels from the same positions list,
+    // so the levels agree by construction there.)
+    const currencyValued = new Map(
+        fallback.holdings
+            .filter((holding) => holding.valueMinorUnits !== null)
+            .map((holding) => [holding.instrumentId, holding]),
+    );
+    interface NestedValued {
+        quantity: number;
+        costBasisMinorUnits: number;
+        valueMinorUnits: number;
+        unrealizedPnlMinorUnits: number;
+    }
+    const nestedValued = new Map<string, NestedValued>();
+    const nestedUnvaluedNames: string[] = [];
+    for (const account of validated) {
+        for (const holding of account.holdings) {
+            if (holding.valueMinorUnits === null) {
+                nestedUnvaluedNames.push(holding.instrumentName ?? holding.instrumentId);
+                continue;
+            }
+            const existing = nestedValued.get(holding.instrumentId);
+            if (existing === undefined) {
+                nestedValued.set(holding.instrumentId, {
+                    quantity: holding.quantity,
+                    costBasisMinorUnits: holding.costBasisMinorUnits,
+                    valueMinorUnits: holding.valueMinorUnits,
+                    unrealizedPnlMinorUnits: holding.unrealizedPnlMinorUnits ?? 0,
+                });
+            } else {
+                existing.quantity += holding.quantity;
+                existing.costBasisMinorUnits += holding.costBasisMinorUnits;
+                existing.valueMinorUnits += holding.valueMinorUnits;
+                existing.unrealizedPnlMinorUnits += holding.unrealizedPnlMinorUnits ?? 0;
+            }
+        }
+    }
+    if (nestedValued.size !== currencyValued.size) {
+        throw new RangeError(
+            'Real-ledger account breakdown valued holdings do not cover the currency summary holdings; a holding is missing or extra.',
+        );
+    }
+    for (const [instrumentId, nested] of nestedValued) {
+        const currencyHolding = currencyValued.get(instrumentId);
+        if (
+            currencyHolding === undefined ||
+            nested.quantity !== currencyHolding.quantity ||
+            nested.costBasisMinorUnits !== currencyHolding.costBasisMinorUnits ||
+            nested.valueMinorUnits !== currencyHolding.valueMinorUnits ||
+            nested.unrealizedPnlMinorUnits !== (currencyHolding.unrealizedPnlMinorUnits ?? 0)
+        ) {
+            throw new RangeError(
+                `Real-ledger account breakdown holdings for ${instrumentId} do not equal the currency summary holding.`,
+            );
+        }
+    }
+    const currencyUnvaluedNames = fallback.holdings
+        .filter((holding) => holding.valueMinorUnits === null)
+        .map((holding) => holding.instrumentName ?? holding.instrumentId)
+        .sort();
+    nestedUnvaluedNames.sort();
+    if (JSON.stringify(nestedUnvaluedNames) !== JSON.stringify(currencyUnvaluedNames)) {
+        throw new RangeError(
+            'Real-ledger account breakdown unvalued holdings do not match the currency summary unvalued holdings.',
+        );
+    }
+
+    // Split only what the source data evidences: every breakdown
+    // account must carry an available reconciled cash balance, and
+    // the currency cash must be available too. When any account's
+    // cash is unavailable, the currency-level entry is kept instead
+    // — with the reason stated — and no cash is allocated between
+    // accounts.
+    const unattributed = validated.filter((account) => account.cashMinorUnits === null);
+    const fallbackCashMinorUnits = fallback.cashMinorUnits;
+    if (unattributed.length > 0 || fallbackCashMinorUnits === null) {
+        const reasons = unattributed.map(
+            (account) =>
+                `${account.accountId}: ${account.cashUnavailableReason ?? 'cash unavailable'}`,
+        );
+        if (fallbackCashMinorUnits === null) {
+            reasons.push('currency reconciled cash is unavailable');
+        }
+        return [
+            {
+                ...fallback,
+                notes: [
+                    ...(fallback.notes ?? []),
+                    `Per-account cash splitting was not applied: cash cannot be attributed to an account (${reasons.join('; ')}); the currency-level reconciled cash figure is reported instead and no cash was allocated between accounts.`,
+                ],
+            },
+        ];
+    }
+    checkSum(
+        'cash',
+        sumOf((account) => account.cashMinorUnits ?? 0),
+        fallbackCashMinorUnits,
+    );
+
+    return validated.map((account) => {
+        const hasUnvalued = account.holdings.some((holding) => holding.valueMinorUnits === null);
+        return {
+            accountId: `real-ledger:${currency}:${account.accountId}`,
+            accountName: account.accountName,
+            kind: 'real' as const,
+            currency,
+            asOf,
+            initialCapitalMinorUnits: null,
+            cashMinorUnits: account.cashMinorUnits as number,
+            holdings: account.holdings,
+            costBasisMinorUnits: account.costBasisMinorUnits,
+            realizedPnlMinorUnits: account.realizedPnlMinorUnits,
+            dividendIncomeMinorUnits: account.dividendIncomeMinorUnits,
+            interestIncomeMinorUnits: account.interestIncomeMinorUnits,
+            feesMinorUnits: account.feesMinorUnits,
+            taxesMinorUnits: account.taxesMinorUnits,
+            xirr: null,
+            xirrUnavailableReason: REAL_ACCOUNT_XIRR_UNAVAILABLE_REASON,
+            maxDrawdown: null,
+            maxDrawdownUnavailableReason: REAL_DRAWDOWN_UNAVAILABLE_REASON,
+            notes: [
+                'Real-ledger entry for one investment account: cash is the reconciled balance of the cash accounts belonging to this account; holdings, cost basis, realised and unrealised gains, income, fees and taxes are the figures for this account from the portfolio overview. The currency XIRR is not attributed to this account.',
+                ...(hasUnvalued
+                    ? [
+                          'Unvalued real holdings carry quantity 0 in this entry: the overview summary does not itemise their quantities. Their cost basis is included in the account cost basis; their quantities are listed in the investment ledger, not in this report.',
+                      ]
+                    : []),
+            ],
+        };
+    });
 }
 
 function summarizeAccount(account: ConsolidatedAccountInput): ConsolidatedAccountSummary {
@@ -1850,10 +2379,12 @@ function validateAccountSummary(summary: unknown, index: number): ConsolidatedAc
  * Fail-closed validation of a consolidated holdings report. Rejects
  * unknown fields, a non-canonical as-of, non-integer paise, broken
  * arithmetic (per-account and family net-gain/total-value identities,
- * family sums over accounts, allocation value/weight agreement) and
- * any metric whose value and unavailable reason disagree. Family
- * XIRR and drawdown must be unavailable with the documented reasons:
- * a consolidated report never invents them.
+ * family sums over accounts, allocation value/weight agreement), a
+ * family that mixes the unsplit real-ledger entry with per-account
+ * real-ledger entries for the same currency (both would claim the same
+ * reconciled cash), and any metric whose value and unavailable reason
+ * disagree. Family XIRR and drawdown must be unavailable with the
+ * documented reasons: a consolidated report never invents them.
  */
 export function validateConsolidatedHoldingsReport(
     report: unknown,
@@ -1895,6 +2426,29 @@ export function validateConsolidatedHoldingsReport(
         const accounts = (family['accounts'] as unknown[]).map((account, index) =>
             validateAccountSummary(account, index),
         );
+        // A currency family must not contain both the unsplit
+        // real-ledger entry (`real-ledger:<currency>`) and per-account
+        // real-ledger entries (`real-ledger:<currency>:<id>`): both
+        // would claim the same reconciled cash — the unsplit entry's
+        // cash is the sum of the split entries' cash — so the family
+        // cash would double-count it. The adapter never produces this
+        // combination; the validator rejects it here so a hand-built
+        // report cannot smuggle it past the family sums.
+        const hasUnsplitReal = accounts.some(
+            (account) => account.kind === 'real' && account.accountId === `real-ledger:${currency}`,
+        );
+        const splitRealIds = accounts
+            .filter(
+                (account) =>
+                    account.kind === 'real' &&
+                    account.accountId.startsWith(`real-ledger:${currency}:`),
+            )
+            .map((account) => account.accountId);
+        if (hasUnsplitReal && splitRealIds.length > 0) {
+            throw new RangeError(
+                `${label} contains both the unsplit real-ledger entry (real-ledger:${currency}) and per-account real-ledger entries (${splitRealIds.join(', ')}); both would claim the same reconciled cash.`,
+            );
+        }
         const accountCount = requireNonNegativeInteger(
             family['accountCount'],
             `${label} accountCount`,
@@ -2405,7 +2959,7 @@ export function renderConsolidatedHoldingsHtml(report: ConsolidatedHoldingsRepor
                 <div class="metrics">${cards}</div>
                 <h3>Accounts</h3>
                 <table>
-                    <caption>Per-account figures. Paper accounts carry virtual cash; the real-ledger entry reports recorded holdings.</caption>
+                    <caption>Per-account figures. Paper accounts carry virtual cash; real-ledger entries report recorded holdings — one entry per real account where cash is attributable to the account, otherwise one entry per currency.</caption>
                     <thead><tr><th scope="col">Account</th><th scope="col">As of</th><th scope="col" class="numeric">Cash</th><th scope="col" class="numeric">Holdings value</th><th scope="col" class="numeric">Cost basis</th><th scope="col" class="numeric">Realised P&amp;L</th><th scope="col" class="numeric">Unrealised P&amp;L</th><th scope="col" class="numeric">Net gain</th><th scope="col" class="numeric">Total value</th><th scope="col">Completeness</th></tr></thead>
                     <tbody>${accountRows}</tbody>
                 </table>
