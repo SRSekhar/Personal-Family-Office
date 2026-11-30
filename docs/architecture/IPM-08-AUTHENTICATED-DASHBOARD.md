@@ -4,12 +4,13 @@
 
 **Design: Proposed** — the decisions D-1 to D-6 below need the owner's
 approval before any of them is treated as settled. **Implemented
-increment: operator-token gate (§6)** — loopback-only, opt-in,
-fail-closed, tested; it is the only authentication mechanism in the
-codebase. Everything else in this document is design or explicitly
-deferred, not code. No login form, no session system, no user
-accounts, no public exposure and no fake login exist anywhere in the
-dashboard.
+increments: operator-token gate (§6) and browser session + login form
+(§6A)** — both loopback-only, opt-in, fail-closed, tested. Everything
+else in this document is design or explicitly deferred, not code. No
+user accounts, no public exposure and no fake login exist anywhere in
+the dashboard. D-1 (whether the gate itself is accepted) is still an
+owner decision: the gate and the session stay off by default, and the
+session only activates when the gate is enabled.
 
 ## 1. Where the dashboard stands today
 
@@ -93,7 +94,8 @@ operator's own explicit export actions.
    it teaches the operator they are protected when they are not.
 3. **No new persistence of secrets.** Tokens and passwords must never
    be written to disk by the dashboard, committed, or stored in
-   browser storage, cookies or localStorage.
+   browser storage, cookies or localStorage. (A random session id in
+   an HttpOnly cookie is not a token or password — see §6A.)
 4. **Loopback-only stays.** Authentication is an additional layer, not
    a reason to bind a wider interface or to accept non-loopback
    traffic.
@@ -106,22 +108,23 @@ operator's own explicit export actions.
 
 ## 4. Options considered
 
-| Option                                              | How it works                                                                                                                                                                                                                                          | Pros                                                                                                                                                                                          | Cons                                                                                                                                                                                                                                                                                                          | Verdict                                                                                                                          |
-| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| **A. Operator bearer token (implemented, §6)**      | One long random token from an environment variable; `Authorization: Bearer <token>` on every `/api/v1/` route; timing-safe compare; off by default.                                                                                                   | Tiny surface (one module, ~90 lines); no state, no sessions, no cookies, no storage; fail-closed at startup; works for curl/API clients today; no browser changes needed for the gate itself. | No per-user identity; token is bearer (whoever holds it is the operator); browser UI cannot call the API while the gate is on (no token store in the browser — by design, see §6); rotation is manual; does not stop another process running as the same OS user from reading the token from the environment. | **Adopted for this increment.** The smallest mechanism that actually verifies something.                                         |
-| **B. Session cookie + login form (deferred, D-2)**  | Operator sets a password (via env or a first-run setup), logs in through a form, receives a random session cookie (HttpOnly, SameSite=Strict, loopback-only); server keeps an in-memory session table with expiry and logout; static files gated too. | Browser UI keeps working while authenticated; logout and expiry exist; the token never appears in JS.                                                                                         | Real session-state complexity: session storage, expiry, rotation, CSRF, logout, password setup/change, lockout, and a login page that must itself be reviewed. A password is weaker than a 32+ char token unless generated. Needs its own design review and browser tests.                                    | **Deferred.** The right next step if the owner wants the browser UI usable with the gate on. Not approximated in this increment. |
-| **C. Client certificates / mTLS (deferred, D-3)**   | The server requires a client certificate issued by a local CA the operator controls.                                                                                                                                                                  | Strongest local authentication; no shared secret to phish from a page.                                                                                                                        | Certificate issuance, distribution to the browser, renewal and revocation are heavy for a single-user local tool; browsers make client-cert UX painful; the server would need TLS termination.                                                                                                                | **Deferred.** Revisit only if the dashboard ever needs non-browser API clients with strong identity.                             |
-| **D. OS-user / reverse-proxy auth (deferred, D-4)** | Rely on the OS (Unix socket with peer credentials) or a local reverse proxy (e.g. an authenticating proxy on loopback) to identify the caller.                                                                                                        | No secret to manage in the dashboard; the OS already knows who the caller is.                                                                                                                 | Ties the dashboard to one OS/proxy setup; Unix-socket peer credentials do not work for browser fetch; adds a deployment component the operator must run and secure.                                                                                                                                           | **Deferred.** Attractive for API-only use; incompatible with the current browser UI without a proxy.                             |
-| **E. Do nothing (rejected)**                        | Keep loopback-only as the sole boundary.                                                                                                                                                                                                              | Zero work, zero new risk of a broken auth implementation.                                                                                                                                     | Leaves T1 and T2 unaddressed and makes T3 catastrophic: one misconfiguration exposes everything with no credential.                                                                                                                                                                                           | **Rejected as the end state.** Loopback-only remains the foundation, but it is not authentication.                               |
+| Option                                                       | How it works                                                                                                                                                                                                                                                      | Pros                                                                                                                                                                                          | Cons                                                                                                                                                                                                                                                                                                                                           | Verdict                                                                                                                                                  |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **A. Operator bearer token (implemented, §6)**               | One long random token from an environment variable; `Authorization: Bearer <token>` on every `/api/v1/` route; timing-safe compare; off by default.                                                                                                               | Tiny surface (one module, ~90 lines); no state, no sessions, no cookies, no storage; fail-closed at startup; works for curl/API clients today; no browser changes needed for the gate itself. | No per-user identity; token is bearer (whoever holds it is the operator); browser UI cannot call the API while the gate is on (no token store in the browser — by design, see §6); rotation is manual; does not stop another process running as the same OS user from reading the token from the environment.                                  | **Adopted for this increment.** The smallest mechanism that actually verifies something.                                                                 |
+| **B. Session cookie + login form (implemented as §6A, D-2)** | The operator signs in through a form with the operator token itself (no separate password), receives a random session cookie (HttpOnly, SameSite=Strict, loopback-only); the server keeps an in-memory session table with a 30-minute absolute expiry and logout. | Browser UI keeps working while authenticated; logout and expiry exist; the token never appears in JS, storage or a URL.                                                                       | Sessions are server state (in-memory only, lost on restart); a session is bearer-equivalent while it lasts, so expiry must stay short; static files stay ungated by design (§5) since they carry no household data. A separate password would be weaker than the 32+ char token and add setup/change/lockout complexity, so none was invented. | **Implemented in cycle 5 (D-2 next step), opt-in on the gate.** The full option-B shape minus a separate password and minus static-file gating; see §6A. |
+| **C. Client certificates / mTLS (deferred, D-3)**            | The server requires a client certificate issued by a local CA the operator controls.                                                                                                                                                                              | Strongest local authentication; no shared secret to phish from a page.                                                                                                                        | Certificate issuance, distribution to the browser, renewal and revocation are heavy for a single-user local tool; browsers make client-cert UX painful; the server would need TLS termination.                                                                                                                                                 | **Deferred.** Revisit only if the dashboard ever needs non-browser API clients with strong identity.                                                     |
+| **D. OS-user / reverse-proxy auth (deferred, D-4)**          | Rely on the OS (Unix socket with peer credentials) or a local reverse proxy (e.g. an authenticating proxy on loopback) to identify the caller.                                                                                                                    | No secret to manage in the dashboard; the OS already knows who the caller is.                                                                                                                 | Ties the dashboard to one OS/proxy setup; Unix-socket peer credentials do not work for browser fetch; adds a deployment component the operator must run and secure.                                                                                                                                                                            | **Deferred.** Attractive for API-only use; incompatible with the current browser UI without a proxy.                                                     |
+| **E. Do nothing (rejected)**                                 | Keep loopback-only as the sole boundary.                                                                                                                                                                                                                          | Zero work, zero new risk of a broken auth implementation.                                                                                                                                     | Leaves T1 and T2 unaddressed and makes T3 catastrophic: one misconfiguration exposes everything with no credential.                                                                                                                                                                                                                            | **Rejected as the end state.** Loopback-only remains the foundation, but it is not authentication.                                                       |
 
 ## 5. Route protection (what is gated, what is not)
 
-| Surface                                                                                                                | Gated by the operator token | Why                                                                                                                                                                                                                                                                                                    |
-| ---------------------------------------------------------------------------------------------------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `GET /api/v1/auth/status`                                                                                              | No — loopback-only only     | It returns only `{ operatorAuthEnabled: true/false }`, so the UI can display the state. It reveals no data and no token.                                                                                                                                                                               |
-| Every other `/api/v1/` route (workspace SQLite API, backtesting datasets/import/runs/paper-portfolios/backups/restore) | **Yes, when enabled**       | These read or mutate household data. The check runs before any data route, so an unauthenticated caller learns nothing about the workspace (401, not 404/503).                                                                                                                                         |
-| Static files (`/`, `index.html`, `*.js`, `*.css`)                                                                      | **No**                      | The dashboard HTML/JS/CSS contain no household data. Gating static files without a browser session (option B) would break the UI without adding data protection: the API is the data boundary. This is a deliberate, documented limitation, not an oversight.                                          |
-| Browser local storage                                                                                                  | No (cannot be)              | The workspace in `localStorage` is readable by any script running in the dashboard origin; the token gate protects the _server_ API, not the browser store. A malicious page in another origin cannot read it (same-origin policy); a script injected into the dashboard origin already owns the page. |
+| Surface                                                                                                                | Gated by the operator token                            | Why                                                                                                                                                                                                                                                                                                                           |
+| ---------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/v1/auth/status`                                                                                              | No — loopback-only only                                | It returns only `{ operatorAuthEnabled: true/false }`, so the UI can display the state. It reveals no data and no token.                                                                                                                                                                                                      |
+| `POST /api/v1/auth/login`, `POST /api/v1/auth/logout`, `GET /api/v1/auth/session`                                      | No — loopback-only only, and 404 while the gate is off | The login endpoint is how the operator obtains a session, so it cannot require a bearer token first; it verifies the token itself and issues a session cookie. All three are loopback-only with the same origin/`sec-fetch-site` checks as every other API route, and they do not exist (404) while the gate is off. See §6A. |
+| Every other `/api/v1/` route (workspace SQLite API, backtesting datasets/import/runs/paper-portfolios/backups/restore) | **Yes, when enabled**                                  | These read or mutate household data. The check runs before any data route, so an unauthenticated caller learns nothing about the workspace (401, not 404/503). A live session cookie authorizes exactly like the bearer token.                                                                                                |
+| Static files (`/`, `index.html`, `*.js`, `*.css`)                                                                      | **No**                                                 | The dashboard HTML/JS/CSS contain no household data. Gating static files without a browser session (option B) would break the UI without adding data protection: the API is the data boundary. This is a deliberate, documented limitation, not an oversight.                                                                 |
+| Browser local storage                                                                                                  | No (cannot be)                                         | The workspace in `localStorage` is readable by any script running in the dashboard origin; the token gate protects the _server_ API, not the browser store. A malicious page in another origin cannot read it (same-origin policy); a script injected into the dashboard origin already owns the page.                        |
 
 Response contract when the gate is on: missing, malformed
 (non-`Bearer`, wrong scheme, extra whitespace) and wrong credentials
@@ -180,15 +183,96 @@ repository, a script, a screenshot or a shared terminal. If the token
 is suspected leaked, generate a new one and restart: the old token
 stops working immediately because the server holds it only in memory.
 
-What this increment does **not** do: it does not add a login form, a
-session, a user account, a password, a cookie, logout, expiry,
-lockout, per-user permissions, an audit log, TLS, or any change to
-the loopback binding. Browser dashboard forms (paper portfolio,
-simulation runs, SQLite save) call the API without a token, so while
-the gate is on those browser flows receive 401 and the operator uses
-an API client with the Bearer token instead. That degradation is
-intentional and stated in the UI status line; making the browser UI
-work with the gate on is option B (D-2), not this increment.
+What this increment does **not** do: it does not add a user account, a
+password, a cookie, logout, expiry, lockout, per-user permissions, an
+audit log, TLS, or any change to the loopback binding. Browser
+dashboard forms (paper portfolio, simulation runs, SQLite save) call
+the API without a token, so while the gate is on those browser flows
+receive 401 and the operator uses an API client with the Bearer token
+instead. That degradation is intentional and stated in the UI status
+line; making the browser UI work with the gate on is option B (D-2),
+implemented in §6A (cycle 5) — the gate increment itself still adds no
+login form or session.
+
+## 6A. Implemented increment — browser session + login form (D-2, cycle 5)
+
+Built as the D-2 next step in the 24h mission's cycle 5, as an opt-in
+capability that only activates when the operator-token gate (§6) is
+enabled. D-1 (whether the gate itself is accepted) remains an owner
+decision: the gate stays off by default, and with it off there is no
+login form, no session endpoint and no session cookie anywhere.
+
+Implementation (`scripts/dashboard/operator-session.mjs`, wired in
+`scripts/dashboard/serve.mjs`, UI in `apps/dashboard/operator-auth.js`
+
+- `index.html`):
+
+* **Credential: the operator token itself.** The login form takes the
+  same token the bearer gate checks — no separate password, no
+  password setup, change or lockout, and no second secret to manage.
+  A password would be weaker than a 32+ character random token and
+  would add exactly the setup/change/lockout surface option B warned
+  about, so none was invented. The server verifies the presented
+  token with the same timing-safe compare as the bearer check
+  (`verifyOperatorToken`, one shared function in
+  `operator-auth.mjs`); the login endpoint rejects a missing,
+  malformed or wrong credential with the same generic 401 as the
+  bearer gate, and sets no cookie on failure. Brute force against a
+  32+ character random token is not a practical threat, so there is
+  no lockout (and none was added).
+* **Session: a random id, server-side only.** On a successful login
+  the server creates a session id of 32 random bytes (base64url) in
+  an in-memory store and returns it in a cookie:
+  `pfo-operator-session=<id>; HttpOnly; Path=/; SameSite=Strict;
+Max-Age=1800`. The id is not derived from the token and reveals
+  nothing about it. Sessions live only in server memory — restarting
+  the server (including rotating the token) ends every session.
+  There is no session persistence, no refresh endpoint and no
+  sliding renewal: a session lasts 30 minutes absolute from login
+  (`OPERATOR_SESSION_TTL_MS`), then is rejected exactly like no
+  session. `POST /api/v1/auth/logout` revokes the session
+  server-side and clears the cookie; logout is idempotent.
+* **Cookie flags.** `HttpOnly` (no script can read the id),
+  `SameSite=Strict` (never sent cross-site), `Path=/`. There is no
+  `Secure` flag: the server binds loopback-only plain HTTP and TLS
+  is out of scope while that binding holds; the cookie is host-bound
+  to `127.0.0.1` and is never sent anywhere else. If a non-loopback
+  listener were ever contemplated, TLS and `Secure` would be
+  mandatory first (D-6, default no). CSRF is covered at two layers:
+  `SameSite=Strict` plus the server's existing loopback + origin /
+  `sec-fetch-site` checks, which the login, logout and session
+  endpoints enforce like every other API route.
+* **Endpoints, all 404 while the gate is off:**
+  `POST /api/v1/auth/login` (`{ token }` JSON only, 4 KiB body
+  limit; `200 { authenticated: true, expiresAt }` on success),
+  `POST /api/v1/auth/logout` (`200 { authenticated: false }`),
+  `GET /api/v1/auth/session`
+  (`200 { authenticated, expiresAt }`, `expiresAt` null when signed
+  out). A gated API route accepts either the bearer token or a live
+  session cookie; API clients are unaffected.
+* **UI.** The dashboard asks `/api/v1/auth/status` first. Gate off:
+  the login form and the signed-in block stay hidden and the status
+  line says the API is loopback-only with no login — exactly as
+  before. Gate on and signed out: the login form is shown and the
+  status line says to sign in; gate on and signed in: the form hides
+  and the status line shows the session expiry with a sign-out
+  button. The form sends the token once as a JSON login body and the
+  field is cleared immediately after submitting, success or failure;
+  the token is never written to browser storage or a cookie, never
+  put in a URL, never sent as a bearer header, and never logged or
+  displayed. A successful sign-in or sign-out reloads the page so
+  every dashboard module initializes with (or without) the session;
+  an expired session surfaces as the login form again on the next
+  load. The two dashboard notes that used to say the dashboard has
+  no login now point at the sign-in form when the gate is on.
+
+What this increment does **not** do: it does not gate static files
+(they contain no household data — §5, unchanged), add a user
+account, a password, per-user permissions, an audit log, lockout,
+TLS, or any change to the loopback binding, and it does not change
+the gate default. A session is bearer-equivalent while it lasts, so
+its 30-minute absolute expiry is the deliberate counterweight; a
+longer or sliding session would need its own review.
 
 ## 7. Safe browser upload / file-selection boundary
 
@@ -230,7 +314,8 @@ use it as an excuse to weaken it:
   session auth, hosting review) and the owner's explicit approval.
 - **No credential storage.** No token or password written to disk by
   the dashboard, no cookie or browser-storage token, no token in
-  logs, error messages, URLs or reports.
+  logs, error messages, URLs or reports. (A random session id in an
+  HttpOnly cookie is not the token — §6A.)
 - **No multi-user or role system** in this increment: one operator,
   one token. Roles, per-user audit and account management are a
   separate product decision.
@@ -240,18 +325,21 @@ use it as an excuse to weaken it:
 
 ## 9. Open decisions for the owner
 
-| #   | Decision                                                                                                                       | Why the owner decides it                                                                                                                               |
-| --- | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| D-1 | Is the operator-token gate (§6) the accepted authentication for the local dashboard, enabled by default-off opt-in?            | It is the only auth mechanism in the code. If the owner wants it on by default, that is a behaviour change for every operator start.                   |
-| D-2 | Should the browser UI work while the gate is on — i.e. build option B (session cookie + login form)?                           | Decides whether the gate is API-clients-only (current) or the normal way the dashboard is used. Needs a session design, CSRF review and browser tests. |
-| D-3 | Is client-certificate (mTLS) authentication wanted for API clients?                                                            | Only relevant if strong non-browser client identity is needed; heavy operational cost.                                                                 |
-| D-4 | Should OS-user / reverse-proxy authentication be supported for API-only use?                                                   | Ties the dashboard to a deployment shape; incompatible with the browser UI as built.                                                                   |
-| D-5 | Token lifecycle: who generates/rotates the token, how often, and where is it kept (operator-managed file, OS keychain, other)? | The dashboard deliberately does not manage the token; the operator's storage choice is a security decision.                                            |
-| D-6 | Is any non-loopback access ever acceptable (LAN, tunnel, hosted), and under what auth + TLS conditions?                        | Default answer is no. Any yes needs a separate design and review; the gate alone never justifies it.                                                   |
+| #   | Decision                                                                                                                       | Why the owner decides it                                                                                                                                                                                                                                                                                       |
+| --- | ------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D-1 | Is the operator-token gate (§6) the accepted authentication for the local dashboard, enabled by default-off opt-in?            | It is the only auth mechanism in the code. If the owner wants it on by default, that is a behaviour change for every operator start.                                                                                                                                                                           |
+| D-2 | Should the browser UI work while the gate is on — i.e. build option B (session cookie + login form)?                           | **Implemented in cycle 5 (§6A)** as an opt-in capability that only activates when the gate is enabled: the login form takes the operator token itself (no separate password), sessions are 30-minute, in-memory, HttpOnly `SameSite=Strict` cookies. Static files stay ungated by design (§5). D-1 still open. |
+| D-3 | Is client-certificate (mTLS) authentication wanted for API clients?                                                            | Only relevant if strong non-browser client identity is needed; heavy operational cost.                                                                                                                                                                                                                         |
+| D-4 | Should OS-user / reverse-proxy authentication be supported for API-only use?                                                   | Ties the dashboard to a deployment shape; incompatible with the browser UI as built.                                                                                                                                                                                                                           |
+| D-5 | Token lifecycle: who generates/rotates the token, how often, and where is it kept (operator-managed file, OS keychain, other)? | The dashboard deliberately does not manage the token; the operator's storage choice is a security decision.                                                                                                                                                                                                    |
+| D-6 | Is any non-loopback access ever acceptable (LAN, tunnel, hosted), and under what auth + TLS conditions?                        | Default answer is no. Any yes needs a separate design and review; the gate alone never justifies it.                                                                                                                                                                                                           |
 
 Until D-1 is approved, the gate stays off by default and the
 dashboard's stated boundary remains loopback-only with no login.
-Until D-2 is approved, no login form or session code is written.
+D-2 was built in cycle 5 as the mission-directed next step, but as an
+opt-in capability only: with the gate off there is no login form and
+no session, so building it changes nothing about the default
+behaviour and does not settle D-1.
 
 ## 10. Tests
 
@@ -266,6 +354,28 @@ Until D-2 is approved, no login form or session code is written.
   routes, 200 with the correct token, static files ungated with the
   gate both on and off.
 - `apps/dashboard/tests/operator-auth.test.js` (static wiring):
-  status element and module script exist, the module reads only
-  `/api/v1/auth/status` and never touches a token, storage or an
-  `Authorization` header.
+  status element and module script exist, the login form is hidden by
+  default with a labelled `type="password"` token input and
+  `autocomplete="off"`, the module reads only
+  `/api/v1/auth/status` and `/api/v1/auth/session` and posts to
+  `/api/v1/auth/login` and `/api/v1/auth/logout`, sends the token
+  exactly once as a login JSON body and clears the field immediately,
+  and never touches a bearer header, a token environment name, browser
+  storage, or a token in a URL.
+- `scripts/dashboard/operator-session.test.mjs` (8 tests): random
+  43-character session ids expiring after the TTL, identical
+  rejection of unknown/malformed/expired ids, revoke and revoke-all,
+  the 30-minute production TTL, cookie parsing from a `Cookie`
+  header, authorization only with a live session, and the
+  `HttpOnly; Path=/; SameSite=Strict; Max-Age=1800` issue cookie
+  (no `Secure`, no token) and the `Max-Age=0` clear cookie.
+- `scripts/dashboard/serve.test.mjs` (+5 HTTP tests): login with the
+  correct token issues the session cookie and authorizes a gated
+  route (forged cookie 401), wrong/missing/malformed login bodies
+  share the generic 401 with no cookie, cross-origin login is 403,
+  login/logout/session are 404 while the gate is off, logout revokes
+  server-side and clears the cookie (idempotent), and an expired
+  session is rejected exactly like no session.
+- `scripts/dashboard/operator-auth.test.mjs` (+1 test):
+  `verifyOperatorToken` shares the bearer compare and never accepts
+  a token while the gate is off.

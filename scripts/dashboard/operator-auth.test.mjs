@@ -6,6 +6,7 @@ import {
     operatorAuthStatus,
     parseOperatorAuthConfig,
     resolveOperatorAuthConfig,
+    verifyOperatorToken,
 } from './operator-auth.mjs';
 
 const TOKEN = 'operator-token-that-is-long-enough-0123456789';
@@ -139,5 +140,21 @@ describe('operator token verification', () => {
         }
         expect(isOperatorAuthorized({}, config)).toBe(false);
         expect(isOperatorAuthorized({ headers: { authorization: 42 } }, config)).toBe(false);
+    });
+
+    it('verifies a bare presented token for the session login, using the same compare', () => {
+        const config = { enabled: true, token: TOKEN };
+        expect(verifyOperatorToken(TOKEN, config)).toBe(true);
+        expect(verifyOperatorToken(OTHER_TOKEN, config)).toBe(false);
+        expect(verifyOperatorToken(TOKEN.slice(0, -1), config)).toBe(false);
+        expect(verifyOperatorToken('', config)).toBe(false);
+        expect(
+            verifyOperatorToken('a token with spaces that is long enough 0123456789', config),
+        ).toBe(false);
+        expect(verifyOperatorToken(42, config)).toBe(false);
+        expect(verifyOperatorToken(undefined, config)).toBe(false);
+        // A login must never succeed while the gate is off.
+        expect(verifyOperatorToken(TOKEN, { enabled: false })).toBe(false);
+        expect(verifyOperatorToken(TOKEN, undefined)).toBe(false);
     });
 });

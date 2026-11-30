@@ -13,6 +13,9 @@
  *
  * Design and open decisions: see
  * `docs/architecture/IPM-08-AUTHENTICATED-DASHBOARD.md` (D-1).
+ * The browser session + login form (D-2) lives in
+ * `operator-session.mjs` and reuses `verifyOperatorToken` below, so
+ * the token is still checked in exactly one place.
  *
  * Fail-closed rules, all pinned by tests:
  * - Disabled by default. `PFO_DASHBOARD_OPERATOR_AUTH_ENABLED` must
@@ -80,6 +83,21 @@ function sha256(value) {
 }
 
 /**
+ * Timing-safe check of one presented token against the configured
+ * one. Returns false (never throws, never distinguishes the failure)
+ * for a missing, non-string or wrong value, and when the gate is
+ * disabled — a login form must not accept anything while the gate is
+ * off. The bearer check and the session login both use this.
+ */
+export function verifyOperatorToken(presented, config) {
+    const resolved = resolveOperatorAuthConfig(config ?? {});
+    if (!resolved.enabled) return false;
+    if (typeof presented !== 'string' || presented.length === 0 || /\s/u.test(presented))
+        return false;
+    return timingSafeEqual(sha256(presented), sha256(resolved.token));
+}
+
+/**
  * True when the request carries the operator token. Returns false
  * (never throws, never distinguishes the failure) for a missing,
  * malformed or wrong credential. When the gate is disabled every
@@ -91,8 +109,7 @@ export function isOperatorAuthorized(request, config) {
     const header = request?.headers?.authorization;
     if (typeof header !== 'string' || !header.startsWith('Bearer ')) return false;
     const presented = header.slice('Bearer '.length);
-    if (presented.length === 0 || /\s/u.test(presented)) return false;
-    return timingSafeEqual(sha256(presented), sha256(resolved.token));
+    return verifyOperatorToken(presented, resolved);
 }
 
 /** Public status payload: reveals only whether the gate is on, never the token. */
