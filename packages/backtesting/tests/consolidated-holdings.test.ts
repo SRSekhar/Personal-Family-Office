@@ -7,6 +7,7 @@ import type {
     BacktestRunConfiguration,
     BacktestTradingCalendar,
     BacktestUniverse,
+    CorporateActionEvidence,
 } from '../src/contracts.js';
 import type {
     ConsolidatedAccountInput,
@@ -260,6 +261,22 @@ function paperConfig(paperAccountId: string): PaperPortfolioConfiguration {
 }
 
 /** Buy `quantity` at DEC1 (fills D2 open 100); at DEC2 the holding is valued at the D2 close 110. */
+
+/** Synthetic CORP-008 dividend: INR 5.00 per share, effective 2026-01-03, evidenced 2026-01-02. */
+function dividendEvent(): CorporateActionEvidence {
+    return {
+        id: 'evt-ca-2',
+        eventId: 'ca-dividend-1',
+        instrumentId: 'instrument-1',
+        type: 'dividend',
+        effectiveAt: '2026-01-03T00:00:00.000Z',
+        availableAt: '2026-01-02T00:00:00.000Z',
+        recordedAt: '2026-01-02T00:00:00.000Z',
+        sourceKind: 'exchange',
+        sourceEvidenceId: 'synthetic-ca-evidence-1',
+        amountPerShareMinorUnits: 500,
+    };
+}
 function buyFillReport(paperAccountId: string, quantity: number): PaperPortfolioReport {
     const portfolio = createPaperPortfolio(paperConfig(paperAccountId));
     portfolio.placeOrder({ instrumentId: 'instrument-1', side: 'buy', quantity, placedAt: DEC1 });
@@ -413,7 +430,7 @@ describe('consolidated family holdings', () => {
         validateConsolidatedHoldingsReport(report);
     });
 
-    it('(2) the paper adapter validates the report first and reports paper income as zero', () => {
+    it('(2) the paper adapter validates the report first and reports zero income when no dividend was credited', () => {
         const report = buyFillReport('paper-1', 10);
         const account = paperReportToConsolidatedAccount(report, (id) =>
             id === 'instrument-1' ? 'Equity' : undefined,
@@ -933,5 +950,36 @@ describe('consolidated family holdings', () => {
         expect(family.totalReturnOnCost).toBeNull();
         expect(family.totalReturnOnCostUnavailableReason).toMatch(/no open cost basis/);
         validateConsolidatedHoldingsReport(report);
+    });
+
+    it('(19) forwards a paper CORP-008 dividend credit into the consolidated account and family income', () => {
+        const config = paperConfig('paper-1');
+        const portfolio = createPaperPortfolio({
+            ...config,
+            runConfiguration: configuration({
+                corporateActionPolicy: 'exclude-affected-periods',
+            }),
+            context: { ...config.context, corporateActions: [dividendEvent()] },
+            corporateActionAdjustments: { dividendCashCredit: { enabled: true } },
+        });
+        portfolio.placeOrder({
+            instrumentId: 'instrument-1',
+            side: 'buy',
+            quantity: 10,
+            placedAt: DEC1,
+        });
+        portfolio.advanceTo(DEC3);
+        const report = portfolio.getReport();
+        // Buy 10 at INR 100, then 10 x INR 5.00 credited at DEC3.
+        expect(report.totalDividendIncomeMinorUnits).toBe(5_000);
+        expect(report.totalInterestIncomeMinorUnits).toBe(0);
+        const account = paperReportToConsolidatedAccount(report);
+        expect(account.dividendIncomeMinorUnits).toBe(5_000);
+        expect(account.interestIncomeMinorUnits).toBe(0);
+        const familyReport = buildConsolidatedHoldingsReport({ accounts: [account] });
+        const family = must(familyReport.currencies[0], 'INR family');
+        expect(family.dividendIncomeMinorUnits).toBe(5_000);
+        expect(family.interestIncomeMinorUnits).toBe(0);
+        validateConsolidatedHoldingsReport(familyReport);
     });
 });

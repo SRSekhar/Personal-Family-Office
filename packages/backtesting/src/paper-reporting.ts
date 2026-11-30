@@ -1,7 +1,10 @@
 import { Currency } from '@pfo/models';
 
 import type {
+    PaperCashMovement,
     PaperFill,
+    PaperIncomeEvent,
+    PaperInstrumentIncome,
     PaperOrder,
     PaperPortfolioEvent,
     PaperPortfolioReport,
@@ -65,6 +68,15 @@ const REPORT_KEYS: readonly string[] = [
     'totalTaxesMinorUnits',
     'totalSlippageMinorUnits',
     'totalCostsMinorUnits',
+    'totalDividendIncomeMinorUnits',
+    'totalInterestIncomeMinorUnits',
+    'totalIncomeMinorUnits',
+    'incomeEvents',
+    'incomeByInstrument',
+    'cashMovements',
+    'incomeYieldOnInitialCapital',
+    'incomeYieldOnPortfolioValue',
+    'incomeYieldOnPortfolioValueUnavailableReason',
     'totalReturn',
     'xirr',
     'xirrUnavailableReason',
@@ -113,6 +125,7 @@ const EVENT_KINDS: readonly string[] = [
     'order-partially-filled',
     'order-rejected',
     'order-expired',
+    'dividend-credited',
 ];
 
 const FORMULA_PREFIX = /^\s*[=+@-]/u;
@@ -542,6 +555,246 @@ function validateFill(
     return fill as unknown as PaperFill;
 }
 
+function validateIncomeEvent(income: unknown, index: number): PaperIncomeEvent {
+    const label = `Income event ${String(index)}`;
+    if (!isRecord(income)) {
+        throw new RangeError(`${label} must be an object.`);
+    }
+    rejectUnknownKeys(
+        income,
+        [
+            'eventId',
+            'instrumentId',
+            'type',
+            'effectiveAt',
+            'appliedAt',
+            'quantityShares',
+            'amountPerShareMinorUnits',
+            'amountMinorUnits',
+            'cashAfterMinorUnits',
+        ],
+        label,
+    );
+    requireNonEmptyString(income['eventId'], `${label} eventId`);
+    requireNonEmptyString(income['instrumentId'], `${label} instrumentId`);
+    if (income['type'] !== 'dividend') {
+        throw new RangeError(`${label} type must be 'dividend'; only dividend income is tracked.`);
+    }
+    const effectiveAt = requireCanonicalTimestamp(income['effectiveAt'], `${label} effectiveAt`);
+    const appliedAt = requireCanonicalTimestamp(income['appliedAt'], `${label} appliedAt`);
+    if (effectiveAt > appliedAt) {
+        throw new RangeError(
+            `${label} effectiveAt (${effectiveAt}) is after appliedAt (${appliedAt}); a dividend is credited at the first decision where it is visible, never before it is effective.`,
+        );
+    }
+    const quantityShares = requireNonNegativeInteger(
+        income['quantityShares'],
+        `${label} quantityShares`,
+    );
+    if (quantityShares === 0) {
+        throw new RangeError(
+            `${label} quantityShares must be positive; a zero-credit dividend produces no income event.`,
+        );
+    }
+    const amountPerShareMinorUnits = requireNonNegativeInteger(
+        income['amountPerShareMinorUnits'],
+        `${label} amountPerShareMinorUnits`,
+    );
+    if (amountPerShareMinorUnits === 0) {
+        throw new RangeError(`${label} amountPerShareMinorUnits must be positive.`);
+    }
+    const amountMinorUnits = requireNonNegativeInteger(
+        income['amountMinorUnits'],
+        `${label} amountMinorUnits`,
+    );
+    if (amountMinorUnits !== quantityShares * amountPerShareMinorUnits) {
+        throw new RangeError(
+            `${label} amount (${String(amountMinorUnits)} paise) does not equal quantity x dividend per share ` +
+                `(${String(quantityShares)} x ${String(amountPerShareMinorUnits)} paise).`,
+        );
+    }
+    requireNonNegativeInteger(income['cashAfterMinorUnits'], `${label} cashAfterMinorUnits`);
+    return income as unknown as PaperIncomeEvent;
+}
+
+function validateInstrumentIncome(
+    row: unknown,
+    index: number,
+    positionsByInstrument: ReadonlyMap<string, PaperPosition>,
+): PaperInstrumentIncome {
+    const label = `Instrument income ${String(index)}`;
+    if (!isRecord(row)) {
+        throw new RangeError(`${label} must be an object.`);
+    }
+    rejectUnknownKeys(
+        row,
+        [
+            'instrumentId',
+            'dividendIncomeMinorUnits',
+            'interestIncomeMinorUnits',
+            'totalIncomeMinorUnits',
+            'dividendYieldOnCost',
+            'dividendYieldOnCostUnavailableReason',
+        ],
+        label,
+    );
+    const instrumentId = requireNonEmptyString(row['instrumentId'], `${label} instrumentId`);
+    const dividendIncomeMinorUnits = requireNonNegativeInteger(
+        row['dividendIncomeMinorUnits'],
+        `${label} dividendIncomeMinorUnits`,
+    );
+    const interestIncomeMinorUnits = requireNonNegativeInteger(
+        row['interestIncomeMinorUnits'],
+        `${label} interestIncomeMinorUnits`,
+    );
+    const totalIncomeMinorUnits = requireNonNegativeInteger(
+        row['totalIncomeMinorUnits'],
+        `${label} totalIncomeMinorUnits`,
+    );
+    if (totalIncomeMinorUnits !== dividendIncomeMinorUnits + interestIncomeMinorUnits) {
+        throw new RangeError(
+            `${label} total income (${String(totalIncomeMinorUnits)} paise) does not equal dividend plus interest income ` +
+                `(${String(dividendIncomeMinorUnits)} + ${String(interestIncomeMinorUnits)} paise).`,
+        );
+    }
+    // Yield on cost is available exactly when a current position
+    // with a positive cost basis exists, and equals dividends
+    // divided by that cost basis.
+    const costBasisMinorUnits = positionsByInstrument.get(instrumentId)?.costBasisMinorUnits ?? 0;
+    const dividendYieldOnCost = requireMetricPair(
+        row['dividendYieldOnCost'],
+        row['dividendYieldOnCostUnavailableReason'],
+        `${label} dividend yield on cost`,
+        0,
+    );
+    if (costBasisMinorUnits > 0) {
+        if (dividendYieldOnCost !== dividendIncomeMinorUnits / costBasisMinorUnits) {
+            throw new RangeError(
+                `${label} dividend yield on cost (${String(dividendYieldOnCost)}) does not equal dividend income divided by current cost basis ` +
+                    `(${String(dividendIncomeMinorUnits)} / ${String(costBasisMinorUnits)}).`,
+            );
+        }
+    } else if (dividendYieldOnCost !== null) {
+        throw new RangeError(
+            `${label} dividend yield on cost is available but ${instrumentId} has no current position; the yield is unavailable when the cost basis is zero.`,
+        );
+    }
+    return row as unknown as PaperInstrumentIncome;
+}
+
+function validateCashMovement(
+    movement: unknown,
+    index: number,
+    ordersById: ReadonlyMap<string, PaperOrder>,
+    incomeByEventId: ReadonlyMap<string, PaperIncomeEvent>,
+): PaperCashMovement {
+    const label = `Cash movement ${String(index)}`;
+    if (!isRecord(movement)) {
+        throw new RangeError(`${label} must be an object.`);
+    }
+    rejectUnknownKeys(
+        movement,
+        [
+            'sequence',
+            'at',
+            'kind',
+            'amountMinorUnits',
+            'cashMinorUnitsAfter',
+            'orderId',
+            'incomeEventId',
+            'instrumentId',
+            'detail',
+        ],
+        label,
+    );
+    const sequence = requireNonNegativeInteger(movement['sequence'], `${label} sequence`);
+    if (sequence !== index) {
+        throw new RangeError(
+            `${label} sequence is ${String(sequence)} but cash movements must be numbered contiguously from 0 in timeline order.`,
+        );
+    }
+    requireCanonicalTimestamp(movement['at'], `${label} at`);
+    const kind = movement['kind'];
+    if (kind !== 'initial-capital' && kind !== 'fill' && kind !== 'dividend') {
+        throw new RangeError(`${label} kind must be initial-capital, fill or dividend.`);
+    }
+    requireSafeInteger(movement['amountMinorUnits'], `${label} amountMinorUnits`);
+    requireNonNegativeInteger(movement['cashMinorUnitsAfter'], `${label} cashMinorUnitsAfter`);
+    requireNonEmptyString(movement['detail'], `${label} detail`);
+    if (kind === 'initial-capital') {
+        if (index !== 0) {
+            throw new RangeError(`${label} is the initial-capital movement but is not first.`);
+        }
+        if (movement['orderId'] !== null || movement['incomeEventId'] !== null) {
+            throw new RangeError(
+                `${label} is the initial-capital movement but references an order or income event.`,
+            );
+        }
+        if (movement['instrumentId'] !== null) {
+            throw new RangeError(
+                `${label} is the initial-capital movement but references an instrument.`,
+            );
+        }
+    } else if (kind === 'fill') {
+        const orderId = requireNonEmptyString(movement['orderId'], `${label} orderId`);
+        const order = ordersById.get(orderId);
+        if (order === undefined) {
+            throw new RangeError(`${label} references unknown order ${orderId}.`);
+        }
+        if (order.filledQuantity === 0) {
+            throw new RangeError(
+                `${label} references order ${orderId}, which filled nothing and moves no cash.`,
+            );
+        }
+        if (movement['amountMinorUnits'] !== order.paperNetCashMinorUnits) {
+            throw new RangeError(
+                `${label} amount (${String(movement['amountMinorUnits'])} paise) does not equal order ${orderId} paper net cash (${String(order.paperNetCashMinorUnits)} paise).`,
+            );
+        }
+        if (movement['at'] !== order.executionAt) {
+            throw new RangeError(
+                `${label} time (${String(movement['at'])}) does not equal order ${orderId} execution time (${String(order.executionAt)}).`,
+            );
+        }
+        if (movement['instrumentId'] !== order.instrumentId) {
+            throw new RangeError(
+                `${label} instrument (${String(movement['instrumentId'])}) does not match order ${orderId} (${order.instrumentId}).`,
+            );
+        }
+        if (movement['incomeEventId'] !== null) {
+            throw new RangeError(`${label} is a fill movement but references an income event.`);
+        }
+    } else {
+        const incomeEventId = requireNonEmptyString(
+            movement['incomeEventId'],
+            `${label} incomeEventId`,
+        );
+        const income = incomeByEventId.get(incomeEventId);
+        if (income === undefined) {
+            throw new RangeError(`${label} references unknown income event ${incomeEventId}.`);
+        }
+        if (movement['amountMinorUnits'] !== income.amountMinorUnits) {
+            throw new RangeError(
+                `${label} amount (${String(movement['amountMinorUnits'])} paise) does not equal income event ${incomeEventId} amount (${String(income.amountMinorUnits)} paise).`,
+            );
+        }
+        if (movement['at'] !== income.appliedAt) {
+            throw new RangeError(
+                `${label} time (${String(movement['at'])}) does not equal income event ${incomeEventId} applied time (${income.appliedAt}).`,
+            );
+        }
+        if (movement['instrumentId'] !== income.instrumentId) {
+            throw new RangeError(
+                `${label} instrument (${String(movement['instrumentId'])}) does not match income event ${incomeEventId} (${income.instrumentId}).`,
+            );
+        }
+        if (movement['orderId'] !== null) {
+            throw new RangeError(`${label} is a dividend movement but references an order.`);
+        }
+    }
+    return movement as unknown as PaperCashMovement;
+}
+
 function validateEvent(
     event: unknown,
     index: number,
@@ -567,6 +820,9 @@ function validateEvent(
             'feesMinorUnits',
             'taxMinorUnits',
             'cashMinorUnitsAfter',
+            'incomeMinorUnits',
+            'incomeQuantityShares',
+            'incomeEventId',
         ],
         label,
     );
@@ -624,16 +880,52 @@ function validateEvent(
     if (event['cashMinorUnitsAfter'] !== null) {
         requireNonNegativeInteger(event['cashMinorUnitsAfter'], `${label} cashMinorUnitsAfter`);
     }
+    // Dividend-credited events carry the credited income; every other
+    // kind carries none, and a dividend event references no order.
+    const isDividendKind = kind === 'dividend-credited';
+    if (isDividendKind) {
+        if (event['orderId'] !== null) {
+            throw new RangeError(`${label} is a dividend event but references an order.`);
+        }
+        const incomeMinorUnits = requireNonNegativeInteger(
+            event['incomeMinorUnits'],
+            `${label} incomeMinorUnits`,
+        );
+        if (incomeMinorUnits === 0) {
+            throw new RangeError(
+                `${label} incomeMinorUnits must be positive for a dividend event; a zero-credit dividend produces no event.`,
+            );
+        }
+        const incomeQuantityShares = requireNonNegativeInteger(
+            event['incomeQuantityShares'],
+            `${label} incomeQuantityShares`,
+        );
+        if (incomeQuantityShares === 0) {
+            throw new RangeError(
+                `${label} incomeQuantityShares must be positive for a dividend event.`,
+            );
+        }
+        requireNonEmptyString(event['incomeEventId'], `${label} incomeEventId`);
+    } else {
+        if (
+            event['incomeMinorUnits'] !== null ||
+            event['incomeQuantityShares'] !== null ||
+            event['incomeEventId'] !== null
+        ) {
+            throw new RangeError(`${label} is not a dividend event but carries income fields.`);
+        }
+    }
     return event as unknown as PaperPortfolioEvent;
 }
 
 /**
  * Fail-closed validation of a paper portfolio report. Rejects unknown
  * fields, a non-INR currency, non-canonical timestamps, non-integer
- * paise, broken arithmetic (the P&L identity, position valuation,
- * order gross/net-cash identities, fill/order agreement, event
- * sequencing) and any metric whose value and unavailable reason
- * disagree. A report that passes is safe to render as-is.
+ * paise, broken arithmetic (the P&L identity including income,
+ * position valuation, order gross/net-cash identities, fill/order
+ * agreement, income event arithmetic and yield math, cash-movement
+ * ledger reconciliation, event sequencing) and any metric whose value
+ * and unavailable reason disagree. A report that passes is safe to render as-is.
  */
 export function validatePaperPortfolioReport(
     report: unknown,
@@ -652,7 +944,7 @@ export function validatePaperPortfolioReport(
     if (report['currency'] !== Currency.INR) {
         throw new RangeError('Paper portfolio reports are INR only.');
     }
-    requireCanonicalTimestamp(report['asOf'], 'Report asOf');
+    const asOf = requireCanonicalTimestamp(report['asOf'], 'Report asOf');
     const initialCapitalMinorUnits = requireNonNegativeInteger(
         report['initialCapitalMinorUnits'],
         'Initial capital',
@@ -699,6 +991,26 @@ export function validatePaperPortfolioReport(
                 `(${String(totalFeesMinorUnits)} + ${String(totalTaxesMinorUnits)} paise).`,
         );
     }
+    // Income: dividend income under the CORP-008 opt-in, interest
+    // always zero (no interest-bearing cash balance is modelled).
+    const totalDividendIncomeMinorUnits = requireNonNegativeInteger(
+        report['totalDividendIncomeMinorUnits'],
+        'Total dividend income',
+    );
+    const totalInterestIncomeMinorUnits = requireNonNegativeInteger(
+        report['totalInterestIncomeMinorUnits'],
+        'Total interest income',
+    );
+    const totalIncomeMinorUnits = requireNonNegativeInteger(
+        report['totalIncomeMinorUnits'],
+        'Total income',
+    );
+    if (totalIncomeMinorUnits !== totalDividendIncomeMinorUnits + totalInterestIncomeMinorUnits) {
+        throw new RangeError(
+            `Total income (${String(totalIncomeMinorUnits)} paise) does not equal dividend plus interest income ` +
+                `(${String(totalDividendIncomeMinorUnits)} + ${String(totalInterestIncomeMinorUnits)} paise).`,
+        );
+    }
     const totalReturn = requireFiniteNumber(report['totalReturn'], 'Total return');
     const expectedTotalReturn =
         (portfolioValueMinorUnits - initialCapitalMinorUnits) / initialCapitalMinorUnits;
@@ -708,13 +1020,18 @@ export function validatePaperPortfolioReport(
                 `(${String(expectedTotalReturn)}).`,
         );
     }
-    // The P&L identity, in integer paise.
+    // The P&L identity, in integer paise: income is a cash credit,
+    // so it adds to portfolio value alongside realised/unrealised P&L.
     if (
         portfolioValueMinorUnits - initialCapitalMinorUnits !==
-        realizedPnlMinorUnits + unrealizedPnlMinorUnits - totalFeesMinorUnits - totalTaxesMinorUnits
+        realizedPnlMinorUnits +
+            unrealizedPnlMinorUnits -
+            totalFeesMinorUnits -
+            totalTaxesMinorUnits +
+            totalIncomeMinorUnits
     ) {
         throw new RangeError(
-            'Portfolio value minus initial capital does not equal realised P&L plus unrealised P&L minus total fees minus total taxes.',
+            'Portfolio value minus initial capital does not equal realised P&L plus unrealised P&L minus total fees minus total taxes plus total income.',
         );
     }
 
@@ -929,9 +1246,191 @@ export function validatePaperPortfolioReport(
         throw new RangeError('Report events must be an array.');
     }
     const typedReport = report as unknown as PaperPortfolioReport;
-    (report['events'] as unknown[]).forEach((event, index) =>
+    const events = (report['events'] as unknown[]).map((event, index) =>
         validateEvent(event, index, typedReport),
     );
+
+    // Income and yields. The income yield on initial capital is
+    // always available (initial capital is positive); the yield on
+    // portfolio value is available exactly when the value is
+    // positive, and equals total income divided by that value.
+    const incomeYieldOnInitialCapital = requireFiniteNumber(
+        report['incomeYieldOnInitialCapital'],
+        'Income yield on initial capital',
+    );
+    if (incomeYieldOnInitialCapital !== totalIncomeMinorUnits / initialCapitalMinorUnits) {
+        throw new RangeError(
+            `Income yield on initial capital (${String(incomeYieldOnInitialCapital)}) does not equal total income divided by initial capital ` +
+                `(${String(totalIncomeMinorUnits)} / ${String(initialCapitalMinorUnits)}).`,
+        );
+    }
+    const incomeYieldOnPortfolioValue = requireMetricPair(
+        report['incomeYieldOnPortfolioValue'],
+        report['incomeYieldOnPortfolioValueUnavailableReason'],
+        'Income yield on portfolio value',
+        0,
+    );
+    if (portfolioValueMinorUnits > 0) {
+        if (incomeYieldOnPortfolioValue !== totalIncomeMinorUnits / portfolioValueMinorUnits) {
+            throw new RangeError(
+                `Income yield on portfolio value (${String(incomeYieldOnPortfolioValue)}) does not equal total income divided by portfolio value ` +
+                    `(${String(totalIncomeMinorUnits)} / ${String(portfolioValueMinorUnits)}).`,
+            );
+        }
+    } else if (incomeYieldOnPortfolioValue !== null) {
+        throw new RangeError(
+            'Income yield on portfolio value is available but the portfolio value is zero.',
+        );
+    }
+
+    if (!Array.isArray(report['incomeEvents'])) {
+        throw new RangeError('Report incomeEvents must be an array.');
+    }
+    const incomeEvents = (report['incomeEvents'] as unknown[]).map((income, index) =>
+        validateIncomeEvent(income, index),
+    );
+    const seenIncomeEventIds = new Set<string>();
+    for (const income of incomeEvents) {
+        if (seenIncomeEventIds.has(income.eventId)) {
+            throw new RangeError(`Duplicate income event id ${income.eventId}.`);
+        }
+        seenIncomeEventIds.add(income.eventId);
+        if (income.appliedAt > asOf) {
+            throw new RangeError(
+                `Income event ${income.eventId} was applied at ${income.appliedAt}, after the report time ${asOf}.`,
+            );
+        }
+    }
+    const incomeByEventId = new Map(incomeEvents.map((income) => [income.eventId, income]));
+    const incomeTotal = incomeEvents.reduce((sum, income) => sum + income.amountMinorUnits, 0);
+    if (incomeTotal !== totalDividendIncomeMinorUnits) {
+        throw new RangeError(
+            `Income events total (${String(incomeTotal)} paise) does not equal reported total dividend income (${String(totalDividendIncomeMinorUnits)} paise).`,
+        );
+    }
+    // Every income event has exactly one dividend-credited history
+    // event, and every such history event references a known income
+    // event with the same amount and cash balance.
+    const dividendHistoryEvents = events.filter((event) => event.kind === 'dividend-credited');
+    if (dividendHistoryEvents.length !== incomeEvents.length) {
+        throw new RangeError(
+            `Report has ${String(incomeEvents.length)} income event(s) but ${String(dividendHistoryEvents.length)} dividend-credited history event(s); one history event per income event is reported.`,
+        );
+    }
+    for (const historyEvent of dividendHistoryEvents) {
+        const income = incomeByEventId.get(historyEvent.incomeEventId ?? '');
+        if (income === undefined) {
+            throw new RangeError(
+                `Dividend-credited history event references unknown income event ${String(historyEvent.incomeEventId)}.`,
+            );
+        }
+        if (
+            historyEvent.incomeMinorUnits !== income.amountMinorUnits ||
+            historyEvent.incomeQuantityShares !== income.quantityShares ||
+            historyEvent.at !== income.appliedAt ||
+            historyEvent.instrumentId !== income.instrumentId ||
+            historyEvent.cashMinorUnitsAfter !== income.cashAfterMinorUnits
+        ) {
+            throw new RangeError(
+                `Dividend-credited history event for income event ${income.eventId} does not match the income event (amount, quantity, time, instrument or cash after).`,
+            );
+        }
+    }
+
+    if (!Array.isArray(report['incomeByInstrument'])) {
+        throw new RangeError('Report incomeByInstrument must be an array.');
+    }
+    const positionsByInstrument = new Map(
+        positions.map((position) => [position.instrumentId, position]),
+    );
+    const instrumentIncome = (report['incomeByInstrument'] as unknown[]).map((row, index) =>
+        validateInstrumentIncome(row, index, positionsByInstrument),
+    );
+    const incomeInstruments = new Set(instrumentIncome.map((row) => row.instrumentId));
+    const eventInstruments = new Set(incomeEvents.map((income) => income.instrumentId));
+    if (
+        incomeInstruments.size !== eventInstruments.size ||
+        [...incomeInstruments].some((instrumentId) => !eventInstruments.has(instrumentId))
+    ) {
+        throw new RangeError(
+            'incomeByInstrument must have exactly one row per instrument with dividend income.',
+        );
+    }
+    for (const row of instrumentIncome) {
+        const eventTotal = incomeEvents
+            .filter((income) => income.instrumentId === row.instrumentId)
+            .reduce((sum, income) => sum + income.amountMinorUnits, 0);
+        if (eventTotal !== row.dividendIncomeMinorUnits) {
+            throw new RangeError(
+                `Instrument income for ${row.instrumentId} (${String(row.dividendIncomeMinorUnits)} paise) does not equal its income events total (${String(eventTotal)} paise).`,
+            );
+        }
+    }
+    const instrumentIncomeTotal = instrumentIncome.reduce(
+        (sum, row) => sum + row.totalIncomeMinorUnits,
+        0,
+    );
+    if (instrumentIncomeTotal !== totalIncomeMinorUnits) {
+        throw new RangeError(
+            `Per-instrument income total (${String(instrumentIncomeTotal)} paise) does not equal reported total income (${String(totalIncomeMinorUnits)} paise).`,
+        );
+    }
+
+    if (!Array.isArray(report['cashMovements'])) {
+        throw new RangeError('Report cashMovements must be an array.');
+    }
+    const cashMovements = (report['cashMovements'] as unknown[]).map((movement, index) =>
+        validateCashMovement(movement, index, ordersById, incomeByEventId),
+    );
+    if (cashMovements.length === 0 || cashMovements[0]?.kind !== 'initial-capital') {
+        throw new RangeError('Report cashMovements must start with the initial-capital movement.');
+    }
+    const initialMovement = cashMovements[0];
+    if (
+        initialMovement.amountMinorUnits !== initialCapitalMinorUnits ||
+        initialMovement.cashMinorUnitsAfter !== initialCapitalMinorUnits
+    ) {
+        throw new RangeError(
+            'The initial-capital cash movement must carry the initial capital as its amount and cash after.',
+        );
+    }
+    // The ledger reconciles: movements are in non-decreasing time
+    // order, each cash-after is the running sum, and the running sum
+    // ends at virtual cash. Fill and dividend movements agree in
+    // count with fills and income events.
+    let runningCashMinorUnits = 0;
+    let previousAt: string | null = null;
+    for (const movement of cashMovements) {
+        if (previousAt !== null && movement.at < previousAt) {
+            throw new RangeError(
+                `Cash movement ${String(movement.sequence)} is at ${movement.at}, before the previous movement at ${previousAt}; movements must be in timeline order.`,
+            );
+        }
+        previousAt = movement.at;
+        runningCashMinorUnits += movement.amountMinorUnits;
+        if (movement.cashMinorUnitsAfter !== runningCashMinorUnits) {
+            throw new RangeError(
+                `Cash movement ${String(movement.sequence)} cash after (${String(movement.cashMinorUnitsAfter)} paise) does not equal the running cash sum (${String(runningCashMinorUnits)} paise).`,
+            );
+        }
+    }
+    if (runningCashMinorUnits !== cashMinorUnits) {
+        throw new RangeError(
+            `Cash movements sum to ${String(runningCashMinorUnits)} paise but virtual cash is ${String(cashMinorUnits)} paise.`,
+        );
+    }
+    const fillMovements = cashMovements.filter((movement) => movement.kind === 'fill');
+    if (fillMovements.length !== fills.length) {
+        throw new RangeError(
+            `Report has ${String(fills.length)} fill(s) but ${String(fillMovements.length)} fill cash movement(s); one movement per fill is reported.`,
+        );
+    }
+    const dividendMovements = cashMovements.filter((movement) => movement.kind === 'dividend');
+    if (dividendMovements.length !== incomeEvents.length) {
+        throw new RangeError(
+            `Report has ${String(incomeEvents.length)} income event(s) but ${String(dividendMovements.length)} dividend cash movement(s); one movement per income event is reported.`,
+        );
+    }
 
     if (!Array.isArray(report['limitations']) || report['limitations'].length === 0) {
         throw new RangeError('Report limitations must be a non-empty array.');
@@ -1152,6 +1651,8 @@ export function renderPaperReportHtml(report: PaperPortfolioReport): string {
                         <th scope="col">Order</th>
                         <th scope="col">Instrument</th>
                         <th scope="col">Detail</th>
+                        <th scope="col" class="numeric">Income</th>
+                        <th scope="col" class="numeric">Income shares</th>
                         <th scope="col" class="numeric">Cash after</th>
                     </tr>
                 </thead>
@@ -1165,7 +1666,105 @@ export function renderPaperReportHtml(report: PaperPortfolioReport): string {
                         <td>${event.orderId === null ? '—' : escapeHtml(event.orderId)}</td>
                         <td>${event.instrumentId === null ? '—' : escapeHtml(event.instrumentId)}</td>
                         <td>${escapeHtml(event.detail)}</td>
+                        <td class="numeric">${event.incomeMinorUnits === null ? '—' : escapeHtml(formatMoney(event.incomeMinorUnits))}</td>
+                        <td class="numeric">${event.incomeQuantityShares === null ? '—' : String(event.incomeQuantityShares)}</td>
                         <td class="numeric">${event.cashMinorUnitsAfter === null ? '—' : escapeHtml(formatMoney(event.cashMinorUnitsAfter))}</td>
+                    </tr>`,
+                        )
+                        .join('')}
+                </tbody>
+            </table>`;
+
+    const incomeRows =
+        report.incomeEvents.length === 0
+            ? '<p class="empty-state">No dividend income was credited. Income is dividend cash credited under the CORP-008 opt-in only; interest income is always zero because no interest-bearing cash balance is modelled.</p>'
+            : `<table>
+                <caption>Dividend cash credits (CORP-008). Each credit is holdings held at the credit decision multiplied by the evidenced dividend per share; the amount is the simulator&rsquo;s evidenced credit, never recomputed here.</caption>
+                <thead>
+                    <tr>
+                        <th scope="col">Event</th>
+                        <th scope="col">Instrument</th>
+                        <th scope="col">Effective at</th>
+                        <th scope="col">Applied at</th>
+                        <th scope="col" class="numeric">Shares held</th>
+                        <th scope="col" class="numeric">Per share</th>
+                        <th scope="col" class="numeric">Amount credited</th>
+                        <th scope="col" class="numeric">Cash after</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    ${report.incomeEvents
+                        .map(
+                            (income) => `<tr>
+                        <th scope="row">${escapeHtml(income.eventId)}</th>
+                        <td>${escapeHtml(income.instrumentId)}</td>
+                        <td>${escapeHtml(formatTimestamp(income.effectiveAt))}</td>
+                        <td>${escapeHtml(formatTimestamp(income.appliedAt))}</td>
+                        <td class="numeric">${String(income.quantityShares)}</td>
+                        <td class="numeric">${escapeHtml(formatMoney(income.amountPerShareMinorUnits))}</td>
+                        <td class="numeric">${escapeHtml(formatMoney(income.amountMinorUnits))}</td>
+                        <td class="numeric">${escapeHtml(formatMoney(income.cashAfterMinorUnits))}</td>
+                    </tr>`,
+                        )
+                        .join('')}
+                </tbody>
+            </table>`;
+
+    const instrumentIncomeRows =
+        report.incomeByInstrument.length === 0
+            ? '<p class="empty-state">No instrument received dividend income.</p>'
+            : `<table>
+                <caption>Income per instrument. Dividend yield on cost is cumulative dividend income divided by the instrument&rsquo;s current cost basis; it is unavailable with a reason when no position is currently held, and is never annualised.</caption>
+                <thead>
+                    <tr>
+                        <th scope="col">Instrument</th>
+                        <th scope="col" class="numeric">Dividend income</th>
+                        <th scope="col" class="numeric">Interest income</th>
+                        <th scope="col" class="numeric">Total income</th>
+                        <th scope="col" class="numeric">Dividend yield on cost</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    ${report.incomeByInstrument
+                        .map(
+                            (row) => `<tr>
+                        <th scope="row">${escapeHtml(row.instrumentId)}</th>
+                        <td class="numeric">${escapeHtml(formatMoney(row.dividendIncomeMinorUnits))}</td>
+                        <td class="numeric">${escapeHtml(formatMoney(row.interestIncomeMinorUnits))}</td>
+                        <td class="numeric">${escapeHtml(formatMoney(row.totalIncomeMinorUnits))}</td>
+                        <td class="numeric">${escapeHtml(metricCell(row.dividendYieldOnCost, row.dividendYieldOnCostUnavailableReason, formatPercentage))}</td>
+                    </tr>`,
+                        )
+                        .join('')}
+                </tbody>
+            </table>`;
+
+    const cashMovementRows = `<table>
+                <caption>Cash movement ledger, in timeline order. The movements sum exactly to virtual cash; each row carries the running cash balance after it.</caption>
+                <thead>
+                    <tr>
+                        <th scope="col" class="numeric">#</th>
+                        <th scope="col">At</th>
+                        <th scope="col">Kind</th>
+                        <th scope="col">Order / income event</th>
+                        <th scope="col">Instrument</th>
+                        <th scope="col">Detail</th>
+                        <th scope="col" class="numeric">Amount</th>
+                        <th scope="col" class="numeric">Cash after</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    ${report.cashMovements
+                        .map(
+                            (movement) => `<tr>
+                        <td class="numeric">${String(movement.sequence)}</td>
+                        <td>${escapeHtml(formatTimestamp(movement.at))}</td>
+                        <th scope="row">${escapeHtml(movement.kind)}</th>
+                        <td>${escapeHtml(movement.orderId ?? movement.incomeEventId ?? '—')}</td>
+                        <td>${movement.instrumentId === null ? '—' : escapeHtml(movement.instrumentId)}</td>
+                        <td>${escapeHtml(movement.detail)}</td>
+                        <td class="numeric">${escapeHtml(formatSignedMoney(movement.amountMinorUnits))}</td>
+                        <td class="numeric">${escapeHtml(formatMoney(movement.cashMinorUnitsAfter))}</td>
                     </tr>`,
                         )
                         .join('')}
@@ -1235,8 +1834,13 @@ export function renderPaperReportHtml(report: PaperPortfolioReport): string {
                 <div class="metric"><span class="metric-label">Taxes recorded</span><span class="metric-value">${escapeHtml(formatMoney(report.totalTaxesMinorUnits))}</span></div>
                 <div class="metric"><span class="metric-label">Slippage</span><span class="metric-value">${escapeHtml(formatMoney(report.totalSlippageMinorUnits))}</span></div>
                 <div class="metric"><span class="metric-label">Total costs (fees + taxes)</span><span class="metric-value">${escapeHtml(formatMoney(report.totalCostsMinorUnits))}</span></div>
+                <div class="metric"><span class="metric-label">Dividend income</span><span class="metric-value">${escapeHtml(formatMoney(report.totalDividendIncomeMinorUnits))}</span></div>
+                <div class="metric"><span class="metric-label">Interest income</span><span class="metric-value">${escapeHtml(formatMoney(report.totalInterestIncomeMinorUnits))}</span></div>
+                <div class="metric"><span class="metric-label">Total income</span><span class="metric-value">${escapeHtml(formatMoney(report.totalIncomeMinorUnits))}</span></div>
+                <div class="metric"><span class="metric-label">Income yield on initial capital</span><span class="metric-value">${escapeHtml(formatPercentage(report.incomeYieldOnInitialCapital))}</span></div>
+                <div class="metric"><span class="metric-label">Income yield on portfolio value</span><span class="metric-value">${escapeHtml(metricCell(report.incomeYieldOnPortfolioValue, report.incomeYieldOnPortfolioValueUnavailableReason, formatPercentage))}</span></div>
             </div>
-            <p class="empty-state">Identity: portfolio value − initial capital = realised P&amp;L + unrealised P&amp;L − fees − taxes (integer paise; slippage is already inside the executed price and is not subtracted again).</p>
+            <p class="empty-state">Identity: portfolio value − initial capital = realised P&amp;L + unrealised P&amp;L − fees − taxes + income (integer paise; slippage is already inside the executed price and is not subtracted again). Income is dividend cash credited under the CORP-008 opt-in; interest income is always zero because no interest-bearing cash balance is modelled. Yields are cumulative over the paper window, never annualised.</p>
         </section>
         <section aria-labelledby="positions-heading">
             <h2 id="positions-heading">Positions</h2>
@@ -1263,6 +1867,15 @@ export function renderPaperReportHtml(report: PaperPortfolioReport): string {
                     ${metricRow('Information ratio', report.informationRatio, report.informationRatioUnavailableReason, formatRatio)}
                 </tbody>
             </table>
+        </section>
+        <section aria-labelledby="income-heading">
+            <h2 id="income-heading">Income</h2>
+            ${incomeRows}
+            ${instrumentIncomeRows}
+        </section>
+        <section aria-labelledby="cash-heading">
+            <h2 id="cash-heading">Cash movements</h2>
+            ${cashMovementRows}
         </section>
         <section aria-labelledby="orders-heading">
             <h2 id="orders-heading">Orders</h2>
@@ -1353,8 +1966,95 @@ export function renderPaperReportCsv(report: PaperPortfolioReport): string {
             ['Taxes recorded', report.totalTaxesMinorUnits, 'paise'],
             ['Slippage', report.totalSlippageMinorUnits, 'paise'],
             ['Total costs (fees + taxes)', report.totalCostsMinorUnits, 'paise'],
+            ['Dividend income', report.totalDividendIncomeMinorUnits, 'paise'],
+            ['Interest income', report.totalInterestIncomeMinorUnits, 'paise'],
+            ['Total income', report.totalIncomeMinorUnits, 'paise'],
+            [
+                'Income yield on initial capital',
+                report.incomeYieldOnInitialCapital,
+                'decimal fraction',
+            ],
+            [
+                'Income yield on portfolio value',
+                report.incomeYieldOnPortfolioValue ?? '',
+                'decimal fraction',
+            ],
         ]),
     );
+
+    const incomeHeader: readonly CsvCell[] = [
+        'Event',
+        'Instrument',
+        'Effective at',
+        'Applied at',
+        'Shares held',
+        'Dividend per share (paise)',
+        'Amount credited (paise)',
+        'Cash after (paise)',
+    ];
+    const incomeRows: ReadonlyArray<readonly CsvCell[]> =
+        report.incomeEvents.length === 0
+            ? [['No dividend income credited']]
+            : report.incomeEvents.map((income) => [
+                  income.eventId,
+                  income.instrumentId,
+                  income.effectiveAt,
+                  income.appliedAt,
+                  income.quantityShares,
+                  income.amountPerShareMinorUnits,
+                  income.amountMinorUnits,
+                  income.cashAfterMinorUnits,
+              ]);
+    sections.push(csvRows([['Income'], incomeHeader, ...incomeRows]));
+
+    const instrumentIncomeHeader: readonly CsvCell[] = [
+        'Instrument',
+        'Dividend income (paise)',
+        'Interest income (paise)',
+        'Total income (paise)',
+        'Dividend yield on cost',
+        'Dividend yield on cost unavailable reason',
+    ];
+    const instrumentIncomeRows: ReadonlyArray<readonly CsvCell[]> =
+        report.incomeByInstrument.length === 0
+            ? [['No instrument received dividend income']]
+            : report.incomeByInstrument.map((row) => [
+                  row.instrumentId,
+                  row.dividendIncomeMinorUnits,
+                  row.interestIncomeMinorUnits,
+                  row.totalIncomeMinorUnits,
+                  row.dividendYieldOnCost ?? '',
+                  row.dividendYieldOnCostUnavailableReason ?? '',
+              ]);
+    sections.push(
+        csvRows([['Income by instrument'], instrumentIncomeHeader, ...instrumentIncomeRows]),
+    );
+
+    const cashMovementHeader: readonly CsvCell[] = [
+        'Sequence',
+        'At',
+        'Kind',
+        'Order',
+        'Income event',
+        'Instrument',
+        'Detail',
+        'Amount (paise)',
+        'Cash after (paise)',
+    ];
+    const cashMovementRows: ReadonlyArray<readonly CsvCell[]> = report.cashMovements.map(
+        (movement) => [
+            movement.sequence,
+            movement.at,
+            movement.kind,
+            movement.orderId ?? '',
+            movement.incomeEventId ?? '',
+            movement.instrumentId ?? '',
+            movement.detail,
+            movement.amountMinorUnits,
+            movement.cashMinorUnitsAfter,
+        ],
+    );
+    sections.push(csvRows([['Cash movements'], cashMovementHeader, ...cashMovementRows]));
 
     const positionHeader: readonly CsvCell[] = [
         'Instrument',
@@ -1540,6 +2240,9 @@ export function renderPaperReportCsv(report: PaperPortfolioReport): string {
         'Gross (paise)',
         'Fees (paise)',
         'Tax (paise)',
+        'Income (paise)',
+        'Income shares',
+        'Income event',
         'Cash after (paise)',
     ];
     const eventRows: ReadonlyArray<readonly CsvCell[]> =
@@ -1557,6 +2260,9 @@ export function renderPaperReportCsv(report: PaperPortfolioReport): string {
                   event.grossMinorUnits ?? '',
                   event.feesMinorUnits ?? '',
                   event.taxMinorUnits ?? '',
+                  event.incomeMinorUnits ?? '',
+                  event.incomeQuantityShares ?? '',
+                  event.incomeEventId ?? '',
                   event.cashMinorUnitsAfter ?? '',
               ]);
     sections.push(csvRows([['Events'], eventHeader, ...eventRows]));

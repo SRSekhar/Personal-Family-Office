@@ -606,6 +606,11 @@ describe('paper report exports (IPM-08.6)', () => {
                 event.instrumentId = hostile;
             }
         }
+        for (const movement of report.cashMovements) {
+            if (movement.instrumentId !== null) {
+                movement.instrumentId = hostile;
+            }
+        }
         const csv = renderPaperReportCsv(report);
         expect(csv).toContain(`"'${hostile}"`);
         expect(csv).toContain(`"'=2+2"`);
