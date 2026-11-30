@@ -147,6 +147,43 @@ dataset ids and holding instrument ids. Identifiers in any other
 form are outside its scope; the check is evidence for grounding,
 not proof of it.
 
+### 4.1 Harness configuration (cycle 4)
+
+`packages/backtesting/src/ai-provider-harness.ts` is the
+configuration boundary that binds one provider to one validated
+configuration — configuration and validation only, no new
+capability and no new provider:
+
+- `validateAdvisoryHarnessConfig(config)` — exactly one provider
+  (`local`, `bedrock`, `claude`; never defaulted), `local` with no
+  config, `bedrock`/`claude` with their config-only config. Any
+  credential-like key anywhere in the config rejects, naming the
+  key path; an invalid provider config (non-HTTPS endpoint,
+  missing region/model) rejects here, at validation time.
+  Validation constructs the provider once to prove the config
+  valid, then discards it; construction is pure, so validation
+  stays pure.
+- `createAdvisoryHarness(config)` — validates, then creates the
+  provider. `advise()` delegates to the provider, scanning the
+  prompt for credential-like content first when the scan is
+  enabled (on by default; the resolved configuration records it
+  when explicitly turned off). `evaluate()` runs the pure
+  evaluation harness of §4.
+- `describeAdvisoryHarnessConfig(resolved)` — states the provider
+  kind, the scan, and that no credential is held and no outbound
+  call is made.
+
+Covered by 14 tests in
+`tests/ai-provider-harness.test.ts` (synthetic fixtures only):
+local/bedrock/claude configs validate, no provider is defaulted,
+unknown fields and credential-like keys reject, invalid provider
+configs reject at validation time, a local harness advises
+deterministically and passes evaluation, unconnected remote
+harnesses answer `unavailable` and pass evaluation, credential
+content in a prompt is rejected before the provider sees it, and
+an execution question is answered with the never-executes
+limitation.
+
 ## 5. Evaluation results (2026-11-30, this increment)
 
 `./node_modules/.bin/vitest run packages/backtesting` — backtesting
@@ -223,7 +260,9 @@ defaulted:
 ## 8. Files
 
 - `packages/backtesting/src/ai-provider-evaluation.ts` — evaluation harness (new).
+- `packages/backtesting/src/ai-provider-harness.ts` — harness configuration boundary (cycle 4, new).
 - `packages/backtesting/src/index.ts` — exports for the harness only.
 - `packages/backtesting/tests/ai-provider-evaluation.test.ts` — 11 tests (new).
+- `packages/backtesting/tests/ai-provider-harness.test.ts` — 14 tests (cycle 4, new).
 - `docs/architecture/IPM-08-AI-PROVIDER-LAYER.md` — this document (new).
 - `packages/backtesting/src/ai-advisory.ts` — unchanged (evaluated, not modified).

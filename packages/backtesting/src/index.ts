@@ -24,3 +24,5 @@ export * from './versioned-universe-calendar.js';
 export * from './research-screening.js';
 export * from './ai-advisory.js';
 export * from './ai-provider-evaluation.js';
+export * from './ai-provider-harness.js';
+export * from './strategy-definition.js';
