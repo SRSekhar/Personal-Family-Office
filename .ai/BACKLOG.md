@@ -116,7 +116,8 @@
 - [ ] No broker connection or live order routing.
 
 ### IPM-08.6 — Paper reporting
-- [ ] Report virtual cash, positions, value, realized/unrealized P&L, fees/taxes, order/fill history, drawdown and benchmark comparison.
+- [x] Report virtual cash, positions, value, realized/unrealized P&L, fees/taxes, order/fill history, drawdown and benchmark comparison. Implemented 2026-11-30 in PR #468 (`PaperPortfolio.getReport()`); benchmark comparison only under an explicit metrics configuration, never defaulted.
+- [x] Standalone script-free HTML and spreadsheet-safe CSV exports for the paper report, private-only (2026-11-30, 24h mission cycle 2, Agent 2): `renderPaperReportHtml()` / `renderPaperReportCsv()` in `packages/backtesting/src/paper-reporting.ts`, both validating the report fail-closed first (P&L identity, position valuation, order gross/net-cash identities, fill/order agreement, event sequencing, metric value/reason pairing); HTML escapes every dynamic value and contains no script or external asset; CSV quotes every text cell and neutralizes formula-like text; money is integer paise, ratios are raw decimal fractions. Library-only: no dashboard route, download action, file write or persistence. 14 new synthetic-fixture tests in `packages/backtesting/tests/paper-reporting.test.ts`; backtesting 18 files / 277 tests passed locally, package typecheck/ESLint passed, Prettier clean.
 
 ## 2026-11-15 — Sprint 16 integration closeout
 

@@ -5,6 +5,7 @@ export * from './benchmark-metrics.js';
 export * from './quantity-policies.js';
 export * from './simulation.js';
 export * from './paper-portfolio.js';
+export * from './paper-reporting.js';
 export * from './walk-forward.js';
 export * from './csv-import.js';
 export * from './storage.js';
