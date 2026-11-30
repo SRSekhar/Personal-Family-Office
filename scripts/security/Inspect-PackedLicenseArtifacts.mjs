@@ -7,10 +7,19 @@ import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import process from 'node:process';
 
+// Pinned versions inspected by this check. Each pin MUST name a version whose
+// packed tarball integrity appears in pnpm-lock.yaml, or the CI step fails.
+// minimatch tracks the version resolved by the eslint toolchain
+// (eslint / @eslint/config-array / @typescript-eslint/typescript-estree):
+// 10.2.6 was dropped by the Dependabot dev-deps bump in PR #465, which moved
+// the lockfile to minimatch 11.0.9, so this pin follows it. If a future bump
+// moves any pinned version out of the lockfile, update the pin here — the
+// check is deliberately fail-closed and does not derive versions from the
+// lockfile (a flagged package disappearing silently would weaken it).
 const packages = [
     ['glob', '14.0.3'],
     ['lru-cache', '11.5.3'],
-    ['minimatch', '10.2.6'],
+    ['minimatch', '11.0.9'],
     ['minipass', '7.1.3'],
     ['package-json-from-dist', '1.0.1'],
     ['path-scurry', '3.0.0'],
