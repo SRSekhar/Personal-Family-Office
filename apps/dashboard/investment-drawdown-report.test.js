@@ -111,3 +111,12 @@ describe('investment drawdown reports', () => {
         })).toThrow(/provenance does not match/u);
     });
 });
+
+describe('drawdown report limitations wording', () => {
+    it('scopes the corporate-action statement to the real-ledger calculation instead of claiming corporate actions are unsupported everywhere', () => {
+        const html = renderInvestmentDrawdownReportHtml(reportInput());
+        expect(html).not.toContain('corporate actions are unsupported');
+        expect(html).toContain('In this real-ledger drawdown calculation, in-kind flows and corporate actions are not modelled');
+        expect(html).toContain('corporate-action enforcement from supplied evidence applies to backtesting simulation runs');
+    });
+});

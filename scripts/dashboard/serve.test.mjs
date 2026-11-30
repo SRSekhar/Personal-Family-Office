@@ -845,3 +845,70 @@ describe('dashboard paper portfolio API', () => {
         expect(wrongType.status).toBe(415);
     });
 });
+
+describe('operator token gate for the local API', () => {
+    const TOKEN = 'operator-token-that-is-long-enough-0123456789';
+
+    it('throws fail-closed when the gate is enabled without a usable token', () => {
+        expect(() => createDashboardServer('/tmp', { operatorAuth: { enabled: true } })).toThrow(/missing or shorter than 32/);
+        expect(() => createDashboardServer('/tmp', { operatorAuth: { enabled: true, token: 'short' } })).toThrow(/shorter than 32/);
+    });
+
+    it('reports the gate state without a token and gates every API route with it', async () => {
+        const root = await createRoot();
+        const origin = await startServer(root, {
+            databasePath: join(root, '..', 'operator-auth-workspace.sqlite'),
+            operatorAuth: { enabled: true, token: TOKEN },
+        });
+
+        const status = await fetch(`${origin}/api/v1/auth/status`);
+        expect(status.status).toBe(200);
+        expect(await status.json()).toEqual({ operatorAuthEnabled: true });
+
+        const noToken = await fetch(`${origin}/api/v1/database/status`);
+        expect(noToken.status).toBe(401);
+        expect((await noToken.json()).error).toBe('Operator authentication is required for this local API.');
+
+        const wrongToken = await fetch(`${origin}/api/v1/database/status`, { headers: { Authorization: 'Bearer wrong-token-that-is-also-long-enough-0123' } });
+        expect(wrongToken.status).toBe(401);
+        expect((await wrongToken.json()).error).toBe('Operator authentication is required for this local API.');
+
+        const malformed = await fetch(`${origin}/api/v1/workspace`, { headers: { Authorization: TOKEN } });
+        expect(malformed.status).toBe(401);
+
+        const authorized = await fetch(`${origin}/api/v1/database/status`, { headers: { Authorization: 'Bearer ' + TOKEN } });
+        expect(authorized.status).toBe(200);
+        expect(await authorized.json()).toMatchObject({ database: 'SQLite', configured: true });
+
+        const missingWorkspace = await fetch(`${origin}/api/v1/workspace`, { headers: { Authorization: 'Bearer ' + TOKEN } });
+        expect(missingWorkspace.status).toBe(404);
+
+        const backtesting = await fetch(`${origin}/api/v1/backtesting/datasets`, { headers: { Authorization: 'Bearer ' + TOKEN } });
+        expect(backtesting.status).toBe(503);
+        const backtestingUnauthenticated = await fetch(`${origin}/api/v1/backtesting/datasets`);
+        expect(backtestingUnauthenticated.status).toBe(401);
+    });
+
+    it('leaves static files ungated and the API open while the gate is disabled', async () => {
+        const root = await createRoot();
+        const origin = await startServer(root, { databasePath: join(root, '..', 'operator-auth-off.sqlite') });
+
+        const status = await fetch(`${origin}/api/v1/auth/status`);
+        expect(status.status).toBe(200);
+        expect(await status.json()).toEqual({ operatorAuthEnabled: false });
+
+        const page = await fetch(`${origin}/`);
+        expect(page.status).toBe(200);
+
+        const databaseStatus = await fetch(`${origin}/api/v1/database/status`);
+        expect(databaseStatus.status).toBe(200);
+    });
+
+    it('leaves static files ungated even while the gate is enabled', async () => {
+        const root = await createRoot();
+        const origin = await startServer(root, { operatorAuth: { enabled: true, token: TOKEN } });
+        const page = await fetch(`${origin}/`);
+        expect(page.status).toBe(200);
+        expect(await page.text()).toContain('Local PFO');
+    });
+});
