@@ -783,4 +783,34 @@ describe('paper report exports (IPM-08.6)', () => {
         const html = renderPaperReportHtml(portfolio.getReport());
         expect(html).toContain('-1.98%');
     });
+
+    it('(15) XIRR from the paper portfolio is validated and rendered in both exports', () => {
+        // Regression: the dashboard paper-portfolio work added xirr /
+        // xirrUnavailableReason to PaperPortfolioReport; the validator
+        // must accept the pair and both renderers must show it.
+        const report = cloneReport(buyFillReport());
+        report.xirr = 0.05;
+        report.xirrUnavailableReason = null;
+        expect((): void => {
+            validatePaperPortfolioReport(report);
+        }).not.toThrow();
+        expect(renderPaperReportHtml(report)).toContain('XIRR');
+        expect(renderPaperReportHtml(report)).toContain('5.00%');
+        expect(renderPaperReportCsv(report)).toContain('"XIRR",0.05,""');
+    });
+
+    it('(16) an XIRR value/reason pair rejects fail-closed', () => {
+        const withReason = cloneReport(buyFillReport());
+        withReason.xirr = 0.05;
+        withReason.xirrUnavailableReason = 'No decision has been settled yet.';
+        expect((): void => {
+            validatePaperPortfolioReport(withReason);
+        }).toThrow(/both available and unavailable/i);
+        const withoutReason = cloneReport(buyFillReport());
+        withoutReason.xirr = null;
+        withoutReason.xirrUnavailableReason = null;
+        expect((): void => {
+            validatePaperPortfolioReport(withoutReason);
+        }).toThrow(/no unavailable reason/i);
+    });
 });

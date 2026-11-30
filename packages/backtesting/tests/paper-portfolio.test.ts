@@ -17,6 +17,7 @@ import type {
 } from '../src/paper-portfolio.js';
 import { createPaperPortfolio } from '../src/paper-portfolio.js';
 import type { SimulationExecutionAssumptions } from '../src/simulation.js';
+import { runSimulation } from '../src/simulation.js';
 
 // Synthetic fixtures only; no live market data is used anywhere here.
 // All prices are synthetic INR values; every expected cash figure below
@@ -384,6 +385,9 @@ describe('paper portfolio (IPM-08.5) and paper reporting (IPM-08.6)', () => {
         // No valuation path yet: drawdown is unavailable with a reason, never guessed.
         expect(report.maxDrawdown).toBeNull();
         expect(report.maxDrawdownUnavailableReason).toMatch(/at least two valuations/i);
+        // No decision has settled yet: XIRR is unavailable with a reason, never zero-filled.
+        expect(report.xirr).toBeNull();
+        expect(report.xirrUnavailableReason).toMatch(/no decision has been settled yet/i);
         // No metrics configuration: benchmark comparison is unavailable, never defaulted.
         expect(report.benchmarkTotalReturn).toBeNull();
         expect(report.benchmarkTotalReturnUnavailableReason).toMatch(
@@ -485,6 +489,28 @@ describe('paper portfolio (IPM-08.5) and paper reporting (IPM-08.6)', () => {
         expect(report.realizedPnlMinorUnits).toBe(0);
         expect(report.unrealizedPnlMinorUnits).toBe(10_000);
         expect(report.totalReturn).toBeCloseTo(0.01, 10);
+        // XIRR is the simulator's own base metric for the same replay:
+        // -INR 10,000 at the run start, +INR 10,100 at the last settled
+        // decision (DEC2) — so it must be positive and match a direct
+        // runSimulation() call on the same inputs exactly.
+        expect(report.xirr).not.toBeNull();
+        expect(Number.isFinite(report.xirr)).toBe(true);
+        expect(report.xirr as number).toBeGreaterThan(0);
+        expect(report.xirrUnavailableReason).toBeNull();
+        const direct = runSimulation({
+            configuration: configuration(),
+            context: { datasets: [dataset()], universe: universe(), calendar: calendar() },
+            decisionTimes: [DEC1, DEC2],
+            strategy: {
+                ...configuration().strategy,
+                evaluate: (view) =>
+                    view.decisionAt === DEC1
+                        ? [{ instrumentId: 'instrument-1', side: 'buy', quantity: 10 }]
+                        : [],
+            },
+            executionAssumptions: zeroAssumptions,
+        });
+        expect(report.xirr).toBeCloseTo(direct.metrics.xirr as number, 10);
         // Identity: value - initial = realised + unrealised - fees - taxes.
         expect(report.portfolioValueMinorUnits - report.initialCapitalMinorUnits).toBe(
             report.realizedPnlMinorUnits +

@@ -10,6 +10,15 @@ import { pathToFileURL, URL } from 'node:url';
 import process from 'node:process';
 import { WorkspaceConflictError, WorkspaceDatabase, WorkspaceValidationError, resolveDatabasePath } from './workspace-database.mjs';
 import { BACKTEST_RUN_BODY_LIMIT_BYTES, buildBacktestRunInput } from './backtesting-run.mjs';
+import {
+    PAPER_PORTFOLIO_ACTION_BODY_LIMIT_BYTES,
+    PAPER_PORTFOLIO_BODY_LIMIT_BYTES,
+    buildPaperPortfolioConfiguration,
+    createPaperPortfolioStore,
+    validatePaperAdvanceInput,
+    validatePaperCancelInput,
+    validatePaperOrderInput,
+} from './paper-portfolio.mjs';
 
 const dashboardRoot = realpathSync(new URL('../../apps/dashboard/', import.meta.url));
 
@@ -155,6 +164,11 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
     let backtestWorkspace = options.backtestWorkspace ?? null;
     const backtestBackupDirectory = options.backtestBackupDirectory ?? null;
     const runBacktest = options.runBacktest ?? null;
+    const paperPortfolioStore = options.paperPortfolioStore
+        ?? (backtestWorkspace
+            ? createPaperPortfolioStore(async (configuration) =>
+                (await import('../../packages/backtesting/dist/index.js')).createPaperPortfolio(configuration))
+            : null);
     const createBacktestBackup = options.createBacktestBackup ?? ((destination) => backtestWorkspace.createBackup(destination));
     const restoreBacktestBackup = options.restoreBacktestBackup ?? null;
     const server = createServer(async (request, response) => {
@@ -210,6 +224,79 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     sendJson(response, status, { error: error instanceof Error ? error.message : 'Simulation run failed validation.' });
                 }
                 return;
+            }
+            if (pathname === '/api/v1/backtesting/paper-portfolios' && request.method === 'POST') {
+                if (!paperPortfolioStore) { sendJson(response, 503, { error: 'Paper portfolios are not configured for this server instance.' }); return; }
+                if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
+                try {
+                    const body = await readJsonRequest(request, PAPER_PORTFOLIO_BODY_LIMIT_BYTES);
+                    const configuration = await buildPaperPortfolioConfiguration(body, (id, version) => backtestWorkspace.loadDataset(id, version));
+                    const portfolio = await paperPortfolioStore.create(configuration);
+                    sendJson(response, 201, { paperPortfolio: portfolio.getReport() });
+                } catch (error) {
+                    const status = Number.isInteger(error?.statusCode) ? error.statusCode : 400;
+                    sendJson(response, status, { error: error instanceof Error ? error.message : 'Paper portfolio could not be created.' });
+                }
+                return;
+            }
+            if (pathname === '/api/v1/backtesting/paper-portfolios' && request.method === 'GET') {
+                if (!paperPortfolioStore) { sendJson(response, 503, { error: 'Paper portfolios are not configured for this server instance.' }); return; }
+                try { sendJson(response, 200, { paperPortfolios: paperPortfolioStore.list() }); }
+                catch { sendJson(response, 500, { error: 'Paper portfolios could not be listed.' }); }
+                return;
+            }
+            if (pathname.startsWith('/api/v1/backtesting/paper-portfolios/')) {
+                if (!paperPortfolioStore) { sendJson(response, 503, { error: 'Paper portfolios are not configured for this server instance.' }); return; }
+                const segments = pathname.slice('/api/v1/backtesting/paper-portfolios/'.length).split('/');
+                const [paperAccountId, action] = segments;
+                if (!paperAccountId || segments.length > 2) { sendJson(response, 404, { error: 'Unknown local backtesting endpoint.' }); return; }
+                if (action === undefined && request.method === 'GET') {
+                    try { sendJson(response, 200, { paperPortfolio: paperPortfolioStore.report(paperAccountId) }); }
+                    catch (error) {
+                        const status = Number.isInteger(error?.statusCode) ? error.statusCode : 400;
+                        sendJson(response, status, { error: error instanceof Error ? error.message : 'Paper portfolio report could not be read.' });
+                    }
+                    return;
+                }
+                if (action === 'orders' && request.method === 'POST') {
+                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
+                    try {
+                        const body = await readJsonRequest(request, PAPER_PORTFOLIO_ACTION_BODY_LIMIT_BYTES);
+                        const order = paperPortfolioStore.placeOrder(paperAccountId, validatePaperOrderInput(body));
+                        sendJson(response, 201, { order });
+                    } catch (error) {
+                        const status = Number.isInteger(error?.statusCode) ? error.statusCode : 400;
+                        sendJson(response, status, { error: error instanceof Error ? error.message : 'Paper order could not be placed.' });
+                    }
+                    return;
+                }
+                if (action === 'cancel' && request.method === 'POST') {
+                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
+                    try {
+                        const body = await readJsonRequest(request, PAPER_PORTFOLIO_ACTION_BODY_LIMIT_BYTES);
+                        const { orderId, cancelledAt } = validatePaperCancelInput(body);
+                        const order = paperPortfolioStore.cancelOrder(paperAccountId, orderId, cancelledAt);
+                        sendJson(response, 200, { order });
+                    } catch (error) {
+                        const status = Number.isInteger(error?.statusCode) ? error.statusCode : 400;
+                        sendJson(response, status, { error: error instanceof Error ? error.message : 'Paper order could not be cancelled.' });
+                    }
+                    return;
+                }
+                if (action === 'advance' && request.method === 'POST') {
+                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
+                    try {
+                        const body = await readJsonRequest(request, PAPER_PORTFOLIO_ACTION_BODY_LIMIT_BYTES);
+                        const { target } = validatePaperAdvanceInput(body);
+                        const snapshot = paperPortfolioStore.advanceTo(paperAccountId, target);
+                        sendJson(response, 200, { paperPortfolio: snapshot });
+                    } catch (error) {
+                        const status = Number.isInteger(error?.statusCode) ? error.statusCode : 400;
+                        sendJson(response, status, { error: error instanceof Error ? error.message : 'Paper portfolio could not be advanced.' });
+                    }
+                    return;
+                }
+                sendJson(response, 404, { error: 'Unknown local backtesting endpoint.' }); return;
             }
             if (pathname === '/api/v1/backtesting/backups' && request.method === 'GET') {
                 try { sendJson(response, 200, { backups: await listManagedBackups(backtestBackupDirectory) }); }

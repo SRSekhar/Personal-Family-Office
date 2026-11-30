@@ -4,6 +4,7 @@ import { analyzeInvestmentPortfolio, analyzeInvestmentPortfolioPerformance } fro
 
 const EPSILON = 1e-10;
 const COLORS = ['#176b4d', '#4d8b70', '#9dbb9f', '#c4a15d', '#7898b6', '#a18cb5', '#d18b70', '#7c8a82'];
+const DRAWDOWN_UNAVAILABLE_REASON = 'Drawdown needs a dated series of portfolio values; the ledger records valuations only as manual observations, so no portfolio value series is computed and no drawdown is estimated. Drawdown is available for paper portfolios, which replay dated valuations.';
 const $ = (selector) => document.querySelector(selector);
 
 let latestOverview = null;
@@ -116,6 +117,19 @@ export function buildPortfolioOverview({ positions, instruments, performance, as
                 : cash.status !== 'available'
                     ? 'Total portfolio value is unavailable: reconciled cash is unavailable — ' + cash.reason
                     : null;
+            // Total return on open cost is a descriptive ratio (net gain
+            // divided by open cost basis), not a time-weighted return: the
+            // ledger has no opening portfolio value or dated value series
+            // to support one, so no time-weighted figure is invented.
+            const totalReturnOnCost = netGain === null
+                ? { status: 'unavailable', value: null, reason: 'Total return on open cost is unavailable: an open position has no eligible valuation.' }
+                : sum(items, 'costBasis') <= EPSILON
+                    ? { status: 'unavailable', value: null, reason: 'Total return on open cost is unavailable: there is no open cost basis to divide by.' }
+                    : { status: 'available', value: netGain / sum(items, 'costBasis'), reason: null };
+            // Drawdown is never estimated for the real ledger: it needs a
+            // dated series of portfolio values and the ledger records
+            // valuations only as manual observations.
+            const drawdown = { status: 'unavailable', value: null, reason: DRAWDOWN_UNAVAILABLE_REASON };
             const allocate = (keyOf, labelOf) => {
                 if (missing.length > 0) {
                     return { status: 'unavailable', totalValue: null, rows: [],
@@ -166,6 +180,8 @@ export function buildPortfolioOverview({ positions, instruments, performance, as
                 fees,
                 taxes,
                 netGain,
+                totalReturnOnCost,
+                drawdown,
                 cash,
                 performance: xirr,
                 totalValue,
@@ -198,7 +214,7 @@ export function portfolioOverviewToCsv(input) {
     const header = ['RecordType', 'Currency', 'AsOfDate', 'AccountName', 'InstrumentName', 'InstrumentType',
         'Quantity', 'OpenCostBasis', 'MarketValue', 'MarketWeightPercent', 'RealizedGain', 'UnrealizedGain',
         'DividendIncome', 'InterestIncome', 'Fees', 'Taxes', 'NetGain', 'CashBalance', 'TotalPortfolioValue',
-        'Xirr', 'Status', 'Reason'];
+        'Xirr', 'TotalReturnOnCost', 'DrawdownStatus', 'DrawdownReason', 'Status', 'Reason'];
     const rows = [];
     for (const summary of input.currencies) {
         if (!summary || typeof summary.currency !== 'string') throw new RangeError('Portfolio overview currency summaries are invalid.');
@@ -206,39 +222,129 @@ export function portfolioOverviewToCsv(input) {
         const reason = summary.marketValue === null
             ? 'An open position has no eligible valuation.'
             : summary.cash.status !== 'available' ? summary.cash.reason ?? 'Reconciled cash is unavailable.' : '';
+        const totalReturnOnCost = summary.totalReturnOnCost?.status === 'available'
+            ? csvNumber(summary.totalReturnOnCost.value) : '';
+        const drawdownStatus = summary.drawdown?.status ?? 'unavailable';
+        const drawdownReason = summary.drawdown?.reason ?? DRAWDOWN_UNAVAILABLE_REASON;
         rows.push([csvText('Summary'), csvText(summary.currency), csvText(input.asOfDate), '', '', '',
             '', csvNumber(summary.costBasis), csvNumber(summary.marketValue), '', csvNumber(summary.realizedGain),
             csvNumber(summary.unrealizedGain), csvNumber(summary.dividendIncome), csvNumber(summary.interestIncome),
             csvNumber(summary.fees), csvNumber(summary.taxes), csvNumber(summary.netGain),
             csvNumber(summary.cash.balance), csvNumber(summary.totalValue),
             summary.performance.status === 'available' ? csvNumber(summary.performance.xirr) : '',
+            totalReturnOnCost, csvText(drawdownStatus), csvText(drawdownReason),
             csvText(status), csvText(reason)].join(','));
         for (const row of summary.allocationByType?.rows ?? []) {
             rows.push([csvText('AllocationByType'), csvText(summary.currency), csvText(input.asOfDate), '', '',
                 csvText(row.key), '', '', csvNumber(row.value), csvNumber(row.weightPercent), '', '', '', '', '', '',
-                '', '', '', '', csvText(summary.allocationByType.status), csvText(summary.allocationByType.reason ?? '')].join(','));
+                '', '', '', '', '', '', '', csvText(summary.allocationByType.status), csvText(summary.allocationByType.reason ?? '')].join(','));
         }
         for (const row of summary.allocationByAccount?.rows ?? []) {
             rows.push([csvText('AllocationByAccount'), csvText(summary.currency), csvText(input.asOfDate),
                 csvText(row.label), '', '', '', '', csvNumber(row.value), csvNumber(row.weightPercent), '', '', '', '',
-                '', '', '', '', '', '', csvText(summary.allocationByAccount.status),
+                '', '', '', '', '', '', '', '', '', csvText(summary.allocationByAccount.status),
                 csvText(summary.allocationByAccount.reason ?? '')].join(','));
         }
         for (const holding of summary.topHoldings ?? []) {
             rows.push([csvText('Holding'), csvText(summary.currency), csvText(input.asOfDate),
                 csvText(holding.accountName), csvText(holding.instrumentName), csvText(holding.instrumentType),
                 csvNumber(holding.quantity), '', csvNumber(holding.marketValue), csvNumber(holding.weightPercent),
-                '', csvNumber(holding.unrealizedGain), '', '', '', '', '', '', '', '',
+                '', csvNumber(holding.unrealizedGain), '', '', '', '', '', '', '', '', '', '', '',
                 csvText('available'), csvText('')].join(','));
         }
         for (const holding of summary.unvaluedHoldings ?? []) {
             rows.push([csvText('Holding'), csvText(summary.currency), csvText(input.asOfDate),
                 csvText(holding.accountName), csvText(holding.instrumentName), '', '', '', '', '', '', '', '', '',
-                '', '', '', '', '', '', csvText('incomplete'),
+                '', '', '', '', '', '', '', '', csvText('incomplete'),
                 csvText('Open position has no eligible valuation.')].join(','));
         }
     }
     return [header.join(','), ...rows].join('\r\n') + '\r\n';
+}
+
+const escapeHtml = (value) => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
+
+/** Render a local-only standalone (script-free) HTML report from the exact overview figures (no new data). */
+export function portfolioOverviewToHtml(input, generatedAt = new Date().toISOString()) {
+    if (!input || typeof input !== 'object' || !Array.isArray(input.currencies)
+        || typeof input.asOfDate !== 'string' || !Number.isFinite(Date.parse(input.asOfDate))) {
+        throw new TypeError('A validated portfolio overview with an as-of date is required.');
+    }
+    if (typeof generatedAt !== 'string' || !Number.isFinite(Date.parse(generatedAt))
+        || new Date(generatedAt).toISOString() !== generatedAt) {
+        throw new RangeError('Report generation timestamp must be a canonical UTC ISO-8601 timestamp.');
+    }
+    const dateLabel = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(input.asOfDate));
+    const generatedLabel = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' }).format(new Date(generatedAt));
+    const sections = input.currencies.map((summary) => {
+        if (!summary || typeof summary.currency !== 'string') throw new RangeError('Portfolio overview currency summaries are invalid.');
+        const metrics = [
+            ['Total portfolio value', summary.totalValue === null ? 'Unavailable — ' + (summary.totalValueReason ?? 'see note below') : formatMoney(summary.totalValue, summary.currency)],
+            ['Holdings market value', summary.marketValue === null ? 'Unavailable — valuation missing' : formatMoney(summary.marketValue, summary.currency)],
+            ['Reconciled cash', summary.cash.status === 'available' ? formatMoney(summary.cash.balance, summary.currency) : 'Unavailable — ' + summary.cash.reason],
+            ['Open cost basis', formatMoney(finite(summary.costBasis, 'Open cost basis', { minimum: 0 }), summary.currency)],
+            ['Unrealised P&L', summary.unrealizedGain === null ? 'Unavailable — valuation missing' : formatMoney(summary.unrealizedGain, summary.currency)],
+            ['Realised P&L', formatMoney(finite(summary.realizedGain, 'Realised P&L'), summary.currency)],
+            ['Income (dividends + interest)', formatMoney(finite(summary.incomeTotal, 'Income total', { minimum: 0 }), summary.currency)],
+            ['Fees + taxes recorded', formatMoney(finite(summary.fees, 'Fees', { minimum: 0 }) + finite(summary.taxes, 'Taxes', { minimum: 0 }), summary.currency)],
+            ['Net gain', summary.netGain === null ? 'Unavailable — valuation missing' : formatMoney(summary.netGain, summary.currency)],
+            ['Total return on open cost', summary.totalReturnOnCost?.status === 'available' ? formatPercent(summary.totalReturnOnCost.value) : 'Unavailable — ' + (summary.totalReturnOnCost?.reason ?? 'no reason recorded')],
+            ['Maximum drawdown', 'Unavailable — ' + (summary.drawdown?.reason ?? DRAWDOWN_UNAVAILABLE_REASON)],
+            ['Annualised return (XIRR)', summary.performance.status === 'available' ? formatPercent(summary.performance.xirr) : 'Unavailable — ' + summary.performance.reason],
+        ];
+        const cards = metrics.map(([label, value]) => '<article class="metric"><span>' + escapeHtml(label) + '</span><strong>' + escapeHtml(value) + '</strong></article>').join('');
+        const allocationRows = (allocation) => (allocation?.rows ?? []).map((row) => '<tr><td>' + escapeHtml(row.label)
+            + '</td><td class="numeric">' + escapeHtml(formatMoney(row.value, summary.currency)) + '</td><td class="numeric">'
+            + escapeHtml(row.weightPercent.toFixed(1) + '%') + '</td></tr>').join('')
+            || '<tr><td colspan="3">' + escapeHtml(allocation?.reason ?? 'No allocation available.') + '</td></tr>';
+        const holdingRows = (summary.topHoldings ?? []).map((holding) => '<tr><td>' + escapeHtml(holding.instrumentName)
+            + '</td><td>' + escapeHtml(holding.accountName) + '</td><td>' + escapeHtml(holding.instrumentType)
+            + '</td><td class="numeric">' + escapeHtml(String(holding.quantity)) + '</td><td class="numeric">'
+            + escapeHtml(formatMoney(holding.marketValue, summary.currency)) + '</td><td class="numeric">'
+            + escapeHtml(holding.weightPercent === null ? '—' : holding.weightPercent.toFixed(1) + '%') + '</td><td class="numeric">'
+            + escapeHtml(holding.unrealizedGain === null ? 'Unavailable' : formatMoney(holding.unrealizedGain, summary.currency))
+            + '</td><td>' + escapeHtml(holding.valuationAsOf ? new Date(holding.valuationAsOf).toLocaleDateString('en-IN', { timeZone: 'UTC' }) + ' · ' + (holding.valuationSource ?? '') : 'Missing') + '</td></tr>').join('')
+            + (summary.unvaluedHoldings ?? []).map((holding) => '<tr><td>' + escapeHtml(holding.instrumentName)
+                + '</td><td>' + escapeHtml(holding.accountName) + '</td><td>—</td><td class="numeric">—</td><td class="numeric">Unavailable</td><td class="numeric">—</td><td class="numeric">Unavailable</td><td>Missing</td></tr>').join('')
+            || '<tr><td colspan="8">No open holdings at the selected as-of date.</td></tr>';
+        const warnings = [
+            ...(summary.totalValueReason ? [summary.currency + ': ' + summary.totalValueReason] : []),
+            ...(summary.unvaluedHoldings ?? []).map((holding) => holding.instrumentName + ' in ' + holding.accountName
+                + ' (' + summary.currency + ') has an open quantity but no valuation on or before ' + input.asOfDate.slice(0, 10)
+                + '. Market value, unrealised P&L, allocation and total value are unavailable for this currency.'),
+        ];
+        return '<section><h2>Currency review — ' + escapeHtml(summary.currency) + '</h2><div class="summary">' + cards + '</div>'
+            + '<p class="muted">' + summary.openPositionCount + ' open position' + (summary.openPositionCount === 1 ? '' : 's')
+            + ' · ' + summary.valuedOpenPositionCount + ' valued · '
+            + (summary.performance.status === 'available'
+                ? summary.performance.cashFlowCount + ' dated investor cash flows'
+                : 'XIRR needs reconciled cash and a complete terminal value') + '</p>'
+            + (warnings.length ? '<p class="muted">' + warnings.map(escapeHtml).join('<br>') + '</p>' : '')
+            + '<h3>Allocation by instrument type</h3><div class="table-wrap"><table><thead><tr><th>Type</th><th class="numeric">Market value</th><th class="numeric">Weight</th></tr></thead><tbody>' + allocationRows(summary.allocationByType) + '</tbody></table></div>'
+            + '<h3>Allocation by account</h3><div class="table-wrap"><table><thead><tr><th>Account</th><th class="numeric">Market value</th><th class="numeric">Weight</th></tr></thead><tbody>' + allocationRows(summary.allocationByAccount) + '</tbody></table></div>'
+            + '<h3>Holdings by market value</h3><div class="table-wrap"><table><thead><tr><th>Instrument</th><th>Account</th><th>Type</th><th class="numeric">Quantity</th><th class="numeric">Market value</th><th class="numeric">Weight</th><th class="numeric">Unrealised P&amp;L</th><th>Valuation</th></tr></thead><tbody>' + holdingRows + '</tbody></table></div></section>';
+    }).join('');
+    const empty = input.currencies.length === 0 ? '<section><h2>No investment performance data</h2><p>No positions or per-currency XIRR results were available at the selected as-of date.</p></section>' : '';
+    return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+        + '<title>PFO OS — Portfolio overview</title><style>'
+        + ':root{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#182b25;background:#f5f8f6}*{box-sizing:border-box}'
+        + 'body{margin:0;padding:clamp(1rem,4vw,2.5rem);line-height:1.5}main{max-width:1400px;margin:0 auto}'
+        + 'header,section,footer{background:#fff;border:1px solid #d6e0da;border-radius:12px;padding:clamp(1rem,3vw,1.5rem);margin-bottom:1rem}'
+        + 'h1{font-size:clamp(1.5rem,4vw,2.25rem);margin:.2rem 0}h2{font-size:1.15rem;margin-top:0}.muted{color:#52645d;font-size:.9rem;overflow-wrap:anywhere}'
+        + '.summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.7rem;margin:1rem 0}'
+        + '.metric{background:#f5f8f6;border:1px solid #e0e8e2;border-radius:8px;padding:.85rem;min-width:0}.metric span{display:block;color:#52645d;font-size:.82rem}'
+        + '.metric strong{display:block;margin-top:.35rem;font-size:1.08rem;overflow-wrap:anywhere}.table-wrap{overflow-x:auto}'
+        + 'table{width:100%;border-collapse:collapse;min-width:900px}th,td{text-align:left;padding:.65rem .5rem;border-bottom:1px solid #dce5df;vertical-align:top;overflow-wrap:anywhere}'
+        + 'th{background:#f5f8f6;font-size:.8rem}.numeric{text-align:right;font-variant-numeric:tabular-nums}footer{font-size:.88rem;color:#52645d}'
+        + '@page{margin:12mm}@media print{body{padding:0;background:#fff}header,section,footer{break-inside:avoid;border-radius:0}.table-wrap{overflow:visible}table{font-size:7pt;min-width:0}tr{break-inside:avoid}}'
+        + '</style></head><body><main><header><p class="muted">PFO OS · PRIVATE LOCAL REPORT</p><h1>Portfolio overview</h1>'
+        + '<p class="muted">As-of: ' + escapeHtml(dateLabel) + ' · Generated locally: ' + escapeHtml(generatedLabel)
+        + ' UTC · Currencies are presented separately; no FX conversion is performed.</p></header>'
+        + (sections || empty)
+        + '<footer><strong>Methodology and limitations</strong><p>Holdings use FIFO cost basis; market values use recorded valuations only. Net gain combines realised and unrealised price gains, dividends and interest, less recorded fees and taxes. It is not XIRR or a tax calculation. Total return on open cost is net gain divided by open cost basis — a descriptive ratio, not a time-weighted return. XIRR is the annualised money-weighted return from explicit investor cash flows and a complete terminal value (reconciled cash plus valued holdings); when cash cannot be reconciled or a holding lacks a valuation, XIRR stays unavailable.</p>'
+        + '<p>Maximum drawdown is not computed for the real ledger: it needs a dated series of portfolio values, and the ledger records valuations only as manual observations. Drawdown is available for paper portfolios, which replay dated valuations. Total portfolio value is holdings market value plus reconciled cash, shown only when both are known. No currency conversion, inferred prices, external market-data lookup, corporate-action adjustment, tax advice, risk score, recommendation or trading instruction is included. This standalone report contains no scripts, remote assets or network dependencies. It may contain sensitive household financial information; keep it private.</p></footer>'
+        + '</main></body></html>';
 }
 
 function formatMoney(amount, currency) {
@@ -277,6 +383,8 @@ function readCashCollections(ledger) {
 
 function clearOverview() {
     latestOverview = null;
+    const exportHtmlButton = $('#investment-portfolio-overview-export-html');
+    if (exportHtmlButton) exportHtmlButton.disabled = true;
     const exportButton = $('#investment-portfolio-overview-export-csv');
     if (exportButton) exportButton.disabled = true;
 }
@@ -414,6 +522,9 @@ function renderOverview(performanceCalculator) {
             addLine(card, 'Fees + taxes recorded', formatMoney(summary.fees + summary.taxes, summary.currency));
             addLine(card, 'Net gain', summary.netGain === null
                 ? 'Unavailable — valuation missing' : formatMoney(summary.netGain, summary.currency));
+            addLine(card, 'Total return on open cost', summary.totalReturnOnCost.status === 'available'
+                ? formatPercent(summary.totalReturnOnCost.value) : 'Unavailable — ' + summary.totalReturnOnCost.reason);
+            addLine(card, 'Maximum drawdown', 'Unavailable — ' + summary.drawdown.reason);
             addLine(card, 'Annualised return (XIRR)', summary.performance.status === 'available'
                 ? formatPercent(summary.performance.xirr) : 'Unavailable — ' + summary.performance.reason);
             const meta = document.createElement('p');
@@ -497,11 +608,27 @@ function renderOverview(performanceCalculator) {
             warnings.append(note);
         }
         latestOverview = overview;
+        $('#investment-portfolio-overview-export-html').disabled = false;
         $('#investment-portfolio-overview-export-csv').disabled = false;
     } catch (failure) {
         error.textContent = failure instanceof Error ? failure.message : 'Portfolio overview could not be completed.';
         error.hidden = false;
     }
+}
+
+function downloadOverviewHtml() {
+    if (!latestOverview || !$('#workspace-label')?.textContent.includes('PRIVATE')) return;
+    const content = portfolioOverviewToHtml(latestOverview);
+    const blob = new Blob([content], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = 'pfo-portfolio-overview-' + latestOverview.asOfDate.slice(0, 10) + '.html';
+    anchor.hidden = true;
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function downloadOverviewCsv() {
@@ -523,6 +650,7 @@ export function initializeInvestmentPortfolioOverviewView(performanceCalculator)
     if (!$('#investment-portfolio-overview')) return;
     $('#investment-portfolio-overview-as-of').value = new Date().toISOString().slice(0, 10);
     $('#investment-portfolio-overview-as-of').addEventListener('change', () => renderOverview(performanceCalculator));
+    $('#investment-portfolio-overview-export-html').addEventListener('click', downloadOverviewHtml);
     $('#investment-portfolio-overview-export-csv').addEventListener('click', downloadOverviewCsv);
     window.addEventListener('pfo:investment-updated', () => renderOverview(performanceCalculator));
     window.addEventListener('pfo:workspace-updated', () => renderOverview(performanceCalculator));

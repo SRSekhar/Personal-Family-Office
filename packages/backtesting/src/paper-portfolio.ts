@@ -109,7 +109,7 @@ import { validateBacktestRunConfiguration } from './validation.js';
  *
  * Reporting (IPM-08.6). `getReport()` returns virtual cash, positions,
  * value, realised/unrealised P&L, fees, taxes, slippage, order and
- * fill history, drawdown and — only when an explicit metrics
+ * fill history, drawdown, XIRR and — only when an explicit metrics
  * configuration with a benchmark was supplied — benchmark comparison.
  * No benchmark, risk-free rate or trading-days-per-year is ever
  * defaulted; unrequested or uncomputable metrics are reported
@@ -117,7 +117,11 @@ import { validateBacktestRunConfiguration } from './validation.js';
  * simulator metrics, which are computed after all pending fills of
  * the replayed decisions settle; when a fill is still pending at the
  * report time the report says so (`metricsPendingFillNote`) instead
- * of silently presenting settled metrics as as-of metrics.
+ * of silently presenting settled metrics as as-of metrics. XIRR is
+ * the simulator's base money-weighted return (initial virtual
+ * capital as the outflow at the run start, final portfolio value at
+ * the last settled decision); before any decision has settled it is
+ * unavailable with a reason, never zero-filled.
  *
  * Whole shares only. The paper portfolio does not support fractional
  * shares: a fractional-share opt-in in the quantity policies rejects
@@ -365,6 +369,9 @@ export interface PaperPortfolioReport extends PaperPortfolioSnapshot {
     readonly drawdownPeakAt: IsoTimestamp | null;
     readonly drawdownTroughAt: IsoTimestamp | null;
     readonly drawdownRecoveryAt: IsoTimestamp | null;
+    /** Simulator base XIRR (initial capital outflow at the run start, final value at the last settled decision). Null with a reason before any decision settles or when the simulator cannot compute it. */
+    readonly xirr: number | null;
+    readonly xirrUnavailableReason: string | null;
     readonly volatility: number | null;
     readonly volatilityUnavailableReason: string | null;
     readonly sharpeRatio: number | null;
@@ -1553,6 +1560,11 @@ export class PaperPortfolio {
             drawdownPeakAt: drawdown.drawdownPeakAt,
             drawdownTroughAt: drawdown.drawdownTroughAt,
             drawdownRecoveryAt: drawdown.drawdownRecoveryAt,
+            xirr: this.lastReplay?.metrics.xirr ?? null,
+            xirrUnavailableReason:
+                this.lastReplay === null
+                    ? 'No decision has been settled yet, so no simulator XIRR exists for this paper portfolio.'
+                    : this.lastReplay.metrics.xirrUnavailableReason,
             volatility: metrics?.volatility ?? null,
             volatilityUnavailableReason: reasonFor(metrics?.volatilityUnavailableReason),
             sharpeRatio: metrics?.sharpeRatio ?? null,
