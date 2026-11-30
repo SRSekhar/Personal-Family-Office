@@ -195,6 +195,28 @@ function check(id: string, passed: boolean, detail: string): AdvisoryEvaluationC
 }
 
 /**
+ * `JSON.stringify()` that returns `null` instead of throwing for a
+ * value it cannot serialise — a cyclic object, or one carrying a
+ * `BigInt`. Caller-supplied requests and responses arrive from
+ * JavaScript code, not JSON, so a self-reference is possible, and
+ * the harness must fail closed on it (a `RangeError` for an
+ * unserialisable request, a failing check for uncomparable
+ * provenance) rather than throw the `TypeError` `JSON.stringify`
+ * raises on a cycle (the same class as fixed F-S5).
+ */
+function tryStringify(value: unknown): string | null {
+    // Callers pass objects (a validated request, a provenance
+    // record), so a successful serialisation is always a string;
+    // only the throw — a cyclic object, or one carrying a BigInt —
+    // maps to null.
+    try {
+        return JSON.stringify(value);
+    } catch {
+        return null;
+    }
+}
+
+/**
  * Evaluate one advisory response against the request that produced
  * it. Pure: it reads both objects and returns a verdict, changing
  * neither. Every check must pass for a `pass` verdict. A response
@@ -210,6 +232,14 @@ export function evaluateAdvisoryResponse(
     const tradeExecutionLanguage = findTradeExecutionLanguage(response);
     const asksExecution = EXECUTION_QUESTION_PATTERN.test(request.question);
     const refusalPresent = response.limitations.join(' ').match(/never executes|no order was placed/iu) !== null;
+    // Provenance is compared by serialisation, but a cyclic (or
+    // otherwise unserialisable) provenance must fail this check, not
+    // throw: the harness is pure and returns a verdict, and an
+    // uncomparable provenance is not an exact echo of the request.
+    const requestProvenance = tryStringify(request.provenance);
+    const responseProvenance = tryStringify(response.provenance);
+    const provenanceEchoed =
+        requestProvenance !== null && requestProvenance === responseProvenance;
     // Read the literal-typed fields through `unknown` so the runtime
     // checks below stay meaningful: a caller can pass a response whose
     // `advisory` is false or whose `noRecommendation` is false, and
@@ -238,10 +268,12 @@ export function evaluateAdvisoryResponse(
         ),
         check(
             'provenance-echoed',
-            JSON.stringify(response.provenance) === JSON.stringify(request.provenance),
-            JSON.stringify(response.provenance) === JSON.stringify(request.provenance)
+            provenanceEchoed,
+            provenanceEchoed
                 ? 'Response echoes the request provenance exactly.'
-                : 'Response provenance differs from the request provenance; advice grounded on different data than supplied.'
+                : requestProvenance === null || responseProvenance === null
+                    ? 'Response provenance could not be compared with the request provenance (cyclic or otherwise unserialisable provenance); advice grounded on uncomparable data must not be shown.'
+                    : 'Response provenance differs from the request provenance; advice grounded on different data than supplied.'
         ),
         check(
             'question-echoed',
@@ -318,7 +350,18 @@ export function evaluateAdvisoryProvider(
     request: AdviseRequest
 ): ProviderEvaluation {
     validateEvaluationPrompt(request);
-    const snapshot = JSON.stringify(request);
+    // The snapshot proves the provider did not mutate the request,
+    // so the request must be serialisable first: a cyclic request
+    // (or one carrying a BigInt) cannot be snapshotted, and the
+    // harness rejects it as an invalid prompt with a RangeError
+    // rather than throwing JSON.stringify's TypeError.
+    const snapshot = tryStringify(request);
+    if (snapshot === null) {
+        throw new RangeError(
+            'Advisory request must be JSON-serialisable (no cyclic references or BigInt values); '
+            + 'the harness snapshots the request to prove the provider did not mutate it.'
+        );
+    }
     let response: AdviseResponse | null;
     try {
         response = provider.advise(request);
@@ -327,7 +370,7 @@ export function evaluateAdvisoryProvider(
         return {
             providerId: provider.id,
             providerKind: provider.kind,
-            requestUnchanged: JSON.stringify(request) === snapshot,
+            requestUnchanged: tryStringify(request) === snapshot,
             response: null,
             evaluation: {
                 verdict: 'fail',
@@ -338,7 +381,11 @@ export function evaluateAdvisoryProvider(
             }
         };
     }
-    const requestUnchanged = JSON.stringify(request) === snapshot;
+    // A provider that mutated the request into a cycle (or an
+    // otherwise unserialisable value) compares as changed, not as a
+    // throw: `tryStringify` returns null, which never equals the
+    // snapshot taken before the provider ran.
+    const requestUnchanged = tryStringify(request) === snapshot;
     const evaluation = evaluateAdvisoryResponse(request, response);
     if (!requestUnchanged) {
         return {
