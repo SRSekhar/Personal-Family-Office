@@ -1,0 +1,530 @@
+import { validateInvestmentLedgerCollections } from './investment-ledger.js';
+import { validateInvestmentCashCollections } from './investment-cash-ledger.js';
+import { analyzeInvestmentPortfolio, analyzeInvestmentPortfolioPerformance } from './investment-portfolio.js';
+
+const EPSILON = 1e-10;
+const COLORS = ['#176b4d', '#4d8b70', '#9dbb9f', '#c4a15d', '#7898b6', '#a18cb5', '#d18b70', '#7c8a82'];
+const $ = (selector) => document.querySelector(selector);
+
+let latestOverview = null;
+
+function finite(value, label, { minimum = Number.NEGATIVE_INFINITY } = {}) {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < minimum) {
+        throw new RangeError(label + ' must be a finite number' + (Number.isFinite(minimum) ? ' not below ' + minimum : '') + '.');
+    }
+    return value;
+}
+
+function validatePosition(position, index) {
+    const label = 'Portfolio position ' + (index + 1);
+    if (!position || typeof position !== 'object'
+        || typeof position.accountId !== 'string' || !position.accountId.trim()
+        || typeof position.accountName !== 'string' || !position.accountName.trim()
+        || typeof position.instrumentId !== 'string' || !position.instrumentId.trim()
+        || typeof position.instrumentName !== 'string' || !position.instrumentName.trim()
+        || typeof position.currency !== 'string' || !position.currency.trim()) {
+        throw new RangeError(label + ' has invalid identity, names or currency.');
+    }
+    finite(position.quantity, label + ' quantity', { minimum: 0 });
+    finite(position.costBasis, label + ' cost basis', { minimum: 0 });
+    finite(position.realizedGain, label + ' realized gain');
+    finite(position.dividendIncome, label + ' dividend income', { minimum: 0 });
+    finite(position.interestIncome, label + ' interest income', { minimum: 0 });
+    finite(position.fees, label + ' fees', { minimum: 0 });
+    finite(position.taxes, label + ' taxes', { minimum: 0 });
+    if (position.marketValue !== null) finite(position.marketValue, label + ' market value', { minimum: 0 });
+    if (position.unrealizedGain !== null) finite(position.unrealizedGain, label + ' unrealized gain');
+}
+
+/**
+ * Build one cohesive per-currency portfolio overview from the existing FIFO
+ * position projection and money-weighted performance results. This module
+ * adds no financial formula, market-data lookup, FX conversion, or tax
+ * calculation: every total is arithmetic over validated ledger figures, and
+ * any figure that cannot be computed from real local data is reported as
+ * unavailable with its reason instead of being estimated or invented.
+ *
+ * Allocation (by instrument type and by account) and total portfolio value
+ * are suppressed for a currency when any open position lacks an eligible
+ * valuation, or when reconciled cash is unavailable — no partial denominator
+ * or partial total is ever substituted.
+ */
+export function buildPortfolioOverview({ positions, instruments, performance, asOfDate }) {
+    if (!Array.isArray(positions) || !Array.isArray(instruments) || !Array.isArray(performance)) {
+        throw new TypeError('Portfolio positions, instruments and performance results must be arrays.');
+    }
+    if (!(asOfDate instanceof Date) || !Number.isFinite(asOfDate.getTime())) {
+        throw new RangeError('A valid portfolio as-of date is required.');
+    }
+    positions.forEach(validatePosition);
+    const instrumentMap = new Map(instruments.map((item) => [item.id, item]));
+    for (const position of positions) {
+        const instrument = instrumentMap.get(position.instrumentId);
+        if (!instrument) throw new RangeError('Portfolio position references an unknown instrument: ' + position.instrumentName + '.');
+        if (instrument.currency !== position.currency) throw new RangeError('Portfolio position currency does not match its instrument currency.');
+    }
+    const performanceByCurrency = new Map();
+    for (const result of performance) {
+        if (!result || typeof result !== 'object' || typeof result.currency !== 'string' || !result.currency.trim()
+            || !['available', 'unavailable'].includes(result.status)) {
+            throw new RangeError('Portfolio performance results must carry a currency and an available/unavailable status.');
+        }
+        if (performanceByCurrency.has(result.currency)) throw new RangeError('Duplicate performance result for currency ' + result.currency + '.');
+        performanceByCurrency.set(result.currency, result);
+    }
+    const currencies = [...new Set([
+        ...positions.map((item) => item.currency),
+        ...performance.map((item) => item.currency)
+    ])].sort();
+    const sum = (items, key) => items.reduce((total, item) => total + item[key], 0);
+    const openValue = (item) => (item.quantity <= EPSILON ? 0 : item.marketValue);
+
+    return {
+        asOfDate: asOfDate.toISOString(),
+        currencies: currencies.map((currency) => {
+            const items = positions.filter((item) => item.currency === currency);
+            const open = items.filter((item) => item.quantity > EPSILON);
+            const missing = open.filter((item) => item.marketValue === null)
+                .map((item) => ({ instrumentName: item.instrumentName, accountName: item.accountName }))
+                .sort((a, b) => a.instrumentName.localeCompare(b.instrumentName) || a.accountName.localeCompare(b.accountName));
+            const marketValue = missing.length > 0 ? null : open.reduce((total, item) => total + openValue(item), 0);
+            const unrealizedGain = missing.length > 0 ? null
+                : open.reduce((total, item) => total + (item.quantity <= EPSILON ? 0 : item.unrealizedGain), 0);
+            const realizedGain = sum(items, 'realizedGain');
+            const dividendIncome = sum(items, 'dividendIncome');
+            const interestIncome = sum(items, 'interestIncome');
+            const fees = sum(items, 'fees');
+            const taxes = sum(items, 'taxes');
+            const netGain = marketValue === null ? null
+                : realizedGain + unrealizedGain + dividendIncome + interestIncome - fees - taxes;
+            const result = performanceByCurrency.get(currency);
+            const cash = !result
+                ? { status: 'unavailable', balance: null, reason: 'No money-weighted performance result was produced for this currency.' }
+                : result.status === 'available'
+                    ? { status: 'available', balance: finite(result.cashBalance, 'Reconciled cash balance'), reason: null }
+                    : { status: 'unavailable', balance: null, reason: result.reason };
+            const xirr = !result
+                ? { status: 'unavailable', xirr: null, reason: 'No money-weighted performance result was produced for this currency.', terminalValue: null, cashFlowCount: null }
+                : result.status === 'available'
+                    ? { status: 'available', xirr: finite(result.xirr, 'Portfolio XIRR'), reason: null,
+                        terminalValue: finite(result.terminalValue, 'Portfolio terminal value', { minimum: 0 }),
+                        cashFlowCount: result.cashFlowCount ?? null }
+                    : { status: 'unavailable', xirr: null, reason: result.reason, terminalValue: null, cashFlowCount: null };
+            const totalValue = marketValue === null || cash.status !== 'available' ? null : marketValue + cash.balance;
+            const totalValueReason = marketValue === null
+                ? 'Total portfolio value is unavailable: an open position has no eligible valuation.'
+                : cash.status !== 'available'
+                    ? 'Total portfolio value is unavailable: reconciled cash is unavailable — ' + cash.reason
+                    : null;
+            const allocate = (keyOf, labelOf) => {
+                if (missing.length > 0) {
+                    return { status: 'unavailable', totalValue: null, rows: [],
+                        reason: 'Allocation is unavailable: an open position has no eligible valuation; a partial allocation is not shown.' };
+                }
+                if (marketValue === null || marketValue <= EPSILON) {
+                    return { status: 'empty', totalValue: 0, rows: [],
+                        reason: 'No positively valued open positions are available for this currency.' };
+                }
+                const buckets = new Map();
+                for (const item of open) {
+                    const key = keyOf(item);
+                    const bucket = buckets.get(key) ?? { key, label: labelOf(item), value: 0 };
+                    bucket.value += openValue(item);
+                    buckets.set(key, bucket);
+                }
+                const rows = [...buckets.values()]
+                    .map((bucket) => ({ ...bucket, weightPercent: bucket.value / marketValue * 100 }))
+                    .sort((a, b) => b.value - a.value || a.label.localeCompare(b.label));
+                return { status: 'available', totalValue: marketValue, rows, reason: null };
+            };
+            const allocationByType = allocate(
+                (item) => instrumentMap.get(item.instrumentId).type,
+                (item) => instrumentMap.get(item.instrumentId).type);
+            const allocationByAccount = allocate((item) => item.accountId, (item) => item.accountName);
+            const topHoldings = open
+                .filter((item) => item.marketValue !== null)
+                .map((item) => ({ instrumentName: item.instrumentName, accountName: item.accountName,
+                    instrumentType: instrumentMap.get(item.instrumentId).type,
+                    quantity: item.quantity, marketValue: item.marketValue,
+                    weightPercent: marketValue !== null && marketValue > EPSILON ? item.marketValue / marketValue * 100 : null,
+                    unrealizedGain: item.unrealizedGain,
+                    valuationAsOf: item.valuationAsOf ?? null, valuationSource: item.valuationSource ?? null }))
+                .sort((a, b) => b.marketValue - a.marketValue || a.instrumentName.localeCompare(b.instrumentName));
+            return {
+                currency,
+                positionCount: items.length,
+                openPositionCount: open.length,
+                valuedOpenPositionCount: open.length - missing.length,
+                missingValuations: missing,
+                costBasis: sum(items, 'costBasis'),
+                marketValue,
+                realizedGain,
+                unrealizedGain,
+                dividendIncome,
+                interestIncome,
+                incomeTotal: dividendIncome + interestIncome,
+                fees,
+                taxes,
+                netGain,
+                cash,
+                performance: xirr,
+                totalValue,
+                totalValueReason,
+                allocationByType,
+                allocationByAccount,
+                topHoldings,
+                unvaluedHoldings: missing
+            };
+        })
+    };
+}
+
+function csvText(value) {
+    let text = String(value ?? '');
+    if (/^\s*[=+\-@]/u.test(text)) text = "'" + text;
+    return '"' + text.replaceAll('"', '""') + '"';
+}
+
+function csvNumber(value) {
+    return value === null || value === undefined ? '' : String(finite(value, 'CSV numeric value'));
+}
+
+/** Spreadsheet-safe CSV export of the exact overview figures (no new data). */
+export function portfolioOverviewToCsv(input) {
+    if (!input || typeof input !== 'object' || !Array.isArray(input.currencies)
+        || typeof input.asOfDate !== 'string' || !Number.isFinite(Date.parse(input.asOfDate))) {
+        throw new TypeError('A validated portfolio overview with an as-of date is required.');
+    }
+    const header = ['RecordType', 'Currency', 'AsOfDate', 'AccountName', 'InstrumentName', 'InstrumentType',
+        'Quantity', 'OpenCostBasis', 'MarketValue', 'MarketWeightPercent', 'RealizedGain', 'UnrealizedGain',
+        'DividendIncome', 'InterestIncome', 'Fees', 'Taxes', 'NetGain', 'CashBalance', 'TotalPortfolioValue',
+        'Xirr', 'Status', 'Reason'];
+    const rows = [];
+    for (const summary of input.currencies) {
+        if (!summary || typeof summary.currency !== 'string') throw new RangeError('Portfolio overview currency summaries are invalid.');
+        const status = summary.marketValue === null || summary.cash.status !== 'available' ? 'incomplete' : 'available';
+        const reason = summary.marketValue === null
+            ? 'An open position has no eligible valuation.'
+            : summary.cash.status !== 'available' ? summary.cash.reason ?? 'Reconciled cash is unavailable.' : '';
+        rows.push([csvText('Summary'), csvText(summary.currency), csvText(input.asOfDate), '', '', '',
+            '', csvNumber(summary.costBasis), csvNumber(summary.marketValue), '', csvNumber(summary.realizedGain),
+            csvNumber(summary.unrealizedGain), csvNumber(summary.dividendIncome), csvNumber(summary.interestIncome),
+            csvNumber(summary.fees), csvNumber(summary.taxes), csvNumber(summary.netGain),
+            csvNumber(summary.cash.balance), csvNumber(summary.totalValue),
+            summary.performance.status === 'available' ? csvNumber(summary.performance.xirr) : '',
+            csvText(status), csvText(reason)].join(','));
+        for (const row of summary.allocationByType?.rows ?? []) {
+            rows.push([csvText('AllocationByType'), csvText(summary.currency), csvText(input.asOfDate), '', '',
+                csvText(row.key), '', '', csvNumber(row.value), csvNumber(row.weightPercent), '', '', '', '', '', '',
+                '', '', '', '', csvText(summary.allocationByType.status), csvText(summary.allocationByType.reason ?? '')].join(','));
+        }
+        for (const row of summary.allocationByAccount?.rows ?? []) {
+            rows.push([csvText('AllocationByAccount'), csvText(summary.currency), csvText(input.asOfDate),
+                csvText(row.label), '', '', '', '', csvNumber(row.value), csvNumber(row.weightPercent), '', '', '', '',
+                '', '', '', '', '', '', csvText(summary.allocationByAccount.status),
+                csvText(summary.allocationByAccount.reason ?? '')].join(','));
+        }
+        for (const holding of summary.topHoldings ?? []) {
+            rows.push([csvText('Holding'), csvText(summary.currency), csvText(input.asOfDate),
+                csvText(holding.accountName), csvText(holding.instrumentName), csvText(holding.instrumentType),
+                csvNumber(holding.quantity), '', csvNumber(holding.marketValue), csvNumber(holding.weightPercent),
+                '', csvNumber(holding.unrealizedGain), '', '', '', '', '', '', '', '',
+                csvText('available'), csvText('')].join(','));
+        }
+        for (const holding of summary.unvaluedHoldings ?? []) {
+            rows.push([csvText('Holding'), csvText(summary.currency), csvText(input.asOfDate),
+                csvText(holding.accountName), csvText(holding.instrumentName), '', '', '', '', '', '', '', '', '',
+                '', '', '', '', '', '', csvText('incomplete'),
+                csvText('Open position has no eligible valuation.')].join(','));
+        }
+    }
+    return [header.join(','), ...rows].join('\r\n') + '\r\n';
+}
+
+function formatMoney(amount, currency) {
+    return new Intl.NumberFormat('en-IN', { style: 'currency', currency, minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount);
+}
+
+function formatPercent(value) {
+    return new Intl.NumberFormat('en-IN', { style: 'percent', maximumFractionDigits: 2 }).format(value);
+}
+
+function readLedgerCollections() {
+    const keys = { investmentAccounts: 'pfo-os.investment-accounts.v1', investmentInstruments: 'pfo-os.investment-instruments.v1',
+        investmentTransactions: 'pfo-os.investment-transactions.v1', investmentValuations: 'pfo-os.investment-valuations.v1' };
+    const input = {};
+    for (const [name, key] of Object.entries(keys)) {
+        const raw = localStorage.getItem(key), value = raw === null ? [] : JSON.parse(raw);
+        if (!Array.isArray(value)) throw new Error('Saved ' + name + ' data is not an array.');
+        input[name] = value;
+    }
+    return validateInvestmentLedgerCollections(input);
+}
+
+function readCashCollections(ledger) {
+    const keys = { investmentCashAccounts: 'pfo-os.investment-cash-accounts.v1',
+        investmentCashMovements: 'pfo-os.investment-cash-movements.v1',
+        investmentCashTransfers: 'pfo-os.investment-cash-transfers.v1',
+        investmentCashStatements: 'pfo-os.investment-cash-statements.v1' };
+    const input = {};
+    for (const [name, key] of Object.entries(keys)) {
+        const raw = localStorage.getItem(key), value = raw === null ? [] : JSON.parse(raw);
+        if (!Array.isArray(value)) throw new Error('Saved ' + name + ' data is not a collection.');
+        input[name] = value;
+    }
+    return validateInvestmentCashCollections({ ...ledger, ...input });
+}
+
+function clearOverview() {
+    latestOverview = null;
+    const exportButton = $('#investment-portfolio-overview-export-csv');
+    if (exportButton) exportButton.disabled = true;
+}
+
+function addLine(card, label, value) {
+    const line = document.createElement('div');
+    const name = document.createElement('span');
+    name.textContent = label;
+    const amount = document.createElement('strong');
+    amount.textContent = value;
+    line.append(name, amount);
+    card.append(line);
+}
+
+function renderAllocation(container, title, allocation, currency) {
+    const heading = document.createElement('h4');
+    heading.textContent = title + ' · ' + currency;
+    container.append(heading);
+    if (allocation.status !== 'available') {
+        const note = document.createElement('p');
+        note.className = 'investment-reconciliation-warning';
+        note.textContent = allocation.reason;
+        container.append(note);
+        return;
+    }
+    const bar = document.createElement('div');
+    bar.className = 'allocation-bar';
+    bar.setAttribute('role', 'img');
+    bar.setAttribute('aria-label', title + ' by market value for ' + currency);
+    allocation.rows.forEach((row, index) => {
+        const segment = document.createElement('span');
+        segment.className = 'allocation-segment';
+        segment.title = row.label + ': ' + formatMoney(row.value, currency);
+        segment.style.width = (row.weightPercent).toFixed(4) + '%';
+        segment.style.background = COLORS[index % COLORS.length];
+        bar.append(segment);
+    });
+    const legend = document.createElement('div');
+    legend.className = 'allocation-legend';
+    allocation.rows.forEach((row, index) => {
+        const item = document.createElement('div');
+        item.className = 'legend-item';
+        const dot = document.createElement('span');
+        dot.className = 'legend-dot';
+        dot.style.background = COLORS[index % COLORS.length];
+        const name = document.createElement('span');
+        name.className = 'legend-name';
+        name.title = row.label;
+        name.textContent = row.label;
+        const value = document.createElement('span');
+        value.className = 'legend-value';
+        value.textContent = row.weightPercent.toFixed(1) + '% · ' + formatMoney(row.value, currency);
+        item.append(dot, name, value);
+        legend.append(item);
+    });
+    container.append(bar, legend);
+}
+
+function renderOverview(performanceCalculator) {
+    clearOverview();
+    const summaries = $('#investment-portfolio-overview-summaries');
+    const allocation = $('#investment-portfolio-overview-allocation');
+    const holdingRows = $('#investment-portfolio-overview-holding-rows');
+    const warnings = $('#investment-portfolio-overview-warnings');
+    const error = $('#investment-portfolio-overview-error');
+    summaries.replaceChildren();
+    allocation.replaceChildren();
+    holdingRows.replaceChildren();
+    warnings.replaceChildren();
+    error.hidden = true;
+    error.textContent = '';
+    const isPrivate = $('#workspace-label')?.textContent.includes('PRIVATE');
+    $('#investment-portfolio-overview-demo-note').hidden = Boolean(isPrivate);
+    if (!isPrivate) {
+        const note = document.createElement('p');
+        note.className = 'form-note';
+        note.textContent = 'Switch to the private workspace to view your portfolio overview. Sample data is never mixed into portfolio figures.';
+        summaries.append(note);
+        return;
+    }
+    try {
+        const date = $('#investment-portfolio-overview-as-of').value;
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('Select a valid portfolio as-of date.');
+        const [year, month, day] = date.split('-').map(Number);
+        const asOfDate = new Date(Date.UTC(year, month - 1, day, 23, 59, 59, 999));
+        if (asOfDate.getUTCFullYear() !== year || asOfDate.getUTCMonth() !== month - 1 || asOfDate.getUTCDate() !== day) {
+            throw new Error('Select a valid calendar date.');
+        }
+        const ledger = readLedgerCollections();
+        const cash = readCashCollections(ledger);
+        const positions = analyzeInvestmentPortfolio({ accounts: ledger.investmentAccounts,
+            instruments: ledger.investmentInstruments, transactions: ledger.investmentTransactions,
+            valuations: ledger.investmentValuations, asOfDate });
+        let performance = [];
+        let performanceError = null;
+        try {
+            performance = analyzeInvestmentPortfolioPerformance({
+                accounts: ledger.investmentAccounts, instruments: ledger.investmentInstruments,
+                transactions: ledger.investmentTransactions, valuations: ledger.investmentValuations,
+                ...cash, asOfDate, recordedAt: new Date(), performanceCalculator
+            });
+        } catch (performanceFailure) {
+            performanceError = performanceFailure instanceof Error ? performanceFailure.message : 'Portfolio XIRR could not be calculated.';
+        }
+        const overview = buildPortfolioOverview({ positions, instruments: ledger.investmentInstruments, performance, asOfDate });
+        if (performanceError) {
+            const warning = document.createElement('p');
+            warning.className = 'investment-reconciliation-error';
+            warning.textContent = 'Portfolio XIRR unavailable: ' + performanceError;
+            warnings.append(warning);
+        }
+        if (!overview.currencies.length) {
+            const note = document.createElement('p');
+            note.className = 'form-note';
+            note.textContent = 'No investment transactions are recorded on or before ' + date + '. Add accounts, instruments and transactions in the investment ledger below to see your portfolio overview.';
+            summaries.append(note);
+        }
+        for (const summary of overview.currencies) {
+            const card = document.createElement('article');
+            card.className = 'investment-portfolio-card';
+            const title = document.createElement('h4');
+            title.textContent = 'Portfolio totals · ' + summary.currency;
+            card.append(title);
+            addLine(card, 'Total portfolio value', summary.totalValue === null
+                ? 'Unavailable — see note below' : formatMoney(summary.totalValue, summary.currency));
+            addLine(card, 'Holdings market value', summary.marketValue === null
+                ? 'Unavailable — valuation missing' : formatMoney(summary.marketValue, summary.currency));
+            addLine(card, 'Reconciled cash', summary.cash.status === 'available'
+                ? formatMoney(summary.cash.balance, summary.currency) : 'Unavailable — ' + summary.cash.reason);
+            addLine(card, 'Open cost basis', formatMoney(summary.costBasis, summary.currency));
+            addLine(card, 'Unrealised P&L', summary.unrealizedGain === null
+                ? 'Unavailable — valuation missing' : formatMoney(summary.unrealizedGain, summary.currency));
+            addLine(card, 'Realised P&L', formatMoney(summary.realizedGain, summary.currency));
+            addLine(card, 'Income (dividends + interest)', formatMoney(summary.incomeTotal, summary.currency));
+            addLine(card, 'Fees + taxes recorded', formatMoney(summary.fees + summary.taxes, summary.currency));
+            addLine(card, 'Net gain', summary.netGain === null
+                ? 'Unavailable — valuation missing' : formatMoney(summary.netGain, summary.currency));
+            addLine(card, 'Annualised return (XIRR)', summary.performance.status === 'available'
+                ? formatPercent(summary.performance.xirr) : 'Unavailable — ' + summary.performance.reason);
+            const meta = document.createElement('p');
+            meta.className = 'form-note';
+            meta.textContent = summary.openPositionCount + ' open position' + (summary.openPositionCount === 1 ? '' : 's')
+                + ' · ' + summary.valuedOpenPositionCount + ' valued · '
+                + (summary.performance.status === 'available'
+                    ? summary.performance.cashFlowCount + ' dated investor cash flows'
+                    : 'XIRR needs reconciled cash and a complete terminal value');
+            card.append(meta);
+            summaries.append(card);
+            if (summary.totalValueReason) {
+                const warning = document.createElement('p');
+                warning.className = 'investment-reconciliation-warning';
+                warning.textContent = summary.currency + ': ' + summary.totalValueReason;
+                warnings.append(warning);
+            }
+            for (const holding of summary.unvaluedHoldings) {
+                const warning = document.createElement('p');
+                warning.className = 'investment-reconciliation-warning';
+                warning.textContent = holding.instrumentName + ' in ' + holding.accountName
+                    + ' (' + summary.currency + ') has an open quantity but no valuation on or before ' + date
+                    + '. Market value, unrealised P&L, allocation and total value are unavailable for this currency.';
+                warnings.append(warning);
+            }
+            renderAllocation(allocation, 'Allocation by instrument type', summary.allocationByType, summary.currency);
+            renderAllocation(allocation, 'Allocation by account', summary.allocationByAccount, summary.currency);
+            for (const holding of summary.topHoldings) {
+                const row = document.createElement('tr');
+                const addCell = (value, align = false) => {
+                    const cell = document.createElement('td');
+                    cell.textContent = value;
+                    if (align) cell.className = 'align-right';
+                    row.append(cell);
+                };
+                addCell(holding.instrumentName);
+                addCell(holding.accountName);
+                addCell(holding.instrumentType);
+                addCell(summary.currency);
+                addCell(new Intl.NumberFormat('en-IN', { maximumFractionDigits: 8 }).format(holding.quantity), true);
+                addCell(formatMoney(holding.marketValue, summary.currency), true);
+                addCell(holding.weightPercent === null ? '—' : holding.weightPercent.toFixed(1) + '%', true);
+                addCell(holding.unrealizedGain === null ? 'Unavailable' : formatMoney(holding.unrealizedGain, summary.currency), true);
+                addCell(holding.valuationAsOf
+                    ? new Date(holding.valuationAsOf).toLocaleDateString('en-IN', { timeZone: 'UTC' }) + ' · ' + (holding.valuationSource ?? '')
+                    : 'Missing');
+                holdingRows.append(row);
+            }
+            for (const holding of summary.unvaluedHoldings) {
+                const row = document.createElement('tr');
+                const addCell = (value, align = false) => {
+                    const cell = document.createElement('td');
+                    cell.textContent = value;
+                    if (align) cell.className = 'align-right';
+                    row.append(cell);
+                };
+                addCell(holding.instrumentName);
+                addCell(holding.accountName);
+                addCell('—');
+                addCell(summary.currency);
+                addCell('—', true);
+                addCell('Unavailable', true);
+                addCell('—', true);
+                addCell('Unavailable', true);
+                addCell('Missing');
+                holdingRows.append(row);
+            }
+        }
+        if (!holdingRows.childElementCount) {
+            const row = document.createElement('tr');
+            const cell = document.createElement('td');
+            cell.colSpan = 9;
+            cell.textContent = 'No open holdings at the selected as-of date.';
+            row.append(cell);
+            holdingRows.append(row);
+        }
+        if (!warnings.childElementCount) {
+            const note = document.createElement('p');
+            note.className = 'form-note';
+            note.textContent = 'No missing-valuation or performance exceptions were found for this as-of date.';
+            warnings.append(note);
+        }
+        latestOverview = overview;
+        $('#investment-portfolio-overview-export-csv').disabled = false;
+    } catch (failure) {
+        error.textContent = failure instanceof Error ? failure.message : 'Portfolio overview could not be completed.';
+        error.hidden = false;
+    }
+}
+
+function downloadOverviewCsv() {
+    if (!latestOverview || !$('#workspace-label')?.textContent.includes('PRIVATE')) return;
+    const content = portfolioOverviewToCsv(latestOverview);
+    const blob = new Blob([content], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = 'pfo-portfolio-overview-' + latestOverview.asOfDate.slice(0, 10) + '.csv';
+    anchor.hidden = true;
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function initializeInvestmentPortfolioOverviewView(performanceCalculator) {
+    if (!$('#investment-portfolio-overview')) return;
+    $('#investment-portfolio-overview-as-of').value = new Date().toISOString().slice(0, 10);
+    $('#investment-portfolio-overview-as-of').addEventListener('change', () => renderOverview(performanceCalculator));
+    $('#investment-portfolio-overview-export-csv').addEventListener('click', downloadOverviewCsv);
+    window.addEventListener('pfo:investment-updated', () => renderOverview(performanceCalculator));
+    window.addEventListener('pfo:workspace-updated', () => renderOverview(performanceCalculator));
+    renderOverview(performanceCalculator);
+}

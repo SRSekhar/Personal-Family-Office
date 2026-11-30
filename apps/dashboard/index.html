@@ -35,7 +35,8 @@
                 <a class="nav-item" href="#cash-flow"><span class="nav-icon">₹</span> Cash flow</a>
                 <a class="nav-item" href="#loan-calculator"><span class="nav-icon">↘</span> Loan calculator</a>
                 <a class="nav-item" href="#investment-performance"><span class="nav-icon">↗</span> Investment returns</a>
-                <a class="nav-item" href="#investment-ledger"><span class="nav-icon">▥</span> Investment portfolio</a>
+                <a class="nav-item" href="#investment-portfolio-overview"><span class="nav-icon">▦</span> Portfolio overview</a>
+                <a class="nav-item" href="#investment-ledger"><span class="nav-icon">▥</span> Investment ledger</a>
                 <a class="nav-item" href="#investment-exposure-workspace"><span class="nav-icon">◉</span> Look-through exposure</a>
                 <a class="nav-item" href="#investment-exposure-policy-workspace"><span class="nav-icon">⚑</span> Exposure limits</a>
                 <a class="nav-item" href="#investment-drawdown-calendar"><span class="nav-icon">↘</span> Portfolio drawdown</a>
@@ -773,6 +774,24 @@
                 <p class="empty-state" id="historical-snapshots-empty" hidden>No historical snapshots yet.</p>
             </section>
 
+            <section class="panel investment-portfolio-overview-panel" id="investment-portfolio-overview" aria-labelledby="investment-portfolio-overview-heading">
+                <div class="panel-header"><div><p class="eyebrow">PORTFOLIO OVERVIEW</p><h2 id="investment-portfolio-overview-heading">Portfolio overview</h2></div><span class="panel-tag">Local data · per currency</span></div>
+                <p class="investment-performance-intro">One view of what you own, what it is worth, what it earned, and how it is allocated — built only from your recorded investment ledger, cash ledger and manually recorded valuations. Holdings use FIFO cost basis; market values use recorded valuations only. Currencies are shown separately; no FX conversion is performed, no price is fetched or inferred, and nothing here is a forecast or recommendation.</p>
+                <p class="form-note">Deep dives live in the sections below: <a href="#investment-ledger">Investment ledger</a> for accounts, instruments and transactions, <a href="#investment-allocation-workspace">Allocation targets &amp; drift</a> for policy comparison, <a href="#investment-exposure-workspace">Look-through exposure</a> for classified exposure, <a href="#investment-drawdown-calendar">Portfolio drawdown</a> and <a href="#investment-period-comparison">Historical comparison</a> for past performance.</p>
+                <div class="investment-portfolio-heading"><div><h3>Holdings, cash, income &amp; performance</h3><p class="form-note">Figures that cannot be computed from real local data are shown as unavailable with the reason — never estimated.</p></div>
+                    <label class="field-label" for="investment-portfolio-overview-as-of">As-of date<input id="investment-portfolio-overview-as-of" type="date"></label>
+                    <div class="panel-header-actions" aria-label="Portfolio overview exports">
+                        <button class="button button-secondary button-small" id="investment-portfolio-overview-export-csv" type="button" disabled>Export overview CSV</button>
+                    </div></div>
+                <div class="notice" id="investment-portfolio-overview-demo-note"><span class="notice-icon">✳</span><div><strong>Private workspace only</strong><p>Portfolio figures use only your saved private investment ledger. Sample data is never mixed in.</p></div></div>
+                <p class="validation-message" id="investment-portfolio-overview-error" role="alert" hidden></p>
+                <div id="investment-portfolio-overview-summaries" class="investment-portfolio-summaries" aria-live="polite"></div>
+                <div id="investment-portfolio-overview-allocation" class="portfolio-overview-allocation" aria-live="polite"></div>
+                <h4>Holdings by market value</h4>
+                <div class="table-wrap"><table><thead><tr><th>Instrument</th><th>Account</th><th>Type</th><th>Currency</th><th class="align-right">Quantity</th><th class="align-right">Market value</th><th class="align-right">Weight</th><th class="align-right">Unrealised P&amp;L</th><th>Valuation</th></tr></thead><tbody id="investment-portfolio-overview-holding-rows"></tbody></table></div>
+                <div id="investment-portfolio-overview-warnings" class="investment-reconciliation-warnings" aria-live="polite"></div>
+                <p class="form-note">Net gain combines realised and unrealised price gains, dividends and interest, less recorded fees and taxes. It is not XIRR or a tax calculation. XIRR is the annualised money-weighted return from explicit investor cash flows and a complete terminal value (reconciled cash plus valued holdings); when cash cannot be reconciled or a holding lacks a valuation, XIRR stays unavailable. Total portfolio value is holdings market value plus reconciled cash, shown only when both are known.</p>
+            </section>
             <section class="panel" id="investment-ledger" aria-labelledby="investment-ledger-heading">
                 <div class="section-heading"><div><p class="eyebrow">PORTFOLIO MANAGEMENT</p><h2 id="investment-ledger-heading">Investment ledger</h2><p class="form-note">Track investment accounts, instruments, transactions and manually recorded valuations. Ledger entries are append-only; correct mistakes with an offsetting event.</p></div></div>
                 <div class="notice" id="investment-ledger-demo-note"><span class="notice-icon">✳</span><div><strong>Private workspace only</strong><p>Switch to your private workspace to add or view saved investment records. Sample data is never mixed into your ledger.</p></div></div>

@@ -21,3 +21,13 @@ export type {
 
 export { createFireScenarioReport, renderFireScenarioReportHtml } from './FireScenarioReport.js';
 export type { FireScenarioReportAssumptions, FireScenarioReportData, FireScenarioReportInput, FireScenarioReportResult, FireScenarioReportScenarioInput } from './FireScenarioReport.js';
+
+export {
+    createInvestmentLedgerDuplicateReport,
+    renderInvestmentLedgerDuplicateReportHtml
+} from './InvestmentLedgerDuplicateReport.js';
+export type {
+    InvestmentLedgerDuplicateReportData,
+    InvestmentLedgerDuplicateReportGroup,
+    InvestmentLedgerDuplicateReportInput
+} from './InvestmentLedgerDuplicateReport.js';

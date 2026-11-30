@@ -45,6 +45,17 @@ node apps/cli/dist/index.js create --format dashboard-backup --input $backup --a
 
 The dashboard backup's `exportedAt` field records when the file was exported, not when the financial values were valid. Therefore `--as-of` is required and must be the valuation date you intend the report to describe. Dashboard records are mapped to generic `Other` asset/liability types, while their original categories are retained for reporting. No inference, currency conversion, or network lookup occurs.
 
+## Check a transaction import for duplicates
+
+Before importing investment transactions into the ledger, check the batch for duplicates:
+
+```powershell
+New-Item -ItemType Directory -Force reports
+node apps/cli/dist/index.js check-duplicates --input apps/cli/examples/sample-transactions.json --output reports/sample-duplicates.html --generated-at 2026-11-30T03:15:00.000Z --force
+```
+
+The input is a versioned envelope (`schemaVersion` 1) with a `sourceName` and an array of investment transactions in the same shape as `InvestmentTransaction` (signed cash amounts, canonical UTC timestamps, trade quantity/unit price that reconciles to the cash amount). The command writes a self-contained duplicate report and exits `0` when clean, `1` when any duplicate group is found, so an import can be gated on it. A repeated ledger id or a repeated external reference within one account is a hard duplicate; identical business fields under different ids with no shared reference is reported as suspected and needs human review — the report never silently counts a duplicate twice. See `docs/architecture/IPM-08-LEDGER-INTEGRITY.md` for the full contract.
+
 ## Input contract (schema version 1)
 
 - `schemaVersion` must be `1`.

@@ -28,6 +28,7 @@ export * from './investments/InvestmentAccountType.js';
 export * from './investments/InvestmentInstrument.js';
 export * from './investments/InvestmentTransaction.js';
 export * from './investments/InvestmentTransactionType.js';
+export * from './investments/InvestmentLedger.js';
 
 export * from './properties/Property.js';
 export * from './properties/PropertyType.js';

@@ -1,0 +1,673 @@
+import type { BacktestBarObservation, BacktestDataset, IsoTimestamp } from './contracts.js';
+import { validateBacktestDataset } from './validation.js';
+
+/**
+ * Hardening layer for imported historical datasets (IPM-08 market-data
+ * validation).
+ *
+ * This module is a *reporting* layer, not a repair layer. It inspects a
+ * `BacktestDataset` and returns a `MarketDataValidationReport` listing
+ * every defect it can evidence. It never synthesizes a missing price or
+ * session, never carries a close forward, never interpolates, and never
+ * returns a "fixed" dataset — there is no function here that produces
+ * bars. A gap is reported with an explicit reason and the caller decides
+ * what to do with the dataset (reject it, re-import it, or exclude the
+ * affected sessions from a run); the decision is never made silently
+ * inside this module.
+ *
+ * The strict throwing validators in `./validation.ts` are reused
+ * read-only: `validateBacktestDataset()` is called inside a try/catch
+ * and a failure is recorded as a single `contract-violation` defect.
+ * That file is not edited or re-implemented here. The checks below are
+ * the granular, per-defect-class diagnostics the throwing validator
+ * collapses into its first failure: a report can therefore list a
+ * duplicate session, a missing session, an invalid OHLC relationship
+ * and a future-dated bar in one pass instead of stopping at the first.
+ *
+ * The expected session schedule is the authority for completeness. It
+ * comes from the dataset's own explicit `coverage.expectedBarEndAt`
+ * (which itself must come from a reviewed calendar); weekdays, exchange
+ * holidays and missing sessions are never inferred. A session that is
+ * expected but has no bar is a `missing-session` defect; a bar whose
+ * end is not on the expected schedule is an `unexpected-session`
+ * defect.
+ *
+ * Severity: `error` defects make `report.valid` false. `warning`
+ * defects record a limitation that does not by itself reject the
+ * dataset (for example a `partial` coverage status, or a missing
+ * `availableAt` on a dataset whose point-in-time status is not
+ * `per-observation`). A missing session is an error when the dataset
+ * claims `complete` coverage and a warning otherwise — the claim, not
+ * the gap alone, decides the severity.
+ *
+ * The reference time for future-dated checks defaults to the current
+ * wall-clock time. Callers that need a deterministic report (tests,
+ * replays, audits) must pass an explicit `asOf`; the default is a
+ * convenience for interactive use, not a knowledge-time claim.
+ */
+
+export type MarketDataDefectCode =
+    | 'malformed-dataset'
+    | 'contract-violation'
+    | 'duplicate-session'
+    | 'missing-session'
+    | 'unexpected-session'
+    | 'invalid-ohlc'
+    | 'invalid-bar-window'
+    | 'invalid-volume'
+    | 'instrument-mismatch'
+    | 'currency-mismatch'
+    | 'interval-mismatch'
+    | 'adjustment-basis-mismatch'
+    | 'timezone-mismatch'
+    | 'future-dated-data'
+    | 'incomplete-coverage'
+    | 'unsorted-bars'
+    | 'bar-outside-coverage'
+    | 'missing-availability'
+    | 'availability-before-bar-end'
+    | 'recorded-before-available'
+    | 'recorded-after-dataset'
+    | 'empty-dataset'
+    | 'invalid-coverage-window'
+    | 'invalid-expected-schedule'
+    | 'cross-dataset-mismatch';
+
+export type MarketDataDefectSeverity = 'error' | 'warning';
+
+export interface MarketDataDefect {
+    readonly code: MarketDataDefectCode;
+    readonly severity: MarketDataDefectSeverity;
+    /** Human-readable reason. No defect is ever reported without one. */
+    readonly message: string;
+    readonly instrumentId?: string;
+    readonly barStartAt?: IsoTimestamp;
+    readonly barEndAt?: IsoTimestamp;
+    /** Expected session end the defect concerns, for missing/duplicate sessions. */
+    readonly expectedSessionEndAt?: IsoTimestamp;
+    readonly detail?: string;
+}
+
+export interface MarketDataValidationOptions {
+    /**
+     * Reference time for future-dated checks. Must be a canonical UTC
+     * ISO-8601 timestamp when supplied; defaults to now.
+     */
+    readonly asOf?: IsoTimestamp;
+}
+
+export interface MarketDataValidationReport {
+    readonly datasetId: string;
+    readonly instrumentId: string;
+    /** True when the report contains no `error` defect. Warnings do not affect it. */
+    readonly valid: boolean;
+    readonly checkedAt: IsoTimestamp;
+    readonly expectedSessionCount: number;
+    readonly observedSessionCount: number;
+    /** Expected session ends with no observed bar, in schedule order. */
+    readonly missingSessions: readonly IsoTimestamp[];
+    /** Session ends observed more than once. */
+    readonly duplicateSessions: readonly IsoTimestamp[];
+    /** Observed bar ends that are not on the expected schedule. */
+    readonly unexpectedSessions: readonly IsoTimestamp[];
+    readonly defects: readonly MarketDataDefect[];
+    /** One-line human summary; always states that nothing was synthesized. */
+    readonly summary: string;
+}
+
+export interface CrossDatasetValidationReport {
+    readonly valid: boolean;
+    readonly defects: readonly MarketDataDefect[];
+    readonly summary: string;
+}
+
+function isCanonicalTimestamp(value: unknown): value is string {
+    return typeof value === 'string'
+        && Number.isFinite(Date.parse(value))
+        && new Date(value).toISOString() === value;
+}
+
+function defect(
+    code: MarketDataDefectCode,
+    severity: MarketDataDefectSeverity,
+    message: string,
+    extra?: Omit<MarketDataDefect, 'code' | 'severity' | 'message'>
+): MarketDataDefect {
+    return { code, severity, message, ...extra };
+}
+
+function resolveAsOf(options: MarketDataValidationOptions | undefined): string {
+    if (options?.asOf === undefined) {
+        return new Date().toISOString();
+    }
+    if (!isCanonicalTimestamp(options.asOf)) {
+        throw new RangeError('Market-data validation asOf must be a canonical UTC ISO-8601 timestamp.');
+    }
+    return options.asOf;
+}
+
+/**
+ * Validates one imported historical dataset and reports every defect
+ * found. Never throws for defective data — defects are returned in the
+ * report. It throws only for a malformed `options.asOf`. It never
+ * synthesizes, fills or alters any price or session.
+ */
+export function validateHistoricalDataset(
+    dataset: BacktestDataset,
+    options?: MarketDataValidationOptions
+): MarketDataValidationReport {
+    const asOf = resolveAsOf(options);
+    const defects: MarketDataDefect[] = [];
+
+    const record = dataset as unknown;
+    if (record === null || typeof record !== 'object') {
+        const reportDefects = [defect(
+            'malformed-dataset',
+            'error',
+            'Historical dataset is not an object; it cannot be validated and no data was synthesized.'
+        )];
+        return {
+            datasetId: 'unknown',
+            instrumentId: 'unknown',
+            valid: false,
+            checkedAt: asOf,
+            expectedSessionCount: 0,
+            observedSessionCount: 0,
+            missingSessions: [],
+            duplicateSessions: [],
+            unexpectedSessions: [],
+            defects: reportDefects,
+            summary: 'Dataset unknown: malformed dataset (1 error). No prices or sessions were synthesized.'
+        };
+    }
+    const candidate = record as Partial<BacktestDataset>;
+    const datasetId = typeof candidate.id === 'string' && candidate.id !== '' ? candidate.id : 'unknown';
+    const instrumentId = typeof candidate.instrument?.instrumentId === 'string' && candidate.instrument.instrumentId !== ''
+        ? candidate.instrument.instrumentId
+        : 'unknown';
+
+    // Reuse the strict contract validator read-only. Its first failure
+    // is recorded as one defect; the granular checks below still run
+    // so the report names each defect class separately.
+    try {
+        validateBacktestDataset(dataset);
+    } catch (error) {
+        defects.push(defect(
+            'contract-violation',
+            'error',
+            'Dataset fails the backtesting contract validation: '
+                + (error instanceof Error ? error.message : 'unknown validation failure.'),
+            { instrumentId }
+        ));
+    }
+
+    const rawBars: unknown = candidate.bars;
+    const bars = Array.isArray(rawBars) ? (rawBars as BacktestBarObservation[]) : undefined;
+    if (bars === undefined) {
+        defects.push(defect(
+            'malformed-dataset',
+            'error',
+            'Dataset bars are not an array; no sessions could be checked and none were synthesized.',
+            { instrumentId }
+        ));
+    } else if (bars.length === 0) {
+        defects.push(defect(
+            'empty-dataset',
+            'error',
+            'Dataset contains no bars; an empty dataset has no usable coverage.',
+            { instrumentId }
+        ));
+    }
+
+    const coverage = candidate.coverage;
+    const rawExpected: unknown = coverage !== undefined ? coverage.expectedBarEndAt : undefined;
+    const expectedRaw = Array.isArray(rawExpected) ? (rawExpected as string[]) : undefined;
+    const expected: string[] = [];
+    if (expectedRaw === undefined) {
+        defects.push(defect(
+            'invalid-expected-schedule',
+            'error',
+            'Dataset has no explicit expected bar schedule; completeness cannot be checked and no schedule was inferred.',
+            { instrumentId }
+        ));
+    } else {
+        for (let index = 0; index < expectedRaw.length; index += 1) {
+            const timestamp = expectedRaw[index];
+            if (!isCanonicalTimestamp(timestamp)) {
+                defects.push(defect(
+                    'invalid-expected-schedule',
+                    'error',
+                    `Expected session ${String(index)} is not a canonical UTC ISO-8601 timestamp.`,
+                    { instrumentId }
+                ));
+                continue;
+            }
+            const previous = index > 0 ? expectedRaw[index - 1] : undefined;
+            if (previous !== undefined && isCanonicalTimestamp(previous) && timestamp <= previous) {
+                defects.push(defect(
+                    'invalid-expected-schedule',
+                    'error',
+                    `Expected sessions must be strictly increasing; ${timestamp} does not follow ${previous}.`,
+                    { instrumentId, expectedSessionEndAt: timestamp }
+                ));
+            }
+            if (coverage !== undefined && isCanonicalTimestamp(coverage.startAt) && isCanonicalTimestamp(coverage.endAt)
+                && (timestamp < coverage.startAt || timestamp > coverage.endAt)) {
+                defects.push(defect(
+                    'invalid-expected-schedule',
+                    'error',
+                    `Expected session ${timestamp} falls outside the dataset coverage window.`,
+                    { instrumentId, expectedSessionEndAt: timestamp }
+                ));
+            }
+            expected.push(timestamp);
+        }
+        if (expectedRaw.length === 0) {
+            defects.push(defect(
+                'invalid-expected-schedule',
+                'error',
+                'Expected bar schedule is empty; completeness cannot be checked and no schedule was inferred.',
+                { instrumentId }
+            ));
+        }
+        if (new Set(expectedRaw).size !== expectedRaw.length) {
+            defects.push(defect(
+                'invalid-expected-schedule',
+                'error',
+                'Expected bar schedule contains duplicate session ends.',
+                { instrumentId }
+            ));
+        }
+    }
+
+    if (coverage !== undefined) {
+        if (!isCanonicalTimestamp(coverage.startAt) || !isCanonicalTimestamp(coverage.endAt)) {
+            defects.push(defect(
+                'invalid-coverage-window',
+                'error',
+                'Dataset coverage startAt/endAt must be canonical UTC ISO-8601 timestamps.',
+                { instrumentId }
+            ));
+        } else if (coverage.endAt <= coverage.startAt) {
+            defects.push(defect(
+                'invalid-coverage-window',
+                'error',
+                `Dataset coverage endAt (${coverage.endAt}) must be later than startAt (${coverage.startAt}).`,
+                { instrumentId }
+            ));
+        }
+        if (coverage.endAt > asOf) {
+            defects.push(defect(
+                'future-dated-data',
+                'warning',
+                `Dataset coverage ends at ${coverage.endAt}, after the reference time ${asOf}; coverage beyond the reference time is not yet observable.`,
+                { instrumentId }
+            ));
+        }
+        if (coverage.status !== 'complete') {
+            defects.push(defect(
+                'incomplete-coverage',
+                'warning',
+                `Dataset coverage status is '${coverage.status}', not 'complete'; the dataset does not claim full coverage of its window.`,
+                { instrumentId }
+            ));
+        }
+    } else {
+        defects.push(defect(
+            'invalid-coverage-window',
+            'error',
+            'Dataset has no coverage window.',
+            { instrumentId }
+        ));
+    }
+
+    if (typeof candidate.recordedAt === 'string' && isCanonicalTimestamp(candidate.recordedAt) && candidate.recordedAt > asOf) {
+        defects.push(defect(
+            'future-dated-data',
+            'error',
+            `Dataset recordedAt (${candidate.recordedAt}) is after the reference time ${asOf}; future-dated data is rejected, never accepted as current.`,
+            { instrumentId }
+        ));
+    }
+
+    const observedEndAt = new Set<string>();
+    const duplicateSessions: string[] = [];
+    const unexpectedSessions: string[] = [];
+    const seenEndAtCounts = new Map<string, number>();
+    const seenBarKeys = new Set<string>();
+    let previousStartAt: string | undefined;
+
+    for (const bar of bars ?? []) {
+        const barInstrumentId = typeof bar.instrumentId === 'string' ? bar.instrumentId : 'unknown';
+        const barExtra = {
+            instrumentId: barInstrumentId,
+            ...(isCanonicalTimestamp(bar.startAt) ? { barStartAt: bar.startAt } : {}),
+            ...(isCanonicalTimestamp(bar.endAt) ? { barEndAt: bar.endAt } : {})
+        };
+
+        if (isCanonicalTimestamp(bar.endAt)) {
+            const count = (seenEndAtCounts.get(bar.endAt) ?? 0) + 1;
+            seenEndAtCounts.set(bar.endAt, count);
+            if (count === 2) {
+                duplicateSessions.push(bar.endAt);
+                defects.push(defect(
+                    'duplicate-session',
+                    'error',
+                    `Session ending ${bar.endAt} is observed more than once; duplicates are reported, never deduplicated by choosing first or last.`,
+                    { ...barExtra, expectedSessionEndAt: bar.endAt }
+                ));
+            }
+            // A third or later repeat of the same session adds no
+            // further defect: one defect per duplicated session.
+            observedEndAt.add(bar.endAt);
+            if (expected.length > 0 && !expected.includes(bar.endAt)) {
+                unexpectedSessions.push(bar.endAt);
+                defects.push(defect(
+                    'unexpected-session',
+                    'error',
+                    `Observed bar ending ${bar.endAt} is not on the expected session schedule; it was not relabelled to fit the schedule.`,
+                    barExtra
+                ));
+            }
+        }
+
+        const barKey = JSON.stringify([bar.instrumentId, bar.interval, bar.startAt]);
+        if (seenBarKeys.has(barKey)) {
+            defects.push(defect(
+                'duplicate-session',
+                'error',
+                `Duplicate instrument/interval/bar-start observation for ${bar.instrumentId} starting ${bar.startAt}; duplicates are reported, never silently deduplicated.`,
+                barExtra
+            ));
+        }
+        seenBarKeys.add(barKey);
+
+        if (previousStartAt !== undefined && isCanonicalTimestamp(bar.startAt) && bar.startAt <= previousStartAt) {
+            defects.push(defect(
+                'unsorted-bars',
+                'error',
+                `Bars must be strictly ordered by startAt; bar starting ${bar.startAt} does not follow ${previousStartAt}.`,
+                barExtra
+            ));
+        }
+        if (isCanonicalTimestamp(bar.startAt)) {
+            previousStartAt = bar.startAt;
+        }
+
+        // OHLC relationships (DATA-004): every price positive and
+        // finite, high >= each of open/close/low, low <= each of
+        // open/close/high, high >= low.
+        const prices: ReadonlyArray<readonly [string, number]> = [
+            ['open', bar.open], ['high', bar.high], ['low', bar.low], ['close', bar.close]
+        ];
+        let priceInvalid = false;
+        for (const [name, value] of prices) {
+            if (!Number.isFinite(value) || value <= 0) {
+                defects.push(defect(
+                    'invalid-ohlc',
+                    'error',
+                    `Bar ${name} must be a positive finite price; got ${String(value)}.`,
+                    barExtra
+                ));
+                priceInvalid = true;
+            }
+        }
+        if (!priceInvalid) {
+            if (bar.high < Math.max(bar.open, bar.close, bar.low)
+                || bar.low > Math.min(bar.open, bar.close, bar.high)
+                || bar.high < bar.low) {
+                defects.push(defect(
+                    'invalid-ohlc',
+                    'error',
+                    `Bar OHLC values are impossible: open ${String(bar.open)}, high ${String(bar.high)}, low ${String(bar.low)}, close ${String(bar.close)} (high must be >= open/close/low and low <= open/close/high).`,
+                    barExtra
+                ));
+            }
+        }
+        if (isCanonicalTimestamp(bar.startAt) && isCanonicalTimestamp(bar.endAt) && bar.endAt <= bar.startAt) {
+            defects.push(defect(
+                'invalid-bar-window',
+                'error',
+                `Bar endAt (${bar.endAt}) must be later than startAt (${bar.startAt}).`,
+                barExtra
+            ));
+        }
+        if (bar.volume !== undefined && (!Number.isFinite(bar.volume) || bar.volume < 0)) {
+            defects.push(defect(
+                'invalid-volume',
+                'error',
+                `Bar volume must be a non-negative finite number when supplied; got ${String(bar.volume)}.`,
+                barExtra
+            ));
+        }
+
+        // Instrument / currency / interval / adjustment / timezone
+        // mismatch: every bar must match its dataset.
+        if (candidate.instrument !== undefined) {
+            if (bar.instrumentId !== candidate.instrument.instrumentId) {
+                defects.push(defect(
+                    'instrument-mismatch',
+                    'error',
+                    `Bar instrument ${bar.instrumentId} does not match dataset instrument ${candidate.instrument.instrumentId}; bars from another instrument are never merged into this dataset.`,
+                    barExtra
+                ));
+            }
+            if (bar.currency !== candidate.instrument.currency) {
+                defects.push(defect(
+                    'currency-mismatch',
+                    'error',
+                    `Bar currency ${bar.currency} does not match dataset instrument currency ${candidate.instrument.currency}; mixed currencies are never converted or relabelled.`,
+                    barExtra
+                ));
+            }
+        }
+        if (candidate.interval !== undefined && bar.interval !== candidate.interval) {
+            defects.push(defect(
+                'interval-mismatch',
+                'error',
+                `Bar interval ${bar.interval} does not match dataset interval ${candidate.interval}.`,
+                barExtra
+            ));
+        }
+        if (candidate.adjustmentBasis !== undefined && bar.adjustmentBasis !== candidate.adjustmentBasis) {
+            defects.push(defect(
+                'adjustment-basis-mismatch',
+                'error',
+                `Bar adjustment basis ${bar.adjustmentBasis} does not match dataset adjustment basis ${candidate.adjustmentBasis}.`,
+                barExtra
+            ));
+        }
+        if (candidate.marketTimeZone !== undefined && bar.marketTimeZone !== candidate.marketTimeZone) {
+            defects.push(defect(
+                'timezone-mismatch',
+                'error',
+                `Bar market timezone ${bar.marketTimeZone} does not match dataset timezone ${candidate.marketTimeZone}.`,
+                barExtra
+            ));
+        }
+
+        // Future-dated observations: any bar timestamp after the
+        // reference time is future-dated data, never current data.
+        for (const [label, value] of [
+            ['startAt', bar.startAt], ['endAt', bar.endAt],
+            ['availableAt', bar.availableAt], ['recordedAt', bar.recordedAt]
+        ] as const) {
+            if (value !== undefined && isCanonicalTimestamp(value) && value > asOf) {
+                defects.push(defect(
+                    'future-dated-data',
+                    'error',
+                    `Bar ${label} (${value}) is after the reference time ${asOf}; future-dated observations are reported, never treated as known.`,
+                    barExtra
+                ));
+            }
+        }
+
+        // Coverage: bars outside the declared window.
+        if (coverage !== undefined && isCanonicalTimestamp(bar.endAt)
+            && isCanonicalTimestamp(coverage.startAt) && isCanonicalTimestamp(coverage.endAt)
+            && (bar.endAt < coverage.startAt || bar.endAt > coverage.endAt)) {
+            defects.push(defect(
+                'bar-outside-coverage',
+                'error',
+                `Bar ending ${bar.endAt} is outside dataset coverage ${coverage.startAt} to ${coverage.endAt}.`,
+                barExtra
+            ));
+        }
+
+        // Point-in-time availability: never substituted. A missing
+        // availableAt is an error for per-observation datasets and a
+        // warning otherwise; availability before the bar ends, or a
+        // recording before availability, is always an error.
+        if (bar.availableAt === undefined) {
+            const severity: MarketDataDefectSeverity = candidate.source?.pointInTimeStatus === 'per-observation' ? 'error' : 'warning';
+            defects.push(defect(
+                'missing-availability',
+                severity,
+                'Bar has no availableAt timestamp; availability is retained as unknown and never substituted with bar end, retrieval or import time.',
+                barExtra
+            ));
+        } else if (isCanonicalTimestamp(bar.availableAt) && isCanonicalTimestamp(bar.endAt) && bar.availableAt < bar.endAt) {
+            defects.push(defect(
+                'availability-before-bar-end',
+                'error',
+                `Bar availableAt (${bar.availableAt}) precedes the completed bar end (${bar.endAt}); availability cannot precede the bar it describes.`,
+                barExtra
+            ));
+        }
+        if (bar.availableAt !== undefined && isCanonicalTimestamp(bar.availableAt)
+            && isCanonicalTimestamp(bar.recordedAt) && bar.availableAt > bar.recordedAt) {
+            defects.push(defect(
+                'recorded-before-available',
+                'error',
+                `Bar recordedAt (${bar.recordedAt}) precedes its evidenced availableAt (${bar.availableAt}); a bar cannot be imported before it was knowable.`,
+                barExtra
+            ));
+        }
+        if (isCanonicalTimestamp(bar.recordedAt) && isCanonicalTimestamp(candidate.recordedAt)
+            && bar.recordedAt > candidate.recordedAt) {
+            defects.push(defect(
+                'recorded-after-dataset',
+                'error',
+                `Bar recordedAt (${bar.recordedAt}) is after its containing dataset recordedAt (${candidate.recordedAt}).`,
+                barExtra
+            ));
+        }
+    }
+
+    // Missing sessions: expected ends with no observed bar. The
+    // schedule is the authority; nothing is inferred to fill them.
+    const missingSessions = expected.filter((timestamp) => !observedEndAt.has(timestamp));
+    const missingSeverity: MarketDataDefectSeverity = coverage?.status === 'complete' ? 'error' : 'warning';
+    for (const timestamp of missingSessions) {
+        defects.push(defect(
+            'missing-session',
+            missingSeverity,
+            `Expected session ending ${timestamp} has no observed bar; the gap is reported with this reason and no price or session was synthesized to fill it.`,
+            { instrumentId, expectedSessionEndAt: timestamp }
+        ));
+    }
+    if (coverage?.status === 'complete' && bars !== undefined && expected.length > 0 && bars.length !== expected.length) {
+        defects.push(defect(
+            'incomplete-coverage',
+            'error',
+            `Dataset claims complete coverage but observes ${String(bars.length)} bar(s) for ${String(expected.length)} expected session(s); ${String(missingSessions.length)} session(s) are missing and ${String(unexpectedSessions.length)} unexpected.`,
+            { instrumentId }
+        ));
+    }
+
+    const errorCount = defects.filter((item) => item.severity === 'error').length;
+    const warningCount = defects.length - errorCount;
+    return {
+        datasetId,
+        instrumentId,
+        valid: errorCount === 0,
+        checkedAt: asOf,
+        expectedSessionCount: expected.length,
+        observedSessionCount: observedEndAt.size,
+        missingSessions,
+        duplicateSessions,
+        unexpectedSessions,
+        defects,
+        summary: `Dataset ${datasetId}: ${String(expected.length)} expected session(s), ${String(observedEndAt.size)} observed, `
+            + `${String(missingSessions.length)} missing, ${String(duplicateSessions.length)} duplicated, `
+            + `${String(errorCount)} error(s), ${String(warningCount)} warning(s). `
+            + 'No prices or sessions were synthesized.'
+    };
+}
+
+/**
+ * Cross-dataset consistency for a set of datasets that are to be used
+ * together (for example the datasets selected for one run). Mixed
+ * currency, interval, market timezone or adjustment basis across the
+ * set, and duplicate dataset ids, are reported — never reconciled by
+ * conversion or relabelling. This is a reporting check only; it does
+ * not merge, fill or alter any dataset.
+ */
+export function validateDatasetSetConsistency(
+    datasets: readonly BacktestDataset[]
+): CrossDatasetValidationReport {
+    const defects: MarketDataDefect[] = [];
+    const rawDatasets: unknown = datasets;
+    if (!Array.isArray(rawDatasets)) {
+        return {
+            valid: false,
+            defects: [defect('malformed-dataset', 'error', 'Dataset set is not an array.')],
+            summary: 'Dataset set is malformed (1 error). No prices or sessions were synthesized.'
+        };
+    }
+    const ids = new Set<string>();
+    for (const dataset of datasets) {
+        if (ids.has(dataset.id)) {
+            defects.push(defect(
+                'cross-dataset-mismatch',
+                'error',
+                `Duplicate dataset id ${dataset.id} in the set; dataset identity must be unique.`,
+                { instrumentId: dataset.instrument.instrumentId }
+            ));
+        }
+        ids.add(dataset.id);
+    }
+    const first = datasets[0];
+    if (first !== undefined) {
+        for (const dataset of datasets.slice(1)) {
+            if (dataset.instrument.currency !== first.instrument.currency) {
+                defects.push(defect(
+                    'currency-mismatch',
+                    'error',
+                    `Dataset ${dataset.id} uses currency ${dataset.instrument.currency} but dataset ${first.id} uses ${first.instrument.currency}; mixed currencies are never converted.`,
+                    { instrumentId: dataset.instrument.instrumentId }
+                ));
+            }
+            if (dataset.interval !== first.interval) {
+                defects.push(defect(
+                    'cross-dataset-mismatch',
+                    'error',
+                    `Dataset ${dataset.id} uses interval ${dataset.interval} but dataset ${first.id} uses ${first.interval}; mixed intervals are never reconciled.`,
+                    { instrumentId: dataset.instrument.instrumentId }
+                ));
+            }
+            if (dataset.marketTimeZone !== first.marketTimeZone) {
+                defects.push(defect(
+                    'cross-dataset-mismatch',
+                    'error',
+                    `Dataset ${dataset.id} uses market timezone ${dataset.marketTimeZone} but dataset ${first.id} uses ${first.marketTimeZone}.`,
+                    { instrumentId: dataset.instrument.instrumentId }
+                ));
+            }
+            if (dataset.adjustmentBasis !== first.adjustmentBasis) {
+                defects.push(defect(
+                    'cross-dataset-mismatch',
+                    'error',
+                    `Dataset ${dataset.id} uses adjustment basis ${dataset.adjustmentBasis} but dataset ${first.id} uses ${first.adjustmentBasis}.`,
+                    { instrumentId: dataset.instrument.instrumentId }
+                ));
+            }
+        }
+    }
+    const errorCount = defects.filter((item) => item.severity === 'error').length;
+    return {
+        valid: errorCount === 0,
+        defects,
+        summary: `Dataset set of ${String(datasets.length)} dataset(s): ${String(errorCount)} error(s). No prices or sessions were synthesized.`
+    };
+}
