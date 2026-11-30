@@ -87,3 +87,12 @@ export type {
     InvestmentDrawdownObservationKind,
     InvestmentDrawdownPoint
 } from './InvestmentDrawdownMath.js';
+
+export {
+    RETURN_SERIES_RISK_METHODOLOGY,
+    analyzeReturnSeriesRiskMath,
+    annualRateToDailyRate,
+    calculateTurnoverRatio,
+    sampleStandardDeviation
+} from './RiskAdjustedMetrics.js';
+export type { ReturnSeriesRiskMathInput, ReturnSeriesRiskMathResult } from './RiskAdjustedMetrics.js';

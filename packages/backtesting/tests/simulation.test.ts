@@ -10,6 +10,7 @@ import type {
     BacktestUniverseMembership
 } from '../src/contracts.js';
 import type { SimulationOrderIntent, SimulationRunResult, SimulationStrategy } from '../src/simulation.js';
+import type { SimulationQuantityPolicies } from '../src/quantity-policies.js';
 import { runSimulation } from '../src/simulation.js';
 
 // Synthetic fixtures only; no live market data is used anywhere here.
@@ -205,6 +206,7 @@ function run(overrides: {
     decisionTimes?: readonly string[];
     strategy?: SimulationStrategy;
     assumptions?: typeof zeroAssumptions | Record<string, unknown>;
+    quantityPolicies?: SimulationQuantityPolicies;
 } = {}): SimulationRunResult {
     return runSimulation({
         configuration: overrides.config ?? configuration(),
@@ -215,7 +217,8 @@ function run(overrides: {
         },
         decisionTimes: overrides.decisionTimes ?? [DEC1, DEC2, DEC3, DEC4],
         strategy: overrides.strategy ?? scriptedStrategy({}),
-        executionAssumptions: (overrides.assumptions ?? zeroAssumptions) as never
+        executionAssumptions: (overrides.assumptions ?? zeroAssumptions) as never,
+        quantityPolicies: overrides.quantityPolicies
     });
 }
 
@@ -576,14 +579,16 @@ describe('historical simulation engine, next-bar-open execution (TIME-005/TIME-0
         expect(result.decisions[1]?.cashMinorUnits).toBe(1_000_000);
     });
 
-    it('(12) records the corporate-action limitation and rejects total-return-adjusted prices', () => {
+    it('(12) records the enforced corporate-action limitation and rejects total-return-adjusted prices', () => {
         const result = run({
             strategy: scriptedStrategy({ [DEC1]: [{ instrumentId: 'instrument-1', side: 'buy', quantity: 1 }] })
         });
-        expect(result.corporateActionLimitation).toMatch(/corporate actions are NOT supported/i);
-        expect(result.corporateActionLimitation).toMatch(/no corporate-action event evidence/i);
+        expect(result.corporateActionLimitation).toMatch(/corporate actions are enforced from supplied evidence/i);
+        expect(result.corporateActionLimitation).toMatch(/absence of evidence is not evidence that no action occurred/i);
+        expect(result.corporateActionLimitation).toMatch(/no policy adjusts a price/i);
         expect(result.corporateActionPolicy).toBe('reject-any-action');
-        expect(result.limitations.join(' ')).toMatch(/corporate actions are NOT supported/i);
+        expect(result.corporateActionEvents).toEqual([]);
+        expect(result.limitations.join(' ')).toMatch(/corporate actions are enforced from supplied evidence/i);
         expect(result.limitations.join(' ')).toMatch(/next eligible trading session/i);
 
         const totalReturn = dataset({ adjustmentBasis: 'total-return-adjusted', bars: dataset().bars.map((item) => ({ ...item, adjustmentBasis: 'total-return-adjusted' as const })) });
@@ -596,7 +601,8 @@ describe('historical simulation engine, next-bar-open execution (TIME-005/TIME-0
         });
         expect(splitAdjusted.decisions[0]?.orders[0]?.status).toBe('filled');
         expect(splitAdjusted.decisions[0]?.orders[0]?.executionAt).toBe(OPEN2);
-        expect(splitAdjusted.corporateActionLimitation).toMatch(/NOT supported/i);
+        expect(splitAdjusted.corporateActionLimitation).toMatch(/enforced from supplied evidence/i);
+        expect(splitAdjusted.corporateActionLimitation).not.toMatch(/NOT supported/i);
     });
 
     it('(13) produces identical results on deterministic reruns, including shuffled dataset/membership order', () => {
@@ -1023,5 +1029,268 @@ describe('historical simulation engine, next-bar-open execution (TIME-005/TIME-0
         expect(order?.executedPriceMinorUnits).toBe(10_000);
         expect(order?.referenceOpenMinorUnits).toBe(10_000);
         expect(result.decisions[1]?.portfolioValueMinorUnits).toBe(900_000 + 10 * 11_000);
+    });
+
+    it('(28) SIM-021: a lot-size rule with reject-order rejects an order that is not a whole multiple of the lot', () => {
+        const result = run({
+            quantityPolicies: {
+                lotSizeRules: [{ instrumentId: 'instrument-1', lotSize: 25, nonMultiplePolicy: 'reject-order' }]
+            },
+            strategy: scriptedStrategy({ [DEC1]: [{ instrumentId: 'instrument-1', side: 'buy', quantity: 10 }] })
+        });
+        const order = result.decisions[0]?.orders[0];
+        expect(order?.status).toBe('rejected');
+        expect(order?.requestedQuantity).toBe(10);
+        expect(order?.filledQuantity).toBe(0);
+        expect(order?.shortfallQuantity).toBe(10);
+        expect(order?.shortfallReasons.join(' ')).toMatch(/not a whole multiple of the configured lot size 25/i);
+        expect(order?.executionAt).toBeNull();
+        expect(result.decisions[1]?.cashMinorUnits).toBe(1_000_000);
+        expect(result.decisions[1]?.holdings).toEqual([]);
+        expect(result.quantityPolicies.lotSizeRules).toEqual([
+            { instrumentId: 'instrument-1', lotSize: 25, nonMultiplePolicy: 'reject-order' }
+        ]);
+    });
+
+    it('(29) SIM-022: a lot-size rule with round-down-to-lot fills only whole lots and records the rounding as a shortfall', () => {
+        // Buy 30 with lot 25: rounds down to 25, fills at the D2 open 100
+        // for INR 2500; the 5 rounded-off shares are a recorded shortfall.
+        const result = run({
+            quantityPolicies: {
+                lotSizeRules: [{ instrumentId: 'instrument-1', lotSize: 25, nonMultiplePolicy: 'round-down-to-lot' }]
+            },
+            strategy: scriptedStrategy({ [DEC1]: [{ instrumentId: 'instrument-1', side: 'buy', quantity: 30 }] })
+        });
+        const order = result.decisions[0]?.orders[0];
+        expect(order?.status).toBe('partially-filled');
+        expect(order?.requestedQuantity).toBe(30);
+        expect(order?.filledQuantity).toBe(25);
+        expect(order?.shortfallQuantity).toBe(5);
+        expect(order?.shortfallReasons.join(' ')).toMatch(/rounded down to 25 share\(s\) to make whole lots of 25/i);
+        expect(order?.executedPriceMinorUnits).toBe(10_000);
+        expect(order?.grossMinorUnits).toBe(250_000);
+        expect(result.decisions[1]?.cashMinorUnits).toBe(750_000);
+        expect(result.decisions[1]?.holdings).toEqual([{ instrumentId: 'instrument-1', quantity: 25 }]);
+    });
+
+    it('(30) SIM-023: an order that is already a whole multiple of the lot fills in full', () => {
+        const result = run({
+            quantityPolicies: {
+                lotSizeRules: [{ instrumentId: 'instrument-1', lotSize: 25, nonMultiplePolicy: 'reject-order' }]
+            },
+            strategy: scriptedStrategy({ [DEC1]: [{ instrumentId: 'instrument-1', side: 'buy', quantity: 50 }] })
+        });
+        const order = result.decisions[0]?.orders[0];
+        expect(order?.status).toBe('filled');
+        expect(order?.filledQuantity).toBe(50);
+        expect(order?.shortfallQuantity).toBe(0);
+        expect(result.decisions[1]?.cashMinorUnits).toBe(500_000);
+        expect(result.decisions[1]?.holdings).toEqual([{ instrumentId: 'instrument-1', quantity: 50 }]);
+    });
+
+    it('(31) SIM-024: a tick-size rule with reject-order rejects a fill whose slippage-adjusted price is off the tick grid', () => {
+        // D2 open INR 100.03 is not a multiple of the 50-paise tick; the
+        // evidenced open is left untouched and the order is rejected.
+        const tickFixture = dataset({
+            bars: [
+                bar({ startAt: '2026-01-01T00:00:00.000Z', endAt: DAY1, close: 100, availableAt: DEC1, recordedAt: '2026-01-01T11:00:00.000Z' }),
+                bar({ startAt: '2026-01-02T00:00:00.000Z', endAt: DAY2, open: 100.03, high: 115, low: 100, close: 110, availableAt: DEC2, recordedAt: '2026-01-02T11:00:00.000Z' }),
+                bar({ startAt: '2026-01-03T00:00:00.000Z', endAt: DAY3, open: 110, high: 112, low: 88, close: 90, availableAt: DEC3, recordedAt: '2026-01-03T11:00:00.000Z' }),
+                bar({ startAt: '2026-01-04T00:00:00.000Z', endAt: DAY4, open: 90, high: 122, low: 90, close: 120, availableAt: DEC4, recordedAt: '2026-01-04T11:00:00.000Z' })
+            ]
+        });
+        const result = run({
+            datasets: [tickFixture],
+            quantityPolicies: {
+                tickSizeRules: [{ instrumentId: 'instrument-1', tickSizeMinorUnits: 50, offGridPolicy: 'reject-order' }]
+            },
+            strategy: scriptedStrategy({ [DEC1]: [{ instrumentId: 'instrument-1', side: 'buy', quantity: 10 }] })
+        });
+        const order = result.decisions[0]?.orders[0];
+        expect(order?.status).toBe('rejected');
+        expect(order?.filledQuantity).toBe(0);
+        expect(order?.executedPriceMinorUnits).toBeNull();
+        expect(order?.executionAt).toBeNull();
+        expect(order?.shortfallReasons.join(' ')).toMatch(/not a multiple of the configured tick size 50 minor units/i);
+        expect(result.decisions[1]?.cashMinorUnits).toBe(1_000_000);
+    });
+
+    it('(32) SIM-025: a tick-size rule with round-to-nearest-tick executes on the grid and records the adjustment separately from slippage', () => {
+        // D2 open INR 100.03, tick 5 paise: 10003 rounds to 10005, so the
+        // executed price is INR 100.05, the tick adjustment is +2 paise
+        // per share, and slippage stays 0 (slippage is 0 bps here).
+        // Buy 10: gross INR 1000.50, cash INR 8999.50 at D2.
+        const tickFixture = dataset({
+            bars: [
+                bar({ startAt: '2026-01-01T00:00:00.000Z', endAt: DAY1, close: 100, availableAt: DEC1, recordedAt: '2026-01-01T11:00:00.000Z' }),
+                bar({ startAt: '2026-01-02T00:00:00.000Z', endAt: DAY2, open: 100.03, high: 115, low: 100, close: 110, availableAt: DEC2, recordedAt: '2026-01-02T11:00:00.000Z' }),
+                bar({ startAt: '2026-01-03T00:00:00.000Z', endAt: DAY3, open: 110, high: 112, low: 88, close: 90, availableAt: DEC3, recordedAt: '2026-01-03T11:00:00.000Z' }),
+                bar({ startAt: '2026-01-04T00:00:00.000Z', endAt: DAY4, open: 90, high: 122, low: 90, close: 120, availableAt: DEC4, recordedAt: '2026-01-04T11:00:00.000Z' })
+            ]
+        });
+        const result = run({
+            datasets: [tickFixture],
+            quantityPolicies: {
+                tickSizeRules: [{ instrumentId: 'instrument-1', tickSizeMinorUnits: 5, offGridPolicy: 'round-to-nearest-tick' }]
+            },
+            strategy: scriptedStrategy({ [DEC1]: [{ instrumentId: 'instrument-1', side: 'buy', quantity: 10 }] })
+        });
+        const order = result.decisions[0]?.orders[0];
+        expect(order?.status).toBe('filled');
+        expect(order?.referenceOpenMinorUnits).toBe(10_003);
+        expect(order?.executedPriceMinorUnits).toBe(10_005);
+        expect(order?.tickAdjustmentMinorUnits).toBe(2);
+        expect(order?.slippageMinorUnits).toBe(0);
+        expect(order?.grossMinorUnits).toBe(100_050);
+        expect(order?.netCashMinorUnits).toBe(-100_050);
+        expect(result.decisions[1]?.cashMinorUnits).toBe(899_950);
+        expect(result.decisions[1]?.holdings).toEqual([{ instrumentId: 'instrument-1', quantity: 10 }]);
+    });
+
+    it('(33) SIM-026: the fractional-share opt-in fills decimal quantities with exact integer-paise cash accounting', () => {
+        // Buy 10.5 at the D2 open 100: gross INR 1050, cash INR 8950.
+        // Sell 10.5 at the D4 open 90: gross INR 945, final cash INR 9895.
+        const result = run({
+            quantityPolicies: { fractionalShares: { enabled: true, maxDecimalPlaces: 2 } },
+            strategy: scriptedStrategy({
+                [DEC1]: [{ instrumentId: 'instrument-1', side: 'buy', quantity: 10.5 }],
+                [DEC3]: [{ instrumentId: 'instrument-1', side: 'sell', quantity: 10.5 }]
+            })
+        });
+        const buy = result.decisions[0]?.orders[0];
+        expect(buy?.status).toBe('filled');
+        expect(buy?.requestedQuantity).toBe(10.5);
+        expect(buy?.filledQuantity).toBe(10.5);
+        expect(buy?.grossMinorUnits).toBe(105_000);
+        expect(result.decisions[1]?.cashMinorUnits).toBe(895_000);
+        expect(result.decisions[1]?.holdings).toEqual([{ instrumentId: 'instrument-1', quantity: 10.5 }]);
+        const sell = result.decisions[2]?.orders[0];
+        expect(sell?.status).toBe('filled');
+        expect(sell?.filledQuantity).toBe(10.5);
+        expect(sell?.grossMinorUnits).toBe(94_500);
+        expect(result.metrics.finalCashMinorUnits).toBe(989_500);
+        expect(result.metrics.finalPortfolioValueMinorUnits).toBe(989_500);
+        expect(result.quantityPolicies.fractionalSharesEnabled).toBe(true);
+        expect(result.quantityPolicies.fractionalMaxDecimalPlaces).toBe(2);
+        expect(result.quantityPolicyLimitation).toMatch(/fractional shares are ENABLED as an explicit caller assumption/i);
+    });
+
+    it('(34) SIM-027: a fractional fill is reduced to the largest whole-paise quantity and never rounded silently', () => {
+        // D2 open INR 100.05 with 2 decimal places: a quantity must be a
+        // multiple of 0.20 shares for its value to be whole paise, so a
+        // 0.5-share buy fills 0.4 (INR 40.02) with a recorded shortfall
+        // of 0.1, and a 0.01-share buy has no representable quantity.
+        const paiseFixture = dataset({
+            bars: [
+                bar({ startAt: '2026-01-01T00:00:00.000Z', endAt: DAY1, close: 100, availableAt: DEC1, recordedAt: '2026-01-01T11:00:00.000Z' }),
+                bar({ startAt: '2026-01-02T00:00:00.000Z', endAt: DAY2, open: 100.05, high: 115, low: 100, close: 110, availableAt: DEC2, recordedAt: '2026-01-02T11:00:00.000Z' }),
+                bar({ startAt: '2026-01-03T00:00:00.000Z', endAt: DAY3, open: 110, high: 112, low: 88, close: 90, availableAt: DEC3, recordedAt: '2026-01-03T11:00:00.000Z' }),
+                bar({ startAt: '2026-01-04T00:00:00.000Z', endAt: DAY4, open: 90, high: 122, low: 90, close: 120, availableAt: DEC4, recordedAt: '2026-01-04T11:00:00.000Z' })
+            ]
+        });
+        const fractional: SimulationQuantityPolicies = { fractionalShares: { enabled: true, maxDecimalPlaces: 2 } };
+        const partial = run({
+            datasets: [paiseFixture],
+            quantityPolicies: fractional,
+            strategy: scriptedStrategy({ [DEC1]: [{ instrumentId: 'instrument-1', side: 'buy', quantity: 0.5 }] })
+        });
+        const order = partial.decisions[0]?.orders[0];
+        expect(order?.status).toBe('partially-filled');
+        expect(order?.requestedQuantity).toBe(0.5);
+        expect(order?.filledQuantity).toBe(0.4);
+        expect(order?.shortfallQuantity).toBeCloseTo(0.1, 10);
+        expect(order?.shortfallReasons.join(' ')).toMatch(/no larger quantity up to 0\.5 has a fill value representable in whole minor units \(paise\)/i);
+        expect(order?.grossMinorUnits).toBe(4002);
+        expect(partial.decisions[1]?.cashMinorUnits).toBe(995_998);
+        expect(partial.decisions[1]?.holdings).toEqual([{ instrumentId: 'instrument-1', quantity: 0.4 }]);
+
+        const rejected = run({
+            datasets: [paiseFixture],
+            quantityPolicies: fractional,
+            strategy: scriptedStrategy({ [DEC1]: [{ instrumentId: 'instrument-1', side: 'buy', quantity: 0.01 }] })
+        });
+        const tiny = rejected.decisions[0]?.orders[0];
+        expect(tiny?.status).toBe('rejected');
+        expect(tiny?.filledQuantity).toBe(0);
+        expect(tiny?.shortfallReasons.join(' ')).toMatch(/whole minor units \(paise\)/i);
+        expect(rejected.decisions[1]?.cashMinorUnits).toBe(1_000_000);
+    });
+
+    it('(35) SIM-028: an over-precise fractional quantity and a fractional opt-in without a precision reject the run', () => {
+        expect(() => run({
+            quantityPolicies: { fractionalShares: { enabled: true, maxDecimalPlaces: 2 } },
+            strategy: scriptedStrategy({ [DEC1]: [{ instrumentId: 'instrument-1', side: 'buy', quantity: 10.005 }] })
+        })).toThrow(/at most 2 decimal place/i);
+        expect(() => run({
+            quantityPolicies: { fractionalShares: { enabled: true } as never },
+            strategy: scriptedStrategy({ [DEC1]: [{ instrumentId: 'instrument-1', side: 'buy', quantity: 10.5 }] })
+        })).toThrow(/maxDecimalPlaces is required/i);
+        // Without the opt-in, a fractional quantity still rejects the run.
+        expect(() => run({
+            strategy: scriptedStrategy({ [DEC1]: [{ instrumentId: 'instrument-1', side: 'buy', quantity: 10.5 }] })
+        })).toThrow(/positive safe integer number of whole shares/i);
+    });
+
+    it('(36) SIM-029: a sell with no holdings is rejected — short positions are never created', () => {
+        const result = run({
+            decisionTimes: [DEC1],
+            strategy: scriptedStrategy({ [DEC1]: [{ instrumentId: 'instrument-1', side: 'sell', quantity: 5 }] })
+        });
+        const order = result.decisions[0]?.orders[0];
+        expect(order?.status).toBe('rejected');
+        expect(order?.filledQuantity).toBe(0);
+        expect(order?.shortfallQuantity).toBe(5);
+        expect(order?.shortfallReasons.join(' ')).toMatch(/no short position is created/i);
+        expect(result.decisions[0]?.cashMinorUnits).toBe(1_000_000);
+        expect(result.quantityPolicies.shortPositionsMode).toBe('rejected');
+        expect(result.quantityPolicyLimitation).toMatch(/short selling is NOT supported/i);
+        expect(result.quantityPolicyLimitation).toMatch(/borrow cost/i);
+        // The rejected-only policy is explicit: any other mode rejects the run.
+        expect(() => run({
+            quantityPolicies: { shortPositions: { mode: 'allowed' as never } },
+            strategy: scriptedStrategy({ [DEC1]: [{ instrumentId: 'instrument-1', side: 'buy', quantity: 1 }] })
+        })).toThrow(/not supported/i);
+    });
+
+    it('(37) SIM-030: the default quantity policy is recorded in every run result', () => {
+        const result = run({ decisionTimes: [DEC1] });
+        expect(result.quantityPolicies).toEqual({
+            lotSizeRules: [],
+            tickSizeRules: [],
+            fractionalSharesEnabled: false,
+            fractionalMaxDecimalPlaces: null,
+            shortPositionsMode: 'rejected'
+        });
+        expect(result.quantityPolicyLimitation).toMatch(/no lot-size rule was configured/i);
+        expect(result.quantityPolicyLimitation).toMatch(/no tick-size rule was configured/i);
+        expect(result.quantityPolicyLimitation).toMatch(/fractional shares are rejected/i);
+        expect(result.quantityPolicyLimitation).toMatch(/open decisions/i);
+        expect(result.limitations.join(' ')).toMatch(/no lot-size rule was configured/i);
+        expect(result.limitations.join(' ')).toMatch(/no BSE, no intraday, no broker/i);
+    });
+
+    it('(38) SIM-031: invalid quantity policies reject the run instead of running with a silent default', () => {
+        const base = { strategy: scriptedStrategy({ [DEC1]: [{ instrumentId: 'instrument-1', side: 'buy', quantity: 1 }] }) };
+        expect(() => run({
+            ...base,
+            quantityPolicies: { lotSizeRules: [{ instrumentId: 'instrument-unknown', lotSize: 25, nonMultiplePolicy: 'reject-order' }] }
+        })).toThrow(/unknown instrument/i);
+        expect(() => run({
+            ...base,
+            quantityPolicies: {
+                lotSizeRules: [
+                    { instrumentId: 'instrument-1', lotSize: 25, nonMultiplePolicy: 'reject-order' },
+                    { instrumentId: 'instrument-1', lotSize: 50, nonMultiplePolicy: 'reject-order' }
+                ]
+            }
+        })).toThrow(/duplicates the lot-size rule/i);
+        expect(() => run({
+            ...base,
+            quantityPolicies: { tickSizeRules: [{ instrumentId: 'instrument-1', tickSizeMinorUnits: 0, offGridPolicy: 'reject-order' }] }
+        })).toThrow(/tickSizeMinorUnits must be a positive safe integer/i);
+        expect(() => run({
+            ...base,
+            quantityPolicies: { defaultLotSize: 25 } as unknown as SimulationQuantityPolicies
+        })).toThrow(/unknown field 'defaultLotSize'/i);
     });
 });

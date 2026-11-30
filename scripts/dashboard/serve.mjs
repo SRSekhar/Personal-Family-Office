@@ -9,6 +9,7 @@ import { dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { pathToFileURL, URL } from 'node:url';
 import process from 'node:process';
 import { WorkspaceConflictError, WorkspaceDatabase, WorkspaceValidationError, resolveDatabasePath } from './workspace-database.mjs';
+import { BACKTEST_RUN_BODY_LIMIT_BYTES, buildBacktestRunInput } from './backtesting-run.mjs';
 
 const dashboardRoot = realpathSync(new URL('../../apps/dashboard/', import.meta.url));
 
@@ -153,6 +154,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
     const database = options.databasePath ? new WorkspaceDatabase(options.databasePath) : null;
     let backtestWorkspace = options.backtestWorkspace ?? null;
     const backtestBackupDirectory = options.backtestBackupDirectory ?? null;
+    const runBacktest = options.runBacktest ?? null;
     const createBacktestBackup = options.createBacktestBackup ?? ((destination) => backtestWorkspace.createBackup(destination));
     const restoreBacktestBackup = options.restoreBacktestBackup ?? null;
     const server = createServer(async (request, response) => {
@@ -193,6 +195,19 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     sendJson(response, 201, { dataset: await backtestWorkspace.importCsv(decodeCanonicalBase64(body.csvBase64), body.metadata) });
                 } catch (error) {
                     sendJson(response, Number.isInteger(error?.statusCode) ? error.statusCode : 400, { error: error instanceof Error ? error.message : 'CSV import failed validation.' });
+                }
+                return;
+            }
+            if (pathname === '/api/v1/backtesting/runs' && request.method === 'POST') {
+                if (!runBacktest) { sendJson(response, 503, { error: 'Simulation runs are not configured for this server instance.' }); return; }
+                if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
+                try {
+                    const body = await readJsonRequest(request, BACKTEST_RUN_BODY_LIMIT_BYTES);
+                    const input = await buildBacktestRunInput(body, (id, version) => backtestWorkspace.loadDataset(id, version));
+                    sendJson(response, 201, { run: await runBacktest(input) });
+                } catch (error) {
+                    const status = Number.isInteger(error?.statusCode) ? error.statusCode : 400;
+                    sendJson(response, status, { error: error instanceof Error ? error.message : 'Simulation run failed validation.' });
                 }
                 return;
             }
@@ -376,8 +391,10 @@ export async function startDashboardServer(options = {}) {
     let backtestBackupDirectory = options.backtestBackupDirectory ?? null;
     let createBacktestBackup = options.createBacktestBackup ?? null;
     let restoreBacktestBackup = options.restoreBacktestBackup ?? null;
+    let runBacktest = options.runBacktest ?? null;
     if (!backtestWorkspace && process.env['PFO_BACKTESTING_ENABLED'] === 'true') {
-        const { BacktestDatasetWorkspace, resolveBacktestStoragePaths } = await import('../../packages/backtesting/dist/index.js');
+        const { BacktestDatasetWorkspace, resolveBacktestStoragePaths, runSimulation } = await import('../../packages/backtesting/dist/index.js');
+        runBacktest = runBacktest ?? ((input) => runSimulation(input));
         const storagePaths = resolveBacktestStoragePaths();
         backtestWorkspace = BacktestDatasetWorkspace.open();
         const configuredBackupDirectory = process.env['PFO_BACKTEST_BACKUP_DIRECTORY'];
@@ -397,7 +414,7 @@ export async function startDashboardServer(options = {}) {
                 bash: 'export PFO_BACKTEST_CATALOG_PATH=' + quoteBash(catalogPath) + ' PFO_BACKTEST_ARTIFACT_DIRECTORY=' + quoteBash(artifactDirectory) + ' PFO_BACKTEST_BACKUP_DIRECTORY=' + quoteBash(backtestBackupDirectory) + ' PFO_BACKTESTING_ENABLED=true && pnpm dashboard:serve' };
         });
     }
-    const server = createDashboardServer(rootDirectory, { databasePath, backtestWorkspace, backtestBackupDirectory, createBacktestBackup, restoreBacktestBackup });
+    const server = createDashboardServer(rootDirectory, { databasePath, backtestWorkspace, backtestBackupDirectory, createBacktestBackup, restoreBacktestBackup, runBacktest });
 
     const missingRuntimeModules = findMissingRuntimeModules(rootDirectory);
     if (missingRuntimeModules.length > 0) {

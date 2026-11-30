@@ -5,7 +5,9 @@ import type {
     BacktestRunConfiguration,
     BacktestRunValidationContext,
     BacktestTradingCalendar,
-    BacktestUniverse
+    BacktestUniverse,
+    CorporateActionEvidence,
+    CorporateActionType
 } from './contracts.js';
 
 const currencies = new Set<string>(Object.values(Currency));
@@ -266,6 +268,146 @@ export function validateBacktestUniverse(universe: BacktestUniverse): void {
     }
 }
 
+/** Action types the enforcement policies can handle by exclusion (split, dividend). All other types fail closed (CORP-006). */
+export const CORPORATE_ACTION_EXCLUDABLE_TYPES: ReadonlySet<CorporateActionType> = new Set(['split', 'dividend']);
+
+export function validateCorporateActionEvidence(event: CorporateActionEvidence): void {
+    requireText(event.id, 'Corporate-action evidence ID');
+    requireText(event.eventId, 'Corporate-action event ID');
+    requireText(event.instrumentId, 'Corporate-action instrument ID');
+    requireText(event.sourceEvidenceId, 'Corporate-action source evidence ID');
+    requireTimestamp(event.effectiveAt, 'Corporate-action effectiveAt');
+    requireTimestamp(event.availableAt, 'Corporate-action availableAt');
+    requireTimestamp(event.recordedAt, 'Corporate-action recordedAt');
+    if (event.availableAt > event.recordedAt) {
+        throw new RangeError('Corporate-action evidence cannot be recorded before its evidenced availability timestamp.');
+    }
+    if (!['provider', 'exchange', 'issuer', 'user-supplied', 'other'].includes(event.sourceKind)) {
+        throw new RangeError('Corporate-action source kind is unsupported.');
+    }
+    const type: string = event.type;
+    if (!['split', 'dividend', 'rights', 'merger', 'spin-off', 'delisting'].includes(type)) {
+        throw new RangeError(
+            `Corporate-action type '${type}' is unknown or unsupported; unknown action types fail closed rather than being approximated as a trade, fee, tax or cash movement (CORP-006).`
+        );
+    }
+    if (type === 'split') {
+        if (event.factor === undefined) {
+            throw new RangeError('A split event must carry an evidenced factor (new shares per old share); a split factor is never fabricated.');
+        }
+        if (!Number.isFinite(event.factor) || event.factor <= 0 || event.factor === 1) {
+            throw new RangeError('A split factor must be a finite positive number other than 1.');
+        }
+        if (event.amountPerShareMinorUnits !== undefined) {
+            throw new RangeError('A split event must not carry a dividend amount; a numeric field for a type that does not define it is rejected rather than interpreted.');
+        }
+    } else if (type === 'dividend') {
+        if (event.amountPerShareMinorUnits === undefined) {
+            throw new RangeError('A dividend event must carry an evidenced amount per share in integer paise; a dividend amount is never fabricated.');
+        }
+        if (!Number.isSafeInteger(event.amountPerShareMinorUnits) || event.amountPerShareMinorUnits <= 0) {
+            throw new RangeError('A dividend amount per share must be a positive integer number of minor units (paise).');
+        }
+        if (event.factor !== undefined) {
+            throw new RangeError('A dividend event must not carry a split factor; a numeric field for a type that does not define it is rejected rather than interpreted.');
+        }
+    } else {
+        // rights, merger, spin-off, delisting: no numeric semantics are
+        // defined for these types (CORP-006), so no numeric field may be
+        // supplied for them — supplying one would imply an invented
+        // adjustment.
+        if (event.factor !== undefined || event.amountPerShareMinorUnits !== undefined) {
+            throw new RangeError(
+                `A ${type} event must not carry a split factor or a dividend amount: no numeric adjustment semantics are defined for ${type}, so a supplied number would be an invented adjustment.`
+            );
+        }
+    }
+}
+
+export function validateCorporateActions(events: readonly CorporateActionEvidence[]): void {
+    const ids = new Set<string>();
+    for (const event of events) {
+        validateCorporateActionEvidence(event);
+        if (ids.has(event.id)) {
+            throw new RangeError('Corporate-action evidence IDs must be unique.');
+        }
+        ids.add(event.id);
+    }
+}
+
+/**
+ * Run-level corporate-action gates, applied after the supplied evidence
+ * itself validates. Only events for a SELECTED instrument whose
+ * `effectiveAt` falls inside the run window [startAt, endAt] are
+ * enforced: an action effective before the window does not cross any
+ * bar in the window, and one effective after it cannot affect the run.
+ * Events recorded after the run's `recordedAtCutoff` are rejected
+ * outright — as for datasets, the run knowledge state ends at the
+ * cutoff, so evidence recorded after it belongs to a later cutoff, not
+ * to this run. Order of checks: evidence validity first, then
+ * double-counting (CORP-005), then the configured policy.
+ */
+function validateCorporateActionPolicy(
+    configuration: BacktestRunConfiguration,
+    context: BacktestRunValidationContext
+): void {
+    const events = context.corporateActions ?? [];
+    validateCorporateActions(events);
+    for (const event of events) {
+        if (event.recordedAt > configuration.recordedAtCutoff) {
+            throw new RangeError(
+                `Corporate-action evidence ${event.id} was recorded at ${event.recordedAt}, after the run recordedAt cutoff ${configuration.recordedAtCutoff}; evidence recorded after the cutoff belongs to a later knowledge state, not to this run.`
+            );
+        }
+    }
+    const selectedInstrumentIds = new Set(context.datasets.map((dataset) => dataset.instrument.instrumentId));
+    const inWindow = events.filter((event) => selectedInstrumentIds.has(event.instrumentId)
+        && event.effectiveAt >= configuration.startAt && event.effectiveAt <= configuration.endAt);
+    // CORP-005: the same split represented in split-adjusted prices AND
+    // separately supplied as an event. The engine never applies an event
+    // to a price, so it cannot distinguish confirmation from a second
+    // application — it rejects rather than risk double counting.
+    for (const dataset of context.datasets) {
+        if (dataset.adjustmentBasis === 'split-adjusted'
+            && inWindow.some((event) => event.instrumentId === dataset.instrument.instrumentId && event.type === 'split')) {
+            throw new RangeError(
+                `Dataset ${dataset.id} uses split-adjusted prices and a split event for ${dataset.instrument.instrumentId} is supplied separately for the run window; the same action represented in adjusted prices and as an event is rejected as double counting (CORP-005).`
+            );
+        }
+    }
+    const policy: string = configuration.corporateActionPolicy;
+    if (policy === 'reject-any-action') {
+        if (inWindow.length > 0) {
+            const first = inWindow[0];
+            throw new RangeError(
+                `Corporate-action policy is reject-any-action and ${String(inWindow.length)} corporate-action event(s) affect the run window`
+                + (first ? ` (first: ${first.type} for ${first.instrumentId}, effective ${first.effectiveAt}, event ${first.eventId}); the run is rejected.` : '.')
+            );
+        }
+        return;
+    }
+    if (policy === 'exclude-affected-periods' || policy === 'require-complete-events') {
+        for (const event of inWindow) {
+            if (!CORPORATE_ACTION_EXCLUDABLE_TYPES.has(event.type)) {
+                throw new RangeError(
+                    `Corporate-action type '${event.type}' for ${event.instrumentId} (effective ${event.effectiveAt}, event ${event.eventId}) has no defined handling under policy '${policy}'; rights, merger, spin-off and delisting semantics are unsupported and fail closed rather than being approximated as a trade, fee, tax or cash movement (CORP-006).`
+                );
+            }
+        }
+        if (policy === 'require-complete-events') {
+            for (const event of inWindow) {
+                if (event.availableAt > event.effectiveAt) {
+                    throw new RangeError(
+                        `Corporate-action policy is require-complete-events and the ${event.type} for ${event.instrumentId} (event ${event.eventId}) became knowable at ${event.availableAt}, after its effective time ${event.effectiveAt}; decisions between the effective time and the announcement cannot be point-in-time-valid, so the run is rejected (CORP-004).`
+                    );
+                }
+            }
+        }
+        return;
+    }
+    throw new RangeError('A corporate-action policy must be explicitly selected.');
+}
+
 export function validateBacktestTradingCalendar(calendar: BacktestTradingCalendar): void {
     requireText(calendar.id, 'Trading calendar ID');
     requireVersion(calendar.version, 'Trading calendar version');
@@ -464,8 +606,11 @@ export function validateBacktestRunConfiguration(
     if (costModel.currency !== configuration.currency) {
         throw new RangeError('Cost model currency must match the backtest currency.');
     }
-    const corporateActionPolicy: string = configuration.corporateActionPolicy;
-    if (!['require-complete-events', 'exclude-affected-periods', 'reject-any-action'].includes(corporateActionPolicy)) {
-        throw new RangeError('A corporate-action policy must be explicitly selected.');
-    }
+    // Corporate-action policy must be explicitly configured (no silent
+    // default) and is now enforced against the supplied evidence:
+    // malformed evidence, double counting (CORP-005), reject-any-action,
+    // unhandled action types (CORP-006) and, under
+    // require-complete-events, actions knowable only after their
+    // effective time (CORP-004) all reject the run here.
+    validateCorporateActionPolicy(configuration, context);
 }

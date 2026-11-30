@@ -3,6 +3,7 @@ import type {
     BacktestRunConfiguration,
     BacktestRunValidationContext,
     BacktestUniverseMembership,
+    CorporateActionEvidence,
     IsoTimestamp
 } from './contracts.js';
 import { validateBacktestRunConfiguration } from './validation.js';
@@ -65,6 +66,23 @@ import { validateBacktestRunConfiguration } from './validation.js';
  * All comparisons are lexicographic on canonical UTC ISO-8601 strings,
  * which order identically to chronological order. Results are independent
  * of input order: inputs are sorted internally and outputs are sorted.
+ *
+ * Corporate-action visibility at T (CORP-004) follows the same
+ * knowability rule, with one deliberate addition: an event is visible
+ * only when it is BOTH knowable (`availableAt <= T`) AND effective
+ * (`effectiveAt <= T`). An action announced before its effective date
+ * is therefore NOT exposed to earlier decisions — the projection does
+ * not let a strategy anticipate an action that has not yet taken
+ * effect. That is a fail-closed simplification, recorded as an open
+ * decision in the ADR: a future increment could expose announced-future
+ * actions as information while still gating enforcement on
+ * `effectiveAt`. Corrections resolve like bars: among the visible
+ * versions of one `eventId`, the latest `recordedAt` wins, then the
+ * latest `availableAt`; an exact tie with conflicting values withholds
+ * the whole event rather than guessing. The projection itself never
+ * excludes an instrument or adjusts a price — it only reports which
+ * events a decision may see; enforcement is the simulator's job, under
+ * the run's configured corporate-action policy.
  */
 
 export type DecisionTimeWithheldReason =
@@ -77,6 +95,23 @@ export type DecisionTimeWithheldReason =
     | 'membership-missing-available-at'
     | 'membership-recorded-after-cutoff'
     | 'membership-ambiguous-correction';
+
+export type DecisionTimeWithheldCorporateActionReason =
+    | 'corporate-action-not-yet-effective'
+    | 'corporate-action-not-yet-available'
+    | 'corporate-action-missing-available-at'
+    | 'corporate-action-recorded-after-cutoff'
+    | 'corporate-action-ambiguous-correction';
+
+export interface DecisionTimeWithheldCorporateAction {
+    readonly eventId: string;
+    readonly evidenceId?: string;
+    readonly instrumentId: string;
+    readonly type?: string;
+    readonly effectiveAt?: IsoTimestamp;
+    readonly reason: DecisionTimeWithheldCorporateActionReason;
+    readonly detail: string;
+}
 
 export interface DecisionTimeWithheldBar {
     readonly instrumentId: string;
@@ -103,6 +138,8 @@ export interface DecisionTimeProjectionInput {
     readonly universePointInTimeComplete: boolean;
     readonly universeSelection: 'point-in-time' | 'static-exploratory';
     readonly survivorshipBiasAcknowledged: boolean;
+    /** Corporate-action evidence supplied for the run, if any. Absent means none was supplied. */
+    readonly corporateActions?: readonly CorporateActionEvidence[];
 }
 
 export interface DecisionTimeView {
@@ -116,6 +153,10 @@ export interface DecisionTimeView {
     readonly withheldMemberships: readonly DecisionTimeWithheldMembership[];
     /** Instruments with a membership fact on record but none visible/covering at T. */
     readonly unknownMembershipInstrumentIds: readonly string[];
+    /** Resolved visible corporate-action versions at T, sorted by instrumentId, effectiveAt, eventId. */
+    readonly corporateActions: readonly CorporateActionEvidence[];
+    /** Corporate-action evidence withheld at T, with the reason for each record. */
+    readonly withheldCorporateActions: readonly DecisionTimeWithheldCorporateAction[];
     /** Human-readable disclosures for this decision time, including survivorship limits. */
     readonly disclosures: readonly string[];
     readonly survivorshipBiasStatement: string;
@@ -283,6 +324,108 @@ function resolveMembershipGroup(
     return winner.status;
 }
 
+function corporateActionFingerprint(event: CorporateActionEvidence): string {
+    return JSON.stringify([
+        event.eventId, event.instrumentId, event.type, event.effectiveAt,
+        event.availableAt, event.recordedAt, event.sourceKind, event.sourceEvidenceId,
+        event.factor ?? null, event.amountPerShareMinorUnits ?? null
+    ]);
+}
+
+function compareCorporateActions(a: CorporateActionEvidence, b: CorporateActionEvidence): number {
+    if (a.instrumentId !== b.instrumentId) {
+        return a.instrumentId < b.instrumentId ? -1 : 1;
+    }
+    if (a.effectiveAt !== b.effectiveAt) {
+        return a.effectiveAt < b.effectiveAt ? -1 : 1;
+    }
+    if (a.eventId !== b.eventId) {
+        return a.eventId < b.eventId ? -1 : 1;
+    }
+    return 0;
+}
+
+/** Resolve one corporate action (`eventId`) to its visible version at the decision time, or withhold it. */
+function resolveCorporateActionGroup(
+    group: readonly CorporateActionEvidence[],
+    decisionAt: IsoTimestamp,
+    recordedAtCutoff: IsoTimestamp,
+    withheld: DecisionTimeWithheldCorporateAction[]
+): CorporateActionEvidence | undefined {
+    const first = group[0];
+    if (!first) {
+        return undefined;
+    }
+    const visible: CorporateActionEvidence[] = [];
+    for (const event of group) {
+        // Read through `unknown`: the projection is pure and may receive
+        // unvalidated runtime input, so a missing/non-string availableAt
+        // must withhold fail-closed here even though the type requires it
+        // (validation rejects such records before a run reaches this point).
+        const availableAt: unknown = event.availableAt;
+        if (typeof availableAt !== 'string' || !Number.isFinite(Date.parse(availableAt))) {
+            withheld.push({
+                eventId: event.eventId, evidenceId: event.id, instrumentId: event.instrumentId,
+                type: event.type, effectiveAt: event.effectiveAt,
+                reason: 'corporate-action-missing-available-at',
+                detail: `Corporate-action evidence ${event.id} has no usable availableAt evidence, so its decision-time visibility cannot be established.`
+            });
+        } else if (availableAt > decisionAt) {
+            withheld.push({
+                eventId: event.eventId, evidenceId: event.id, instrumentId: event.instrumentId,
+                type: event.type, effectiveAt: event.effectiveAt,
+                reason: 'corporate-action-not-yet-available',
+                detail: `Corporate action ${event.eventId} (${event.type}) for ${event.instrumentId} became knowable at ${event.availableAt}, after decision time ${decisionAt}.`
+            });
+        } else if (event.effectiveAt > decisionAt) {
+            withheld.push({
+                eventId: event.eventId, evidenceId: event.id, instrumentId: event.instrumentId,
+                type: event.type, effectiveAt: event.effectiveAt,
+                reason: 'corporate-action-not-yet-effective',
+                detail: `Corporate action ${event.eventId} (${event.type}) for ${event.instrumentId} is effective at ${event.effectiveAt}, after decision time ${decisionAt}; an action that has not yet taken effect is not exposed to the decision.`
+            });
+        } else if (event.recordedAt > recordedAtCutoff) {
+            withheld.push({
+                eventId: event.eventId, evidenceId: event.id, instrumentId: event.instrumentId,
+                type: event.type, effectiveAt: event.effectiveAt,
+                reason: 'corporate-action-recorded-after-cutoff',
+                detail: `Corporate-action evidence ${event.id} was recorded at ${event.recordedAt}, after the run recordedAt cutoff ${recordedAtCutoff}.`
+            });
+        } else {
+            visible.push(event);
+        }
+    }
+    if (visible.length === 0) {
+        return undefined;
+    }
+    const sorted = [...visible].sort((a, b) => {
+        if (a.recordedAt !== b.recordedAt) {
+            return a.recordedAt < b.recordedAt ? 1 : -1;
+        }
+        if (a.availableAt !== b.availableAt) {
+            return a.availableAt < b.availableAt ? 1 : -1;
+        }
+        return 0;
+    });
+    const winner = sorted[0];
+    if (!winner) {
+        return undefined;
+    }
+    const tied = sorted.filter((event) => event.recordedAt === winner.recordedAt
+        && event.availableAt === winner.availableAt);
+    const fingerprints = new Set(tied.map((event) => corporateActionFingerprint(event)));
+    if (fingerprints.size > 1) {
+        withheld.push({
+            eventId: winner.eventId, evidenceId: winner.id, instrumentId: winner.instrumentId,
+            type: winner.type, effectiveAt: winner.effectiveAt,
+            reason: 'corporate-action-ambiguous-correction',
+            detail: `${String(tied.length)} visible versions of corporate action ${winner.eventId} share recordedAt ${winner.recordedAt} and availableAt ${winner.availableAt} with different values; no version can be chosen without guessing.`
+        });
+        return undefined;
+    }
+    return winner;
+}
+
 function buildSurvivorshipStatement(input: DecisionTimeProjectionInput, unknownMemberships: readonly string[]): string {
     if (input.universeSelection === 'static-exploratory') {
         return 'Static exploratory universe: membership is not resolved per decision time, so this view cannot be described as survivorship-bias-free. Survivorship bias is explicitly acknowledged by the run configuration, and any instrument that later entered or left the universe may be misrepresented at this decision time.';
@@ -358,6 +501,31 @@ export function projectDecisionView(input: DecisionTimeProjectionInput): Decisio
         return a.reason < b.reason ? -1 : a.reason > b.reason ? 1 : 0;
     });
 
+    const withheldCorporateActions: DecisionTimeWithheldCorporateAction[] = [];
+    const corporateActionGroups = new Map<string, CorporateActionEvidence[]>();
+    for (const event of [...(input.corporateActions ?? [])].sort(compareCorporateActions)) {
+        const group = corporateActionGroups.get(event.eventId) ?? [];
+        group.push(event);
+        corporateActionGroups.set(event.eventId, group);
+    }
+    const visibleCorporateActions: CorporateActionEvidence[] = [];
+    for (const group of corporateActionGroups.values()) {
+        const resolved = resolveCorporateActionGroup(group, input.decisionAt, input.recordedAtCutoff, withheldCorporateActions);
+        if (resolved) {
+            visibleCorporateActions.push(resolved);
+        }
+    }
+    visibleCorporateActions.sort(compareCorporateActions);
+    withheldCorporateActions.sort((a, b) => {
+        if (a.instrumentId !== b.instrumentId) {
+            return a.instrumentId < b.instrumentId ? -1 : 1;
+        }
+        if ((a.effectiveAt ?? '') !== (b.effectiveAt ?? '')) {
+            return (a.effectiveAt ?? '') < (b.effectiveAt ?? '') ? -1 : 1;
+        }
+        return a.reason < b.reason ? -1 : a.reason > b.reason ? 1 : 0;
+    });
+
     const survivorshipBiasStatement = buildSurvivorshipStatement(input, unknownMembershipInstrumentIds);
     const disclosures: string[] = [survivorshipBiasStatement];
     if (withheldBars.length > 0) {
@@ -365,6 +533,12 @@ export function projectDecisionView(input: DecisionTimeProjectionInput): Decisio
     }
     if (withheldMemberships.length > 0) {
         disclosures.push(`${String(withheldMemberships.length)} membership fact(s) not knowable at ${input.decisionAt}: ${withheldMemberships.map((fact) => `${fact.instrumentId} (${fact.reason})`).join('; ')}.`);
+    }
+    if (visibleCorporateActions.length > 0) {
+        disclosures.push(`${String(visibleCorporateActions.length)} corporate-action event(s) visible at ${input.decisionAt}: ${visibleCorporateActions.map((event) => `${event.type} for ${event.instrumentId}, effective ${event.effectiveAt} (event ${event.eventId})`).join('; ')}.`);
+    }
+    if (withheldCorporateActions.length > 0) {
+        disclosures.push(`${String(withheldCorporateActions.length)} corporate-action evidence record(s) withheld at ${input.decisionAt}: ${withheldCorporateActions.map((event) => `${event.eventId} (${event.reason})`).join('; ')}.`);
     }
     if (input.universeSelection === 'static-exploratory' && !input.survivorshipBiasAcknowledged) {
         throw new RangeError('Static exploratory universe requires explicit survivorship-bias acknowledgement.');
@@ -378,6 +552,8 @@ export function projectDecisionView(input: DecisionTimeProjectionInput): Decisio
         withheldBars,
         withheldMemberships,
         unknownMembershipInstrumentIds,
+        corporateActions: visibleCorporateActions,
+        withheldCorporateActions,
         disclosures,
         survivorshipBiasStatement
     };
@@ -419,6 +595,15 @@ export function projectDecisionTimeline(
  * the run unavailable at that decision time instead of silently deciding on
  * a gap. Non-point-in-time runs return the views with their disclosures so
  * the caller can inspect what was withheld.
+ *
+ * Fail-closed for corporate actions regardless of the point-in-time
+ * setting: an in-window corporate action whose visible versions tie on
+ * recordedAt and availableAt with conflicting values is ambiguous, so
+ * the run is unavailable at that decision time instead of deciding on a
+ * guessed action. The run configuration's corporate-action policy gates
+ * (validation) have already run by this point; the views returned here
+ * carry the resolved visible events per decision time for the caller
+ * (the simulator) to enforce.
  */
 export function buildDecisionTimeViews(
     configuration: BacktestRunConfiguration,
@@ -441,12 +626,34 @@ export function buildDecisionTimeViews(
             recordedAtCutoff: configuration.recordedAtCutoff,
             bars,
             memberships: context.universe.memberships,
+            corporateActions: context.corporateActions ?? [],
             universePointInTimeComplete: context.universe.pointInTimeComplete,
             universeSelection: configuration.universeSelection,
             survivorshipBiasAcknowledged: configuration.survivorshipBiasAcknowledged
         },
         [...decisionTimes].sort()
     );
+    // Fail-closed on ambiguous corporate-action evidence: if the versions
+    // of one action visible at a decision time tie on recordedAt and
+    // availableAt with conflicting values, no version can be chosen
+    // without guessing, and the action's effect on the run cannot be
+    // established — the run is unavailable rather than decided on a
+    // guessed action. Only actions for a selected instrument whose
+    // effective time falls in the run window can affect the run.
+    const selectedInstrumentIds = new Set(context.datasets.map((dataset) => dataset.instrument.instrumentId));
+    for (const view of views) {
+        for (const withheld of view.withheldCorporateActions) {
+            if (withheld.reason === 'corporate-action-ambiguous-correction'
+                && selectedInstrumentIds.has(withheld.instrumentId)
+                && withheld.effectiveAt !== undefined
+                && withheld.effectiveAt >= configuration.startAt
+                && withheld.effectiveAt <= configuration.endAt) {
+                throw new RangeError(
+                    `Corporate-action evidence for ${withheld.instrumentId} (event ${withheld.eventId}, effective ${withheld.effectiveAt}) is ambiguous at decision time ${view.decisionAt}: conflicting versions share recordedAt and availableAt, so no version can be chosen without guessing and the run is unavailable.`
+                );
+            }
+        }
+    }
     if (configuration.pointInTimeRequired) {
         for (const view of views) {
             const expectedEnds = context.calendar.coverage.expectedBarEndAt

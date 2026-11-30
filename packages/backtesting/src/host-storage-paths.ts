@@ -49,14 +49,60 @@ function isWithin(pathApi: PathApi, parent: string, candidate: string): boolean 
 export function resolveBacktestStoragePaths(
     options: ResolveBacktestStoragePathsOptions = {}
 ): BacktestStoragePaths {
+    return resolveBacktestStoragePathsWithNames(options, {
+        catalogOverrideEnv: 'PFO_BACKTEST_CATALOG_PATH',
+        artifactOverrideEnv: 'PFO_BACKTEST_ARTIFACT_DIRECTORY',
+        catalogDirectory: 'backtesting-catalog',
+        catalogFile: 'catalog.sqlite',
+        artifactDirectory: 'backtesting-artifacts'
+    });
+}
+
+export interface BacktestRunStoragePaths {
+    readonly catalogPath: string;
+    readonly artifactDirectory: string;
+}
+
+/**
+ * Resolve separate local paths for the backtesting run-result catalog and
+ * immutable run artifacts. The run paths are siblings of the dataset paths
+ * under the same application data root, never the same files or directories:
+ * the run catalog is a separate SQLite database, so no dataset-catalog
+ * schema migration is involved. This function does not create directories
+ * or initialize storage.
+ */
+export function resolveBacktestRunStoragePaths(
+    options: ResolveBacktestStoragePathsOptions = {}
+): BacktestRunStoragePaths {
+    return resolveBacktestStoragePathsWithNames(options, {
+        catalogOverrideEnv: 'PFO_BACKTEST_RUN_CATALOG_PATH',
+        artifactOverrideEnv: 'PFO_BACKTEST_RUN_ARTIFACT_DIRECTORY',
+        catalogDirectory: 'backtesting-run-catalog',
+        catalogFile: 'runs.sqlite',
+        artifactDirectory: 'backtesting-run-artifacts'
+    });
+}
+
+interface BacktestStoragePathNames {
+    readonly catalogOverrideEnv: string;
+    readonly artifactOverrideEnv: string;
+    readonly catalogDirectory: string;
+    readonly catalogFile: string;
+    readonly artifactDirectory: string;
+}
+
+function resolveBacktestStoragePathsWithNames(
+    options: ResolveBacktestStoragePathsOptions,
+    names: BacktestStoragePathNames
+): BacktestStoragePaths {
     const platform = options.platform ?? process.platform;
     const pathApi: PathApi = platform === 'win32' ? win32 : posix;
     const env = options.env ?? process.env;
     const home = options.homeDirectory ?? homedir();
     const repositoryRootInput = options.repositoryRoot ?? resolveBacktestRepositoryRoot();
 
-    const catalogOverride = env['PFO_BACKTEST_CATALOG_PATH'];
-    const artifactOverride = env['PFO_BACKTEST_ARTIFACT_DIRECTORY'];
+    const catalogOverride = env[names.catalogOverrideEnv];
+    const artifactOverride = env[names.artifactOverrideEnv];
     const hasCatalogOverride = catalogOverride !== undefined;
     const hasArtifactOverride = artifactOverride !== undefined;
 
@@ -64,7 +110,9 @@ export function resolveBacktestStoragePaths(
     let artifactDirectory: string;
     if (hasCatalogOverride || hasArtifactOverride) {
         if (!hasCatalogOverride || !hasArtifactOverride) {
-            throw new RangeError('Set both PFO_BACKTEST_CATALOG_PATH and PFO_BACKTEST_ARTIFACT_DIRECTORY, or neither.');
+            throw new RangeError(
+                'Set both ' + names.catalogOverrideEnv + ' and ' + names.artifactOverrideEnv + ', or neither.'
+            );
         }
         if (!catalogOverride || !artifactOverride) {
             throw new RangeError('Backtest storage path overrides must not be empty.');
@@ -89,8 +137,8 @@ export function resolveBacktestStoragePaths(
             dataRoot = pathApi.join(home, '.local', 'share');
         }
         const appDataRoot = pathApi.join(dataRoot, 'PFO-OS');
-        catalogPath = pathApi.join(appDataRoot, 'backtesting-catalog', 'catalog.sqlite');
-        artifactDirectory = pathApi.join(appDataRoot, 'backtesting-artifacts');
+        catalogPath = pathApi.join(appDataRoot, names.catalogDirectory, names.catalogFile);
+        artifactDirectory = pathApi.join(appDataRoot, names.artifactDirectory);
     }
 
     if (!pathApi.isAbsolute(catalogPath) || !pathApi.isAbsolute(artifactDirectory)) {

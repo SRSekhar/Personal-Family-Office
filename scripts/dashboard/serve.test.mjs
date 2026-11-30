@@ -8,6 +8,19 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { createDashboardServer, findMissingRuntimeModules, parsePort, startDashboardServer } from './serve.mjs';
+import { runSimulation } from '../../packages/backtesting/dist/index.js';
+import {
+    DEC1,
+    DEC2,
+    DEC3,
+    DEC4,
+    syntheticCalendar,
+    syntheticConfiguration,
+    syntheticDataset,
+    syntheticRunRequest,
+    syntheticUniverse,
+    ZERO_ASSUMPTIONS,
+} from './backtesting-run-fixture.mjs';
 
 const temporaryDirectories = [];
 const servers = [];
@@ -421,5 +434,134 @@ describe('generated dashboard runtime modules', () => {
         await once(server, 'listening');
         expect(output.join('')).toContain('generated runtime modules are missing');
         expect(output.join('')).toContain('calculators-runtime/Cagr.js');
+    });
+});
+
+describe('dashboard simulation run API', () => {
+    // Synthetic fixtures only; the workspace stub loads the same synthetic
+    // dataset the direct runSimulation() comparison below uses, so the
+    // displayed HTTP result can be checked against the library output.
+    const workspace = {
+        listDatasets: () => [{ id: 'dataset-1', version: 1 }],
+        checkIntegrity: async () => ({ ok: true }),
+        importCsv: async () => ({}),
+        loadDataset: async (id, version) => {
+            if (id === 'dataset-1' && version === 1) return syntheticDataset();
+            throw new RangeError('Backtest dataset version was not found.');
+        },
+        close: () => {},
+    };
+    const postRun = (origin, body, headers = {}) => fetch(`${origin}/api/v1/backtesting/runs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: typeof body === 'string' ? body : JSON.stringify(body),
+    });
+
+    it('runs a synthetic simulation through the route and matches runSimulation() output', async () => {
+        const origin = await startServer(await createRoot(), {
+            backtestWorkspace: workspace,
+            runBacktest: (input) => runSimulation(input),
+        });
+        const response = await postRun(origin, syntheticRunRequest());
+        expect(response.status).toBe(201);
+        const { run } = await response.json();
+        expect(run.engineVersion).toBe('simulation-v2-next-bar-open');
+        expect(run.executionTiming).toBe('next-bar-open');
+        expect(run.strategy.id).toBe('explicit-orders');
+        expect(run.metrics.finalPortfolioValueMinorUnits).toBe(990_000);
+        expect(run.metrics.totalReturn).toBeCloseTo(-0.01, 10);
+        expect(run.decisions).toHaveLength(4);
+        expect(run.decisions[0].orders[0]).toMatchObject({
+            status: 'filled', signalAt: DEC1, executionAt: '2026-01-02T00:00:00.000Z',
+            executedPriceMinorUnits: 10000, referenceOpenMinorUnits: 10000,
+        });
+        expect(run.decisions[0].portfolioValueMinorUnits).toBe(1_000_000);
+        expect(run.decisions[1].holdings).toEqual([{ instrumentId: 'instrument-1', quantity: 10 }]);
+        expect(run.decisions[1].portfolioValueMinorUnits).toBe(1_010_000);
+        expect(run.decisions[3].cashMinorUnits).toBe(990_000);
+        expect(run.survivorshipBiasStatement.length).toBeGreaterThan(0);
+        expect(run.limitations.join(' ')).toContain('Corporate actions');
+        expect(run.corporateActionLimitation).toContain('Corporate actions are enforced from supplied evidence');
+        expect(run.corporateActionLimitation).toContain('No policy adjusts a price');
+
+        // The HTTP result must match a direct runSimulation() call with
+        // the same explicit orders (scripted strategy), apart from the
+        // strategy descriptor the route derives from the orders.
+        const direct = runSimulation({
+            configuration: {
+                ...syntheticConfiguration(),
+                strategy: {
+                    id: 'strategy-1', version: '1.0.0',
+                    implementationDigest: 'a'.repeat(64), parametersDigest: 'a'.repeat(64),
+                    supportedIntervals: ['1d'],
+                },
+            },
+            context: {
+                datasets: [syntheticDataset()],
+                universe: syntheticUniverse(),
+                calendar: syntheticCalendar(),
+            },
+            decisionTimes: [DEC1, DEC2, DEC3, DEC4],
+            strategy: {
+                id: 'strategy-1', version: '1.0.0',
+                implementationDigest: 'a'.repeat(64), parametersDigest: 'a'.repeat(64),
+                evaluate: (view) => syntheticRunRequest().orders[view.decisionAt] ?? [],
+            },
+            executionAssumptions: ZERO_ASSUMPTIONS,
+        });
+        expect(run.metrics).toEqual(direct.metrics);
+        expect(run.decisions).toEqual(direct.decisions);
+        expect(run.limitations).toEqual(direct.limitations);
+    });
+
+    it('returns 503 when backtesting is disabled and when no runner is configured', async () => {
+        const disabled = await startServer(await createRoot());
+        expect((await postRun(disabled, syntheticRunRequest())).status).toBe(503);
+        const noRunner = await startServer(await createRoot(), { backtestWorkspace: workspace });
+        const response = await postRun(noRunner, syntheticRunRequest());
+        expect(response.status).toBe(503);
+        expect((await response.json()).error).toContain('not configured');
+    });
+
+    it('rejects cross-origin runs, non-JSON bodies, unknown datasets and invalid orders', async () => {
+        const origin = await startServer(await createRoot(), {
+            backtestWorkspace: workspace,
+            runBacktest: (input) => runSimulation(input),
+        });
+        const crossOrigin = await postRun(origin, syntheticRunRequest(), { Origin: 'https://attacker.example' });
+        expect(crossOrigin.status).toBe(403);
+
+        const wrongType = await fetch(`${origin}/api/v1/backtesting/runs`, {
+            method: 'POST', headers: { 'Content-Type': 'text/plain' },
+            body: JSON.stringify(syntheticRunRequest()),
+        });
+        expect(wrongType.status).toBe(415);
+
+        const unknown = syntheticRunRequest();
+        unknown.datasetSelections = [{ id: 'dataset-missing', version: 1 }];
+        unknown.configuration.datasetIds = ['dataset-missing'];
+        const missing = await postRun(origin, unknown);
+        expect(missing.status).toBe(404);
+        expect((await missing.json()).error).toContain('was not found');
+
+        const badOrder = syntheticRunRequest();
+        badOrder.orders = { [DEC1]: [{ instrumentId: 'instrument-1', side: 'buy', quantity: 0 }] };
+        expect((await postRun(origin, badOrder)).status).toBe(400);
+
+        const withPath = syntheticRunRequest();
+        withPath.datasetPath = '/tmp/evil.csv';
+        expect((await postRun(origin, withPath)).status).toBe(400);
+    });
+
+    it('rejects a run whose costs are missing, so zero is never assumed', async () => {
+        const origin = await startServer(await createRoot(), {
+            backtestWorkspace: workspace,
+            runBacktest: (input) => runSimulation(input),
+        });
+        const request = syntheticRunRequest();
+        delete request.executionAssumptions.fixedFeeMinorUnits;
+        const response = await postRun(origin, request);
+        expect(response.status).toBe(400);
+        expect((await response.json()).error).toContain('must contain exactly these keys');
     });
 });

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 
 import { describe, expect, it } from 'vitest';
 
-import { resolveBacktestRepositoryRoot, resolveBacktestStoragePaths } from '../src/host-storage-paths.js';
+import { resolveBacktestRepositoryRoot, resolveBacktestRunStoragePaths, resolveBacktestStoragePaths } from '../src/host-storage-paths.js';
 
 describe('resolveBacktestStoragePaths', (): void => {
     it('uses Windows LocalAppData and sibling catalog/artifact roots', (): void => {
@@ -129,5 +129,57 @@ describe('resolveBacktestStoragePaths', (): void => {
                 PFO_BACKTEST_ARTIFACT_DIRECTORY: '/var/lib/pfo-artifacts'
             }
         })).toThrow(/outside the repository/i);
+    });
+});
+
+describe('resolveBacktestRunStoragePaths', (): void => {
+    it('uses sibling run catalog/artifact roots under the same application data root', (): void => {
+        expect(resolveBacktestRunStoragePaths({
+            platform: 'linux',
+            homeDirectory: '/home/sekhar',
+            repositoryRoot: '/work/pfo',
+            env: {}
+        })).toEqual({
+            catalogPath: '/home/sekhar/.local/share/PFO-OS/backtesting-run-catalog/runs.sqlite',
+            artifactDirectory: '/home/sekhar/.local/share/PFO-OS/backtesting-run-artifacts'
+        });
+        expect(resolveBacktestRunStoragePaths({
+            platform: 'win32',
+            homeDirectory: 'C:\\Users\\Sekhar',
+            repositoryRoot: 'C:\\work\\pfo',
+            env: { LOCALAPPDATA: 'C:\\Users\\Sekhar\\AppData\\Local' }
+        })).toEqual({
+            catalogPath: 'C:\\Users\\Sekhar\\AppData\\Local\\PFO-OS\\backtesting-run-catalog\\runs.sqlite',
+            artifactDirectory: 'C:\\Users\\Sekhar\\AppData\\Local\\PFO-OS\\backtesting-run-artifacts'
+        });
+    });
+
+    it('requires both explicit run overrides and accepts an absolute disjoint pair', (): void => {
+        expect((): ReturnType<typeof resolveBacktestRunStoragePaths> => resolveBacktestRunStoragePaths({
+            platform: 'linux', repositoryRoot: '/work/pfo',
+            env: { PFO_BACKTEST_RUN_CATALOG_PATH: '/var/lib/pfo-runs/runs.sqlite' }
+        })).toThrow(/set both PFO_BACKTEST_RUN_CATALOG_PATH and PFO_BACKTEST_RUN_ARTIFACT_DIRECTORY/i);
+
+        expect(resolveBacktestRunStoragePaths({
+            platform: 'linux', repositoryRoot: '/work/pfo',
+            env: {
+                PFO_BACKTEST_RUN_CATALOG_PATH: '/var/lib/pfo-runs/runs.sqlite',
+                PFO_BACKTEST_RUN_ARTIFACT_DIRECTORY: '/var/lib/pfo-run-artifacts'
+            }
+        })).toEqual({
+            catalogPath: '/var/lib/pfo-runs/runs.sqlite',
+            artifactDirectory: '/var/lib/pfo-run-artifacts'
+        });
+    });
+
+    it('never resolves run paths onto the dataset catalog or artifact paths', (): void => {
+        const datasetPaths = resolveBacktestStoragePaths({
+            platform: 'linux', homeDirectory: '/home/sekhar', repositoryRoot: '/work/pfo', env: {}
+        });
+        const runPaths = resolveBacktestRunStoragePaths({
+            platform: 'linux', homeDirectory: '/home/sekhar', repositoryRoot: '/work/pfo', env: {}
+        });
+        expect(runPaths.catalogPath).not.toBe(datasetPaths.catalogPath);
+        expect(runPaths.artifactDirectory).not.toBe(datasetPaths.artifactDirectory);
     });
 });
