@@ -31,3 +31,21 @@ export type {
     InvestmentLedgerDuplicateReportGroup,
     InvestmentLedgerDuplicateReportInput
 } from './InvestmentLedgerDuplicateReport.js';
+
+export {
+    createInvestmentLedgerReconciliationReport,
+    renderInvestmentLedgerReconciliationReportHtml,
+    validateInvestmentLedgerReconciliationReport
+} from './InvestmentLedgerReconciliationReport.js';
+export type {
+    ExpectedLedgerCash,
+    ExpectedLedgerHolding,
+    InvestmentLedgerReconciliationReportData,
+    LedgerReconciliationCashComparison,
+    LedgerReconciliationFinding,
+    LedgerReconciliationFindingCategory,
+    LedgerReconciliationFindingKind,
+    LedgerReconciliationHoldingComparison,
+    LedgerReconciliationReportInput,
+    LedgerReconciliationStatus
+} from './InvestmentLedgerReconciliationReport.js';
