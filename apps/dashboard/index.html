@@ -18,6 +18,7 @@
     <script type="module" src="./investment-exposure-policy-workspace.js"></script>
     <script type="module" src="./investment-statement-reconciliation-workspace.js"></script>
     <script type="module" src="./operator-auth.js"></script>
+    <script type="module" src="./ledger-reconciliation-findings-log-workspace.js"></script>
 </head>
 <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -47,6 +48,7 @@
                 <a class="nav-item" href="#backtesting-runs"><span class="nav-icon">▶</span> Simulation runs</a>
                 <a class="nav-item" href="#paper-portfolio"><span class="nav-icon">▦</span> Paper portfolio</a>
                 <a class="nav-item" href="#investment-statement-reconciliation"><span class="nav-icon">▤</span> Statement reconciliation</a>
+                <a class="nav-item" href="#ledger-reconciliation-findings-log"><span class="nav-icon">≣</span> Reconciliation findings log</a>
                 <a class="nav-item" href="#return-risk-analysis"><span class="nav-icon">△</span> Return risk analysis</a>
                 <a class="nav-item" href="#growth-projection"><span class="nav-icon">∿</span> Growth projection</a>
                 <a class="nav-item" href="#cagr-calculator"><span class="nav-icon">↻</span> CAGR calculator</a>
@@ -1235,6 +1237,29 @@
                         <div class="table-wrap"><table><thead><tr><th>Kind</th><th>Statement</th><th>Source row / transaction</th><th>Instrument</th><th>Statement quantity</th><th>Ledger quantity</th><th>Status</th><th>Reason</th></tr></thead><tbody id="investment-statement-result-rows"></tbody></table></div>
                     </section>
                     <p class="form-note">The first release supports transaction and holdings evidence in the PFO normalized JSON contract. It does not infer tax lots, cost basis, cash settlement, corporate actions, broker-specific formats, prices, FX, or accounting corrections. Preserve original statements separately as source documents.</p>
+                </section>
+                <section class="ledger-reconciliation-findings-log" id="ledger-reconciliation-findings-log" aria-labelledby="ledger-reconciliation-findings-log-heading">
+                    <div class="section-heading"><div><p class="eyebrow">INVESTMENT LEDGER · RECONCILIATION HISTORY</p><h3 id="ledger-reconciliation-findings-log-heading">Reconciliation findings log</h3>
+                        <p class="form-note">The durable, append-only record of periodic ledger reconciliation checks. Each check is one entry with its status, counts and full findings snapshot. This view is read-only: it never runs a check, never edits, resolves or deletes an entry, and never corrects a finding. A correction, if warranted, is a new ledger event, and it appears here only as the finding of a later check.</p></div></div>
+                    <div class="notice" id="ledger-reconciliation-findings-log-demo-note"><span class="notice-icon">✳</span><div><strong>Private workspace only</strong><p>Reconciliation findings are household financial history. The log is available only in the local private workspace.</p></div></div>
+                    <p class="validation-message" id="ledger-reconciliation-findings-log-error" role="alert" hidden></p>
+                    <p class="form-note" id="ledger-reconciliation-findings-log-status" role="status" aria-live="polite"></p>
+                    <form id="ledger-reconciliation-findings-log-import-form" class="panel-card">
+                        <h4>Record a findings log</h4>
+                        <label class="field-label" for="ledger-reconciliation-findings-log-file">Select a findings log JSON file<input id="ledger-reconciliation-findings-log-file" type="file" accept=".json,application/json"></label>
+                        <label class="field-label" for="ledger-reconciliation-findings-log-json">Findings log JSON<textarea id="ledger-reconciliation-findings-log-json" rows="12" required spellcheck="false" placeholder="Paste a findings log produced by the PFO reconciliation reports (schemaVersion 1)."></textarea></label>
+                        <p class="form-note">The pasted log is validated strictly — unknown fields, invented finding kinds, wrong counts and broken entry checksums are all refused — and it must extend the stored log: same source and creation time, with every stored check present unchanged. A log that drops, reorders or rewrites a stored check is refused. Importing the same log twice records nothing new.</p>
+                        <div class="button-row"><button class="button button-primary" type="submit">Validate and record findings log</button></div>
+                    </form>
+                    <h4>Stored log</h4>
+                    <p id="ledger-reconciliation-findings-log-summary" class="form-note" aria-live="polite"></p>
+                    <div class="table-wrap"><table><thead><tr><th>Check</th><th>As of</th><th>Checked at</th><th>Checked by</th><th>Status</th><th>Findings</th><th>Mismatch</th><th>Unmatched</th><th>Ambiguous</th></tr></thead><tbody id="ledger-reconciliation-findings-log-entries-rows"></tbody></table></div>
+                    <h4>Findings</h4>
+                    <div class="table-wrap"><table><thead><tr><th>Check</th><th>Kind</th><th>Category</th><th>Reason</th><th>Transactions</th></tr></thead><tbody id="ledger-reconciliation-findings-log-findings-rows"></tbody></table></div>
+                    <div class="button-row"><button class="button button-secondary button-small" id="ledger-reconciliation-findings-log-export-json" type="button" disabled>Download findings log JSON</button>
+                        <button class="button button-secondary button-small" id="ledger-reconciliation-findings-log-export-csv" type="button" disabled>Download findings log CSV</button>
+                        <button class="button button-secondary button-small" id="ledger-reconciliation-findings-log-download-raw" type="button" disabled>Download stored text (as saved)</button></div>
+                    <p class="form-note">Checks are produced outside this view — run a reconciliation check with the PFO reports package, append it to the log there, and paste the resulting log JSON above. Keep a backup of the log file: a stored log that fails validation cannot be repaired from this view.</p>
                 </section>
                 <section class="investment-csv-interchange" id="investment-csv-interchange" aria-labelledby="investment-csv-heading">
                     <div class="section-heading"><div><p class="eyebrow">DATA PORTABILITY</p><h3 id="investment-csv-heading">Investment CSV import &amp; export</h3>
