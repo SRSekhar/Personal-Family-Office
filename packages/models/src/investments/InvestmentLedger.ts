@@ -71,6 +71,32 @@ const classificationRank: Record<DuplicateInvestmentTransactionClassification, n
     'suspected-identical-fields': 2,
 };
 
+/**
+ * Unambiguous composite key for an account-scoped external reference.
+ * A plain separator join (for example `${accountId}\n${externalReference}`)
+ * is ambiguous: account "A" with reference "B\nC" collides with account
+ * "A\nB" with reference "C", because account ids and references are
+ * trimmed non-empty strings that may themselves contain newlines. A
+ * JSON array encoding cannot collide: two different pairs never encode
+ * to the same key. `parseExternalReferenceKey` is its exact inverse.
+ */
+function externalReferenceKey(accountId: string, externalReference: string): string {
+    return JSON.stringify([accountId, externalReference]);
+}
+
+function parseExternalReferenceKey(key: string): { accountId: string; reference: string } {
+    const parsed: unknown = JSON.parse(key);
+    if (
+        !Array.isArray(parsed)
+        || parsed.length !== 2
+        || typeof parsed[0] !== 'string'
+        || typeof parsed[1] !== 'string'
+    ) {
+        throw new RangeError('Invalid account-scoped external-reference key.');
+    }
+    return { accountId: parsed[0], reference: parsed[1] };
+}
+
 export function detectDuplicateInvestmentTransactions(
     transactions: readonly InvestmentTransaction[],
 ): readonly DuplicateInvestmentTransactionGroup[] {
@@ -124,12 +150,10 @@ export function detectDuplicateInvestmentTransactions(
         (transaction) =>
             transaction.externalReference === undefined
                 ? undefined
-                : `${transaction.accountId}\n${transaction.externalReference}`,
+                : externalReferenceKey(transaction.accountId, transaction.externalReference),
         'duplicate-external-reference',
         (key) => {
-            const separator = key.indexOf('\n');
-            const accountId = key.slice(0, separator);
-            const reference = key.slice(separator + 1);
+            const { accountId, reference } = parseExternalReferenceKey(key);
             return `External reference "${reference}" appears more than once for account "${accountId}".`;
         },
     );
@@ -165,7 +189,7 @@ function assertNoHardDuplicates(transactions: readonly InvestmentTransaction[]):
         if (transaction.externalReference === undefined) {
             continue;
         }
-        const key = `${transaction.accountId}\n${transaction.externalReference}`;
+        const key = externalReferenceKey(transaction.accountId, transaction.externalReference);
         if (seenReferences.has(key)) {
             throw new RangeError(
                 `Investment ledger already contains external reference "${transaction.externalReference}" for account "${transaction.accountId}".`,

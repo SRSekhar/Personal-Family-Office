@@ -387,7 +387,21 @@ export function validateHistoricalDataset(
     const conflictingDuplicateSessions = new Set<string>();
     let previousStartAt: string | undefined;
 
-    for (const bar of bars ?? []) {
+    for (const rawBar of (bars ?? []) as readonly unknown[]) {
+        // A non-object bar is defective data, not a reason to throw:
+        // this function reports defects and never throws for defective
+        // data (only a malformed options.asOf throws).
+        const barCandidate: unknown = rawBar;
+        if (barCandidate === null || typeof barCandidate !== 'object' || Array.isArray(barCandidate)) {
+            defects.push(defect(
+                'malformed-dataset',
+                'error',
+                'Dataset contains a bar that is not an object; it cannot be checked and no price or session was synthesized.',
+                { instrumentId }
+            ));
+            continue;
+        }
+        const bar = rawBar as BacktestBarObservation;
         const barInstrumentId = typeof bar.instrumentId === 'string' ? bar.instrumentId : 'unknown';
         const barExtra = {
             instrumentId: barInstrumentId,
@@ -818,20 +832,53 @@ export function validateDatasetSetConsistency(
         };
     }
     const ids = new Set<string>();
+    const wellFormed: BacktestDataset[] = [];
     for (const dataset of datasets) {
-        if (ids.has(dataset.id)) {
+        // A malformed set entry is reported and skipped, never a throw:
+        // callers pass untrusted import data and this is a reporting check.
+        const rawDataset: unknown = dataset;
+        if (rawDataset === null || typeof rawDataset !== 'object' || Array.isArray(rawDataset)) {
+            defects.push(defect(
+                'malformed-dataset',
+                'error',
+                'Dataset set contains an entry that is not an object; it was not checked and nothing was merged.',
+            ));
+            continue;
+        }
+        const candidate = rawDataset as Partial<BacktestDataset>;
+        if (typeof candidate.id !== 'string' || candidate.id === '') {
+            defects.push(defect(
+                'malformed-dataset',
+                'error',
+                'Dataset set contains an entry without a non-empty string id; it was not checked and nothing was merged.',
+            ));
+            continue;
+        }
+        if (
+            candidate.instrument === undefined
+            || typeof candidate.instrument !== 'object'
+        ) {
+            defects.push(defect(
+                'malformed-dataset',
+                'error',
+                `Dataset ${candidate.id} has no instrument; it was not checked and nothing was merged.`,
+            ));
+            continue;
+        }
+        if (ids.has(candidate.id)) {
             defects.push(defect(
                 'cross-dataset-mismatch',
                 'error',
-                `Duplicate dataset id ${dataset.id} in the set; dataset identity must be unique.`,
-                { instrumentId: dataset.instrument.instrumentId }
+                `Duplicate dataset id ${candidate.id} in the set; dataset identity must be unique.`,
+                { instrumentId: candidate.instrument.instrumentId }
             ));
         }
-        ids.add(dataset.id);
+        ids.add(candidate.id);
+        wellFormed.push(dataset);
     }
-    const first = datasets[0];
+    const first = wellFormed[0];
     if (first !== undefined) {
-        for (const dataset of datasets.slice(1)) {
+        for (const dataset of wellFormed.slice(1)) {
             if (dataset.instrument.currency !== first.instrument.currency) {
                 defects.push(defect(
                     'currency-mismatch',

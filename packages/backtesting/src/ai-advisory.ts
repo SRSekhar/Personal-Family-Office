@@ -197,6 +197,11 @@ function requireHttpsUrl(value: unknown, label: string): asserts value is string
     if (parsed.protocol !== 'https:') {
         throw new RangeError(`${label} must use HTTPS.`);
     }
+    if (parsed.username !== '' || parsed.password !== '') {
+        throw new RangeError(
+            `${label} must not embed credentials in the URL (userinfo); this layer accepts no credentials in any form.`,
+        );
+    }
 }
 
 function requireNonEmptyText(value: unknown, label: string): asserts value is string {
@@ -277,7 +282,14 @@ export function validateAdviseRequest(request: AdviseRequest): void {
         throw new RangeError('Portfolio asOf must not be after the advisory asOf.');
     }
     const holdingIds = new Set<string>();
-    for (const holding of request.portfolio.holdings) {
+    for (const rawHolding of request.portfolio.holdings) {
+        // A non-object holding must fail closed with a RangeError like
+        // every other validation failure here, not a TypeError from
+        // property access on null.
+        if (!isRecord(rawHolding)) {
+            throw new RangeError('Advisory request holding must be an object.');
+        }
+        const holding = rawHolding;
         requireNonEmptyText(holding.instrumentId, 'Holding instrumentId');
         if (holdingIds.has(holding.instrumentId)) {
             throw new RangeError(`Portfolio contains duplicate holding for instrument ${holding.instrumentId}.`);
@@ -339,7 +351,11 @@ export function validateAdviseRequest(request: AdviseRequest): void {
         throw new RangeError('Advisory provenance must list its limitations (possibly empty, never absent).');
     }
     if (request.suppliedCloses !== undefined) {
-        for (const series of request.suppliedCloses) {
+        for (const rawSeries of request.suppliedCloses) {
+            if (!isRecord(rawSeries)) {
+                throw new RangeError('Supplied close series must be an object.');
+            }
+            const series = rawSeries;
             requireNonEmptyText(series.instrumentId, 'Supplied close series instrumentId');
             if (!holdingIds.has(series.instrumentId)) {
                 throw new RangeError(`Supplied close series for ${series.instrumentId} has no matching portfolio holding.`);
