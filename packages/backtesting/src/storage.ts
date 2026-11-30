@@ -5,6 +5,13 @@ import { backup, DatabaseSync } from 'node:sqlite';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import { Currency } from '@pfo/models';
+import {
+    LEDGER_RECONCILIATION_FINDINGS_LOG_MAX_BYTES,
+    parseLedgerReconciliationFindingsLog,
+    serializeLedgerReconciliationFindingsLog,
+    validateLedgerReconciliationFindingsLog,
+    type LedgerReconciliationFindingsLog,
+} from '@pfo/reports';
 
 import type { BacktestBarObservation, BacktestDataset } from './contracts.js';
 import { importBacktestDatasetCsv } from './csv-import.js';
@@ -60,6 +67,14 @@ export interface BacktestDatasetBackupResult {
     readonly artifacts: number;
     readonly artifactBytes: number;
     readonly catalogSha256: string;
+    /**
+     * Findings-log summary when a stored ledger reconciliation findings log
+     * was bundled, or null when no log was stored at backup time.
+     */
+    readonly findingsLog: {
+        readonly totalChecks: number;
+        readonly totalFindings: number;
+    } | null;
 }
 
 export interface BacktestStorageIntegrityReport {
@@ -71,6 +86,18 @@ export interface BacktestStorageIntegrityReport {
     readonly catalogErrors: readonly string[];
     readonly orphanArtifacts: readonly string[];
     readonly stagingFiles: readonly string[];
+    /**
+     * Stored ledger reconciliation findings log state: absent (`present`
+     * false), or present and strictly valid with its totals. A stored log
+     * that fails validation also appears in `catalogErrors` and makes
+     * `ok` false.
+     */
+    readonly findingsLog: {
+        readonly present: boolean;
+        readonly valid: boolean;
+        readonly totalChecks: number;
+        readonly totalFindings: number;
+    };
 }
 
 type DatasetMetadata = Omit<BacktestDataset, 'bars'>;
@@ -112,6 +139,126 @@ interface StoredBarRecord {
 
 const DIGEST_PATTERN = /^[a-f0-9]{64}$/u;
 const SCHEMA_VERSION = 1;
+
+/**
+ * Backup bundle (`PFO-BACKTEST-BACKUP`) format versions. Version 1 bundles
+ * carry no findings log. Version 2 adds the `findingsLog` manifest entry
+ * (null when no log was stored); restore still accepts version 1 bundles,
+ * which restore with no stored log. The catalog schema version is
+ * unchanged: the log is a bundle file, not a catalog row.
+ */
+const BACKUP_FORMAT = 'PFO-BACKTEST-BACKUP';
+const BACKUP_FORMAT_VERSION = 2;
+const BACKUP_FORMAT_VERSION_MIN = 1;
+/** Findings-log file name inside a backup bundle and beside the catalog. */
+const BACKUP_FINDINGS_LOG_FILE = 'findings-log.json';
+/** Findings-log schema version recorded in the bundle manifest (see `@pfo/reports`). */
+const FINDINGS_LOG_SCHEMA_VERSION = 1;
+
+interface BackupFindingsLogEntry {
+    readonly file: string;
+    readonly schemaVersion: number;
+    readonly sha256: string;
+    readonly byteLength: number;
+    readonly totalChecks: number;
+    readonly totalFindings: number;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isNonNegativeSafeInteger(value: unknown): value is number {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+/**
+ * Strictly validate a backup manifest's `findingsLog` entry. Version 1
+ * bundles must not carry one; version 2 bundles must carry either null
+ * (no log stored) or a complete entry. Unknown fields, a wrong file name,
+ * a wrong log schema version, a malformed digest or an out-of-range size
+ * or count all fail closed here, before any bundle file is read.
+ */
+function parseBackupFindingsLogEntry(value: unknown, formatVersion: number): BackupFindingsLogEntry | null {
+    if (formatVersion === BACKUP_FORMAT_VERSION_MIN) {
+        if (value !== undefined) {
+            throw new RangeError('Backtest backup format version 1 must not carry a findings log entry.');
+        }
+        return null;
+    }
+    if (value === null) { return null; }
+    if (!isRecord(value)) {
+        throw new RangeError('Backtest backup findings log entry must be an object or null.');
+    }
+    const unknownKeys = Object.keys(value).filter(
+        (key) => !['file', 'schemaVersion', 'sha256', 'byteLength', 'totalChecks', 'totalFindings'].includes(key),
+    );
+    if (unknownKeys.length > 0) {
+        throw new RangeError(
+            `Backtest backup findings log entry has unknown field(s): ${unknownKeys.sort().join(', ')}.`,
+        );
+    }
+    if (value['file'] !== BACKUP_FINDINGS_LOG_FILE) {
+        throw new RangeError('Backtest backup findings log entry file must be findings-log.json.');
+    }
+    if (value['schemaVersion'] !== FINDINGS_LOG_SCHEMA_VERSION) {
+        throw new RangeError('Backtest backup findings log entry has an unsupported schema version.');
+    }
+    if (typeof value['sha256'] !== 'string' || !DIGEST_PATTERN.test(value['sha256'])) {
+        throw new RangeError('Backtest backup findings log entry sha256 must be a SHA-256 hex digest.');
+    }
+    if (
+        !isNonNegativeSafeInteger(value['byteLength']) || value['byteLength'] < 1
+        || value['byteLength'] > LEDGER_RECONCILIATION_FINDINGS_LOG_MAX_BYTES
+    ) {
+        throw new RangeError('Backtest backup findings log entry byteLength is outside the supported size limit.');
+    }
+    if (!isNonNegativeSafeInteger(value['totalChecks']) || !isNonNegativeSafeInteger(value['totalFindings'])) {
+        throw new RangeError('Backtest backup findings log entry counts must be non-negative integers.');
+    }
+    return {
+        file: BACKUP_FINDINGS_LOG_FILE,
+        schemaVersion: FINDINGS_LOG_SCHEMA_VERSION,
+        sha256: value['sha256'],
+        byteLength: value['byteLength'],
+        totalChecks: value['totalChecks'],
+        totalFindings: value['totalFindings'],
+    };
+}
+
+/**
+ * Append-only guard for a stored findings log: a replacement log must be
+ * the same log (same sourceName and createdAt) with the stored entries as
+ * an exact prefix, extended by zero or more new checks. Anything shorter,
+ * reordered or edited is refused — there is no delete, prune or expire
+ * path for log entries.
+ */
+function assertFindingsLogExtends(
+    existing: LedgerReconciliationFindingsLog,
+    next: LedgerReconciliationFindingsLog,
+): void {
+    if (next.sourceName !== existing.sourceName || next.createdAt !== existing.createdAt) {
+        throw new RangeError('Ledger reconciliation findings log replacement must keep the stored sourceName and createdAt.');
+    }
+    if (next.entries.length < existing.entries.length) {
+        throw new RangeError('Ledger reconciliation findings log replacement must not drop stored checks.');
+    }
+    for (let index = 0; index < existing.entries.length; index += 1) {
+        if (JSON.stringify(next.entries[index]) !== JSON.stringify(existing.entries[index])) {
+            throw new RangeError('Ledger reconciliation findings log replacement must keep every stored check unchanged.');
+        }
+    }
+}
+
+/**
+ * Restrict one file to owner-only access (0600), mirroring the catalog
+ * treatment in `secureCatalogFilePermissions`. No-op on win32, where POSIX
+ * permission bits do not apply.
+ */
+function secureFilePermissions(path: string): void {
+    if (process.platform === 'win32') { return; }
+    if (existsSync(path)) { chmodSync(path, 0o600); }
+}
 
 function assertBackupManifestLimits(manifest: {
     artifacts: Array<{ byteLength: number }>;
@@ -272,6 +419,7 @@ function mapBar(row: StoredBarRecord): BacktestBarObservation {
 export class BacktestDatasetStore {
     private readonly database: DatabaseSync;
     private readonly catalogPath: string;
+    private readonly findingsLogPath: string;
     private readonly artifactDirectory: string;
     private readonly repositoryRoot: string;
     private readonly faultInjector: ((point: BacktestStorageFaultPoint) => void) | undefined;
@@ -301,6 +449,13 @@ export class BacktestDatasetStore {
         } catch (error) {
             if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') { throw error; }
         }
+        const findingsLogDestination = join(dirname(paths.catalogPath), BACKUP_FINDINGS_LOG_FILE);
+        try {
+            await stat(findingsLogDestination);
+            throw new Error('Restore findings-log destination already exists; restore never overwrites existing data.');
+        } catch (error) {
+            if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') { throw error; }
+        }
 
         const manifestPath = join(bundlePath, 'manifest.json');
         const manifestDetails = await stat(manifestPath);
@@ -318,13 +473,16 @@ export class BacktestDatasetStore {
                 byte_length: number; observation_count: number; imported_at: string;
             }>;
             artifacts: Array<{ digest: string; byteLength: number; relativePath: string }>;
+            findingsLog?: unknown;
         };
-        if (manifest.format !== 'PFO-BACKTEST-BACKUP' || manifest.formatVersion !== 1
+        if (manifest.format !== BACKUP_FORMAT || manifest.formatVersion < BACKUP_FORMAT_VERSION_MIN
+            || manifest.formatVersion > BACKUP_FORMAT_VERSION
             || manifest.catalogSchemaVersion !== SCHEMA_VERSION || manifest.catalogFile !== 'catalog.sqlite'
             || !DIGEST_PATTERN.test(manifest.catalogSha256) || !Array.isArray(manifest.artifacts)
             || !Array.isArray(manifest.datasetVersions)) {
             throw new RangeError('Backtest backup manifest is invalid or unsupported.');
         }
+        const findingsLogEntry = parseBackupFindingsLogEntry(manifest.findingsLog, manifest.formatVersion);
         assertBackupManifestLimits(manifest);
         const backupCatalogPath = join(bundlePath, 'catalog.sqlite');
         const catalogDetails = await stat(backupCatalogPath);
@@ -370,6 +528,8 @@ export class BacktestDatasetStore {
         await mkdir(stagedArtifactDirectory, { recursive: false, mode: 0o700 });
         let artifactsPublished = false;
         let catalogPublished = false;
+        let stagedFindingsLogPath: string | null = null;
+        let findingsLogPublished = false;
         try {
             await copyFile(backupCatalogPath, stagedCatalogPath, constants.COPYFILE_EXCL);
             secureCatalogFilePermissions(stagedCatalogPath);
@@ -390,6 +550,40 @@ export class BacktestDatasetStore {
                 }
             }
 
+            // The bundled findings log is verified before anything is
+            // published: digest against the manifest entry, then the
+            // strict log parser (an invented kind is refused even with a
+            // recomputed entry checksum), then the manifest counts. A
+            // version-mismatched log never reaches the staged copy.
+            if (findingsLogEntry !== null) {
+                const bundleFindingsLogPath = join(bundlePath, BACKUP_FINDINGS_LOG_FILE);
+                let bundleFindingsLogDetails;
+                try {
+                    bundleFindingsLogDetails = await stat(bundleFindingsLogPath);
+                } catch (error) {
+                    throw new RangeError('Backtest backup findings log is missing from the bundle.', { cause: error });
+                }
+                if (!bundleFindingsLogDetails.isFile()
+                    || bundleFindingsLogDetails.size !== findingsLogEntry.byteLength) {
+                    throw new RangeError('Backtest backup findings log has an unexpected byte length.');
+                }
+                const bundleFindingsLogBytes = await readFile(bundleFindingsLogPath);
+                if (sha256(bundleFindingsLogBytes) !== findingsLogEntry.sha256) {
+                    throw new Error('Backtest backup findings log digest verification failed.');
+                }
+                const bundledLog = parseLedgerReconciliationFindingsLog(bundleFindingsLogBytes.toString('utf8'));
+                if (bundledLog.totalChecks !== findingsLogEntry.totalChecks
+                    || bundledLog.totalFindings !== findingsLogEntry.totalFindings) {
+                    throw new Error('Backtest backup findings log counts do not match its manifest entry.');
+                }
+                stagedFindingsLogPath = join(dirname(paths.catalogPath), '.' + basename(paths.catalogPath) + '.findings-log.restore-' + restoreId);
+                await copyFile(bundleFindingsLogPath, stagedFindingsLogPath, constants.COPYFILE_EXCL);
+                secureFilePermissions(stagedFindingsLogPath);
+                if ((await hashFile(stagedFindingsLogPath)).digest !== findingsLogEntry.sha256) {
+                    throw new Error('Staged restored findings log failed digest verification.');
+                }
+            }
+
             const stagedDatabase = new DatabaseSync(stagedCatalogPath);
             try {
                 const integrity = stagedDatabase.prepare('PRAGMA integrity_check').all() as Array<{ integrity_check: string }>;
@@ -401,10 +595,17 @@ export class BacktestDatasetStore {
                 stagedDatabase.close();
             }
 
-            // Publish the complete artifact tree first; the catalog becomes visible only afterwards.
+            // Publish the complete artifact tree first; the findings log
+            // next; the catalog becomes visible only afterwards.
             await rename(stagedArtifactDirectory, paths.artifactDirectory);
             artifactsPublished = true;
             options.faultInjector?.('restore-artifacts-published');
+            if (stagedFindingsLogPath !== null) {
+                await rename(stagedFindingsLogPath, findingsLogDestination);
+                findingsLogPublished = true;
+                stagedFindingsLogPath = null;
+                secureFilePermissions(findingsLogDestination);
+            }
             options.faultInjector?.('before-restore-catalog-publish');
             await link(stagedCatalogPath, paths.catalogPath);
             catalogPublished = true;
@@ -419,9 +620,15 @@ export class BacktestDatasetStore {
             return restored;
         } catch (error) {
             await unlink(stagedCatalogPath).catch(() => undefined);
+            if (stagedFindingsLogPath !== null) {
+                await unlink(stagedFindingsLogPath).catch(() => undefined);
+            }
             await rm(stagedArtifactDirectory, { recursive: true, force: true }).catch(() => undefined);
             if (artifactsPublished && !catalogPublished) {
                 await rm(paths.artifactDirectory, { recursive: true, force: true }).catch(() => undefined);
+            }
+            if (findingsLogPublished && !catalogPublished) {
+                await unlink(findingsLogDestination).catch(() => undefined);
             }
             throw error;
         }
@@ -430,6 +637,7 @@ export class BacktestDatasetStore {
     constructor(options: BacktestDatasetStorageOptions) {
         const paths = validatePaths(options);
         this.catalogPath = paths.catalogPath;
+        this.findingsLogPath = join(dirname(paths.catalogPath), BACKUP_FINDINGS_LOG_FILE);
         this.artifactDirectory = paths.artifactDirectory;
         this.repositoryRoot = paths.repositoryRoot;
         this.faultInjector = options.faultInjector;
@@ -754,6 +962,65 @@ export class BacktestDatasetStore {
         return dataset;
     }
 
+    /**
+     * Persist a validated ledger reconciliation findings log beside the
+     * catalog (`findings-log.json`, owner-only). The log is the durable
+     * home the cycle-4 log lacked: it is what `createBackup` bundles and
+     * `restoreBackup` restores. A replacement must extend the stored log —
+     * same source and creation time, every stored check unchanged — so
+     * saving can only append checks, never drop, reorder or rewrite one.
+     * There is no delete, prune or expire operation for the log.
+     */
+    async saveFindingsLog(log: LedgerReconciliationFindingsLog): Promise<void> {
+        this.assertOpen();
+        validateLedgerReconciliationFindingsLog(log);
+        const serialized = serializeLedgerReconciliationFindingsLog(log);
+        const bytes = Buffer.from(serialized, 'utf8');
+        if (bytes.byteLength > LEDGER_RECONCILIATION_FINDINGS_LOG_MAX_BYTES) {
+            throw new RangeError('Ledger reconciliation findings log exceeds the 10 MiB size limit.');
+        }
+        const existing = await this.loadFindingsLog();
+        if (existing !== null) {
+            assertFindingsLogExtends(existing, log);
+        }
+        const stagingPath = join(
+            dirname(this.findingsLogPath),
+            '.' + basename(this.findingsLogPath) + '.save-' + randomUUID(),
+        );
+        const handle = await open(stagingPath, 'wx', 0o600);
+        try {
+            await handle.writeFile(bytes);
+            await handle.sync();
+        } finally {
+            await handle.close();
+        }
+        try {
+            await rename(stagingPath, this.findingsLogPath);
+        } catch (error) {
+            await unlink(stagingPath).catch(() => undefined);
+            throw error;
+        }
+        secureFilePermissions(this.findingsLogPath);
+    }
+
+    /**
+     * Load the stored ledger reconciliation findings log, or null when
+     * none has been saved yet. A stored log that fails strict validation
+     * (tampered entry, invented kind, broken sequence) is refused, never
+     * repaired or partially returned.
+     */
+    async loadFindingsLog(): Promise<LedgerReconciliationFindingsLog | null> {
+        this.assertOpen();
+        let text: string;
+        try {
+            text = await readFile(this.findingsLogPath, 'utf8');
+        } catch (error) {
+            if (error instanceof Error && 'code' in error && error.code === 'ENOENT') { return null; }
+            throw error;
+        }
+        return parseLedgerReconciliationFindingsLog(text);
+    }
+
     /** Detect missing/corrupt references and unreferenced artifacts. Never deletes anything. */
     async checkIntegrity(): Promise<BacktestStorageIntegrityReport> {
         this.assertOpen();
@@ -811,24 +1078,50 @@ export class BacktestDatasetStore {
             }
         }
         const stagingFiles = (await readdir(join(this.artifactDirectory, '.staging'))).sort();
+        let findingsLogPresent = false;
+        let findingsLogValid = true;
+        let findingsLogTotalChecks = 0;
+        let findingsLogTotalFindings = 0;
+        try {
+            const storedLog = await this.loadFindingsLog();
+            if (storedLog !== null) {
+                findingsLogPresent = true;
+                findingsLogTotalChecks = storedLog.totalChecks;
+                findingsLogTotalFindings = storedLog.totalFindings;
+            }
+        } catch (error) {
+            findingsLogPresent = true;
+            findingsLogValid = false;
+            catalogErrors.push(
+                `Ledger reconciliation findings log is invalid: ${error instanceof Error ? error.message : 'Unknown findings-log validation error.'}`,
+            );
+        }
         return {
             ok: missingArtifacts.length === 0 && corruptArtifacts.length === 0
-                && catalogErrors.length === 0 && stagingFiles.length === 0,
+                && catalogErrors.length === 0 && stagingFiles.length === 0 && findingsLogValid,
             referencedArtifacts: artifactRows.length,
             verifiedArtifacts,
             missingArtifacts,
             corruptArtifacts,
             catalogErrors,
             orphanArtifacts: orphanArtifacts.sort(),
-            stagingFiles
+            stagingFiles,
+            findingsLog: {
+                present: findingsLogPresent,
+                valid: findingsLogValid,
+                totalChecks: findingsLogTotalChecks,
+                totalFindings: findingsLogTotalFindings
+            }
         };
     }
 
 
     /**
      * Create a standalone backup bundle containing a consistent SQLite catalog snapshot,
-     * all referenced immutable CSV artifacts, and a digest manifest. The bundle is published
-     * only after every copied artifact and the backup database have passed verification.
+     * all referenced immutable CSV artifacts, the stored ledger reconciliation
+     * findings log when one exists, and a digest manifest. The bundle is published
+     * only after every copied artifact, the findings log and the backup database
+     * have passed verification.
      */
     async createBackup(destinationDirectory: string): Promise<BacktestDatasetBackupResult> {
         this.assertOpen();
@@ -908,15 +1201,50 @@ export class BacktestDatasetStore {
                 });
             }
 
+            // The stored findings log, when one exists, rides in the bundle
+            // as its own digest-listed file; the catalog snapshot is
+            // untouched, so the catalog schema version does not change.
+            let findingsLogEntry: BackupFindingsLogEntry | null = null;
+            let findingsLogSummary: BacktestDatasetBackupResult['findingsLog'] = null;
+            const storedLog = await this.loadFindingsLog();
+            if (storedLog !== null) {
+                const serializedLog = serializeLedgerReconciliationFindingsLog(storedLog);
+                const logBytes = Buffer.from(serializedLog, 'utf8');
+                if (logBytes.byteLength > LEDGER_RECONCILIATION_FINDINGS_LOG_MAX_BYTES) {
+                    throw new RangeError('Stored ledger reconciliation findings log exceeds the 10 MiB size limit.');
+                }
+                const stagedLogPath = join(stagingDirectory, BACKUP_FINDINGS_LOG_FILE);
+                const logHandle = await open(stagedLogPath, 'wx', 0o600);
+                try {
+                    await logHandle.writeFile(logBytes);
+                    await logHandle.sync();
+                } finally {
+                    await logHandle.close();
+                }
+                findingsLogEntry = {
+                    file: BACKUP_FINDINGS_LOG_FILE,
+                    schemaVersion: FINDINGS_LOG_SCHEMA_VERSION,
+                    sha256: sha256(logBytes),
+                    byteLength: logBytes.byteLength,
+                    totalChecks: storedLog.totalChecks,
+                    totalFindings: storedLog.totalFindings
+                };
+                findingsLogSummary = {
+                    totalChecks: storedLog.totalChecks,
+                    totalFindings: storedLog.totalFindings
+                };
+            }
+
             const manifest = {
-                format: 'PFO-BACKTEST-BACKUP',
-                formatVersion: 1,
+                format: BACKUP_FORMAT,
+                formatVersion: BACKUP_FORMAT_VERSION,
                 catalogSchemaVersion: SCHEMA_VERSION,
                 createdAt: new Date().toISOString(),
                 catalogFile: 'catalog.sqlite',
                 catalogSha256: catalogDigest,
                 datasetVersions: datasetRows,
-                artifacts: manifestArtifacts
+                artifacts: manifestArtifacts,
+                findingsLog: findingsLogEntry
             };
             this.faultInjector?.('backup-staged');
             const manifestText = JSON.stringify(manifest, null, 2) + '\n';
@@ -937,7 +1265,8 @@ export class BacktestDatasetStore {
                 datasetVersions: datasetRows.length,
                 artifacts: artifactRows.length,
                 artifactBytes,
-                catalogSha256: catalogDigest
+                catalogSha256: catalogDigest,
+                findingsLog: findingsLogSummary
             };
         } catch (error) {
             await rm(stagingDirectory, { recursive: true, force: true }).catch(() => undefined);

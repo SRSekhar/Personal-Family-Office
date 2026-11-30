@@ -3,6 +3,7 @@ import type { BacktestDatasetCsvImportMetadata } from './csv-import.js';
 import { importBacktestDatasetCsv } from './csv-import.js';
 import { resolveBacktestRepositoryRoot, resolveBacktestStoragePaths } from './host-storage-paths.js';
 import type { ResolveBacktestStoragePathsOptions } from './host-storage-paths.js';
+import type { LedgerReconciliationFindingsLog } from '@pfo/reports';
 import { BACKTEST_STORAGE_LIMITS, BacktestDatasetStore } from './storage.js';
 import type {
     BacktestDatasetBackupResult,
@@ -78,6 +79,20 @@ export class BacktestDatasetWorkspace {
 
     checkIntegrity(): Promise<BacktestStorageIntegrityReport> {
         return this.store.checkIntegrity();
+    }
+
+    /**
+     * Persist a validated ledger reconciliation findings log beside the
+     * catalog. The replacement must extend the stored log; see
+     * `BacktestDatasetStore.saveFindingsLog`.
+     */
+    async saveFindingsLog(log: LedgerReconciliationFindingsLog): Promise<void> {
+        return this.store.saveFindingsLog(log);
+    }
+
+    /** Load the stored ledger reconciliation findings log, or null when none was saved. */
+    loadFindingsLog(): Promise<LedgerReconciliationFindingsLog | null> {
+        return this.store.loadFindingsLog();
     }
 
     createBackup(destinationDirectory: string): Promise<BacktestDatasetBackupResult> {
