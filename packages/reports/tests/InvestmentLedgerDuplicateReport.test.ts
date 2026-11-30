@@ -81,6 +81,20 @@ describe('createInvestmentLedgerDuplicateReport', () => {
         expect(suspected?.transactionIds).toEqual(['tx-1', 'tx-2', 'tx-3']);
     });
 
+    it('reports a case-variant reference as a suspected near-duplicate group', () => {
+        const report = createReport([
+            purchase('tx-1', { externalReference: 'BROKER-REF-7' }),
+            purchase('tx-2', { externalReference: 'broker-ref-7' }),
+        ]);
+
+        expect(report.status).toBe('duplicates-found');
+        expect(report.duplicateGroupCount).toBe(1);
+        expect(report.groups[0]?.classification).toBe('suspected-near-duplicate');
+        expect(report.groups[0]?.transactionIds).toEqual(['tx-1', 'tx-2']);
+        expect(report.affectedTransactionCount).toBe(2);
+        expect(report.excessTransactionCount).toBe(1);
+    });
+
     it('rejects an invalid detection timestamp or source name', () => {
         expect(() =>
             createInvestmentLedgerDuplicateReport({

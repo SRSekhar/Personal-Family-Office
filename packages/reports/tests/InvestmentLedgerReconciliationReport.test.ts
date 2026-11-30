@@ -465,6 +465,82 @@ describe('createInvestmentLedgerReconciliationReport', () => {
         expect(report).not.toHaveProperty('ledger');
         expect(report).not.toHaveProperty('correctedTransactions');
     });
+
+    it('does not confuse account/instrument pairs that only collide under a separator join', () => {
+        // Account "A" with instrument "B\nC" and account "A\nB" with
+        // instrument "C" are distinct holdings. The holdings and cash
+        // keys used to join them with "\n" and collapse both pairs into
+        // one; they now use unambiguous JSON-array keys.
+        const report = createInvestmentLedgerReconciliationReport(
+            baseInput({
+                transactions: [
+                    purchase('tx-1', { accountId: 'A', instrumentId: 'B\nC' }),
+                    purchase('tx-2', {
+                        accountId: 'A\nB',
+                        instrumentId: 'C',
+                        quantity: 5,
+                        unitPrice: new Money(100, Currency.INR),
+                        cashAmount: new Money(-500, Currency.INR),
+                    }),
+                ],
+                accounts: [account('A'), account('A\nB')],
+                instruments: [instrument('B\nC'), instrument('C')],
+                valuations: [
+                    {
+                        instrumentId: 'B\nC',
+                        price: new Money(110, Currency.INR),
+                        asOf: new Date('2026-02-15T00:00:00.000Z'),
+                        recordedAt: new Date('2026-02-15T00:00:00.000Z'),
+                        sourceType: 'manual',
+                        sourceName: 'Synthetic valuation',
+                    },
+                    {
+                        instrumentId: 'C',
+                        price: new Money(110, Currency.INR),
+                        asOf: new Date('2026-02-15T00:00:00.000Z'),
+                        recordedAt: new Date('2026-02-15T00:00:00.000Z'),
+                        sourceType: 'manual',
+                        sourceName: 'Synthetic valuation',
+                    },
+                ],
+                expectedHoldings: [
+                    {
+                        accountId: 'A',
+                        instrumentId: 'B\nC',
+                        quantity: 10,
+                        costBasisPaise: 100_000,
+                        currency: Currency.INR,
+                    },
+                    {
+                        accountId: 'A\nB',
+                        instrumentId: 'C',
+                        quantity: 5,
+                        costBasisPaise: 50_000,
+                        currency: Currency.INR,
+                    },
+                ],
+                expectedCash: [
+                    {
+                        accountId: 'A',
+                        currency: Currency.INR,
+                        openingBalancePaise: 0,
+                        expectedBalancePaise: -100_000,
+                    },
+                    {
+                        accountId: 'A\nB',
+                        currency: Currency.INR,
+                        openingBalancePaise: 0,
+                        expectedBalancePaise: -50_000,
+                    },
+                ],
+            }),
+        );
+
+        expect(report.status).toBe('reconciled');
+        expect(report.holdings).toHaveLength(2);
+        expect(report.cash).toHaveLength(2);
+        expect(report.findingCount).toBe(0);
+    });
 });
 
 describe('renderInvestmentLedgerReconciliationReportHtml', () => {

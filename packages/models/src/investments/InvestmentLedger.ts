@@ -27,13 +27,25 @@ import { InvestmentTransaction, type InvestmentTransactionInput } from './Invest
  *   quantity at the same price on the same day twice. Suspected candidates
  *   are reported and rejected by default on import; accepting one requires
  *   an explicit `reviewedBy` provenance override.
+ * - `suspected-near-duplicate`: every business field matches except the
+ *   external reference, which differs only by case or surrounding
+ *   whitespace (for example `REF-1` vs `ref-1`). Broker re-exports
+ *   commonly change reference casing, so an exact-match gate alone would
+ *   let the same event through twice. This is suspicion, not proof, and
+ *   follows the same default-reject / reviewed-override rule as
+ *   `suspected-identical-fields`. A reference that differs by more than
+ *   case or whitespace is not a near-duplicate: it may be a distinct
+ *   event.
  *
  * A transaction belongs to at most one reported group, assigned by the
  * strongest classification that applies to it, so group counts never
  * double-count a transaction.
  */
 export type DuplicateInvestmentTransactionClassification =
-    'duplicate-id' | 'duplicate-external-reference' | 'suspected-identical-fields';
+    | 'duplicate-id'
+    | 'duplicate-external-reference'
+    | 'suspected-identical-fields'
+    | 'suspected-near-duplicate';
 
 export interface DuplicateInvestmentTransactionGroup {
     readonly classification: DuplicateInvestmentTransactionClassification;
@@ -69,7 +81,36 @@ const classificationRank: Record<DuplicateInvestmentTransactionClassification, n
     'duplicate-id': 0,
     'duplicate-external-reference': 1,
     'suspected-identical-fields': 2,
+    'suspected-near-duplicate': 3,
 };
+
+/**
+ * Normalized fingerprint: the business fingerprint with the external
+ * reference case-folded (and trimmed, although `InvestmentTransaction`
+ * already trims it). Two transactions share a normalized fingerprint
+ * exactly when their business fields agree up to reference casing, so a
+ * shared normalized fingerprint with different exact fingerprints means
+ * the references differ only by case or whitespace. Case-folding is
+ * ASCII-safe for broker references and is used only for suspicion, never
+ * to declare two events identical.
+ */
+export function investmentTransactionNormalizedFingerprint(
+    transaction: InvestmentTransaction,
+): string {
+    return JSON.stringify([
+        transaction.accountId,
+        transaction.instrumentId,
+        transaction.type,
+        transaction.date.toISOString(),
+        transaction.currency,
+        transaction.cashAmount.amount,
+        transaction.quantity ?? null,
+        transaction.unitPrice === undefined ? null : transaction.unitPrice.amount,
+        transaction.externalReference === undefined
+            ? null
+            : transaction.externalReference.trim().toLowerCase(),
+    ]);
+}
 
 /**
  * Unambiguous composite key for an account-scoped external reference.
@@ -87,10 +128,10 @@ function externalReferenceKey(accountId: string, externalReference: string): str
 function parseExternalReferenceKey(key: string): { accountId: string; reference: string } {
     const parsed: unknown = JSON.parse(key);
     if (
-        !Array.isArray(parsed)
-        || parsed.length !== 2
-        || typeof parsed[0] !== 'string'
-        || typeof parsed[1] !== 'string'
+        !Array.isArray(parsed) ||
+        parsed.length !== 2 ||
+        typeof parsed[0] !== 'string' ||
+        typeof parsed[1] !== 'string'
     ) {
         throw new RangeError('Invalid account-scoped external-reference key.');
     }
@@ -163,6 +204,54 @@ export function detectDuplicateInvestmentTransactions(
         () =>
             'Transactions share identical account, instrument, type, date, amount, quantity, unit price and external reference but have different ids.',
     );
+    // Near-duplicates: same normalized fingerprint (business fields agree
+    // up to reference casing) but different exact fingerprints. Members
+    // already assigned to a stronger group are excluded, so a pair whose
+    // exact fields already matched is reported once, as identical-fields.
+    // Two unassigned members sharing a normalized key necessarily have
+    // different exact fingerprints (identical exact fingerprints were
+    // grouped by the pass above), so a near group needs at least two
+    // distinct exact fingerprints among the unassigned members.
+    {
+        const byKey = new Map<string, InvestmentTransaction[]>();
+        for (const transaction of transactions) {
+            const key = investmentTransactionNormalizedFingerprint(transaction);
+            const existing = byKey.get(key);
+            if (existing === undefined) {
+                byKey.set(key, [transaction]);
+            } else {
+                existing.push(transaction);
+            }
+        }
+        for (const [key, members] of [...byKey.entries()].sort((left, right) =>
+            left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : 0,
+        )) {
+            const unassigned = members.filter((member) => !assigned.has(member.id.toString()));
+            const distinctExactFingerprints = new Set(
+                unassigned.map((member) => investmentTransactionFingerprint(member)),
+            );
+            if (unassigned.length < 2 || distinctExactFingerprints.size < 2) {
+                continue;
+            }
+            for (const member of unassigned) {
+                assigned.add(member.id.toString());
+            }
+            const references = [
+                ...new Set(
+                    unassigned.map(
+                        (member) => member.externalReference ?? '(no external reference)',
+                    ),
+                ),
+            ].sort();
+            groups.push({
+                classification: 'suspected-near-duplicate',
+                reason: `Transactions share identical account, instrument, type, date, amount, quantity and unit price, but their external references differ only by case or surrounding whitespace (${references.map((reference) => `"${reference}"`).join(', ')}).`,
+                fingerprint: key,
+                transactionIds: unassigned.map((member) => member.id.toString()).sort(),
+                transactionCount: unassigned.length,
+            });
+        }
+    }
 
     return groups.sort(
         (left, right) =>
@@ -309,7 +398,8 @@ export interface InvestmentTransactionImportRejection {
         | 'invalid-transaction'
         | 'duplicate-id'
         | 'duplicate-external-reference'
-        | 'suspected-identical-fields';
+        | 'suspected-identical-fields'
+        | 'suspected-near-duplicate';
     readonly fingerprint?: string;
     readonly transactionId?: string;
 }
@@ -339,8 +429,8 @@ export interface InvestmentTransactionImportResult {
  * double-counting. Candidates are validated one by one; a malformed
  * candidate is reported as a rejection and does not abort the rest of the
  * batch. Hard duplicates (repeated id or account-scoped external reference)
- * and, by default, suspected identical-field duplicates are rejected with
- * an explicit reason. The input ledger is never mutated.
+ * and, by default, suspected identical-field and near-duplicates are
+ * rejected with an explicit reason. The input ledger is never mutated.
  */
 export function importInvestmentTransactions(
     existingLedger: InvestmentLedger,
@@ -375,6 +465,11 @@ export function importInvestmentTransactions(
     const fingerprints = new Set(
         ledger.transactions.map((transaction) => investmentTransactionFingerprint(transaction)),
     );
+    const normalizedFingerprints = new Set(
+        ledger.transactions.map((transaction) =>
+            investmentTransactionNormalizedFingerprint(transaction),
+        ),
+    );
 
     candidates.forEach((candidate, index) => {
         let transaction: InvestmentTransaction;
@@ -390,6 +485,7 @@ export function importInvestmentTransactions(
         }
 
         const fingerprint = investmentTransactionFingerprint(transaction);
+        const normalizedFingerprint = investmentTransactionNormalizedFingerprint(transaction);
         const transactionId = transaction.id.toString();
         if (ledger.has(transaction.id)) {
             rejected.push({
@@ -421,6 +517,7 @@ export function importInvestmentTransactions(
             if (options.allowSuspectedDuplicates === true) {
                 ledger = ledger.append(transaction);
                 fingerprints.add(fingerprint);
+                normalizedFingerprints.add(normalizedFingerprint);
                 acceptedWithReview.push(transaction);
                 suspected.push({
                     index,
@@ -447,9 +544,48 @@ export function importInvestmentTransactions(
             }
             return;
         }
+        // Near-duplicate: every business field matches except the external
+        // reference, which differs only by case or whitespace. Checked
+        // after the exact fingerprint so an identical-fields twin is
+        // never reported as merely near. Same default-reject /
+        // reviewed-override rule as identical-fields.
+        if (normalizedFingerprints.has(normalizedFingerprint)) {
+            const reason =
+                'Candidate shares identical account, instrument, type, date, amount, quantity and unit price with a transaction already in the ledger, but its external reference differs only by case or surrounding whitespace.';
+            if (options.allowSuspectedDuplicates === true) {
+                ledger = ledger.append(transaction);
+                fingerprints.add(fingerprint);
+                normalizedFingerprints.add(normalizedFingerprint);
+                acceptedWithReview.push(transaction);
+                suspected.push({
+                    index,
+                    transactionId,
+                    fingerprint,
+                    disposition: 'accepted-with-review',
+                    reason,
+                });
+            } else {
+                rejected.push({
+                    index,
+                    reason,
+                    classification: 'suspected-near-duplicate',
+                    fingerprint,
+                    transactionId,
+                });
+                suspected.push({
+                    index,
+                    transactionId,
+                    fingerprint,
+                    disposition: 'rejected',
+                    reason,
+                });
+            }
+            return;
+        }
 
         ledger = ledger.append(transaction);
         fingerprints.add(fingerprint);
+        normalizedFingerprints.add(normalizedFingerprint);
         accepted.push(transaction);
     });
 

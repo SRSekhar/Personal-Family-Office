@@ -10,6 +10,7 @@ import {
     type InvestmentTransactionImportOptions,
     type InvestmentTransactionImportResult,
     investmentTransactionFingerprint,
+    investmentTransactionNormalizedFingerprint,
 } from './InvestmentLedger.js';
 import { InvestmentTransaction, type InvestmentTransactionInput } from './InvestmentTransaction.js';
 import { InvestmentTransactionType } from './InvestmentTransactionType.js';
@@ -396,7 +397,10 @@ export function validateInvestmentLedgerExportData(value: unknown): void {
         }
         seenIds.add(id);
         if (transaction.externalReference !== undefined) {
-            const key = `${transaction.accountId}\n${transaction.externalReference}`;
+            // JSON-array key, not a separator join: account "A" with
+            // reference "B\nC" must not collide with account "A\nB" and
+            // reference "C" (the F1 composite-key collision class).
+            const key = externalReferenceKey(transaction.accountId, transaction.externalReference);
             if (seenReferences.has(key)) {
                 throw new RangeError(
                     `Ledger export data contains duplicate external reference "${transaction.externalReference}" for account "${transaction.accountId}".`,
@@ -526,15 +530,20 @@ function collectPreviewDuplicates(
         const existingById = new Map<string, InvestmentTransaction>();
         const existingByReference = new Map<string, InvestmentTransaction>();
         const existingByFingerprint = new Map<string, InvestmentTransaction>();
+        const existingByNormalizedFingerprint = new Map<string, InvestmentTransaction>();
         for (const transaction of existingLedger.transactions) {
             existingById.set(transaction.id.toString(), transaction);
             if (transaction.externalReference !== undefined) {
                 existingByReference.set(
-                    `${transaction.accountId}\n${transaction.externalReference}`,
+                    externalReferenceKey(transaction.accountId, transaction.externalReference),
                     transaction,
                 );
             }
             existingByFingerprint.set(investmentTransactionFingerprint(transaction), transaction);
+            existingByNormalizedFingerprint.set(
+                investmentTransactionNormalizedFingerprint(transaction),
+                transaction,
+            );
         }
         const assigned = new Set<InvestmentTransaction>();
         const pushGroup = (
@@ -559,6 +568,7 @@ function collectPreviewDuplicates(
         const byIdCandidates = new Map<string, InvestmentTransaction[]>();
         const byReferenceCandidates = new Map<string, InvestmentTransaction[]>();
         const byFingerprintCandidates = new Map<string, InvestmentTransaction[]>();
+        const byNormalizedFingerprintCandidates = new Map<string, InvestmentTransaction[]>();
         for (const candidate of validTransactions) {
             if (existingById.has(candidate.id.toString())) {
                 const list = byIdCandidates.get(candidate.id.toString()) ?? [];
@@ -566,9 +576,11 @@ function collectPreviewDuplicates(
                 byIdCandidates.set(candidate.id.toString(), list);
             } else if (
                 candidate.externalReference !== undefined &&
-                existingByReference.has(`${candidate.accountId}\n${candidate.externalReference}`)
+                existingByReference.has(
+                    externalReferenceKey(candidate.accountId, candidate.externalReference),
+                )
             ) {
-                const key = `${candidate.accountId}\n${candidate.externalReference}`;
+                const key = externalReferenceKey(candidate.accountId, candidate.externalReference);
                 const list = byReferenceCandidates.get(key) ?? [];
                 list.push(candidate);
                 byReferenceCandidates.set(key, list);
@@ -578,6 +590,19 @@ function collectPreviewDuplicates(
                     const list = byFingerprintCandidates.get(fingerprint) ?? [];
                     list.push(candidate);
                     byFingerprintCandidates.set(fingerprint, list);
+                } else {
+                    // Near-duplicate: same business fields, reference
+                    // differing only by case or whitespace. Only reached
+                    // when the exact fingerprint does not match, so an
+                    // identical-fields twin is never also reported near.
+                    const normalizedFingerprint =
+                        investmentTransactionNormalizedFingerprint(candidate);
+                    if (existingByNormalizedFingerprint.has(normalizedFingerprint)) {
+                        const list =
+                            byNormalizedFingerprintCandidates.get(normalizedFingerprint) ?? [];
+                        list.push(candidate);
+                        byNormalizedFingerprintCandidates.set(normalizedFingerprint, list);
+                    }
                 }
             }
         }
@@ -594,10 +619,10 @@ function collectPreviewDuplicates(
             a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0,
         )) {
             const existing = existingByReference.get(key) as InvestmentTransaction;
-            const separator = key.indexOf('\n');
+            const { accountId, reference } = parseExternalReferenceKey(key);
             pushGroup(
                 'duplicate-external-reference',
-                `External reference "${key.slice(separator + 1)}" already exists in the ledger for account "${key.slice(0, separator)}".`,
+                `External reference "${reference}" already exists in the ledger for account "${accountId}".`,
                 key,
                 [existing, ...candidates],
             );
@@ -613,6 +638,23 @@ function collectPreviewDuplicates(
             pushGroup(
                 'suspected-identical-fields',
                 'Candidate shares identical account, instrument, type, date, amount, quantity, unit price and external reference with a transaction already in the ledger but has a different id.',
+                fingerprint,
+                [existing, ...unassigned],
+            );
+        }
+        for (const [fingerprint, candidates] of [
+            ...byNormalizedFingerprintCandidates.entries(),
+        ].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))) {
+            const existing = existingByNormalizedFingerprint.get(
+                fingerprint,
+            ) as InvestmentTransaction;
+            const unassigned = candidates.filter((candidate) => !assigned.has(candidate));
+            if (unassigned.length === 0) {
+                continue;
+            }
+            pushGroup(
+                'suspected-near-duplicate',
+                'Candidate shares identical account, instrument, type, date, amount, quantity and unit price with a transaction already in the ledger, but its external reference differs only by case or surrounding whitespace.',
                 fingerprint,
                 [existing, ...unassigned],
             );
@@ -1085,4 +1127,28 @@ function assertSameRecord(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Unambiguous composite key for an account-scoped external reference.
+ * A separator join is ambiguous: account "A" with reference "B\nC"
+ * collides with account "A\nB" with reference "C". A JSON array
+ * encoding cannot collide. `parseExternalReferenceKey` is its exact
+ * inverse. (Same F1 collision class fixed in `InvestmentLedger`.)
+ */
+function externalReferenceKey(accountId: string, externalReference: string): string {
+    return JSON.stringify([accountId, externalReference]);
+}
+
+function parseExternalReferenceKey(key: string): { accountId: string; reference: string } {
+    const parsed: unknown = JSON.parse(key);
+    if (
+        !Array.isArray(parsed) ||
+        parsed.length !== 2 ||
+        typeof parsed[0] !== 'string' ||
+        typeof parsed[1] !== 'string'
+    ) {
+        throw new RangeError('Invalid account-scoped external-reference key.');
+    }
+    return { accountId: parsed[0], reference: parsed[1] };
 }

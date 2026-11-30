@@ -436,6 +436,39 @@ describe('duplicate detection in previews', () => {
         expect(result.ledger.size).toBe(2);
     });
 
+    it('does not confuse account/reference pairs that only collide under a separator join', () => {
+        // Account "A" with reference "B\nC" and account "A\nB" with
+        // reference "C" are distinct pairs. The preview's against-existing
+        // reference index used to join them with "\n" and report a false
+        // duplicate; it now uses an unambiguous JSON-array key.
+        const existing = new InvestmentLedger([
+            purchase('tx-1', { accountId: 'A', externalReference: 'B\nC' }),
+        ]);
+        const preview = previewInvestmentLedgerJsonImport(
+            jsonText(
+                new InvestmentLedger([
+                    purchase('tx-2', { accountId: 'A\nB', externalReference: 'C' }),
+                ]),
+            ),
+            { sourceName, parsedAt, existingLedger: existing },
+        );
+
+        expect(preview.duplicateGroups).toEqual([]);
+        expect(preview.duplicateGroupCount).toBe(0);
+    });
+
+    it('reports a case-variant reference against the existing ledger as a near-duplicate', () => {
+        const existing = new InvestmentLedger([purchase('tx-1', { externalReference: 'REF-1' })]);
+        const preview = previewInvestmentLedgerJsonImport(
+            jsonText(new InvestmentLedger([purchase('tx-2', { externalReference: 'ref-1' })])),
+            { sourceName, parsedAt, existingLedger: existing },
+        );
+
+        expect(preview.duplicateGroups).toHaveLength(1);
+        expect(preview.duplicateGroups[0]?.scope).toBe('against-existing');
+        expect(preview.duplicateGroups[0]?.classification).toBe('suspected-near-duplicate');
+    });
+
     it('dispatches on format through previewInvestmentLedgerImport', () => {
         const csv = exportInvestmentLedgerToCsv(ledgerWithTwo(), { sourceName, exportedAt });
         const preview = previewInvestmentLedgerImport(csv, 'csv', { sourceName, parsedAt });
@@ -445,6 +478,20 @@ describe('duplicate detection in previews', () => {
 });
 
 describe('validateInvestmentLedgerExportData', () => {
+    it('accepts distinct account/reference pairs that only collide under a separator join', () => {
+        const data = exportInvestmentLedgerToJson(
+            new InvestmentLedger([
+                purchase('tx-1', { accountId: 'A', externalReference: 'B\nC' }),
+                purchase('tx-2', { accountId: 'A\nB', externalReference: 'C' }),
+            ]),
+            { sourceName, exportedAt },
+        );
+
+        expect(() => {
+            validateInvestmentLedgerExportData(data);
+        }).not.toThrow();
+    });
+
     it('rejects a tampered amount, a tampered count and a duplicate id', () => {
         const data = exportInvestmentLedgerToJson(ledgerWithTwo(), { sourceName, exportedAt });
         expect(() => {
