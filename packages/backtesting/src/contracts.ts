@@ -2,6 +2,10 @@ import type { BarInterval, PriceAdjustmentBasis } from '@pfo/market-data';
 import type { InstrumentReference } from '@pfo/market-data';
 import type { Currency } from '@pfo/models';
 import type { InstrumentMaster } from './instrument-master.js';
+import type {
+    CalendarVersionStore,
+    UniverseSnapshotStore,
+} from './versioned-universe-calendar.js';
 
 export type IsoTimestamp = string;
 export type BacktestSourceKind = 'provider' | 'exchange' | 'issuer' | 'user-supplied' | 'other';
@@ -178,6 +182,22 @@ export interface BacktestUniverse {
     readonly pointInTimeComplete: boolean;
     readonly recordedAt: IsoTimestamp;
     readonly memberships: readonly BacktestUniverseMembership[];
+    /**
+     * Versioned-snapshot provenance (cycle 4). Optional on the bare
+     * contract so existing callers are unchanged; REQUIRED on a
+     * `UniverseSnapshot` (`./versioned-universe-calendar.ts`):
+     * `contentDigest` is the SHA-256 of the canonical snapshot
+     * content (see `computeUniverseSnapshotDigest()`), `sourceName` /
+     * `sourceEvidenceId` name the evidence the snapshot was taken
+     * from, and `supersedesVersion` (when present) is the previous
+     * version this snapshot supersedes. A snapshot without
+     * provenance is not a versioned snapshot and cannot be resolved
+     * from a snapshot store.
+     */
+    readonly contentDigest?: string;
+    readonly sourceName?: string;
+    readonly sourceEvidenceId?: string;
+    readonly supersedesVersion?: number;
 }
 
 export interface BacktestTradingCalendar {
@@ -195,6 +215,19 @@ export interface BacktestTradingCalendar {
         /** Explicit ordered schedule. No weekday or holiday inference is permitted. */
         readonly expectedBarEndAt: readonly IsoTimestamp[];
     };
+    /**
+     * Versioned-calendar provenance (cycle 4). Optional on the bare
+     * contract so existing callers are unchanged; REQUIRED on a
+     * `CalendarVersion` (`./versioned-universe-calendar.ts`):
+     * `contentDigest` is the SHA-256 of the canonical calendar
+     * content (see `computeCalendarVersionDigest()`), and
+     * `supersedesVersion` (when present) is the previous version
+     * this version supersedes. A calendar version without a digest
+     * is not a versioned calendar version and cannot be resolved
+     * from a calendar version store.
+     */
+    readonly contentDigest?: string;
+    readonly supersedesVersion?: number;
 }
 
 export interface BacktestStrategyDescriptor {
@@ -276,4 +309,22 @@ export interface BacktestRunValidationContext {
      * enforcing it use `runDatasetQualityGate()` directly.
      */
     readonly instrumentMaster?: InstrumentMaster;
+    /**
+     * Versioned universe / calendar stores (cycle 4), if the caller
+     * resolves the run's universe and calendar from versioned
+     * stores. When present, `validateBacktestRunConfiguration()`
+     * verifies the pinned versions against the stores: the pinned
+     * version must exist in its store, the supplied universe /
+     * calendar must be the stored version (digest-verified), and
+     * the pinned version must be the latest version recorded at or
+     * before the run's `recordedAtCutoff` — pinning a superseded
+     * version while a newer one was already knowable at the cutoff
+     * rejects the run, so a run can never silently replay stale
+     * membership or a stale session schedule. Reproducing an old
+     * run is unaffected: the same cutoff resolves the same version.
+     * When absent, the previous behaviour applies (the bare
+     * id/version match and `recordedAt <= cutoff` checks only).
+     */
+    readonly universeSnapshotStore?: UniverseSnapshotStore;
+    readonly calendarVersionStore?: CalendarVersionStore;
 }

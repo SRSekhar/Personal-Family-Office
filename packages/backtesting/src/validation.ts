@@ -16,6 +16,7 @@ import type {
 // the cycle only defines functions at load time, and the gate is
 // invoked at runtime, after all modules have been evaluated.
 import { runDatasetQualityGate } from './run-readiness-quality-gate.js';
+import { assertVersionedRunReferences } from './versioned-universe-calendar.js';
 
 const currencies = new Set<string>(Object.values(Currency));
 const intervals = new Set<string>(['1m', '5m', '15m', '30m', '1h', '1d', '1w', '1mo']);
@@ -491,6 +492,13 @@ export function validateBacktestRunConfiguration(
     if (context.universe.recordedAt > configuration.recordedAtCutoff || context.calendar.recordedAt > configuration.recordedAtCutoff) {
         throw new RangeError('Universe and trading calendar must be recorded by the selected PFO knowledge-state cutoff.');
     }
+    // Versioned references (cycle 4): when the caller resolves the
+    // run's universe/calendar from versioned stores, the pinned
+    // versions must be the digest-verified stored versions and the
+    // latest versions knowable at the cutoff — a superseded version
+    // replayed silently rejects the run. Without stores this is a
+    // no-op and the previous behaviour applies.
+    assertVersionedRunReferences(configuration, context);
     if (context.calendar.coverage.startAt > configuration.startAt || context.calendar.coverage.endAt < configuration.endAt) {
         throw new RangeError('Trading calendar must cover the complete requested backtest window.');
     }
