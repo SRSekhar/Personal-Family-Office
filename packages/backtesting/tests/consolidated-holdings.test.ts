@@ -982,4 +982,47 @@ describe('consolidated family holdings', () => {
         expect(family.interestIncomeMinorUnits).toBe(0);
         validateConsolidatedHoldingsReport(familyReport);
     });
+
+    it('(20) NUL-containing names and types that collide under a separator-joined key stay separate holdings', () => {
+        // 'A\u0000B' + NUL + 'C' collides with 'A' + NUL + 'B\u0000C'
+        // under a separator-joined aggregation key (the F1 class):
+        // the two instruments must stay two holdings — each 8 @160
+        // (value 1280, unrealised 320, cost 960) — not merge into
+        // one holding of 16. Summary totals are the two holdings'
+        // sums: cost 1920, value 2560, unrealised 640.
+        const account = realLedgerCurrencyToConsolidatedAccount(
+            realSummary({
+                costBasis: 1920,
+                marketValue: 2560,
+                unrealizedGain: 640,
+                topHoldings: [
+                    {
+                        instrumentName: 'A\u0000B',
+                        accountName: 'Brokerage',
+                        instrumentType: 'C',
+                        quantity: 8,
+                        marketValue: 1280,
+                        unrealizedGain: 320,
+                    },
+                    {
+                        instrumentName: 'A',
+                        accountName: 'Brokerage',
+                        instrumentType: 'B\u0000C',
+                        quantity: 8,
+                        marketValue: 1280,
+                        unrealizedGain: 320,
+                    },
+                ],
+            }),
+        );
+        expect(account.holdings).toHaveLength(2);
+        expect(account.holdings.map((holding) => holding.instrumentId).sort()).toEqual([
+            'A\u0000B (C)',
+            'A (B\u0000C)',
+        ]);
+        expect(account.holdings.map((holding) => holding.quantity)).toEqual([8, 8]);
+        expect(account.holdings.map((holding) => holding.valueMinorUnits)).toEqual([
+            128_000, 128_000,
+        ]);
+    });
 });

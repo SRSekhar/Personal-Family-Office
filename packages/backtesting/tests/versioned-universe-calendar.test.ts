@@ -931,3 +931,59 @@ describe('combined quality gate follow-ups (cycle 4)', () => {
         expect(result.universeMembershipPassed).toBe(true);
     });
 });
+
+describe('versioned snapshots and calendars: cyclic content (cycle 5)', () => {
+    it('(21) a cyclic membership fails snapshot validation with a clear error, not a stack overflow', () => {
+        const cyclicMembership = membership({ id: 'membership-1' });
+        (cyclicMembership as unknown as Record<string, unknown>)['self'] = cyclicMembership;
+        expect(() =>
+            computeUniverseSnapshotDigest({
+                ...universe({ memberships: [cyclicMembership] }),
+                sourceName: 'Synthetic universe register',
+                sourceEvidenceId: 'synthetic-universe-evidence-1',
+            }),
+        ).toThrow(/cyclic/i);
+        const good = snapshotV1();
+        const stored = good.memberships[0] as unknown as Record<string, unknown>;
+        stored['self'] = good.memberships[0];
+        expect(() => {
+            validateUniverseSnapshot(good);
+        }).toThrow(/cyclic/i);
+        // A merely shared (non-cyclic) reference still digests: the
+        // same evidence object listed on two memberships is not a
+        // cycle, and an acyclic snapshot still validates.
+        const shared = { label: 'shared' };
+        const first = membership({ id: 'membership-1' });
+        const second = membership({
+            id: 'membership-2',
+            instrumentId: 'instrument-2',
+            sourceEvidenceId: 'synthetic-evidence-2',
+        });
+        (first as unknown as Record<string, unknown>)['shared'] = shared;
+        (second as unknown as Record<string, unknown>)['shared'] = shared;
+        expect(() =>
+            computeUniverseSnapshotDigest({
+                ...universe({ memberships: [first, second] }),
+                sourceName: 'Synthetic universe register',
+                sourceEvidenceId: 'synthetic-universe-evidence-1',
+            }),
+        ).not.toThrow();
+        expect(() => {
+            validateUniverseSnapshot(snapshotV1());
+        }).not.toThrow();
+    });
+
+    it('(22) a cyclic coverage fails calendar validation with a clear error, not a stack overflow', () => {
+        const base = calendar();
+        (base.coverage as unknown as Record<string, unknown>)['self'] = base.coverage;
+        expect(() => computeCalendarVersionDigest(base)).toThrow(/cyclic/i);
+        const good = calendarV1();
+        (good.coverage as unknown as Record<string, unknown>)['self'] = good.coverage;
+        expect(() => {
+            validateCalendarVersion(good);
+        }).toThrow(/cyclic/i);
+        expect(() => {
+            validateCalendarVersion(calendarV1());
+        }).not.toThrow();
+    });
+});

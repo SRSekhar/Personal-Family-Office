@@ -249,3 +249,44 @@ describe('AI provider evaluation harness: cyclic config scan', () => {
         expect(checkProviderConfigForCredentials(cyclicWithSecret)).toEqual(['nested.apiKey']);
     });
 });
+
+describe('AI provider evaluation harness: cyclic requests and responses', () => {
+    it('(13) a cyclic advisory request is rejected as an invalid prompt, not a TypeError', () => {
+        const request = makeRequest();
+        (request.provenance as unknown as Record<string, unknown>)['self'] = request.provenance;
+        expect(() => {
+            evaluateAdvisoryProvider(createLocalAdvisoryProvider(), request);
+        }).toThrow(/must be JSON-serialisable/i);
+    });
+
+    it('(14) a provider that mutates the request into a cycle fails the evaluation without throwing', () => {
+        const cycling: AiAdvisoryProvider = {
+            id: 'cycling-stub',
+            kind: 'local',
+            describe: () => 'Stub provider that makes its input cyclic (test only).',
+            advise: (request) => {
+                (request.provenance as unknown as Record<string, unknown>)['self'] =
+                    request.provenance;
+                return createLocalAdvisoryProvider().advise(request);
+            }
+        };
+        const result = evaluateAdvisoryProvider(cycling, makeRequest());
+        expect(result.requestUnchanged).toBe(false);
+        expect(result.evaluation.verdict).toBe('fail');
+        const notMutated = result.evaluation.checks.find(
+            (item) => item.id === 'request-not-mutated',
+        );
+        expect(notMutated?.passed).toBe(false);
+    });
+
+    it('(15) a cyclic response provenance fails the evaluation with a verdict, not a TypeError', () => {
+        const request = makeRequest();
+        const response = createLocalAdvisoryProvider().advise(request);
+        (response.provenance as unknown as Record<string, unknown>)['self'] = response.provenance;
+        const evaluation = evaluateAdvisoryResponse(request, response);
+        expect(evaluation.verdict).toBe('fail');
+        const provenanceCheck = evaluation.checks.find((item) => item.id === 'provenance-echoed');
+        expect(provenanceCheck?.passed).toBe(false);
+        expect(provenanceCheck?.detail).toMatch(/cyclic|unserialisable/i);
+    });
+});

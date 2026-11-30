@@ -902,7 +902,14 @@ export function realLedgerCurrencyToConsolidatedAccount(
             );
         }
         const priceMinorUnits = valueMinorUnits / quantity;
-        const key = `${instrumentName}\u0000${instrumentType}`;
+        // The aggregation key is the JSON encoding of the
+        // [instrumentName, instrumentType] pair: a separator-joined
+        // key would collide when a name or type itself contains the
+        // separator (the F1 separator-collision class — e.g. a NUL
+        // inside a caller-supplied name), silently merging two
+        // different instruments. JSON-array keys cannot collide for
+        // distinct pairs.
+        const key = JSON.stringify([instrumentName, instrumentType]);
         const existing = aggregated.get(key);
         if (existing === undefined) {
             aggregated.set(key, {

@@ -212,7 +212,13 @@ function validateReportInput(input) {
     const seen = new Set();
     input.positions.forEach((position, index) => {
         validatePosition(position, index);
-        const key = position.accountId + '\u0000' + position.instrumentId;
+        // The duplicate key is the JSON encoding of the
+        // [accountId, instrumentId] pair: a separator-joined key
+        // would collide when an id itself contains the separator
+        // (the F1 separator-collision class), falsely reporting two
+        // distinct positions as duplicates. JSON-array keys cannot
+        // collide for distinct pairs.
+        const key = JSON.stringify([position.accountId, position.instrumentId]);
         if (seen.has(key)) throw new RangeError('Portfolio report contains duplicate account/instrument positions.');
         seen.add(key);
     });

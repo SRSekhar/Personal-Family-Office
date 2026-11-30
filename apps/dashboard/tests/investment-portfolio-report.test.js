@@ -217,4 +217,18 @@ describe('investment portfolio review report', () => {
             positions: [position({ costBasis: Number.NaN })]
         }))).toThrow(/finite number/i);
     });
+
+    it('keeps NUL-colliding account/instrument pairs as distinct positions', () => {
+        // 'A\0B' + NUL + 'C' collides with 'A' + NUL + 'B\0C' under
+        // the old separator-joined duplicate key (the F1 class):
+        // the two positions are distinct and must both render.
+        const csv = investmentPortfolioReportToCsv(input({
+            positions: [
+                position({ accountId: 'A\u0000B', instrumentId: 'C' }),
+                position({ accountId: 'A', instrumentId: 'B\u0000C' })
+            ]
+        }));
+        expect(csv).toContain('A\u0000B');
+        expect(csv).toContain('B\u0000C');
+    });
 });

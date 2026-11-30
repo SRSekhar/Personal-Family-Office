@@ -266,20 +266,39 @@ function checkSupersedes(supersedesVersion: unknown, version: number, label: str
  * Canonical JSON form: object keys sorted, `undefined` dropped,
  * arrays kept in order. The same content always digests to the same
  * value regardless of the caller's key order (mirrors the
- * canonicalization in `./csv-import.ts`).
+ * canonicalization in `./csv-import.ts`). Caller-supplied snapshot
+ * content arrives from JavaScript code, not JSON, so a membership or
+ * coverage object may carry a self-reference — and the membership /
+ * calendar validators only read known scalar fields, so such a
+ * cycle reaches this recursion. An ancestor revisited while
+ * canonicalizing is therefore a cyclic value, rejected with a
+ * fail-closed `RangeError` instead of recursing until the stack
+ * overflows (the same class as fixed F-S5). A merely shared
+ * (non-cyclic) reference is allowed: ancestors are removed as the
+ * walk returns, so only a reference on the current path rejects.
  */
-function canonicalize(value: unknown): unknown {
-    if (Array.isArray(value)) {
-        return value.map(canonicalize);
-    }
+function canonicalize(value: unknown, ancestors: Set<object> = new Set()): unknown {
     if (value !== null && typeof value === 'object') {
-        const record = value as Record<string, unknown>;
-        return Object.fromEntries(
-            Object.keys(record)
-                .sort()
-                .filter((key) => record[key] !== undefined)
-                .map((key) => [key, canonicalize(record[key])]),
-        );
+        if (ancestors.has(value)) {
+            throw new RangeError(
+                'Versioned snapshot content must not contain cyclic references; a cyclic value cannot be digested.',
+            );
+        }
+        ancestors.add(value);
+        try {
+            if (Array.isArray(value)) {
+                return value.map((item) => canonicalize(item, ancestors));
+            }
+            const record = value as Record<string, unknown>;
+            return Object.fromEntries(
+                Object.keys(record)
+                    .sort()
+                    .filter((key) => record[key] !== undefined)
+                    .map((key) => [key, canonicalize(record[key], ancestors)]),
+            );
+        } finally {
+            ancestors.delete(value);
+        }
     }
     return value;
 }
