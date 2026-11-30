@@ -13,6 +13,16 @@ import { buildDecisionTimeViews, projectDecisionView } from './decision-time-pro
 import type { MetricsConfigurationProvenance, SimulationMetricsConfiguration } from './benchmark-metrics.js';
 import { computeRiskMetrics, validateMetricsConfiguration } from './benchmark-metrics.js';
 import type {
+    CorporateActionAdjustmentPolicies,
+    CorporateActionAdjustmentRecord
+} from './corporate-action-adjustments.js';
+import {
+    computeDividendCreditMinorUnits,
+    computeSplitRestatedQuantityScaled,
+    describeCorporateActionAdjustments,
+    resolveCorporateActionAdjustments
+} from './corporate-action-adjustments.js';
+import type {
     SimulationLotSizeRule,
     SimulationQuantityPolicies,
     SimulationTickSizeRule
@@ -171,13 +181,22 @@ import {
  * event is knowable at that time (decision-time visibility from the
  * projection, re-checked at the fill session open) — orders for an
  * excluded instrument are rejected with an explicit reason naming the
- * event. No policy adjusts a price, a holding quantity or cash: a split
- * never restates historical bars or holdings, and a dividend never
- * credits cash in this engine. That is a deliberate, documented
- * limitation, not an oversight — the mechanical adjustment semantics
- * (restatement, pay date, tax) are open business decisions. Evidence
- * that is absent cannot be detected: a run with no corporate-action
- * evidence proceeds only with that limitation recorded. An ambiguous
+ * event. By default no policy adjusts a price, a holding quantity or
+ * cash: a split never restates historical bars or holdings, and a
+ * dividend never credits cash in this engine. The ONLY exceptions
+ * are the explicit opt-in adjustments in
+ * `./corporate-action-adjustments.ts` (CORP-007–CORP-008): when the
+ * caller enables `splitRestatement`, holdings are multiplied by the
+ * evidenced split factor at the first decision where the split is
+ * visible (bars and prices are never restated); when the caller
+ * enables `dividendCashCredit`, cash is credited by holdings x the
+ * evidenced dividend per share at the event's effective time (no
+ * pay-date or tax modelling). Both opt-ins are disabled by default,
+ * are labelled caller assumptions in every run result, apply once
+ * per event, and are recorded per application in
+ * `corporateActionAdjustmentsApplied`. Evidence that is absent
+ * cannot be detected: a run with no corporate-action evidence
+ * proceeds only with that limitation recorded. An ambiguous
  * correction (conflicting versions of one action sharing recordedAt and
  * availableAt) makes the run unavailable rather than guessed.
  * Evidence for an instrument not selected, or effective outside the run
@@ -325,6 +344,15 @@ export interface SimulationRunInput {
      * rejected. See `packages/backtesting/src/quantity-policies.ts`.
      */
     readonly quantityPolicies?: SimulationQuantityPolicies;
+    /**
+     * Optional corporate-action adjustment opt-ins (CORP-007–CORP-008,
+     * `./corporate-action-adjustments.ts`). When absent, both
+     * adjustments are disabled: no split restatement and no dividend
+     * cash credit are ever applied. Enabling either is a labelled
+     * caller assumption, applies once per visible event, and is
+     * recorded per application in the run result.
+     */
+    readonly corporateActionAdjustments?: CorporateActionAdjustmentPolicies;
 }
 
 export type SimulationOrderStatus = 'filled' | 'partially-filled' | 'rejected';
@@ -455,6 +483,24 @@ export interface SimulationRunResult {
     readonly corporateActionPolicy: BacktestRunConfiguration['corporateActionPolicy'];
     readonly corporateActionLimitation: string;
     /**
+     * Resolved corporate-action adjustment opt-ins actually applied to
+     * this run (CORP-007–CORP-008). Both are false by default; an
+     * enabled adjustment is a labelled caller assumption.
+     */
+    readonly corporateActionAdjustments: {
+        readonly splitRestatementEnabled: boolean;
+        readonly dividendCashCreditEnabled: boolean;
+    };
+    readonly corporateActionAdjustmentLimitation: string;
+    /**
+     * Every corporate-action adjustment applied in this run, in
+     * application order (one record per event, at most). Empty when
+     * both opt-ins are disabled or no eligible event was visible
+     * while a holding was held — which is not evidence that no action
+     * occurred.
+     */
+    readonly corporateActionAdjustmentsApplied: readonly CorporateActionAdjustmentRecord[];
+    /**
      * Corporate-action evidence enforced for this run: the supplied
      * records for selected instruments whose effective time falls in
      * the run window, sorted by instrumentId, effectiveAt, eventId.
@@ -494,6 +540,35 @@ const CORPORATE_ACTION_LIMITATION =
     + 'No policy adjusts a price, a holding quantity or cash: a split never restates historical bars or holdings, and a dividend never credits cash — those adjustments are not implemented and remain open business decisions. '
     + 'Evidence that is absent cannot be detected: a run with no corporate-action evidence proceeds only with this limitation recorded, and absence of evidence is not evidence that no action occurred. '
     + 'An ambiguous correction to an action makes the run unavailable rather than guessed.';
+
+/**
+ * The corporate-action limitation for a run, given its resolved
+ * adjustment opt-ins. With both opt-ins disabled this is exactly
+ * `CORPORATE_ACTION_LIMITATION` (the pre-existing wording, which
+ * existing tests assert). With an opt-in enabled, the "no policy
+ * adjusts" sentence is replaced by the precise enabled-adjustment
+ * wording: the base sentence would otherwise be false for that run.
+ */
+function corporateActionLimitationFor(resolved: {
+    readonly splitRestatementEnabled: boolean;
+    readonly dividendCashCreditEnabled: boolean;
+}): string {
+    if (!resolved.splitRestatementEnabled && !resolved.dividendCashCreditEnabled) {
+        return CORPORATE_ACTION_LIMITATION;
+    }
+    const enabled: string[] = [];
+    if (resolved.splitRestatementEnabled) {
+        enabled.push('split holding-quantity restatement (CORP-007)');
+    }
+    if (resolved.dividendCashCreditEnabled) {
+        enabled.push('dividend cash credit (CORP-008)');
+    }
+    return CORPORATE_ACTION_LIMITATION.replace(
+        'No policy adjusts a price, a holding quantity or cash: a split never restates historical bars or holdings, and a dividend never credits cash — those adjustments are not implemented and remain open business decisions. ',
+        `The only adjustments applied are the explicitly opted-in caller assumptions: ${enabled.join(' and ')}. `
+        + 'No other policy adjusts a price, a holding quantity or cash: historical bars are never restated, and no adjustment other than the opted-in one(s) is applied. '
+    );
+}
 
 function requireTimestamp(value: unknown, label: string): asserts value is string {
     if (typeof value !== 'string' || !Number.isFinite(Date.parse(value)) || new Date(value).toISOString() !== value) {
@@ -874,7 +949,11 @@ interface PendingFill {
  * ambiguous fill bar, missing volume, insufficient cash or holdings,
  * non-member or corporate-action-excluded at fill time, off-lot quantity,
  * off-tick fill price, no paise-representable fill quantity) are recorded as rejected/partially-filled in
- * the audit trail and do not fail the run.
+ * the audit trail and do not fail the run. Enabling a corporate-action
+ * adjustment under `reject-any-action`, a malformed adjustment policy,
+ * a split restatement that is not representable at the configured
+ * quantity precision, or a dividend credit that is not a whole number
+ * of paise also rejects the run fail-closed.
  */
 export function runSimulation(input: SimulationRunInput): SimulationRunResult {
     const { configuration, context, strategy } = input;
@@ -915,6 +994,19 @@ export function runSimulation(input: SimulationRunInput): SimulationRunResult {
     const quantityPolicies = resolveSimulationQuantityPolicies(input.quantityPolicies, knownInstrumentIds);
     const quantityScale = quantityPolicies.quantityScale;
     const quantityPolicyLimitation = describeSimulationQuantityPolicies(quantityPolicies);
+
+    // Corporate-action adjustment opt-ins (CORP-007–CORP-008) are
+    // validated fail-closed before any decision is projected:
+    // malformed policies, or an enabled adjustment under
+    // `reject-any-action`, reject the run rather than running with a
+    // silent default. Both default to disabled.
+    const corporateActionAdjustments = resolveCorporateActionAdjustments(
+        input.corporateActionAdjustments, configuration.corporateActionPolicy
+    );
+    const corporateActionLimitation = corporateActionLimitationFor(corporateActionAdjustments);
+    const corporateActionAdjustmentLimitation = describeCorporateActionAdjustments(corporateActionAdjustments);
+    const appliedAdjustmentEventIds = new Set<string>();
+    const corporateActionAdjustmentsApplied: CorporateActionAdjustmentRecord[] = [];
 
     // The projection is the only information source for decisions: it
     // validates the run configuration first, then resolves one view per
@@ -1284,6 +1376,94 @@ export function runSimulation(input: SimulationRunInput): SimulationRunResult {
         // Settle every pending fill whose session has opened by this
         // decision time, before the strategy sees the portfolio.
         settleDueFills(view.decisionAt);
+
+        // Corporate-action adjustments (CORP-007–CORP-008, opt-in
+        // only): at the first decision where a split/dividend event is
+        // visible (effective and knowable), apply it once — after
+        // pending fills settle, before the strategy sees the portfolio,
+        // so the strategy sees restated holdings and credited cash.
+        // Events are applied in deterministic order (effectiveAt, then
+        // eventId); a split and a dividend for the same instrument
+        // effective at the same time therefore apply in eventId order,
+        // which is a documented caller assumption. Adjustments never
+        // lift the corporate-action exclusion below.
+        const visibleAdjustableEvents = [...view.corporateActions]
+            .filter((event) => (event.type === 'split' || event.type === 'dividend')
+                && event.effectiveAt <= view.decisionAt
+                && !appliedAdjustmentEventIds.has(event.eventId))
+            .sort((a, b) => {
+                if (a.effectiveAt !== b.effectiveAt) {
+                    return a.effectiveAt < b.effectiveAt ? -1 : 1;
+                }
+                return a.eventId < b.eventId ? -1 : a.eventId > b.eventId ? 1 : 0;
+            });
+        const adjustmentDisclosures: string[] = [];
+        for (const event of visibleAdjustableEvents) {
+            if (event.type === 'split' && corporateActionAdjustments.splitRestatementEnabled) {
+                if (event.factor === undefined) {
+                    throw new RangeError(
+                        `Split event ${event.eventId} for ${event.instrumentId} carries no evidenced factor; a split factor is never fabricated.`
+                    );
+                }
+                const quantityBeforeScaled = holdings.get(event.instrumentId) ?? 0;
+                const quantityAfterScaled = computeSplitRestatedQuantityScaled(
+                    quantityBeforeScaled, event.factor, quantityScale
+                );
+                if (quantityAfterScaled === 0) {
+                    holdings.delete(event.instrumentId);
+                } else {
+                    holdings.set(event.instrumentId, quantityAfterScaled);
+                }
+                appliedAdjustmentEventIds.add(event.eventId);
+                corporateActionAdjustmentsApplied.push({
+                    eventId: event.eventId,
+                    instrumentId: event.instrumentId,
+                    type: 'split',
+                    effectiveAt: event.effectiveAt,
+                    appliedAt: view.decisionAt,
+                    quantityBeforeShares: fromScaledQuantity(quantityBeforeScaled, quantityScale),
+                    quantityAfterShares: fromScaledQuantity(quantityAfterScaled, quantityScale),
+                    cashCreditMinorUnits: 0,
+                    factor: event.factor,
+                    amountPerShareMinorUnits: null
+                });
+                adjustmentDisclosures.push(
+                    `Split restatement applied at ${view.decisionAt} for ${event.instrumentId} (event ${event.eventId}, factor ${String(event.factor)}, effective ${event.effectiveAt}): `
+                    + `holdings ${String(fromScaledQuantity(quantityBeforeScaled, quantityScale))} -> ${String(fromScaledQuantity(quantityAfterScaled, quantityScale))} share(s); `
+                    + 'historical bars and prices were not restated (caller assumption, CORP-007).'
+                );
+            } else if (event.type === 'dividend' && corporateActionAdjustments.dividendCashCreditEnabled) {
+                if (event.amountPerShareMinorUnits === undefined) {
+                    throw new RangeError(
+                        `Dividend event ${event.eventId} for ${event.instrumentId} carries no evidenced dividend per share; a dividend amount is never fabricated.`
+                    );
+                }
+                const quantityBeforeScaled = holdings.get(event.instrumentId) ?? 0;
+                const creditMinorUnits = computeDividendCreditMinorUnits(
+                    quantityBeforeScaled, event.amountPerShareMinorUnits, quantityScale
+                );
+                cashMinorUnits += creditMinorUnits;
+                appliedAdjustmentEventIds.add(event.eventId);
+                corporateActionAdjustmentsApplied.push({
+                    eventId: event.eventId,
+                    instrumentId: event.instrumentId,
+                    type: 'dividend',
+                    effectiveAt: event.effectiveAt,
+                    appliedAt: view.decisionAt,
+                    quantityBeforeShares: fromScaledQuantity(quantityBeforeScaled, quantityScale),
+                    quantityAfterShares: fromScaledQuantity(quantityBeforeScaled, quantityScale),
+                    cashCreditMinorUnits: creditMinorUnits,
+                    factor: null,
+                    amountPerShareMinorUnits: event.amountPerShareMinorUnits
+                });
+                adjustmentDisclosures.push(
+                    `Dividend cash credit applied at ${view.decisionAt} for ${event.instrumentId} (event ${event.eventId}, effective ${event.effectiveAt}): `
+                    + `${String(fromScaledQuantity(quantityBeforeScaled, quantityScale))} share(s) x ${String(event.amountPerShareMinorUnits)} minor units = ${String(creditMinorUnits)} minor units credited; `
+                    + 'no pay-date or tax modelling (caller assumption, CORP-008).'
+                );
+            }
+        }
+
         const snapshotHoldings = sortedHoldings();
         const rawIntents: unknown = strategy.evaluate(view, {
             decisionAt: view.decisionAt,
@@ -1294,7 +1474,7 @@ export function runSimulation(input: SimulationRunInput): SimulationRunResult {
             throw new RangeError('Strategy evaluate must return an array of order intents.');
         }
         const orderSlots: Array<SimulationOrderResult | null> = [];
-        const decisionDisclosures = [...view.disclosures];
+        const decisionDisclosures = [...view.disclosures, ...adjustmentDisclosures];
         const excludedByCorporateAction = corporateActionExcludedIds(view);
         if (excludedByCorporateAction.length > 0) {
             decisionDisclosures.push(
@@ -1584,7 +1764,8 @@ export function runSimulation(input: SimulationRunInput): SimulationRunResult {
     const survivorshipBiasStatement = [...new Set(views.map((view) => view.survivorshipBiasStatement))].join(' ');
     const limitations: readonly string[] = [
         EXECUTION_TIMING_LIMITATION,
-        CORPORATE_ACTION_LIMITATION,
+        corporateActionLimitation,
+        corporateActionAdjustmentLimitation,
         quantityPolicyLimitation,
         'Scope is NSE daily (1d) OHLCV only: no BSE, no intraday, no broker, no live trading, no household-ledger mutation, no fabricated prices and no look-ahead beyond the projection.',
         'Costs are limited to the explicitly configured fixed fee and proportional commission; no tax, stamp duty, STT, GST, exchange charge or broker schedule is modelled unless the caller encodes it in those two fields, and the result does not claim otherwise.',
@@ -1626,7 +1807,13 @@ export function runSimulation(input: SimulationRunInput): SimulationRunResult {
             insufficientVolumePolicy: configuration.execution.insufficientVolumePolicy
         },
         corporateActionPolicy: configuration.corporateActionPolicy,
-        corporateActionLimitation: CORPORATE_ACTION_LIMITATION,
+        corporateActionLimitation,
+        corporateActionAdjustments: {
+            splitRestatementEnabled: corporateActionAdjustments.splitRestatementEnabled,
+            dividendCashCreditEnabled: corporateActionAdjustments.dividendCashCreditEnabled
+        },
+        corporateActionAdjustmentLimitation,
+        corporateActionAdjustmentsApplied,
         corporateActionEvents,
         quantityPolicies: {
             lotSizeRules: quantityPolicies.lotSizeRules,
