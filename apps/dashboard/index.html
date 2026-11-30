@@ -40,6 +40,8 @@
                 <a class="nav-item" href="#investment-performance"><span class="nav-icon">↗</span> Investment returns</a>
                 <a class="nav-item" href="#investment-portfolio-overview"><span class="nav-icon">▦</span> Portfolio overview</a>
                 <a class="nav-item" href="#investment-ledger"><span class="nav-icon">▥</span> Investment ledger</a>
+                <a class="nav-item" href="#investment-cash-ledger"><span class="nav-icon">₹</span> Investment cash ledger</a>
+                <a class="nav-item" href="#investment-allocation-workspace"><span class="nav-icon">▦</span> Allocation targets</a>
                 <a class="nav-item" href="#investment-exposure-workspace"><span class="nav-icon">◉</span> Look-through exposure</a>
                 <a class="nav-item" href="#investment-exposure-policy-workspace"><span class="nav-icon">⚑</span> Exposure limits</a>
                 <a class="nav-item" href="#investment-drawdown-calendar"><span class="nav-icon">↘</span> Portfolio drawdown</a>
@@ -55,7 +57,7 @@
                 <a class="nav-item" href="#tax-estimator"><span class="nav-icon">%</span> Tax estimator</a>
             </nav>
             <div class="sidebar-bottom">
-                <div class="privacy-card"><span class="privacy-dot"></span><div><strong>Private by design</strong><p>Your workspace stays in this browser.</p></div></div>
+                <div class="privacy-card"><span class="privacy-dot"></span><div><strong>Private by design</strong><p>Your workspace stays on this device.</p></div></div>
                 <div class="sidebar-footer">EARLY ACCESS · 0.1.0</div>
             </div>
         </aside>
@@ -1301,8 +1303,9 @@
             </section>
 
             <section class="panel backtesting-workspace" id="backtesting-runs" aria-labelledby="backtesting-runs-heading">
-                <div class="panel-header"><div><p class="eyebrow">HISTORICAL SIMULATION</p><h2 id="backtesting-runs-heading">Simulation runs</h2></div><span class="panel-tag" id="backtesting-run-status" role="status" aria-live="polite">Not run yet</span></div>
-                <p class="financial-health-intro">Run the deterministic simulator (<code>simulation-v2-next-bar-open</code>) against already-imported immutable datasets. A run never downloads data, connects to a broker, places a live order or changes any household record: it reads the datasets you select by ID and version, executes your explicit orders at the open of the next eligible trading session after each decision, and returns the per-decision audit trail, fills, costs and metrics once. Run results are not persisted.</p>
+
+                <div class="panel-header"><div><p class="eyebrow">HISTORICAL SIMULATION</p><h2 id="backtesting-runs-heading">Simulation runs</h2></div><div class="panel-header-actions"><span class="panel-tag" id="backtesting-run-status" role="status" aria-live="polite">Not run yet</span><button class="button button-secondary button-small" id="backtesting-run-export-html" type="button" disabled>Download run report</button><button class="button button-secondary button-small" id="backtesting-run-export-csv" type="button" disabled>Export run CSV</button></div></div>
+                <p class="financial-health-intro">Run the deterministic simulator (<code>simulation-v2-next-bar-open</code>) against already-imported immutable datasets. A run never downloads data, connects to a broker, places a live order or changes any household record: it reads the datasets you select by ID and version, executes your explicit orders at the open of the next eligible trading session after each decision, and returns the per-decision audit trail, fills, costs and metrics once. Run results are not persisted — export the report below to keep a result.</p>
                 <p class="financial-health-note" id="backtesting-run-detail" role="status" aria-live="polite">Runs are available only when the server was started with PFO_BACKTESTING_ENABLED=true. The dashboard binds to this computer only (127.0.0.1) — do not expose it on a LAN or publicly. By default it has no login or session system; an optional operator-token gate for the local API can be enabled with PFO_DASHBOARD_OPERATOR_AUTH_ENABLED=true (see docs/architecture/IPM-08-AUTHENTICATED-DASHBOARD.md).</p>
                 <div class="backtesting-controls"><label class="field-label" for="backtesting-run-request">Explicit run request (JSON)<textarea id="backtesting-run-request" rows="14" spellcheck="false" placeholder="Enter a run request: configuration (without strategy), universe, calendar, datasetSelections, decisionTimes, orders, executionAssumptions."></textarea></label><div class="button-row"><button class="button button-primary" id="backtesting-run-button" type="button">Run simulation</button></div></div>
                 <div id="backtesting-run-result" class="backtesting-run-result" aria-live="polite"><p class="empty-state">No run has been executed yet. The example request is synthetic: replace its dataset IDs, universe, calendar, decision times and orders with evidence-backed values for a dataset you have already imported.</p></div>

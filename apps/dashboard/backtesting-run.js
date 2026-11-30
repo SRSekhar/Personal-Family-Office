@@ -1,8 +1,14 @@
+import { backtestRunReportToCsv, renderBacktestRunReportHtml } from './backtesting-run-report.js';
+
 const statusNode = document.querySelector('#backtesting-run-status');
 const detailNode = document.querySelector('#backtesting-run-detail');
 const requestNode = document.querySelector('#backtesting-run-request');
 const runButton = document.querySelector('#backtesting-run-button');
 const resultNode = document.querySelector('#backtesting-run-result');
+const exportHtmlButton = document.querySelector('#backtesting-run-export-html');
+const exportCsvButton = document.querySelector('#backtesting-run-export-csv');
+
+let latestRun = null;
 
 // Synthetic example request only: replace every dataset ID, instrument,
 // timestamp, universe, calendar and order with evidence-backed values for
@@ -143,6 +149,9 @@ function textCell(value) {
 }
 
 function renderRun(run) {
+    latestRun = run;
+    exportHtmlButton.disabled = false;
+    exportCsvButton.disabled = false;
     resultNode.replaceChildren();
     const summary = document.createElement('div');
     summary.className = 'backtesting-run-summary';
@@ -289,12 +298,46 @@ runButton.addEventListener('click', async () => {
                 body.run.engineVersion +
                 ' · final value ' +
                 formatInr(body.run.metrics.finalPortfolioValueMinorUnits) +
-                ' · run results are not persisted; this result is shown once.',
+                ' · run results are not persisted; export the report below to keep this result.',
         );
     } catch (error) {
         resultNode.replaceChildren();
+        latestRun = null;
+        exportHtmlButton.disabled = true;
+        exportCsvButton.disabled = true;
         status('Run failed', error.message);
     } finally {
         runButton.disabled = false;
     }
+});
+
+function download(filename, content, type) {
+    const blob = new Blob([content], { type });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = filename;
+    anchor.hidden = true;
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+exportHtmlButton.addEventListener('click', () => {
+    if (!latestRun) return;
+    download(
+        'pfo-backtest-run-' + latestRun.runId + '.html',
+        renderBacktestRunReportHtml(latestRun),
+        'text/html;charset=utf-8',
+    );
+});
+
+exportCsvButton.addEventListener('click', () => {
+    if (!latestRun) return;
+    download(
+        'pfo-backtest-run-' + latestRun.runId + '.csv',
+        backtestRunReportToCsv(latestRun),
+        'text/csv;charset=utf-8',
+    );
 });

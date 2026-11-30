@@ -80,6 +80,45 @@ the survivorship-bias statement, limitations/disclosures, the
 corporate-action limitation and the execution-timing limitation.
 Money is integer paise throughout; the UI only formats paise as INR.
 
+## Run report export (cycle 4)
+
+Because a run result is not persisted, the runs section offers the
+result as a downloadable report once a run completes
+(`apps/dashboard/backtesting-run-report.js`; buttons
+`#backtesting-run-export-html` / `#backtesting-run-export-csv`,
+disabled until a run renders, re-disabled if the next run fails).
+Filenames are `pfo-backtest-run-<runId>.html` / `.csv`.
+
+- The export validates the exact `SimulationRunResult` the dashboard
+  received before rendering anything, and refuses to export an
+  inconsistent result: total return must equal final value minus
+  initial capital over initial capital; every order's filled plus
+  shortfall quantity must equal its requested quantity; a fill exists
+  exactly when an executed price and execution time are recorded;
+  decision times must be strictly increasing; every metric must carry
+  an unavailable reason exactly when it is unavailable. Currency must
+  be INR and execution timing `next-bar-open`.
+- The standalone HTML report is script-free with no remote assets:
+  run summary (final value/cash, initial capital, total return,
+  maximum drawdown with peak/trough/recovery, XIRR, costs, slippage),
+  benchmark and risk-adjusted metrics (each shown with its unavailable
+  reason when not requested or not computable), run provenance
+  (strategy digests, universe, calendar, recorded-at cutoff, execution
+  assumptions, corporate-action policy and adjustment opt-ins, quantity
+  policies, requested risk metrics), dataset versions with content
+  digests, the per-decision audit trail, the full order table, applied
+  corporate-action adjustments and enforced evidence, and the run's
+  limitations, disclosures, execution-timing and quantity-policy
+  limitations.
+- The CSV export carries the same figures in fixed 28-column rows
+  (`Summary`, `Metric`, `Dataset`, `Decision`, `Holding`, `Order`,
+  `Disclosure`), with formula-safe text cells. It adds no data: every
+  row is derived from the validated run result.
+- The export does not change what a run is: it reports the run that
+  already happened, including its corporate-action and survivorship
+  limitations, and it never re-runs the simulation, fetches data, or
+  writes to any store.
+
 ## What is intentionally NOT here
 
 - **No authentication, and no fake login.** The dashboard has no auth
@@ -118,5 +157,12 @@ Money is integer paise throughout; the UI only formats paise as INR.
   990,000 paise / INR 9,900, total return −1%); 503 when backtesting is
   disabled or no runner is configured; 403 cross-origin; 415 non-JSON;
   404 unknown dataset; 400 invalid orders and missing costs.
+- `apps/dashboard/tests/backtesting-run-report.test.js` (7 tests):
+  the report validator, HTML renderer and CSV exporter run against a
+  real `runSimulation()` result built through the dashboard request
+  boundary (same synthetic −1% scenario), checking the exact figures,
+  unavailable-metric reasons, HTML escaping / CSV formula
+  neutralisation, rejection of identity-violating runs, and the static
+  wiring of the export buttons and navigation.
 - All fixtures are synthetic and labelled as such; no live market data
   is used anywhere in these tests.
