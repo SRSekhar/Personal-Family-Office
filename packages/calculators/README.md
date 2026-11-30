@@ -133,6 +133,29 @@ const annualizedReturn = calculateXirr([
 
 Amounts must be finite; negative values represent outflows and positive values represent inflows. Dates must be valid Date objects. The solver uses ACT/365 day fractions and bisection. To avoid silently selecting among multiple possible roots, the current implementation requires exactly one sign change after netting cash flows on the same date. Cash-flow streams with multiple sign changes are rejected rather than assigned a potentially ambiguous return.
 
+### Return-series risk-adjusted metrics
+
+```typescript
+import { analyzeReturnSeriesRiskMath, calculateTurnoverRatio } from '@pfo/calculators';
+
+const risk = analyzeReturnSeriesRiskMath({
+    dailyReturns: [0.01, -0.02, 0.03, -0.01, 0.02],
+    tradingDaysPerYear: 252,
+    riskFreeRateAnnual: 0.06,
+    minimumAcceptableReturnAnnual: 0,
+    benchmarkDailyReturns: [0.005, -0.01, 0.02, -0.005, 0.015]
+});
+
+const turnover = calculateTurnoverRatio({
+    grossTradedMinorUnits: 190_000,
+    averagePortfolioValueMinorUnits: 997_500
+});
+```
+
+Volatility is the annualised sample standard deviation (divisor n-1) of the daily simple returns, scaled by sqrt(tradingDaysPerYear). Sharpe divides the mean daily excess return over the daily risk-free rate by the daily volatility; Sortino divides the mean daily excess over the daily minimum acceptable return by the downside deviation below that target (population mean of squared downside deviations). Annual rates convert to daily rates by compounding: (1 + annual) ^ (1 / tradingDaysPerYear) - 1. Tracking error is the annualised sample standard deviation of the daily active returns (strategy minus benchmark); the information ratio is the annualised mean active return divided by it. Turnover is total gross traded value (buys plus sells, before costs) divided by average portfolio value — a per-run ratio, not annualised.
+
+No risk-free rate, minimum acceptable return or trading-days-per-year is defaulted: Sharpe/Sortino are reported unavailable when their explicit rate is missing, and every metric that cannot be computed (fewer than two returns, zero variance for Sharpe, zero downside deviation for Sortino, zero tracking error for the information ratio) is reported unavailable with its reason, never guessed. All ratios are floating-point reports only, never used for cash accounting.
+
 ### Net worth
 
 ```typescript

@@ -1,4 +1,107 @@
+## Simulator dashboard integration (Workstream F) (2026-11-29)
+
+- `POST /api/v1/backtesting/runs` and a Simulation runs dashboard view (`#backtesting-runs`) behind the existing `PFO_BACKTESTING_ENABLED=true` opt-in and the loopback-only API check. A run takes an explicit run configuration (without `strategy`), explicit universe/calendar JSON, dataset references by `{ id, version }` to already-imported immutable datasets, decision times, explicit per-decision order intents and explicit execution assumptions, and returns the `runSimulation()` result (engine `simulation-v2-next-bar-open`): per-decision audit trail, fills, costs, portfolio value, total return/drawdown/XIRR with unavailable reasons, limitations/disclosures and the survivorship statement. No file input or filesystem path is accepted on the run route; the server derives the `explicit-orders` strategy descriptor digests (SHA-256 of the canonical orders JSON) so the recorded digests describe exactly what ran, and a caller-supplied `strategy` is rejected. Run results are not persisted. No auth/session system is introduced and no fake login is added — the dashboard stays loopback-only and must not be exposed on LAN/public. 15 new tests (11 request-boundary, 4 HTTP integration). Local verification: full suite 108 files / 1057 tests passed (baseline 107 / 1042), build, typecheck and full ESLint passed; a live smoke check of the real server wiring returned 201 with engine `simulation-v2-next-bar-open`, final 990,000 paise, total return −1%. CI was not run from this environment. PR #458 is now ready for review (draft: false, head `ac5f4cf5`); do not merge — the user makes the final merge decision.
+## Workstream G — Retention/licensing policy proposal + crash-safe restore activation design (2026-11-29, PROPOSED, not approved)
+
+- Retention/licensing policy proposal (`docs/architecture/IPM-08-RETENTION-LICENSING-POLICY.md`, status Proposed): license categories, indefinite-by-default retention per artifact type (keep-all managed backups recommended), provenance, backup retention, storage growth with review thresholds that trigger review never deletion, and the only permitted manual deletion process (explicit, per-item, owner-confirmed, auditable, never automatic). 8 open owner decisions (D1–D8). No deletion, expiry, pruning or rotation code.
+- Crash-safe restore activation design (`docs/architecture/IPM-08-RESTORE-ACTIVATION-DESIGN.md`, status Proposed): UUID generation identifiers, `PFO-BACKTEST-GENERATION` v1 manifest, atomic switching via a pointer file + atomic rename + fsync, activation sequence/preconditions, recovery after interruption at every step, rollback as re-activation, single-writer lock, backup/generation visibility. 8 open owner decisions (D1–D8). No pointer, lock, endpoint or active-store switching code.
+- Fail-safe code only: pure generation-manifest validation helper (`packages/backtesting/src/generation-manifest.ts`, no I/O, no switching function) with 13 new tests, and a no-automatic-deletion test (3 tests) pinning the absence of any delete/prune/expire/purge API and proving `checkIntegrity()` reports orphans without deleting them.
+- Local verification (Node v24.22.1 / pnpm 11.25.0): full suite 109 files / 1058 tests passed (+2 files, +16 tests), backtesting 9 files / 126 tests, build/typecheck passed, ESLint clean repo-wide. Chromium browser smoke not run locally; `pnpm audit` blocked by sandbox registry policy; CI not run from this environment (coordinator integrates and pushes). PR #458 remains draft/open/unmerged.
+- Still open: owner decisions on both proposals (D1 of each gates any implementation), corporate-action evidence/enforcement, lot/tick/short/fractional policies, benchmark/risk-adjusted metrics, walk-forward evaluation, run-result persistence, dashboard integration. PR #458 remains draft/open/unmerged.
+
+## Next-bar-open execution engine (TIME-006/EXEC-001) (2026-11-29)
+
+- Deterministic `runSimulation()` in `@pfo/backtesting` rewritten as engine `simulation-v2-next-bar-open`, superseding the v1 same-bar-close slice (no same-bar-close execution remains in the code). Fills execute at the open of the next eligible trading session after the decision, per the configured calendar — never on the signal bar. Decisions use only `buildDecisionTimeViews()`; the fill bar is resolved under the documented fill-bar visibility rule (calendar session opening strictly after the decision, `recordedAt` within the run cutoff, `availableAt` present, only the `open` used for the fill price; versions resolve from the run knowledge state, disclosed; volume cap is a retrospective check against the fill bar's realised volume). Membership is checked at the decision time and again at the fill session open. Fills settle chronologically — pending until their session opens, invisible to later decisions made before the fill — and fills still pending after the last decision settle before metrics. Missing/ambiguous fill bars and absent next sessions reject explicitly with reasons; every execution record retains signal time, execution time, fill bar, fill price and rejection reasons. Costs/slippage apply to the actual open fill price. Corporate actions still not supported (no event evidence; total-return-adjusted prices rejected).
+- New tests: 9 in `packages/backtesting/tests/simulation.test.ts` (27 total, synthetic fixtures only), all passing; no existing test weakened — the 18 v1 tests were rewritten for next-bar-open semantics. EXEC-001 fixture passes exactly (test 19: final INR 981, −1.9%). Two lint findings in the new code (array-type style, `prefer-const`) fixed, lint clean.
+- Local verification (Node v24.22.1 / pnpm 11.25.0): full suite 107 files / 1042 tests passed (+9), backtesting 7 files / 110 tests, build/typecheck/ESLint passed. Chromium browser smoke not run locally (Chromium download failed in sandbox); `pnpm audit` blocked by sandbox registry policy. CI verified green on the pushed head `7858735abb8c7ea9ed0ae31622ec876b70e1c1a7` via the public GitHub API: CI run 46271406109 (run 2175, success), Secret Scan run 46271406019 (run 1971, success), Deploy PFO OS Dashboard run 46271406032 (run 1258, success), all created 2026-11-29T14:11:01Z.
+- Still open: corporate-action evidence/enforcement, lot/tick/short/fractional policies, benchmark/risk-adjusted metrics, walk-forward evaluation, run-result persistence, dashboard integration, retention/licensing/pruning policy (product decision required before any deletion), crash-safe restore activation. PR #458 remains draft/open/unmerged.
+
+## Historical simulation engine (TIME-005/TIME-006) (2026-11-29)
+
+- Deterministic `runSimulation()` in `@pfo/backtesting` (`packages/backtesting/src/simulation.ts`, engine `simulation-v1-visible-bar-close`), exported from the package; its only information source is `buildDecisionTimeViews()` — the strategy sees one projected view per decision time plus a portfolio snapshot, never unprojected data.
+- Same-bar-close execution at the latest visible session bar's close — a deliberate, documented deviation from the ADR §2.5 next-bar-open proposal; TIME-006/EXEC-001 are NOT satisfied by this slice and a next-bar-open engine remains open. Partial fills with explicit shortfalls, volume-participation caps, integer-paise INR cash accounting, explicit costs/slippage (missing fields reject the run), max drawdown and XIRR reused from `@pfo/calculators` with unavailable-reason reporting, corporate actions not supported (no event evidence in the contracts; total-return-adjusted prices rejected).
+- New tests: 18 in `packages/backtesting/tests/simulation.test.ts` (synthetic fixtures only), all passing; no existing test weakened. One lint fix was needed after implementation (unsafe `any` from indexed access, a tautological side check after casting, and dead initial assignments in the fill path) — fixed, lint clean.
+- Local verification (Node v24.22.1 / pnpm 11.25.0): full suite 107 files / 1033 tests passed (+1 file, +18), backtesting 7 files / 101 tests, build/typecheck/ESLint passed. Chromium browser smoke not run locally (Chromium download failed in sandbox); `pnpm audit` blocked by sandbox registry policy. CI on this head not yet run.
+- Still open: corporate-action evidence/enforcement, lot/tick/short/fractional policies, benchmark/risk-adjusted metrics, walk-forward evaluation, run-result persistence, dashboard integration, retention/licensing/pruning policy (product decision required before any deletion), crash-safe restore activation. (Next-bar-open execution TIME-006/EXEC-001 is now implemented — see the section above; the v1 same-bar-close slice is superseded.) PR #458 remains draft/open/unmerged.
+
+## Decision-time projection (TIME-007/UNI-007) (2026-11-29)
+
+- Pure, deterministic projection layer in `@pfo/backtesting` (`projectDecisionView`, `projectDecisionTimeline`, `buildDecisionTimeViews`): a decision at T sees only bars completed with `availableAt <= T` and `recordedAt` within the run cutoff, and only membership effective and knowable at T; corrections resolve to the latest visible version without rewriting history; missing `availableAt` and ambiguous corrections fail closed with disclosure; every view carries an explicit survivorship-bias statement.
+- Architectural decision: `recordedAt` is not required to precede the decision time (it is PFO import time, not market availability); the stricter alternative was considered and rejected — see the module header and ADR §2.5.
+- New tests: 17 in `packages/backtesting/tests/decision-time-projection.test.ts` (12 mandated cases + ambiguous correction + 4 run-entry-point integration tests), all passing; no existing test weakened.
+- Local verification (Node v24.22.1 / pnpm 11.25.0): full suite 106 files / 1015 tests passed (+1 file, +17), backtesting 6 files / 83 tests, build/typecheck/ESLint passed. Chromium browser smoke not run locally (Chromium download failed in sandbox); `pnpm audit` blocked by sandbox registry policy. CI verified green on the pushed head `d90d6ee10c0fe27123939906c4d6b35e9e0c7dbb` via the public GitHub API: CI run 46262299865 (run 2172, success), Secret Scan run 46262299837 (run 1968, success), Deploy PFO OS Dashboard run 46262299867 (run 1255, success). The simulator (TIME-005/TIME-006) is now implemented on top of this projection; see the section above.
+- Still open: retention/licensing/pruning policy (product decision required before any deletion), crash-safe restore activation, simulator (TIME-005/TIME-006). PR #458 remains draft/open/unmerged.
+
+## Dashboard build/test/preview reliability (2026-11-29)
+
+- Reproduced all reported failures from a fresh-checkout state (deleted `dist/` and `apps/dashboard/*-runtime/`): 46 test files failed (59 passed; 1 failed test / 635 passed) with `Failed to resolve entry for package "@pfo/core"/"@pfo/models"` and ENOENT on `analytics-runtime/DiversificationAnalysis.js`; the preview server returned 404 for every `*-runtime/*.js` path.
+- Root causes: tests resolved `@pfo/*` through `dist/` (build output) instead of source, nothing guaranteed the build/generation preconditions before `pnpm test` or the preview server, and the root `build`/`typecheck` scripts used single-quoted `pnpm --filter` globs that Windows `cmd.exe` passes literally (`No projects matched the filters`). No separate Windows/Linux path-normalization defect was found; all inspected path handling uses platform-native `node:path` APIs.
+- Fixed by: a shared `vitest.workspace-alias.ts` resolving `@pfo/*` to TypeScript source in every test project (new configs for analytics, calculators, reports, CLI); `pnpm test`/`test:watch`/`test:coverage` now chain `pnpm build` and the runtime preparation step first; double-quoted workspace filters; an actionable missing-`dist` error in `prepare-calculators.mjs`; a preview-server startup warning plus regeneration hint in missing-runtime 404s; generated runtime dirs gitignored.
+- New serve tests: missing-runtime 404 hint, symlinked-root 200, missing-module listing, startup warning. Local verification only (Node v24.22.1 / pnpm 11.25.0): from a clean state, full test suite 105 files / 998 tests passed (+4 new), typecheck and ESLint passed; all probed preview endpoints return 200. CI verified via the public GitHub API on head `69419bc2`: CI run 46244101499 (run 2171, success), Secret Scan run 46244101491 (run 1967, success), Deploy PFO OS Dashboard run 46244101496 (run 1254, success).
+- Still open: retention/licensing/pruning policy (product decision required before any deletion), crash-safe restore activation, simulator assumptions, and the bitemporal decision-time projection (TIME-007/UNI-007). PR #458 remains draft/open/unmerged.
+
+## IPM-08 hardening — security hardening of backtesting storage + dashboard restore (2026-11-29)
+
+- Catalog SQLite files and their `-wal`/`-shm`/`-journal` sidecars are restricted to owner-only `0600` (non-Windows) on store open, backup staging and restore staging/publication, mirroring the household workspace database.
+- Catalog, artifact, backup-destination and restore-bundle paths are canonicalized with `realpath` before repository-containment checks; symlinked paths resolving inside the repository are rejected.
+- Repository exclusion is anchored to the repository root located by walking up from the backtesting module for a `pnpm-workspace.yaml` ancestor (falling back to `process.cwd()`), not to the caller's working directory; an explicit `repositoryRoot` override is threaded through `BacktestDatasetWorkspace.open()`/`restoreBackup()` and `resolveBacktestStoragePaths()`.
+- `POST /api/v1/backtesting/restore` requires `Content-Type: application/json` (415 otherwise), matching `/import`; `/backup` takes no body, so no check applies there.
+- Named "IPM-08 hardening", not "IPM-08.6" — that number already denotes paper reporting in the original IPM-08 plan (see the sub-numbering note in `.ai/BACKLOG.md`).
+- Local verification only (Node v24.22.1 / pnpm 11.25.0): full test suite 105 files / 994 tests passed, backtesting typecheck passed, ESLint clean on changed files. CI was not run from this environment; do not claim CI passed.
+- Still open: retention/licensing/pruning policy (product decision required before any deletion), crash-safe restore activation, simulator assumptions. PR #458 remains draft/open/unmerged.
+
+## IPM-08.5 — browser acceptance for managed backup and restore (complete and verified, 2026-11-27)
+
+- Added `scripts/dashboard/backtesting-backup-browser-smoke.mjs` using Playwright/Chromium and an injected synthetic workspace: opens the real dashboard page, verifies the dataset and empty managed-backup list, creates a managed backup through the UI, verifies the backup card, invokes restore, checks the verified-candidate message and both restart command blocks, and confirms the active dataset list remains unchanged.
+- Verifies a cross-origin restore request is rejected without invoking the restore operation.
+- CI now runs this smoke after the FIRE planner and investment statement reconciliation browser tests.
+- Verified implementation head `0b0f4144bd77e833e8fd61c0b03cd4769bbf4ee3`; CI #2168 passed (lint, typecheck, package build, 105 test files / 984 tests, synthetic storage benchmark, bootstrap safety, all three Chromium browser smoke tests), Secret Scan #1964 passed, dashboard packaging #1251 passed.
+- Restore remains a candidate and never switches the active catalog. No automated deletion, retention pruning, provider, simulator, broker or household-ledger mutation.
+
+## Sprint 20 — IPM-08.3 explicit local dataset-management workflow (complete and verified, 2026-11-24)
+
+- Added `BacktestDatasetWorkspace` as a single explicit host-facing library API for opening the dedicated local catalog, importing exact UTF-8 CSV bytes with explicit metadata, listing immutable versions, verified loading, integrity checks, standalone backup and non-overwriting restore.
+- Import snapshots the input bytes and enforces the existing 64 MiB ceiling before decode/parse; malformed UTF-8 and non-NSE data fail closed.
+- Added tests for workflow initialization/import/list/load/integrity, malformed UTF-8, BSE rejection, backup/restore round-trip, no-overwrite and path separation.
+- This does not add dashboard auto-initialization, HTTP routes, browser file-picker, arbitrary filesystem path exposure, providers, real market data or simulator execution.
+- CI #2153 and Secret Scan #1949 passed on exact implementation head `097d3e7ef43a1ee091011429c43b6adbd2afb56e`. Lint, typecheck, package build, 105 test files / 979 tests, synthetic benchmark and both Chromium browser smoke tests passed.
+
+## Sprint 19 — IPM-08.2 host storage path resolution (complete and verified, 2026-11-22)
+
+- Added `resolveBacktestStoragePaths()` with OS-aware defaults for Windows, macOS and Linux/Unix.
+- Added paired explicit environment overrides; rejects incomplete, empty, relative, repository-contained and overlapping paths.
+- Added cross-platform unit tests and package README guidance. Resolver does not initialize storage or change dashboard startup/household backup.
+- Latest resolver code includes explicit rejection of relative LOCALAPPDATA/XDG_DATA_HOME values. CI #2145 and Secret Scan #1940 passed on exact code head `30f302edcb9db5489657ffcbda776f8d3527d56e`; lint, typecheck, build, all 974 tests, synthetic benchmark and both Chromium smoke tests passed.
+- Retention/licensing policy remains open; no purge or auto-delete behavior.
+
 # Current Sprint
+
+## Sprint 18 — IPM-08.2 storage recovery, resource boundaries and benchmark (verified 2026-11-22)
+
+**Implementation delivered:**
+1. **Interruption/recovery:** deterministic fault points cover import after artifact publication and before SQLite commit, backup before publication, and restore after artifact-tree publication but before catalog publication. Tests reopen the catalog after an interrupted import and verify that no dataset rows leak into the catalog, the immutable source remains discoverable as an orphan, backup staging is cleaned, and incomplete restore publication is rolled back. These are injected software fault simulations, not physical power-loss testing.
+2. **Resource limits:** import rejects CSVs over 64 MiB and datasets over 1,000,000 observations before parsing/validation work. Backup/restore enforce 16 MiB manifests, 512 MiB catalogs, 100,000 artifacts/versions, 64 MiB per source artifact and 2 GiB aggregate artifact bytes. Limits fail closed; data is never truncated.
+3. **Benchmark harness:** synthetic 10,000-row default benchmark measures import throughput, reload, integrity verification and backup; row count is configurable up to 100,000. CI runs the benchmark on each PR. Results are environment-specific and not a production throughput guarantee.
+4. **CI correction:** fixed Node globals in ESLint configuration and normalized a type-only import in storage tests. These changes removed the CI failures encountered during the first benchmark-enabled run.
+
+**Verified implementation head:** `38f9b6c934ad11a764c810b7671e650b873c03b5`.
+- CI #2134: **passed** — lint, typecheck, package build, automated tests, benchmark and both Chromium browser smoke tests.
+- Secret Scan #1929: **passed**.
+
+**Observed synthetic benchmark sample from CI #2134** (Node v22.23.5, Linux x64): 10,000 observations; source CSV 1,340,007 bytes; import 739.51 ms (13,522 observations/s); reload 324.32 ms; integrity check 338.26 ms (ok); backup 383.59 ms / 1,340,007 bytes. This is one CI-runner sample only, not an SLA or representative market-data performance claim.
+
+**Remaining:** retention/licensing policy and host application catalog/artifact path configuration. No automatic deletion of source evidence. Keep the dataset catalog and immutable artifacts separate from the household workspace database and backup snapshot. PR #458 remains draft/open/unmerged.
+
+**Scope guardrails:** NSE daily OHLCV only. BSE and intraday deferred. No real market data, provider, simulation engine, broker, live orders or household-ledger mutation.
+
+## Sprint 17 — IPM-08.2 historical dataset storage hardening (2026-11-22)
+
+- Added SQLite-level append-only enforcement for source-artifact records, dataset-version records and normalized OHLCV observations. UPDATE and DELETE are rejected by database triggers even when a caller bypasses the TypeScript store API.
+- Added regression coverage for all six mutation paths. The deliberate catalog-tampering test now drops only its observation-update guard to verify that load/integrity checks still detect offline corruption.
+- Commit: `1dec6e58a070a02928fcbf1ec4534568423f700b`.
+- Secret Scan #1920 passed. CI #2125 is still running on this exact code head; do not claim full validation until it completes.
+- Still outstanding: crash-boundary injection/recovery tests, resource limits, measured performance, retention/licensing policy and application path/configuration. No simulator, provider, real market data or household-ledger mutation.
+
 
 ## Sprint 16 — Integration and consolidation (2026-11-15)
 
@@ -725,3 +828,22 @@ Remaining future scope: in-kind contributions/withdrawals and corporate actions 
 - Added independent tests for hand-calculated +25% and -10% endpoint returns, chronology/overlap, unavailable periods, mismatched provenance, malformed wealth-index values, calendar metadata and duplicate labels.
 - This is the pure calculation/contract layer only. No UI, exports, schema, migration or actual financial data was added. CI is required to validate the pushed code.
 - Next: inspect CI results, correct any issues, then add private-only period comparison workflow and safe HTML/CSV exports using the existing drawdown workspace patterns.
+
+
+## IPM-08.3 — local dashboard dataset workflow (completed 2026-11-24)
+
+- Explicit `PFO_BACKTESTING_ENABLED=true` opt-in initializes the separate catalog; disabled by default.
+- Local list/integrity/import API plus CSV file-picker UI and explicit metadata JSON delivered.
+- Request-size limit aligned with 64 MiB CSV cap and base64 envelope.
+- Catalog list renders persisted counts and both SHA-256 evidence digests.
+- Final head `265178639eb4d0d81a753da5ec883a743a273afe`: CI #2159, Secret Scan #1955, dashboard package/deploy #1242 all passed; 105 test files / 982 tests.
+- Follow-up: retention/licensing and filesystem permission/threat-model review; keep provider and simulator work gated on explicit decisions.
+
+
+## IPM-08.4 — managed backup and restore controls (completed 2026-11-25)
+
+- Added local API/UI to create verified non-overwriting dataset backups and list managed bundles.
+- Added restore by generated backup ID only; restore validates catalog, manifest and artifacts, and writes to fresh isolated catalog/artifact paths.
+- Restore is a candidate only; active datasets are untouched. UI provides PowerShell/Bash commands to start against the restored candidate.
+- CI #2160 passed (105 test files / 984 tests); Secret Scan #1956 and dashboard deploy #1243 passed on `e550989da792fdd1179cb93098add8a575d7ef0e`.
+- Next: browser end-to-end coverage, retention policy, and carefully reviewed candidate activation design. No auto-deletion or auto-activation.

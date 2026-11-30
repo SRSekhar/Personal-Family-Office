@@ -1,0 +1,610 @@
+import { createHash } from 'node:crypto';
+
+import type {
+    BacktestRunConfiguration,
+    BacktestRunValidationContext,
+    IsoTimestamp
+} from './contracts.js';
+import type {
+    SimulationExecutionAssumptions,
+    SimulationRunResult,
+    SimulationStrategy
+} from './simulation.js';
+import {
+    runSimulation,
+    SIMULATION_ENGINE_VERSION,
+    SIMULATION_EXECUTION_TIMING
+} from './simulation.js';
+import { validateBacktestRunConfiguration } from './validation.js';
+
+/**
+ * Walk-forward / out-of-sample evaluation over the deterministic
+ * historical simulator (TIME-005/TIME-006, engine
+ * `simulation-v2-next-bar-open`).
+ *
+ * The caller configures the split explicitly: every window is an
+ * in-sample or out-of-sample period with its own start, end and decision
+ * times. No split, window or parameter is invented here. Each window is
+ * evaluated by a separate, independent `runSimulation()` call against
+ * the TIME-007/UNI-007 decision-time projection, with its own decision
+ * times and cutoff; each window restarts from the base initial capital,
+ * so no cash, holding or decision state leaks between windows — in
+ * particular, no out-of-sample window can inform an in-sample decision,
+ * and no in-sample outcome can fund an out-of-sample window.
+ *
+ * Parameter stability is reported only as descriptive dispersion
+ * (mean, population standard deviation, minimum, maximum, range) of the
+ * metrics `runSimulation()` actually returns — total return, maximum
+ * drawdown and XIRR — per window kind and, across candidate parameter
+ * sets, of the per-set out-of-sample means. No stability threshold is
+ * defined here: a dispersion number is not a pass/fail verdict, and no
+ * threshold is invented to turn it into one.
+ *
+ * No parameter optimisation is performed. If the caller supplies
+ * candidate parameter sets, each set is evaluated across every window
+ * and reported side by side; the evaluation never selects a "best" set,
+ * never ranks sets and never searches parameters. Choosing a parameter
+ * set from these results is an explicit owner decision, recorded as
+ * open work (see the module limitations).
+ *
+ * Fail-closed: overlapping or non-chronological windows, windows outside
+ * the base run window or the dataset/calendar coverage, a missing
+ * in-sample or out-of-sample side, a window with insufficient history,
+ * or a decision time outside its window all reject with an explicit
+ * reason before any window is run. A failed evaluation returns no
+ * partial result.
+ *
+ * Determinism: no clock, randomness or network access. Identical inputs
+ * produce identical results, including identical digests. Inputs are
+ * never mutated.
+ */
+
+export type WalkForwardWindowKind = 'in-sample' | 'out-of-sample';
+
+/** One caller-configured evaluation window. No split is invented. */
+export interface WalkForwardWindow {
+    readonly id: string;
+    readonly kind: WalkForwardWindowKind;
+    readonly startAt: IsoTimestamp;
+    readonly endAt: IsoTimestamp;
+    /** Strictly increasing decision times, each inside this window. */
+    readonly decisionTimes: readonly IsoTimestamp[];
+}
+
+/**
+ * One candidate parameter set, supplied whole by the caller as a
+ * fully-formed strategy (with its own id, version and digests). The
+ * evaluation runs it; it never derives, varies or searches parameters.
+ */
+export interface WalkForwardParameterSet {
+    readonly id: string;
+    readonly strategy: SimulationStrategy;
+}
+
+export interface WalkForwardEvaluationInput {
+    readonly evaluationId: string;
+    /** Template run configuration; each window derives its own id, startAt, endAt and strategy descriptor from it. */
+    readonly baseConfiguration: BacktestRunConfiguration;
+    readonly context: BacktestRunValidationContext;
+    /** Chronological, non-overlapping windows; at least one in-sample and at least one out-of-sample. */
+    readonly windows: readonly WalkForwardWindow[];
+    /** At least one candidate parameter set; the same set runs in every window. */
+    readonly parameterSets: readonly WalkForwardParameterSet[];
+    readonly executionAssumptions: SimulationExecutionAssumptions;
+}
+
+/** Descriptive summary of one metric across a set of observations. */
+export interface WalkForwardMetricSummary {
+    /** Observations that reported an available value for the metric. */
+    readonly availableCount: number;
+    /** Observations that reported the metric unavailable. */
+    readonly unavailableCount: number;
+    readonly mean: number | null;
+    /**
+     * Population standard deviation (divided by N) of the available
+     * values: a description of the observed dispersion, not an
+     * estimator of an underlying population. Null with fewer than two
+     * available values.
+     */
+    readonly standardDeviation: number | null;
+    readonly minimum: number | null;
+    readonly maximum: number | null;
+    readonly range: number | null;
+    /** Why the mean or the dispersion is unavailable, when either is. */
+    readonly unavailableReason: string | null;
+}
+
+export interface WalkForwardWindowMetrics {
+    readonly initialCapitalMinorUnits: number;
+    readonly finalPortfolioValueMinorUnits: number;
+    readonly finalCashMinorUnits: number;
+    readonly totalReturn: number | null;
+    readonly totalReturnUnavailableReason: string | null;
+    readonly totalCostsMinorUnits: number;
+    readonly totalSlippageMinorUnits: number;
+    readonly maxDrawdown: number | null;
+    readonly maxDrawdownUnavailableReason: string | null;
+    readonly xirr: number | null;
+    readonly xirrUnavailableReason: string | null;
+}
+
+export interface WalkForwardWindowResult {
+    readonly windowId: string;
+    readonly kind: WalkForwardWindowKind;
+    readonly startAt: IsoTimestamp;
+    readonly endAt: IsoTimestamp;
+    readonly decisionTimes: readonly IsoTimestamp[];
+    readonly parameterSetId: string;
+    /** The independent runSimulation() run id for this window (its derived configuration id). */
+    readonly runId: string;
+    /** SHA-256 digest of the derived run configuration, window and assumptions for this window. */
+    readonly configurationDigest: string;
+    readonly strategy: {
+        readonly id: string;
+        readonly version: string;
+        readonly implementationDigest: string;
+        readonly parametersDigest: string;
+    };
+    readonly metrics: WalkForwardWindowMetrics;
+    readonly survivorshipBiasStatement: string;
+    /** Limitations carried from this window's run result. */
+    readonly limitations: readonly string[];
+}
+
+/** Per-kind aggregates for one parameter set. Means are arithmetic means of per-window metrics, never compounded returns. */
+export interface WalkForwardKindAggregate {
+    readonly parameterSetId: string;
+    readonly kind: WalkForwardWindowKind;
+    readonly windowCount: number;
+    readonly totalReturn: WalkForwardMetricSummary;
+    readonly maxDrawdown: WalkForwardMetricSummary;
+    readonly xirr: WalkForwardMetricSummary;
+}
+
+export interface WalkForwardParameterStability {
+    readonly evaluatedParameterSetCount: number;
+    /**
+     * Dispersion of the per-set out-of-sample mean total returns across
+     * candidate parameter sets. Null unless at least two parameter sets
+     * were evaluated.
+     */
+    readonly outOfSampleMeanTotalReturn: WalkForwardMetricSummary | null;
+    /** Dispersion of the per-set out-of-sample mean maximum drawdowns across candidate parameter sets. */
+    readonly outOfSampleMeanMaxDrawdown: WalkForwardMetricSummary | null;
+    readonly unavailableReason: string | null;
+}
+
+export interface WalkForwardEvaluationResult {
+    readonly evaluationId: string;
+    /** SHA-256 digest of the canonical evaluation definition (windows, parameter sets, base configuration, assumptions, dataset versions). */
+    readonly evaluationDigest: string;
+    readonly engineVersion: string;
+    readonly executionTiming: typeof SIMULATION_EXECUTION_TIMING;
+    readonly executionTimingLimitation: string;
+    readonly baseConfigurationId: string;
+    readonly recordedAtCutoff: IsoTimestamp;
+    readonly datasetVersions: ReadonlyArray<{
+        readonly id: string;
+        readonly version: number;
+        readonly contentDigest: string;
+        readonly instrumentId: string;
+    }>;
+    readonly universe: { readonly id: string; readonly version: number };
+    readonly calendar: { readonly id: string; readonly version: number };
+    readonly windows: readonly WalkForwardWindow[];
+    readonly parameterSetIds: readonly string[];
+    readonly results: readonly WalkForwardWindowResult[];
+    readonly aggregates: readonly WalkForwardKindAggregate[];
+    readonly parameterStability: WalkForwardParameterStability;
+    readonly survivorshipBiasStatement: string;
+    readonly corporateActionLimitation: string;
+    readonly noOptimisationStatement: string;
+    readonly limitations: readonly string[];
+}
+
+export const WALK_FORWARD_EVALUATION_VERSION = 'walk-forward-v1' as const;
+
+const NO_OPTIMISATION_STATEMENT =
+    'No parameter optimisation was performed: candidate parameter sets supplied by the caller were evaluated as given across every window, '
+    + 'and this evaluation selects, ranks or recommends no parameter set. Choosing a parameter set from these results is an explicit owner decision; '
+    + 'any future optimiser must be a separately reviewed contract, because searching parameters against in-sample results invites overfitting.';
+
+const WALK_FORWARD_LIMITATIONS: readonly string[] = [
+    'Each window is an independent runSimulation() run that restarts from the base initial capital: cash, holdings and decisions never carry between windows, so aggregate means are arithmetic means of per-window metrics and are NOT a compounded portfolio return.',
+    'In-sample results are not evidence of out-of-sample performance. Only the caller-configured out-of-sample windows are out-of-sample evidence, and they are limited to the windows and decision times supplied.',
+    'Parameter-stability figures are descriptive dispersion (mean, population standard deviation, minimum, maximum, range) of total return, maximum drawdown and XIRR only — the metrics runSimulation() returns. No stability threshold is defined, so no dispersion value is presented as a pass/fail verdict.',
+    'Every window inherits the simulator limitations recorded in its run result: next-bar-open execution, NSE daily (1d) OHLCV only, no broker or live trading, no household-ledger mutation, integer-paise INR accounting, explicit costs/slippage, and corporate actions not supported (no event evidence; total-return-adjusted prices rejected).'
+];
+
+function requireTimestamp(value: unknown, label: string): asserts value is string {
+    if (typeof value !== 'string' || !Number.isFinite(Date.parse(value)) || new Date(value).toISOString() !== value) {
+        throw new RangeError(label + ' must be a canonical UTC ISO-8601 timestamp.');
+    }
+}
+
+function sha256Hex(value: string): string {
+    return createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+function summarizeMetric(
+    values: ReadonlyArray<number | null>,
+    subject: string
+): WalkForwardMetricSummary {
+    const available = values.filter((value): value is number => value !== null);
+    const unavailableCount = values.length - available.length;
+    if (available.length === 0) {
+        return {
+            availableCount: 0,
+            unavailableCount,
+            mean: null,
+            standardDeviation: null,
+            minimum: null,
+            maximum: null,
+            range: null,
+            unavailableReason: `No ${subject} reported an available value for this metric, so no mean or dispersion can be computed.`
+        };
+    }
+    const mean = available.reduce((sum, value) => sum + value, 0) / available.length;
+    const minimum = Math.min(...available);
+    const maximum = Math.max(...available);
+    if (available.length < 2) {
+        return {
+            availableCount: available.length,
+            unavailableCount,
+            mean,
+            standardDeviation: null,
+            minimum,
+            maximum,
+            range: maximum - minimum,
+            unavailableReason: `Fewer than two ${subject} reported an available value, so dispersion (standard deviation) is unavailable; the mean covers ${String(available.length)} available value(s).`
+        };
+    }
+    const variance = available.reduce((sum, value) => sum + (value - mean) * (value - mean), 0) / available.length;
+    return {
+        availableCount: available.length,
+        unavailableCount,
+        mean,
+        standardDeviation: Math.sqrt(variance),
+        minimum,
+        maximum,
+        range: maximum - minimum,
+        unavailableReason: null
+    };
+}
+
+function validateEvaluationInput(input: WalkForwardEvaluationInput): void {
+    if (typeof input.evaluationId !== 'string' || input.evaluationId.trim() === '') {
+        throw new RangeError('Walk-forward evaluation id must be a non-empty string.');
+    }
+    // Array.isArray narrows a typed array to any[], so the check runs
+    // against an unknown-typed copy and the typed original is used below.
+    const windowsInput: unknown = input.windows;
+    if (!Array.isArray(windowsInput) || input.windows.length === 0) {
+        throw new RangeError('Walk-forward evaluation requires at least one configured window; no split is invented.');
+    }
+    const parameterSetsInput: unknown = input.parameterSets;
+    if (!Array.isArray(parameterSetsInput) || input.parameterSets.length === 0) {
+        throw new RangeError('Walk-forward evaluation requires at least one candidate parameter set; no strategy or parameter is invented.');
+    }
+    const parameterSetIds = new Set<string>();
+    for (const parameterSet of input.parameterSets) {
+        if (typeof parameterSet.id !== 'string' || parameterSet.id.trim() === '') {
+            throw new RangeError('Every walk-forward parameter set id must be a non-empty string.');
+        }
+        if (parameterSetIds.has(parameterSet.id)) {
+            throw new RangeError(`Walk-forward parameter set id ${parameterSet.id} is duplicated; parameter set ids must be unique.`);
+        }
+        parameterSetIds.add(parameterSet.id);
+        const strategyValue: unknown = parameterSet.strategy;
+        if (typeof strategyValue !== 'object' || strategyValue === null
+            || typeof (strategyValue as { readonly evaluate?: unknown }).evaluate !== 'function') {
+            throw new RangeError(`Walk-forward parameter set ${parameterSet.id} must supply a strategy with an evaluate function.`);
+        }
+    }
+
+    const { baseConfiguration, context } = input;
+    const calendarEnds = [...context.calendar.coverage.expectedBarEndAt].sort();
+    const windowIds = new Set<string>();
+    let previousWindow: WalkForwardWindow | undefined;
+    let hasInSample = false;
+    let hasOutOfSample = false;
+    for (const window of input.windows) {
+        if (typeof window.id !== 'string' || window.id.trim() === '') {
+            throw new RangeError('Every walk-forward window id must be a non-empty string.');
+        }
+        if (windowIds.has(window.id)) {
+            throw new RangeError(`Walk-forward window id ${window.id} is duplicated; window ids must be unique.`);
+        }
+        windowIds.add(window.id);
+        const kind: unknown = window.kind;
+        if (kind !== 'in-sample' && kind !== 'out-of-sample') {
+            throw new RangeError(`Walk-forward window ${window.id} kind must be 'in-sample' or 'out-of-sample'.`);
+        }
+        if (kind === 'in-sample') {
+            hasInSample = true;
+        } else {
+            hasOutOfSample = true;
+        }
+        requireTimestamp(window.startAt, `Walk-forward window ${window.id} startAt`);
+        requireTimestamp(window.endAt, `Walk-forward window ${window.id} endAt`);
+        if (window.endAt <= window.startAt) {
+            throw new RangeError(`Walk-forward window ${window.id} endAt must be later than startAt.`);
+        }
+        if (previousWindow !== undefined) {
+            if (window.startAt < previousWindow.startAt) {
+                throw new RangeError(
+                    `Walk-forward windows must be supplied in chronological order: window ${window.id} starts at ${window.startAt}, `
+                    + `before window ${previousWindow.id} starts at ${previousWindow.startAt}.`
+                );
+            }
+            if (window.startAt < previousWindow.endAt) {
+                throw new RangeError(
+                    `Walk-forward windows overlap: window ${window.id} starts at ${window.startAt}, `
+                    + `before window ${previousWindow.id} ends at ${previousWindow.endAt}. Windows must not overlap.`
+                );
+            }
+            const previousDecisions = previousWindow.decisionTimes;
+            const previousLast = previousDecisions[previousDecisions.length - 1];
+            const firstDecision = window.decisionTimes[0];
+            if (previousLast !== undefined && firstDecision !== undefined && firstDecision <= previousLast) {
+                throw new RangeError(
+                    `Walk-forward decision times must be strictly increasing across windows: window ${window.id} starts with decision ${firstDecision}, `
+                    + `not after window ${previousWindow.id} ends with decision ${previousLast}.`
+                );
+            }
+        }
+        if (window.startAt < baseConfiguration.startAt || window.endAt > baseConfiguration.endAt) {
+            throw new RangeError(
+                `Walk-forward window ${window.id} [${window.startAt}, ${window.endAt}] lies outside the base run window `
+                + `[${baseConfiguration.startAt}, ${baseConfiguration.endAt}]; windows must split the run window, not extend it.`
+            );
+        }
+        for (const dataset of context.datasets) {
+            if (window.startAt < dataset.coverage.startAt || window.endAt > dataset.coverage.endAt) {
+                throw new RangeError(
+                    `Walk-forward window ${window.id} [${window.startAt}, ${window.endAt}] lies outside dataset ${dataset.id} coverage `
+                    + `[${dataset.coverage.startAt}, ${dataset.coverage.endAt}]; a window outside dataset coverage is rejected, never evaluated on missing data.`
+                );
+            }
+        }
+        if (window.startAt < context.calendar.coverage.startAt || window.endAt > context.calendar.coverage.endAt) {
+            throw new RangeError(
+                `Walk-forward window ${window.id} [${window.startAt}, ${window.endAt}] lies outside trading calendar ${context.calendar.id} coverage `
+                + `[${context.calendar.coverage.startAt}, ${context.calendar.coverage.endAt}].`
+            );
+        }
+        const decisionTimesInput: unknown = window.decisionTimes;
+        if (!Array.isArray(decisionTimesInput) || window.decisionTimes.length === 0) {
+            throw new RangeError(`Walk-forward window ${window.id} requires at least one decision time; no decision times are invented.`);
+        }
+        let previousDecision: IsoTimestamp | undefined;
+        for (const decisionAt of window.decisionTimes) {
+            requireTimestamp(decisionAt, `Walk-forward window ${window.id} decision time`);
+            if (decisionAt < window.startAt || decisionAt > window.endAt) {
+                throw new RangeError(
+                    `Walk-forward window ${window.id} decision time ${decisionAt} lies outside the window [${window.startAt}, ${window.endAt}].`
+                );
+            }
+            if (previousDecision !== undefined && decisionAt <= previousDecision) {
+                throw new RangeError(`Walk-forward window ${window.id} decision times must be strictly increasing.`);
+            }
+            previousDecision = decisionAt;
+        }
+        if (window.decisionTimes.length < 2) {
+            throw new RangeError(
+                `Walk-forward window ${window.id} has insufficient history: ${String(window.decisionTimes.length)} decision time(s); `
+                + 'at least two decision times are required so per-window drawdown and XIRR can be computed from more than one valuation.'
+            );
+        }
+        const firstDecision = window.decisionTimes[0];
+        const sessionsInWindow = calendarEnds.filter((endAt) => endAt > window.startAt && endAt <= window.endAt);
+        if (sessionsInWindow.length === 0) {
+            throw new RangeError(
+                `Walk-forward window ${window.id} has insufficient history: no trading-calendar session ends inside `
+                + `[${window.startAt}, ${window.endAt}], so no decision in the window could observe a completed bar.`
+            );
+        }
+        if (firstDecision !== undefined
+            && !calendarEnds.some((endAt) => endAt > firstDecision && endAt <= window.endAt)) {
+            throw new RangeError(
+                `Walk-forward window ${window.id} has insufficient history: no trading-calendar session ends after its first decision time ${firstDecision} `
+                + `within the window, so no decision in the window could fill at a next-bar open.`
+            );
+        }
+        previousWindow = window;
+    }
+    if (!hasInSample) {
+        throw new RangeError('Walk-forward evaluation requires at least one in-sample window; no in-sample configuration was supplied.');
+    }
+    if (!hasOutOfSample) {
+        throw new RangeError('Walk-forward evaluation requires at least one out-of-sample window; no out-of-sample configuration was supplied.');
+    }
+}
+
+function derivedConfiguration(
+    base: BacktestRunConfiguration,
+    window: WalkForwardWindow,
+    parameterSet: WalkForwardParameterSet
+): BacktestRunConfiguration {
+    return {
+        ...base,
+        id: `${base.id}::${window.id}::${parameterSet.id}`,
+        startAt: window.startAt,
+        endAt: window.endAt,
+        strategy: {
+            id: parameterSet.strategy.id,
+            version: parameterSet.strategy.version,
+            implementationDigest: parameterSet.strategy.implementationDigest,
+            parametersDigest: parameterSet.strategy.parametersDigest,
+            supportedIntervals: base.strategy.supportedIntervals
+        }
+    };
+}
+
+/**
+ * Run a walk-forward / out-of-sample evaluation: one independent
+ * `runSimulation()` call per window per candidate parameter set, with
+ * per-window and aggregate results and parameter-stability dispersion
+ * over total return, maximum drawdown and XIRR. Throws (fail-closed,
+ * no partial result) on any invalid window, parameter set or run.
+ */
+export function runWalkForwardEvaluation(input: WalkForwardEvaluationInput): WalkForwardEvaluationResult {
+    validateEvaluationInput(input);
+    const { baseConfiguration, context } = input;
+
+    // Derive and contract-validate every window configuration before
+    // running any window, so a bad later window fails the whole
+    // evaluation instead of returning a partial result.
+    const planned: ReadonlyArray<{
+        readonly window: WalkForwardWindow;
+        readonly parameterSet: WalkForwardParameterSet;
+        readonly configuration: BacktestRunConfiguration;
+        readonly configurationDigest: string;
+    }> = input.windows.flatMap((window) => input.parameterSets.map((parameterSet) => {
+        const configuration = derivedConfiguration(baseConfiguration, window, parameterSet);
+        validateBacktestRunConfiguration(configuration, context);
+        const configurationDigest = sha256Hex(JSON.stringify({
+            configuration,
+            window: {
+                id: window.id,
+                kind: window.kind,
+                startAt: window.startAt,
+                endAt: window.endAt,
+                decisionTimes: window.decisionTimes
+            },
+            parameterSetId: parameterSet.id,
+            executionAssumptions: input.executionAssumptions
+        }));
+        return { window, parameterSet, configuration, configurationDigest };
+    }));
+
+    const results: WalkForwardWindowResult[] = [];
+    let firstRun: SimulationRunResult | undefined;
+    for (const { window, parameterSet, configuration, configurationDigest } of planned) {
+        const run = runSimulation({
+            configuration,
+            context,
+            decisionTimes: window.decisionTimes,
+            strategy: parameterSet.strategy,
+            executionAssumptions: input.executionAssumptions
+        });
+        if (firstRun === undefined) {
+            firstRun = run;
+        }
+        results.push({
+            windowId: window.id,
+            kind: window.kind,
+            startAt: window.startAt,
+            endAt: window.endAt,
+            decisionTimes: [...window.decisionTimes],
+            parameterSetId: parameterSet.id,
+            runId: run.runId,
+            configurationDigest,
+            strategy: { ...run.strategy },
+            metrics: {
+                initialCapitalMinorUnits: run.metrics.initialCapitalMinorUnits,
+                finalPortfolioValueMinorUnits: run.metrics.finalPortfolioValueMinorUnits,
+                finalCashMinorUnits: run.metrics.finalCashMinorUnits,
+                totalReturn: run.metrics.totalReturn,
+                totalReturnUnavailableReason: run.metrics.totalReturnUnavailableReason,
+                totalCostsMinorUnits: run.metrics.totalCostsMinorUnits,
+                totalSlippageMinorUnits: run.metrics.totalSlippageMinorUnits,
+                maxDrawdown: run.metrics.maxDrawdown,
+                maxDrawdownUnavailableReason: run.metrics.maxDrawdownUnavailableReason,
+                xirr: run.metrics.xirr,
+                xirrUnavailableReason: run.metrics.xirrUnavailableReason
+            },
+            survivorshipBiasStatement: run.survivorshipBiasStatement,
+            limitations: [...run.limitations]
+        });
+    }
+
+    const aggregates: WalkForwardKindAggregate[] = input.parameterSets.flatMap((parameterSet) => (
+        (['in-sample', 'out-of-sample'] as const).map((kind) => {
+            const kindResults = results.filter((result) => result.parameterSetId === parameterSet.id && result.kind === kind);
+            return {
+                parameterSetId: parameterSet.id,
+                kind,
+                windowCount: kindResults.length,
+                totalReturn: summarizeMetric(kindResults.map((result) => result.metrics.totalReturn), 'window'),
+                maxDrawdown: summarizeMetric(kindResults.map((result) => result.metrics.maxDrawdown), 'window'),
+                xirr: summarizeMetric(kindResults.map((result) => result.metrics.xirr), 'window')
+            };
+        })
+    ));
+
+    const outOfSampleAggregates = aggregates.filter((aggregate) => aggregate.kind === 'out-of-sample');
+    const parameterStability: WalkForwardParameterStability = input.parameterSets.length < 2
+        ? {
+            evaluatedParameterSetCount: input.parameterSets.length,
+            outOfSampleMeanTotalReturn: null,
+            outOfSampleMeanMaxDrawdown: null,
+            unavailableReason: `Parameter stability across candidate sets requires at least two parameter sets; only ${String(input.parameterSets.length)} was supplied.`
+        }
+        : {
+            evaluatedParameterSetCount: input.parameterSets.length,
+            outOfSampleMeanTotalReturn: summarizeMetric(
+                outOfSampleAggregates.map((aggregate) => aggregate.totalReturn.mean), 'candidate parameter set'
+            ),
+            outOfSampleMeanMaxDrawdown: summarizeMetric(
+                outOfSampleAggregates.map((aggregate) => aggregate.maxDrawdown.mean), 'candidate parameter set'
+            ),
+            unavailableReason: null
+        };
+
+    if (firstRun === undefined) {
+        throw new RangeError('Walk-forward evaluation produced no window results; the evaluation cannot continue.');
+    }
+    const evaluationDigest = sha256Hex(JSON.stringify({
+        evaluationId: input.evaluationId,
+        evaluationVersion: WALK_FORWARD_EVALUATION_VERSION,
+        baseConfigurationId: baseConfiguration.id,
+        recordedAtCutoff: baseConfiguration.recordedAtCutoff,
+        windows: input.windows.map((window) => ({
+            id: window.id,
+            kind: window.kind,
+            startAt: window.startAt,
+            endAt: window.endAt,
+            decisionTimes: window.decisionTimes
+        })),
+        parameterSets: input.parameterSets.map((parameterSet) => ({
+            id: parameterSet.id,
+            strategy: {
+                id: parameterSet.strategy.id,
+                version: parameterSet.strategy.version,
+                implementationDigest: parameterSet.strategy.implementationDigest,
+                parametersDigest: parameterSet.strategy.parametersDigest
+            }
+        })),
+        executionAssumptions: input.executionAssumptions,
+        datasetVersions: firstRun.datasetVersions
+    }));
+
+    return {
+        evaluationId: input.evaluationId,
+        evaluationDigest,
+        engineVersion: SIMULATION_ENGINE_VERSION,
+        executionTiming: SIMULATION_EXECUTION_TIMING,
+        executionTimingLimitation: firstRun.executionTimingLimitation,
+        baseConfigurationId: baseConfiguration.id,
+        recordedAtCutoff: baseConfiguration.recordedAtCutoff,
+        datasetVersions: [...firstRun.datasetVersions],
+        universe: { id: context.universe.id, version: context.universe.version },
+        calendar: { id: context.calendar.id, version: context.calendar.version },
+        windows: input.windows.map((window) => ({
+            id: window.id,
+            kind: window.kind,
+            startAt: window.startAt,
+            endAt: window.endAt,
+            decisionTimes: [...window.decisionTimes]
+        })),
+        parameterSetIds: input.parameterSets.map((parameterSet) => parameterSet.id),
+        results,
+        aggregates,
+        parameterStability,
+        survivorshipBiasStatement: [...new Set(results.map((result) => result.survivorshipBiasStatement))].join(' '),
+        corporateActionLimitation: firstRun.corporateActionLimitation,
+        noOptimisationStatement: NO_OPTIMISATION_STATEMENT,
+        limitations: [...WALK_FORWARD_LIMITATIONS, NO_OPTIMISATION_STATEMENT]
+    };
+}

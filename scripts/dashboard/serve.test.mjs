@@ -1,12 +1,26 @@
+import { Buffer } from 'node:buffer';
 /* global fetch */
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { createDashboardServer, parsePort } from './serve.mjs';
+import { createDashboardServer, findMissingRuntimeModules, parsePort, startDashboardServer } from './serve.mjs';
+import { runSimulation } from '../../packages/backtesting/dist/index.js';
+import {
+    DEC1,
+    DEC2,
+    DEC3,
+    DEC4,
+    syntheticCalendar,
+    syntheticConfiguration,
+    syntheticDataset,
+    syntheticRunRequest,
+    syntheticUniverse,
+    ZERO_ASSUMPTIONS,
+} from './backtesting-run-fixture.mjs';
 
 const temporaryDirectories = [];
 const servers = [];
@@ -281,5 +295,273 @@ describe('verified online SQLite backup API', () => {
         const response = await fetch(`${origin}/api/v1/database/backup`, { method: 'POST' });
         expect(response.status).toBe(500);
         expect((await response.json()).error).toContain('verified online SQLite backup could not be created');
+    });
+});
+
+describe('explicit local backtesting dataset API', () => {
+ it('keeps backtesting disabled unless explicitly injected', async () => {
+  const origin=await startServer(await createRoot());
+  expect((await fetch(`${origin}/api/v1/backtesting/datasets`)).status).toBe(503);
+ });
+ it('lists, checks integrity and imports byte-preserving CSV through the injected workspace', async () => {
+  const calls=[];
+  const workspace={listDatasets:()=>[{id:'fixture',version:1}],checkIntegrity:async()=>({ok:true}),importCsv:async(bytes,metadata)=>{calls.push({csv:Buffer.from(bytes).toString('utf8'),metadata});return {id:metadata.id,version:metadata.version};},close:()=>{}};
+  const origin=await startServer(await createRoot(),{backtestWorkspace:workspace});
+  expect((await (await fetch(`${origin}/api/v1/backtesting/datasets`)).json()).datasets).toHaveLength(1);
+  expect((await fetch(`${origin}/api/v1/backtesting/integrity`)).status).toBe(200);
+  const metadata={id:'fixture',version:1};
+  const response=await fetch(`${origin}/api/v1/backtesting/import`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({csvBase64:Buffer.from("#PFO-BACKTEST-DATASET,1,OHLCV\\nstartAt,endAt,open,high,low,close,volume,availableAt,recordedAt,providerInstrumentId\\n2026-01-01T00:00:00.000Z,2026-01-01T10:00:00.000Z,100,105,99,103,1000,,2026-01-02T00:00:00.000Z,").toString('base64'),metadata})});
+  expect(response.status).toBe(201);
+  expect(await response.json()).toMatchObject({dataset:{id:'fixture',version:1}});
+  expect(calls).toEqual([{csv:"#PFO-BACKTEST-DATASET,1,OHLCV\\nstartAt,endAt,open,high,low,close,volume,availableAt,recordedAt,providerInstrumentId\\n2026-01-01T00:00:00.000Z,2026-01-01T10:00:00.000Z,100,105,99,103,1000,,2026-01-02T00:00:00.000Z,",metadata}]);
+ });
+ it('rejects cross-origin and malformed base64 uploads', async () => {
+  const workspace={listDatasets:()=>[],checkIntegrity:async()=>({ok:true}),importCsv:async()=>{throw new Error('must not run');},close:()=>{}};
+  const origin=await startServer(await createRoot(),{backtestWorkspace:workspace});
+  expect((await fetch(`${origin}/api/v1/backtesting/datasets`,{headers:{Origin:'https://attacker.example'}})).status).toBe(403);
+  const response=await fetch(`${origin}/api/v1/backtesting/import`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({csvBase64:'%%%bad%%%',metadata:{}})});
+  expect(response.status).toBe(400);
+ });
+});
+
+describe('managed historical dataset backup and restore API', () => {
+    it('creates managed backups and restores only to a new verified candidate', async () => {
+        const root = await createRoot();
+        const backupDirectory = join(root, '..', 'managed-backups');
+        const workspace = { listDatasets: () => [], checkIntegrity: async () => ({ ok: true }), importCsv: async () => ({}), close: () => {} };
+        const origin = await startServer(root, {
+            backtestWorkspace: workspace,
+            backtestBackupDirectory: backupDirectory,
+            createBacktestBackup: async (destination) => {
+                await mkdir(destination, { recursive: true });
+                await writeFile(join(destination, 'manifest.json'), JSON.stringify({
+                    format: 'PFO-BACKTEST-BACKUP', formatVersion: 1, createdAt: '2026-11-25T00:00:00.000Z',
+                    datasetVersions: [{ dataset_id: 'fixture', version: 1 }], artifacts: [{ digest: 'a'.repeat(64) }]
+                }));
+                return { datasetVersions: 1, artifacts: 1, artifactBytes: 128, catalogSha256: 'b'.repeat(64) };
+            },
+            restoreBacktestBackup: async (backupId) => ({ backupId, verified: true, catalogPath: '/safe/catalog.sqlite', artifactDirectory: '/safe/artifacts' })
+        });
+        const created = await fetch(`${origin}/api/v1/backtesting/backup`, { method: 'POST' });
+        expect(created.status).toBe(201);
+        const backup = (await created.json()).backup;
+        expect(backup.id).toMatch(/^backup-[0-9]{13}-/u);
+        expect(backup).toMatchObject({ datasetVersions: 1, artifacts: 1, catalogSha256: 'b'.repeat(64) });
+        const listed = await (await fetch(`${origin}/api/v1/backtesting/backups`)).json();
+        expect(listed.backups).toHaveLength(1);
+        const restored = await fetch(`${origin}/api/v1/backtesting/restore`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ backupId: backup.id })
+        });
+        expect(restored.status).toBe(201);
+        expect(await restored.json()).toMatchObject({ restore: { backupId: backup.id, verified: true } });
+        const arbitraryPath = await fetch(`${origin}/api/v1/backtesting/restore`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ backupId: '../catalog.sqlite' })
+        });
+        expect(arbitraryPath.status).toBe(400);
+    });
+
+    it('rejects restore requests without a JSON Content-Type and never invokes restore', async () => {
+        const root = await createRoot();
+        let restoreCalls = 0;
+        const origin = await startServer(root, {
+            backtestWorkspace: { listDatasets: () => [], checkIntegrity: async () => ({ ok: true }), importCsv: async () => ({}), close: () => {} },
+            backtestBackupDirectory: join(root, '..', 'backups'),
+            createBacktestBackup: async () => ({}),
+            restoreBacktestBackup: async () => { restoreCalls += 1; return {}; }
+        });
+        const response = await fetch(`${origin}/api/v1/backtesting/restore`, {
+            method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ backupId: 'backup-0000000000000-00000000-0000-0000-0000-000000000000' })
+        });
+        expect(response.status).toBe(415);
+        expect(await response.json()).toMatchObject({ error: 'Content-Type must be application/json.' });
+        expect(restoreCalls).toBe(0);
+    });
+
+    it('rejects cross-origin backup and restore requests', async () => {
+        const root = await createRoot();
+        const workspace = { listDatasets: () => [], checkIntegrity: async () => ({ ok: true }), importCsv: async () => ({}), close: () => {} };
+        const origin = await startServer(root, {
+            backtestWorkspace: workspace, backtestBackupDirectory: join(root, '..', 'backups'),
+            createBacktestBackup: async () => ({}), restoreBacktestBackup: async () => ({})
+        });
+        const response = await fetch(`${origin}/api/v1/backtesting/backup`, { method: 'POST', headers: { Origin: 'https://attacker.example' } });
+        expect(response.status).toBe(403);
+    });
+});
+
+describe('generated dashboard runtime modules', () => {
+    it('reports a missing generated runtime module as a 404 that names the regeneration step', async () => {
+        const origin = await startServer(await createRoot());
+        const response = await fetch(`${origin}/calculators-runtime/Cagr.js`);
+        expect(response.status).toBe(404);
+        expect(await response.text()).toContain('node scripts/dashboard/prepare-calculators.mjs');
+    });
+
+    it('serves the dashboard through a symlinked root directory', async () => {
+        const root = await createRoot();
+        const linkedRoot = join(root, '..', 'linked-public');
+        await symlink(root, linkedRoot, 'junction');
+        const origin = await startServer(linkedRoot);
+        expect((await fetch(`${origin}/`)).status).toBe(200);
+        const app = await fetch(`${origin}/app.js`);
+        expect(app.status).toBe(200);
+        expect(await app.text()).toContain('localOnly');
+    });
+
+    it('lists missing generated runtime modules and shrinks as they appear', async () => {
+        const root = await createRoot();
+        const missing = findMissingRuntimeModules(root);
+        expect(missing).toContain('calculators-runtime/Cagr.js');
+        expect(missing).toContain('analytics-runtime/RiskAnalysis.js');
+        expect(missing).toContain('analytics-runtime/DiversificationAnalysis.js');
+        expect(missing).toContain('reports-runtime/FireScenarioReport.js');
+        await mkdir(join(root, 'calculators-runtime'), { recursive: true });
+        await writeFile(join(root, 'calculators-runtime', 'Cagr.js'), 'export const prepared = true;', 'utf8');
+        expect(findMissingRuntimeModules(root)).not.toContain('calculators-runtime/Cagr.js');
+        expect(findMissingRuntimeModules(root)).toContain('analytics-runtime/RiskAnalysis.js');
+    });
+
+    it('warns on startup when generated runtime modules are missing', async () => {
+        const root = await createRoot();
+        const output = [];
+        const server = await startDashboardServer({
+            rootDirectory: root,
+            port: 0,
+            databasePath: join(root, '..', 'startup-warning.sqlite'),
+            output: { write: (text) => { output.push(text); } }
+        });
+        servers.push(server);
+        await once(server, 'listening');
+        expect(output.join('')).toContain('generated runtime modules are missing');
+        expect(output.join('')).toContain('calculators-runtime/Cagr.js');
+    });
+});
+
+describe('dashboard simulation run API', () => {
+    // Synthetic fixtures only; the workspace stub loads the same synthetic
+    // dataset the direct runSimulation() comparison below uses, so the
+    // displayed HTTP result can be checked against the library output.
+    const workspace = {
+        listDatasets: () => [{ id: 'dataset-1', version: 1 }],
+        checkIntegrity: async () => ({ ok: true }),
+        importCsv: async () => ({}),
+        loadDataset: async (id, version) => {
+            if (id === 'dataset-1' && version === 1) return syntheticDataset();
+            throw new RangeError('Backtest dataset version was not found.');
+        },
+        close: () => {},
+    };
+    const postRun = (origin, body, headers = {}) => fetch(`${origin}/api/v1/backtesting/runs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: typeof body === 'string' ? body : JSON.stringify(body),
+    });
+
+    it('runs a synthetic simulation through the route and matches runSimulation() output', async () => {
+        const origin = await startServer(await createRoot(), {
+            backtestWorkspace: workspace,
+            runBacktest: (input) => runSimulation(input),
+        });
+        const response = await postRun(origin, syntheticRunRequest());
+        expect(response.status).toBe(201);
+        const { run } = await response.json();
+        expect(run.engineVersion).toBe('simulation-v2-next-bar-open');
+        expect(run.executionTiming).toBe('next-bar-open');
+        expect(run.strategy.id).toBe('explicit-orders');
+        expect(run.metrics.finalPortfolioValueMinorUnits).toBe(990_000);
+        expect(run.metrics.totalReturn).toBeCloseTo(-0.01, 10);
+        expect(run.decisions).toHaveLength(4);
+        expect(run.decisions[0].orders[0]).toMatchObject({
+            status: 'filled', signalAt: DEC1, executionAt: '2026-01-02T00:00:00.000Z',
+            executedPriceMinorUnits: 10000, referenceOpenMinorUnits: 10000,
+        });
+        expect(run.decisions[0].portfolioValueMinorUnits).toBe(1_000_000);
+        expect(run.decisions[1].holdings).toEqual([{ instrumentId: 'instrument-1', quantity: 10 }]);
+        expect(run.decisions[1].portfolioValueMinorUnits).toBe(1_010_000);
+        expect(run.decisions[3].cashMinorUnits).toBe(990_000);
+        expect(run.survivorshipBiasStatement.length).toBeGreaterThan(0);
+        expect(run.limitations.join(' ')).toContain('Corporate actions');
+        expect(run.corporateActionLimitation).toContain('Corporate actions are enforced from supplied evidence');
+        expect(run.corporateActionLimitation).toContain('No policy adjusts a price');
+
+        // The HTTP result must match a direct runSimulation() call with
+        // the same explicit orders (scripted strategy), apart from the
+        // strategy descriptor the route derives from the orders.
+        const direct = runSimulation({
+            configuration: {
+                ...syntheticConfiguration(),
+                strategy: {
+                    id: 'strategy-1', version: '1.0.0',
+                    implementationDigest: 'a'.repeat(64), parametersDigest: 'a'.repeat(64),
+                    supportedIntervals: ['1d'],
+                },
+            },
+            context: {
+                datasets: [syntheticDataset()],
+                universe: syntheticUniverse(),
+                calendar: syntheticCalendar(),
+            },
+            decisionTimes: [DEC1, DEC2, DEC3, DEC4],
+            strategy: {
+                id: 'strategy-1', version: '1.0.0',
+                implementationDigest: 'a'.repeat(64), parametersDigest: 'a'.repeat(64),
+                evaluate: (view) => syntheticRunRequest().orders[view.decisionAt] ?? [],
+            },
+            executionAssumptions: ZERO_ASSUMPTIONS,
+        });
+        expect(run.metrics).toEqual(direct.metrics);
+        expect(run.decisions).toEqual(direct.decisions);
+        expect(run.limitations).toEqual(direct.limitations);
+    });
+
+    it('returns 503 when backtesting is disabled and when no runner is configured', async () => {
+        const disabled = await startServer(await createRoot());
+        expect((await postRun(disabled, syntheticRunRequest())).status).toBe(503);
+        const noRunner = await startServer(await createRoot(), { backtestWorkspace: workspace });
+        const response = await postRun(noRunner, syntheticRunRequest());
+        expect(response.status).toBe(503);
+        expect((await response.json()).error).toContain('not configured');
+    });
+
+    it('rejects cross-origin runs, non-JSON bodies, unknown datasets and invalid orders', async () => {
+        const origin = await startServer(await createRoot(), {
+            backtestWorkspace: workspace,
+            runBacktest: (input) => runSimulation(input),
+        });
+        const crossOrigin = await postRun(origin, syntheticRunRequest(), { Origin: 'https://attacker.example' });
+        expect(crossOrigin.status).toBe(403);
+
+        const wrongType = await fetch(`${origin}/api/v1/backtesting/runs`, {
+            method: 'POST', headers: { 'Content-Type': 'text/plain' },
+            body: JSON.stringify(syntheticRunRequest()),
+        });
+        expect(wrongType.status).toBe(415);
+
+        const unknown = syntheticRunRequest();
+        unknown.datasetSelections = [{ id: 'dataset-missing', version: 1 }];
+        unknown.configuration.datasetIds = ['dataset-missing'];
+        const missing = await postRun(origin, unknown);
+        expect(missing.status).toBe(404);
+        expect((await missing.json()).error).toContain('was not found');
+
+        const badOrder = syntheticRunRequest();
+        badOrder.orders = { [DEC1]: [{ instrumentId: 'instrument-1', side: 'buy', quantity: 0 }] };
+        expect((await postRun(origin, badOrder)).status).toBe(400);
+
+        const withPath = syntheticRunRequest();
+        withPath.datasetPath = '/tmp/evil.csv';
+        expect((await postRun(origin, withPath)).status).toBe(400);
+    });
+
+    it('rejects a run whose costs are missing, so zero is never assumed', async () => {
+        const origin = await startServer(await createRoot(), {
+            backtestWorkspace: workspace,
+            runBacktest: (input) => runSimulation(input),
+        });
+        const request = syntheticRunRequest();
+        delete request.executionAssumptions.fixedFeeMinorUnits;
+        const response = await postRun(origin, request);
+        expect(response.status).toBe(400);
+        expect((await response.json()).error).toContain('must contain exactly these keys');
     });
 });
