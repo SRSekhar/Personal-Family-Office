@@ -83,6 +83,32 @@ export function resolveBacktestRunStoragePaths(
     });
 }
 
+export interface BacktestVersionedStoragePaths {
+    readonly catalogPath: string;
+    readonly artifactDirectory: string;
+}
+
+/**
+ * Resolve separate local paths for the versioned universe/calendar
+ * catalog and immutable version artifacts. The versioned paths are
+ * siblings of the dataset and run paths under the same application
+ * data root, never the same files or directories: the versioned
+ * catalog is a separate SQLite database, so no dataset- or run-
+ * catalog schema migration is involved. This function does not create
+ * directories or initialize storage.
+ */
+export function resolveBacktestVersionedStoragePaths(
+    options: ResolveBacktestStoragePathsOptions = {}
+): BacktestVersionedStoragePaths {
+    return resolveBacktestStoragePathsWithNames(options, {
+        catalogOverrideEnv: 'PFO_BACKTEST_VERSIONED_CATALOG_PATH',
+        artifactOverrideEnv: 'PFO_BACKTEST_VERSIONED_ARTIFACT_DIRECTORY',
+        catalogDirectory: 'versioned-store-catalog',
+        catalogFile: 'versioned-store.sqlite',
+        artifactDirectory: 'versioned-store-artifacts'
+    });
+}
+
 interface BacktestStoragePathNames {
     readonly catalogOverrideEnv: string;
     readonly artifactOverrideEnv: string;

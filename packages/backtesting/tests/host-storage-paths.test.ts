@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 
 import { describe, expect, it } from 'vitest';
 
-import { resolveBacktestRepositoryRoot, resolveBacktestRunStoragePaths, resolveBacktestStoragePaths } from '../src/host-storage-paths.js';
+import { resolveBacktestRepositoryRoot, resolveBacktestRunStoragePaths, resolveBacktestStoragePaths, resolveBacktestVersionedStoragePaths } from '../src/host-storage-paths.js';
 
 describe('resolveBacktestStoragePaths', (): void => {
     it('uses Windows LocalAppData and sibling catalog/artifact roots', (): void => {
@@ -181,5 +181,50 @@ describe('resolveBacktestRunStoragePaths', (): void => {
         });
         expect(runPaths.catalogPath).not.toBe(datasetPaths.catalogPath);
         expect(runPaths.artifactDirectory).not.toBe(datasetPaths.artifactDirectory);
+    });
+});
+
+describe('resolveBacktestVersionedStoragePaths', (): void => {
+    it('uses sibling versioned catalog/artifact roots under the same application data root', (): void => {
+        expect(resolveBacktestVersionedStoragePaths({
+            platform: 'linux',
+            homeDirectory: '/home/sekhar',
+            repositoryRoot: '/work/pfo',
+            env: {}
+        })).toEqual({
+            catalogPath: '/home/sekhar/.local/share/PFO-OS/versioned-store-catalog/versioned-store.sqlite',
+            artifactDirectory: '/home/sekhar/.local/share/PFO-OS/versioned-store-artifacts'
+        });
+    });
+
+    it('requires both explicit versioned overrides and accepts an absolute disjoint pair', (): void => {
+        expect((): ReturnType<typeof resolveBacktestVersionedStoragePaths> => resolveBacktestVersionedStoragePaths({
+            platform: 'linux', repositoryRoot: '/work/pfo',
+            env: { PFO_BACKTEST_VERSIONED_CATALOG_PATH: '/var/lib/pfo-versioned/versioned-store.sqlite' }
+        })).toThrow(/set both PFO_BACKTEST_VERSIONED_CATALOG_PATH and PFO_BACKTEST_VERSIONED_ARTIFACT_DIRECTORY/i);
+
+        expect(resolveBacktestVersionedStoragePaths({
+            platform: 'linux', repositoryRoot: '/work/pfo',
+            env: {
+                PFO_BACKTEST_VERSIONED_CATALOG_PATH: '/var/lib/pfo-versioned/versioned-store.sqlite',
+                PFO_BACKTEST_VERSIONED_ARTIFACT_DIRECTORY: '/var/lib/pfo-versioned-artifacts'
+            }
+        })).toEqual({
+            catalogPath: '/var/lib/pfo-versioned/versioned-store.sqlite',
+            artifactDirectory: '/var/lib/pfo-versioned-artifacts'
+        });
+    });
+
+    it('never resolves versioned paths onto the dataset or run catalog or artifact paths', (): void => {
+        const options = {
+            platform: 'linux' as const, homeDirectory: '/home/sekhar', repositoryRoot: '/work/pfo', env: {}
+        };
+        const datasetPaths = resolveBacktestStoragePaths(options);
+        const runPaths = resolveBacktestRunStoragePaths(options);
+        const versionedPaths = resolveBacktestVersionedStoragePaths(options);
+        expect(versionedPaths.catalogPath).not.toBe(datasetPaths.catalogPath);
+        expect(versionedPaths.catalogPath).not.toBe(runPaths.catalogPath);
+        expect(versionedPaths.artifactDirectory).not.toBe(datasetPaths.artifactDirectory);
+        expect(versionedPaths.artifactDirectory).not.toBe(runPaths.artifactDirectory);
     });
 });
