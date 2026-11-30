@@ -1,3 +1,15 @@
+## 2026-11-30 — 24h mission cycle 2 (PRs #469–#474 merged into main `d6727d5f`)
+
+- [x] Paper portfolio reporting exports IPM-08.6 (#469): `validatePaperPortfolioReport()`, `renderPaperReportHtml()`, `renderPaperReportCsv()`; full suite 127 files / 1338 tests at merge time (backtesting 18 / 277).
+- [x] Ledger reconciliation report + strict JSON/CSV import/export (#470): reconciliation findings never auto-correct; preview-before-commit import through the #468 duplicate gate; round-trip export re-imports identically; full suite 127 / 1338.
+- [x] Paper portfolio dashboard routes + `#paper-portfolio` view + real-ledger overview (#471): in-memory paper accounts, HTML/CSV exports, misleading corporate-action footer fixed; coordinator integration fix for the XIRR validator field; full suite 129 / 1355.
+- [x] Corporate-action adjustment opt-ins CORP-007/008 + AI provider-layer evaluation (#472): split restatement (holdings only) and dividend cash credit, both default OFF and labelled caller assumptions; provider-independent Bedrock/Claude evaluation doc + advisory-only harness, no credentials/outbound calls; full suite 131 / 1378.
+- [x] Historical-data validation cross-checks + instrument master + corporate-action reporting (#473): adjustment-ambiguity/double-counting, calendar mismatch, conflicting duplicates, in-memory NSE/INR registry (no hardcoded lot/tick values); full suite 133 / 1416.
+- [x] Security fixes F1–F3 (#474): ledger composite-key collision, market-data validation never-throws contract, advisory URL-credential rejection; full suite 133 / 1424; license pins re-verified (all 9 MATCH).
+- [ ] F4 workflow-action pinning (`.github/workflows/deploy-dashboard.yml`): blocked — Muse GitHub App token lacks `workflows` permission (403 on tree creation, verified twice). Needs App permission grant or a push via the repo automation token.
+- [ ] Main CI FIRE-planner browser smoke flakiness: run #2193 failed on a tree identical to a passing PR head; not repeated since. Investigate/retry the smoke test if it recurs.
+- [ ] Follow-ups: combined dataset + instrument-master + evidence quality gate; walk-forward forwarding of corporate-action opt-ins; authenticated dashboard routes; stored/versioned universe and calendar workflow; live AI provider decisions.
+
 # Product Backlog
 
 ## 2026-11-30 — Cycle 2: paper portfolio dashboard and portfolio overview reporting (Agent 5)

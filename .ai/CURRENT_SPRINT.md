@@ -1,3 +1,7 @@
+## Cycle 2 closeout (2026-11-30)
+
+- PRs #469–#474 merged into main (`d6727d5f`); full suite 133 files / 1424 tests passed; main CI green (CI 46366115145, Secret Scan 46366115170). Open PRs: 0. Next cycle: pick the next highest-value backlog items (authenticated dashboard routes, stored/versioned universe+calendar workflow, combined data-quality gate, walk-forward opt-in forwarding, F4 workflow pinning once App permission is granted, FIRE smoke flakiness if it repeats).
+
 ## PR #458 merged — 10-hour-session increment delivered (2026-11-30)
 
 - The integrated 10-hour-session increment (workstreams F + A + C + G + H + I + J; 45 files; full suite 116 files / 1175 tests passed) was pushed 2026-11-30 as delivered head `c59e6e5ce3f2ed1ec5a3380bdec3af7ae1c4f884`. PR #458 is now **closed/merged** (merged 2026-11-30T03:03:47Z, merge commit `07f7c5d95ca5ac408622d28c852f91579c2eb08e`); the "PR #458 remains draft/open/unmerged" and "do not merge" notes in the 2026-11-29 sections below are superseded. CI verified green on the delivered head via the public GitHub API: CI run 46337658623, Secret Scan run 46337658636, Deploy PFO OS Dashboard run 46337658619, all completed/success 2026-11-30. PR #464 is also **closed/merged** (merged 2026-11-30T03:03:54Z, merge commit `0ef671131bbf4c567c8fa647b0da658a9ee29e61`); `main` head is now `0ef67113`. The retention/licensing and restore-activation proposals remain PROPOSED, not approved.

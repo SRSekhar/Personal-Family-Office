@@ -1,5 +1,9 @@
 # Project State
 
+## 24h mission cycle 2 — PRs #469–#474 merged (2026-11-30)
+
+- Main head `d6727d5f` (merge of #474). Cycle 2 delivered: paper portfolio reporting exports (IPM-08.6, #469), ledger reconciliation + strict import/export (#470), paper portfolio dashboard + reporting views (#471), corporate-action adjustment opt-ins CORP-007/008 + AI provider-layer evaluation (#472), historical-data validation cross-checks + instrument master + corporate-action reporting (#473), security fixes F1–F3 (#474). Full suite on main: **133 files / 1424 tests passed** (was 124 / 1292 at cycle-2 start). Main CI green on `d6727d5f`: CI run 46366115145, Secret Scan run 46366115170, both completed/success. Open PRs: 0. Known open items: F4 workflow-action pinning blocked by the GitHub App lacking `workflows` permission (403); main CI #2193 FIRE-planner browser smoke failure on an identical tree (flaky, not repeated since); live AI provider decisions still open.
+
 ## Project
 
 - **Name:** PFO OS
