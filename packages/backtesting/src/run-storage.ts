@@ -260,6 +260,12 @@ function requirePositiveInteger(value: unknown, label: string): asserts value is
     }
 }
 
+function requireNonNegativeNumber(value: unknown, label: string): asserts value is number {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+        throw new RangeError(label + ' must be a non-negative finite number.');
+    }
+}
+
 /**
  * Runtime-only object guard (deliberately not an assertion signature:
  * asserting `value is object` would narrow the caller's typed value to
@@ -488,6 +494,101 @@ export function validateBacktestRunResult(
     }
     requireText(result.corporateActionLimitation, 'Corporate-action limitation');
     requireText(result.survivorshipBiasStatement, 'Survivorship-bias statement');
+    // Corporate-action adjustments (CORP-007–CORP-008): the resolved
+    // opt-ins and every applied adjustment must be present and
+    // internally consistent, so a stored adjusted run can be verified
+    // instead of silently dropping its adjustments. A split record
+    // must carry a factor and restate quantityBefore by exactly that
+    // factor; a dividend record must carry a per-share amount and
+    // credit exactly quantityBefore x that amount; a record for a
+    // disabled adjustment, a duplicate event, or an application before
+    // its effective time is rejected. The cash/holdings reconciliation
+    // below adds these credits/restatements to the order-derived
+    // expectations, so a tampered credit or restatement fails
+    // verification rather than being served.
+    assertIsObject(result.corporateActionAdjustments, 'Corporate-action adjustments');
+    if (typeof result.corporateActionAdjustments.splitRestatementEnabled !== 'boolean'
+        || typeof result.corporateActionAdjustments.dividendCashCreditEnabled !== 'boolean') {
+        throw new RangeError('Corporate-action adjustment flags must be booleans.');
+    }
+    requireText(result.corporateActionAdjustmentLimitation, 'Corporate-action adjustment limitation');
+    const rawAdjustments: unknown = result.corporateActionAdjustmentsApplied;
+    if (!Array.isArray(rawAdjustments)) {
+        throw new RangeError('Corporate-action adjustments applied must be an array.');
+    }
+    const rawDecisionsForAdjustments: unknown = result.decisions;
+    if (!Array.isArray(rawDecisionsForAdjustments)) {
+        throw new RangeError('Run result decisions must be an array.');
+    }
+    const decisionTimes = new Set(result.decisions.map((decision) => decision.decisionAt));
+    const seenAdjustmentEvents = new Set<string>();
+    let totalDividendCreditMinorUnits = 0;
+    for (const record of result.corporateActionAdjustmentsApplied) {
+        assertIsObject(record, 'Corporate-action adjustment record');
+        requireText(record.eventId, 'Adjustment event ID');
+        requireText(record.instrumentId, 'Adjustment instrument ID');
+        // Read the type through `unknown` so the runtime check stays
+        // meaningful for a caller-supplied record outside the declared
+        // union.
+        const recordType: unknown = record.type;
+        if (recordType !== 'split' && recordType !== 'dividend') {
+            throw new RangeError('Adjustment record type must be split or dividend.');
+        }
+        requireTimestamp(record.effectiveAt, 'Adjustment effective time');
+        requireTimestamp(record.appliedAt, 'Adjustment application time');
+        if (record.appliedAt < record.effectiveAt) {
+            throw new RangeError('An adjustment cannot be applied before its event effective time.');
+        }
+        if (!decisionTimes.has(record.appliedAt)) {
+            throw new RangeError('An adjustment must be applied at a decision time of the run.');
+        }
+        if (seenAdjustmentEvents.has(record.eventId)) {
+            throw new RangeError(`Adjustment event ${record.eventId} is applied more than once; each event applies at most once.`);
+        }
+        seenAdjustmentEvents.add(record.eventId);
+        requireNonNegativeNumber(record.quantityBeforeShares, 'Adjustment quantity before');
+        requireNonNegativeNumber(record.quantityAfterShares, 'Adjustment quantity after');
+        requireNonNegativeInteger(record.cashCreditMinorUnits, 'Adjustment cash credit');
+        if (record.type === 'split') {
+            if (!result.corporateActionAdjustments.splitRestatementEnabled) {
+                throw new RangeError('A split restatement is recorded but split restatement is not enabled for this run.');
+            }
+            if (typeof record.factor !== 'number' || !Number.isFinite(record.factor) || record.factor <= 0) {
+                throw new RangeError('A split adjustment record must carry a finite positive factor.');
+            }
+            if (record.amountPerShareMinorUnits !== null) {
+                throw new RangeError('A split adjustment record must not carry a dividend amount.');
+            }
+            if (record.cashCreditMinorUnits !== 0) {
+                throw new RangeError('A split adjustment record must credit no cash.');
+            }
+            if (Math.abs(record.quantityAfterShares - record.quantityBeforeShares * record.factor) > 1e-9) {
+                throw new RangeError('A split adjustment record quantity after does not equal quantity before times its factor.');
+            }
+        } else {
+            if (!result.corporateActionAdjustments.dividendCashCreditEnabled) {
+                throw new RangeError('A dividend cash credit is recorded but dividend cash credit is not enabled for this run.');
+            }
+            if (record.factor !== null) {
+                throw new RangeError('A dividend adjustment record must not carry a split factor.');
+            }
+            const amountPerShareMinorUnits = record.amountPerShareMinorUnits;
+            if (typeof amountPerShareMinorUnits !== 'number'
+                || !Number.isSafeInteger(amountPerShareMinorUnits) || amountPerShareMinorUnits <= 0) {
+                throw new RangeError('A dividend adjustment record must carry a positive integer dividend per share in minor units.');
+            }
+            if (record.quantityAfterShares !== record.quantityBeforeShares) {
+                throw new RangeError('A dividend adjustment record must not change the holding quantity.');
+            }
+            if (record.cashCreditMinorUnits !== record.quantityBeforeShares * amountPerShareMinorUnits) {
+                throw new RangeError('A dividend adjustment record cash credit does not equal quantity before times its dividend per share.');
+            }
+            totalDividendCreditMinorUnits += record.cashCreditMinorUnits;
+        }
+        if (!Number.isSafeInteger(totalDividendCreditMinorUnits)) {
+            throw new RangeError('Total dividend cash credit exceeds the supported minor-unit range.');
+        }
+    }
     requireTextArray(result.limitations, 'Run limitations');
     if (result.limitations.length === 0) {
         throw new RangeError('A stored run result must record at least one limitation.');
@@ -745,8 +846,11 @@ export function validateBacktestRunResult(
 
     // Cash reconciliation: every fill settles before metrics are computed,
     // so final cash is exactly initial capital plus every order's net cash
-    // movement. A decision's cash is initial capital plus the net cash of
-    // every order whose fill session had opened by that decision time.
+    // movement plus every recorded dividend cash credit (CORP-008; zero
+    // when dividend credit is disabled). A decision's cash is initial
+    // capital plus the net cash of every order whose fill session had
+    // opened by that decision time plus the dividend credits applied at
+    // or before that decision time.
     const metrics = result.metrics;
     const initialCapitalMinorUnits = ((): number => {
         const minor = Math.round(configuration.initialCapital.amount * 100);
@@ -761,8 +865,8 @@ export function validateBacktestRunResult(
     }
     requireNonNegativeInteger(metrics.finalPortfolioValueMinorUnits, 'Final portfolio value');
     requireNonNegativeInteger(metrics.finalCashMinorUnits, 'Final cash');
-    if (metrics.finalCashMinorUnits !== initialCapitalMinorUnits + totalNetCash) {
-        throw new RangeError('Run metrics final cash does not reconcile with the recorded order cash movements.');
+    if (metrics.finalCashMinorUnits !== initialCapitalMinorUnits + totalNetCash + totalDividendCreditMinorUnits) {
+        throw new RangeError('Run metrics final cash does not reconcile with the recorded order cash movements and dividend credits.');
     }
     if (metrics.finalPortfolioValueMinorUnits < metrics.finalCashMinorUnits) {
         throw new RangeError('Final portfolio value cannot be below final cash.');
@@ -803,8 +907,14 @@ export function validateBacktestRunResult(
                 }
             }
         }
-        if (decision.cashMinorUnits !== initialCapitalMinorUnits + settledNetCash) {
-            throw new RangeError('Decision cash does not reconcile with the orders settled by that decision time.');
+        let settledDividendCredit = 0;
+        for (const record of result.corporateActionAdjustmentsApplied) {
+            if (record.appliedAt <= decision.decisionAt) {
+                settledDividendCredit += record.cashCreditMinorUnits;
+            }
+        }
+        if (decision.cashMinorUnits !== initialCapitalMinorUnits + settledNetCash + settledDividendCredit) {
+            throw new RangeError('Decision cash does not reconcile with the orders settled by that decision time and the dividend credits applied by then.');
         }
         const settledHoldings = new Map<string, number>();
         for (const earlier of result.decisions) {
@@ -815,6 +925,15 @@ export function validateBacktestRunResult(
                 }
             }
         }
+        // Split restatements (CORP-007) multiply the settled holding at
+        // each application at or before the decision time, in application
+        // order; a dividend never changes a holding.
+        for (const record of result.corporateActionAdjustmentsApplied) {
+            if (record.type === 'split' && record.appliedAt <= decision.decisionAt && record.factor !== null) {
+                const held = settledHoldings.get(record.instrumentId) ?? 0;
+                settledHoldings.set(record.instrumentId, held * record.factor);
+            }
+        }
         for (const [instrumentId, quantity] of settledHoldings) {
             if (quantity === 0) { settledHoldings.delete(instrumentId); }
         }
@@ -822,8 +941,11 @@ export function validateBacktestRunResult(
             (holding: SimulationHolding) => [holding.instrumentId, holding.quantity] as const
         ));
         if (recordedHoldings.size !== settledHoldings.size
-            || [...settledHoldings].some(([instrumentId, quantity]) => recordedHoldings.get(instrumentId) !== quantity)) {
-            throw new RangeError('Decision holdings do not reconcile with the orders settled by that decision time.');
+            || [...settledHoldings].some(([instrumentId, quantity]) => {
+                const recorded = recordedHoldings.get(instrumentId);
+                return recorded === undefined || Math.abs(recorded - quantity) > 1e-9;
+            })) {
+            throw new RangeError('Decision holdings do not reconcile with the orders settled by that decision time and the split restatements applied by then.');
         }
     }
 
