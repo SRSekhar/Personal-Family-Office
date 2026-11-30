@@ -553,7 +553,11 @@ try {
     await page.locator('#fire-compare-a-contribution').fill('250000');
     assert.equal(await page.locator('#fire-compare-results').isHidden(), true,
         'editing comparison assumptions should hide results calculated from the previous assumptions');
-    const staleComparisonDownload = page.waitForEvent('download', { timeout: 1000 })
+    // Negative assertion: wait long enough that a stray download has time to
+    // fire on a loaded runner. A 1s window made this a false pass if the
+    // download arrived late; the assertion itself is unchanged (no download
+    // may occur after invalidation), it only observes longer.
+    const staleComparisonDownload = page.waitForEvent('download', { timeout: 5000 })
         .then(() => true, () => false);
     await page.locator('#fire-download-comparison-report').evaluate((button) => button.click());
     assert.equal(await staleComparisonDownload, false,
