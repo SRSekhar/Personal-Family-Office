@@ -67,8 +67,15 @@ import { validateBacktestTradingCalendar, validateBacktestUniverse } from './val
  * version is caller-supplied, every digest is computed from the
  * supplied content, and no session, membership or holiday is ever
  * inferred. It never fetches, stores to disk, or mutates household
- * records — the stores are pure in-memory, deterministic lookups,
- * exactly like the instrument-master registry.
+ * records — the stores in this module are pure in-memory,
+ * deterministic lookups, exactly like the instrument-master
+ * registry. Durable storage for the same lineage lives in
+ * `./versioned-universe-calendar-storage.ts`
+ * (`VersionedUniverseCalendarStore`), which appends the same
+ * versions to a SQLite catalog plus content-addressed artifacts and
+ * rebuilds these in-memory stores from disk with the same lineage
+ * rules; see that module and
+ * `./versioned-universe-calendar-workspace.ts` for the adoption path.
  */
 
 export interface UniverseSnapshot extends BacktestUniverse {

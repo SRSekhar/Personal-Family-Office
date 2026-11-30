@@ -21,6 +21,8 @@ export * from './corporate-action-validation.js';
 export * from './instrument-master.js';
 export * from './run-readiness-quality-gate.js';
 export * from './versioned-universe-calendar.js';
+export * from './versioned-universe-calendar-storage.js';
+export * from './versioned-universe-calendar-workspace.js';
 export * from './research-screening.js';
 export * from './ai-advisory.js';
 export * from './ai-provider-evaluation.js';
