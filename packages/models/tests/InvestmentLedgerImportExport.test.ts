@@ -18,6 +18,8 @@ import {
     previewInvestmentLedgerJsonImport,
     serializeInvestmentLedgerJson,
     validateInvestmentLedgerExportData,
+    verifyInvestmentLedgerRoundTrip,
+    verifyPreviewChecksum,
     type InvestmentLedgerExportData,
 } from '../src/investments/InvestmentLedgerImportExport.js';
 
@@ -474,6 +476,279 @@ describe('duplicate detection in previews', () => {
         const preview = previewInvestmentLedgerImport(csv, 'csv', { sourceName, parsedAt });
         expect(preview.format).toBe('csv');
         expect(preview.validCount).toBe(2);
+    });
+});
+
+describe('duplicateCandidateCount counts candidates only', () => {
+    it('counts one suspected candidate against the existing ledger, not the existing twin', () => {
+        const existing = new InvestmentLedger([purchase('tx-1')]);
+        const preview = previewInvestmentLedgerJsonImport(
+            jsonText(new InvestmentLedger([purchase('tx-9')])),
+            { sourceName, parsedAt, existingLedger: existing },
+        );
+
+        expect(preview.duplicateGroupCount).toBe(1);
+        expect(preview.duplicateGroups[0]?.classification).toBe('suspected-identical-fields');
+        expect(preview.duplicateCandidateCount).toBe(1);
+    });
+
+    it('counts one near-duplicate candidate against the existing ledger', () => {
+        const existing = new InvestmentLedger([purchase('tx-1', { externalReference: 'REF-1' })]);
+        const preview = previewInvestmentLedgerJsonImport(
+            jsonText(new InvestmentLedger([purchase('tx-2', { externalReference: 'ref-1' })])),
+            { sourceName, parsedAt, existingLedger: existing },
+        );
+
+        expect(preview.duplicateGroups).toHaveLength(1);
+        expect(preview.duplicateGroups[0]?.classification).toBe('suspected-near-duplicate');
+        expect(preview.duplicateCandidateCount).toBe(1);
+    });
+
+    it('counts both re-imported candidates against the existing ledger', () => {
+        const existing = ledgerWithTwo();
+        const preview = previewInvestmentLedgerJsonImport(jsonText(existing), {
+            sourceName,
+            parsedAt,
+            existingLedger: existing,
+        });
+
+        expect(preview.duplicateGroups).toHaveLength(2);
+        expect(preview.duplicateCandidateCount).toBe(2);
+    });
+
+    it('counts both batch rows that share one id within the batch', () => {
+        const data = exportInvestmentLedgerToJson(ledgerWithTwo(), { sourceName, exportedAt });
+        const rows = [...data.transactions, { ...data.transactions[0] }];
+        const preview = previewInvestmentLedgerJsonImport(
+            JSON.stringify({ ...data, transactions: rows, transactionCount: rows.length }),
+            { sourceName, parsedAt },
+        );
+
+        expect(preview.duplicateGroupCount).toBe(1);
+        expect(preview.duplicateCandidateCount).toBe(2);
+    });
+});
+
+describe('previewChecksum binds preview to commit', () => {
+    it('is present, well-formed and verifies on a clean preview', () => {
+        const preview = previewInvestmentLedgerJsonImport(jsonText(ledgerWithTwo()), {
+            sourceName,
+            parsedAt,
+        });
+
+        expect(preview.previewChecksum).toMatch(/^[0-9a-f]{8}$/);
+        expect(() => {
+            verifyPreviewChecksum(preview);
+        }).not.toThrow();
+    });
+
+    it('refuses a commit when a candidate was changed after previewing', () => {
+        const preview = previewInvestmentLedgerJsonImport(jsonText(ledgerWithTwo()), {
+            sourceName,
+            parsedAt,
+        });
+        // Notes are outside the business fingerprint, so a checksum
+        // over fingerprints alone would miss this edit; the checksum
+        // covers the full export record of every candidate.
+        const tampered = {
+            ...preview,
+            candidates: preview.candidates.map((candidate, index) =>
+                index === 0 ? { ...candidate, notes: 'Edited after preview.' } : candidate,
+            ),
+        };
+
+        expect(() =>
+            commitInvestmentLedgerImportPreview(InvestmentLedger.empty(), tampered, {
+                sourceName,
+                importedAt,
+            }),
+        ).toThrow(/preview checksum does not match/);
+    });
+
+    it('refuses a commit when a candidate no longer constructs', () => {
+        const preview = previewInvestmentLedgerJsonImport(jsonText(ledgerWithTwo()), {
+            sourceName,
+            parsedAt,
+        });
+        const tampered = {
+            ...preview,
+            candidates: preview.candidates.map((candidate, index) =>
+                index === 0
+                    ? { ...candidate, cashAmount: new Money(-999, Currency.INR) }
+                    : candidate,
+            ),
+        };
+
+        expect(() =>
+            commitInvestmentLedgerImportPreview(InvestmentLedger.empty(), tampered, {
+                sourceName,
+                importedAt,
+            }),
+        ).toThrow(/must reconcile to quantity multiplied by unit price/);
+    });
+
+    it('refuses a commit when candidates were reordered or a duplicate group was dropped', () => {
+        const preview = previewInvestmentLedgerJsonImport(jsonText(ledgerWithTwo()), {
+            sourceName,
+            parsedAt,
+        });
+        const reordered = { ...preview, candidates: [...preview.candidates].reverse() };
+        expect(() =>
+            commitInvestmentLedgerImportPreview(InvestmentLedger.empty(), reordered, {
+                sourceName,
+                importedAt,
+            }),
+        ).toThrow(/preview checksum does not match/);
+
+        const existing = new InvestmentLedger([purchase('tx-1')]);
+        const suspected = previewInvestmentLedgerJsonImport(
+            jsonText(new InvestmentLedger([purchase('tx-9')])),
+            { sourceName, parsedAt, existingLedger: existing },
+        );
+        expect(suspected.duplicateGroupCount).toBe(1);
+        const groupDropped = { ...suspected, duplicateGroups: [], duplicateGroupCount: 0 };
+        expect(() =>
+            commitInvestmentLedgerImportPreview(existing, groupDropped, {
+                sourceName,
+                importedAt,
+            }),
+        ).toThrow(/preview checksum does not match/);
+    });
+
+    it('refuses a commit when the checksum itself is missing', () => {
+        const preview = previewInvestmentLedgerJsonImport(jsonText(ledgerWithTwo()), {
+            sourceName,
+            parsedAt,
+        });
+        const stripped = { ...preview, previewChecksum: '' };
+
+        expect(() =>
+            commitInvestmentLedgerImportPreview(InvestmentLedger.empty(), stripped, {
+                sourceName,
+                importedAt,
+            }),
+        ).toThrow(/previewChecksum must be an 8-digit/);
+    });
+});
+
+describe('CSV round-trip fidelity', () => {
+    it('preserves a note that starts with a quote followed by a formula character', () => {
+        const ledger = new InvestmentLedger([
+            purchase('tx-1', { notes: "'=quoted text", externalReference: 'REF-1' }),
+            purchase('tx-2', { notes: "'hello", externalReference: 'REF-2' }),
+            purchase('tx-3', { notes: "''=twice quoted", externalReference: 'REF-3' }),
+            dividend('tx-4'),
+        ]);
+        const csv = exportInvestmentLedgerToCsv(ledger, { sourceName, exportedAt });
+        const preview = previewInvestmentLedgerCsvImport(csv, { sourceName, parsedAt });
+
+        expect(preview.errorCount).toBe(0);
+        const result = commitInvestmentLedgerImportPreview(InvestmentLedger.empty(), preview, {
+            sourceName,
+            importedAt,
+        });
+        expect(result.ledger.transactions.map((tx) => tx.notes)).toEqual([
+            "'=quoted text",
+            "'hello",
+            "''=twice quoted",
+            'Synthetic dividend, formula-like note: =2+2',
+        ]);
+    });
+
+    it('preserves an external reference that starts with a quote followed by a formula character', () => {
+        const ledger = new InvestmentLedger([purchase('tx-1', { externalReference: "'@BROKER" })]);
+        const csv = exportInvestmentLedgerToCsv(ledger, { sourceName, exportedAt });
+        const preview = previewInvestmentLedgerCsvImport(csv, { sourceName, parsedAt });
+
+        expect(preview.errorCount).toBe(0);
+        const result = commitInvestmentLedgerImportPreview(InvestmentLedger.empty(), preview, {
+            sourceName,
+            importedAt,
+        });
+        expect(result.ledger.transactions[0]?.externalReference).toBe("'@BROKER");
+    });
+
+    it('preserves a tiny fractional quantity that String() would render in exponent notation', () => {
+        const tiny = new InvestmentTransaction({
+            id: Identifier.create('tx-1'),
+            accountId: 'account-1',
+            instrumentId: 'instrument-1',
+            type: InvestmentTransactionType.Purchase,
+            quantity: 0.0000001,
+            unitPrice: new Money(100_000_000, Currency.INR),
+            cashAmount: new Money(-10, Currency.INR),
+            date: new Date('2026-01-15T00:00:00.000Z'),
+            recordedAt: new Date('2026-01-15T00:00:00.000Z'),
+        });
+        const ledger = new InvestmentLedger([tiny]);
+        const csv = exportInvestmentLedgerToCsv(ledger, { sourceName, exportedAt });
+
+        expect(csv).toContain('0.0000001');
+        expect(csv).not.toContain('1e-7');
+
+        const preview = previewInvestmentLedgerCsvImport(csv, { sourceName, parsedAt });
+        expect(preview.errorCount).toBe(0);
+        const result = commitInvestmentLedgerImportPreview(InvestmentLedger.empty(), preview, {
+            sourceName,
+            importedAt,
+        });
+        expect(result.ledger.transactions[0]?.quantity).toBe(0.0000001);
+    });
+
+    it('preserves notes with embedded newlines and carriage returns', () => {
+        const ledger = new InvestmentLedger([
+            purchase('tx-1', { notes: 'line one\nline two\r\nline three' }),
+        ]);
+        const csv = exportInvestmentLedgerToCsv(ledger, { sourceName, exportedAt });
+        const preview = previewInvestmentLedgerCsvImport(csv, { sourceName, parsedAt });
+
+        expect(preview.errorCount).toBe(0);
+        const result = commitInvestmentLedgerImportPreview(InvestmentLedger.empty(), preview, {
+            sourceName,
+            importedAt,
+        });
+        expect(result.ledger.transactions[0]?.notes).toBe('line one\nline two\r\nline three');
+    });
+});
+
+describe('verifyInvestmentLedgerRoundTrip', () => {
+    it('verifies JSON and CSV round-trips for an adversarial ledger', () => {
+        const ledger = new InvestmentLedger([
+            purchase('tx-1', { notes: "'=quoted, with comma" }),
+            purchase('tx-2', {
+                quantity: 0.0000001,
+                unitPrice: new Money(100_000_000, Currency.INR),
+                cashAmount: new Money(-10, Currency.INR),
+            }),
+            dividend('tx-3'),
+        ]);
+
+        const verification = verifyInvestmentLedgerRoundTrip(ledger, {
+            sourceName,
+            exportedAt,
+            parsedAt,
+            importedAt,
+        });
+
+        expect(verification).toEqual({
+            sourceName,
+            transactionCount: 3,
+            jsonVerified: true,
+            csvVerified: true,
+        });
+    });
+
+    it('verifies an empty ledger', () => {
+        const verification = verifyInvestmentLedgerRoundTrip(InvestmentLedger.empty(), {
+            sourceName,
+            exportedAt,
+            parsedAt,
+            importedAt,
+        });
+
+        expect(verification.transactionCount).toBe(0);
+        expect(verification.jsonVerified).toBe(true);
+        expect(verification.csvVerified).toBe(true);
     });
 });
 

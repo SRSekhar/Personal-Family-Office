@@ -6,6 +6,7 @@ import {
     investmentTransactionNormalizedFingerprint,
 } from './InvestmentLedger.js';
 import type { InvestmentLedgerImportPreview } from './InvestmentLedgerImportExport.js';
+import { verifyPreviewChecksum } from './InvestmentLedgerImportExport.js';
 import { InvestmentTransaction } from './InvestmentTransaction.js';
 
 /**
@@ -27,7 +28,10 @@ import { InvestmentTransaction } from './InvestmentTransaction.js';
  *   skipped: no keeper is chosen between twins, because choosing one
  *   silently would decide which event is real. A suspected duplicate is
  *   committed only under the same reviewed `allowSuspectedDuplicates` +
- *   `reviewedBy` override as the main import gate.
+ *   `reviewedBy` override as the main import gate. Both commit paths
+ *   verify the preview's `previewChecksum` first, so a preview edited
+ *   after previewing is refused instead of committing a batch nobody
+ *   reviewed.
  * - `resumeInvestmentLedgerImport` restarts an interrupted or
  *   unpersisted partial import from its outcome report. Rows the report
  *   says were committed are verified against the ledger: present with an
@@ -322,6 +326,11 @@ function commitPartialInternal(
     if (!(options.importedAt instanceof Date) || !Number.isFinite(options.importedAt.getTime())) {
         throw new RangeError('Ledger import commit importedAt must be a valid Date.');
     }
+    // The preview checksum is the binding between the previewed batch
+    // and this commit: a preview edited after previewing (a swapped
+    // candidate, a dropped duplicate group) is refused here instead
+    // of committing a batch nobody reviewed.
+    verifyPreviewChecksum(preview);
     const reviewedBy = options.reviewedBy?.trim();
     if (options.allowSuspectedDuplicates === true && reviewedBy === undefined) {
         throw new RangeError(

@@ -158,7 +158,12 @@ export interface InvestmentLedgerReconciliationReportData {
 const QUANTITY_TOLERANCE = 1e-10;
 const COST_BASIS_TOLERANCE_PAISE = 1;
 
-const findingKinds: readonly LedgerReconciliationFindingKind[] = [
+/**
+ * Every finding kind a reconciliation report can produce. Exported so
+ * the findings log — the durable home for these findings — can validate
+ * a stored finding's kind against the same list instead of a copy.
+ */
+export const LEDGER_RECONCILIATION_FINDING_KINDS: readonly LedgerReconciliationFindingKind[] = [
     'quantity-mismatch',
     'cost-basis-mismatch',
     'missing-expected-holding',
@@ -969,7 +974,7 @@ export function validateInvestmentLedgerReconciliationReport(value: unknown): vo
         const kind = rawFinding['kind'];
         if (
             typeof kind !== 'string' ||
-            !findingKinds.includes(kind as LedgerReconciliationFindingKind)
+            !LEDGER_RECONCILIATION_FINDING_KINDS.includes(kind as LedgerReconciliationFindingKind)
         ) {
             throw new RangeError('Ledger reconciliation report finding has an unsupported kind.');
         }

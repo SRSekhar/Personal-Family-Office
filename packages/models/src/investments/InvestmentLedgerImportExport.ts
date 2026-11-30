@@ -6,7 +6,7 @@ import {
     detectDuplicateInvestmentTransactions,
     type DuplicateInvestmentTransactionGroup,
     importInvestmentTransactions,
-    type InvestmentLedger,
+    InvestmentLedger,
     type InvestmentTransactionImportOptions,
     type InvestmentTransactionImportResult,
     investmentTransactionFingerprint,
@@ -35,14 +35,23 @@ import { InvestmentTransactionType } from './InvestmentTransactionType.js';
  *   touching any ledger, and `commitInvestmentLedgerImportPreview`
  *   applies a clean preview through `importInvestmentTransactions`
  *   (the #468 duplicate gate). Committing a preview that still has
- *   validation errors is refused.
+ *   validation errors is refused. Every preview carries a
+ *   `previewChecksum` over its candidates, errors and duplicate
+ *   groups; both commit paths recompute it and refuse a preview whose
+ *   content changed after it was created, so a preview cannot be
+ *   silently edited between preview and commit.
  * - Export is the inverse of import: JSON exported by
  *   `exportInvestmentLedgerToJson` and CSV exported by
  *   `exportInvestmentLedgerToCsv` both re-import identically (same
  *   transactions, same ids, same provenance fields). CSV text cells
  *   are spreadsheet-formula safe: a value starting with `=`, `+`,
  *   `-` or `@` (after optional leading whitespace) is prefixed with
- *   a single quote, and every text cell is double-quoted.
+ *   a single quote, and so is a value starting with a single quote
+ *   (the quote itself is the escape, so a literal leading quote is
+ *   never lost); every text cell is double-quoted. Quantities are
+ *   written in plain decimal notation, never exponent notation, so
+ *   even a tiny fractional quantity re-imports. `verifyInvestmentLedgerRoundTrip`
+ *   checks both formats end to end and fails closed on any drift.
  * - Nothing here mutates a ledger, deletes data, or corrects a
  *   record. A correction is a new ledger event, entered separately.
  */
@@ -134,8 +143,21 @@ export interface InvestmentLedgerImportPreview {
     readonly errors: readonly InvestmentLedgerImportRowError[];
     readonly duplicateGroups: readonly InvestmentLedgerImportDuplicateGroup[];
     readonly duplicateGroupCount: number;
-    /** Candidates that sit in at least one duplicate group. */
+    /**
+     * Candidates that sit in at least one duplicate group. Existing
+     * ledger transactions named by against-existing groups are not
+     * candidates and are never counted here.
+     */
     readonly duplicateCandidateCount: number;
+    /**
+     * FNV-1a checksum binding this preview to the exact candidates,
+     * errors and duplicate groups it was built from. Both commit
+     * paths recompute it and refuse a preview whose content changed
+     * after creation. It detects accidental edits; it is not a
+     * cryptographic signature — a caller in the same process can
+     * always build a fresh preview instead.
+     */
+    readonly previewChecksum: string;
 }
 
 export interface InvestmentLedgerImportPreviewOptions {
@@ -192,7 +214,7 @@ export function exportInvestmentLedgerToCsv(
             record.recordedAt,
             csvTextCell(record.cashAccountId ?? ''),
             csvTextCell(record.cashAccountLinkedAt ?? ''),
-            record.quantity === undefined ? '' : String(record.quantity),
+            record.quantity === undefined ? '' : formatDecimal(record.quantity),
             record.unitPricePaise === undefined ? '' : String(record.unitPricePaise),
             String(record.cashAmountPaise),
             csvTextCell(record.currency),
@@ -327,6 +349,7 @@ export function commitInvestmentLedgerImportPreview(
     preview: InvestmentLedgerImportPreview,
     options: InvestmentTransactionImportOptions,
 ): InvestmentTransactionImportResult {
+    verifyPreviewChecksum(preview);
     if (preview.errorCount > 0) {
         throw new RangeError(
             `Ledger import preview has ${String(preview.errorCount)} validation error(s); fix the source and preview again before committing.`,
@@ -336,6 +359,119 @@ export function commitInvestmentLedgerImportPreview(
         throw new RangeError('Ledger import commit sourceName must match the preview sourceName.');
     }
     return importInvestmentTransactions(existingLedger, preview.candidates, options);
+}
+
+export interface InvestmentLedgerRoundTripVerificationOptions {
+    /** Provenance recorded on the exports and the previews. */
+    readonly sourceName: string;
+    /** Explicit export timestamp so the exports are reproducible. */
+    readonly exportedAt: Date;
+    /** Explicit parse timestamp for both previews. */
+    readonly parsedAt: Date;
+    /** Explicit import timestamp for both commits. */
+    readonly importedAt: Date;
+}
+
+export interface InvestmentLedgerRoundTripVerification {
+    readonly sourceName: string;
+    readonly transactionCount: number;
+    readonly jsonVerified: boolean;
+    readonly csvVerified: boolean;
+}
+
+/**
+ * End-to-end round-trip fidelity check for one ledger: export to JSON,
+ * preview, commit into an empty ledger and re-export, then repeat for
+ * CSV. The re-exported transaction records must be identical to the
+ * original export's records (same ids, amounts in integer paise,
+ * canonical timestamps, provenance fields). Any drift — a lost quote,
+ * a mangled quantity, a dropped field — fails closed with the format
+ * that drifted. The input ledger is never mutated.
+ */
+export function verifyInvestmentLedgerRoundTrip(
+    ledger: InvestmentLedger,
+    options: InvestmentLedgerRoundTripVerificationOptions,
+): InvestmentLedgerRoundTripVerification {
+    const sourceName = requireNonEmptyString(options.sourceName, 'Round-trip sourceName');
+    const exportedAt = options.exportedAt;
+    const parsedAt = options.parsedAt;
+    const importedAt = options.importedAt;
+    if (!(exportedAt instanceof Date) || !Number.isFinite(exportedAt.getTime())) {
+        throw new RangeError('Round-trip exportedAt must be a valid Date.');
+    }
+    if (!(parsedAt instanceof Date) || !Number.isFinite(parsedAt.getTime())) {
+        throw new RangeError('Round-trip parsedAt must be a valid Date.');
+    }
+    if (!(importedAt instanceof Date) || !Number.isFinite(importedAt.getTime())) {
+        throw new RangeError('Round-trip importedAt must be a valid Date.');
+    }
+    const exportOptions = { sourceName, exportedAt };
+    const originalJson = exportInvestmentLedgerToJson(ledger, exportOptions);
+    verifyPreviewRoundTrip(
+        'json',
+        originalJson.transactions,
+        previewInvestmentLedgerJsonImport(serializeInvestmentLedgerJson(originalJson), {
+            sourceName,
+            parsedAt,
+        }),
+        options,
+    );
+    verifyPreviewRoundTrip(
+        'csv',
+        originalJson.transactions,
+        previewInvestmentLedgerCsvImport(exportInvestmentLedgerToCsv(ledger, exportOptions), {
+            sourceName,
+            parsedAt,
+        }),
+        options,
+    );
+    return {
+        sourceName,
+        transactionCount: ledger.transactions.length,
+        jsonVerified: true,
+        csvVerified: true,
+    };
+}
+
+function verifyPreviewRoundTrip(
+    format: 'json' | 'csv',
+    originalTransactions: readonly InvestmentLedgerTransactionRecord[],
+    preview: InvestmentLedgerImportPreview,
+    options: InvestmentLedgerRoundTripVerificationOptions,
+): void {
+    const reimported = commitPreview(preview, options);
+    const reexported = exportInvestmentLedgerToJson(reimported, {
+        sourceName: options.sourceName,
+        exportedAt: options.exportedAt,
+    });
+    assertSameTransactionRecords(format, originalTransactions, reexported.transactions);
+}
+
+function commitPreview(
+    preview: InvestmentLedgerImportPreview,
+    options: InvestmentLedgerRoundTripVerificationOptions,
+): InvestmentLedger {
+    if (preview.errorCount > 0) {
+        throw new RangeError(
+            `Ledger ${preview.format} round-trip preview has ${String(preview.errorCount)} validation error(s): ${preview.errors[0]?.reason ?? 'unknown error'}.`,
+        );
+    }
+    return commitInvestmentLedgerImportPreview(InvestmentLedger.empty(), preview, {
+        sourceName: options.sourceName,
+        importedAt: options.importedAt,
+    }).ledger;
+}
+
+function assertSameTransactionRecords(
+    format: string,
+    expected: readonly InvestmentLedgerTransactionRecord[],
+    actual: readonly InvestmentLedgerTransactionRecord[],
+): void {
+    if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+        throw new RangeError(
+            `Ledger ${format} round-trip does not reproduce the exported transaction records exactly.`,
+        );
+    }
 }
 
 export function validateInvestmentLedgerExportData(value: unknown): void {
@@ -471,24 +607,35 @@ function buildPreview(
     const candidates: InvestmentTransactionInput[] = [];
     const errors: InvestmentLedgerImportRowError[] = [];
     const validTransactions: InvestmentTransaction[] = [];
+    const identities: PreviewIdentity[] = [];
     rows.forEach((row, index) => {
         try {
             const input = parseRow(row, index);
             const transaction = new InvestmentTransaction(input);
             candidates.push(input);
             validTransactions.push(transaction);
+            identities.push([index, transactionToRecord(transaction), null]);
         } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error);
             errors.push({
                 index,
-                reason: error instanceof Error ? error.message : String(error),
+                reason,
             });
+            identities.push([index, null, reason]);
         }
     });
 
     const duplicateGroups = collectPreviewDuplicates(validTransactions, existingLedger);
-    const duplicateCandidateCount = new Set(
-        duplicateGroups.flatMap((group) => group.transactionIds),
-    ).size;
+    // Count candidate events, not distinct ids. Against-existing groups
+    // also name the existing ledger transaction, which is not a
+    // candidate: counting distinct group ids used to report 2 for one
+    // suspected candidate (the existing twin plus the candidate). Two
+    // batch rows sharing one id are two implicated candidates, so
+    // membership is tested per candidate event against the grouped ids.
+    const groupedIds = new Set(duplicateGroups.flatMap((group) => group.transactionIds));
+    const duplicateCandidateCount = validTransactions.filter((transaction) =>
+        groupedIds.has(transaction.id.toString()),
+    ).length;
 
     return {
         format,
@@ -502,6 +649,14 @@ function buildPreview(
         duplicateGroups,
         duplicateGroupCount: duplicateGroups.length,
         duplicateCandidateCount,
+        previewChecksum: computePreviewChecksum(
+            format,
+            sourceName,
+            parsedAt,
+            rows.length,
+            identities,
+            duplicateGroups,
+        ),
     };
 }
 
@@ -949,6 +1104,144 @@ function recordFieldsToInput(fields: RawRecordFields, index: number): Investment
     };
 }
 
+/**
+ * One row of a preview's identity material: the row index, the full
+ * export record of a valid candidate (every field, including notes and
+ * cash-account linkage — the business fingerprint alone would miss a
+ * notes-only edit), or the validation error reason for an invalid row.
+ */
+type PreviewIdentity = readonly [number, InvestmentLedgerTransactionRecord | null, string | null];
+
+function computePreviewChecksum(
+    format: 'json' | 'csv',
+    sourceName: string,
+    parsedAt: string,
+    candidateCount: number,
+    identities: readonly PreviewIdentity[],
+    duplicateGroups: readonly InvestmentLedgerImportDuplicateGroup[],
+): string {
+    return fnv1aHex(
+        JSON.stringify([format, sourceName, parsedAt, candidateCount, identities, duplicateGroups]),
+    );
+}
+
+/**
+ * Recomputes a preview's checksum from the preview as presented and
+ * refuses it when anything differs: a changed candidate, a reordered
+ * batch, an added or dropped error, or an edited duplicate group.
+ * Also refuses structurally inconsistent previews (counts that do not
+ * match their arrays). A candidate that no longer constructs is
+ * refused by the construction itself. Both commit paths call this;
+ * callers that hold a preview across an await or a serialization
+ * boundary can call it directly before committing.
+ */
+export function verifyPreviewChecksum(preview: InvestmentLedgerImportPreview): void {
+    if (
+        typeof preview.previewChecksum !== 'string' ||
+        !/^[0-9a-f]{8}$/.test(preview.previewChecksum)
+    ) {
+        throw new RangeError(
+            'Ledger import preview previewChecksum must be an 8-digit lowercase hex checksum.',
+        );
+    }
+    if (
+        preview.candidateCount !== preview.validCount + preview.errorCount ||
+        preview.validCount !== preview.candidates.length ||
+        preview.errorCount !== preview.errors.length ||
+        preview.duplicateGroupCount !== preview.duplicateGroups.length
+    ) {
+        throw new RangeError(
+            'Ledger import preview counts do not match its candidates, errors or duplicate groups; preview again before committing.',
+        );
+    }
+    const errorByIndex = new Map<number, string>(
+        preview.errors.map((error) => [error.index, error.reason] as const),
+    );
+    if (errorByIndex.size !== preview.errors.length) {
+        throw new RangeError(
+            'Ledger import preview errors must list each row index at most once; preview again before committing.',
+        );
+    }
+    const identities: PreviewIdentity[] = [];
+    let candidatePosition = 0;
+    for (let index = 0; index < preview.candidateCount; index += 1) {
+        const errorReason = errorByIndex.get(index);
+        if (errorReason !== undefined) {
+            identities.push([index, null, errorReason]);
+            continue;
+        }
+        const input = preview.candidates[candidatePosition];
+        if (input === undefined) {
+            throw new RangeError(
+                `Ledger import preview is inconsistent: row ${String(index)} has no error and no candidate.`,
+            );
+        }
+        candidatePosition += 1;
+        const transaction = new InvestmentTransaction(input);
+        identities.push([index, transactionToRecord(transaction), null]);
+    }
+    if (candidatePosition !== preview.candidates.length) {
+        throw new RangeError(
+            'Ledger import preview is inconsistent: it has more candidates than valid rows.',
+        );
+    }
+    const recomputed = computePreviewChecksum(
+        preview.format,
+        preview.sourceName,
+        preview.parsedAt,
+        preview.candidateCount,
+        identities,
+        preview.duplicateGroups,
+    );
+    if (recomputed !== preview.previewChecksum) {
+        throw new RangeError(
+            'Ledger import preview checksum does not match the preview content; the preview was changed after it was created. Preview again before committing.',
+        );
+    }
+}
+
+/**
+ * FNV-1a 32-bit checksum over UTF-16 code units. Deterministic on every
+ * platform; it catches accidental edits, and is explicitly not a
+ * cryptographic digest.
+ */
+function fnv1aHex(text: string): string {
+    let hash = 2166136261;
+    for (let index = 0; index < text.length; index += 1) {
+        hash ^= text.charCodeAt(index);
+        hash = Math.imul(hash, 16777619);
+    }
+    return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+/**
+ * Plain-decimal rendering of a finite number. `String(0.0000001)` is
+ * `"1e-7"`, which the strict CSV quantity parser rejects, so exponent
+ * notation is expanded to its exact decimal form.
+ */
+function formatDecimal(value: number): string {
+    const text = String(value);
+    if (!/[eE]/.test(text)) {
+        return text;
+    }
+    const [mantissa, exponentText] = text.split(/[eE]/) as [string, string];
+    const exponent = Number(exponentText);
+    const negative = mantissa.startsWith('-');
+    const unsigned = negative ? mantissa.slice(1) : mantissa;
+    const dot = unsigned.indexOf('.');
+    const digits = unsigned.replace('.', '');
+    const pointPosition = (dot === -1 ? unsigned.length : dot) + exponent;
+    let expanded: string;
+    if (pointPosition <= 0) {
+        expanded = `0.${'0'.repeat(-pointPosition)}${digits}`;
+    } else if (pointPosition >= digits.length) {
+        expanded = digits + '0'.repeat(pointPosition - digits.length);
+    } else {
+        expanded = `${digits.slice(0, pointPosition)}.${digits.slice(pointPosition)}`;
+    }
+    return negative ? `-${expanded}` : expanded;
+}
+
 function previewPrologue(
     text: string,
     options: InvestmentLedgerImportPreviewOptions,
@@ -1055,12 +1348,23 @@ function parseCsvRows(text: string): ReadonlyArray<readonly string[]> {
 }
 
 function csvTextCell(value: string): string {
-    const safe = /^\s*[=+@-]/.test(value) ? `'${value}` : value;
+    // A value starting with a formula character is prefixed with a
+    // single quote so a spreadsheet treats it as text. A value
+    // starting with a single quote is prefixed too: the quote is the
+    // escape, so without the extra quote the importer would strip
+    // the value's own quote and a literal "'=x" would round-trip as
+    // "=x". The importer strips exactly one leading quote when the
+    // remainder starts with a quote or a formula character, which is
+    // the exact inverse of this rule.
+    const safe = /^\s*[=+@-]/.test(value) || value.startsWith("'") ? `'${value}` : value;
     return `"${safe.replaceAll('"', '""')}"`;
 }
 
 function unescapeSpreadsheetText(value: string): string {
-    if (value.startsWith("'") && /^\s*[=+@-]/.test(value.slice(1))) {
+    if (
+        value.startsWith("'") &&
+        (value.slice(1).startsWith("'") || /^\s*[=+@-]/.test(value.slice(1)))
+    ) {
         return value.slice(1);
     }
     return value;

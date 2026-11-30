@@ -34,6 +34,7 @@ export type {
 
 export {
     createInvestmentLedgerReconciliationReport,
+    LEDGER_RECONCILIATION_FINDING_KINDS,
     renderInvestmentLedgerReconciliationReportHtml,
     validateInvestmentLedgerReconciliationReport
 } from './InvestmentLedgerReconciliationReport.js';
@@ -55,8 +56,12 @@ export {
     createLedgerReconciliationFindingsLog,
     isReconciliationCheckDue,
     latestReconciliationCheck,
+    LEDGER_RECONCILIATION_FINDINGS_LOG_MAX_BYTES,
     nextScheduledReconciliationCheck,
+    parseLedgerReconciliationFindingsLog,
     planReconciliationChecks,
+    renderLedgerReconciliationFindingsLogHtml,
+    serializeLedgerReconciliationFindingsLog,
     validateLedgerReconciliationFindingsLog
 } from './LedgerReconciliationFindingsLog.js';
 export type {

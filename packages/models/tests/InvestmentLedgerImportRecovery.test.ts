@@ -266,6 +266,28 @@ describe('commitInvestmentLedgerImportPartial', () => {
         expect(ledger.size).toBe(2);
         expect(ledger).not.toBe(existing);
     });
+
+    it('refuses a partial commit when a candidate was changed after previewing', () => {
+        const preview = previewInvestmentLedgerJsonImport(
+            jsonText(new InvestmentLedger([purchase('tx-2'), dividend('tx-3')])),
+            { sourceName, parsedAt },
+        );
+        const tampered = {
+            ...preview,
+            candidates: preview.candidates.map((candidate, index) =>
+                index === 1
+                    ? { ...candidate, cashAmount: new Money(999, Currency.INR) }
+                    : candidate,
+            ),
+        };
+
+        expect(() =>
+            commitInvestmentLedgerImportPartial(InvestmentLedger.empty(), tampered, {
+                sourceName,
+                importedAt,
+            }),
+        ).toThrow(/preview checksum does not match/);
+    });
 });
 
 describe('resumeInvestmentLedgerImport', () => {
