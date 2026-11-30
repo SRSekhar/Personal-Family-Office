@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import { analyzeInvestmentPerformanceMath } from '../../../packages/calculators/src/InvestmentPerformanceMath.ts';
 import { analyzeInvestmentPortfolio, analyzeInvestmentPortfolioPerformance } from '../investment-portfolio.js';
-import { buildPortfolioOverview, portfolioOverviewToCsv } from '../investment-portfolio-overview.js';
+import { buildPortfolioOverview, portfolioOverviewToCsv, portfolioOverviewToHtml } from '../investment-portfolio-overview.js';
 
 const asOfDate = new Date('2026-03-31T23:59:59.999Z');
 
@@ -59,6 +59,12 @@ describe('portfolio overview', () => {
             costBasis: 960, marketValue: 1280, realizedGain: 560, unrealizedGain: 320,
             dividendIncome: 25, interestIncome: 3, incomeTotal: 28, fees: 10, taxes: 5, netGain: 893,
             totalValue: 11793 });
+        // Total return on open cost is net gain / open cost basis: 893 / 960.
+        expect(summary.totalReturnOnCost).toMatchObject({ status: 'available' });
+        expect(summary.totalReturnOnCost.value).toBeCloseTo(893 / 960, 10);
+        // Drawdown is never estimated for the real ledger: no dated value series exists.
+        expect(summary.drawdown).toMatchObject({ status: 'unavailable', value: null });
+        expect(summary.drawdown.reason).toMatch(/dated series of portfolio values/i);
         expect(summary.cash).toMatchObject({ status: 'available', balance: 10513 });
         expect(summary.performance.status).toBe('available');
         expect(Number.isFinite(summary.performance.xirr)).toBe(true);
@@ -81,6 +87,9 @@ describe('portfolio overview', () => {
         expect(summary.costBasis).toBe(960);
         expect(summary.realizedGain).toBe(560);
         expect(summary.incomeTotal).toBe(28);
+        expect(summary.totalReturnOnCost).toMatchObject({ status: 'unavailable', value: null });
+        expect(summary.totalReturnOnCost.reason).toMatch(/no eligible valuation/i);
+        expect(summary.drawdown.status).toBe('unavailable');
         expect(summary.allocationByType.status).toBe('unavailable');
         expect(summary.allocationByAccount.status).toBe('unavailable');
         expect(summary.topHoldings).toEqual([]);
@@ -162,15 +171,57 @@ describe('portfolio overview', () => {
         const csv = portfolioOverviewToCsv(overview);
         const lines = csv.split('\r\n');
         expect(lines[0]).toContain('RecordType,Currency,AsOfDate');
-        expect(lines[0].split(',')).toHaveLength(22);
+        expect(lines[0]).toContain('TotalReturnOnCost,DrawdownStatus,DrawdownReason');
+        expect(lines[0].split(',')).toHaveLength(25);
         expect(lines.filter((line) => line.startsWith('"Summary"'))).toHaveLength(1);
         expect(lines.filter((line) => line.startsWith('"AllocationByType"'))).toHaveLength(1);
         expect(lines.filter((line) => line.startsWith('"Holding"'))).toHaveLength(1);
-        for (const line of lines.slice(1).filter(Boolean)) expect(line.split(',')).toHaveLength(22);
+        // The drawdown reason contains commas inside a quoted field, so
+        // columns must be counted quote-aware, not with a naive split.
+        const splitCsv = (line) => {
+            const fields = [];
+            let current = '';
+            let quoted = false;
+            for (const char of line) {
+                if (char === '"') quoted = !quoted;
+                else if (char === ',' && !quoted) { fields.push(current); current = ''; continue; }
+                current += char;
+            }
+            fields.push(current);
+            return fields;
+        };
+        for (const line of lines.slice(1).filter(Boolean)) expect(splitCsv(line)).toHaveLength(25);
         expect(csv).toContain('"\'=HYPERLINK');
         expect(csv).not.toContain('"=HYPERLINK');
         expect(csv).toContain('11793');
+        const summaryLine = lines.find((line) => line.startsWith('"Summary"'));
+        expect(summaryLine).toContain('0.9302083333333333');
+        expect(summaryLine).toContain('"unavailable"');
+        expect(summaryLine).toContain('dated series of portfolio values');
         expect(() => portfolioOverviewToCsv({ currencies: [], asOfDate: 'not a date' })).toThrow(/as-of date/i);
+    });
+
+    it('renders the exact overview figures as standalone script-free HTML', () => {
+        const input = performanceFixture();
+        input.instruments[0].name = '=HYPERLINK("https://example.invalid")';
+        const overview = buildOverview(input);
+        const html = portfolioOverviewToHtml(overview, '2026-03-31T12:00:00.000Z');
+        expect(html).toContain('<!doctype html>');
+        expect(html).not.toContain('<script');
+        expect(html).not.toContain('<a ');
+        expect(html).not.toContain('href=');
+        expect(html).toContain('₹11,793.00');
+        expect(html).toContain('₹1,280.00');
+        expect(html).toContain('₹10,513.00');
+        expect(html).toContain('93.02%');
+        expect(html).toContain('Equity');
+        expect(html).toContain('Brokerage');
+        expect(html).toContain('Unavailable — Drawdown needs a dated series of portfolio values');
+        expect(html).toContain('PRIVATE LOCAL REPORT');
+        expect(html).not.toContain('=HYPERLINK("https://example.invalid")');
+        expect(html).toContain('=HYPERLINK(&quot;https://example.invalid&quot;)');
+        expect(() => portfolioOverviewToHtml({ currencies: [], asOfDate: 'not a date' })).toThrow(/as-of date/i);
+        expect(() => portfolioOverviewToHtml(overview, 'not a date')).toThrow(/canonical UTC ISO-8601/);
     });
 });
 
@@ -186,6 +237,13 @@ describe('portfolio overview static wiring', () => {
         expect(html).toContain('href="#investment-portfolio-overview"');
         expect(html).toContain('Portfolio overview');
         expect(html).toContain('id="investment-portfolio-overview-as-of"');
+        expect(html).toContain('href="#paper-portfolio"');
+        expect(html).toContain('id="paper-portfolio"');
+        expect(html).toContain('Paper portfolio');
+        expect(overview).toContain("$('#investment-portfolio-overview-export-html').disabled = false");
+        expect(overview).toContain("'pfo-portfolio-overview-'");
+        expect(overview).toContain("portfolioOverviewToHtml(latestOverview)");
+        expect(html).toContain('id="investment-portfolio-overview-export-html"');
         expect(html).toContain('id="investment-portfolio-overview-export-csv"');
         expect(html).toContain('id="investment-portfolio-overview-summaries"');
         expect(html).toContain('id="investment-portfolio-overview-allocation"');

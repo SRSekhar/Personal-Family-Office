@@ -8,7 +8,8 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { createDashboardServer, findMissingRuntimeModules, parsePort, startDashboardServer } from './serve.mjs';
-import { runSimulation } from '../../packages/backtesting/dist/index.js';
+import { createPaperPortfolio, runSimulation } from '../../packages/backtesting/dist/index.js';
+import { createPaperPortfolioStore } from './paper-portfolio.mjs';
 import {
     DEC1,
     DEC2,
@@ -563,5 +564,157 @@ describe('dashboard simulation run API', () => {
         const response = await postRun(origin, request);
         expect(response.status).toBe(400);
         expect((await response.json()).error).toContain('must contain exactly these keys');
+    });
+});
+
+describe('dashboard paper portfolio API', () => {
+    // Synthetic fixtures only; the workspace stub loads the same synthetic
+    // dataset the direct PaperPortfolio comparison below uses, so the
+    // displayed HTTP report can be checked against the library output.
+    // Hand-calculated: buy 10 at DEC1 fills at the 2026-01-02 open
+    // (INR 100) -> cash INR 9,000, holdings 10, valued at the
+    // 2026-01-02 close (INR 110) -> portfolio INR 10,100, total return
+    // +1%; sell 10 at DEC3 fills at the 2026-01-04 open (INR 90) ->
+    // cash INR 9,900, holdings 0, total return -1%.
+    const workspace = {
+        listDatasets: () => [{ id: 'dataset-1', version: 1 }],
+        checkIntegrity: async () => ({ ok: true }),
+        importCsv: async () => ({}),
+        loadDataset: async (id, version) => {
+            if (id === 'dataset-1' && version === 1) return syntheticDataset();
+            throw new RangeError('Backtest dataset version was not found.');
+        },
+        close: () => {},
+    };
+    const paperStore = () => createPaperPortfolioStore((configuration) =>
+        Promise.resolve(createPaperPortfolio(configuration)));
+    const createRequest = () => ({
+        paperAccountId: 'paper-1',
+        initialCapitalMinorUnits: 1_000_000,
+        configuration: syntheticConfiguration(),
+        universe: syntheticUniverse(),
+        calendar: syntheticCalendar(),
+        datasetSelections: [{ id: 'dataset-1', version: 1 }],
+        decisionTimes: [DEC1, DEC2, DEC3, DEC4],
+        executionAssumptions: { ...ZERO_ASSUMPTIONS },
+        taxConfiguration: {
+            buyBasisPoints: 0,
+            sellBasisPoints: 0,
+            description: 'Synthetic test tax configuration: explicit zero on buys and sells; no capital-gains tax modelled.',
+        },
+    });
+    const postPaper = (origin, path, body, headers = {}) => fetch(`${origin}/api/v1/backtesting/paper-portfolios${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: typeof body === 'string' ? body : JSON.stringify(body),
+    });
+
+    it('runs a synthetic paper portfolio lifecycle through the route and matches the library report', async () => {
+        const origin = await startServer(await createRoot(), {
+            backtestWorkspace: workspace,
+            runBacktest: (input) => runSimulation(input),
+            paperPortfolioStore: paperStore(),
+        });
+        const created = await postPaper(origin, '', createRequest());
+        expect(created.status).toBe(201);
+        const createdReport = (await created.json()).paperPortfolio;
+        expect(createdReport.paperAccountId).toBe('paper-1');
+        expect(createdReport.cashMinorUnits).toBe(1_000_000);
+        expect(createdReport.totalReturn).toBe(0);
+        expect(createdReport.xirr).toBeNull();
+        expect(createdReport.xirrUnavailableReason).toMatch(/no decision has been settled yet/i);
+        expect(createdReport.limitations.join(' ')).toContain('isolated in-memory simulated account');
+
+        const listed = await (await fetch(`${origin}/api/v1/backtesting/paper-portfolios`)).json();
+        expect(listed.paperPortfolios).toEqual([{
+            paperAccountId: 'paper-1',
+            asOf: '2026-01-01T00:00:00.000Z',
+            cashMinorUnits: 1_000_000,
+            portfolioValueMinorUnits: 1_000_000,
+            positionCount: 0,
+            openOrderIds: [],
+        }]);
+
+        const placed = await postPaper(origin, '/paper-1/orders', {
+            instrumentId: 'instrument-1', side: 'buy', quantity: 10, placedAt: DEC1,
+        });
+        expect(placed.status).toBe(201);
+        expect((await placed.json()).order).toMatchObject({ id: 'paper-order-1', status: 'open' });
+
+        const advanced = await postPaper(origin, '/paper-1/advance', { target: DEC2 });
+        expect(advanced.status).toBe(200);
+        const snapshot = (await advanced.json()).paperPortfolio;
+        expect(snapshot.cashMinorUnits).toBe(900_000);
+        expect(snapshot.portfolioValueMinorUnits).toBe(1_010_000);
+
+        const report = (await (await fetch(`${origin}/api/v1/backtesting/paper-portfolios/paper-1`)).json()).paperPortfolio;
+        expect(report.totalReturn).toBeCloseTo(0.01, 10);
+        expect(report.realizedPnlMinorUnits).toBe(0);
+        expect(report.unrealizedPnlMinorUnits).toBe(10_000);
+        expect(report.xirr).not.toBeNull();
+        expect(report.xirr).toBeGreaterThan(0);
+        expect(report.xirrUnavailableReason).toBeNull();
+        expect(report.maxDrawdown).toBe(0);
+        expect(report.portfolioValueMinorUnits - report.initialCapitalMinorUnits).toBe(
+            report.realizedPnlMinorUnits +
+                report.unrealizedPnlMinorUnits -
+                report.totalFeesMinorUnits -
+                report.totalTaxesMinorUnits,
+        );
+        expect(report.fills).toHaveLength(1);
+        expect(report.fills[0]).toMatchObject({ executionAt: '2026-01-02T00:00:00.000Z', filledQuantity: 10 });
+
+        await postPaper(origin, '/paper-1/orders', {
+            instrumentId: 'instrument-1', side: 'sell', quantity: 10, placedAt: DEC3,
+        });
+        const settled = await postPaper(origin, '/paper-1/advance', { target: DEC4 });
+        expect(settled.status).toBe(200);
+        const finalReport = (await (await fetch(`${origin}/api/v1/backtesting/paper-portfolios/paper-1`)).json()).paperPortfolio;
+        expect(finalReport.cashMinorUnits).toBe(990_000);
+        expect(finalReport.portfolioValueMinorUnits).toBe(990_000);
+        expect(finalReport.totalReturn).toBeCloseTo(-0.01, 10);
+        expect(finalReport.realizedPnlMinorUnits).toBe(-10_000);
+        expect(finalReport.fills).toHaveLength(2);
+        expect(finalReport.xirr).not.toBeNull();
+        expect(finalReport.xirr).toBeLessThan(0);
+    });
+
+    it('returns 503 when backtesting is disabled, and rejects duplicates, unknown accounts, bad orders and cross-origin creates', async () => {
+        const disabled = await startServer(await createRoot());
+        expect((await postPaper(disabled, '', createRequest())).status).toBe(503);
+
+        const origin = await startServer(await createRoot(), {
+            backtestWorkspace: workspace,
+            runBacktest: (input) => runSimulation(input),
+            paperPortfolioStore: paperStore(),
+        });
+        expect((await postPaper(origin, '', createRequest())).status).toBe(201);
+        const duplicate = await postPaper(origin, '', createRequest());
+        expect(duplicate.status).toBe(409);
+        expect((await duplicate.json()).error).toMatch(/already exists/);
+
+        const missing = await fetch(`${origin}/api/v1/backtesting/paper-portfolios/paper-missing`);
+        expect(missing.status).toBe(404);
+
+        const badOrder = await postPaper(origin, '/paper-1/orders', {
+            instrumentId: 'instrument-1', side: 'buy', quantity: 0, placedAt: DEC1,
+        });
+        expect(badOrder.status).toBe(400);
+
+        const crossOrigin = await postPaper(origin, '', createRequest(), { Origin: 'https://attacker.example' });
+        expect(crossOrigin.status).toBe(403);
+
+        const wrongType = await fetch(`${origin}/api/v1/backtesting/paper-portfolios`, {
+            method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(createRequest()),
+        });
+        expect(wrongType.status).toBe(415);
+
+        const unknownDataset = createRequest();
+        unknownDataset.paperAccountId = 'paper-2';
+        unknownDataset.datasetSelections = [{ id: 'dataset-missing', version: 1 }];
+        unknownDataset.configuration = syntheticConfiguration({ datasetIds: ['dataset-missing'] });
+        const notFound = await postPaper(origin, '', unknownDataset);
+        expect(notFound.status).toBe(404);
+        expect((await notFound.json()).error).toContain('was not found');
     });
 });

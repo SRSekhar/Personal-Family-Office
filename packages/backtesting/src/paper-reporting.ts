@@ -66,6 +66,8 @@ const REPORT_KEYS: readonly string[] = [
     'totalSlippageMinorUnits',
     'totalCostsMinorUnits',
     'totalReturn',
+    'xirr',
+    'xirrUnavailableReason',
     'maxDrawdown',
     'maxDrawdownUnavailableReason',
     'drawdownPeakAt',
@@ -749,6 +751,12 @@ export function validatePaperPortfolioReport(
         );
     }
 
+    // XIRR: available exactly when no reason is recorded. It is the
+    // simulator's base XIRR for the paper portfolio's settled decisions
+    // (added by the dashboard paper-portfolio work); it may be negative,
+    // so no minimum applies.
+    requireMetricPair(report['xirr'], report['xirrUnavailableReason'], 'XIRR', null);
+
     // Drawdown: available exactly when no reason is recorded. The
     // calculator returns peak/trough timestamps only for a real
     // decline (maximumDrawdown < 0); a zero drawdown has no peak or
@@ -1244,6 +1252,7 @@ export function renderPaperReportHtml(report: PaperPortfolioReport): string {
                     <tr><th scope="row">Drawdown peak at</th><td class="numeric">${report.drawdownPeakAt === null ? '—' : escapeHtml(formatTimestamp(report.drawdownPeakAt))}</td></tr>
                     <tr><th scope="row">Drawdown trough at</th><td class="numeric">${report.drawdownTroughAt === null ? '—' : escapeHtml(formatTimestamp(report.drawdownTroughAt))}</td></tr>
                     <tr><th scope="row">Drawdown recovery at</th><td class="numeric">${report.drawdownRecoveryAt === null ? '—' : escapeHtml(formatTimestamp(report.drawdownRecoveryAt))}</td></tr>
+                    ${metricRow('XIRR', report.xirr, report.xirrUnavailableReason, formatPercentage)}
                     ${metricRow('Volatility (annualised)', report.volatility, report.volatilityUnavailableReason, formatRatio)}
                     ${metricRow('Sharpe ratio', report.sharpeRatio, report.sharpeRatioUnavailableReason, formatRatio)}
                     ${metricRow('Sortino ratio', report.sortinoRatio, report.sortinoRatioUnavailableReason, formatRatio)}
@@ -1402,6 +1411,7 @@ export function renderPaperReportCsv(report: PaperPortfolioReport): string {
                 report.drawdownRecoveryAt ?? '',
                 report.drawdownRecoveryAt === null ? 'No recovery yet' : '',
             ],
+            metricCsvRow('XIRR', report.xirr, report.xirrUnavailableReason),
             metricCsvRow(
                 'Volatility (annualised)',
                 report.volatility,
