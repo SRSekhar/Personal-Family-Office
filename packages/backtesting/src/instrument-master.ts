@@ -196,7 +196,13 @@ export function createInstrumentMaster(entries: readonly unknown[]): InstrumentM
             throw new RangeError(`Instrument-master entries contain duplicate instrument id ${entry.instrumentId}; instrument identity must be unique.`);
         }
         seen.add(entry.instrumentId);
-        validated.push(entry);
+        // Copy and freeze each entry: the registry must be immutable
+        // once built, and holding the caller's object would let a
+        // later caller mutation rewrite a registered lot/tick
+        // reference, name or provenance out from under lookups.
+        // Entries carry only flat scalar fields, so a shallow copy
+        // is a complete copy.
+        validated.push(Object.freeze({ ...entry }));
     }
     validated.sort((a, b) => (a.instrumentId < b.instrumentId ? -1 : a.instrumentId > b.instrumentId ? 1 : 0));
     const frozen = Object.freeze([...validated]);
@@ -260,6 +266,18 @@ export function checkDatasetInstrument(
     dataset: BacktestDataset,
     master: InstrumentMaster
 ): DatasetInstrumentCheck {
+    // A non-object instrument (notably `null` from untrusted import
+    // data) is reported as a mismatch, never a throw: this check
+    // promises not to throw for defective data.
+    if (!isRecord(dataset.instrument)) {
+        return {
+            instrumentId: 'unknown',
+            known: false,
+            mismatches: [
+                'Dataset instrument is not an object; it cannot be checked against the instrument master.'
+            ]
+        };
+    }
     const instrumentId = dataset.instrument.instrumentId;
     const entry = master.get(instrumentId);
     if (entry === undefined) {

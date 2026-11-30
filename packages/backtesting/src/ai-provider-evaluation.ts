@@ -166,10 +166,18 @@ export function findTradeExecutionLanguage(response: AdviseResponse): readonly s
  */
 export function checkProviderConfigForCredentials(config: unknown): readonly string[] {
     const found: string[] = [];
+    // A cyclic config must not recurse forever: configs arrive from
+    // caller code, not JSON, so a self-reference is possible, and
+    // this scan promises to be pure and non-throwing.
+    const seen = new WeakSet<object>();
     const walk = (value: unknown, path: string): void => {
         if (value === null || typeof value !== 'object') {
             return;
         }
+        if (seen.has(value)) {
+            return;
+        }
+        seen.add(value);
         for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
             const childPath = path === '' ? key : `${path}.${key}`;
             if (CREDENTIAL_LIKE_KEYS.includes(key)) {

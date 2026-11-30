@@ -482,3 +482,62 @@ describe('historical-data validation: adjustment and calendar cross-checks', () 
         })).toThrow(/must be an object/i);
     });
 });
+
+describe('historical-data validation: non-object nested fields never throw', () => {
+    it('reports a dataset with non-object coverage as invalid instead of throwing', () => {
+        // `typeof null === 'object'`, so a plain typeof guard admits
+        // null and the next `coverage.expectedBarEndAt` read throws.
+        // Each of these used to throw TypeError; all must now return
+        // a report with an invalid-coverage-window defect.
+        const malformedCoverages: readonly unknown[] = [null, 'complete', 42, []];
+        for (const coverage of malformedCoverages) {
+            const report = validateHistoricalDataset(
+                makeDataset({ coverage: coverage as BacktestDataset['coverage'] }),
+                { asOf: AS_OF, corporateActions: [] }
+            );
+            expect(report.valid).toBe(false);
+            expect(codes(report)).toContain('invalid-coverage-window');
+            expect(report.defects.find((item) => item.code === 'invalid-coverage-window')?.message)
+                .toMatch(/not an object/iu);
+        }
+    });
+
+    it('reports a dataset with a null instrument instead of throwing, with or without bars', () => {
+        const withoutBars = validateHistoricalDataset(
+            makeDataset({
+                instrument: null as unknown as BacktestDataset['instrument'],
+                bars: []
+            }),
+            { asOf: AS_OF }
+        );
+        expect(withoutBars.valid).toBe(false);
+        expect(codes(withoutBars)).toContain('contract-violation');
+        const withBars = validateHistoricalDataset(
+            makeDataset({ instrument: null as unknown as BacktestDataset['instrument'] }),
+            { asOf: AS_OF }
+        );
+        // The fixture carries bars, so the bar loop runs: the
+        // instrument-mismatch checks must be skipped, not throw on a
+        // property read of null.
+        expect(withBars.valid).toBe(false);
+        expect(codes(withBars)).toContain('contract-violation');
+        expect(withBars.observedSessionCount).toBe(2);
+    });
+
+    it('reports a dataset with a null instrument as malformed in a set, never valid', () => {
+        const single = validateDatasetSetConsistency([
+            { id: 'dataset-1', instrument: null } as unknown as BacktestDataset
+        ]);
+        expect(single.valid).toBe(false);
+        expect(single.defects.map((item) => item.code)).toContain('malformed-dataset');
+        // A null-instrument entry must not slip through as valid when
+        // it is the only entry, nor crash the cross-dataset
+        // comparison when paired with a well-formed dataset.
+        const paired = validateDatasetSetConsistency([
+            makeDataset(),
+            { id: 'dataset-2', instrument: null } as unknown as BacktestDataset
+        ]);
+        expect(paired.valid).toBe(false);
+        expect(paired.defects.map((item) => item.code)).toContain('malformed-dataset');
+    });
+});

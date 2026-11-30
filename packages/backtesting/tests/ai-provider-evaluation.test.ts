@@ -236,3 +236,16 @@ describe('AI provider evaluation harness (advisory only, no network, no credenti
         })); }).toThrow(/dataset id/i);
     });
 });
+
+describe('AI provider evaluation harness: cyclic config scan', () => {
+    it('(12) a cyclic provider config is scanned without recursing forever', () => {
+        const cyclic: Record<string, unknown> = { endpoint: 'https://bedrock.example.invalid/invoke' };
+        cyclic['self'] = cyclic;
+        expect(checkProviderConfigForCredentials(cyclic)).toEqual([]);
+        const nested: Record<string, unknown> = {};
+        const cyclicWithSecret: Record<string, unknown> = { nested };
+        nested['apiKey'] = 'sk-secret';
+        nested['back'] = cyclicWithSecret;
+        expect(checkProviderConfigForCredentials(cyclicWithSecret)).toEqual(['nested.apiKey']);
+    });
+});
