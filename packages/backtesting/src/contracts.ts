@@ -1,6 +1,7 @@
 import type { BarInterval, PriceAdjustmentBasis } from '@pfo/market-data';
 import type { InstrumentReference } from '@pfo/market-data';
 import type { Currency } from '@pfo/models';
+import type { InstrumentMaster } from './instrument-master.js';
 
 export type IsoTimestamp = string;
 export type BacktestSourceKind = 'provider' | 'exchange' | 'issuer' | 'user-supplied' | 'other';
@@ -262,4 +263,17 @@ export interface BacktestRunValidationContext {
      * even when several dataset versions cover the same instrument.
      */
     readonly corporateActions?: readonly CorporateActionEvidence[];
+    /**
+     * In-memory instrument master (NSE/INR registry) for the run, if
+     * the caller supplies one. When present,
+     * `validateBacktestRunConfiguration()` runs the combined
+     * dataset + instrument-master + evidence quality gate
+     * (`./run-readiness-quality-gate.ts`) and rejects the run when
+     * the gate fails — the gate is enforced through the existing run
+     * validation, not as a parallel validation. When absent, the
+     * gate is not enforced by run validation and the previous
+     * behaviour applies; callers that want the report without
+     * enforcing it use `runDatasetQualityGate()` directly.
+     */
+    readonly instrumentMaster?: InstrumentMaster;
 }

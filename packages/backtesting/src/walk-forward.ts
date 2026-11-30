@@ -6,6 +6,12 @@ import type {
     IsoTimestamp
 } from './contracts.js';
 import type {
+    CorporateActionAdjustmentPolicies,
+    CorporateActionAdjustmentRecord,
+    ResolvedCorporateActionAdjustments
+} from './corporate-action-adjustments.js';
+import { resolveCorporateActionAdjustments } from './corporate-action-adjustments.js';
+import type {
     SimulationExecutionAssumptions,
     SimulationRunResult,
     SimulationStrategy
@@ -54,6 +60,18 @@ import { validateBacktestRunConfiguration } from './validation.js';
  * reason before any window is run. A failed evaluation returns no
  * partial result.
  *
+ * Corporate-action adjustment opt-ins (CORP-007 split restatement,
+ * CORP-008 dividend cash credit) are forwarded unchanged from the
+ * evaluation input into every window's `runSimulation()` call, with
+ * the same default-OFF behaviour and caller-assumption labelling as
+ * a single run: an evaluation that does not supply them runs every
+ * window with both adjustments disabled. The opt-ins are resolved
+ * once, up front, so an invalid combination (enabled under
+ * `reject-any-action`) rejects the whole evaluation before any
+ * window runs. Each window result records the resolved opt-ins and
+ * every adjustment actually applied in that window, so an
+ * adjustment's effect on window results is visible per window.
+ *
  * Determinism: no clock, randomness or network access. Identical inputs
  * produce identical results, including identical digests. Inputs are
  * never mutated.
@@ -91,6 +109,17 @@ export interface WalkForwardEvaluationInput {
     /** At least one candidate parameter set; the same set runs in every window. */
     readonly parameterSets: readonly WalkForwardParameterSet[];
     readonly executionAssumptions: SimulationExecutionAssumptions;
+    /**
+     * Corporate-action adjustment opt-ins (CORP-007 split restatement,
+     * CORP-008 dividend cash credit, `./corporate-action-adjustments.ts`),
+     * forwarded unchanged into every window's `runSimulation()` call.
+     * When absent, both adjustments are disabled in every window —
+     * the pre-existing behaviour. Enabling either is a labelled
+     * caller assumption, recorded per window. Enabling an adjustment
+     * under `reject-any-action` rejects the whole evaluation before
+     * any window runs, exactly as it rejects a single run.
+     */
+    readonly corporateActionAdjustments?: CorporateActionAdjustmentPolicies;
 }
 
 /** Descriptive summary of one metric across a set of observations. */
@@ -146,6 +175,19 @@ export interface WalkForwardWindowResult {
         readonly parametersDigest: string;
     };
     readonly metrics: WalkForwardWindowMetrics;
+    /**
+     * Resolved corporate-action adjustment opt-ins actually applied
+     * to this window's run (CORP-007/008). Both are false by default;
+     * an enabled adjustment is a labelled caller assumption.
+     */
+    readonly corporateActionAdjustments: ResolvedCorporateActionAdjustments;
+    /**
+     * Every corporate-action adjustment applied in this window, in
+     * application order (one record per event, at most). Empty when
+     * both opt-ins are disabled or no eligible event was visible
+     * while a holding was held in this window.
+     */
+    readonly corporateActionAdjustmentsApplied: readonly CorporateActionAdjustmentRecord[];
     readonly survivorshipBiasStatement: string;
     /** Limitations carried from this window's run result. */
     readonly limitations: readonly string[];
@@ -198,6 +240,15 @@ export interface WalkForwardEvaluationResult {
     readonly parameterStability: WalkForwardParameterStability;
     readonly survivorshipBiasStatement: string;
     readonly corporateActionLimitation: string;
+    /**
+     * Resolved corporate-action adjustment opt-ins forwarded into
+     * every window of this evaluation (CORP-007/008). Both are false
+     * by default; an enabled adjustment is a labelled caller
+     * assumption.
+     */
+    readonly corporateActionAdjustments: ResolvedCorporateActionAdjustments;
+    /** The adjustment limitation statement, as recorded by the window runs. */
+    readonly corporateActionAdjustmentLimitation: string;
     readonly noOptimisationStatement: string;
     readonly limitations: readonly string[];
 }
@@ -213,7 +264,7 @@ const WALK_FORWARD_LIMITATIONS: readonly string[] = [
     'Each window is an independent runSimulation() run that restarts from the base initial capital: cash, holdings and decisions never carry between windows, so aggregate means are arithmetic means of per-window metrics and are NOT a compounded portfolio return.',
     'In-sample results are not evidence of out-of-sample performance. Only the caller-configured out-of-sample windows are out-of-sample evidence, and they are limited to the windows and decision times supplied.',
     'Parameter-stability figures are descriptive dispersion (mean, population standard deviation, minimum, maximum, range) of total return, maximum drawdown and XIRR only — the metrics runSimulation() returns. No stability threshold is defined, so no dispersion value is presented as a pass/fail verdict.',
-    'Every window inherits the simulator limitations recorded in its run result: next-bar-open execution, NSE daily (1d) OHLCV only, no broker or live trading, no household-ledger mutation, integer-paise INR accounting, explicit costs/slippage, and corporate actions not supported (no event evidence; total-return-adjusted prices rejected).'
+    'Every window inherits the simulator limitations recorded in its run result: next-bar-open execution, NSE daily (1d) OHLCV only, no broker or live trading, no household-ledger mutation, integer-paise INR accounting, explicit costs/slippage, and corporate actions enforced from supplied evidence under the configured policy (CORP-002–CORP-006). Split restatement and dividend cash credit apply only when the caller opts in (CORP-007/008) and are recorded per window; a run with no corporate-action evidence proceeds only with that limitation recorded. Total-return-adjusted prices are rejected.'
 ];
 
 function requireTimestamp(value: unknown, label: string): asserts value is string {
@@ -452,6 +503,17 @@ export function runWalkForwardEvaluation(input: WalkForwardEvaluationInput): Wal
     validateEvaluationInput(input);
     const { baseConfiguration, context } = input;
 
+    // Resolve the corporate-action adjustment opt-ins (CORP-007/008)
+    // once, up front, against the base policy: an invalid opt-in
+    // (for example enabled under reject-any-action) rejects the whole
+    // evaluation before any window runs, so no partial result is ever
+    // returned. The resolved opt-ins are then forwarded unchanged
+    // into every window's runSimulation() call.
+    const corporateActionAdjustments = resolveCorporateActionAdjustments(
+        input.corporateActionAdjustments,
+        baseConfiguration.corporateActionPolicy
+    );
+
     // Derive and contract-validate every window configuration before
     // running any window, so a bad later window fails the whole
     // evaluation instead of returning a partial result.
@@ -473,7 +535,8 @@ export function runWalkForwardEvaluation(input: WalkForwardEvaluationInput): Wal
                 decisionTimes: window.decisionTimes
             },
             parameterSetId: parameterSet.id,
-            executionAssumptions: input.executionAssumptions
+            executionAssumptions: input.executionAssumptions,
+            corporateActionAdjustments
         }));
         return { window, parameterSet, configuration, configurationDigest };
     }));
@@ -486,7 +549,10 @@ export function runWalkForwardEvaluation(input: WalkForwardEvaluationInput): Wal
             context,
             decisionTimes: window.decisionTimes,
             strategy: parameterSet.strategy,
-            executionAssumptions: input.executionAssumptions
+            executionAssumptions: input.executionAssumptions,
+            ...(input.corporateActionAdjustments !== undefined
+                ? { corporateActionAdjustments: input.corporateActionAdjustments }
+                : {})
         });
         if (firstRun === undefined) {
             firstRun = run;
@@ -514,6 +580,8 @@ export function runWalkForwardEvaluation(input: WalkForwardEvaluationInput): Wal
                 xirr: run.metrics.xirr,
                 xirrUnavailableReason: run.metrics.xirrUnavailableReason
             },
+            corporateActionAdjustments: { ...run.corporateActionAdjustments },
+            corporateActionAdjustmentsApplied: [...run.corporateActionAdjustmentsApplied],
             survivorshipBiasStatement: run.survivorshipBiasStatement,
             limitations: [...run.limitations]
         });
@@ -577,6 +645,7 @@ export function runWalkForwardEvaluation(input: WalkForwardEvaluationInput): Wal
             }
         })),
         executionAssumptions: input.executionAssumptions,
+        corporateActionAdjustments,
         datasetVersions: firstRun.datasetVersions
     }));
 
@@ -604,6 +673,8 @@ export function runWalkForwardEvaluation(input: WalkForwardEvaluationInput): Wal
         parameterStability,
         survivorshipBiasStatement: [...new Set(results.map((result) => result.survivorshipBiasStatement))].join(' '),
         corporateActionLimitation: firstRun.corporateActionLimitation,
+        corporateActionAdjustments: { ...corporateActionAdjustments },
+        corporateActionAdjustmentLimitation: firstRun.corporateActionAdjustmentLimitation,
         noOptimisationStatement: NO_OPTIMISATION_STATEMENT,
         limitations: [...WALK_FORWARD_LIMITATIONS, NO_OPTIMISATION_STATEMENT]
     };
