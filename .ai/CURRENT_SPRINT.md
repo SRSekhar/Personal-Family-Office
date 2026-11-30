@@ -1,3 +1,7 @@
+## Cycles 3–4 closeout (2026-11-30)
+
+- PRs #476–#487 merged into main (`5d320735`); full suite 148 files / 1656 tests passed. Open PRs: 0. Next cycle: pick the next highest-value backlog items (authenticated-dashboard decisions D-1–D-6, versioned-store disk persistence, findings log in backup/restore, F4 once App permission is granted, FIRE smoke flakiness if it repeats).
+
 ## Cycle 2 closeout (2026-11-30)
 
 - PRs #469–#474 merged into main (`d6727d5f`); full suite 133 files / 1424 tests passed; main CI green (CI 46366115145, Secret Scan 46366115170). Open PRs: 0. Next cycle: pick the next highest-value backlog items (authenticated dashboard routes, stored/versioned universe+calendar workflow, combined data-quality gate, walk-forward opt-in forwarding, F4 workflow pinning once App permission is granted, FIRE smoke flakiness if it repeats).
