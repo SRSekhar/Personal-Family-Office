@@ -275,6 +275,171 @@ describe('paper portfolio report', () => {
         );
     });
 
+    it('validates and renders a dividend report with income and the cash ledger (cycle 4)', () => {
+        // Buy 10 at INR 100, dividend INR 5.00 per share credited at
+        // DEC3 while holding (cash 905,000), sell 10 at INR 90: cash
+        // 995,000, realised -10,000, income 5,000; identity
+        // -5,000 = -10,000 + 0 - 0 - 0 + 5,000.
+        const report = settledReport({
+            cashMinorUnits: 995_000,
+            portfolioValueMinorUnits: 995_000,
+            totalReturn: -0.005,
+            totalDividendIncomeMinorUnits: 5_000,
+            totalInterestIncomeMinorUnits: 0,
+            totalIncomeMinorUnits: 5_000,
+            incomeYieldOnInitialCapital: 0.005,
+            incomeYieldOnPortfolioValue: 5_000 / 995_000,
+            incomeYieldOnPortfolioValueUnavailableReason: null,
+            incomeEvents: [
+                {
+                    eventId: 'ca-dividend-1',
+                    instrumentId: 'instrument-1',
+                    type: 'dividend',
+                    effectiveAt: '2026-01-03T00:00:00.000Z',
+                    appliedAt: '2026-01-03T10:05:00.000Z',
+                    quantityShares: 10,
+                    amountPerShareMinorUnits: 500,
+                    amountMinorUnits: 5_000,
+                    cashAfterMinorUnits: 905_000,
+                },
+            ],
+            incomeByInstrument: [
+                {
+                    instrumentId: 'instrument-1',
+                    dividendIncomeMinorUnits: 5_000,
+                    interestIncomeMinorUnits: 0,
+                    totalIncomeMinorUnits: 5_000,
+                    dividendYieldOnCost: null,
+                    dividendYieldOnCostUnavailableReason:
+                        'No current position in instrument-1 (cost basis is zero at the report time), so the dividend yield on cost is unavailable.',
+                },
+            ],
+            cashMovements: [
+                {
+                    sequence: 0,
+                    at: '2026-01-01T00:00:00.000Z',
+                    kind: 'initial-capital',
+                    amountMinorUnits: 1_000_000,
+                    cashMinorUnitsAfter: 1_000_000,
+                    orderId: null,
+                    incomeEventId: null,
+                    instrumentId: null,
+                    detail: 'Initial virtual capital 1000000 minor units (INR) funded at account creation.',
+                },
+                {
+                    sequence: 1,
+                    at: '2026-01-02T00:00:00.000Z',
+                    kind: 'fill',
+                    amountMinorUnits: -100_000,
+                    cashMinorUnitsAfter: 900_000,
+                    orderId: 'paper-order-1',
+                    incomeEventId: null,
+                    instrumentId: 'instrument-1',
+                    detail: 'Fill for order paper-order-1: buy 10 share(s) of instrument-1 at 10000 minor units; gross 100000, fees 0, tax 0, paper net cash -100000 minor units.',
+                },
+                {
+                    sequence: 2,
+                    at: '2026-01-03T10:05:00.000Z',
+                    kind: 'dividend',
+                    amountMinorUnits: 5_000,
+                    cashMinorUnitsAfter: 905_000,
+                    orderId: null,
+                    incomeEventId: 'ca-dividend-1',
+                    instrumentId: 'instrument-1',
+                    detail: 'Dividend cash credit for instrument-1 (event ca-dividend-1, effective 2026-01-03T00:00:00.000Z): 10 share(s) x 500 minor units = 5000 minor units credited (CORP-008).',
+                },
+                {
+                    sequence: 3,
+                    at: '2026-01-04T00:00:00.000Z',
+                    kind: 'fill',
+                    amountMinorUnits: 90_000,
+                    cashMinorUnitsAfter: 995_000,
+                    orderId: 'paper-order-2',
+                    incomeEventId: null,
+                    instrumentId: 'instrument-1',
+                    detail: 'Fill for order paper-order-2: sell 10 share(s) of instrument-1 at 9000 minor units; gross 90000, fees 0, tax 0, paper net cash 90000 minor units.',
+                },
+            ],
+            events: [
+                {
+                    sequence: 0,
+                    kind: 'account-created',
+                    at: '2026-01-01T00:00:00.000Z',
+                    paperAccountId: 'paper-1',
+                    orderId: null,
+                    instrumentId: null,
+                    detail: 'Paper account paper-1 created with initial virtual capital 1000000 minor units (INR).',
+                    filledQuantity: null,
+                    executedPriceMinorUnits: null,
+                    grossMinorUnits: null,
+                    feesMinorUnits: null,
+                    taxMinorUnits: null,
+                    cashMinorUnitsAfter: 1_000_000,
+                    incomeMinorUnits: null,
+                    incomeQuantityShares: null,
+                    incomeEventId: null,
+                },
+                {
+                    sequence: 1,
+                    kind: 'order-placed',
+                    at: '2026-01-01T10:05:00.000Z',
+                    paperAccountId: 'paper-1',
+                    orderId: 'paper-order-1',
+                    instrumentId: 'instrument-1',
+                    detail: 'Order paper-order-1 placed: buy 10 share(s) of instrument-1.',
+                    filledQuantity: null,
+                    executedPriceMinorUnits: null,
+                    grossMinorUnits: null,
+                    feesMinorUnits: null,
+                    taxMinorUnits: null,
+                    cashMinorUnitsAfter: 1_000_000,
+                    incomeMinorUnits: null,
+                    incomeQuantityShares: null,
+                    incomeEventId: null,
+                },
+                {
+                    sequence: 2,
+                    kind: 'dividend-credited',
+                    at: '2026-01-03T10:05:00.000Z',
+                    paperAccountId: 'paper-1',
+                    orderId: null,
+                    instrumentId: 'instrument-1',
+                    detail: 'Dividend cash credit for instrument-1 (event ca-dividend-1, effective 2026-01-03T00:00:00.000Z, applied 2026-01-03T10:05:00.000Z): 10 share(s) x 500 minor units = 5000 minor units credited to virtual cash (CORP-008).',
+                    filledQuantity: null,
+                    executedPriceMinorUnits: null,
+                    grossMinorUnits: null,
+                    feesMinorUnits: null,
+                    taxMinorUnits: null,
+                    cashMinorUnitsAfter: 905_000,
+                    incomeMinorUnits: 5_000,
+                    incomeQuantityShares: 10,
+                    incomeEventId: 'ca-dividend-1',
+                },
+            ],
+        });
+        expect(() => validatePaperPortfolioReport(report)).not.toThrow();
+        const html = renderPaperPortfolioReportHtml(report, '2026-01-04T12:00:00.000Z');
+        expect(html).toContain('₹50.00');
+        expect(html).toContain('ca-dividend-1');
+        expect(html).toContain('Cash movements');
+        expect(html).toContain('Income yield on initial capital');
+        expect(html).toContain('0.5%');
+        const csv = paperPortfolioReportToCsv(report);
+        expect(csv).toContain('"Income"');
+        expect(csv).toContain('"CashMovement"');
+        expect(csv).toContain('ca-dividend-1');
+        // Income that does not match its events, and an identity
+        // broken by income, are both rejected.
+        expect(() =>
+            validatePaperPortfolioReport(
+                settledReport({ totalDividendIncomeMinorUnits: 1, totalIncomeMinorUnits: 1 }),
+            ),
+        ).toThrow(/must total the reported dividend income/);
+        expect(() =>
+            validatePaperPortfolioReport({ ...report, realizedPnlMinorUnits: -9_000 }),
+        ).toThrow(/identity does not hold/);
+    });
+
     it('exports summary, position, order, fill and event rows as formula-safe CSV with fixed columns', () => {
         const csv = paperPortfolioReportToCsv(settledReport());
         const lines = csv.split('\r\n');

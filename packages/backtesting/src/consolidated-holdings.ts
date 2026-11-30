@@ -245,7 +245,7 @@ export interface ConsolidatedAccountInput {
     readonly xirrUnavailableReason: string | null;
     readonly maxDrawdown: number | null;
     readonly maxDrawdownUnavailableReason: string | null;
-    /** Free-form notes carried into the family limitations (for example that paper income is not separately tracked). */
+    /** Free-form notes carried into the family limitations (for example that paper interest income is always zero). */
     readonly notes?: readonly string[];
 }
 
@@ -620,8 +620,8 @@ export function paperReportToConsolidatedAccount(
             0,
         ),
         realizedPnlMinorUnits: report.realizedPnlMinorUnits,
-        dividendIncomeMinorUnits: 0,
-        interestIncomeMinorUnits: 0,
+        dividendIncomeMinorUnits: report.totalDividendIncomeMinorUnits,
+        interestIncomeMinorUnits: report.totalInterestIncomeMinorUnits,
         feesMinorUnits: report.totalFeesMinorUnits,
         taxesMinorUnits: report.totalTaxesMinorUnits,
         xirr: report.xirr,
@@ -629,7 +629,7 @@ export function paperReportToConsolidatedAccount(
         maxDrawdown: report.maxDrawdown,
         maxDrawdownUnavailableReason: report.maxDrawdownUnavailableReason,
         notes: [
-            'Paper account: dividend and interest income are not reported separately (see the family limitations); fees are the fixed fee plus proportional commission on applied fills.',
+            'Paper account: dividend income is the CORP-008 dividend cash credit from the paper report (zero when the opt-in is disabled or no dividend was held through); interest income is always zero (no interest-bearing cash balance is modelled); fees are the fixed fee plus proportional commission on applied fills.',
         ],
     };
 }

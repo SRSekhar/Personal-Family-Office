@@ -7,6 +7,11 @@ import type {
     BacktestRunValidationContext,
     IsoTimestamp,
 } from './contracts.js';
+import type {
+    CorporateActionAdjustmentPolicies,
+    CorporateActionAdjustmentRecord,
+} from './corporate-action-adjustments.js';
+import { resolveCorporateActionAdjustments } from './corporate-action-adjustments.js';
 import type { DecisionTimeView } from './decision-time-projection.js';
 import { projectDecisionView } from './decision-time-projection.js';
 import type { SimulationMetricsConfiguration } from './benchmark-metrics.js';
@@ -87,6 +92,54 @@ import { validateBacktestRunConfiguration } from './validation.js';
  * take paper cash negative, the advance fails closed (no state is
  * committed) rather than recording a negative balance.
  *
+ * Cash management and income (cycle 4). Every cash movement is
+ * recorded in an explicit cash-movement ledger (`getCashMovements()`,
+ * `cashMovements` in the report): the initial virtual capital, one
+ * signed movement per applied fill (simulator net cash minus the
+ * transaction tax), and one movement per dividend cash credit. The
+ * ledger reconciles exactly: the movements sum to virtual cash, each
+ * movement carries the running cash balance after it, and paper cash
+ * is cross-checked against the simulator's own per-decision cash at
+ * every replayed decision (simulator cash minus cumulative
+ * transaction tax); a mismatch fails the advance closed rather than
+ * recording irreconcilable cash.
+ *
+ * Income is dividend income only, and only under the explicit CORP-008
+ * opt-in (`corporateActionAdjustments.dividendCashCredit`, forwarded
+ * to the simulator replay): when a dividend event becomes visible at
+ * a decision while shares are held, the simulator credits cash by
+ * holdings x the evidenced dividend per share, and the paper layer
+ * records that credit as a structured income event
+ * (`PaperIncomeEvent`), a `dividend-credited` event in the append-only
+ * history, and a cash movement — never by recomputing the credit
+ * itself, so the paper amount is always the simulator's evidenced
+ * amount. A dividend visible while no shares are held credits zero:
+ * it produces no income event and no cash movement, and is named in
+ * the report limitations instead of being reported as income. Interest
+ * income is always zero: no interest-bearing cash balance is modelled
+ * and no interest rate is evidenced or assumed, so interest is never
+ * estimated or accrued. Yields are cumulative over the paper window
+ * (total income divided by initial capital, by current portfolio
+ * value, or — per instrument — by that instrument's current cost
+ * basis); they are never annualised, because annualising would assume
+ * a holding period the paper window does not evidence. The P&L
+ * identity therefore reads `portfolioValue - initialCapital =
+ * realised + unrealised - totalFees - totalTaxes + totalIncome` in
+ * integer paise.
+ *
+ * No deposits or withdrawals. The paper portfolio offers no API to
+ * add or remove virtual cash after creation: an external cash flow
+ * the simulator never saw would silently break fill affordability
+ * (the simulator decides fills against its own cash), so a cash flow
+ * that cannot be replayed is refused rather than recorded. Changing
+ * virtual capital means creating a new paper account. Likewise a
+ * split restatement (CORP-007) that would restate a held position is
+ * refused at advance time: the paper layer keeps FIFO lots from fills
+ * only and cannot represent a restated holding, so a restatement of
+ * a non-zero holding fails closed instead of reporting wrong
+ * positions; a split applied while nothing is held is a no-op and is
+ * allowed.
+ *
  * Cost basis and P&L. Each buy fill creates one FIFO lot whose cost
  * basis is the executed (gross) fill price per share — fees,
  * commission and tax are NOT folded into basis; they are reported
@@ -108,8 +161,9 @@ import { validateBacktestRunConfiguration } from './validation.js';
  * tax-adjusted per-decision paper valuation path.
  *
  * Reporting (IPM-08.6). `getReport()` returns virtual cash, positions,
- * value, realised/unrealised P&L, fees, taxes, slippage, order and
- * fill history, drawdown, XIRR and — only when an explicit metrics
+ * value, realised/unrealised P&L, fees, taxes, slippage, the cash
+ * movement ledger, dividend income events and yield reporting, order
+ * and fill history, drawdown, XIRR and — only when an explicit metrics
  * configuration with a benchmark was supplied — benchmark comparison.
  * No benchmark, risk-free rate or trading-days-per-year is ever
  * defaulted; unrequested or uncomputable metrics are reported
@@ -148,6 +202,9 @@ const PAPER_PORTFOLIO_LIMITATIONS: readonly string[] = [
     'Transaction tax is the explicitly configured per-fill basis-points charge on filled gross value only (buy and sell rates configured separately, explicit zero allowed). No capital-gains tax, stamp duty, STT schedule, GST, exchange charge or broker schedule is modelled: no Indian tax rate is hardcoded or assumed, and a caller that needs a different tax must encode it in these two rates. Realised P&L is reported gross of fees and taxes; fees and taxes are reported separately.',
     'Whole shares only: fractional shares are rejected at account creation, so every quantity, FIFO cost and P&L figure is integer-exact in paise. Lot and tick rules apply only where the caller configures them per instrument; no NSE lot size or tick size is hardcoded or assumed. Short positions are rejected, always: a sell fills only settled holdings.',
     'Valuation uses the latest visible close in the decision-time projection at the report time, or the latest fill price when no bar is visible (flagged valuedAtFillPrice). A stale or later price is never substituted. Drawdown is computed over the tax-adjusted per-decision paper valuation path with analyzeInvestmentDrawdownMath; it is unavailable with a reason when fewer than two valuations exist or a valuation is non-positive.',
+    'Cash movements are recorded in an explicit ledger (initial capital, one signed movement per applied fill, one per dividend credit) that sums exactly to virtual cash with a running balance after every movement; paper cash is cross-checked against the simulator per-decision cash (minus cumulative transaction tax) at every replayed decision and a mismatch fails the advance closed. There is no deposit or withdrawal API: virtual capital is fixed at creation, because a cash flow the simulator never saw would silently break fill affordability.',
+    'Income is dividend income only, under the explicit CORP-008 dividend-cash-credit opt-in forwarded to the simulator replay. A dividend credits cash by holdings x the evidenced dividend per share at the first decision where the event is visible; the paper layer records the simulator amount as a structured income event, a dividend-credited history event and a cash movement, and never recomputes it. A dividend visible while no shares are held credits zero and is named in the limitations, never reported as income. Interest income is always zero: no interest-bearing cash balance is modelled and no rate is evidenced or assumed. Yields are cumulative over the paper window (income divided by initial capital, current portfolio value, or per-instrument current cost basis) and are never annualised.',
+    'Split restatement (CORP-007) is not represented in paper holdings: the paper layer keeps FIFO lots from fills only, so a split that would restate a non-zero holding fails the advance closed instead of reporting wrong positions. A split applied while nothing is held is a no-op.',
     'Benchmark comparison, volatility, Sharpe, Sortino and turnover are reported only under an explicit SimulationMetricsConfiguration; no benchmark, risk-free rate, minimum acceptable return or trading-days-per-year is ever defaulted. Those metrics are the simulator replay metrics for the replayed decisions, computed after all pending fills of those decisions settle.',
     'Separation: the paper account, its cash, lots, orders, fills and events live only in this object. No real investment account, transaction, FIFO lot, cash balance or valuation is read or written. The paper account id is unrelated to any real account id, and paper activity cannot reference a real account.',
 ];
@@ -244,6 +301,19 @@ export interface PaperPortfolioConfiguration {
     readonly taxConfiguration: PaperTransactionTaxConfiguration;
     /** Optional lot/tick policies (fractional shares rejected; see module docs). */
     readonly quantityPolicies?: SimulationQuantityPolicies;
+    /**
+     * Optional corporate-action adjustment opt-ins (CORP-007–CORP-008),
+     * forwarded to the simulator replay. Dividend cash credit
+     * (`dividendCashCredit`) is the only income source: when enabled,
+     * dividends held through credit cash and are tracked as income
+     * events. Split restatement (`splitRestatement`) is validated at
+     * creation but a split that would restate a held position fails
+     * the advance closed (paper holdings are kept from fills only).
+     * Both are disabled by default; enabling either is a labelled
+     * caller assumption. An opt-in enabled under a `reject-any-action`
+     * corporate-action policy rejects account creation.
+     */
+    readonly corporateActionAdjustments?: CorporateActionAdjustmentPolicies;
     /** Optional explicit metrics configuration (benchmark only when supplied here; never defaulted). */
     readonly metricsConfiguration?: SimulationMetricsConfiguration;
 }
@@ -312,6 +382,61 @@ export interface PaperPosition {
     readonly unrealizedPnlMinorUnits: number;
 }
 
+/**
+ * One dividend cash credit applied to the paper account (CORP-008).
+ * The amount is the simulator's evidenced credit — holdings held at
+ * the credit decision multiplied by the evidenced dividend per share
+ * — recorded here, never recomputed by the paper layer. `appliedAt`
+ * is the decision time where the event first became visible;
+ * `effectiveAt` is the evidenced dividend effective time. A dividend
+ * visible while no shares were held credits zero and produces no
+ * `PaperIncomeEvent` (it is named in the report limitations instead).
+ */
+export interface PaperIncomeEvent {
+    readonly eventId: string;
+    readonly instrumentId: string;
+    readonly type: 'dividend';
+    readonly effectiveAt: IsoTimestamp;
+    readonly appliedAt: IsoTimestamp;
+    /** Shares held at the credit decision, as the simulator measured them. */
+    readonly quantityShares: number;
+    /** Evidenced dividend per share in minor units (paise). */
+    readonly amountPerShareMinorUnits: number;
+    /** Cash credited, in minor units (paise): quantityShares x amountPerShareMinorUnits. Always positive. */
+    readonly amountMinorUnits: number;
+    /** Paper cash after this credit. */
+    readonly cashAfterMinorUnits: number;
+}
+
+/** One entry in the paper cash-movement ledger. Amounts are signed: negative for a buy fill's net cash, positive for a sell fill, a dividend credit and the initial capital. */
+export interface PaperCashMovement {
+    readonly sequence: number;
+    /** Paper time of the movement: run start for initial capital, fill session open for a fill, credit decision for a dividend. */
+    readonly at: IsoTimestamp;
+    readonly kind: 'initial-capital' | 'fill' | 'dividend';
+    readonly amountMinorUnits: number;
+    /** Paper cash after this movement; the movements sum exactly to virtual cash. */
+    readonly cashMinorUnitsAfter: number;
+    /** The filled order, for a fill movement; null otherwise. */
+    readonly orderId: string | null;
+    /** The dividend event id, for a dividend movement; null otherwise. */
+    readonly incomeEventId: string | null;
+    readonly instrumentId: string | null;
+    readonly detail: string;
+}
+
+/** Dividend income for one instrument, with its cumulative yield on current cost basis. */
+export interface PaperInstrumentIncome {
+    readonly instrumentId: string;
+    readonly dividendIncomeMinorUnits: number;
+    /** Always zero: no interest-bearing cash balance is modelled and no interest rate is evidenced. */
+    readonly interestIncomeMinorUnits: number;
+    readonly totalIncomeMinorUnits: number;
+    /** Cumulative dividend income divided by the instrument's current cost basis; null with a reason when no position is currently held. Never annualised. */
+    readonly dividendYieldOnCost: number | null;
+    readonly dividendYieldOnCostUnavailableReason: string | null;
+}
+
 export interface PaperPortfolioSnapshot {
     readonly paperAccountId: string;
     readonly currency: Currency;
@@ -330,7 +455,8 @@ export type PaperPortfolioEventKind =
     | 'order-filled'
     | 'order-partially-filled'
     | 'order-rejected'
-    | 'order-expired';
+    | 'order-expired'
+    | 'dividend-credited';
 
 export interface PaperPortfolioEvent {
     readonly sequence: number;
@@ -349,6 +475,12 @@ export interface PaperPortfolioEvent {
     readonly taxMinorUnits: number | null;
     /** Paper cash after this event's cash movement (unchanged for placed/cancelled/rejected/expired events). */
     readonly cashMinorUnitsAfter: number | null;
+    /** Dividend cash credited, in minor units; non-null only for a `dividend-credited` event. */
+    readonly incomeMinorUnits: number | null;
+    /** Shares the dividend was paid on; non-null only for a `dividend-credited` event. */
+    readonly incomeQuantityShares: number | null;
+    /** Corporate-action event id of the dividend; non-null only for a `dividend-credited` event. */
+    readonly incomeEventId: string | null;
 }
 
 export interface PaperPortfolioReport extends PaperPortfolioSnapshot {
@@ -363,6 +495,23 @@ export interface PaperPortfolioReport extends PaperPortfolioSnapshot {
     readonly totalSlippageMinorUnits: number;
     /** Fees plus taxes on applied fills. */
     readonly totalCostsMinorUnits: number;
+    /** Dividend cash credited under the CORP-008 opt-in (integer paise); zero when the opt-in is disabled or no dividend was held through. */
+    readonly totalDividendIncomeMinorUnits: number;
+    /** Always zero: no interest-bearing cash balance is modelled and no interest rate is evidenced or assumed. */
+    readonly totalInterestIncomeMinorUnits: number;
+    /** Dividend plus interest income (integer paise). */
+    readonly totalIncomeMinorUnits: number;
+    /** Dividend cash credits applied, in application order; empty when none was credited. */
+    readonly incomeEvents: readonly PaperIncomeEvent[];
+    /** Income per instrument, one row per instrument with dividend income, sorted by instrumentId. */
+    readonly incomeByInstrument: readonly PaperInstrumentIncome[];
+    /** Every cash movement (initial capital, applied fills, dividend credits) in timeline order, with the running cash balance after each. The movements sum exactly to virtual cash. */
+    readonly cashMovements: readonly PaperCashMovement[];
+    /** Cumulative total income divided by initial virtual capital. Always available (initial capital is positive); zero when no income was credited. Never annualised. */
+    readonly incomeYieldOnInitialCapital: number;
+    /** Cumulative total income divided by current portfolio value; null with a reason when the portfolio value is zero. Never annualised. */
+    readonly incomeYieldOnPortfolioValue: number | null;
+    readonly incomeYieldOnPortfolioValueUnavailableReason: string | null;
     readonly totalReturn: number;
     readonly maxDrawdown: number | null;
     readonly maxDrawdownUnavailableReason: string | null;
@@ -445,6 +594,15 @@ interface DerivedPaperState {
     readonly positions: readonly PaperPosition[];
     readonly portfolioValueMinorUnits: number;
     readonly hasPendingOutcome: boolean;
+    readonly incomeEvents: readonly PaperIncomeEvent[];
+    /** Dividend records visible while no shares were held (zero credit): no income event and no cash movement, named in the report limitations. */
+    readonly zeroHoldingDividends: readonly CorporateActionAdjustmentRecord[];
+    readonly cashMovements: readonly PaperCashMovement[];
+    readonly totalDividendIncomeMinorUnits: number;
+    readonly incomeByInstrument: readonly PaperInstrumentIncome[];
+    readonly incomeYieldOnInitialCapital: number;
+    readonly incomeYieldOnPortfolioValue: number | null;
+    readonly incomeYieldOnPortfolioValueUnavailableReason: string | null;
 }
 
 interface OrderDerivation {
@@ -572,6 +730,9 @@ export class PaperPortfolio {
     private readonly executionAssumptions: SimulationExecutionAssumptions;
     private readonly taxConfiguration: PaperTransactionTaxConfiguration;
     private readonly quantityPolicies: SimulationQuantityPolicies | undefined;
+    private readonly corporateActionAdjustments: CorporateActionAdjustmentPolicies | undefined;
+    private readonly dividendCashCreditEnabled: boolean;
+    private readonly splitRestatementEnabled: boolean;
     private readonly metricsConfiguration: SimulationMetricsConfiguration | undefined;
     private readonly knownInstrumentIds: ReadonlySet<string>;
     private readonly allBars: readonly BacktestBarObservation[];
@@ -580,6 +741,8 @@ export class PaperPortfolio {
     private readonly orders: PaperOrderState[] = [];
     private nextOrderSequence = 1;
     private readonly events: PaperPortfolioEvent[] = [];
+    /** Corporate-action event ids whose dividend-credited history event was already emitted. */
+    private readonly emittedIncomeEventIds = new Set<string>();
     private lastReplay: SimulationRunResult | null = null;
     private derived: DerivedPaperState;
 
@@ -599,6 +762,7 @@ export class PaperPortfolio {
                 'executionAssumptions',
                 'taxConfiguration',
                 'quantityPolicies',
+                'corporateActionAdjustments',
                 'metricsConfiguration',
             ],
             'Paper portfolio configuration',
@@ -681,6 +845,14 @@ export class PaperPortfolio {
         if (configuration.metricsConfiguration !== undefined) {
             validateMetricsConfiguration(configuration.metricsConfiguration, runConfiguration);
         }
+        // Corporate-action adjustment opt-ins are validated fail-closed
+        // at creation (unknown fields, and either opt-in under a
+        // reject-any-action policy, reject here rather than at the
+        // first advance), and forwarded unchanged to every replay.
+        const resolvedAdjustments = resolveCorporateActionAdjustments(
+            configuration.corporateActionAdjustments,
+            runConfiguration.corporateActionPolicy,
+        );
 
         this.paperAccountId = configuration.paperAccountId;
         this.initialCapitalMinorUnits = configuration.initialCapitalMinorUnits;
@@ -690,6 +862,9 @@ export class PaperPortfolio {
         this.executionAssumptions = configuration.executionAssumptions;
         this.taxConfiguration = taxConfiguration;
         this.quantityPolicies = configuration.quantityPolicies;
+        this.corporateActionAdjustments = configuration.corporateActionAdjustments;
+        this.dividendCashCreditEnabled = resolvedAdjustments.dividendCashCreditEnabled;
+        this.splitRestatementEnabled = resolvedAdjustments.splitRestatementEnabled;
         this.metricsConfiguration = configuration.metricsConfiguration;
         this.knownInstrumentIds = knownInstrumentIds;
         this.allBars = context.datasets.flatMap((dataset) => dataset.bars);
@@ -717,6 +892,26 @@ export class PaperPortfolio {
             positions: [],
             portfolioValueMinorUnits: configuration.initialCapitalMinorUnits,
             hasPendingOutcome: false,
+            incomeEvents: [],
+            zeroHoldingDividends: [],
+            cashMovements: [
+                {
+                    sequence: 0,
+                    at: runConfiguration.startAt,
+                    kind: 'initial-capital',
+                    amountMinorUnits: configuration.initialCapitalMinorUnits,
+                    cashMinorUnitsAfter: configuration.initialCapitalMinorUnits,
+                    orderId: null,
+                    incomeEventId: null,
+                    instrumentId: null,
+                    detail: `Initial virtual capital ${String(configuration.initialCapitalMinorUnits)} minor units (INR) funded at account creation.`,
+                },
+            ],
+            totalDividendIncomeMinorUnits: 0,
+            incomeByInstrument: [],
+            incomeYieldOnInitialCapital: 0,
+            incomeYieldOnPortfolioValue: 0,
+            incomeYieldOnPortfolioValueUnavailableReason: null,
         };
         this.appendEvent({
             kind: 'account-created',
@@ -732,6 +927,9 @@ export class PaperPortfolio {
             feesMinorUnits: null,
             taxMinorUnits: null,
             cashMinorUnitsAfter: configuration.initialCapitalMinorUnits,
+            incomeMinorUnits: null,
+            incomeQuantityShares: null,
+            incomeEventId: null,
         });
     }
 
@@ -897,6 +1095,9 @@ export class PaperPortfolio {
             feesMinorUnits: null,
             taxMinorUnits: null,
             cashMinorUnitsAfter: this.derived.cashMinorUnits,
+            incomeMinorUnits: null,
+            incomeQuantityShares: null,
+            incomeEventId: null,
         });
         return this.publicOrder(order);
     }
@@ -947,6 +1148,9 @@ export class PaperPortfolio {
             feesMinorUnits: null,
             taxMinorUnits: null,
             cashMinorUnitsAfter: this.derived.cashMinorUnits,
+            incomeMinorUnits: null,
+            incomeQuantityShares: null,
+            incomeEventId: null,
         });
         return this.publicOrder(order);
     }
@@ -983,6 +1187,9 @@ export class PaperPortfolio {
                 : {}),
             ...(this.quantityPolicies !== undefined
                 ? { quantityPolicies: this.quantityPolicies }
+                : {}),
+            ...(this.corporateActionAdjustments !== undefined
+                ? { corporateActionAdjustments: this.corporateActionAdjustments }
                 : {}),
         });
     }
@@ -1126,7 +1333,137 @@ export class PaperPortfolio {
             return a.intentIndex - b.intentIndex;
         });
 
-        // Walk the timeline in settlement order, applying fills.
+        // Corporate-action adjustments applied by the replay
+        // (CORP-007–CORP-008). Dividend credits are taken from the
+        // simulator's records as-is — never recomputed — and enter
+        // the cash timeline below. A split that would restate a
+        // non-zero holding fails closed: paper lots come from fills
+        // only and cannot represent a restatement.
+        const dividendRecords: CorporateActionAdjustmentRecord[] = [];
+        const zeroHoldingDividends: CorporateActionAdjustmentRecord[] = [];
+        if (replay !== null) {
+            for (const record of replay.corporateActionAdjustmentsApplied) {
+                if (record.type === 'split') {
+                    if (record.quantityBeforeShares > 0) {
+                        throw new RangeError(
+                            `Paper portfolio does not support split restatement (CORP-007): split event ${record.eventId} for ${record.instrumentId} ` +
+                                `would restate ${String(record.quantityBeforeShares)} held share(s); paper holdings are kept from fills only, so the advance is rejected rather than reporting restated positions. ` +
+                                `Disable the splitRestatement opt-in or close the position before the split becomes visible.`,
+                        );
+                    }
+                    continue;
+                }
+                requireTimestamp(
+                    record.effectiveAt,
+                    `Dividend event ${record.eventId} effectiveAt`,
+                );
+                requireTimestamp(record.appliedAt, `Dividend event ${record.eventId} appliedAt`);
+                if (
+                    record.amountPerShareMinorUnits === null ||
+                    !Number.isSafeInteger(record.amountPerShareMinorUnits) ||
+                    record.amountPerShareMinorUnits <= 0
+                ) {
+                    throw new RangeError(
+                        `Internal paper-portfolio error: dividend event ${record.eventId} for ${record.instrumentId} carries no positive evidenced dividend per share.`,
+                    );
+                }
+                if (
+                    !Number.isSafeInteger(record.quantityBeforeShares) ||
+                    record.quantityBeforeShares < 0
+                ) {
+                    throw new RangeError(
+                        `Internal paper-portfolio error: dividend event ${record.eventId} for ${record.instrumentId} carries a non-integer holding quantity.`,
+                    );
+                }
+                if (
+                    record.cashCreditMinorUnits !==
+                    record.quantityBeforeShares * record.amountPerShareMinorUnits
+                ) {
+                    throw new RangeError(
+                        `Internal paper-portfolio error: dividend credit for event ${record.eventId} (${String(record.cashCreditMinorUnits)} minor units) ` +
+                            `does not equal holdings x dividend per share (${String(record.quantityBeforeShares)} x ${String(record.amountPerShareMinorUnits)} minor units).`,
+                    );
+                }
+                if (record.appliedAt > target) {
+                    throw new RangeError(
+                        `Internal paper-portfolio error: dividend event ${record.eventId} was applied at ${record.appliedAt}, after the advance target ${target}.`,
+                    );
+                }
+                if (record.cashCreditMinorUnits === 0) {
+                    zeroHoldingDividends.push(record);
+                } else {
+                    dividendRecords.push(record);
+                }
+            }
+            dividendRecords.sort((a, b) => {
+                if (a.appliedAt !== b.appliedAt) {
+                    return a.appliedAt < b.appliedAt ? -1 : 1;
+                }
+                if (a.effectiveAt !== b.effectiveAt) {
+                    return a.effectiveAt < b.effectiveAt ? -1 : 1;
+                }
+                return a.eventId < b.eventId ? -1 : a.eventId > b.eventId ? 1 : 0;
+            });
+        }
+
+        // Unified cash timeline: fills in settlement order and
+        // dividend credits at their credit decision, fills first at
+        // an equal time (the simulator settles due fills before
+        // applying adjustments within a decision).
+        type CashTimelineItem =
+            | {
+                  readonly kind: 'fill';
+                  readonly at: IsoTimestamp;
+                  readonly order: PaperOrderState;
+                  readonly result: SimulationOrderResult;
+                  readonly decisionIndex: number;
+                  readonly intentIndex: number;
+              }
+            | {
+                  readonly kind: 'dividend';
+                  readonly at: IsoTimestamp;
+                  readonly record: CorporateActionAdjustmentRecord;
+              };
+        const cashTimeline: CashTimelineItem[] = [
+            ...timeline.map((item) => ({
+                kind: 'fill' as const,
+                at: item.sortTime,
+                order: item.order,
+                result: item.result,
+                decisionIndex: item.decisionIndex,
+                intentIndex: item.intentIndex,
+            })),
+            ...dividendRecords.map((record) => ({
+                kind: 'dividend' as const,
+                at: record.appliedAt,
+                record,
+            })),
+        ];
+        cashTimeline.sort((a, b) => {
+            if (a.at !== b.at) {
+                return a.at < b.at ? -1 : 1;
+            }
+            if (a.kind !== b.kind) {
+                return a.kind === 'fill' ? -1 : 1;
+            }
+            if (a.kind === 'fill' && b.kind === 'fill') {
+                if (a.decisionIndex !== b.decisionIndex) {
+                    return a.decisionIndex - b.decisionIndex;
+                }
+                return a.intentIndex - b.intentIndex;
+            }
+            if (a.kind === 'dividend' && b.kind === 'dividend') {
+                return a.record.eventId < b.record.eventId
+                    ? -1
+                    : a.record.eventId > b.record.eventId
+                      ? 1
+                      : 0;
+            }
+            return 0;
+        });
+
+        // Walk the cash timeline in settlement order, applying fills
+        // and dividend credits, and recording every cash movement.
         let cashMinorUnits = this.initialCapitalMinorUnits;
         const lots: PaperLotState[] = [];
         let realizedPnlMinorUnits = 0;
@@ -1136,7 +1473,62 @@ export class PaperPortfolio {
         const appliedFills: PaperFillRecord[] = [];
         const lastFillPriceMinorUnits = new Map<string, number>();
         const derivationCashAfter = new Map<PaperOrderState, number>();
-        for (const item of timeline) {
+        const incomeEvents: PaperIncomeEvent[] = [];
+        const cashMovements: PaperCashMovement[] = [
+            {
+                sequence: 0,
+                at: this.runConfiguration.startAt,
+                kind: 'initial-capital',
+                amountMinorUnits: this.initialCapitalMinorUnits,
+                cashMinorUnitsAfter: this.initialCapitalMinorUnits,
+                orderId: null,
+                incomeEventId: null,
+                instrumentId: null,
+                detail: `Initial virtual capital ${String(this.initialCapitalMinorUnits)} minor units (INR) funded at account creation.`,
+            },
+        ];
+        /** Settled fill cash, for the per-decision simulator reconciliation below. */
+        const settledFillCash: Array<{
+            readonly at: IsoTimestamp;
+            readonly paperNetCashMinorUnits: number;
+            readonly taxMinorUnits: number;
+        }> = [];
+        for (const item of cashTimeline) {
+            if (item.kind === 'dividend') {
+                const { record } = item;
+                const amountPerShareMinorUnits = record.amountPerShareMinorUnits;
+                if (amountPerShareMinorUnits === null) {
+                    throw new RangeError(
+                        `Internal paper-portfolio error: dividend event ${record.eventId} carries no evidenced dividend per share.`,
+                    );
+                }
+                cashMinorUnits += record.cashCreditMinorUnits;
+                incomeEvents.push({
+                    eventId: record.eventId,
+                    instrumentId: record.instrumentId,
+                    type: 'dividend',
+                    effectiveAt: record.effectiveAt,
+                    appliedAt: record.appliedAt,
+                    quantityShares: record.quantityBeforeShares,
+                    amountPerShareMinorUnits,
+                    amountMinorUnits: record.cashCreditMinorUnits,
+                    cashAfterMinorUnits: cashMinorUnits,
+                });
+                cashMovements.push({
+                    sequence: cashMovements.length,
+                    at: record.appliedAt,
+                    kind: 'dividend',
+                    amountMinorUnits: record.cashCreditMinorUnits,
+                    cashMinorUnitsAfter: cashMinorUnits,
+                    orderId: null,
+                    incomeEventId: record.eventId,
+                    instrumentId: record.instrumentId,
+                    detail:
+                        `Dividend cash credit for ${record.instrumentId} (event ${record.eventId}, effective ${record.effectiveAt}): ` +
+                        `${String(record.quantityBeforeShares)} share(s) x ${String(amountPerShareMinorUnits)} minor units = ${String(record.cashCreditMinorUnits)} minor units credited (CORP-008).`,
+                });
+                continue;
+            }
             const { order, result } = item;
             if (result.filledQuantity === 0) {
                 derivationCashAfter.set(order, cashMinorUnits);
@@ -1202,7 +1594,7 @@ export class PaperPortfolio {
                 instrumentId: order.instrumentId,
                 side: result.side,
                 filledQuantity: result.filledQuantity,
-                executionAt: result.executionAt ?? item.sortTime,
+                executionAt: result.executionAt ?? item.at,
                 executedPriceMinorUnits,
                 grossMinorUnits: result.grossMinorUnits,
                 fixedFeeMinorUnits: result.fixedFeeMinorUnits,
@@ -1221,6 +1613,26 @@ export class PaperPortfolio {
                     outcomeCashAfterMinorUnits: cashMinorUnits,
                 });
             }
+            cashMovements.push({
+                sequence: cashMovements.length,
+                at: item.at,
+                kind: 'fill',
+                amountMinorUnits: paperNetCashMinorUnits,
+                cashMinorUnitsAfter: cashMinorUnits,
+                orderId: order.id,
+                incomeEventId: null,
+                instrumentId: order.instrumentId,
+                detail:
+                    `Fill for order ${order.id}: ${result.side} ${String(result.filledQuantity)} share(s) of ${order.instrumentId} ` +
+                    `at ${String(executedPriceMinorUnits)} minor units; gross ${String(result.grossMinorUnits)}, ` +
+                    `fees ${String(result.fixedFeeMinorUnits + result.proportionalCommissionMinorUnits)}, tax ${String(taxMinorUnits)}, ` +
+                    `paper net cash ${String(paperNetCashMinorUnits)} minor units.`,
+            });
+            settledFillCash.push({
+                at: item.at,
+                paperNetCashMinorUnits,
+                taxMinorUnits,
+            });
         }
         for (const item of timeline) {
             const cashAfter = derivationCashAfter.get(item.order);
@@ -1233,6 +1645,39 @@ export class PaperPortfolio {
                     ...derivation,
                     outcomeCashAfterMinorUnits: cashAfter,
                 });
+            }
+        }
+
+        // Reconcile paper cash against the simulator's own cash at
+        // every replayed decision: paper cash at a decision is the
+        // simulator cash at that decision minus the transaction tax
+        // on fills settled by then (the tax is paper-only; dividend
+        // credits are already inside the simulator cash). Any
+        // mismatch means the derivation diverged from the replay and
+        // fails the advance closed.
+        if (replay !== null) {
+            for (const decision of replay.decisions) {
+                let paperCashAtDecision = this.initialCapitalMinorUnits;
+                let taxesAtDecision = 0;
+                for (const settled of settledFillCash) {
+                    if (settled.at <= decision.decisionAt) {
+                        paperCashAtDecision += settled.paperNetCashMinorUnits;
+                        taxesAtDecision += settled.taxMinorUnits;
+                    }
+                }
+                for (const income of incomeEvents) {
+                    if (income.appliedAt <= decision.decisionAt) {
+                        paperCashAtDecision += income.amountMinorUnits;
+                    }
+                }
+                const expectedCashMinorUnits = decision.cashMinorUnits - taxesAtDecision;
+                if (paperCashAtDecision !== expectedCashMinorUnits) {
+                    throw new RangeError(
+                        `Internal paper-portfolio error: paper cash (${String(paperCashAtDecision)} minor units) does not reconcile to simulator cash ` +
+                            `(${String(decision.cashMinorUnits)} minor units minus ${String(taxesAtDecision)} minor units of transaction tax) at decision ${decision.decisionAt}; ` +
+                            `the advance is rejected rather than recording irreconcilable cash.`,
+                    );
+                }
             }
         }
 
@@ -1311,6 +1756,58 @@ export class PaperPortfolio {
             valuationPath.push({ at: target, valueMinorUnits: portfolioValueMinorUnits });
         }
 
+        // Income by instrument and cumulative yields. Yield on cost
+        // uses the instrument's current cost basis; an instrument
+        // sold out after receiving dividends has no current cost
+        // basis, so its yield is unavailable with a reason rather
+        // than divided by zero or by a stale basis.
+        const totalDividendIncomeMinorUnits = incomeEvents.reduce(
+            (sum, income) => sum + income.amountMinorUnits,
+            0,
+        );
+        const costBasisByInstrument = new Map(
+            [...aggregated.entries()].map(([instrumentId, holding]) => [
+                instrumentId,
+                holding.costBasisMinorUnits,
+            ]),
+        );
+        const dividendsByInstrument = new Map<string, number>();
+        for (const income of incomeEvents) {
+            dividendsByInstrument.set(
+                income.instrumentId,
+                (dividendsByInstrument.get(income.instrumentId) ?? 0) + income.amountMinorUnits,
+            );
+        }
+        const incomeByInstrument: PaperInstrumentIncome[] = [...dividendsByInstrument.entries()]
+            .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+            .map(([instrumentId, dividendIncomeMinorUnits]) => {
+                const costBasisMinorUnits = costBasisByInstrument.get(instrumentId) ?? 0;
+                return {
+                    instrumentId,
+                    dividendIncomeMinorUnits,
+                    interestIncomeMinorUnits: 0,
+                    totalIncomeMinorUnits: dividendIncomeMinorUnits,
+                    dividendYieldOnCost:
+                        costBasisMinorUnits > 0
+                            ? dividendIncomeMinorUnits / costBasisMinorUnits
+                            : null,
+                    dividendYieldOnCostUnavailableReason:
+                        costBasisMinorUnits > 0
+                            ? null
+                            : `No current position in ${instrumentId} (cost basis is zero at the report time), so the dividend yield on cost is unavailable; the ${String(dividendIncomeMinorUnits)} minor units of dividend income already credited are still reported above.`,
+                };
+            });
+        const incomeYieldOnInitialCapital =
+            totalDividendIncomeMinorUnits / this.initialCapitalMinorUnits;
+        const incomeYieldOnPortfolioValue =
+            portfolioValueMinorUnits > 0
+                ? totalDividendIncomeMinorUnits / portfolioValueMinorUnits
+                : null;
+        const incomeYieldOnPortfolioValueUnavailableReason =
+            portfolioValueMinorUnits > 0
+                ? null
+                : 'Portfolio value is zero at the report time, so the income yield on portfolio value is unavailable.';
+
         const hasPendingOutcome = [...derivations.values()].some(
             (derivation) => derivation.pendingOutcome !== null,
         );
@@ -1326,6 +1823,14 @@ export class PaperPortfolio {
             positions,
             portfolioValueMinorUnits,
             hasPendingOutcome,
+            incomeEvents,
+            zeroHoldingDividends,
+            cashMovements,
+            totalDividendIncomeMinorUnits,
+            incomeByInstrument,
+            incomeYieldOnInitialCapital,
+            incomeYieldOnPortfolioValue,
+            incomeYieldOnPortfolioValueUnavailableReason,
         };
         const orderedTimeline = timeline
             .filter((item) => {
@@ -1374,6 +1879,27 @@ export class PaperPortfolio {
         this.lastReplay = replay;
         this.derived = state;
         this.settledThrough = target;
+        // Emit newly determined outcome events and newly applied
+        // dividend credits in paper-time order (fills before a
+        // dividend credit at an equal time, matching the simulator's
+        // within-decision order). Each is emitted once: an outcome
+        // is stable once determined (a determined order cannot be
+        // cancelled), and a dividend credit is stable once applied
+        // (it depends only on fills settled by its credit decision,
+        // which are determined by then).
+        type EmissionItem =
+            | {
+                  readonly kind: 'order';
+                  readonly at: IsoTimestamp;
+                  readonly order: PaperOrderState;
+                  readonly derivation: OrderDerivation;
+              }
+            | {
+                  readonly kind: 'dividend';
+                  readonly at: IsoTimestamp;
+                  readonly income: PaperIncomeEvent;
+              };
+        const emissions: EmissionItem[] = [];
         for (const { order, derivation } of timeline) {
             if (
                 order.outcomeEventEmitted ||
@@ -1382,7 +1908,66 @@ export class PaperPortfolio {
             ) {
                 continue;
             }
+            emissions.push({
+                kind: 'order',
+                at: derivation.outcomeDeterminedAt,
+                order,
+                derivation,
+            });
+        }
+        for (const income of state.incomeEvents) {
+            if (income.appliedAt <= target && !this.emittedIncomeEventIds.has(income.eventId)) {
+                emissions.push({ kind: 'dividend', at: income.appliedAt, income });
+            }
+        }
+        emissions.sort((a, b) => {
+            if (a.at !== b.at) {
+                return a.at < b.at ? -1 : 1;
+            }
+            if (a.kind !== b.kind) {
+                return a.kind === 'order' ? -1 : 1;
+            }
+            if (a.kind === 'order' && b.kind === 'order') {
+                return a.order.sequence - b.order.sequence;
+            }
+            if (a.kind === 'dividend' && b.kind === 'dividend') {
+                return a.income.eventId < b.income.eventId
+                    ? -1
+                    : a.income.eventId > b.income.eventId
+                      ? 1
+                      : 0;
+            }
+            return 0;
+        });
+        for (const emission of emissions) {
+            if (emission.kind === 'dividend') {
+                const income = emission.income;
+                this.emittedIncomeEventIds.add(income.eventId);
+                this.appendEvent({
+                    kind: 'dividend-credited',
+                    at: income.appliedAt,
+                    orderId: null,
+                    instrumentId: income.instrumentId,
+                    detail:
+                        `Dividend cash credit for ${income.instrumentId} (event ${income.eventId}, effective ${income.effectiveAt}, applied ${income.appliedAt}): ` +
+                        `${String(income.quantityShares)} share(s) x ${String(income.amountPerShareMinorUnits)} minor units = ${String(income.amountMinorUnits)} minor units credited to virtual cash (CORP-008).`,
+                    filledQuantity: null,
+                    executedPriceMinorUnits: null,
+                    grossMinorUnits: null,
+                    feesMinorUnits: null,
+                    taxMinorUnits: null,
+                    cashMinorUnitsAfter: income.cashAfterMinorUnits,
+                    incomeMinorUnits: income.amountMinorUnits,
+                    incomeQuantityShares: income.quantityShares,
+                    incomeEventId: income.eventId,
+                });
+                continue;
+            }
+            const { order, derivation } = emission;
             const result = derivation.outcome;
+            if (result === null || derivation.outcomeDeterminedAt === null) {
+                continue;
+            }
             const kind: PaperPortfolioEventKind =
                 derivation.status === 'filled'
                     ? 'order-filled'
@@ -1411,6 +1996,9 @@ export class PaperPortfolio {
                 feesMinorUnits: result.filledQuantity > 0 ? fees : null,
                 taxMinorUnits: result.filledQuantity > 0 ? derivation.taxMinorUnits : null,
                 cashMinorUnitsAfter: derivation.outcomeCashAfterMinorUnits,
+                incomeMinorUnits: null,
+                incomeQuantityShares: null,
+                incomeEventId: null,
             });
         }
         return this.getSnapshot();
@@ -1446,6 +2034,16 @@ export class PaperPortfolio {
     /** Append-only event history, newest last. Returned copies are frozen; there is no API to change history. */
     public getEvents(): readonly PaperPortfolioEvent[] {
         return this.events.map((event) => Object.freeze({ ...event }));
+    }
+
+    /** Dividend cash credits applied, in application order. Returned copies are frozen. */
+    public getIncomeEvents(): readonly PaperIncomeEvent[] {
+        return this.derived.incomeEvents.map((income) => Object.freeze({ ...income }));
+    }
+
+    /** Every cash movement in timeline order, with the running cash balance after each. Returned copies are frozen. */
+    public getCashMovements(): readonly PaperCashMovement[] {
+        return this.derived.cashMovements.map((movement) => Object.freeze({ ...movement }));
     }
 
     private computeDrawdown(): {
@@ -1517,15 +2115,31 @@ export class PaperPortfolio {
     /**
      * Full paper report (IPM-08.6) at the current paper time: virtual
      * cash, positions, value, realised/unrealised P&L, fees, taxes,
-     * slippage, order/fill history, drawdown and benchmark comparison
-     * (only when explicitly configured). The identity
+     * slippage, the cash movement ledger, dividend income events and
+     * yield reporting, order/fill history, drawdown and benchmark
+     * comparison (only when explicitly configured). The identity
      * `portfolioValue - initialCapital = realised + unrealised
-     * - totalFees - totalTaxes` holds in integer paise.
+     * - totalFees - totalTaxes + totalIncome` holds in integer paise.
      */
     public getReport(): PaperPortfolioReport {
         const snapshot = this.getSnapshot();
         const drawdown = this.computeDrawdown();
         const metrics = this.lastReplay?.metrics;
+        const limitations: string[] = [...PAPER_PORTFOLIO_LIMITATIONS];
+        if (this.dividendCashCreditEnabled) {
+            limitations.push(
+                'Dividend cash credit (CORP-008) is ENABLED for this paper account as an explicit caller assumption: dividends held through credit cash by holdings x the evidenced dividend per share at the first decision where the event is visible, with no pay-date or tax modelling and no ex-dividend price adjustment.',
+            );
+        } else {
+            limitations.push(
+                'Dividend cash credit (CORP-008) is disabled for this paper account: no dividend ever credits cash or appears as income, even when dividend evidence is visible in the run window.',
+            );
+        }
+        for (const record of this.derived.zeroHoldingDividends) {
+            limitations.push(
+                `Dividend event ${record.eventId} for ${record.instrumentId} (effective ${record.effectiveAt}, applied ${record.appliedAt}) was visible while no shares were held, so no cash was credited and no income is reported for it.`,
+            );
+        }
         const noReplayReason =
             this.metricsConfiguration === undefined
                 ? 'No metrics configuration was supplied for this paper portfolio; no benchmark or risk-adjusted metric was requested.'
@@ -1552,6 +2166,18 @@ export class PaperPortfolio {
             totalSlippageMinorUnits: this.derived.totalSlippageMinorUnits,
             totalCostsMinorUnits:
                 this.derived.totalFeesMinorUnits + this.derived.totalTaxesMinorUnits,
+            totalDividendIncomeMinorUnits: this.derived.totalDividendIncomeMinorUnits,
+            totalInterestIncomeMinorUnits: 0,
+            totalIncomeMinorUnits: this.derived.totalDividendIncomeMinorUnits,
+            incomeEvents: this.getIncomeEvents(),
+            incomeByInstrument: this.derived.incomeByInstrument.map((row) =>
+                Object.freeze({ ...row }),
+            ),
+            cashMovements: this.getCashMovements(),
+            incomeYieldOnInitialCapital: this.derived.incomeYieldOnInitialCapital,
+            incomeYieldOnPortfolioValue: this.derived.incomeYieldOnPortfolioValue,
+            incomeYieldOnPortfolioValueUnavailableReason:
+                this.derived.incomeYieldOnPortfolioValueUnavailableReason,
             totalReturn:
                 (snapshot.portfolioValueMinorUnits - this.initialCapitalMinorUnits) /
                 this.initialCapitalMinorUnits,
@@ -1604,7 +2230,7 @@ export class PaperPortfolio {
                 paperNetCashMinorUnits: fill.paperNetCashMinorUnits,
             })),
             events: this.getEvents(),
-            limitations: [...PAPER_PORTFOLIO_LIMITATIONS],
+            limitations,
         };
     }
 }

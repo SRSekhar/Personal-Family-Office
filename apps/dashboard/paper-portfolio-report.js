@@ -7,6 +7,7 @@ const EVENT_KINDS = [
     'order-partially-filled',
     'order-rejected',
     'order-expired',
+    'dividend-credited',
 ];
 
 const escapeHtml = (value) =>
@@ -173,6 +174,30 @@ function validateEvent(event, index) {
     nullableInt(event.feesMinorUnits, label + ' fees', { minimum: 0 });
     nullableInt(event.taxMinorUnits, label + ' tax', { minimum: 0 });
     nullableInt(event.cashMinorUnitsAfter, label + ' cash after');
+    // Dividend-credited events carry the credited income; other
+    // kinds carry none. Fields absent from older reports read as null.
+    const incomeMinorUnits = event.incomeMinorUnits ?? null;
+    const incomeQuantityShares = event.incomeQuantityShares ?? null;
+    const incomeEventId = event.incomeEventId ?? null;
+    nullableInt(incomeMinorUnits, label + ' income', { minimum: 0 });
+    nullableInt(incomeQuantityShares, label + ' income shares', { minimum: 0 });
+    if (incomeEventId !== null && typeof incomeEventId !== 'string') {
+        throw new RangeError(label + ' income event id must be text or null.');
+    }
+    if (event.kind === 'dividend-credited') {
+        if (event.orderId !== null) {
+            throw new RangeError(label + ' is a dividend event but references an order.');
+        }
+        if (!incomeMinorUnits || !incomeQuantityShares || !incomeEventId) {
+            throw new RangeError(label + ' is a dividend event but carries no credited income.');
+        }
+    } else if (
+        incomeMinorUnits !== null ||
+        incomeQuantityShares !== null ||
+        incomeEventId !== null
+    ) {
+        throw new RangeError(label + ' is not a dividend event but carries income fields.');
+    }
 }
 
 /**
@@ -181,9 +206,11 @@ function validateEvent(event, index) {
  * inconsistent figures: portfolio value is cash plus holdings value,
  * unrealised P&L is the sum over positions, total costs are fees plus
  * taxes, and value minus initial capital equals realised plus
- * unrealised P&L less fees and taxes (integer paise). Every figure is
- * in integer paise (INR); no FX conversion, price lookup or estimate
- * is performed here.
+ * unrealised P&L less fees and taxes plus income (integer paise).
+ * Income fields added in cycle 4 default to zero / empty for reports
+ * produced before them, so older reports still validate. Every figure
+ * is in integer paise (INR); no FX conversion, price lookup or
+ * estimate is performed here.
  */
 export function validatePaperPortfolioReport(report) {
     if (
@@ -271,15 +298,84 @@ export function validatePaperPortfolioReport(report) {
     if (report.totalCostsMinorUnits !== report.totalFeesMinorUnits + report.totalTaxesMinorUnits) {
         throw new RangeError('Paper total costs must equal fees plus taxes.');
     }
+    // Income (cycle 4): dividend cash credited under the CORP-008
+    // opt-in, interest always zero. Fields absent from older reports
+    // read as zero / empty, so those reports still validate.
+    const totalDividendIncomeMinorUnits = report.totalDividendIncomeMinorUnits ?? 0;
+    const totalInterestIncomeMinorUnits = report.totalInterestIncomeMinorUnits ?? 0;
+    const totalIncomeMinorUnits = report.totalIncomeMinorUnits ?? 0;
+    finiteInt(totalDividendIncomeMinorUnits, 'Paper total dividend income', { minimum: 0 });
+    finiteInt(totalInterestIncomeMinorUnits, 'Paper total interest income', { minimum: 0 });
+    finiteInt(totalIncomeMinorUnits, 'Paper total income', { minimum: 0 });
+    if (totalIncomeMinorUnits !== totalDividendIncomeMinorUnits + totalInterestIncomeMinorUnits) {
+        throw new RangeError('Paper total income must equal dividend plus interest income.');
+    }
+    const incomeEvents = report.incomeEvents ?? [];
+    const incomeByInstrument = report.incomeByInstrument ?? [];
+    const cashMovements = report.cashMovements ?? [];
+    if (
+        !Array.isArray(incomeEvents) ||
+        !Array.isArray(incomeByInstrument) ||
+        !Array.isArray(cashMovements)
+    ) {
+        throw new RangeError(
+            'Paper income events, per-instrument income and cash movements must be arrays.',
+        );
+    }
+    const incomeTotal = incomeEvents.reduce((total, item) => {
+        if (!item || typeof item !== 'object') {
+            throw new RangeError('Paper income events must be objects.');
+        }
+        finiteInt(item.amountMinorUnits, 'Paper income amount', { minimum: 0 });
+        finiteInt(item.quantityShares, 'Paper income shares', { minimum: 0 });
+        finiteInt(item.amountPerShareMinorUnits, 'Paper income per share', { minimum: 0 });
+        if (item.amountMinorUnits !== item.quantityShares * item.amountPerShareMinorUnits) {
+            throw new RangeError(
+                'Paper income amount must equal shares held x dividend per share.',
+            );
+        }
+        return total + item.amountMinorUnits;
+    }, 0);
+    if (incomeTotal !== totalDividendIncomeMinorUnits) {
+        throw new RangeError('Paper income events must total the reported dividend income.');
+    }
+    const instrumentIncomeTotal = incomeByInstrument.reduce((total, item) => {
+        if (!item || typeof item !== 'object') {
+            throw new RangeError('Paper per-instrument income rows must be objects.');
+        }
+        finiteInt(item.totalIncomeMinorUnits, 'Paper per-instrument income', { minimum: 0 });
+        return total + item.totalIncomeMinorUnits;
+    }, 0);
+    if (instrumentIncomeTotal !== totalIncomeMinorUnits) {
+        throw new RangeError('Paper per-instrument income must total the reported income.');
+    }
+    // Cash ledger: the movements sum exactly to virtual cash, each
+    // carrying the running balance after it.
+    let runningCash = 0;
+    for (const item of cashMovements) {
+        if (!item || typeof item !== 'object') {
+            throw new RangeError('Paper cash movements must be objects.');
+        }
+        finiteInt(item.amountMinorUnits, 'Paper cash movement amount');
+        finiteInt(item.cashMinorUnitsAfter, 'Paper cash movement cash after', { minimum: 0 });
+        runningCash += item.amountMinorUnits;
+        if (item.cashMinorUnitsAfter !== runningCash) {
+            throw new RangeError('Paper cash movement cash after must equal the running cash sum.');
+        }
+    }
+    if (cashMovements.length > 0 && runningCash !== report.cashMinorUnits) {
+        throw new RangeError('Paper cash movements must sum to virtual cash.');
+    }
     if (
         report.portfolioValueMinorUnits - report.initialCapitalMinorUnits !==
         report.realizedPnlMinorUnits +
             report.unrealizedPnlMinorUnits -
             report.totalFeesMinorUnits -
-            report.totalTaxesMinorUnits
+            report.totalTaxesMinorUnits +
+            totalIncomeMinorUnits
     ) {
         throw new RangeError(
-            'Paper portfolio identity does not hold: value minus initial capital must equal realised plus unrealised P&L less fees and taxes.',
+            'Paper portfolio identity does not hold: value minus initial capital must equal realised plus unrealised P&L less fees and taxes plus income.',
         );
     }
     return report;
@@ -337,6 +433,12 @@ export function renderPaperPortfolioReportHtml(report, generatedAt = new Date().
     const data = validatePaperPortfolioReport(report);
     const generated = canonicalTimestamp(generatedAt, 'Report generation timestamp');
     const holdingsValue = data.positions.reduce((total, item) => total + item.valueMinorUnits, 0);
+    const totalDividendIncomeMinorUnits = data.totalDividendIncomeMinorUnits ?? 0;
+    const totalInterestIncomeMinorUnits = data.totalInterestIncomeMinorUnits ?? 0;
+    const totalIncomeMinorUnits = data.totalIncomeMinorUnits ?? 0;
+    const incomeEvents = data.incomeEvents ?? [];
+    const incomeByInstrument = data.incomeByInstrument ?? [];
+    const cashMovements = data.cashMovements ?? [];
     const metrics = [
         ['Paper account', data.paperAccountId],
         ['Cash (virtual)', money(data.cashMinorUnits)],
@@ -352,6 +454,18 @@ export function renderPaperPortfolioReportHtml(report, generatedAt = new Date().
         ['Taxes', money(data.totalTaxesMinorUnits)],
         ['Total costs (fees + taxes)', money(data.totalCostsMinorUnits)],
         ['Slippage (inside executed prices)', money(data.totalSlippageMinorUnits)],
+        ['Dividend income', money(totalDividendIncomeMinorUnits)],
+        ['Interest income', money(totalInterestIncomeMinorUnits)],
+        ['Total income', money(totalIncomeMinorUnits)],
+        ['Income yield on initial capital', percent(data.incomeYieldOnInitialCapital ?? 0)],
+        [
+            'Income yield on portfolio value',
+            data.incomeYieldOnPortfolioValue === null ||
+            data.incomeYieldOnPortfolioValue === undefined
+                ? 'Unavailable — ' +
+                  (data.incomeYieldOnPortfolioValueUnavailableReason ?? 'no reason recorded')
+                : percent(data.incomeYieldOnPortfolioValue),
+        ],
     ];
     const cards = metrics
         .map(
@@ -498,6 +612,75 @@ export function renderPaperPortfolioReportHtml(report, generatedAt = new Date().
     const limitations = data.limitations
         .map((item) => '<li>' + escapeHtml(item) + '</li>')
         .join('');
+    const incomeRows =
+        incomeEvents
+            .map(
+                (item) =>
+                    '<tr><td>' +
+                    escapeHtml(item.eventId) +
+                    '</td><td>' +
+                    escapeHtml(item.instrumentId) +
+                    '</td><td>' +
+                    escapeHtml(timestampLabel(item.effectiveAt)) +
+                    '</td><td>' +
+                    escapeHtml(timestampLabel(item.appliedAt)) +
+                    '</td><td class="numeric">' +
+                    escapeHtml(String(item.quantityShares)) +
+                    '</td><td class="numeric">' +
+                    escapeHtml(money(item.amountPerShareMinorUnits)) +
+                    '</td><td class="numeric">' +
+                    escapeHtml(money(item.amountMinorUnits)) +
+                    '</td><td class="numeric">' +
+                    escapeHtml(money(item.cashAfterMinorUnits)) +
+                    '</td></tr>',
+            )
+            .join('') || '<tr><td colspan="8">No dividend income was credited.</td></tr>';
+    const instrumentIncomeRows =
+        incomeByInstrument
+            .map(
+                (item) =>
+                    '<tr><td>' +
+                    escapeHtml(item.instrumentId) +
+                    '</td><td class="numeric">' +
+                    escapeHtml(money(item.dividendIncomeMinorUnits)) +
+                    '</td><td class="numeric">' +
+                    escapeHtml(money(item.interestIncomeMinorUnits)) +
+                    '</td><td class="numeric">' +
+                    escapeHtml(money(item.totalIncomeMinorUnits)) +
+                    '</td><td class="numeric">' +
+                    escapeHtml(
+                        item.dividendYieldOnCost === null || item.dividendYieldOnCost === undefined
+                            ? 'Unavailable — ' +
+                                  (item.dividendYieldOnCostUnavailableReason ??
+                                      'no reason recorded')
+                            : percent(item.dividendYieldOnCost),
+                    ) +
+                    '</td></tr>',
+            )
+            .join('') || '<tr><td colspan="5">No instrument received dividend income.</td></tr>';
+    const cashMovementRows =
+        cashMovements
+            .map(
+                (item) =>
+                    '<tr><td class="numeric">' +
+                    escapeHtml(String(item.sequence)) +
+                    '</td><td>' +
+                    escapeHtml(timestampLabel(item.at)) +
+                    '</td><td>' +
+                    escapeHtml(item.kind) +
+                    '</td><td>' +
+                    escapeHtml(item.orderId ?? item.incomeEventId ?? '—') +
+                    '</td><td>' +
+                    escapeHtml(item.instrumentId ?? '—') +
+                    '</td><td>' +
+                    escapeHtml(item.detail) +
+                    '</td><td class="numeric">' +
+                    escapeHtml(money(item.amountMinorUnits)) +
+                    '</td><td class="numeric">' +
+                    escapeHtml(money(item.cashMinorUnitsAfter)) +
+                    '</td></tr>',
+            )
+            .join('') || '<tr><td colspan="8">No cash movements recorded.</td></tr>';
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
         '<title>PFO OS — Paper portfolio report</title><style>' +
@@ -545,13 +728,21 @@ export function renderPaperPortfolioReportHtml(report, generatedAt = new Date().
         '<section><h2>Fills</h2><div class="table-wrap"><table><thead><tr><th>Order</th><th>Instrument</th><th>Side</th><th class="numeric">Filled</th><th>Executed</th><th class="numeric">Price</th><th class="numeric">Gross</th><th class="numeric">Fees</th><th class="numeric">Slippage</th><th class="numeric">Tax</th><th class="numeric">Net cash</th></tr></thead><tbody>' +
         fillRows +
         '</tbody></table></div></section>' +
+        '<section><h2>Income</h2><p class="muted">Dividend cash credited under the CORP-008 opt-in only; interest income is always zero because no interest-bearing cash balance is modelled. Yields are cumulative over the paper window, never annualised.</p><div class="table-wrap"><table><thead><tr><th>Event</th><th>Instrument</th><th>Effective</th><th>Applied</th><th class="numeric">Shares held</th><th class="numeric">Per share</th><th class="numeric">Amount credited</th><th class="numeric">Cash after</th></tr></thead><tbody>' +
+        incomeRows +
+        '</tbody></table></div><div class="table-wrap"><table><thead><tr><th>Instrument</th><th class="numeric">Dividend income</th><th class="numeric">Interest income</th><th class="numeric">Total income</th><th class="numeric">Dividend yield on cost</th></tr></thead><tbody>' +
+        instrumentIncomeRows +
+        '</tbody></table></div></section>' +
+        '<section><h2>Cash movements</h2><div class="table-wrap"><table><thead><tr><th class="numeric">#</th><th>At</th><th>Kind</th><th>Order / income event</th><th>Instrument</th><th>Detail</th><th class="numeric">Amount</th><th class="numeric">Cash after</th></tr></thead><tbody>' +
+        cashMovementRows +
+        '</tbody></table></div></section>' +
         '<section><h2>Event history</h2><div class="table-wrap"><table><thead><tr><th class="numeric">#</th><th>At</th><th>Kind</th><th>Order</th><th>Instrument</th><th>Detail</th><th class="numeric">Cash after</th></tr></thead><tbody>' +
         eventRows +
         '</tbody></table></div></section>' +
         '<section><h2>Limitations and disclosures</h2><ul>' +
         limitations +
         '</ul></section>' +
-        '<footer><strong>Methodology and limitations</strong><p>Cash, positions, realised and unrealised P&amp;L, fees, taxes and slippage come from the paper portfolio replay of the deterministic simulator: fills execute at the open of the next eligible trading session after each decision, with explicitly configured costs and taxes. Realised P&amp;L is gross of fees and taxes; fees and taxes are reported separately and reduce cash. Total return is portfolio value minus initial virtual capital, divided by initial virtual capital. XIRR is the simulator money-weighted return from the initial capital outflow and the final portfolio value; an unavailable XIRR stays unavailable. Drawdown is computed over the tax-adjusted per-decision paper valuation path.</p>' +
+        '<footer><strong>Methodology and limitations</strong><p>Cash, positions, realised and unrealised P&amp;L, fees, taxes and slippage come from the paper portfolio replay of the deterministic simulator: fills execute at the open of the next eligible trading session after each decision, with explicitly configured costs and taxes. Realised P&amp;L is gross of fees and taxes; fees and taxes are reported separately and reduce cash. Total return is portfolio value minus initial virtual capital, divided by initial virtual capital. Income is dividend cash credited under the CORP-008 opt-in only (holdings x the evidenced dividend per share at the first decision where the event is visible); interest income is always zero because no interest-bearing cash balance is modelled, and yields are cumulative over the paper window, never annualised. The cash movement ledger (initial capital, fills, dividend credits) sums exactly to virtual cash. XIRR is the simulator money-weighted return from the initial capital outflow and the final portfolio value; an unavailable XIRR stays unavailable. Drawdown is computed over the tax-adjusted per-decision paper valuation path.</p>' +
         '<p>No broker connection, live order, real market-data fetch, household-ledger read or write, FX conversion, corporate-action price adjustment, tax advice, risk score, recommendation or trading instruction is included. This standalone report contains no scripts, remote assets or network dependencies.</p></footer>' +
         '</main></body></html>'
     );
@@ -721,6 +912,66 @@ export function paperPortfolioReportToCsv(report) {
                 csvInt(item.grossMinorUnits),
                 csvInt(item.feesMinorUnits),
                 csvInt(item.taxMinorUnits),
+                '',
+                '',
+                csvInt(item.cashMinorUnitsAfter),
+                '',
+                '',
+                '',
+                '',
+                csvText(item.kind),
+                csvText(item.detail),
+            ].join(','),
+        );
+    }
+    const incomeEvents = data.incomeEvents ?? [];
+    for (const item of incomeEvents) {
+        rows.push(
+            [
+                csvText('Income'),
+                csvText(data.paperAccountId),
+                csvText(data.asOf),
+                csvText(item.eventId),
+                csvText(item.instrumentId),
+                csvText('dividend'),
+                csvInt(item.quantityShares),
+                '',
+                '',
+                csvText(item.appliedAt),
+                csvInt(item.amountPerShareMinorUnits),
+                csvInt(item.amountMinorUnits),
+                '',
+                '',
+                '',
+                '',
+                csvInt(item.cashAfterMinorUnits),
+                '',
+                '',
+                '',
+                '',
+                csvText('dividend-credited'),
+                csvText('Effective ' + item.effectiveAt),
+            ].join(','),
+        );
+    }
+    const cashMovements = data.cashMovements ?? [];
+    for (const item of cashMovements) {
+        rows.push(
+            [
+                csvText('CashMovement'),
+                csvText(data.paperAccountId),
+                csvText(data.asOf),
+                csvText(item.orderId ?? item.incomeEventId ?? ''),
+                csvText(item.instrumentId ?? ''),
+                '',
+                csvInt(item.sequence),
+                '',
+                '',
+                csvText(item.at),
+                '',
+                csvInt(item.amountMinorUnits),
+                '',
+                '',
                 '',
                 '',
                 csvInt(item.cashMinorUnitsAfter),
