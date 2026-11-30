@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import { Currency } from '@pfo/models';
-import type { BacktestBarObservation, BacktestDataset } from '../src/contracts.js';
+import type {
+    BacktestBarObservation,
+    BacktestDataset,
+    CorporateActionEvidence,
+} from '../src/contracts.js';
 import { createInstrumentMaster } from '../src/instrument-master.js';
 import type { InstrumentMasterEntry } from '../src/instrument-master.js';
 import type { ScreenInstrumentsInput } from '../src/research-screening.js';
@@ -342,6 +346,38 @@ describe('screening / research workflow', () => {
         ).toThrow(/datasets must be an array/i);
         expect(() => screenInstruments(screenInput({ asOf: 'not-a-timestamp' }))).toThrow(
             /asOf must be a canonical/i,
+        );
+    });
+
+    it('(9) an in-window split against the benchmark makes the benchmark unavailable, never a distorted return', () => {
+        // Cycle 4: the benchmark was validated without the supplied
+        // corporate-action evidence, so a split inside its window
+        // was never flagged as adjustment-ambiguity and a +10%
+        // benchmark return (with alphas against it) was reported
+        // from a price series the module itself calls
+        // non-comparable. The same evidence fails a candidate
+        // dataset's gate, so the benchmark must be held to it too.
+        const benchSplit: CorporateActionEvidence = {
+            id: 'evt-ca-bench',
+            eventId: 'ca-split-bench',
+            instrumentId: 'instrument-bench',
+            type: 'split',
+            effectiveAt: '2026-01-03T00:00:00.000Z',
+            availableAt: '2026-01-02T00:00:00.000Z',
+            recordedAt: '2026-01-02T00:00:00.000Z',
+            sourceKind: 'exchange',
+            sourceEvidenceId: 'synthetic-ca-evidence-bench',
+            factor: 2,
+        };
+        const report = screenInstruments(screenInput({ corporateActions: [benchSplit] }));
+        expect(report.included.map((item) => item.instrumentId)).toEqual(['instrument-1']);
+        expect(report.included[0]?.totalReturn).toBeCloseTo(0.2, 12);
+        expect(report.benchmark?.totalReturn).toBeNull();
+        expect(report.benchmark?.totalReturnUnavailableReason).toMatch(/fails dataset validation/i);
+        expect(report.benchmark?.totalReturnUnavailableReason).toMatch(/split/i);
+        expect(report.included[0]?.alphaVsBenchmark).toBeNull();
+        expect(report.included[0]?.alphaVsBenchmarkUnavailableReason).toMatch(
+            /benchmark total return is unavailable/i,
         );
     });
 });

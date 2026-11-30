@@ -27,7 +27,10 @@ import { validateHistoricalDataset } from './market-data-validation.js';
  * fails is EXCLUDED from the comparison and listed with its gate
  * findings — never silently dropped, never included with a warning
  * waved through, and never repaired. The benchmark dataset is
- * itself validated before it is used; an invalid benchmark makes
+ * itself validated before it is used, with the same supplied
+ * corporate-action evidence as the candidates (so an in-window
+ * split against its unadjusted prices, or a double-counted event,
+ * makes its return unavailable); an invalid benchmark makes
  * every alpha unavailable with its reason rather than guessed.
  *
  * Descriptive statistics only, from evidenced closes: for each
@@ -214,8 +217,19 @@ export function screenInstruments(input: ScreenInstrumentsInput): ScreeningRepor
         ) {
             unavailableReason = `Benchmark dataset ${benchmarkId} is outside the screening scope (NSE daily 1d OHLCV in INR only); no alpha is computed from it.`;
         } else {
+            // The benchmark is validated with the same supplied
+            // corporate-action evidence as the candidates: an
+            // in-window split against its unadjusted prices (or a
+            // double-counted event) makes the benchmark unavailable,
+            // exactly as it fails a candidate dataset's gate. Without
+            // the evidence the adjustment cross-check cannot run and
+            // a split-distorted benchmark return would be reported
+            // as if the series were one continuous price history.
             const benchmarkReport = validateHistoricalDataset(benchmarkDataset as BacktestDataset, {
                 asOf: checkedAt,
+                ...(input.corporateActions !== undefined
+                    ? { corporateActions: input.corporateActions }
+                    : {}),
             });
             if (!benchmarkReport.valid) {
                 unavailableReason = `Benchmark dataset ${benchmarkId} fails dataset validation (${benchmarkReport.defects
