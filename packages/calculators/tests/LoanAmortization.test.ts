@@ -95,6 +95,12 @@ describe('calculateLoanAmortization', () => {
 
     it('validates the loan, date, and schedule limit', () => {
         expect(() => calculateLoanAmortization({
+            // Intentional non-instance: this test verifies the runtime
+            // `instanceof Loan` guard rejects a plain object. The new
+            // `no-unsafe-class-instance-assignment` rule (typescript-eslint
+            // 8.73+) flags exactly this pattern, so it is suppressed here
+            // and nowhere else in the repo.
+            // eslint-disable-next-line @typescript-eslint/no-unsafe-class-instance-assignment
             loan: {} as Loan,
             firstPaymentDate: new Date('2026-01-01T00:00:00.000Z')
         })).toThrow('validated Loan');
