@@ -16,7 +16,19 @@ import {
     operatorAuthStatus,
     parseOperatorAuthConfig,
     resolveOperatorAuthConfig,
+    verifyOperatorToken,
 } from './operator-auth.mjs';
+import {
+    OPERATOR_SESSION_LOGIN_PATH,
+    OPERATOR_SESSION_LOGOUT_PATH,
+    OPERATOR_SESSION_PATH,
+    OPERATOR_SESSION_TTL_MS,
+    buildOperatorSessionCookie,
+    clearOperatorSessionCookie,
+    createOperatorSessionStore,
+    isSessionAuthorized,
+    parseOperatorSessionCookie,
+} from './operator-session.mjs';
 import {
     PAPER_PORTFOLIO_ACTION_BODY_LIMIT_BYTES,
     PAPER_PORTFOLIO_BODY_LIMIT_BYTES,
@@ -88,9 +100,9 @@ export function parsePort(value = process.env['PFO_DASHBOARD_PORT']) {
     return port;
 }
 
-function sendJson(response, status, value) {
+function sendJson(response, status, value, extraHeaders = {}) {
     const body = JSON.stringify(value);
-    response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body) });
+    response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body), ...extraHeaders });
     response.end(body);
 }
 
@@ -197,6 +209,11 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
     const operatorAuth = options.operatorAuth === undefined
         ? parseOperatorAuthConfig()
         : resolveOperatorAuthConfig(options.operatorAuth);
+    // Browser sessions for the operator-token gate (D-2): in-memory
+    // only, one store per server instance. `operatorSessionTtlMs` is a
+    // test hook; production servers use the 30-minute default.
+    const operatorSessionTtlMs = options.operatorSessionTtlMs ?? OPERATOR_SESSION_TTL_MS;
+    const operatorSessions = createOperatorSessionStore({ ttlMs: operatorSessionTtlMs });
     let backtestWorkspace = options.backtestWorkspace ?? null;
     const backtestBackupDirectory = options.backtestBackupDirectory ?? null;
     const runBacktest = options.runBacktest ?? null;
@@ -239,8 +256,79 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
             sendJson(response, 200, operatorAuthStatus(operatorAuth));
             return;
         }
+        // Browser session endpoints (D-2). They exist only while the
+        // operator-token gate is enabled: while the gate is off there
+        // is no login form and these paths answer 404, exactly like an
+        // unknown endpoint. Login verifies the operator token itself
+        // (no password, no second secret) with the same timing-safe
+        // compare as the bearer check and issues a short-lived random
+        // session id in an HttpOnly cookie; the token is never stored,
+        // logged or echoed. Every failed login — missing, malformed or
+        // wrong credential, unreadable body — receives the same
+        // generic 401 as the bearer gate, and sets no cookie.
+        if (pathname === OPERATOR_SESSION_LOGIN_PATH
+            || pathname === OPERATOR_SESSION_LOGOUT_PATH
+            || pathname === OPERATOR_SESSION_PATH) {
+            if (!operatorAuth.enabled) {
+                sendJson(response, 404, { error: 'Unknown local auth endpoint.' });
+                return;
+            }
+            if (!isSafeLocalApiRequest(request)) {
+                sendJson(response, 403, { error: 'Auth session accepts requests only from this local dashboard origin.' });
+                return;
+            }
+            if (pathname === OPERATOR_SESSION_LOGIN_PATH) {
+                if (request.method !== 'POST') {
+                    sendJson(response, 405, { error: 'Method not allowed.' });
+                    return;
+                }
+                let presented;
+                try {
+                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                        throw new Error('Login requires a JSON body.');
+                    }
+                    const body = await readJsonRequest(request, 4 * 1024);
+                    if (!body || typeof body !== 'object' || Array.isArray(body)
+                        || Object.keys(body).join(',') !== 'token' || typeof body.token !== 'string') {
+                        throw new Error('Login requires exactly one token field.');
+                    }
+                    presented = body.token;
+                } catch {
+                    sendJson(response, 401, { error: 'Operator authentication is required for this local API.' });
+                    return;
+                }
+                if (!verifyOperatorToken(presented, operatorAuth)) {
+                    sendJson(response, 401, { error: 'Operator authentication is required for this local API.' });
+                    return;
+                }
+                const session = operatorSessions.create();
+                sendJson(response, 200,
+                    { authenticated: true, expiresAt: new Date(session.expiresAt).toISOString() },
+                    { 'Set-Cookie': buildOperatorSessionCookie(session, operatorSessionTtlMs) });
+                return;
+            }
+            if (pathname === OPERATOR_SESSION_LOGOUT_PATH) {
+                if (request.method !== 'POST') {
+                    sendJson(response, 405, { error: 'Method not allowed.' });
+                    return;
+                }
+                operatorSessions.revoke(parseOperatorSessionCookie(request));
+                sendJson(response, 200, { authenticated: false }, { 'Set-Cookie': clearOperatorSessionCookie() });
+                return;
+            }
+            if (request.method !== 'GET') {
+                sendJson(response, 405, { error: 'Method not allowed.' });
+                return;
+            }
+            const expiresAt = operatorSessions.validate(parseOperatorSessionCookie(request));
+            sendJson(response, 200, {
+                authenticated: expiresAt !== null,
+                expiresAt: expiresAt === null ? null : new Date(expiresAt).toISOString(),
+            });
+            return;
+        }
         if (pathname.startsWith('/api/v1/')) {
-            if (operatorAuth.enabled && !isOperatorAuthorized(request, operatorAuth)) {
+            if (operatorAuth.enabled && !isOperatorAuthorized(request, operatorAuth) && !isSessionAuthorized(request, operatorSessions)) {
                 sendJson(response, 401, { error: 'Operator authentication is required for this local API.' });
                 return;
             }
@@ -618,7 +706,7 @@ export async function startDashboardServer(options = {}) {
         process.exitCode = 1;
     });
     server.listen(port, '127.0.0.1', () => {
-        output.write(`PFO dashboard: http://127.0.0.1:${port}/\nBacktesting dataset storage: ${backtestWorkspace ? 'enabled' : 'disabled'}\nOperator authentication: ${operatorAuth.enabled ? 'enabled (local API requires the operator token)' : 'disabled (loopback-only, no login)'}\nPress Ctrl+C to stop.\n`);
+        output.write(`PFO dashboard: http://127.0.0.1:${port}/\nBacktesting dataset storage: ${backtestWorkspace ? 'enabled' : 'disabled'}\nOperator authentication: ${operatorAuth.enabled ? 'enabled (local API requires the operator token; browser sign-in available, sessions last 30 minutes)' : 'disabled (loopback-only, no login)'}\nPress Ctrl+C to stop.\n`);
     });
 
     return server;

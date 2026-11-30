@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout } from 'node:timers/promises';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -910,5 +911,171 @@ describe('operator token gate for the local API', () => {
         const page = await fetch(`${origin}/`);
         expect(page.status).toBe(200);
         expect(await page.text()).toContain('Local PFO');
+    });
+});
+
+describe('operator browser session (D-2)', () => {
+    const TOKEN = 'operator-token-that-is-long-enough-0123456789';
+    const WRONG_TOKEN = 'a-different-operator-token-that-is-long-0123456789';
+
+    async function login(origin, token) {
+        const response = await fetch(`${origin}/api/v1/auth/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token }),
+        });
+        return { response, setCookie: response.headers.getSetCookie().join('; ') };
+    }
+
+    async function startGatedServer(options = {}) {
+        const root = await createRoot();
+        return startServer(root, {
+            databasePath: join(root, '..', 'operator-session-workspace.sqlite'),
+            operatorAuth: { enabled: true, token: TOKEN },
+            ...options,
+        });
+    }
+
+    it('signs the browser in with the operator token and authorizes the API with the session cookie', async () => {
+        const origin = await startGatedServer();
+
+        const before = await fetch(`${origin}/api/v1/auth/session`);
+        expect(before.status).toBe(200);
+        expect(await before.json()).toEqual({ authenticated: false, expiresAt: null });
+
+        const { response, setCookie } = await login(origin, TOKEN);
+        expect(response.status).toBe(200);
+        const loginBody = await response.json();
+        expect(loginBody.authenticated).toBe(true);
+        const expiresAt = Date.parse(loginBody.expiresAt);
+        expect(expiresAt - Date.now()).toBeGreaterThan(29 * 60 * 1000);
+        expect(expiresAt - Date.now()).toBeLessThanOrEqual(30 * 60 * 1000);
+        expect(setCookie).toMatch(/^pfo-operator-session=[A-Za-z0-9_-]{43}; HttpOnly; Path=\/; SameSite=Strict; Max-Age=1800$/u);
+        expect(setCookie).not.toContain('Secure');
+        expect(setCookie).not.toContain(TOKEN);
+
+        const cookie = setCookie.split(';')[0];
+        const authorized = await fetch(`${origin}/api/v1/database/status`, { headers: { Cookie: cookie } });
+        expect(authorized.status).toBe(200);
+        expect(await authorized.json()).toMatchObject({ database: 'SQLite', configured: true });
+
+        const session = await fetch(`${origin}/api/v1/auth/session`, { headers: { Cookie: cookie } });
+        expect(session.status).toBe(200);
+        expect(await session.json()).toEqual({ authenticated: true, expiresAt: loginBody.expiresAt });
+
+        const forged = await fetch(`${origin}/api/v1/database/status`, { headers: { Cookie: 'pfo-operator-session=' + 'c'.repeat(43) } });
+        expect(forged.status).toBe(401);
+        expect((await forged.json()).error).toBe('Operator authentication is required for this local API.');
+    });
+
+    it('rejects a wrong, missing or malformed login with the same generic 401 and no cookie', async () => {
+        const origin = await startGatedServer();
+        const generic = 'Operator authentication is required for this local API.';
+
+        const wrong = await login(origin, WRONG_TOKEN);
+        expect(wrong.response.status).toBe(401);
+        expect((await wrong.response.json()).error).toBe(generic);
+        expect(wrong.setCookie).toBe('');
+
+        for (const body of ['{}', '{"token":42}', '{"token":"' + TOKEN + '","extra":true}', '{"token":"short"}']) {
+            const malformed = await fetch(`${origin}/api/v1/auth/login`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body,
+            });
+            expect(malformed.status, body).toBe(401);
+            expect((await malformed.json()).error).toBe(generic);
+            expect(malformed.headers.getSetCookie()).toEqual([]);
+        }
+
+        const notJson = await fetch(`${origin}/api/v1/auth/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: 'this is not json',
+        });
+        expect(notJson.status).toBe(401);
+        expect((await notJson.json()).error).toBe(generic);
+
+        const wrongContentType = await fetch(`${origin}/api/v1/auth/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain' },
+            body: JSON.stringify({ token: TOKEN }),
+        });
+        expect(wrongContentType.status).toBe(401);
+
+        const getLogin = await fetch(`${origin}/api/v1/auth/login`);
+        expect(getLogin.status).toBe(405);
+
+        const crossOrigin = await fetch(`${origin}/api/v1/auth/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Origin: 'https://attacker.example' },
+            body: JSON.stringify({ token: TOKEN }),
+        });
+        expect(crossOrigin.status).toBe(403);
+    });
+
+    it('has no session endpoints while the gate is off', async () => {
+        const root = await createRoot();
+        const origin = await startServer(root, { databasePath: join(root, '..', 'operator-session-off.sqlite') });
+
+        for (const [path, method] of [['/api/v1/auth/login', 'POST'], ['/api/v1/auth/logout', 'POST'], ['/api/v1/auth/session', 'GET']]) {
+            const response = await fetch(`${origin}${path}`, {
+                method,
+                headers: { 'Content-Type': 'application/json' },
+                body: method === 'POST' ? JSON.stringify({ token: TOKEN }) : undefined,
+            });
+            expect(response.status, path).toBe(404);
+            expect((await response.json()).error).toBe('Unknown local auth endpoint.');
+        }
+    });
+
+    it('logs out, revoking the session server-side and clearing the cookie', async () => {
+        const origin = await startGatedServer();
+        const { response, setCookie } = await login(origin, TOKEN);
+        expect(response.status).toBe(200);
+        const cookie = setCookie.split(';')[0];
+
+        const before = await fetch(`${origin}/api/v1/database/status`, { headers: { Cookie: cookie } });
+        expect(before.status).toBe(200);
+
+        const logout = await fetch(`${origin}/api/v1/auth/logout`, { method: 'POST', headers: { Cookie: cookie } });
+        expect(logout.status).toBe(200);
+        expect(await logout.json()).toEqual({ authenticated: false });
+        expect(logout.headers.getSetCookie().join('; ')).toBe('pfo-operator-session=; HttpOnly; Path=/; SameSite=Strict; Max-Age=0');
+
+        const after = await fetch(`${origin}/api/v1/database/status`, { headers: { Cookie: cookie } });
+        expect(after.status).toBe(401);
+        const session = await fetch(`${origin}/api/v1/auth/session`, { headers: { Cookie: cookie } });
+        expect(await session.json()).toEqual({ authenticated: false, expiresAt: null });
+
+        // Logout is idempotent: it succeeds even with no session.
+        const again = await fetch(`${origin}/api/v1/auth/logout`, { method: 'POST' });
+        expect(again.status).toBe(200);
+        expect(await again.json()).toEqual({ authenticated: false });
+
+        const getLogout = await fetch(`${origin}/api/v1/auth/logout`);
+        expect(getLogout.status).toBe(405);
+        const postSession = await fetch(`${origin}/api/v1/auth/session`, { method: 'POST' });
+        expect(postSession.status).toBe(405);
+    });
+
+    it('rejects an expired session exactly like no session', async () => {
+        // A 1s TTL with a 1.3s wait: generous enough that the login
+        // round-trip on a slow machine cannot expire the session
+        // before the fresh check, short enough to prove expiry.
+        const origin = await startGatedServer({ operatorSessionTtlMs: 1000 });
+        const { response, setCookie } = await login(origin, TOKEN);
+        expect(response.status).toBe(200);
+        const cookie = setCookie.split(';')[0];
+
+        const fresh = await fetch(`${origin}/api/v1/database/status`, { headers: { Cookie: cookie } });
+        expect(fresh.status).toBe(200);
+
+        await setTimeout(1300);
+
+        const expired = await fetch(`${origin}/api/v1/database/status`, { headers: { Cookie: cookie } });
+        expect(expired.status).toBe(401);
+        const session = await fetch(`${origin}/api/v1/auth/session`, { headers: { Cookie: cookie } });
+        expect(await session.json()).toEqual({ authenticated: false, expiresAt: null });
     });
 });
