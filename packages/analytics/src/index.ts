@@ -14,7 +14,7 @@ export type {
     InvestmentLedgerAnalysisInput,
     InvestmentLedgerPosition,
     InvestmentValuationObservation,
-    InvestmentValuationSourceType
+    InvestmentValuationSourceType,
 } from './InvestmentLedgerAnalysis.js';
 export { analyzePortfolio } from './PortfolioAnalysis.js';
 export type { PortfolioAnalysis, PortfolioAnalysisInput } from './PortfolioAnalysis.js';
@@ -35,7 +35,7 @@ export type {
     CashFlowCategorySummary,
     CashFlowPeriodSummary,
     CashFlowTransaction,
-    CashFlowTransactionType
+    CashFlowTransactionType,
 } from './CashFlowAnalysis.js';
 
 export { analyzeGoalProgress } from './GoalProgressAnalysis.js';
@@ -45,11 +45,41 @@ export { analyzeInvestmentPerformance } from './InvestmentPerformanceAnalysis.js
 export type {
     InvestmentCashFlow,
     InvestmentPerformanceAnalysis,
-    InvestmentPerformanceInput
+    InvestmentPerformanceInput,
 } from './InvestmentPerformanceAnalysis.js';
+
+export {
+    analyzeFamilyWealth,
+    FAMILY_WEALTH_ANALYSIS_VERSION,
+    FAMILY_WEALTH_CASH_ASSET_CLASS,
+    FAMILY_WEALTH_CHANGE_SINCE_PRIOR_NOTE,
+    FAMILY_WEALTH_TOP_INSTRUMENT_COUNT,
+    FAMILY_WEALTH_TOTAL_RETURN_ON_COST_NOTE,
+    FAMILY_WEALTH_UNCLASSIFIED_ASSET_CLASS,
+    FAMILY_WEALTH_XIRR_UNAVAILABLE_REASON,
+} from './FamilyWealthAnalysis.js';
+export type {
+    FamilyWealthAccountResult,
+    FamilyWealthAllocation,
+    FamilyWealthAllocationRow,
+    FamilyWealthAnalysis,
+    FamilyWealthAnalysisInput,
+    FamilyWealthCashInput,
+    FamilyWealthChangeSincePrior,
+    FamilyWealthFamilyResult,
+    FamilyWealthHoldingInput,
+    FamilyWealthInstrumentConcentration,
+    FamilyWealthLiabilityInput,
+    FamilyWealthMemberResult,
+    FamilyWealthMetric,
+    FamilyWealthOwnershipSplit,
+    FamilyWealthPerformance,
+    FamilyWealthPriorSnapshot,
+    FamilyWealthSectorConcentration,
+} from './FamilyWealthAnalysis.js';
 
 export { mapPortfolioPositions } from './PortfolioPositionMapper.js';
 export type {
     PortfolioPositionSelection,
-    PortfolioPositionSource
+    PortfolioPositionSource,
 } from './PortfolioPositionMapper.js';

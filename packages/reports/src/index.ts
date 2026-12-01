@@ -8,35 +8,45 @@
  * ============================================================================
  */
 
+export { createPortfolioReport, renderPortfolioReportHtml } from './PortfolioReport.js';
+
 export {
-    createPortfolioReport,
-    renderPortfolioReportHtml
-} from './PortfolioReport.js';
+    createFamilyWealthReport,
+    renderFamilyWealthReportHtml,
+    validateFamilyWealthReport,
+} from './FamilyWealthReport.js';
+export type { FamilyWealthReportData, FamilyWealthReportInput } from './FamilyWealthReport.js';
 
 export type {
     PortfolioReportAllocation,
     PortfolioReportData,
-    PortfolioReportInput
+    PortfolioReportInput,
 } from './PortfolioReport.js';
 
 export { createFireScenarioReport, renderFireScenarioReportHtml } from './FireScenarioReport.js';
-export type { FireScenarioReportAssumptions, FireScenarioReportData, FireScenarioReportInput, FireScenarioReportResult, FireScenarioReportScenarioInput } from './FireScenarioReport.js';
+export type {
+    FireScenarioReportAssumptions,
+    FireScenarioReportData,
+    FireScenarioReportInput,
+    FireScenarioReportResult,
+    FireScenarioReportScenarioInput,
+} from './FireScenarioReport.js';
 
 export {
     createInvestmentLedgerDuplicateReport,
-    renderInvestmentLedgerDuplicateReportHtml
+    renderInvestmentLedgerDuplicateReportHtml,
 } from './InvestmentLedgerDuplicateReport.js';
 export type {
     InvestmentLedgerDuplicateReportData,
     InvestmentLedgerDuplicateReportGroup,
-    InvestmentLedgerDuplicateReportInput
+    InvestmentLedgerDuplicateReportInput,
 } from './InvestmentLedgerDuplicateReport.js';
 
 export {
     createInvestmentLedgerReconciliationReport,
     LEDGER_RECONCILIATION_FINDING_KINDS,
     renderInvestmentLedgerReconciliationReportHtml,
-    validateInvestmentLedgerReconciliationReport
+    validateInvestmentLedgerReconciliationReport,
 } from './InvestmentLedgerReconciliationReport.js';
 export type {
     ExpectedLedgerCash,
@@ -48,7 +58,7 @@ export type {
     LedgerReconciliationFindingKind,
     LedgerReconciliationHoldingComparison,
     LedgerReconciliationReportInput,
-    LedgerReconciliationStatus
+    LedgerReconciliationStatus,
 } from './InvestmentLedgerReconciliationReport.js';
 
 export {
@@ -62,13 +72,13 @@ export {
     planReconciliationChecks,
     renderLedgerReconciliationFindingsLogHtml,
     serializeLedgerReconciliationFindingsLog,
-    validateLedgerReconciliationFindingsLog
+    validateLedgerReconciliationFindingsLog,
 } from './LedgerReconciliationFindingsLog.js';
 export type {
     AppendReconciliationCheckOptions,
     LedgerReconciliationFindingsLog,
     LedgerReconciliationFindingsLogEntry,
-    LedgerReconciliationSchedule
+    LedgerReconciliationSchedule,
 } from './LedgerReconciliationFindingsLog.js';
 
 export {

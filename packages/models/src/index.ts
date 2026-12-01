@@ -48,5 +48,13 @@ export * from './goals/Goal.js';
 
 export * from './portfolio/Portfolio.js';
 
+export * from './family-wealth/OwnershipBasis.js';
+export * from './family-wealth/FamilyMember.js';
+export * from './family-wealth/FamilyInstitution.js';
+export * from './family-wealth/FamilyAccount.js';
+export * from './family-wealth/ManualAssetHolding.js';
+export * from './family-wealth/AccountOrderPolicy.js';
+export * from './family-wealth/FamilyWealthStore.js';
+
 export * from './snapshot/FinancialSnapshot.js';
 export * from './investments/InvestmentLedgerImportOutcomeCollection.js';
