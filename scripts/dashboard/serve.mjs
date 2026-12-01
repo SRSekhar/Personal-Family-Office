@@ -180,6 +180,16 @@ function decodeCanonicalBase64(value) {
     return bytes;
 }
 const BACKTEST_BACKUP_ID = /^backup-[0-9]{13}-[0-9a-f-]{36}$/u;
+// Managed-backup manifest versions the server lists as restore candidates.
+// This must stay in step with the library's supported range in
+// packages/backtesting/src/storage.ts (BACKUP_FORMAT_VERSION_MIN ..
+// BACKUP_FORMAT_VERSION, currently 1..3): the library writes the current
+// version and the server must accept every version the library can restore.
+// Listing used to require formatVersion === 1, so server-created backups
+// (v2, then v3) were created successfully but never listed or restorable.
+const BACKTEST_BACKUP_FORMAT = 'PFO-BACKTEST-BACKUP';
+const BACKTEST_BACKUP_FORMAT_VERSION_MIN = 1;
+const BACKTEST_BACKUP_FORMAT_VERSION_CURRENT = 3;
 async function listManagedBackups(directory) {
     if (!directory) return [];
     let entries;
@@ -193,7 +203,7 @@ async function listManagedBackups(directory) {
             const details = await stat(manifestPath);
             if (!details.isFile() || details.size > 16 * 1024 * 1024) continue;
             const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
-            if (manifest.format !== 'PFO-BACKTEST-BACKUP' || manifest.formatVersion !== 1 || typeof manifest.createdAt !== 'string' || !Array.isArray(manifest.datasetVersions) || !Array.isArray(manifest.artifacts)) continue;
+            if (manifest.format !== BACKTEST_BACKUP_FORMAT || !Number.isInteger(manifest.formatVersion) || manifest.formatVersion < BACKTEST_BACKUP_FORMAT_VERSION_MIN || manifest.formatVersion > BACKTEST_BACKUP_FORMAT_VERSION_CURRENT || typeof manifest.createdAt !== 'string' || !Array.isArray(manifest.datasetVersions) || !Array.isArray(manifest.artifacts)) continue;
             backups.push({ id: entry.name, createdAt: manifest.createdAt, datasetVersions: manifest.datasetVersions.length, artifacts: manifest.artifacts.length });
         } catch { /* Incomplete or malformed bundles are not offered as restore candidates. */ }
     }
