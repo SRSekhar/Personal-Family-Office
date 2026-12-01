@@ -340,9 +340,9 @@ try {
         if (!response.ok) return null;
         return response.json();
     }, baseUrl);
-    assert.ok(familyRecord, 'family record must be readable after setup');
-    const savingsAccount = familyRecord.accounts.find((account) => account.name === 'E2E Savings');
-    const amcAccount = familyRecord.accounts.find((account) => account.name === 'E2E AMC');
+    assert.ok(familyRecord?.record, 'family record payload must be readable after setup');
+    const savingsAccount = familyRecord.record.accounts.find((account) => account.name === 'E2E Savings');
+    const amcAccount = familyRecord.record.accounts.find((account) => account.name === 'E2E AMC');
     assert.ok(savingsAccount, 'family record must contain the E2E Savings account');
     assert.ok(amcAccount, 'family record must contain the E2E AMC account');
     const savingsId = savingsAccount.id;
@@ -516,11 +516,27 @@ try {
     await page.waitForFunction(
         () => /WORKSPACE/.test(globalThis.document.querySelector('#workspace-label')?.textContent ?? ''),
     );
+    if (!(await page.locator('#workspace-label').innerText()).includes('PRIVATE')) {
+        await page.locator('#switch-private-button').click();
+        await page.waitForFunction(
+            () => globalThis.document.querySelector('#workspace-label')?.textContent.includes('PRIVATE WORKSPACE'),
+        );
+    }
+    assert.match(await page.locator('#workspace-label').innerText(), /PRIVATE WORKSPACE/,
+        'portfolio snapshot must be built in the private workspace');
     await page.locator('#investment-portfolio-snapshot-as-of').fill('2026-11-30');
     await page.locator('#investment-portfolio-snapshot-build').click();
-    await page.waitForFunction(
-        (expected) => globalThis.document.querySelector('#investment-portfolio-snapshot-net-worth')?.textContent.includes(expected),
-        EXPECTED_SNAPSHOT_NET_WORTH,
+    await page.waitForFunction(() => {
+        const result = globalThis.document.querySelector('#investment-portfolio-snapshot-net-worth');
+        const error = globalThis.document.querySelector('#investment-portfolio-snapshot-error');
+        return result?.textContent.includes('Verified net worth:')
+            || (error && !error.hidden && error.textContent.trim().length > 0);
+    });
+    const snapshotError = await page.locator('#investment-portfolio-snapshot-error').textContent();
+    const snapshotNetWorth = await page.locator('#investment-portfolio-snapshot-net-worth').textContent();
+    assert.ok(
+        snapshotNetWorth.includes(EXPECTED_SNAPSHOT_NET_WORTH),
+        snapshotError?.trim() || `Expected verified net worth ${EXPECTED_SNAPSHOT_NET_WORTH}, received: ${snapshotNetWorth}`,
     );
     assert.match(await page.locator('#investment-portfolio-snapshot-source').innerText(), /server family record/);
     assert.match(await page.locator('#investment-portfolio-snapshot-excluded-rows').innerText(), /E2E test flat/);
