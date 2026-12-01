@@ -1,3 +1,164 @@
+## Mission 6 — Integration & Release board (2026-11-30, Agent 1)
+
+Starting state (verified 2026-11-30 ~22:35 IST, re-checked by the coordinator):
+main head `9ecb0d4ff56861b07d602de26c35dcaf0457d259` (merge of PR #495).
+Full suite **153 files / 1762 tests passed** on that head. **0 open PRs.**
+Local clone `~/workspace/pfo-os` is on `integration/cycle3-dashboard` at
+`0668cb95` — do not disturb it. Integration worktree:
+`~/workspace/pfo-os-m6-integration`, branch `mission/m6-integration`, off
+main `9ecb0d4f`. Work locally only — commit locally, do NOT push or open PRs;
+the Mission 6 coordinator integrates and merges.
+
+Standing authorization: Mission 6 autonomous authorization — no routine
+approvals; escalate only material financial assumptions, destructive
+operations, paid infrastructure, live trading, or irreversible changes. No
+live trades, no deletion of financial records, no destructive retention
+policies, no public exposure of sensitive services. NSE daily OHLCV 1d scope;
+no fabricated market data, no invented financial assumptions, no weakening
+tests, no hiding failing checks, no unnecessary dependencies. Integer-paise
+INR accounting, fail-closed. AI advisory only.
+
+### Workstreams
+
+| #   | Workstream                     | Agent / branch                     | PR                                 | Status                                                                 | Tests                                                                                                                                          | Dependencies / blockers                                                                                                                  |
+| --- | ------------------------------ | ---------------------------------- | ---------------------------------- | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Integration & Release          | Agent 1 / `mission/m6-integration` | — (local only; coordinator merges) | In progress — workflow fixes + diagnosis doc + board committed locally | Final verification full suite in this worktree: **153 files / 1762 tests passed** (flake from the baseline run did not recur — see note below) | F4 workflow-push block; runs 140–145 diagnosis (below)                                                                                   |
+| 2   | Database / Persistence         | `mission/m6-persistence`           | —                                  | Not yet reported                                                       | —                                                                                                                                              | Retention/licensing D1–D8 (Proposed, not approved) gates any store/save route, backup/restore bundling, restore activation               |
+| 3   | Portfolio                      | `mission/m6-portfolio`             | —                                  | Not yet reported                                                       | —                                                                                                                                              | Needs ledger cash-split + market-data gate interfaces stable                                                                             |
+| 4   | Ledger / Imports               | `mission/m6-ledger`                | —                                  | Not yet reported                                                       | —                                                                                                                                              | Findings-log surfacing is dashboard work, not ledger                                                                                     |
+| 5   | Dashboard                      | `mission/m6-dashboard`             | —                                  | Not yet reported                                                       | —                                                                                                                                              | Auth decisions D-1, D-3–D-6 open (gate off by default); no non-loopback access                                                           |
+| 6   | Market data / Research         | `mission/m6-marketdata`            | —                                  | Not yet reported                                                       | —                                                                                                                                              | Walk-forward stability threshold D1–D7 (Proposed, no numeric value); live AI provider/model/endpoint/cost open; NSE lot/tick values open |
+| 7   | Analytics / FIRE / Backtesting | `mission/m6-analytics`             | —                                  | Not yet reported                                                       | —                                                                                                                                              | Depends on market-data gate + portfolio reports; fractional-share permission + short-sale rules open                                     |
+| 8   | Security / Testing             | `mission/m6-security`              | —                                  | Not yet reported                                                       | —                                                                                                                                              | Regression-reviews all increments; fixes land as its own increment via the integration queue                                             |
+
+### Integration order (dependency order; follow cycle 3–4 precedent)
+
+Persistence → market-data → ledger → portfolio → analytics → dashboard →
+security regression review → integration/docs close-out. Security fixes that
+block another workstream merge first when identified. If a merge approval
+times out on an increment, leave that PR open and CI-green and move on to
+the next increment rather than stalling (cycle-4 coordinator fallback).
+Each increment rebases onto the then-current main before its final
+verification; the final verification (full suite + CI) is always on the
+exact PR head that gets merged.
+
+### File ownership / conflict-avoidance rules
+
+- **Integration only:** `.ai/CURRENT_SPRINT.md`, `.ai/HANDOFF.md`,
+  `.ai/PROJECT_STATE.md`, `.ai/BACKLOG.md`, `CHANGELOG.md`,
+  `.github/workflows/**`, `docs/operations/**`. Workstream agents do NOT
+  edit these — they report completion evidence to the coordinator, and
+  integration writes the docs. (This is the cycle-5 lesson: a push that
+  carried another increment's BACKLOG/CHANGELOG sections caused doc
+  collisions; each agent's docs live in its own report, not in shared files.)
+- **Persistence:** `packages/backtesting/src/` versioned stores, storage,
+  generation-manifest, `resolveBacktest*Paths`; retention/restore design docs.
+- **Market data:** `packages/market-data/**`;
+  `packages/backtesting/src/` validation, instrument-master, quality gate,
+  dataset-content-digest, walk-forward ranking.
+- **Ledger:** `packages/models/src/investments/**`,
+  `packages/reports/src/` reconciliation/findings-log.
+- **Portfolio:** `packages/backtesting/src/` consolidated-holdings,
+  paper-portfolio snapshot/reports; dashboard portfolio-overview,
+  consolidated-holdings, paper-portfolio views.
+- **Analytics:** `packages/analytics/**`, `packages/calculators/**`,
+  `packages/backtesting/src/` simulation, decision-time projection,
+  walk-forward evaluation.
+- **Dashboard:** `apps/dashboard/**`, `scripts/dashboard/**` (route modules
+  and views). `scripts/dashboard/serve.mjs` wiring conflicts go to
+  integration — dashboard agents keep route changes in their own module
+  files and flag the `serve.mjs` touch.
+- **Security:** review-only across all areas; a confirmed finding is fixed
+  in the security increment (or handed to the owning agent with a repro),
+  never by silently editing another agent's branch.
+- **No new dependencies** without coordinator approval.
+  `package.json` / `pnpm-lock.yaml` changes go through integration.
+- **No agent edits another agent's files.** Cross-scope needs are documented
+  as dependencies in the report, not fixed by reaching across the boundary.
+
+### CI / merge discipline
+
+- Every merge is based on the **exact tested commit**: full local suite +
+  CI green (CI, Secret Scan, Deploy where triggered) on the exact PR head
+  before merge; record the CI run IDs in the board. A rebase invalidates
+  the verification — re-run on the new head.
+- Merge commits (GitHub Flow, as in cycles 1–5), never squash, so the
+  delivered head is traceable. No merge on a stale head; no merge with
+  failing or skipped required checks.
+- **Branch protection: NOT verified and NOT claimed configured.** A check
+  from this environment on 2026-11-30 returned 401 "Requires
+  authentication" from the branch-protection API endpoint — it cannot be
+  read unauthenticated, and the GitHub MCP exposes no branch-protection
+  tool. Desired configuration for the owner/coordinator to apply with
+  authenticated access: protect `main` — require a pull request before
+  merging; require status checks `CI`, `Secret Scan`, `Deploy PFO OS
+Dashboard` to pass; require branches to be up to date before merging; do
+  not allow direct pushes or force-pushes to `main`; do not allow deletions.
+  Until that is confirmed in place, the discipline above (exact-head
+  verification + coordinator-only merges) is the enforced control.
+- Local test mechanics: rebuild `dist` first with
+  `tsc -b packages/backtesting packages/calculators packages/models packages/reports`
+  (no root `tsconfig.json` — do not run bare `tsc -b`; `pnpm build`
+  intermittently fails in this sandbox), then run
+  `./node_modules/.bin/vitest run` (symlink `node_modules` from
+  `~/workspace/pfo-os/node_modules` if needed; keep the symlink out of
+  commits). `pnpm` may not be on PATH in this sandbox.
+
+### Hourly parallel-agents runs 140–145 — diagnosed, partially fixed
+
+- **All 145 runs of `parallel-agents.yml` have failed (0 successes) since
+  run #1 (2026-10-25); runs 140–144 are not a new regression.** Step-level
+  API evidence (run #144, id `46346931532`): preflight `success` (~2 s),
+  checkout `success`, all three agent jobs `failure` at "Run isolated
+  engineering agent" after ~90–151 s; no `agent/pfo-hourly-*` branch ever
+  created. The scheduler is healthy (its runs complete `success`).
+- Actor/permission/OIDC/env gates in `claude-code-action` v1.0.290 were
+  each verified against the action's source and **pass** for this setup
+  (`allowed_bots` normalizes `[bot]`; write check is skipped for
+  `workflow_dispatch`; provided `github_token` skips OIDC; mixed
+  credentials are not rejected). Remaining cause class: Claude Code CLI
+  startup/auth — expired/revoked `CLAUDE_CODE_OAUTH_TOKEN`, invalid
+  `HCNSEC_API_KEY`, unreachable gateway, or retired model `kimi-k3`.
+  The exact error is only in the job logs, which require admin rights
+  (verified 403 "Must have admin rights to Repository") — **owner must
+  read the agent-step log in the GitHub UI** for run #145
+  (id `46377221060`) or the next run.
+- Full evidence + owner actions:
+  `docs/operations/parallel-agents-run-failure-diagnosis.md`.
+- **In-repo fixes on `mission/m6-integration` (local commit, NOT pushed —
+  workflow files need the owner-side push route, F4):** (1) Node.js 22 +
+  pnpm 11.25.0 setup steps (same SHAs/versions as `ci.yml`) added to the
+  agent jobs in `parallel-agents.yml` and `autonomous-development.yml` —
+  the runners never had pnpm, so every agent `pnpm` command would fail
+  even after auth is fixed; (2) a diagnostic-only gateway probe in the
+  `parallel-agents.yml` preflight (hcnsec mode only; records HTTP status +
+  model-listed flag, never fails the job, never prints secrets).
+
+### Other open blockers (carried from the 24h mission)
+
+- F4 workflow-action pinning: Muse GitHub App lacks `workflows` permission
+  (403); needs App permission grant or a repo-automation-token trial push.
+  Applies to the workflow fixes above as well.
+- Retention/licensing D1–D8 + restore activation: Proposed, not approved.
+- Authenticated-dashboard D-1, D-3–D-6 open (D-2 implemented; gate off by
+  default). Walk-forward stability threshold D1–D7: Proposed, no numeric
+  value. Live AI provider/model/endpoint/cost: open. NSE lot/tick values,
+  fractional-share permission, short-sale borrow/margin rules: open.
+
+### Full-suite flake observed in this worktree (2026-11-30, not a fix)
+
+- Baseline full run on `9ecb0d4f` (after `tsc -b` + prepare-calculators):
+  **1 failed / 1761 passed, 153 files** — the failure was
+  `apps/dashboard/tests/backtesting-run-report.test.js`, test "validates,
+  renders and exports a real simulator run with its exact figures". The
+  test is deterministic pure computation (no server, timers, or wall
+  clock), takes ~4 s alone (near Vitest's 5 s default test timeout), and
+  passes 7/7 in isolation — consistent with a load flake under the
+  153-worker parallel run (315 s on a 1.5-CPU sandbox). Not reproduced,
+  no test changed, no timeout loosened on a hypothesis; **final
+  verification re-run after the changes: 153 files / 1762 tests passed —
+  the flake did not recur**, consistent with a one-off load flake.
+
 ## Cycle 5 closeout (2026-11-30)
 
 - PRs #489–#494 merged into main (`353638cf`); full suite 153 files / 1762 tests passed (re-verified locally on the exact main head). Open PRs: 0. Mission starting main was `0ef67113`; cycle-5 starting main was `adeaffbc` (merge of #488).
