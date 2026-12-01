@@ -22,6 +22,8 @@ export * from './dataset-content-digest.js';
 export * from './market-data-validation.js';
 export * from './corporate-action-validation.js';
 export * from './instrument-master.js';
+export * from './nse-instrument-master.js';
+export * from './provider-bars-dataset.js';
 export * from './run-readiness-quality-gate.js';
 export * from './versioned-universe-calendar.js';
 export * from './versioned-universe-calendar-storage.js';

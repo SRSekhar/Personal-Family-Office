@@ -59,6 +59,10 @@ Before implementing a named provider, record and review:
 
 If any required contract is unavailable or ambiguous, do not implement that capability. No fake endpoints, payloads or provider-specific models are permitted.
 
+### Status update — 2026-11-30 (Mission 6, market data)
+
+The seven gates above were answered for one provider in `docs/architecture/IPM-06-PROVIDER-REVIEW-NSE-BHAVCOPY.md`: the NSE daily bhavcopy and securities list (public CSV files, no key, no cost). The provider is implemented and tested (`packages/market-data/src/nse-bhavcopy.ts`), with a transport seam, an explicit registry (no default), price-quality and freshness checks, and backtesting bridges for bars→dataset and securities-list→instrument-master. The review found a licensing restriction that gates activation: NSE's Terms of Use prohibit systematic/automated collection, redistribution without written permission, and use for virtual trading/simulation — so the provider performs no scheduled polling, is wired to no automatic workflow, and its use in the backtester needs owner decision D-M6-MD-1 (NSE written permission or a licensed vendor). BSE and intraday remain out of scope (D-M6-MD-2). Stooq, Yahoo Finance and the NSE JSON endpoints were evaluated and rejected, with reasons, in the same review.
+
 ## Delivery slices
 
 - IPM-06.1 — Define normalized contracts for all five independent capabilities, provenance, licensing, freshness, coverage, adjustment and point-in-time metadata.
