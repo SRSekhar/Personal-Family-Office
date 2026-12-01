@@ -14,20 +14,104 @@
 > #496–#504 merged, full suite 175 files / 2014 tests, workflows A–E verified
 > (A 11/11, B 21/21, C 20/20, D 17/17, E 21/21 after the #504 fix).
 
+## Mission 7 — Closed (2026-12-01)
+
+**PR #505 merged 2026-12-01 11:10:57Z by the owner (SRSekhar).** Merged as a
+single commit `6f36572c` "Mission 7: productionize Personal Family Office OS"
+(squash merge — sole parent `5a008a48`; the batch branch's own history is not
+on main). Main `5a008a48` → `6f36572c`; diff 191 files, +37,435/−297, zero
+`.github/workflows/` files in the merge; 0 open PRs at close.
+
+Final verification on merged main (~16:50 IST): full suite **225 files /
+2424 tests passed under IST**; product acceptance workflows A–I **13/13**;
+CI on the final head `1ad737a1` (run 2273) — all 26 job steps passed
+(Build, Secret Scan, Package success, Publish skipped). Handoff report:
+`~/workspace/goals/personal-family-office-os-development/files/mission-7-final-handoff.md`.
+
+Step-24 browser-smoke saga, for the record: the first failure was a
+`networkidle` timeout in the FIRE-planner smoke; the `networkidle` → `load`
+fix did **not** resolve it on re-run, disproving that theory. The real defect
+was the SQLite recovery check omitting two schema-v14 collections
+(`pfo-os.investment-statement-evidence.v1`,
+`pfo-os.family-registry.v1`), so family-registry data survived the clear and
+the app correctly showed no recovery prompt. Fixed in the smoke; CI green
+afterwards. Lesson carried forward: a jsdom/local reproduction passing does
+not prove a real-browser-only check, and a first theory must be re-tested,
+not assumed.
+
+**No genuine external integration is operational at Mission 7 close:** Kite
+fixture-only, Alpha Vantage framework-only, no licensed provider, no broker,
+AI local stub only. The mission's integration criterion is met only in the
+qualified sense — implementations complete up to the external
+permission/credential boundary, limitations demonstrated and documented.
+
+All 10 workstreams below are `Merged` via PR #505. Known gaps carried into
+Mission 8: ledger collections not persisted or backed up (templates, pending
+queue, reconciliation history); no dashboard view for the portfolio snapshot
+or account connections; no Agent 8 CHANGELOG entry (added 2026-12-01 by
+Mission 8 Agent H); 4 workflow files (F4 pinning, Playwright wiring, hourly
+fixes) never landed — owner-side route only.
+
+## Mission 8 — Live board
+
+> Owner: Sekhar. Starting main: `6f36572c` (verified 2026-12-01, 0 open PRs).
+> Scope: persistence completion, production readiness & release hardening.
+> Standing authorization as in Mission 7. Integration branch
+> `integration/m8-batch`; PR #506. Workflow files are NOT in the PR —
+> owner-side patch `~/workspace/m8-workflows.patch` only.
+
+| # | Workstream | Status | Branch | Evidence |
+|---|---|---|---|---|
+| A | Ledger persistence (v15) | Complete, integrated | `m8/ledger-persistence` c6151482 | Suite 229/2488 under IST on branch |
+| B | Backup / restore (v15 + bundle v4) | Complete, integrated | `m8/backup-restore` aebdf0cf | Suite 228/2492 under IST; 9-step acceptance all pass |
+| C | Dashboard views + E2E journey | Complete, integrated | `m8/dashboard` 1532d411 | Suite 230/2477 under IST; HTTP journey passes |
+| D | GitHub workflows (F4) | Complete, owner-side only | `m8/workflows` ae2a580c | Patch `~/workspace/m8-workflows.patch` (383 lines, applies cleanly); 4 workflow files NOT in PR #506; journey networkidle fix + route doc ARE in PR #506 |
+| E | Investment data consistency | Complete, integrated | `m8/consistency` da9d849d | Suite 227/2435 under IST; fixed real ×100 snapshot unit bug |
+| F | Integration readiness | Complete, integrated | `m8/integrations` 2d57d6f9 | Suite 228/2459 under IST; `GET /api/v1/integrations/status` |
+| G | Security & reliability | Complete, integrated | `m8/security` 6afdb768 | Suite 226/2439 under IST; re-checks done at integration |
+| H | Docs & tech debt | In progress | `m8/docs-debt` | This board, Mission 7 CHANGELOG entries, BACKLOG, dead-code review |
+
+**Integration (coordinator):** merged A, B, C, E, F, G (+ D's non-workflow
+files) onto `integration/m8-batch`; remote head `dae66576` on `m8/batch`;
+93 files, +15,199/−353; full suite **242 files / 2634 tests passed under
+IST**, A–I 13/13, tsc/ESLint clean, HTTP journey passes. Money-units conflict
+resolved in favour of E (C's snapshot adapter double-converted; fix
+`1e706c09`). One CI failure fixed on the branch: bare `@pfo/*` imports
+outside vitest alias scope (fix `7a41cf56`).
+
+**Current status (2026-12-01 ~19:28 IST): PR #506 MERGED by the owner.**
+Merge commit `90289f66` (main `6f36572c` → `90289f66`), final PR head
+`22628be7` (incl. the one-line FIRE locator fix). Final verification on
+merged main: full suite **242 files / 2634 tests passed under IST**, A–I
+13/13, tsc clean, HTTP journey passes. CI on merged main: Deploy ✓, Secret
+Scan ✓, CI **failure at step 24 "Verify FIRE planner in a real browser"**
+(run 46662112615, ~29 s — the locator fix got past line 693; a later
+assertion fails). Step 24 is now a main-branch follow-up, not a merge
+blocker; a diagnosis agent is extending the jsdom walk past smoke line 794.
+Agent H docs land as a follow-up PR from merged main.
+
+**Open owner decisions (unchanged from the Mission 7 register, plus one):**
+sub-paise rounding policy (new — snapshot fails closed on fractional paise);
+corporate-action storage/UI; NSE permission / licensed vendor (D-M6-MD-1);
+Kite credentials (D-M7-AC-1); licensed market-data provider; GitHub App
+`workflows` permission for F4; retention/restore activation; auth; walk-forward
+thresholds; lot/tick rules; fractional shares; short-sale assumptions; AI
+provider/cost; broker credentials.
+
 ## Workstreams
 
 | # | Workstream | Owner | Status | Depends on | Branch / PR | Test evidence |
 |---|---|---|---|---|---|---|
-| 1 | Product architecture & integration lead | Agent 1 | In progress | — | `m7/architecture` / — | Acceptance suite 13/13 (workflows A–I); full suite 176 files / 2027 tests on branch |
-| 2 | Real-world financial account integrations | Agent 2 | Launched | 1 (contracts), 5 (ledger) | — | — |
-| 3 | Licensed market-data platform | Agent 3 | Launched | 1 (contracts), 9 (licensing gate) | — | — |
-| 4 | Complete investment portfolio management | Agent 4 | Launched | 1 (contracts), 2 (accounts) | — | — |
-| 5 | Complete financial ledger & reconciliation | Agent 5 | Launched | 1 (contracts) | — | — |
-| 6 | Financial dashboard & UX + browser E2E | Agent 6 | Launched | 1 (contracts), 4, 5, 7 | — | — |
-| 7 | FIRE, financial planning & decision support | Agent 7 | Launched | 1 (contracts), 4 | — | — |
-| 8 | Investment research & AI architecture | Agent 8 | Launched | 1 (contracts), 3 (market data) | — | — |
-| 9 | Paper portfolio & backtesting | Agent 9 | Launched | 1 (contracts), 3 (licensing) | — | — |
-| 10 | Security, reliability, release & operations | Agent 10 | Launched | 1 (contracts), all | — | — |
+| 1 | Product architecture & integration lead | Agent 1 | Merged | — | `m7/architecture` / #505 | Acceptance suite 13/13 (workflows A–I); full suite 176 files / 2027 tests on branch |
+| 2 | Real-world financial account integrations | Agent 2 | Merged | 1 (contracts), 5 (ledger) | `m7/account-integrations` / #505 | 71 new tests; full suite 183/2085 on branch (1 known contention flake, 7/7 standalone) |
+| 3 | Licensed market-data platform | Agent 3 | Merged | 1 (contracts), 9 (licensing gate) | `m7/marketdata-platform` / #505 | 34 new tests; full suite 179/2048 on branch (2 known contention flakes, 7/7 standalone) |
+| 4 | Complete investment portfolio management | Agent 4 | Merged | 1 (contracts), 2 (accounts) | `m7/portfolio` / #505 | 29 new tests; full suite 179/2043 on branch |
+| 5 | Complete financial ledger & reconciliation | Agent 5 | Merged | 1 (contracts) | `m7/ledger` / #505 | 58 new tests; full suite 182/2072 on branch |
+| 6 | Financial dashboard & UX + browser E2E | Agent 6 | Merged | 1 (contracts), 4, 5, 7 | `m7/dashboard` / #505 | 19 product areas with coherent UI; HTTP journey passed locally |
+| 7 | FIRE, financial planning & decision support | Agent 7 | Merged | 1 (contracts), 4 | `m7/fire-planning` / #505 | 40 new tests; full suite 179/2054 on branch |
+| 8 | Investment research & AI architecture | Agent 8 | Merged | 1 (contracts), 3 (market data) | `m7/research-ai` / #505 | `@pfo/ai` stub end-to-end; research metrics/provenance/thesis |
+| 9 | Paper portfolio & backtesting | Agent 9 | Merged | 1 (contracts), 3 (licensing) | `m7/backtesting` / #505 | 45 new tests; full suite 179/2059 on branch |
+| 10 | Security, reliability, release & operations | Agent 10 | Merged | 1 (contracts), all | `m7/security-ops` / #505 | Health/ready endpoints, audit log, backup verification |
 
 Status values: `Launched` (agent running, nothing landed) · `In progress` ·
 `In review` (PR open, CI pending) · `Merged` (PR merged, CI green on head) ·
@@ -117,6 +201,27 @@ Recorded in `docs/architecture/mission7-architecture-map.md` and
 | D-M7-10 | Short-sale borrow / margin rules | Order policy | Shorts rejected, no opt-in | Borrow/margin rules |
 | D-M7-11 | AI provider / model / operating cost | Research & advisory | Provider abstraction, no paid activation | Approve provider + budget |
 | D-M7-12 | Broker credentials / read-only API access | Account sync | Connector framework + contract tests only | Credentials or approved sandbox |
+
+- 2026-12-01 ~16:50 IST — **Mission 7 closed.** PR #505 merged by the
+  owner; main `5a008a48` → `6f36572c` (single commit, squash merge). Final
+  verification on merged main: full suite 225 files / 2424 tests passed under
+  IST, acceptance A–I 13/13, CI run 2273 all 26 steps passed. All 10
+  workstreams Merged. No genuine external integration operational (Kite
+  fixture-only, Alpha Vantage framework-only, AI stub only). Handoff report
+  delivered; see "Mission 7 — Closed" above.
+- 2026-12-01 ~18:51 IST — **Mission 8 integration done, PR #506 open.**
+  Branches A–G integrated onto `integration/m8-batch`, remote head `dae66576`,
+  93 files +15,199/−353, full suite 242/2634 under IST, A–I 13/13. CI red on
+  step 24 "Verify FIRE planner in a real browser" (run 46652213938); blocked
+  on the owner reading the failing line from the admin-only job log. See
+  "Mission 8 — Live board" above. Agent H (docs/debt) in progress on
+  `m8/docs-debt`.
+- 2026-12-01 ~19:28 IST — **PR #506 MERGED by the owner (merge commit
+  `90289f66`, main `6f36572c` → `90289f66`).** Final verification on merged
+  main: full suite 242/2634 under IST, HTTP journey passes, tsc clean. CI on
+  merged main: Deploy ✓, Secret Scan ✓, CI step 24 still failing (run
+  46662112615) — open follow-up. Agent H docs land as a follow-up PR from
+  merged main.
 
 ## Update log
 
