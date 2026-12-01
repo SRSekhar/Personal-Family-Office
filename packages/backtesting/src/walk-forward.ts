@@ -220,6 +220,9 @@ export interface WalkForwardWindowMetrics {
     readonly maxDrawdownUnavailableReason: string | null;
     readonly xirr: number | null;
     readonly xirrUnavailableReason: string | null;
+    /** CAGR carried through from the window run (Mission 7). */
+    readonly cagr: number | null;
+    readonly cagrUnavailableReason: string | null;
 }
 
 export interface WalkForwardWindowResult {
@@ -266,6 +269,7 @@ export interface WalkForwardKindAggregate {
     readonly totalReturn: WalkForwardMetricSummary;
     readonly maxDrawdown: WalkForwardMetricSummary;
     readonly xirr: WalkForwardMetricSummary;
+    readonly cagr: WalkForwardMetricSummary;
 }
 
 export interface WalkForwardParameterStability {
@@ -592,10 +596,11 @@ function validateEvaluationInput(input: WalkForwardEvaluationInput): void {
         if (
             ranking.metric !== 'totalReturn' &&
             ranking.metric !== 'maxDrawdown' &&
-            ranking.metric !== 'xirr'
+            ranking.metric !== 'xirr' &&
+            ranking.metric !== 'cagr'
         ) {
             throw new RangeError(
-                'Walk-forward ranking metric must be one of totalReturn, maxDrawdown or xirr; no metric is defaulted.',
+                'Walk-forward ranking metric must be one of totalReturn, maxDrawdown, xirr or cagr; no metric is defaulted.',
             );
         }
         if (ranking.direction !== 'higher-is-better' && ranking.direction !== 'lower-is-better') {
@@ -721,7 +726,9 @@ export function runWalkForwardEvaluation(input: WalkForwardEvaluationInput): Wal
                 maxDrawdown: run.metrics.maxDrawdown,
                 maxDrawdownUnavailableReason: run.metrics.maxDrawdownUnavailableReason,
                 xirr: run.metrics.xirr,
-                xirrUnavailableReason: run.metrics.xirrUnavailableReason
+                xirrUnavailableReason: run.metrics.xirrUnavailableReason,
+                cagr: run.metrics.cagr,
+                cagrUnavailableReason: run.metrics.cagrUnavailableReason
             },
             corporateActionAdjustments: { ...run.corporateActionAdjustments },
             corporateActionAdjustmentsApplied: [...run.corporateActionAdjustmentsApplied],
@@ -739,7 +746,8 @@ export function runWalkForwardEvaluation(input: WalkForwardEvaluationInput): Wal
                 windowCount: kindResults.length,
                 totalReturn: summarizeMetric(kindResults.map((result) => result.metrics.totalReturn), 'window'),
                 maxDrawdown: summarizeMetric(kindResults.map((result) => result.metrics.maxDrawdown), 'window'),
-                xirr: summarizeMetric(kindResults.map((result) => result.metrics.xirr), 'window')
+                xirr: summarizeMetric(kindResults.map((result) => result.metrics.xirr), 'window'),
+                cagr: summarizeMetric(kindResults.map((result) => result.metrics.cagr), 'window')
             };
         })
     ));

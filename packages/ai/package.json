@@ -1,0 +1,31 @@
+{
+    "description": "Provider-neutral AI assistance layer: provider abstraction, model configuration, cost and usage tracking, redacting request logging, timeouts and retries, health checks, user-controlled enablement and fallback.",
+    "devDependencies": {
+        "typescript": "^6.0.3"
+    },
+    "exports": {
+        ".": {
+            "import": "./dist/index.js",
+            "types": "./dist/index.d.ts"
+        }
+    },
+    "files": [
+        "dist"
+    ],
+    "main": "./dist/index.js",
+    "name": "@pfo/ai",
+    "private": true,
+    "scripts": {
+        "build": "tsc -b",
+        "clean": "rimraf dist",
+        "format": "prettier src --write",
+        "lint": "eslint src",
+        "test": "vitest run",
+        "test:watch": "vitest",
+        "typecheck": "tsc -p tsconfig.json --noEmit",
+        "watch": "tsc -b --watch"
+    },
+    "type": "module",
+    "types": "./dist/index.d.ts",
+    "version": "0.1.0"
+}

@@ -1,0 +1,306 @@
+/**
+ * Mission 7 HTTP-level product journey (no browser required).
+ *
+ * Exercises the same server paths the browser journey in
+ * `e2e-product-journey.mjs` drives through the UI, using plain HTTP
+ * against a loopback-only server with temporary storage:
+ *
+ *   1. The dashboard page serves and contains the new product areas
+ *      (family setup, asset-class views, audit & backup).
+ *   2. Family-wealth record: 404 before save, save, read-back,
+ *      invalid member reference refused (400, stored record intact),
+ *      stale expectedUpdatedAt refused (409), and the record survives
+ *      a server restart on the same database.
+ *   3. Workspace: 404 before save, schema-v13 save, read-back,
+ *      stale save refused (409), database status + integrity, and a
+ *      verified online backup.
+ *   4. Backtesting: dataset import (201), dataset list, integrity,
+ *      managed backup create + list, managed restore (201), unknown
+ *      restore id refused (404).
+ *   5. Operator auth: gate off (status disabled, login 404) and gate
+ *      on (workspace 401 unauthenticated, wrong token 401, right token
+ *      signs in with a session cookie, session + workspace work,
+ *      logout ends the session).
+ *
+ * No real household data is used: the family record, workspace
+ * records and backtest dataset are synthetic fixtures (the backtest
+ * CSV is the canonical two-bar fixture also used by serve.test.mjs).
+ * The operator token is a synthetic test-only value generated for
+ * this run; it is never written to the repository.
+ *
+ * Client-side-only journeys (FIRE planner calculation, CSV import
+ * through the file input, the add-record dialog, localStorage ledger
+ * views) cannot be exercised over HTTP; they are covered by the
+ * browser journey in CI.
+ */
+import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
+/* global fetch */
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import process from 'node:process';
+import { once } from 'node:events';
+import { createDashboardServer } from './serve.mjs';
+import { BacktestDatasetWorkspace } from '../../packages/backtesting/dist/index.js';
+
+const OPERATOR_TOKEN = 'e2e-http-journey-' + 'x'.repeat(32);
+
+const FAMILY_RECORD = {
+    format: 'pfo-family-wealth-record-v1', version: 1, recordId: 'http-journey-family-1',
+    recordedAt: '2026-12-01T00:00:00.000Z', asOf: '2026-11-30T00:00:00.000Z', currency: 'INR',
+    members: [{ id: 'member-self', name: 'HTTP Self', relationship: 'self' }],
+    institutions: [{ id: 'inst-synthetic', name: 'Synthetic Bank', kind: 'bank' }],
+    accounts: [{
+        id: 'acct-savings', name: 'HTTP savings', memberId: 'member-self', institutionId: 'inst-synthetic',
+        type: 'Other', currency: 'INR', ownershipBasis: 'actual', fractionalSharesAllowed: false,
+    }],
+    manualHoldings: [{
+        id: 'holding-flat', memberId: 'member-self', accountId: 'acct-savings', assetClass: 'Real estate',
+        description: 'HTTP test flat', valueMinorUnits: 500000000, ownershipBasis: 'actual',
+        valuationBasis: 'verified', valuationSource: 'Synthetic test deed',
+        asOf: '2026-11-30T00:00:00.000Z', recordedAt: '2026-12-01T00:00:00.000Z',
+    }],
+};
+
+const WORKSPACE_PAYLOAD = {
+    schemaVersion: 13, currency: 'INR', exportedAt: '2026-11-30T00:00:00.000Z',
+    records: [{ id: 'http-record-1', name: 'HTTP savings', category: 'Cash', type: 'asset', value: 250000 }],
+    goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [], investmentAccounts: [],
+    investmentInstruments: [], investmentTransactions: [], investmentValuations: [], investmentCashAccounts: [],
+    investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [],
+    investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [],
+    investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [],
+    investmentStatementEvidence: [],
+};
+
+const BACKTEST_CSV = [
+    '#PFO-BACKTEST-DATASET,1,OHLCV',
+    'startAt,endAt,open,high,low,close,volume,availableAt,recordedAt,providerInstrumentId',
+    '2026-01-01T00:00:00.000Z,2026-01-01T10:00:00.000Z,100,110,95,105,1000,2026-01-01T10:05:00.000Z,2026-01-01T11:00:00.000Z,SYN-1',
+    '2026-01-02T00:00:00.000Z,2026-01-02T10:00:00.000Z,110,120,108,115,1200,2026-01-02T10:05:00.000Z,2026-01-02T11:00:00.000Z,SYN-1',
+].join('\r\n') + '\r\n';
+
+const BACKTEST_METADATA = {
+    id: 'http-journey-fixture', version: 1,
+    instrument: { instrumentId: 'instrument-1', name: 'Synthetic HTTP instrument', currency: 'INR', symbol: 'SYN', exchange: 'NSE' },
+    interval: '1d', adjustmentBasis: 'unadjusted', marketTimeZone: 'Asia/Kolkata',
+    source: {
+        kind: 'user-supplied', name: 'Synthetic fixture', licenseName: 'Synthetic fixture terms',
+        licenseStatus: 'reviewed', attributionText: 'Synthetic test data; not live market data.',
+        retrievedAt: '2026-01-01T00:00:00.000Z', licenseReviewedAt: '2026-01-01T00:00:00.000Z',
+        pointInTimeStatus: 'per-observation',
+    },
+    recordedAt: '2026-01-03T12:00:00.000Z',
+    coverage: {
+        startAt: '2025-12-31T00:00:00.000Z', endAt: '2026-01-02T23:59:59.000Z', status: 'complete',
+        expectedBarEndAt: ['2026-01-01T10:00:00.000Z', '2026-01-02T10:00:00.000Z'],
+    },
+};
+
+let server;
+let temporaryDirectory;
+let backtestWorkspace;
+let backtestOptions;
+
+/**
+ * The safe managed restore, mirroring startDashboardServer: a backup
+ * is restored into a fresh generation directory (never over the live
+ * store) and integrity-checked before the server reports success.
+ */
+function makeRestoreBacktestBackup(storageRoot, backupDirectory) {
+    return async (backupId) => {
+        const generationId = randomUUID();
+        const catalogPath = join(storageRoot, 'backtesting-catalog-restores', generationId, 'catalog.sqlite');
+        const artifactDirectory = join(storageRoot, 'backtesting-artifact-restores', generationId);
+        const restored = await BacktestDatasetWorkspace.restoreBackup(join(backupDirectory, backupId), {
+            env: { ...process.env, PFO_BACKTEST_CATALOG_PATH: catalogPath, PFO_BACKTEST_ARTIFACT_DIRECTORY: artifactDirectory },
+        });
+        try {
+            const integrity = await restored.checkIntegrity();
+            if (!integrity.ok) throw new Error('Restored candidate failed its final integrity check.');
+        } finally { restored.close(); }
+        const quotePowerShell = (value) => "'" + value.replaceAll("'", "''") + "'";
+        const quoteBash = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
+        return {
+            backupId, catalogPath, artifactDirectory, verified: true,
+            powershell: '$env:PFO_BACKTEST_CATALOG_PATH = ' + quotePowerShell(catalogPath) + '; $env:PFO_BACKTEST_ARTIFACT_DIRECTORY = ' + quotePowerShell(artifactDirectory) + '; $env:PFO_BACKTEST_BACKUP_DIRECTORY = ' + quotePowerShell(backupDirectory) + '; $env:PFO_BACKTESTING_ENABLED = "true"; pnpm dashboard:serve',
+            bash: 'export PFO_BACKTEST_CATALOG_PATH=' + quoteBash(catalogPath) + ' PFO_BACKTEST_ARTIFACT_DIRECTORY=' + quoteBash(artifactDirectory) + ' PFO_BACKTEST_BACKUP_DIRECTORY=' + quoteBash(backupDirectory) + ' PFO_BACKTESTING_ENABLED=true && pnpm dashboard:serve',
+        };
+    };
+}
+
+async function startServer(databasePath, options = {}) {
+    server = createDashboardServer(undefined, { databasePath, ...options });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    return 'http://127.0.0.1:' + address.port + '/';
+}
+
+async function stopServer() {
+    if (!server) return;
+    await new Promise((resolve) => server.close(() => resolve()));
+    server = null;
+}
+
+async function call(origin, path, init = {}) {
+    const response = await fetch(origin + path, init);
+    const text = await response.text();
+    let body = null;
+    try { body = JSON.parse(text); } catch { /* HTML or plain-text body */ }
+    return { status: response.status, headers: response.headers, body, text };
+}
+
+function jsonBody(value) {
+    return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(value) };
+}
+
+try {
+    temporaryDirectory = await mkdtemp(join(tmpdir(), 'pfo-e2e-http-'));
+    const databasePath = join(temporaryDirectory, 'pfo-os.sqlite');
+    const storageRoot = join(temporaryDirectory, 'backtesting');
+    backtestWorkspace = BacktestDatasetWorkspace.open({
+        env: {
+            PFO_BACKTEST_CATALOG_PATH: join(storageRoot, 'catalog', 'catalog.sqlite'),
+            PFO_BACKTEST_ARTIFACT_DIRECTORY: join(storageRoot, 'artifacts'),
+        },
+        repositoryRoot: process.cwd(),
+    });
+    const backupDirectory = join(storageRoot, 'managed-backups');
+    backtestOptions = {
+        backtestWorkspace,
+        backtestBackupDirectory: backupDirectory,
+        restoreBacktestBackup: makeRestoreBacktestBackup(storageRoot, backupDirectory),
+    };
+    let origin = await startServer(databasePath, backtestOptions);
+
+    // 1. The dashboard page serves with the new product areas.
+    const page = await call(origin, '');
+    assert.equal(page.status, 200);
+    for (const section of ['id="family-setup"', 'id="asset-class-mutual-funds"', 'id="asset-class-indian-equities"',
+        'id="asset-class-fixed-income-retirement"', 'id="asset-class-real-estate"', 'id="audit-backup"']) {
+        assert.ok(page.text.includes(section), 'dashboard page must contain ' + section);
+    }
+    assert.ok(!page.text.includes('<script src="e2e-'), 'dashboard page must not reference test scripts');
+
+    // 2. Family-wealth record round-trip with fail-closed guards.
+    assert.equal((await call(origin, 'api/v1/family-wealth')).status, 404);
+    const familySave = await call(origin, 'api/v1/family-wealth',
+        { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ record: FAMILY_RECORD, expectedUpdatedAt: null }) });
+    assert.equal(familySave.status, 200);
+    assert.equal(familySave.body.memberCount, 1);
+    assert.equal(familySave.body.manualHoldingCount, 1);
+    const familyRead = await call(origin, 'api/v1/family-wealth');
+    assert.equal(familyRead.status, 200);
+    assert.deepEqual(familyRead.body.record, FAMILY_RECORD);
+    const broken = { ...FAMILY_RECORD, accounts: [{ ...FAMILY_RECORD.accounts[0], memberId: 'member-ghost' }] };
+    const rejected = await call(origin, 'api/v1/family-wealth',
+        { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ record: broken, expectedUpdatedAt: familyRead.body.updatedAt }) });
+    assert.equal(rejected.status, 400);
+    assert.equal((await call(origin, 'api/v1/family-wealth')).body.record.accounts[0].memberId, 'member-self');
+    const stale = await call(origin, 'api/v1/family-wealth',
+        { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ record: FAMILY_RECORD, expectedUpdatedAt: '2020-01-01T00:00:00.000Z' }) });
+    assert.equal(stale.status, 409);
+
+    // 3. Workspace round-trip, status, integrity, verified backup.
+    assert.equal((await call(origin, 'api/v1/workspace')).status, 404);
+    const workspaceSave = await call(origin, 'api/v1/workspace',
+        { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ payload: WORKSPACE_PAYLOAD, expectedUpdatedAt: null }) });
+    assert.equal(workspaceSave.status, 200);
+    assert.equal(workspaceSave.body.recordCount, 1);
+    const workspaceRead = await call(origin, 'api/v1/workspace');
+    assert.equal(workspaceRead.status, 200);
+    assert.deepEqual(workspaceRead.body.payload, WORKSPACE_PAYLOAD);
+    const workspaceStale = await call(origin, 'api/v1/workspace',
+        { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ payload: WORKSPACE_PAYLOAD, expectedUpdatedAt: '2020-01-01T00:00:00.000Z' }) });
+    assert.equal(workspaceStale.status, 409);
+    assert.equal((await call(origin, 'api/v1/database/status')).status, 200);
+    assert.equal((await call(origin, 'api/v1/database/status')).body.hasWorkspace, true);
+    const integrity = await call(origin, 'api/v1/database/integrity');
+    assert.equal(integrity.status, 200);
+    assert.equal(integrity.body.ok, true);
+    const dbBackup = await call(origin, 'api/v1/database/backup', { method: 'POST' });
+    assert.equal(dbBackup.status, 201);
+    assert.equal(typeof dbBackup.body.filename, 'string');
+
+    // 4. Backtesting: import, list, integrity, backup, restore.
+    const imported = await call(origin, 'api/v1/backtesting/import',
+        jsonBody({ csvBase64: Buffer.from(BACKTEST_CSV, 'utf8').toString('base64'), metadata: BACKTEST_METADATA }));
+    assert.equal(imported.status, 201);
+    assert.equal(imported.body.dataset.id, 'http-journey-fixture');
+    const datasets = await call(origin, 'api/v1/backtesting/datasets');
+    assert.equal(datasets.status, 200);
+    assert.ok(datasets.body.datasets.some((dataset) => dataset.id === 'http-journey-fixture'));
+    const backtestIntegrity = await call(origin, 'api/v1/backtesting/integrity');
+    assert.equal(backtestIntegrity.status, 200);
+    assert.equal(backtestIntegrity.body.ok, true);
+    const created = await call(origin, 'api/v1/backtesting/backup', { method: 'POST' });
+    assert.equal(created.status, 201, 'backup create: ' + JSON.stringify(created.body));
+    assert.match(created.body.backup.id, /^backup-/);
+    const listed = await call(origin, 'api/v1/backtesting/backups');
+    assert.equal(listed.status, 200);
+    assert.ok(listed.body.backups.some((backup) => backup.id === created.body.backup.id));
+    const restored = await call(origin, 'api/v1/backtesting/restore', jsonBody({ backupId: created.body.backup.id }));
+    assert.equal(restored.status, 201);
+    assert.equal(restored.body.restore.verified, true);
+    const unknownRestore = await call(origin, 'api/v1/backtesting/restore', jsonBody({ backupId: 'backup-0000000000000-00000000-0000-0000-0000-000000000000' }));
+    assert.equal(unknownRestore.status, 404);
+
+    // 5a. Auth gate off: status disabled, session endpoints absent.
+    const statusOff = await call(origin, 'api/v1/auth/status');
+    assert.equal(statusOff.status, 200);
+    assert.equal(statusOff.body.operatorAuthEnabled, false);
+    assert.equal((await call(origin, 'api/v1/auth/login', jsonBody({ token: OPERATOR_TOKEN }))).status, 404);
+
+    // 5b. Auth gate on: 401 unauthenticated, wrong token refused,
+    // right token signs in, session works, logout ends it.
+    await stopServer();
+    origin = await startServer(databasePath, {
+        ...backtestOptions,
+        operatorAuth: { enabled: true, token: OPERATOR_TOKEN },
+    });
+    const statusOn = await call(origin, 'api/v1/auth/status');
+    assert.equal(statusOn.status, 200);
+    assert.equal(statusOn.body.operatorAuthEnabled, true);
+    assert.equal((await call(origin, 'api/v1/workspace')).status, 401);
+    const wrongLogin = await call(origin, 'api/v1/auth/login',
+        { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin.slice(0, -1) }, body: JSON.stringify({ token: 'wrong-token-that-is-long-enough-1234' }) });
+    assert.equal(wrongLogin.status, 401);
+    assert.equal(wrongLogin.headers.get('set-cookie'), null);
+    const login = await call(origin, 'api/v1/auth/login',
+        { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin.slice(0, -1) }, body: JSON.stringify({ token: OPERATOR_TOKEN }) });
+    assert.equal(login.status, 200);
+    assert.equal(login.body.authenticated, true);
+    const cookie = login.headers.get('set-cookie');
+    assert.ok(cookie && cookie.includes('HttpOnly'), 'login must issue an HttpOnly session cookie');
+    const sessionCookie = cookie.split(';')[0];
+    const session = await call(origin, 'api/v1/auth/session', { headers: { Cookie: sessionCookie, Origin: origin.slice(0, -1) } });
+    assert.equal(session.status, 200);
+    assert.equal(session.body.authenticated, true);
+    const authed = await call(origin, 'api/v1/workspace', { headers: { Cookie: sessionCookie } });
+    assert.equal(authed.status, 200);
+    const logout = await call(origin, 'api/v1/auth/logout', { method: 'POST', headers: { Origin: origin.slice(0, -1), Cookie: sessionCookie } });
+    assert.equal(logout.status, 200);
+    assert.equal(logout.body.authenticated, false);
+    assert.equal((await call(origin, 'api/v1/auth/session', { headers: { Cookie: sessionCookie, Origin: origin.slice(0, -1) } })).body.authenticated, false);
+    assert.equal((await call(origin, 'api/v1/workspace', { headers: { Cookie: sessionCookie } })).status, 401);
+
+    // 6. The family record survives a server restart on the same database.
+    await stopServer();
+    origin = await startServer(databasePath, backtestOptions);
+    const afterRestart = await call(origin, 'api/v1/family-wealth');
+    assert.equal(afterRestart.status, 200);
+    assert.deepEqual(afterRestart.body.record, FAMILY_RECORD);
+
+    process.stdout.write('PASS: HTTP journey — dashboard page, family-wealth, workspace, database backup, backtesting backup/restore, operator auth, restart persistence.\n');
+} catch (error) {
+    process.stderr.write('FAIL: HTTP journey — ' + (error instanceof Error ? error.stack : String(error)) + '\n');
+    process.exitCode = 1;
+} finally {
+    await stopServer();
+    try { backtestWorkspace?.close(); } catch { /* already closed */ }
+    if (temporaryDirectory) await rm(temporaryDirectory, { recursive: true, force: true });
+}

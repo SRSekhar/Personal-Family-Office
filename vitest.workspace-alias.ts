@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 const root = dirname(fileURLToPath(import.meta.url));
 
 const workspacePackages = [
+    'ai',
     'backtesting',
     'calculators',
     'charts',
@@ -24,6 +25,7 @@ const workspacePackages = [
     'analytics',
     'market-data',
     'models',
+    'accounts',
     'prompts',
     'reports',
     'research',

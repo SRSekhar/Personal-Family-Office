@@ -11,6 +11,16 @@
 export { createPortfolioReport, renderPortfolioReportHtml } from './PortfolioReport.js';
 
 export {
+    createPortfolioSnapshotReport,
+    renderPortfolioSnapshotReportHtml,
+    validatePortfolioSnapshotReport,
+} from './PortfolioSnapshotReport.js';
+export type {
+    PortfolioSnapshotReportData,
+    PortfolioSnapshotReportInput,
+} from './PortfolioSnapshotReport.js';
+
+export {
     createFamilyWealthReport,
     renderFamilyWealthReportHtml,
     validateFamilyWealthReport,
@@ -31,6 +41,24 @@ export type {
     FireScenarioReportResult,
     FireScenarioReportScenarioInput,
 } from './FireScenarioReport.js';
+
+export {
+    createFinancialPlanningReport,
+    parseFinancialPlanningReport,
+    renderFinancialPlanningReportHtml,
+    serializeFinancialPlanningReport,
+} from './FinancialPlanningReport.js';
+export type {
+    FinancialPlanningGoalPriority,
+    FinancialPlanningReportData,
+    FinancialPlanningReportDebtComparison,
+    FinancialPlanningReportFireAge,
+    FinancialPlanningReportGoal,
+    FinancialPlanningReportInput,
+    FinancialPlanningReportPosition,
+    FinancialPlanningReportReserve,
+    FinancialPlanningReportSensitivity,
+} from './FinancialPlanningReport.js';
 
 export { createDecisionSupportReport, renderDecisionSupportReportHtml } from './DecisionSupportReport.js';
 export type {
@@ -89,6 +117,27 @@ export type {
     LedgerReconciliationFindingsLogEntry,
     LedgerReconciliationSchedule,
 } from './LedgerReconciliationFindingsLog.js';
+
+export {
+    createLedgerIncomeReconciliationReport,
+    LEDGER_INCOME_RECONCILIATION_FINDING_KINDS,
+    parseLedgerIncomeReconciliationReport,
+    renderLedgerIncomeReconciliationReportCsv,
+    renderLedgerIncomeReconciliationReportHtml,
+    serializeLedgerIncomeReconciliationReport,
+    validateLedgerIncomeReconciliationReport,
+} from './LedgerIncomeReconciliationReport.js';
+export type {
+    ExpectedLedgerIncome,
+    LedgerIncomeReconciliationComparison,
+    LedgerIncomeReconciliationFinding,
+    LedgerIncomeReconciliationFindingCategory,
+    LedgerIncomeReconciliationFindingKind,
+    LedgerIncomeReconciliationReportData,
+    LedgerIncomeReconciliationReportInput,
+    LedgerIncomeReconciliationStatus,
+    LedgerIncomeType,
+} from './LedgerIncomeReconciliationReport.js';
 
 export {
     compareStatementToLedger,

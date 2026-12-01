@@ -91,11 +91,23 @@
       "@pfo/research/*": [
         "packages/research/src/*"
       ],
+      "@pfo/ai": [
+        "packages/ai/src/index.ts"
+      ],
+      "@pfo/ai/*": [
+        "packages/ai/src/*"
+      ],
       "@pfo/backtesting": [
         "packages/backtesting/src/index.ts"
       ],
       "@pfo/backtesting/*": [
         "packages/backtesting/src/*"
+      ],
+      "@pfo/accounts": [
+        "packages/accounts/src/index.ts"
+      ],
+      "@pfo/accounts/*": [
+        "packages/accounts/src/*"
       ]
     }
   },

@@ -1,4 +1,5 @@
 import { Currency } from '@pfo/models';
+import { DATASET_ELIGIBILITIES } from '@pfo/market-data';
 import type {
     BacktestBarObservation,
     BacktestDataset,
@@ -16,6 +17,7 @@ import type {
 // the cycle only defines functions at load time, and the gate is
 // invoked at runtime, after all modules have been evaluated.
 import { runDatasetQualityGate } from './run-readiness-quality-gate.js';
+import { assertEligibleForRun, DATASET_PERMITTED_USES } from './dataset-eligibility.js';
 import { assertVersionedRunReferences } from './versioned-universe-calendar.js';
 
 const currencies = new Set<string>(Object.values(Currency));
@@ -72,6 +74,25 @@ function validateSource(source: BacktestDataset['source']): void {
     }
     if (!['reviewed', 'unreviewed', 'restricted'].includes(source.licenseStatus)) {
         throw new RangeError('Dataset license status is unsupported.');
+    }
+    if (
+        source.eligibility !== undefined &&
+        !(DATASET_ELIGIBILITIES as readonly string[]).includes(source.eligibility)
+    ) {
+        throw new RangeError('Dataset eligibility is unsupported.');
+    }
+    if (source.permittedUses !== undefined) {
+        if (
+            !Array.isArray(source.permittedUses)
+            || source.permittedUses.some(
+                (use) => typeof use !== 'string' || !(DATASET_PERMITTED_USES as readonly string[]).includes(use)
+            )
+            || new Set(source.permittedUses).size !== source.permittedUses.length
+        ) {
+            throw new RangeError(
+                'Dataset permitted uses, when recorded, must be a duplicate-free list drawn from display, analysis and backtesting.'
+            );
+        }
     }
     if (source.licenseStatus === 'reviewed') {
         requireTimestamp(source.licenseReviewedAt, 'Dataset licenseReviewedAt');
@@ -537,9 +558,31 @@ export function validateBacktestRunConfiguration(
             || context.calendar.marketTimeZone !== dataset.marketTimeZone) {
             throw new RangeError('All selected datasets must use the same interval, timezone and adjustment basis.');
         }
+        // Eligibility gate (Mission 7): a dataset may run only when
+        // its licence was reviewed AND its effective eligibility
+        // permits backtesting. The effective eligibility is the
+        // explicit value when present, else the legacy mapping
+        // from licenseStatus — so a dataset recorded as `reviewed`
+        // only for display (explicit `licensed_for_display`) is
+        // refused here even though its licenseStatus is `reviewed`,
+        // and a `restricted` or `unknown` dataset is always refused.
         if (dataset.source.licenseStatus !== 'reviewed') {
             throw new RangeError('Dataset license must be reviewed before backtest execution.');
         }
+        // Eligibility gate (Mission 7, unified): a dataset may run
+        // only when its licence was reviewed AND its effective
+        // eligibility permits backtesting. The effective eligibility
+        // is the more restrictive of the explicit `eligibility`
+        // (else the legacy mapping from licenseStatus) and the
+        // explicit `permittedUses` list when one is recorded — so a
+        // dataset recorded as `reviewed` only for display (explicit
+        // `licensed_for_display`) is refused here even though its
+        // licenseStatus is `reviewed`, a reviewed dataset whose
+        // permitted uses omit backtesting is refused with its state
+        // named, and a `restricted` or `unknown` dataset is always
+        // refused. `assertEligibleForRun` resolves the state through
+        // the single canonical resolver in `@pfo/market-data`.
+        assertEligibleForRun(dataset.source);
         const expected = new Set(context.calendar.coverage.expectedBarEndAt);
         if (dataset.bars.some((bar) => !expected.has(bar.endAt))) {
             throw new RangeError('Every selected bar must belong to the selected explicit trading calendar.');

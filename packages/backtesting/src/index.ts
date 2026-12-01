@@ -1,4 +1,7 @@
 export * from './contracts.js';
+export * from './dataset-eligibility.js';
+export * from './run-metrics.js';
+export * from './run-comparison.js';
 export * from './validation.js';
 export * from './decision-time-projection.js';
 export * from './benchmark-metrics.js';
@@ -35,3 +38,4 @@ export * from './ai-provider-evaluation.js';
 export * from './ai-provider-harness.js';
 export * from './strategy-definition.js';
 export * from './family-office-store.js';
+export * from './account-integration-workspace.js';

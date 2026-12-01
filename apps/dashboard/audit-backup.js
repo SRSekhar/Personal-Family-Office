@@ -1,0 +1,170 @@
+/**
+ * Audit & backup operations (Mission 7): one place to see the health
+ * of everything the household depends on — the SQLite workspace, its
+ * integrity, the verified online backups, the managed backtesting
+ * backups, and the audit trails (reconciliation findings log and
+ * correction proposals).
+ *
+ * Nothing here deletes, prunes or expires anything: the keep-all
+ * policy stands. Restore only stages a verified candidate; the
+ * active store is never switched automatically. Backtesting restore
+ * is two-step — first click arms it, second click performs it — so a
+ * stray click cannot start a restore.
+ */
+
+const $ = (selector) => document.querySelector(selector);
+
+function showError(message) {
+    const error = $('#audit-backup-error');
+    if (!error) return;
+    error.textContent = message;
+    error.hidden = !message;
+}
+
+function setText(id, text) {
+    const node = $(id);
+    if (node) node.textContent = text;
+}
+
+async function fetchJson(path, options) {
+    const response = await fetch(path, options);
+    const body = await response.json().catch(() => ({}));
+    return { status: response.status, ok: response.ok, body };
+}
+
+function countStoredArray(key) {
+    try {
+        const raw = localStorage.getItem(key);
+        if (raw === null) return 0;
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed.length;
+        if (parsed && Array.isArray(parsed.entries)) return parsed.entries.length;
+        if (parsed && Array.isArray(parsed.proposals)) return parsed.proposals.length;
+        return 0;
+    } catch {
+        return 0;
+    }
+}
+
+async function refreshStatus() {
+    const status = $('#audit-backup-status');
+    if (status) status.textContent = 'Checking…';
+    showError('');
+    let database;
+    try {
+        database = await fetchJson('/api/v1/database/status');
+    } catch {
+        if (status) status.textContent = 'Unavailable';
+        showError('The local server could not be reached. Start the dashboard server and refresh.');
+        return;
+    }
+    if (!database.ok) {
+        if (status) status.textContent = 'Unavailable';
+        showError('The local database status could not be read.');
+        return;
+    }
+    const info = database.body;
+    setText('#audit-backup-workspace', info.hasWorkspace
+        ? 'Saved · schema v' + info.schemaVersion + ' · ' + info.currency
+            + (info.updatedAt ? ' · updated ' + String(info.updatedAt).slice(0, 10) : '')
+        : 'No workspace saved to the local database yet.');
+    const integrity = await fetchJson('/api/v1/database/integrity');
+    setText('#audit-backup-integrity', integrity.ok && integrity.body.ok
+        ? 'OK — SQLite quick check passed.'
+        : 'Check failed — do not restore from an unverified copy; export a workspace backup first.');
+    if (status) status.textContent = info.hasWorkspace ? 'Workspace saved' : 'No workspace yet';
+
+    const backups = await fetchJson('/api/v1/backtesting/backups');
+    const list = $('#audit-backup-list');
+    const empty = $('#audit-backup-empty');
+    if (list) {
+        list.replaceChildren();
+        const items = backups.ok && Array.isArray(backups.body.backups) ? backups.body.backups : [];
+        if (items.length === 0) {
+            if (empty) empty.hidden = false;
+        } else {
+            if (empty) empty.hidden = true;
+            for (const backup of items) {
+                const row = document.createElement('div');
+                row.className = 'family-row';
+                const info2 = document.createElement('div');
+                const title = document.createElement('strong');
+                title.textContent = backup.id;
+                const detail = document.createElement('p');
+                detail.textContent = 'Created ' + String(backup.createdAt).slice(0, 10)
+                    + ' · ' + backup.datasetVersions + ' dataset version' + (backup.datasetVersions === 1 ? '' : 's')
+                    + ' · ' + backup.artifacts + ' artifact' + (backup.artifacts === 1 ? '' : 's');
+                info2.append(title, detail);
+                const restore = document.createElement('button');
+                restore.type = 'button';
+                restore.className = 'button button-secondary button-small';
+                restore.textContent = 'Restore';
+                restore.addEventListener('click', async () => {
+                    if (restore.textContent !== 'Confirm restore') {
+                        restore.textContent = 'Confirm restore';
+                        return;
+                    }
+                    restore.disabled = true;
+                    restore.textContent = 'Restoring…';
+                    const result = await fetchJson('/api/v1/backtesting/restore', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ backupId: backup.id }),
+                    });
+                    if (!result.ok) {
+                        showError(result.body.error ?? 'This backup could not be restored.');
+                        restore.disabled = false;
+                        restore.textContent = 'Restore';
+                        return;
+                    }
+                    showError('');
+                    setText('#audit-backup-message', 'Backup ' + backup.id + ' restored and verified. The active store was not switched.');
+                    restore.disabled = false;
+                    restore.textContent = 'Restore';
+                    refreshStatus();
+                });
+                row.append(info2, restore);
+                list.append(row);
+            }
+        }
+    }
+
+    setText('#audit-backup-findings', String(countStoredArray('pfo-os.ledger-reconciliation-findings-log.v1')) + ' findings logged');
+    setText('#audit-backup-proposals', String(countStoredArray('pfo-ledger-correction-proposals-v1')) + ' correction proposals');
+}
+
+const workspaceBackupButton = $('#audit-backup-workspace-button');
+if (workspaceBackupButton) {
+    workspaceBackupButton.addEventListener('click', async () => {
+        workspaceBackupButton.disabled = true;
+        const result = await fetchJson('/api/v1/database/backup', { method: 'POST' });
+        workspaceBackupButton.disabled = false;
+        if (!result.ok) {
+            showError(result.body.error ?? 'A verified online backup could not be created.');
+            return;
+        }
+        showError('');
+        setText('#audit-backup-message', 'Verified SQLite backup created: ' + (result.body.filename ?? 'see the backups folder') + '.');
+    });
+}
+
+const backtestingBackupButton = $('#audit-backup-backtesting-button');
+if (backtestingBackupButton) {
+    backtestingBackupButton.addEventListener('click', async () => {
+        backtestingBackupButton.disabled = true;
+        const result = await fetchJson('/api/v1/backtesting/backup', { method: 'POST' });
+        backtestingBackupButton.disabled = false;
+        if (!result.ok) {
+            showError(result.body.error ?? 'A backtesting backup could not be created.');
+            return;
+        }
+        showError('');
+        setText('#audit-backup-message', 'Backtesting backup created: ' + (result.body.backup?.id ?? 'listed below') + '.');
+        refreshStatus();
+    });
+}
+
+const refreshButton = $('#audit-backup-refresh');
+if (refreshButton) refreshButton.addEventListener('click', () => refreshStatus());
+
+refreshStatus();

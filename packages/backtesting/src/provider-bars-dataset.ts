@@ -4,10 +4,12 @@ import type {
     BacktestLicenseStatus,
     BacktestPointInTimeStatus,
     BacktestSourceKind,
+    DatasetPermittedUse,
     IsoTimestamp,
 } from './contracts.js';
 import type { BacktestDataset, BacktestDatasetSource } from './contracts.js';
-import type { HistoricalBar, InstrumentReference } from '@pfo/market-data';
+import type { DatasetEligibility, HistoricalBar, InstrumentReference } from '@pfo/market-data';
+import { ALPHA_VANTAGE_DESCRIPTOR, NSE_BHAVCOPY_DESCRIPTOR } from '@pfo/market-data';
 import { computeDatasetContentDigest } from './dataset-content-digest.js';
 import { canonicalizeJsonValue } from './run-storage.js';
 import { validateBacktestDataset } from './validation.js';
@@ -29,7 +31,14 @@ import { validateBacktestDataset } from './validation.js';
  * (from a reviewed trading calendar), the import time, the source
  * licensing/terms (which the converter records verbatim — it does
  * not upgrade a `restricted` license to `reviewed`), and the
- * SHA-256 of each raw provider file the bars came from.
+ * SHA-256 of each raw provider file the bars came from. For the
+ * two providers with fixed licence positions, use the helpers
+ * below instead of hand-writing the source: `nseBhavcopyDatasetSource`
+ * always records `licenseStatus: 'restricted'` and
+ * `eligibility: 'restricted'` (D-M6-MD-1), and
+ * `alphaVantageDatasetSource` always records
+ * `eligibility: 'permission_required'` until a licence review
+ * records otherwise. Eligibility is never upgraded by this bridge.
  *
  * Raw-artifact digest scheme: `source.contentDigest` is the SHA-256
  * of the canonical JSON of the sorted `[{ date, sha256 }]` list of
@@ -62,11 +71,70 @@ export interface ProviderBarsDatasetSource {
     readonly url?: string;
     readonly licenseName: string;
     readonly licenseStatus: BacktestLicenseStatus;
+    /**
+     * What the dataset's licence permits (Mission 7 eligibility).
+     * The converter records it verbatim; when absent the run
+     * validator resolves the effective eligibility from
+     * `licenseStatus`. NSE bhavcopy callers must pass
+     * `licenseStatus: 'restricted'` and `eligibility: 'restricted'`;
+     * Alpha Vantage callers must pass
+     * `eligibility: 'permission_required'` until a licence review
+     * records otherwise.
+     */
+    readonly eligibility?: DatasetEligibility;
     readonly termsUrl?: string;
     readonly attributionText: string;
     readonly licenseReviewedAt?: IsoTimestamp;
+    readonly permittedUses?: readonly DatasetPermittedUse[];
     readonly pointInTimeStatus: BacktestPointInTimeStatus;
     readonly pointInTimeLimitation?: string;
+}
+
+/**
+ * Fixed dataset source for NSE bhavcopy data (D-M6-MD-1).
+ * NSE's Terms of Use prohibit systematic collection and use for
+ * gaming, virtual trading or simulation, so the source is always
+ * `licenseStatus: 'restricted'` with `eligibility: 'restricted'`;
+ * the run validator refuses it. Only a licence review recording
+ * NSE's prior written permission may change that, and it is
+ * recorded through `applyLicenceReview`, never here.
+ */
+export function nseBhavcopyDatasetSource(): Omit<
+    ProviderBarsDatasetSource,
+    'pointInTimeStatus' | 'pointInTimeLimitation'
+> {
+    return {
+        kind: 'exchange',
+        name: 'NSE bhavcopy (nsearchives.nseindia.com)',
+        licenseName: NSE_BHAVCOPY_DESCRIPTOR.licenseName,
+        licenseStatus: 'restricted',
+        eligibility: 'restricted',
+        termsUrl: NSE_BHAVCOPY_DESCRIPTOR.termsUrl,
+        attributionText: NSE_BHAVCOPY_DESCRIPTOR.attributionText,
+    };
+}
+
+/**
+ * Fixed dataset source for Alpha Vantage data. The provider's
+ * Terms of Service grant personal, non-commercial use and never
+ * mention simulation, so the source is always
+ * `eligibility: 'permission_required'` with
+ * `licenseStatus: 'unreviewed'` until a licence review records
+ * otherwise. The run validator refuses it as-is.
+ */
+export function alphaVantageDatasetSource(): Omit<
+    ProviderBarsDatasetSource,
+    'pointInTimeStatus' | 'pointInTimeLimitation'
+> {
+    return {
+        kind: 'provider',
+        name: 'Alpha Vantage',
+        licenseName: ALPHA_VANTAGE_DESCRIPTOR.licenseName,
+        licenseStatus: 'unreviewed',
+        eligibility: 'permission_required',
+        termsUrl: ALPHA_VANTAGE_DESCRIPTOR.termsUrl,
+        attributionText: ALPHA_VANTAGE_DESCRIPTOR.attributionText,
+    };
 }
 
 export interface ProviderBarsDatasetInput {
@@ -312,6 +380,9 @@ export function providerBarsToBacktestDataset(input: ProviderBarsDatasetInput): 
         ...(input.source.url === undefined ? {} : { url: input.source.url }),
         licenseName: input.source.licenseName,
         licenseStatus: input.source.licenseStatus,
+        ...(input.source.eligibility === undefined
+            ? {}
+            : { eligibility: input.source.eligibility }),
         ...(input.source.termsUrl === undefined ? {} : { termsUrl: input.source.termsUrl }),
         attributionText: input.source.attributionText,
         retrievedAt: input.retrievedAt,
@@ -319,6 +390,9 @@ export function providerBarsToBacktestDataset(input: ProviderBarsDatasetInput): 
         ...(input.source.licenseReviewedAt === undefined
             ? {}
             : { licenseReviewedAt: input.source.licenseReviewedAt }),
+        ...(input.source.permittedUses === undefined
+            ? {}
+            : { permittedUses: [...input.source.permittedUses] }),
         pointInTimeStatus: input.source.pointInTimeStatus,
         ...(input.source.pointInTimeLimitation === undefined
             ? {}

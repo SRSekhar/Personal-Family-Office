@@ -13,6 +13,7 @@ import { verifyDatasetContentDigest } from './dataset-content-digest.js';
 import type { InstrumentMaster } from './instrument-master.js';
 import { checkDatasetInstrument, resolveQuantityReferences } from './instrument-master.js';
 import type { MarketDataDefect } from './market-data-validation.js';
+import { isEligibleForRun, resolveDatasetEligibility } from './dataset-eligibility.js';
 import {
     validateDatasetSetConsistency,
     validateHistoricalDataset,
@@ -391,6 +392,34 @@ export function checkInstrumentReadiness(
                 'dataset-validation',
                 'error',
                 `Dataset ${datasetId} license status is '${licenseStatus}', not 'reviewed'; a dataset license must be reviewed before backtest execution.`,
+            ),
+        );
+    }
+    // Eligibility gate (Mission 7, unified): the effective
+    // eligibility — the more restrictive of the explicit
+    // `eligibility` (else the legacy mapping from licenseStatus)
+    // and the explicit `permittedUses` list when one is recorded,
+    // resolved by the single canonical resolver in
+    // `@pfo/market-data` via `resolveDatasetEligibility` — must
+    // permit backtesting. The finding names the resolved state and
+    // the reason, so the operator sees why the dataset is refused.
+    // A dataset recorded as `reviewed` only for display (explicit
+    // `licensed_for_display`) is refused here even though its
+    // licenseStatus is `reviewed`; `restricted`, `unknown` and
+    // `permission_required` datasets are always refused. A source
+    // without a readable licence resolves to `unknown` and is
+    // refused the same way (resolveDatasetEligibility is total: it
+    // never throws, even for a missing or malformed source).
+    const assessment = resolveDatasetEligibility(datasetRecordPartial.source);
+    if (!isEligibleForRun(assessment.eligibility)) {
+        datasetValidationPassed = false;
+        findings.push(
+            finding(
+                instrumentId,
+                datasetId,
+                'dataset-validation',
+                'error',
+                `Dataset ${datasetId} is not eligible for backtest execution (eligibility is '${assessment.eligibility}', not 'licensed_for_backtesting'): ${assessment.reason}`,
             ),
         );
     }

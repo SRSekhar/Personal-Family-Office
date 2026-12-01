@@ -7,7 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { validateBackupPayload } from '../../apps/dashboard/backup.js';
 
-const SCHEMA_VERSION = 13;
+const SCHEMA_VERSION = 14;
 const CURRENCY = 'INR';
 export class WorkspaceValidationError extends Error { constructor(message) { super(message); this.name = 'WorkspaceValidationError'; } }
 export class WorkspaceConflictError extends Error {
@@ -27,9 +27,9 @@ function validateWorkspacePayload(payload) {
     try {
         const required = ['records', 'goals', 'cashFlowEntries', 'budgets', 'historicalSnapshots', 'investmentAccounts',
             'investmentInstruments', 'investmentTransactions', 'investmentValuations', 'investmentCashAccounts',
-            'investmentCashMovements', 'investmentCashTransfers', 'investmentCashStatements', 'investmentAllocationPolicies', 'investmentConcentrationPolicies', 'investmentExposureClassifications', 'investmentExposurePolicies', 'investmentDrawdownSnapshots', 'investmentDrawdownCalendars', 'investmentStatementEvidence'];
+            'investmentCashMovements', 'investmentCashTransfers', 'investmentCashStatements', 'investmentAllocationPolicies', 'investmentConcentrationPolicies', 'investmentExposureClassifications', 'investmentExposurePolicies', 'investmentDrawdownSnapshots', 'investmentDrawdownCalendars', 'investmentStatementEvidence', 'familyMembers', 'familyInstitutions', 'familyAccounts', 'familyManualHoldings', 'familyLiabilities'];
         if (!payload || payload.schemaVersion !== SCHEMA_VERSION || required.some((key) => !Array.isArray(payload[key]))) {
-            throw new Error('SQLite workspace persistence requires a complete schema-v13 workspace backup.');
+            throw new Error('SQLite workspace persistence requires a complete schema-v14 workspace backup.');
         }
         if (payload.currency !== CURRENCY) throw new Error(`Workspace currency must be ${CURRENCY}; this snapshot uses ${String(payload.currency ?? 'no currency')}.`);
         const ids = new Set();
@@ -55,6 +55,9 @@ function validateWorkspacePayload(payload) {
             investmentDrawdownSnapshots: validated.investmentDrawdownSnapshots,
             investmentDrawdownCalendars: validated.investmentDrawdownCalendars,
             investmentStatementEvidence: validated.investmentStatementEvidence,
+            familyMembers: validated.familyMembers, familyInstitutions: validated.familyInstitutions,
+            familyAccounts: validated.familyAccounts, familyManualHoldings: validated.familyManualHoldings,
+            familyLiabilities: validated.familyLiabilities,
             ...(payload.allocationPoliciesMigratedFromV6 === true ? { allocationPoliciesMigratedFromV6: true } : {}),
             ...(payload.concentrationPoliciesMigratedFromV7 === true ? { concentrationPoliciesMigratedFromV7: true } : {}),
             ...(payload.exposureClassificationsMigratedFromV8 === true ? { exposureClassificationsMigratedFromV8: true } : {}),
@@ -605,6 +608,56 @@ function migrateSchemaV12(database, databasePath) {
     } catch (error) { database.exec('ROLLBACK'); throw error; }
 }
 
+/** Persist an exact schema-v13 recovery artifact before adding the family registry. */
+function writePreV14MigrationBackup(databasePath, payload) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const basePath = databasePath + '.pre-v14-' + stamp;
+    let backupPath; let descriptor;
+    for (let suffix = 0; ; suffix += 1) {
+        backupPath = basePath + (suffix ? '-' + suffix : '') + '.json';
+        try { descriptor = openSync(backupPath, 'wx', 0o600); break; }
+        catch (error) { if (error?.code !== 'EEXIST') throw error; }
+    }
+    try { writeFileSync(descriptor, JSON.stringify(payload, null, 2) + '\n', 'utf8'); fsyncSync(descriptor); }
+    catch (error) {
+        try { closeSync(descriptor); } catch { /* preserve original error */ }
+        try { unlinkSync(backupPath); } catch { /* incomplete recovery artifact remains visible */ }
+        throw new Error('The required pre-migration v13 backup could not be completed; the database migration was cancelled.', { cause: error });
+    }
+    closeSync(descriptor);
+    if (process.platform !== 'win32') chmodSync(backupPath, 0o600);
+    return backupPath;
+}
+
+/** Transactional v13 -> v14 migration. Family registry collections start empty; no family data is inferred. */
+function migrateSchemaV13(database, databasePath) {
+    const table = database.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'workspace_snapshot'").get();
+    if (!table || !/schema_version\s*=\s*13/i.test(table.sql ?? '')) return;
+    database.exec('BEGIN IMMEDIATE');
+    try {
+        const row = database.prepare('SELECT schema_version, currency, payload_json, updated_at FROM workspace_snapshot WHERE singleton = 1').get();
+        let migrated = null;
+        if (row) {
+            if (row.schema_version !== 13 || row.currency !== CURRENCY) throw new Error('The existing SQLite workspace has an unsupported schema or currency; migration was not applied.');
+            const oldPayload = JSON.parse(row.payload_json);
+            if (oldPayload.schemaVersion !== 13) throw new Error('The saved SQLite payload does not match its v13 database schema; migration was not applied.');
+            validateBackupPayload(oldPayload, CURRENCY);
+            writePreV14MigrationBackup(databasePath, oldPayload);
+            migrated = {
+                ...oldPayload, schemaVersion: 14,
+                familyMembers: [], familyInstitutions: [], familyAccounts: [],
+                familyManualHoldings: [], familyLiabilities: [],
+            };
+        }
+        database.exec('ALTER TABLE workspace_snapshot RENAME TO workspace_snapshot_v13_migration');
+        createSnapshotTable(database, 14);
+        if (migrated) database.prepare('INSERT INTO workspace_snapshot (singleton, schema_version, currency, payload_json, updated_at) VALUES (1, 14, ?, ?, ?)')
+            .run(CURRENCY, JSON.stringify(migrated), row.updated_at);
+        database.exec('DROP TABLE workspace_snapshot_v13_migration');
+        database.exec('COMMIT');
+    } catch (error) { database.exec('ROLLBACK'); throw error; }
+}
+
 /** SQLite persistence stores a complete validated workspace snapshot atomically. */
 export class WorkspaceDatabase {
     #database; #databasePath;
@@ -625,6 +678,17 @@ export class WorkspaceDatabase {
             migrateSchemaV10(this.#database, this.#databasePath);
             migrateSchemaV11(this.#database, this.#databasePath);
             migrateSchemaV12(this.#database, this.#databasePath);
+            migrateSchemaV13(this.#database, this.#databasePath);
+            // Family-wealth registry (Mission 7): a separate singleton
+            // table so the registry survives restart without touching the
+            // schema-v13 workspace payload or its migrations. The record
+            // itself is strictly validated by the server route before it
+            // is stored; the table only enforces shape and size here.
+            this.#database.exec(`CREATE TABLE IF NOT EXISTS family_wealth_record (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                payload_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );`);
             this.#secureFilePermissions();
         } catch (error) { this.#database.close(); throw error; }
     }
@@ -679,7 +743,46 @@ export class WorkspaceDatabase {
             investmentExposurePolicyCount: validated.investmentExposurePolicies.length,
             investmentDrawdownSnapshotCount: validated.investmentDrawdownSnapshots.length,
             investmentDrawdownCalendarCount: validated.investmentDrawdownCalendars.length,
-            investmentStatementEvidenceCount: validated.investmentStatementEvidence.length };
+            investmentStatementEvidenceCount: validated.investmentStatementEvidence.length,
+            familyMemberCount: validated.familyMembers.length,
+            familyInstitutionCount: validated.familyInstitutions.length,
+            familyAccountCount: validated.familyAccounts.length,
+            familyManualHoldingCount: validated.familyManualHoldings.length,
+            familyLiabilityCount: validated.familyLiabilities.length };
+    }
+    getFamilyWealth() {
+        const row = this.#database.prepare('SELECT payload_json, updated_at FROM family_wealth_record WHERE singleton = 1').get();
+        if (!row) return null;
+        let parsed; try { parsed = JSON.parse(row.payload_json); }
+        catch { throw new Error('The saved family-wealth record is unreadable. The database was not modified.'); }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
+            || parsed.format !== 'pfo-family-wealth-record-v1' || parsed.version !== 1) {
+            throw new Error('The saved family-wealth record has an unsupported format. The database was not modified.');
+        }
+        return { record: parsed, updatedAt: row.updated_at };
+    }
+    saveFamilyWealth(record, expectedUpdatedAt = null) {
+        if (!record || typeof record !== 'object' || Array.isArray(record)
+            || record.format !== 'pfo-family-wealth-record-v1' || record.version !== 1) {
+            throw new WorkspaceValidationError('Family-wealth record must be a validated pfo-family-wealth-record-v1 document.');
+        }
+        if (expectedUpdatedAt !== null && (typeof expectedUpdatedAt !== 'string' || !Number.isFinite(Date.parse(expectedUpdatedAt)))) throw new WorkspaceValidationError('Expected database version must be null or a valid saved timestamp.');
+        const serialized = JSON.stringify(record);
+        if (Buffer.byteLength(serialized, 'utf8') > 10 * 1024 * 1024) throw new WorkspaceValidationError('The family-wealth record exceeds the 10 MiB database request limit.');
+        let updatedAt = new Date().toISOString();
+        this.#database.exec('BEGIN IMMEDIATE');
+        try {
+            const current = this.#database.prepare('SELECT updated_at FROM family_wealth_record WHERE singleton = 1').get();
+            if ((current?.updated_at ?? null) !== expectedUpdatedAt) throw new WorkspaceConflictError('The family-wealth record changed since this browser last read it. Refresh and review the latest record before saving again.');
+            if (current?.updated_at && updatedAt <= current.updated_at) updatedAt = new Date(Date.parse(current.updated_at) + 1).toISOString();
+            this.#database.prepare(`INSERT INTO family_wealth_record (singleton, payload_json, updated_at)
+                VALUES (1, ?, ?) ON CONFLICT(singleton) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at`)
+                .run(serialized, updatedAt);
+            this.#secureFilePermissions(); this.#database.exec('COMMIT');
+        } catch (error) { this.#database.exec('ROLLBACK'); throw error; }
+        return { updatedAt, memberCount: record.members.length, institutionCount: record.institutions.length,
+            accountCount: record.accounts.length, manualHoldingCount: record.manualHoldings.length,
+            asOf: record.asOf, currency: record.currency };
     }
     async createOnlineBackup() {
         if (!this.getWorkspace()) throw new Error('No committed SQLite workspace exists to back up.');
@@ -697,7 +800,7 @@ export class WorkspaceDatabase {
             const messages = verificationDatabase.prepare('PRAGMA quick_check').all().map((row) => String(row.quick_check));
             if (messages.length !== 1 || messages[0] !== 'ok') throw new Error('SQLite backup integrity verification failed.');
             const row = verificationDatabase.prepare('SELECT schema_version, currency, payload_json, updated_at FROM workspace_snapshot WHERE singleton = 1').get();
-            if (!row || row.schema_version !== SCHEMA_VERSION || row.currency !== CURRENCY) throw new Error('SQLite backup does not contain a schema-v13 workspace.');
+            if (!row || row.schema_version !== SCHEMA_VERSION || row.currency !== CURRENCY) throw new Error('SQLite backup does not contain a schema-v14 workspace.');
             const payload = validateWorkspacePayload(JSON.parse(row.payload_json));
             verificationDatabase.close(); verificationDatabase = undefined;
             const descriptor = openSync(temporaryPath, 'r+');
@@ -725,7 +828,12 @@ export class WorkspaceDatabase {
                     investmentExposurePolicies: payload.investmentExposurePolicies.length,
                     investmentDrawdownSnapshots: payload.investmentDrawdownSnapshots.length,
                     investmentDrawdownCalendars: payload.investmentDrawdownCalendars.length,
-                    investmentStatementEvidence: payload.investmentStatementEvidence.length
+                    investmentStatementEvidence: payload.investmentStatementEvidence.length,
+                    familyMembers: payload.familyMembers.length,
+                    familyInstitutions: payload.familyInstitutions.length,
+                    familyAccounts: payload.familyAccounts.length,
+                    familyManualHoldings: payload.familyManualHoldings.length,
+                    familyLiabilities: payload.familyLiabilities.length
                 }
             };
         } catch (error) {

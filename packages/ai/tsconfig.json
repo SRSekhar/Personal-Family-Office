@@ -1,0 +1,14 @@
+{
+    "$schema": "https://json.schemastore.org/tsconfig",
+    "compilerOptions": {
+        "composite": true,
+        "ignoreDeprecations": "6.0",
+        "incremental": true,
+        "outDir": "./dist",
+        "rootDir": "./src",
+        "tsBuildInfoFile": "./dist/.tsbuildinfo"
+    },
+    "exclude": ["dist", "node_modules"],
+    "extends": "../../tsconfig.base.json",
+    "include": ["src/**/*.ts"]
+}

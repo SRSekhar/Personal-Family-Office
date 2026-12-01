@@ -1,0 +1,292 @@
+/**
+ * Family setup (Mission 7): the family-wealth registry UI.
+ *
+ * Members, institutions, accounts and manually valued holdings are
+ * edited locally with the validated rules in `family-setup-data.js`
+ * and saved as one record to the loopback server
+ * (`PUT /api/v1/family-wealth`). Nothing is saved until the operator
+ * presses Save; a 409 means another tab saved first, so the view
+ * reloads the latest record instead of overwriting it. The record
+ * survives server restart — it lives in the same SQLite database as
+ * the workspace snapshot.
+ */
+
+import {
+    addAccount,
+    addInstitution,
+    addManualHolding,
+    addMember,
+    emptyFamilyWealthRecord,
+    removeAccount,
+    removeInstitution,
+    removeManualHolding,
+    removeMember,
+    setRegistryAsOf,
+    summarizeFamilyWealth,
+} from './family-setup-data.js';
+import { escapeHtml, formatInrPaise, setViewState } from './ux-toolkit.js';
+
+const $ = (selector) => document.querySelector(selector);
+
+let record = null;
+let expectedUpdatedAt = null;
+let dirty = false;
+
+function showError(message) {
+    const error = $('#family-setup-error');
+    if (!error) return;
+    error.textContent = message;
+    error.hidden = !message;
+}
+
+function showMessage(message) {
+    const note = $('#family-setup-message');
+    if (!note) return;
+    note.textContent = message;
+    note.hidden = !message;
+}
+
+function markDirty() {
+    dirty = true;
+    const save = $('#family-setup-save');
+    if (save) save.disabled = false;
+    showMessage('');
+}
+
+function memberName(id) {
+    return record.members.find((member) => member.id === id)?.name ?? id;
+}
+
+function institutionName(id) {
+    return record.institutions.find((institution) => institution.id === id)?.name ?? id;
+}
+
+function accountName(id) {
+    return record.accounts.find((account) => account.id === id)?.name ?? id;
+}
+
+function fillSelect(select, options, placeholder) {
+    if (!select) return;
+    select.innerHTML = '<option value="">' + escapeHtml(placeholder) + '</option>'
+        + options.map((option) => '<option value="' + escapeHtml(option.value) + '">' + escapeHtml(option.label) + '</option>').join('');
+}
+
+function renderSummary() {
+    const summary = summarizeFamilyWealth(record);
+    const setText = (id, text) => { const node = $(id); if (node) node.textContent = text; };
+    setText('#family-setup-members', String(summary.memberCount));
+    setText('#family-setup-institutions', String(summary.institutionCount));
+    setText('#family-setup-accounts', String(summary.accountCount));
+    setText('#family-setup-holdings', String(summary.manualHoldingCount));
+    setText('#family-setup-verified', formatInrPaise(summary.verifiedPaise));
+    setText('#family-setup-estimate', formatInrPaise(summary.estimatePaise));
+    setText('#family-setup-as-of', summary.asOf.slice(0, 10));
+    const asOfInput = $('#family-setup-asof');
+    if (asOfInput && document.activeElement !== asOfInput) asOfInput.value = summary.asOf.slice(0, 10);
+    const status = $('#family-setup-status');
+    if (status) {
+        status.textContent = dirty
+            ? 'Unsaved changes — press Save to store them in the local database.'
+            : expectedUpdatedAt === null
+                ? 'Not saved yet — press Save to store this family in the local database.'
+                : 'Saved to the local database.';
+    }
+    const save = $('#family-setup-save');
+    if (save) save.disabled = !dirty;
+}
+
+function renderList(containerId, emptyId, items, renderRow, onRemove) {
+    const container = $(containerId);
+    const empty = $(emptyId);
+    if (!container) return;
+    container.replaceChildren();
+    if (items.length === 0) {
+        if (empty) empty.hidden = false;
+        return;
+    }
+    if (empty) empty.hidden = true;
+    for (const item of items) {
+        const row = document.createElement('div');
+        row.className = 'family-row';
+        row.innerHTML = renderRow(item);
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'button button-secondary button-small';
+        remove.textContent = 'Remove';
+        remove.addEventListener('click', () => {
+            const result = onRemove(item.id);
+            if (result.error) { showError(result.error); return; }
+            record = result.record;
+            markDirty();
+            renderAll();
+        });
+        row.append(remove);
+        container.append(row);
+    }
+}
+
+function renderAll() {
+    if (!record) return;
+    renderSummary();
+    fillSelect($('#family-account-member'), record.members.map((member) => ({ value: member.id, label: member.name })), 'Choose a member');
+    fillSelect($('#family-account-institution'), record.institutions.map((institution) => ({ value: institution.id, label: institution.name })), 'Choose an institution');
+    fillSelect($('#family-holding-member'), record.members.map((member) => ({ value: member.id, label: member.name })), 'Choose a member');
+    fillSelect($('#family-holding-account'), [{ value: '', label: 'No account — held directly' }, ...record.accounts.map((account) => ({ value: account.id, label: account.name }))], 'Choose an account');
+    renderList('#family-members-list', '#family-members-empty', record.members,
+        (member) => '<div><strong>' + escapeHtml(member.name) + '</strong>'
+            + (member.relationship ? ' <span>' + escapeHtml(member.relationship) + '</span>' : '')
+            + (member.description ? '<p>' + escapeHtml(member.description) + '</p>' : '') + '</div>',
+        (id) => removeMember(record, id));
+    renderList('#family-institutions-list', '#family-institutions-empty', record.institutions,
+        (institution) => '<div><strong>' + escapeHtml(institution.name) + '</strong> <span>' + escapeHtml(institution.kind) + '</span>'
+            + (institution.description ? '<p>' + escapeHtml(institution.description) + '</p>' : '') + '</div>',
+        (id) => removeInstitution(record, id));
+    renderList('#family-accounts-list', '#family-accounts-empty', record.accounts,
+        (account) => '<div><strong>' + escapeHtml(account.name) + '</strong> <span>' + escapeHtml(account.type) + '</span>'
+            + '<p>Owner: ' + escapeHtml(memberName(account.memberId)) + ' · ' + escapeHtml(institutionName(account.institutionId))
+            + ' · ' + escapeHtml(account.ownershipBasis) + ' ownership'
+            + (account.fractionalSharesAllowed ? ' · fractional shares allowed' : '') + '</p></div>',
+        (id) => removeAccount(record, id));
+    renderList('#family-holdings-list', '#family-holdings-empty', record.manualHoldings,
+        (holding) => '<div><strong>' + escapeHtml(holding.description) + '</strong> <span>' + escapeHtml(holding.assetClass) + '</span>'
+            + '<p>' + formatInrPaise(holding.valueMinorUnits) + ' · ' + escapeHtml(holding.valuationBasis)
+            + ' · ' + escapeHtml(holding.valuationSource) + ' · as of ' + escapeHtml(holding.asOf.slice(0, 10))
+            + ' · Owner: ' + escapeHtml(memberName(holding.memberId))
+            + (holding.accountId ? ' · ' + escapeHtml(accountName(holding.accountId)) : '') + '</p></div>',
+        (id) => removeManualHolding(record, id));
+}
+
+function bindForm(formId, handler) {
+    const form = $(formId);
+    if (!form) return;
+    form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        showError('');
+        const data = new FormData(form);
+        const result = handler(data);
+        if (result.error) { showError(result.error); return; }
+        record = result.record;
+        markDirty();
+        form.reset();
+        renderAll();
+    });
+}
+
+function newId(prefix) {
+    return prefix + '-' + globalThis.crypto.randomUUID();
+}
+
+async function loadRecord() {
+    setViewState({
+        loading: $('#family-setup-loading'), empty: null,
+        error: $('#family-setup-error'), content: $('#family-setup-content'), state: 'loading',
+    });
+    let response;
+    try {
+        response = await fetch('/api/v1/family-wealth');
+    } catch {
+        setViewState({
+            loading: $('#family-setup-loading'), empty: null,
+            error: $('#family-setup-error'), content: $('#family-setup-content'), state: 'error',
+        });
+        showError('The local server could not be reached. Start the dashboard server and refresh.');
+        return;
+    }
+    if (response.status === 404) {
+        record = emptyFamilyWealthRecord({ recordId: 'family-' + globalThis.crypto.randomUUID(), asOf: new Date().toISOString().slice(0, 10) });
+        expectedUpdatedAt = null;
+        dirty = false;
+    } else if (response.ok) {
+        const stored = await response.json();
+        record = stored.record;
+        expectedUpdatedAt = stored.updatedAt;
+        dirty = false;
+    } else {
+        setViewState({
+            loading: $('#family-setup-loading'), empty: null,
+            error: $('#family-setup-error'), content: $('#family-setup-content'), state: 'error',
+        });
+        showError('The saved family record could not be read. The database was not changed.');
+        return;
+    }
+    setViewState({
+        loading: $('#family-setup-loading'), empty: null,
+        error: $('#family-setup-error'), content: $('#family-setup-content'), state: 'ready',
+    });
+    renderAll();
+}
+
+bindForm('#family-member-form', (data) => addMember(record, {
+    id: newId('member'), name: data.get('name'), relationship: data.get('relationship') || undefined,
+    description: data.get('description') || undefined,
+}));
+bindForm('#family-institution-form', (data) => addInstitution(record, {
+    id: newId('institution'), name: data.get('name'), kind: data.get('kind'),
+    description: data.get('description') || undefined,
+}));
+bindForm('#family-account-form', (data) => addAccount(record, {
+    id: newId('account'), name: data.get('name'), memberId: data.get('memberId'),
+    institutionId: data.get('institutionId'), type: data.get('type'),
+    ownershipBasis: data.get('ownershipBasis'), fractionalSharesAllowed: data.get('fractionalSharesAllowed') === 'on',
+    description: data.get('description') || undefined,
+}));
+bindForm('#family-holding-form', (data) => addManualHolding(record, {
+    id: newId('holding'), memberId: data.get('memberId'),
+    accountId: data.get('accountId') || undefined,
+    assetClass: data.get('assetClass'), description: data.get('description'),
+    valueRupees: data.get('valueRupees'), ownershipBasis: data.get('ownershipBasis'),
+    valuationBasis: data.get('valuationBasis'), valuationSource: data.get('valuationSource'),
+    asOf: data.get('asOf'),
+}));
+
+const asOfInput = $('#family-setup-asof');
+if (asOfInput) {
+    asOfInput.addEventListener('change', () => {
+        const result = setRegistryAsOf(record, asOfInput.value);
+        if (result.error) { showError(result.error); renderSummary(); return; }
+        record = result.record;
+        markDirty();
+        renderAll();
+    });
+}
+
+const saveButton = $('#family-setup-save');
+if (saveButton) {
+    saveButton.addEventListener('click', async () => {
+        showError('');
+        saveButton.disabled = true;
+        let response;
+        try {
+            response = await fetch('/api/v1/family-wealth', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ record, expectedUpdatedAt }),
+            });
+        } catch {
+            showError('The local server could not be reached. Nothing was saved.');
+            saveButton.disabled = false;
+            return;
+        }
+        if (response.status === 409) {
+            showError('Another tab saved this family first. The latest record has been reloaded — review it and save again.');
+            await loadRecord();
+            return;
+        }
+        if (!response.ok) {
+            const body = await response.json().catch(() => ({}));
+            showError(body.error ?? 'The family record could not be saved.');
+            saveButton.disabled = false;
+            return;
+        }
+        const saved = await response.json();
+        expectedUpdatedAt = saved.updatedAt;
+        dirty = false;
+        renderSummary();
+        showMessage('Saved to the local database.');
+    });
+}
+
+const refreshButton = $('#family-setup-refresh');
+if (refreshButton) refreshButton.addEventListener('click', () => { loadRecord(); });
+
+loadRecord();

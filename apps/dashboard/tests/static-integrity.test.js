@@ -698,7 +698,7 @@ describe('full workspace backup contract', () => {
             readDashboardFile('investment-drawdown-calendar-workspace.js'),
             readDashboardFile('index.html')
         ]);
-        expect(app).toContain('schemaVersion: isPrivateExport ? 13 : 1');
+        expect(app).toContain('schemaVersion: isPrivateExport ? 14 : 1');
         expect(app).toContain('payload.cashFlowEntries = entriesRaw === null ? [] : validateCashFlowEntries(JSON.parse(entriesRaw))');
         expect(app).toContain('payload.budgets = validateCashFlowBudgets(budgetsRaw === null ? [] : JSON.parse(budgetsRaw))');
         expect(app).toContain('payload.historicalSnapshots = historicalSnapshots');
@@ -711,6 +711,13 @@ describe('full workspace backup contract', () => {
         expect(app).toContain('Object.assign(payload, readInvestmentDrawdownSnapshots())');
         expect(app).toContain('persistInvestmentDrawdownSnapshots(backup.investmentDrawdownSnapshots, backup)');
         expect(app).toContain('persistInvestmentDrawdownCalendars(backup.investmentDrawdownCalendars, backup)');
+        expect(app).toContain('Object.assign(payload, readFamilyRegistryCollections())');
+        expect(app).toContain('persistFamilyRegistryCollections(backup)');
+        expect(app).toContain('FAMILY_REGISTRY_STORAGE_KEY');
+        expect(app).toContain('familyRegistryStorageHealthy');
+        expect(app).toContain('backup.includesFamilyRegistry');
+        expect(app).toContain('includesFamilyRegistry');
+        expect(app).toContain('validateFamilyRegistryCollections');
         expect(app).toContain('initializeInvestmentDrawdownCalendarWorkspace');
         expect(app).toContain('investmentDrawdownCalendars');
         expect(calendarWorkspace).toContain('expectedDailyCloseAt');

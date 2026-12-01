@@ -19,7 +19,15 @@ export function isValidSavedGoal(goal) {
         && Number.isFinite(goal.targetAmount - Math.min(goal.currentAmount, goal.targetAmount))
         && isCalendarDate(goal.targetDate)
         && typeof goal.createdAt === 'string' && Number.isFinite(Date.parse(goal.createdAt))
-        && typeof goal.updatedAt === 'string' && Number.isFinite(Date.parse(goal.updatedAt)));
+        && typeof goal.updatedAt === 'string' && Number.isFinite(Date.parse(goal.updatedAt))
+        && (goal.priority === undefined || ['high', 'medium', 'low'].includes(goal.priority))
+        && (goal.monthlyContributionPaise === undefined
+            || (Number.isInteger(goal.monthlyContributionPaise) && goal.monthlyContributionPaise >= 0))
+        && (goal.annualContributionGrowthRate === undefined
+            || (typeof goal.annualContributionGrowthRate === 'number'
+                && Number.isFinite(goal.annualContributionGrowthRate) && goal.annualContributionGrowthRate >= 0))
+        && (goal.ownerMemberId === undefined
+            || (typeof goal.ownerMemberId === 'string' && goal.ownerMemberId.trim() !== '' && goal.ownerMemberId.length <= 80)));
 }
 
 export function readSavedGoals(storage) {

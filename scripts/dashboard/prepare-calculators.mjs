@@ -20,6 +20,7 @@ const copies = [
         'FireScenarioComparison.js',
         'RequiredFireContribution.js',
         'GoalProgress.js',
+        'FinancialPlanning.js',
         'ProgressiveTaxMath.js',
         'LoanAmortizationMath.js',
         'Xirr.js',
@@ -38,6 +39,10 @@ const copies = [
     [
         resolve(reportSource, 'FireScenarioReport.js'),
         resolve(reportDestination, 'FireScenarioReport.js'),
+    ],
+    [
+        resolve(reportSource, 'FinancialPlanningReport.js'),
+        resolve(reportDestination, 'FinancialPlanningReport.js'),
     ],
 ];
 

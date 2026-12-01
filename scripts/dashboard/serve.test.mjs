@@ -12,7 +12,7 @@ import { setTimeout } from 'node:timers/promises';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { createDashboardServer, findMissingRuntimeModules, parsePort, startDashboardServer } from './serve.mjs';
-import { BacktestDatasetWorkspace, createPaperPortfolio, runSimulation } from '../../packages/backtesting/dist/index.js';
+import { BacktestDatasetWorkspace, BacktestRunWorkspace, createPaperPortfolio, runSimulation } from '../../packages/backtesting/dist/index.js';
 import { Currency } from '../../packages/models/dist/index.js';
 import { createPaperPortfolioStore } from './paper-portfolio.mjs';
 import {
@@ -86,9 +86,9 @@ describe('local dashboard preview server', () => {
         expect(missing.status).toBe(404);
 
         const payload = {
-            schemaVersion: 13, currency: 'INR', exportedAt: '2026-10-28T00:00:00.000Z',
+            schemaVersion: 14, currency: 'INR', exportedAt: '2026-10-28T00:00:00.000Z',
             records: [{ id: 'api-record-1', name: 'Savings', category: 'Cash', type: 'asset', value: 1000 }],
-            goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [], investmentAccounts: [], investmentInstruments: [], investmentTransactions: [], investmentValuations: [], investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [], investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [], investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: []
+            goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [], investmentAccounts: [], investmentInstruments: [], investmentTransactions: [], investmentValuations: [], investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [], investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [], investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: [], familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: []
         };
         const save = await fetch(`${origin}/api/v1/workspace`, {
             method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ payload, expectedUpdatedAt: null })
@@ -104,6 +104,56 @@ describe('local dashboard preview server', () => {
         const integrity = await fetch(`${origin}/api/v1/database/integrity`);
         expect(integrity.status).toBe(200);
         expect(await integrity.json()).toEqual({ ok: true, messages: ['ok'] });
+    });
+
+    it('persists a validated family-wealth record through the local SQLite API', async () => {
+        const root = await createRoot();
+        const origin = await startServer(root, { databasePath: join(root, '..', 'api-family-wealth.sqlite') });
+
+        const missing = await fetch(`${origin}/api/v1/family-wealth`);
+        expect(missing.status).toBe(404);
+
+        const record = {
+            format: 'pfo-family-wealth-record-v1', version: 1, recordId: 'family-wealth-test-1',
+            recordedAt: '2026-12-01T00:00:00.000Z', asOf: '2026-11-30T00:00:00.000Z', currency: 'INR',
+            members: [{ id: 'member-self', name: 'Self', relationship: 'self' }],
+            institutions: [{ id: 'inst-hdfc', name: 'HDFC Bank', kind: 'bank' }],
+            accounts: [{ id: 'acct-savings', name: 'Savings account', memberId: 'member-self', institutionId: 'inst-hdfc',
+                type: 'Other', currency: 'INR', ownershipBasis: 'actual', fractionalSharesAllowed: false }],
+            manualHoldings: [{ id: 'holding-flat', memberId: 'member-self', accountId: 'acct-savings', assetClass: 'Real estate',
+                description: 'Family flat', valueMinorUnits: 500000000, ownershipBasis: 'actual', valuationBasis: 'verified',
+                valuationSource: 'Registered sale deed', asOf: '2026-11-30T00:00:00.000Z', recordedAt: '2026-12-01T00:00:00.000Z' }],
+        };
+        const save = await fetch(`${origin}/api/v1/family-wealth`, {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ record, expectedUpdatedAt: null }),
+        });
+        expect(save.status).toBe(200);
+        expect(await save.json()).toMatchObject({ memberCount: 1, institutionCount: 1, accountCount: 1, manualHoldingCount: 1 });
+
+        const read = await fetch(`${origin}/api/v1/family-wealth`);
+        expect(read.status).toBe(200);
+        const readBody = await read.json();
+        expect(readBody).toMatchObject({ record, updatedAt: expect.any(String) });
+
+        // A record that references an unknown member is refused, never
+        // repaired, and the stored record is untouched.
+        const broken = { ...record, accounts: [{ ...record.accounts[0], memberId: 'member-ghost' }] };
+        const rejected = await fetch(`${origin}/api/v1/family-wealth`, {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ record: broken, expectedUpdatedAt: readBody.updatedAt }),
+        });
+        expect(rejected.status).toBe(400);
+        const after = await fetch(`${origin}/api/v1/family-wealth`);
+        expect(after.status).toBe(200);
+        expect((await after.json()).record.accounts[0].memberId).toBe('member-self');
+
+        // A stale expectedUpdatedAt is a conflict, like the workspace API.
+        const stale = await fetch(`${origin}/api/v1/family-wealth`, {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ record, expectedUpdatedAt: '2020-01-01T00:00:00.000Z' }),
+        });
+        expect(stale.status).toBe(409);
     });
 
     it('answers 500 instead of crashing when the database status read fails', async () => {
@@ -136,7 +186,7 @@ describe('local dashboard preview server', () => {
         const origin = await startServer(root, { databasePath: join(root, '..', 'concurrency-workspace.sqlite') });
         // Two browser tabs read the same baseline snapshot and updatedAt token.
         const payload = {
-            schemaVersion: 13, currency: 'INR', exportedAt: '2026-10-28T00:00:00.000Z',
+            schemaVersion: 14, currency: 'INR', exportedAt: '2026-10-28T00:00:00.000Z',
             records: [{ id: 'api-record-1', name: 'Savings', category: 'Cash', type: 'asset', value: 1000 }],
             goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [],
             investmentAccounts: [{ id: 'account-1', name: 'Brokerage', institution: 'Example', type: 'Brokerage', currency: 'INR' }],
@@ -152,7 +202,7 @@ describe('local dashboard preview server', () => {
                 asOf: '2026-10-03T00:00:00.000Z', recordedAt: '2026-10-03T00:00:00.000Z',
                 sourceType: 'manual', sourceName: 'User-entered'
             }],
-            investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [], investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [], investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: []
+            investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [], investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [], investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: [], familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: []
         };
         const firstSave = await fetch(`${origin}/api/v1/workspace`, {
             method: 'PUT', headers: { 'Content-Type': 'application/json' },
@@ -189,9 +239,9 @@ describe('local dashboard preview server', () => {
         const root = await createRoot();
         const origin = await startServer(root, { databasePath: join(root, '..', 'protected-workspace.sqlite') });
         const payload = {
-            schemaVersion: 13, currency: 'INR', exportedAt: '2026-10-28T00:00:00.000Z',
+            schemaVersion: 14, currency: 'INR', exportedAt: '2026-10-28T00:00:00.000Z',
             records: [{ id: 'api-record-1', name: 'Savings', category: 'Cash', type: 'asset', value: 1000 }],
-            goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [], investmentAccounts: [], investmentInstruments: [], investmentTransactions: [], investmentValuations: [], investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [], investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [], investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: []
+            goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [], investmentAccounts: [], investmentInstruments: [], investmentTransactions: [], investmentValuations: [], investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [], investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [], investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: [], familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: []
         };
         const save = await fetch(`${origin}/api/v1/workspace`, {
             method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ payload, expectedUpdatedAt: null })
@@ -218,9 +268,9 @@ describe('local dashboard preview server', () => {
         const root = await createRoot();
         const origin = await startServer(root, { databasePath: join(root, '..', 'request-boundary.sqlite') });
         const payload = {
-            schemaVersion: 13, currency: 'INR', exportedAt: '2026-10-28T00:00:00.000Z',
+            schemaVersion: 14, currency: 'INR', exportedAt: '2026-10-28T00:00:00.000Z',
             records: [{ id: 'api-record-stable', name: 'Savings', category: 'Cash', type: 'asset', value: 123456 }],
-            goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [], investmentAccounts: [], investmentInstruments: [], investmentTransactions: [], investmentValuations: [], investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [], investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [], investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: []
+            goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [], investmentAccounts: [], investmentInstruments: [], investmentTransactions: [], investmentValuations: [], investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [], investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [], investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: [], familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: []
         };
         const initial = await fetch(`${origin}/api/v1/workspace`, {
             method: 'PUT', headers: { 'Content-Type': 'application/json' },
@@ -291,11 +341,11 @@ describe('verified online SQLite backup API', () => {
         const databasePath = join(root, '..', 'online-backup.sqlite');
         const origin = await startServer(root, { databasePath });
         const payload = {
-            schemaVersion: 13, currency: 'INR', exportedAt: '2026-10-28T00:00:00.000Z',
+            schemaVersion: 14, currency: 'INR', exportedAt: '2026-10-28T00:00:00.000Z',
             records: [{ id: 'backup-record-1', name: 'Savings', category: 'Cash', type: 'asset', value: 1250 }],
             goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [],
             investmentAccounts: [], investmentInstruments: [], investmentTransactions: [], investmentValuations: [],
-            investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [], investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [], investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: []
+            investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [], investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [], investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: [], familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: []
         };
         const save = await fetch(`${origin}/api/v1/workspace`, {
             method: 'PUT', headers: { 'Content-Type': 'application/json' },
@@ -309,7 +359,7 @@ describe('verified online SQLite backup API', () => {
         expect(backup).toMatchObject({
             filename: expect.stringMatching(/^pfo-os-sqlite-.*\.sqlite$/),
             directory: databasePath + '.backups', path: expect.stringContaining('.backups'),
-            bytes: expect.any(Number), updatedAt: before.updatedAt, schemaVersion: 13,
+            bytes: expect.any(Number), updatedAt: before.updatedAt, schemaVersion: 14,
             collectionCounts: { records: 1, goals: 0, cashFlowEntries: 0, budgets: 0, historicalSnapshots: 0, investmentExposurePolicies: 0, investmentDrawdownSnapshots: 0 }
         });
         expect(backup.bytes).toBeGreaterThan(0);
@@ -714,6 +764,114 @@ describe('dashboard simulation run API', () => {
         const response = await postRun(origin, request);
         expect(response.status).toBe(400);
         expect((await response.json()).error).toContain('must contain exactly these keys');
+    });
+});
+
+describe('dashboard simulation run history API', () => {
+    // Synthetic fixtures only; runs are stored in a throwaway run
+    // catalog under a fresh temp directory, never in the real one.
+    const workspace = {
+        listDatasets: () => [{ id: 'dataset-1', version: 1 }],
+        checkIntegrity: async () => ({ ok: true }),
+        importCsv: async () => ({}),
+        loadDataset: async (id, version) => {
+            if (id === 'dataset-1' && version === 1) return syntheticDataset();
+            throw new RangeError('Backtest dataset version was not found.');
+        },
+        close: () => {},
+    };
+    const postRun = (origin, body, headers = {}) => fetch(`${origin}/api/v1/backtesting/runs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: typeof body === 'string' ? body : JSON.stringify(body),
+    });
+
+    async function startHistoryServer() {
+        const directory = await mkdtemp(join(tmpdir(), 'pfo-run-history-test-'));
+        temporaryDirectories.push(directory);
+        const runWorkspace = BacktestRunWorkspace.open({
+            env: {
+                ...process.env,
+                PFO_BACKTEST_RUN_CATALOG_PATH: join(directory, 'catalog', 'runs.sqlite'),
+                PFO_BACKTEST_RUN_ARTIFACT_DIRECTORY: join(directory, 'run-artifacts'),
+            },
+        });
+        const origin = await startServer(await createRoot(), {
+            backtestWorkspace: workspace,
+            runBacktest: (input) => runSimulation(input),
+            runWorkspace,
+        });
+        return { origin, runWorkspace };
+    }
+
+    it('stores a completed run, lists it, loads it with verification, and compares two runs', async () => {
+        const { origin } = await startHistoryServer();
+        const first = await postRun(origin, syntheticRunRequest());
+        expect(first.status).toBe(201);
+        const firstBody = await first.json();
+        expect(firstBody.runStored).toBe(true);
+        expect(firstBody.runId).toMatch(/^[a-f0-9]{64}$/);
+        expect(firstBody.run.metrics.finalPortfolioValueMinorUnits).toBe(990_000);
+
+        // A second run with a different order script is a different
+        // record: buy 10 at DEC1 and hold to the end (no sell). The
+        // buy fills DEC2 open 100 and the holding is worth 10 x 120
+        // at DEC4: cash 900,000 + 120,000 = 1,020,000 paise.
+        const secondRequest = syntheticRunRequest();
+        secondRequest.orders = { [DEC1]: [{ instrumentId: 'instrument-1', side: 'buy', quantity: 10 }] };
+        secondRequest.configuration.id = 'run-2';
+        const second = await postRun(origin, secondRequest);
+        expect(second.status).toBe(201);
+        const secondBody = await second.json();
+        expect(secondBody.runStored).toBe(true);
+        expect(secondBody.runId).not.toBe(firstBody.runId);
+        expect(secondBody.run.metrics.finalPortfolioValueMinorUnits).toBe(1_020_000);
+
+        const list = await fetch(`${origin}/api/v1/backtesting/runs`);
+        expect(list.status).toBe(200);
+        const { runs } = await list.json();
+        expect(runs).toHaveLength(2);
+        expect(runs.map((run) => run.id).sort()).toEqual([firstBody.runId, secondBody.runId].sort());
+        expect(runs[0].configurationId).toMatch(/run-/);
+
+        const loaded = await fetch(`${origin}/api/v1/backtesting/runs/${firstBody.runId}`);
+        expect(loaded.status).toBe(200);
+        const { record, verification } = await loaded.json();
+        expect(record.id).toBe(firstBody.runId);
+        expect(record.result.metrics.finalPortfolioValueMinorUnits).toBe(990_000);
+        expect(verification.ok).toBe(true);
+
+        const compared = await fetch(
+            `${origin}/api/v1/backtesting/runs/compare?ids=${firstBody.runId},${secondBody.runId}`,
+        );
+        expect(compared.status).toBe(200);
+        const { comparison } = await compared.json();
+        // Comparison run ids are the runs' own runId (the
+        // configuration id), not the stored content digest.
+        expect(comparison.runIds).toEqual(['run-1', 'run-2']);
+        const totalReturn = comparison.rows.find((row) => row.metric === 'totalReturn');
+        expect(totalReturn.values).toEqual([-0.01, 0.02]);
+        expect(totalReturn.deltasVsFirst[1]).toBeCloseTo(0.03, 10);
+
+        const missing = await fetch(`${origin}/api/v1/backtesting/runs/${'0'.repeat(64)}`);
+        expect(missing.status).toBe(404);
+        const tooFew = await fetch(`${origin}/api/v1/backtesting/runs/compare?ids=${firstBody.runId}`);
+        expect(tooFew.status).toBe(400);
+    });
+
+    it('returns 503 for history routes when no run workspace is configured, and still returns the run unpersisted', async () => {
+        const origin = await startServer(await createRoot(), {
+            backtestWorkspace: workspace,
+            runBacktest: (input) => runSimulation(input),
+        });
+        const response = await postRun(origin, syntheticRunRequest());
+        expect(response.status).toBe(201);
+        const body = await response.json();
+        expect(body.runStored).toBe(false);
+        expect(body.run.metrics.finalPortfolioValueMinorUnits).toBe(990_000);
+        expect((await fetch(`${origin}/api/v1/backtesting/runs`)).status).toBe(503);
+        expect((await fetch(`${origin}/api/v1/backtesting/runs/${'0'.repeat(64)}`)).status).toBe(503);
+        expect((await fetch(`${origin}/api/v1/backtesting/runs/compare?ids=a,b`)).status).toBe(503);
     });
 });
 
@@ -1226,5 +1384,173 @@ describe('operator browser session (D-2)', () => {
         expect(expired.status).toBe(401);
         const session = await fetch(`${origin}/api/v1/auth/session`, { headers: { Cookie: cookie } });
         expect(await session.json()).toEqual({ authenticated: false, expiresAt: null });
+    });
+});
+
+describe('health, readiness, request logging and audit (Mission 7)', () => {
+    const TOKEN = 'operator-token-that-is-long-enough-0123456789';
+    const WRONG_TOKEN = 'a-different-operator-token-that-is-long-0123456789';
+
+    function captureLogger() {
+        const lines = [];
+        const logger = {
+            info: (message, fields) => { lines.push({ level: 'info', message, fields }); },
+            warn: (message, fields) => { lines.push({ level: 'warn', message, fields }); },
+            error: (message, fields) => { lines.push({ level: 'error', message, fields }); },
+        };
+        return { lines, logger };
+    }
+
+    function captureAudit() {
+        const events = [];
+        const auditLogger = {
+            record: (event, detail, requestId) => { events.push({ event, detail, requestId }); },
+            fileReady: false,
+        };
+        return { events, auditLogger };
+    }
+
+    async function createRuntimeModules(root) {
+        const { EXPECTED_RUNTIME_MODULES } = await import('./serve.mjs');
+        for (const [directory, names] of Object.entries(EXPECTED_RUNTIME_MODULES)) {
+            await mkdir(join(root, directory), { recursive: true });
+            for (const name of names) {
+                await writeFile(join(root, directory, name), 'export const prepared = true;', 'utf8');
+            }
+        }
+    }
+
+    it('answers health without a database and echoes a safe correlation id', async () => {
+        const root = await createRoot();
+        const origin = await startServer(root);
+        const response = await fetch(`${origin}/api/v1/health`, { headers: { 'X-Request-Id': 'probe-1' } });
+        expect(response.status).toBe(200);
+        expect(response.headers.get('x-request-id')).toBe('probe-1');
+        const body = await response.json();
+        expect(body.status).toBe('ok');
+        expect(body.uptimeMs).toBeGreaterThanOrEqual(0);
+
+        const generated = await fetch(`${origin}/api/v1/health`);
+        expect(generated.headers.get('x-request-id')).toMatch(/^[0-9a-f-]{36}$/u);
+
+        const replaced = await fetch(`${origin}/api/v1/health`, { headers: { 'X-Request-Id': 'bad id!' } });
+        expect(replaced.headers.get('x-request-id')).toMatch(/^[0-9a-f-]{36}$/u);
+        expect(replaced.headers.get('x-request-id')).not.toBe('bad id!');
+    });
+
+    it('reports readiness 503 while runtime modules are missing and 200 once present', async () => {
+        const root = await createRoot();
+        const origin = await startServer(root, { databasePath: join(root, '..', 'readiness-workspace.sqlite') });
+        const notReady = await fetch(`${origin}/api/v1/ready`);
+        expect(notReady.status).toBe(503);
+        const notReadyBody = await notReady.json();
+        expect(notReadyBody.ready).toBe(false);
+        expect(notReadyBody.checks.database.ok).toBe(true);
+        expect(notReadyBody.checks.database.schemaVersion).toBe(14);
+        expect(notReadyBody.checks.runtimeModules.ok).toBe(false);
+        expect(notReadyBody.checks.runtimeModules.missing).toContain('calculators-runtime/Cagr.js');
+        expect(notReadyBody.checks.backtesting).toEqual({ ok: true, enabled: false });
+
+        await createRuntimeModules(root);
+        const ready = await fetch(`${origin}/api/v1/ready`);
+        expect(ready.status).toBe(200);
+        expect(await ready.json()).toMatchObject({ ready: true });
+    });
+
+    it('leaves health and readiness ungated while the operator token gate is on', async () => {
+        const root = await createRoot();
+        const origin = await startServer(root, { operatorAuth: { enabled: true, token: TOKEN } });
+        expect((await fetch(`${origin}/api/v1/health`)).status).toBe(200);
+        // Readiness is 503 here only because the test root has no
+        // runtime modules; the point is it is not a 401.
+        expect((await fetch(`${origin}/api/v1/ready`)).status).toBe(503);
+        expect((await fetch(`${origin}/api/v1/database/status`)).status).toBe(401);
+    });
+
+    it('logs each request as one structured line without bodies or headers', async () => {
+        const root = await createRoot();
+        const { lines, logger } = captureLogger();
+        const origin = await startServer(root, { logger });
+        const response = await fetch(`${origin}/`, { headers: { 'X-Request-Id': 'req-log-1' } });
+        expect(response.status).toBe(200);
+        const requestLines = lines.filter((line) => line.message === 'http.request');
+        expect(requestLines).toHaveLength(1);
+        expect(requestLines[0].fields).toEqual({
+            requestId: 'req-log-1', method: 'GET', path: '/', status: 200, durationMs: expect.any(Number),
+        });
+        expect(JSON.stringify(lines)).not.toContain('Local PFO');
+    });
+
+    it('audits login success, login failure, logout and authorization failures without recording credentials', async () => {
+        const root = await createRoot();
+        const { events, auditLogger } = captureAudit();
+        const origin = await startServer(root, {
+            databasePath: join(root, '..', 'audit-workspace.sqlite'),
+            operatorAuth: { enabled: true, token: TOKEN },
+            auditLogger,
+        });
+
+        const failed = await fetch(`${origin}/api/v1/auth/login`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token: WRONG_TOKEN }),
+        });
+        expect(failed.status).toBe(401);
+
+        const succeeded = await fetch(`${origin}/api/v1/auth/login`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token: TOKEN }),
+        });
+        expect(succeeded.status).toBe(200);
+        const cookie = succeeded.headers.getSetCookie().join('; ').split(';')[0];
+
+        const denied = await fetch(`${origin}/api/v1/database/status`);
+        expect(denied.status).toBe(401);
+
+        const allowed = await fetch(`${origin}/api/v1/database/status`, { headers: { Cookie: cookie } });
+        expect(allowed.status).toBe(200);
+
+        const logout = await fetch(`${origin}/api/v1/auth/logout`, { method: 'POST', headers: { Cookie: cookie } });
+        expect(logout.status).toBe(200);
+
+        expect(events.map((entry) => entry.event)).toEqual([
+            'auth.login.failure', 'auth.login.success', 'auth.unauthorized', 'auth.logout',
+        ]);
+        for (const entry of events) {
+            expect(typeof entry.requestId).toBe('string');
+            expect(entry.requestId.length).toBeGreaterThan(0);
+        }
+        // No credential ever reaches the audit trail.
+        expect(JSON.stringify(events)).not.toContain(TOKEN);
+        expect(JSON.stringify(events)).not.toContain(WRONG_TOKEN);
+    });
+
+    it('audits workspace saves and backups with identifiers only', async () => {
+        const root = await createRoot();
+        const { events, auditLogger } = captureAudit();
+        const origin = await startServer(root, {
+            databasePath: join(root, '..', 'audit-save-workspace.sqlite'),
+            auditLogger,
+        });
+        const payload = {
+            schemaVersion: 14, currency: 'INR', exportedAt: '2026-10-28T00:00:00.000Z',
+            records: [{ id: 'api-record-1', name: 'Savings', category: 'Cash', type: 'asset', value: 1000 }],
+            goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [], investmentAccounts: [], investmentInstruments: [], investmentTransactions: [], investmentValuations: [], investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [], investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [], investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: [], familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: []
+        };
+        const save = await fetch(`${origin}/api/v1/workspace`, {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ payload, expectedUpdatedAt: null }),
+        });
+        expect(save.status).toBe(200);
+
+        const backup = await fetch(`${origin}/api/v1/database/backup`, { method: 'POST' });
+        expect(backup.status).toBe(201);
+
+        expect(events.map((entry) => entry.event)).toEqual(['workspace.save', 'workspace.backup']);
+        expect(events[0].detail).toEqual({ updatedAt: expect.any(String), recordCount: 1 });
+        expect(events[1].detail).toMatchObject({ schemaVersion: 14 });
+        expect(typeof events[1].detail.filename).toBe('string');
+        // The saved record's name and value never reach the audit trail.
+        expect(JSON.stringify(events)).not.toContain('Savings');
+        expect(JSON.stringify(events)).not.toContain('1000');
     });
 });

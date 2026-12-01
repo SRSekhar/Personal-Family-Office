@@ -62,7 +62,10 @@ export type LedgerCorrectionProposalStatus =
     'proposed' | 'approved' | 'rejected' | 'applied' | 'withdrawn';
 
 export type LedgerCorrectionProposalSourceKind =
-    'reconciliation-finding' | 'statement-comparison' | 'import-outcome';
+    | 'reconciliation-finding'
+    | 'statement-comparison'
+    | 'import-outcome'
+    | 'provider-sync-reconciliation';
 
 export type LedgerCorrectionProposalAuditAction =
     'created' | 'approved' | 'rejected' | 'applied' | 'withdrawn';
@@ -134,6 +137,7 @@ const SOURCE_KINDS: readonly LedgerCorrectionProposalSourceKind[] = [
     'reconciliation-finding',
     'statement-comparison',
     'import-outcome',
+    'provider-sync-reconciliation',
 ];
 
 const STATUSES: readonly LedgerCorrectionProposalStatus[] = [
@@ -255,6 +259,36 @@ export function proposeMissingStatementTransaction(options: {
                 ? {}
                 : { notes: options.statementTransaction.notes }),
         },
+        ...(options.note === undefined ? {} : { note: options.note }),
+    });
+}
+
+/**
+ * Build an `add-transaction` proposal for a provider trade a holdings
+ * reconciliation found missing from the ledger. The provider trade
+ * itself is the candidate: the proposal adds exactly the event the
+ * provider evidences, nothing adjusted. Used only when the provider's
+ * own trades explain a holding shortfall; an unexplained shortfall is
+ * flagged for review instead, never given an invented candidate.
+ */
+export function proposeMissingSyncTransaction(options: {
+    readonly proposalId: string;
+    readonly createdAt: Date;
+    readonly createdBy: string;
+    readonly candidate: InvestmentTransactionInput;
+    readonly providerId: string;
+    readonly reason: string;
+    readonly note?: string;
+}): LedgerCorrectionProposal {
+    return createLedgerCorrectionProposal({
+        proposalId: options.proposalId,
+        createdAt: options.createdAt,
+        createdBy: options.createdBy,
+        sourceKind: 'provider-sync-reconciliation',
+        sourceReference: `missing-from-ledger:${options.candidate.id.toString()}@${options.providerId}`,
+        action: 'add-transaction',
+        reason: options.reason,
+        candidate: options.candidate,
         ...(options.note === undefined ? {} : { note: options.note }),
     });
 }

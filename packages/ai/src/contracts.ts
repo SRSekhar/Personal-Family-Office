@@ -1,0 +1,231 @@
+/**
+ * Provider-neutral AI assistance layer.
+ *
+ * One `AiProvider` interface serves every model host PFO OS may ever
+ * use: Amazon Bedrock, Claude (Anthropic API), other compatible hosted
+ * providers, local models and Ollama. Remote providers are
+ * configuration-only adapters in this layer: they hold no credential
+ * and make no network call, and answer `unavailable` without a
+ * network attempt. The Ollama adapter is the one genuinely callable
+ * provider here, and only against a loopback server the operator
+ * runs; it fails closed when no server is present.
+ *
+ * What this package does:
+ *
+ * - Provider abstraction with a single completion contract, model
+ *   configuration with capability metadata, and a caller-populated
+ *   model registry. No model is ever defaulted and no vendor's
+ *   capability or price is invented: capabilities and per-token
+ *   prices are caller-supplied, and a cost whose price is unknown
+ *   is reported as unknown, never estimated.
+ * - Cost and usage tracking in an append-only ledger with
+ *   recomputed totals and a content digest; serialization and
+ *   parsing validate the digest before anything is trusted.
+ * - Request logging that records digests and redacted excerpts,
+ *   never raw credentials, tokens or account identifiers.
+ * - Timeouts and retries for transient failures only, with an
+ *   explicit retry policy; aborts are always honoured.
+ * - Provider health checks (`checkHealth()`), user-controlled AI
+ *   enablement (off by default, explicit opt-in recorded), and a
+ *   fallback chain that records which provider actually answered.
+ *
+ * What this package does NOT do:
+ *
+ * - It holds no credential anywhere: any credential-like key in a
+ *   provider config rejects fail-closed. A live provider
+ *   integration must obtain credentials through the platform secure
+ *   credential flow, which this package does not implement.
+ * - It makes no outbound call to a paid service. The only network
+ *   call in this package is the Ollama adapter's loopback HTTP
+ *   request, and only when the operator has configured it.
+ * - It never executes a trade, never mutates a financial record,
+ *   never fetches market data, and never presents model output as
+ *   verified fact. Every completion is advisory, carries its
+ *   provider and model identity, and is the caller's responsibility
+ *   to check against source material.
+ */
+
+export type AiProviderKind = 'local' | 'bedrock' | 'claude' | 'openai-compatible' | 'ollama';
+
+export const AI_PROVIDER_KINDS: readonly AiProviderKind[] = [
+    'local',
+    'bedrock',
+    'claude',
+    'openai-compatible',
+    'ollama',
+] as const;
+
+export type AiHealthState = 'healthy' | 'degraded' | 'unavailable' | 'not-configured';
+
+export interface AiHealthStatus {
+    readonly providerKind: AiProviderKind;
+    readonly modelId: string;
+    readonly status: AiHealthState;
+    readonly detail: string;
+    readonly checkedAt: string;
+    readonly latencyMs?: number;
+}
+
+export interface AiCompletionUsage {
+    readonly promptTokens: number;
+    readonly completionTokens: number;
+}
+
+export interface AiCompletionRequest {
+    readonly prompt: string;
+    readonly systemPrompt?: string;
+    readonly maxTokens?: number;
+    readonly temperature?: number;
+}
+
+export interface AiCompletionResponse {
+    readonly text: string;
+    readonly providerKind: AiProviderKind;
+    readonly modelId: string;
+    readonly finishReason: 'stop' | 'length' | 'unavailable' | 'error';
+    readonly usage: AiCompletionUsage;
+    readonly latencyMs: number;
+}
+
+/**
+ * The single provider contract. `complete()` must honour `signal`
+ * (abort promptly) and must never fabricate a response: when a
+ * provider cannot answer, it rejects with an `AiError` instead of
+ * inventing text. `checkHealth()` must not perform a completion and
+ * must report `not-configured` rather than `healthy` for a provider
+ * whose live wiring is absent.
+ */
+export interface AiProvider {
+    readonly kind: AiProviderKind;
+    readonly modelId: string;
+    describe(): string;
+    complete(request: AiCompletionRequest, signal: AbortSignal): Promise<AiCompletionResponse>;
+    checkHealth(signal?: AbortSignal): Promise<AiHealthStatus>;
+}
+
+export type AiErrorCode =
+    | 'ai-disabled'
+    | 'invalid-config'
+    | 'provider-unavailable'
+    | 'provider-timeout'
+    | 'provider-error'
+    | 'rate-limited'
+    | 'unauthorized'
+    | 'prompt-rejected';
+
+export class AiError extends Error {
+    public readonly code: AiErrorCode;
+    public readonly providerKind?: AiProviderKind;
+
+    public constructor(code: AiErrorCode, message: string, providerKind?: AiProviderKind) {
+        super(message);
+        this.name = 'AiError';
+        this.code = code;
+        if (providerKind !== undefined) {
+            this.providerKind = providerKind;
+        }
+    }
+}
+
+export interface AiModelCapability {
+    readonly modelId: string;
+    readonly providerKind: AiProviderKind;
+    readonly contextWindowTokens: number;
+    readonly maxOutputTokens: number;
+    readonly supportsTools: boolean;
+    readonly supportsVision: boolean;
+    readonly supportsJsonMode: boolean;
+    readonly notes?: string;
+}
+
+/**
+ * Caller-supplied pricing. Prices are never invented by this
+ * package: a model with no registered pricing has unknown cost, and
+ * usage records report `costKnown: false` rather than an estimate.
+ * Rates are integer minor units of `currency` per million tokens.
+ */
+export interface AiPricing {
+    readonly modelId: string;
+    readonly inputPerMillionTokens: number;
+    readonly outputPerMillionTokens: number;
+    readonly currency: string;
+    readonly source: string;
+    readonly asOf: string;
+}
+
+export interface AiUsageRecord {
+    readonly id: string;
+    readonly at: string;
+    readonly providerKind: AiProviderKind;
+    readonly modelId: string;
+    readonly purpose: string;
+    readonly promptTokens: number;
+    readonly completionTokens: number;
+    readonly costKnown: boolean;
+    readonly costAmountMinor?: number;
+    readonly costCurrency?: string;
+    readonly requestDigest: string;
+}
+
+export type AiRequestOutcome = 'success' | 'failed' | 'fallback' | 'rejected';
+
+export interface AiRequestLogEntry {
+    readonly id: string;
+    readonly at: string;
+    readonly providerKind: AiProviderKind;
+    readonly modelId: string;
+    readonly purpose: string;
+    readonly promptDigest: string;
+    readonly responseDigest?: string;
+    readonly promptExcerpt: string;
+    readonly redactedFields: readonly string[];
+    readonly promptTokens?: number;
+    readonly completionTokens?: number;
+    readonly latencyMs: number;
+    readonly outcome: AiRequestOutcome;
+    readonly errorCode?: AiErrorCode;
+}
+
+export interface AiEnablementConfig {
+    /** AI is off unless this is explicitly true. There is no opt-out path. */
+    readonly enabled: boolean;
+    /** Who enabled it; required when `enabled` is true. */
+    readonly enabledBy?: string;
+    /** When it was enabled (ISO timestamp); required when `enabled` is true. */
+    readonly enabledAt?: string;
+    /** Provider kinds the operator allows; empty means none. */
+    readonly allowedProviders: readonly AiProviderKind[];
+    /** Research/advisory purposes the operator allows; empty means none. */
+    readonly allowedPurposes: readonly string[];
+}
+
+export interface AiRetryPolicy {
+    readonly maxAttempts: number;
+    readonly baseDelayMs: number;
+    readonly maxDelayMs: number;
+}
+
+export interface AiClientConfig {
+    /** Ordered provider chain; the first provider that answers wins. */
+    readonly providers: readonly AiProvider[];
+    readonly enablement: AiEnablementConfig;
+    readonly timeoutMs?: number;
+    readonly retry?: AiRetryPolicy;
+}
+
+export interface AiClientCompletion {
+    readonly response: AiCompletionResponse;
+    readonly providerKind: AiProviderKind;
+    readonly fallbackUsed: boolean;
+    readonly attempts: number;
+}
+
+export interface AiClient {
+    readonly configuration: AiClientConfig;
+    describe(): string;
+    complete(
+        request: AiCompletionRequest,
+        options: { purpose: string; signal?: AbortSignal },
+    ): Promise<AiClientCompletion>;
+    checkHealth(signal?: AbortSignal): Promise<readonly AiHealthStatus[]>;
+}

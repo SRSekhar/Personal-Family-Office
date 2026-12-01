@@ -10,6 +10,7 @@
     <script type="module" src="./app.js"></script>
     <script type="module" src="./backtesting-workspace.js"></script>
     <script type="module" src="./backtesting-run.js"></script>
+    <script type="module" src="./backtesting-run-history.js"></script>
     <script type="module" src="./paper-portfolio.js"></script>
     <script type="module" src="./budget-overrun-insights.js"></script>
     <script type="module" src="./investment-csv-workspace.js"></script>
@@ -21,6 +22,10 @@
     <script type="module" src="./ledger-reconciliation-findings-log-workspace.js"></script>
     <script type="module" src="./ledger-correction-proposals-workspace.js"></script>
     <script type="module" src="./mission6-views.js"></script>
+    <script type="module" src="./ux-toolkit.js"></script>
+    <script type="module" src="./family-setup.js"></script>
+    <script type="module" src="./asset-class-views.js"></script>
+    <script type="module" src="./audit-backup.js"></script>
 </head>
 <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -32,16 +37,18 @@
             </a>
             <div class="workspace-label">WORKSPACE</div>
             <nav>
+                <span class="nav-group" aria-hidden="true">Overview</span>
                 <a class="nav-item active" href="#overview" aria-current="page"><span class="nav-icon">◫</span> Overview</a>
+                <a class="nav-item" href="#family-setup"><span class="nav-icon">👥</span> Family setup</a>
                 <a class="nav-item" href="#net-worth-view"><span class="nav-icon">₹</span> Net worth</a>
                 <a class="nav-item" href="#records"><span class="nav-icon">▤</span> Financial records</a>
                 <a class="nav-item" href="#historical-snapshots"><span class="nav-icon">↗</span> History</a>
-                <a class="nav-item" href="#fire-planner"><span class="nav-icon">◎</span> FIRE planner</a>
-                <a class="nav-item" href="#goal-tracker"><span class="nav-icon">◷</span> Goal tracker</a>
-                <a class="nav-item" href="#cash-flow"><span class="nav-icon">₹</span> Cash flow</a>
-                <a class="nav-item" href="#loan-calculator"><span class="nav-icon">↘</span> Loan calculator</a>
-                <a class="nav-item" href="#investment-performance"><span class="nav-icon">↗</span> Investment returns</a>
+                <span class="nav-group" aria-hidden="true">Investments</span>
                 <a class="nav-item" href="#investment-portfolio-overview"><span class="nav-icon">▦</span> Portfolio overview</a>
+                <a class="nav-item" href="#asset-class-mutual-funds"><span class="nav-icon">◐</span> Mutual funds</a>
+                <a class="nav-item" href="#asset-class-indian-equities"><span class="nav-icon">▲</span> Indian equities</a>
+                <a class="nav-item" href="#asset-class-fixed-income-retirement"><span class="nav-icon">▣</span> Fixed income &amp; retirement</a>
+                <a class="nav-item" href="#asset-class-real-estate"><span class="nav-icon">⌂</span> Real estate</a>
                 <a class="nav-item" href="#family-wealth"><span class="nav-icon">▣</span> Family wealth</a>
                 <a class="nav-item" href="#investment-ledger"><span class="nav-icon">▥</span> Investment ledger</a>
                 <a class="nav-item" href="#investment-cash-ledger"><span class="nav-icon">₹</span> Investment cash ledger</a>
@@ -50,19 +57,30 @@
                 <a class="nav-item" href="#investment-exposure-policy-workspace"><span class="nav-icon">⚑</span> Exposure limits</a>
                 <a class="nav-item" href="#investment-drawdown-calendar"><span class="nav-icon">↘</span> Portfolio drawdown</a>
                 <a class="nav-item" href="#investment-period-comparison"><span class="nav-icon">⇄</span> Historical comparison</a>
-                <a class="nav-item" href="#backtesting-datasets"><span class="nav-icon">▧</span> Backtesting data</a>
-                <a class="nav-item" href="#backtesting-runs"><span class="nav-icon">▶</span> Simulation runs</a>
-                <a class="nav-item" href="#paper-portfolio"><span class="nav-icon">▦</span> Paper portfolio</a>
-                <a class="nav-item" href="#investment-statement-reconciliation"><span class="nav-icon">▤</span> Statement reconciliation</a>
-                <a class="nav-item" href="#ledger-reconciliation-findings-log"><span class="nav-icon">≣</span> Reconciliation findings log</a>
-                <a class="nav-item" href="#ledger-correction-proposals"><span class="nav-icon">✎</span> Correction proposals</a>
-                <a class="nav-item" href="#import-management"><span class="nav-icon">⇧</span> Import management</a>
-                <a class="nav-item" href="#research"><span class="nav-icon">⌕</span> Research</a>
+                <a class="nav-item" href="#investment-performance"><span class="nav-icon">↗</span> Investment returns</a>
+                <span class="nav-group" aria-hidden="true">Planning</span>
+                <a class="nav-item" href="#fire-planner"><span class="nav-icon">◎</span> FIRE planner</a>
+                <a class="nav-item" href="#goal-tracker"><span class="nav-icon">◷</span> Goal tracker</a>
+                <a class="nav-item" href="#cash-flow"><span class="nav-icon">₹</span> Cash flow</a>
+                <a class="nav-item" href="#loan-calculator"><span class="nav-icon">↘</span> Loan calculator</a>
                 <a class="nav-item" href="#return-risk-analysis"><span class="nav-icon">△</span> Return risk analysis</a>
                 <a class="nav-item" href="#growth-projection"><span class="nav-icon">∿</span> Growth projection</a>
                 <a class="nav-item" href="#cagr-calculator"><span class="nav-icon">↻</span> CAGR calculator</a>
                 <a class="nav-item" href="#tax-estimator"><span class="nav-icon">%</span> Tax estimator</a>
+                <span class="nav-group" aria-hidden="true">Research &amp; simulation</span>
+                <a class="nav-item" href="#research"><span class="nav-icon">⌕</span> Research</a>
+                <a class="nav-item" href="#backtesting-datasets"><span class="nav-icon">▧</span> Backtesting data</a>
+                <a class="nav-item" href="#backtesting-runs"><span class="nav-icon">▶</span> Simulation runs</a>
+                <a class="nav-item" href="#backtesting-run-history"><span class="nav-icon">≣</span> Run history</a>
+                <a class="nav-item" href="#paper-portfolio"><span class="nav-icon">▦</span> Paper portfolio</a>
+                <span class="nav-group" aria-hidden="true">Reconciliation</span>
+                <a class="nav-item" href="#investment-statement-reconciliation"><span class="nav-icon">▤</span> Statement reconciliation</a>
+                <a class="nav-item" href="#ledger-reconciliation-findings-log"><span class="nav-icon">≣</span> Reconciliation findings log</a>
+                <a class="nav-item" href="#ledger-correction-proposals"><span class="nav-icon">✎</span> Correction proposals</a>
+                <a class="nav-item" href="#import-management"><span class="nav-icon">⇧</span> Import management</a>
+                <span class="nav-group" aria-hidden="true">Operations</span>
                 <a class="nav-item" href="#reports"><span class="nav-icon">≣</span> Reports</a>
+                <a class="nav-item" href="#audit-backup"><span class="nav-icon">⛁</span> Audit &amp; backup</a>
                 <a class="nav-item" href="#settings"><span class="nav-icon">⚙</span> Settings &amp; data</a>
             </nav>
             <div class="sidebar-bottom">
@@ -110,22 +128,26 @@
                     <div class="metric-heading"><span>Net worth</span><span class="metric-symbol">↗</span></div>
                     <div class="metric-value" id="net-worth">—</div>
                     <div class="metric-foot"><span class="metric-indicator"></span><span id="net-worth-caption">Assets minus liabilities</span></div>
+                    <div class="metric-foot"><a class="metric-drill" href="#net-worth-view">See the breakdown →</a></div>
                     <div class="metric-watermark">₹</div>
                 </article>
                 <article class="metric-card">
                     <div class="metric-heading"><span>Total assets</span><span class="metric-symbol asset-symbol">＋</span></div>
                     <div class="metric-value" id="total-assets">—</div>
                     <div class="metric-foot"><span id="asset-count">0 records</span></div>
+                    <div class="metric-foot"><a class="metric-drill" href="#records">See the records →</a></div>
                 </article>
                 <article class="metric-card">
                     <div class="metric-heading"><span>Total liabilities</span><span class="metric-symbol liability-symbol">−</span></div>
                     <div class="metric-value" id="total-liabilities">—</div>
                     <div class="metric-foot"><span id="liability-count">0 records</span></div>
+                    <div class="metric-foot"><a class="metric-drill" href="#records">See the records →</a></div>
                 </article>
                 <article class="metric-card">
                     <div class="metric-heading"><span>Financial records</span><span class="metric-symbol records-symbol">▤</span></div>
                     <div class="metric-value" id="record-count">0</div>
                     <div class="metric-foot">Assets and liabilities</div>
+                    <div class="metric-foot"><a class="metric-drill" href="#family-setup">Set up the family →</a></div>
                 </article>
             </section>
 
@@ -263,12 +285,14 @@
                         <label class="field-label" for="goal-target">Target amount (₹)<input id="goal-target" name="targetAmount" type="number" min="0.01" step="any" required value="1000000"></label>
                         <label class="field-label" for="goal-current">Amount accumulated (₹)<input id="goal-current" name="currentAmount" type="number" min="0" step="any" required value="0"></label>
                         <label class="field-label" for="goal-date">Target date<input id="goal-date" name="targetDate" type="date" required></label>
+                        <label class="field-label" for="goal-priority">Priority<select id="goal-priority" name="goalPriority"><option value="medium" selected>Medium</option><option value="high">High</option><option value="low">Low</option></select></label>
+                        <label class="field-label" for="goal-monthly">Monthly contribution (₹)<input id="goal-monthly" name="monthlyContribution" type="number" min="0" step="any" value="0"></label>
                     </div>
                     <p id="goal-validation" class="fire-validation" role="alert" hidden></p>
                     <div class="fire-actions"><button class="button button-primary" type="submit">Calculate goal progress</button><button class="button button-secondary" id="goal-save-button" type="button">Save goal</button><button class="button button-secondary" id="goal-cancel-edit-button" type="button" hidden>Cancel edit</button><button class="button button-secondary" id="goal-reset-button" type="button">Clear form</button></div>
                 </form>
                 <section id="saved-goals" class="saved-goals" aria-labelledby="saved-goals-heading">
-                    <div class="panel-header"><div><h3 id="saved-goals-heading">Saved goals</h3></div><div class="saved-goals-header-actions"><span id="saved-goals-count" class="panel-tag">0 goals</span><button class="button button-secondary button-small" id="saved-goals-export-csv" type="button" disabled>Export goals CSV</button><button class="button button-secondary button-small" id="saved-goals-export-html" type="button" disabled>Download goals report</button></div></div>
+                    <div class="panel-header"><div><h3 id="saved-goals-heading">Saved goals</h3></div><div class="saved-goals-header-actions"><span id="saved-goals-count" class="panel-tag">0 goals</span><button class="button button-secondary button-small" id="saved-goals-export-csv" type="button" disabled>Export goals CSV</button><button class="button button-secondary button-small" id="saved-goals-export-html" type="button" disabled>Download goals report</button><button class="button button-secondary button-small" id="saved-goals-export-planning" type="button" disabled>Download planning report</button></div></div>
                     <p id="saved-goals-empty" class="saved-goals-empty">Your saved goals will appear here. Save a goal to track it across visits.</p>
                     <div id="saved-goals-list" class="saved-goals-list"></div>
                     <p id="saved-goals-message" class="fire-validation" role="alert" hidden></p>
@@ -1345,11 +1369,18 @@
             <section class="panel backtesting-workspace" id="backtesting-runs" aria-labelledby="backtesting-runs-heading">
 
                 <div class="panel-header"><div><p class="eyebrow">HISTORICAL SIMULATION</p><h2 id="backtesting-runs-heading">Simulation runs</h2></div><div class="panel-header-actions"><span class="panel-tag" id="backtesting-run-status" role="status" aria-live="polite">Not run yet</span><button class="button button-secondary button-small" id="backtesting-run-export-html" type="button" disabled>Download run report</button><button class="button button-secondary button-small" id="backtesting-run-export-csv" type="button" disabled>Export run CSV</button></div></div>
-                <p class="financial-health-intro">Run the deterministic simulator (<code>simulation-v2-next-bar-open</code>) against already-imported immutable datasets. A run never downloads data, connects to a broker, places a live order or changes any household record: it reads the datasets you select by ID and version, executes your explicit orders at the open of the next eligible trading session after each decision, and returns the per-decision audit trail, fills, costs and metrics once. Run results are not persisted — export the report below to keep a result.</p>
+                <p class="financial-health-intro">Run the deterministic simulator (<code>simulation-v2-next-bar-open</code>) against already-imported immutable datasets. A run never downloads data, connects to a broker, places a live order or changes any household record: it reads the datasets you select by ID and version, executes your explicit orders or a validated strategy definition at the open of the next eligible trading session after each decision, and returns the per-decision audit trail, fills, costs and metrics once. Completed runs are stored automatically in the run history below when the server was started with backtesting enabled; when run history is not configured, export the report below to keep a result.</p>
                 <p class="financial-health-note" id="backtesting-run-detail" role="status" aria-live="polite">Runs are available only when the server was started with PFO_BACKTESTING_ENABLED=true. The dashboard binds to this computer only (127.0.0.1) — do not expose it on a LAN or publicly. By default it has no login; when the optional operator-token gate for the local API is enabled with PFO_DASHBOARD_OPERATOR_AUTH_ENABLED=true, sign in with the operator token in the local-database panel above to use the dashboard (see docs/architecture/IPM-08-AUTHENTICATED-DASHBOARD.md).</p>
-                <div class="backtesting-controls"><label class="field-label" for="backtesting-run-request">Explicit run request (JSON)<textarea id="backtesting-run-request" rows="14" spellcheck="false" placeholder="Enter a run request: configuration (without strategy), universe, calendar, datasetSelections, decisionTimes, orders, executionAssumptions."></textarea></label><div class="button-row"><button class="button button-primary" id="backtesting-run-button" type="button">Run simulation</button></div></div>
+                <div class="backtesting-controls"><label class="field-label" for="backtesting-run-request">Explicit run request (JSON)<textarea id="backtesting-run-request" rows="14" spellcheck="false" placeholder="Enter a run request: configuration (without strategy), universe, calendar, datasetSelections, decisionTimes, exactly one of orders or strategyDefinition, executionAssumptions."></textarea></label><div class="button-row"><button class="button button-primary" id="backtesting-run-button" type="button">Run simulation</button></div></div>
                 <div id="backtesting-run-result" class="backtesting-run-result" aria-live="polite"><p class="empty-state">No run has been executed yet. The example request is synthetic: replace its dataset IDs, universe, calendar, decision times and orders with evidence-backed values for a dataset you have already imported.</p></div>
-                <p class="form-note">First-release constraints: NSE daily (1d) OHLCV only, INR only, integer-paise cash accounting, whole shares, market orders at next-bar open only. The only strategy is explicit orders: list the buy/sell intents for each decision time and the server derives the strategy digests from them; no uploaded code or strategy is executed. Costs and slippage must be configured explicitly, including zero — a missing value rejects the run. Corporate actions are enforced from supplied evidence; no policy adjusts a price, holding quantity or cash — split restatement and dividend cash credit are not modelled; total-return-adjusted prices are rejected. Survivorship and fill-bar-visibility limitations are shown with every result. This is historical research, not investment advice and not a prediction of future returns.</p>
+                <p class="form-note">First-release constraints: NSE daily (1d) OHLCV only, INR only, integer-paise cash accounting, whole shares, market orders at next-bar open only. A run takes exactly one strategy source: explicit orders (list the buy/sell intents for each decision time and the server derives the strategy digests from them) or a validated strategy definition (rules on the projected view, fixed-quantity, fixed-cash or percent-of-portfolio sizing, optional position/exposure caps; no uploaded code or strategy is executed). Costs and slippage must be configured explicitly, including zero — a missing value rejects the run. Corporate actions are enforced from supplied evidence; no policy adjusts a price, holding quantity or cash — split restatement and dividend cash credit are not modelled; total-return-adjusted prices are rejected. Survivorship and fill-bar-visibility limitations are shown with every result. This is historical research, not investment advice and not a prediction of future returns.</p>
+            </section>
+
+            <section class="panel backtesting-workspace" id="backtesting-run-history" aria-labelledby="backtesting-run-history-heading">
+                <div class="panel-header"><div><p class="eyebrow">HISTORICAL SIMULATION</p><h2 id="backtesting-run-history-heading">Run history</h2></div><div class="panel-header-actions"><span class="panel-tag" id="backtesting-run-history-status" role="status" aria-live="polite">Not loaded yet</span><button class="button button-secondary button-small" id="backtesting-run-history-refresh" type="button">Refresh</button><button class="button button-secondary button-small" id="backtesting-run-history-compare" type="button" disabled>Compare selected</button></div></div>
+                <p class="financial-health-intro">Stored simulation runs, kept until a separately approved retention policy says otherwise — there is no delete, prune or expiry here. Each run record is content-addressed by the SHA-256 digest of its canonical JSON and re-verified on load. Comparing runs is descriptive only: it shows per-metric values and deltas against the first run listed, ranks nothing, recommends nothing, and is not a stability verdict.</p>
+                <div id="backtesting-run-history-list" aria-live="polite"><p class="empty-state">Run history is loading.</p></div>
+                <div id="backtesting-run-history-comparison" aria-live="polite"></div>
             </section>
 
             <section class="panel backtesting-workspace" id="paper-portfolio" aria-labelledby="paper-portfolio-heading">
@@ -1395,6 +1426,147 @@
                     <p class="empty-state" id="net-worth-categories-empty" hidden>No categories to show.</p>
                     <p class="form-note">See <a href="#historical-snapshots">History</a> for the dated snapshot trend and <a href="#records">Financial records</a> to add or edit records.</p>
                 </div>
+            </section>
+
+            <section class="panel" id="family-setup" aria-labelledby="family-setup-heading">
+                <div class="panel-header"><div><p class="eyebrow">THE HOUSEHOLD</p><h2 id="family-setup-heading">Family setup</h2></div><span class="panel-tag" id="family-setup-status" aria-live="polite">Loading…</span></div>
+                <p class="financial-health-intro">The people, institutions, accounts and manually valued holdings of the family. Saved as one record in the local SQLite database, so it survives a server restart. Nothing here is a market price: manual holdings carry their valuation basis (verified or estimate) and source.</p>
+                <p id="family-setup-loading" aria-live="polite">Loading the saved family record…</p>
+                <p class="validation-message" id="family-setup-error" role="alert" hidden></p>
+                <p class="cash-flow-message" id="family-setup-message" aria-live="polite" hidden></p>
+                <div id="family-setup-content" hidden>
+                    <div class="historical-detail-totals">
+                        <div><strong id="family-setup-members">—</strong><span>Members</span></div>
+                        <div><strong id="family-setup-institutions">—</strong><span>Institutions</span></div>
+                        <div><strong id="family-setup-accounts">—</strong><span>Accounts</span></div>
+                        <div><strong id="family-setup-holdings">—</strong><span>Manual holdings</span></div>
+                        <div><strong id="family-setup-verified">—</strong><span>Verified manual value</span></div>
+                        <div><strong id="family-setup-estimate">—</strong><span>Estimated manual value</span></div>
+                    </div>
+                    <p class="form-note">Registry as-of date: <span id="family-setup-as-of">—</span>. Change it below; it must not be in the future or before an existing holding valuation date.</p>
+                    <div class="field-grid">
+                        <label class="field-label" for="family-setup-asof">As-of date<input id="family-setup-asof" type="date"></label>
+                    </div>
+                    <div class="button-row">
+                        <button class="button button-primary" id="family-setup-save" type="button" disabled>Save family to the local database</button>
+                        <button class="button button-secondary" id="family-setup-refresh" type="button">Reload saved record</button>
+                    </div>
+                    <h3>Members</h3>
+                    <div id="family-members-list" aria-live="polite"></div>
+                    <p class="empty-state" id="family-members-empty" hidden>No members yet — add the first person below.</p>
+                    <form id="family-member-form" class="cash-flow-form">
+                        <div class="field-grid">
+                            <label class="field-label" for="family-member-name">Name<input id="family-member-name" name="name" type="text" maxlength="120" required placeholder="e.g. Self"></label>
+                            <label class="field-label" for="family-member-relationship">Relationship<input id="family-member-relationship" name="relationship" type="text" maxlength="60" placeholder="e.g. self, spouse, child"></label>
+                        </div>
+                        <label class="field-label" for="family-member-description">Note<input id="family-member-description" name="description" type="text" maxlength="200" placeholder="Optional"></label>
+                        <div class="dialog-actions"><button class="button button-primary button-small" type="submit">Add member</button></div>
+                    </form>
+                    <h3>Institutions</h3>
+                    <div id="family-institutions-list" aria-live="polite"></div>
+                    <p class="empty-state" id="family-institutions-empty" hidden>No institutions yet — add the first bank, broker or AMC below.</p>
+                    <form id="family-institution-form" class="cash-flow-form">
+                        <div class="field-grid">
+                            <label class="field-label" for="family-institution-name">Name<input id="family-institution-name" name="name" type="text" maxlength="120" required placeholder="e.g. HDFC Bank"></label>
+                            <label class="field-label" for="family-institution-kind">Kind<select id="family-institution-kind" name="kind"><option value="bank">Bank</option><option value="broker">Broker</option><option value="mutual-fund-amc">Mutual-fund AMC</option><option value="registrar">Registrar</option><option value="government">Government</option><option value="other">Other</option></select></label>
+                        </div>
+                        <label class="field-label" for="family-institution-description">Note<input id="family-institution-description" name="description" type="text" maxlength="200" placeholder="Optional"></label>
+                        <div class="dialog-actions"><button class="button button-primary button-small" type="submit">Add institution</button></div>
+                    </form>
+                    <h3>Accounts</h3>
+                    <div id="family-accounts-list" aria-live="polite"></div>
+                    <p class="empty-state" id="family-accounts-empty" hidden>No accounts yet — add the first account below. Accounts link a member to an institution.</p>
+                    <form id="family-account-form" class="cash-flow-form">
+                        <div class="field-grid">
+                            <label class="field-label" for="family-account-name">Account name<input id="family-account-name" name="name" type="text" maxlength="120" required placeholder="e.g. Savings account"></label>
+                            <label class="field-label" for="family-account-member">Owner<select id="family-account-member" name="memberId" required></select></label>
+                            <label class="field-label" for="family-account-institution">Institution<select id="family-account-institution" name="institutionId" required></select></label>
+                            <label class="field-label" for="family-account-type">Type<select id="family-account-type" name="type"><option value="Other">Other</option><option value="Brokerage">Brokerage</option><option value="MutualFund">Mutual fund</option><option value="Retirement">Retirement</option><option value="ProvidentFund">Provident fund</option><option value="FixedDeposit">Fixed deposit</option></select></label>
+                            <label class="field-label" for="family-account-ownership">Ownership basis<select id="family-account-ownership" name="ownershipBasis"><option value="actual">Actual</option><option value="beneficial">Beneficial</option></select></label>
+                        </div>
+                        <label class="cash-flow-recurring" for="family-account-fractional"><input id="family-account-fractional" name="fractionalSharesAllowed" type="checkbox"> Fractional shares allowed for this account</label>
+                        <label class="field-label" for="family-account-description">Note<input id="family-account-description" name="description" type="text" maxlength="200" placeholder="Optional"></label>
+                        <div class="dialog-actions"><button class="button button-primary button-small" type="submit">Add account</button></div>
+                    </form>
+                    <h3>Manually valued holdings</h3>
+                    <div id="family-holdings-list" aria-live="polite"></div>
+                    <p class="empty-state" id="family-holdings-empty" hidden>No manual holdings yet — add property, gold or other assets valued by hand below. Investment holdings belong in the <a href="#investment-ledger">Investment ledger</a>.</p>
+                    <form id="family-holding-form" class="cash-flow-form">
+                        <div class="field-grid">
+                            <label class="field-label" for="family-holding-member">Owner<select id="family-holding-member" name="memberId" required></select></label>
+                            <label class="field-label" for="family-holding-account">Account (optional)<select id="family-holding-account" name="accountId"></select></label>
+                            <label class="field-label" for="family-holding-class">Asset class<input id="family-holding-class" name="assetClass" type="text" maxlength="80" required placeholder="e.g. Real estate"></label>
+                            <label class="field-label" for="family-holding-description">Description<input id="family-holding-description" name="description" type="text" maxlength="200" required placeholder="e.g. Family flat, Andheri West"></label>
+                            <label class="field-label" for="family-holding-value">Value (₹)<input id="family-holding-value" name="valueRupees" type="text" inputmode="decimal" required placeholder="e.g. 5000000.00"></label>
+                            <label class="field-label" for="family-holding-ownership">Ownership basis<select id="family-holding-ownership" name="ownershipBasis"><option value="actual">Actual</option><option value="beneficial">Beneficial</option></select></label>
+                            <label class="field-label" for="family-holding-valuation">Valuation basis<select id="family-holding-valuation" name="valuationBasis"><option value="verified">Verified</option><option value="manual-estimate">Estimate</option></select></label>
+                            <label class="field-label" for="family-holding-source">Valuation source<input id="family-holding-source" name="valuationSource" type="text" maxlength="200" required placeholder="e.g. Registered sale deed"></label>
+                            <label class="field-label" for="family-holding-asof">Valuation date<input id="family-holding-asof" name="asOf" type="date" required></label>
+                        </div>
+                        <div class="dialog-actions"><button class="button button-primary button-small" type="submit">Add holding</button></div>
+                    </form>
+                    <p class="form-note">Removal is guarded: a member with accounts or holdings, an institution with accounts, or an account with holdings cannot be removed until those links are gone. Nothing is deleted from history — removing a registry entry only stops it being used for new records.</p>
+                </div>
+            </section>
+
+            <section class="panel" id="asset-class-mutual-funds" aria-labelledby="asset-class-mutual-funds-heading">
+                <div class="panel-header"><div><p class="eyebrow">INVESTMENTS · ASSET CLASS</p><h2 id="asset-class-mutual-funds-heading">Mutual funds</h2></div><span class="panel-tag" id="asset-class-mutual-funds-status" aria-live="polite">Loading…</span></div>
+                <p class="financial-health-intro">Recorded mutual-fund holdings from the investment ledger. Values use recorded valuations only; no NAV is fetched.</p>
+                <p class="validation-message" id="asset-class-mutual-funds-error" role="alert" hidden></p>
+                <p class="form-note" id="asset-class-mutual-funds-totals" aria-live="polite"></p>
+                <div class="cash-flow-toolbar">
+                    <label class="field-label cash-flow-search-label" for="asset-class-mutual-funds-search">Search holdings<input id="asset-class-mutual-funds-search" type="search" placeholder="Instrument or account" autocomplete="off"></label>
+                    <label class="field-label" for="asset-class-mutual-funds-sort">Sort<select id="asset-class-mutual-funds-sort" class="filter-select sort-select"><option value="value-desc">Value: high to low</option><option value="value-asc">Value: low to high</option><option value="name-asc">Name A–Z</option></select></label>
+                </div>
+                <div class="table-wrap" id="asset-class-mutual-funds-table"><table><thead><tr><th scope="col">Holding</th><th scope="col">Account</th><th scope="col" class="align-right">Quantity</th><th scope="col" class="align-right">Cost basis</th><th scope="col" class="align-right">Market value</th><th scope="col" class="align-right">Unrealised gain</th><th scope="col">Latest valuation</th></tr></thead><tbody id="asset-class-mutual-funds-rows"></tbody></table></div>
+                <p class="empty-state" id="asset-class-mutual-funds-empty" hidden><span class="empty-icon">◐</span><strong>No mutual-fund holdings yet</strong><p>Add instruments and transactions in the <a href="#investment-ledger">Investment ledger</a>.</p></p>
+                <div class="table-footer" id="asset-class-mutual-funds-pager"></div>
+                <p class="form-note">Drill down: <a href="#investment-portfolio-overview">Portfolio overview</a> for totals and XIRR, <a href="#investment-ledger">Investment ledger</a> for the underlying records.</p>
+            </section>
+
+            <section class="panel" id="asset-class-indian-equities" aria-labelledby="asset-class-indian-equities-heading">
+                <div class="panel-header"><div><p class="eyebrow">INVESTMENTS · ASSET CLASS</p><h2 id="asset-class-indian-equities-heading">Indian equities</h2></div><span class="panel-tag" id="asset-class-indian-equities-status" aria-live="polite">Loading…</span></div>
+                <p class="financial-health-intro">Recorded equity and ETF holdings from the investment ledger. Values use recorded valuations only; no market price is fetched.</p>
+                <p class="validation-message" id="asset-class-indian-equities-error" role="alert" hidden></p>
+                <p class="form-note" id="asset-class-indian-equities-totals" aria-live="polite"></p>
+                <div class="cash-flow-toolbar">
+                    <label class="field-label cash-flow-search-label" for="asset-class-indian-equities-search">Search holdings<input id="asset-class-indian-equities-search" type="search" placeholder="Instrument or account" autocomplete="off"></label>
+                    <label class="field-label" for="asset-class-indian-equities-sort">Sort<select id="asset-class-indian-equities-sort" class="filter-select sort-select"><option value="value-desc">Value: high to low</option><option value="value-asc">Value: low to high</option><option value="name-asc">Name A–Z</option></select></label>
+                </div>
+                <div class="table-wrap" id="asset-class-indian-equities-table"><table><thead><tr><th scope="col">Holding</th><th scope="col">Account</th><th scope="col" class="align-right">Quantity</th><th scope="col" class="align-right">Cost basis</th><th scope="col" class="align-right">Market value</th><th scope="col" class="align-right">Unrealised gain</th><th scope="col">Latest valuation</th></tr></thead><tbody id="asset-class-indian-equities-rows"></tbody></table></div>
+                <p class="empty-state" id="asset-class-indian-equities-empty" hidden><span class="empty-icon">▲</span><strong>No equity holdings yet</strong><p>Add instruments and transactions in the <a href="#investment-ledger">Investment ledger</a>.</p></p>
+                <div class="table-footer" id="asset-class-indian-equities-pager"></div>
+                <p class="form-note">Drill down: <a href="#investment-portfolio-overview">Portfolio overview</a> for totals and XIRR, <a href="#investment-ledger">Investment ledger</a> for the underlying records.</p>
+            </section>
+
+            <section class="panel" id="asset-class-fixed-income-retirement" aria-labelledby="asset-class-fixed-income-retirement-heading">
+                <div class="panel-header"><div><p class="eyebrow">INVESTMENTS · ASSET CLASS</p><h2 id="asset-class-fixed-income-retirement-heading">Fixed income &amp; retirement</h2></div><span class="panel-tag" id="asset-class-fixed-income-retirement-status" aria-live="polite">Loading…</span></div>
+                <p class="financial-health-intro">Recorded bonds, fixed deposits, PPF, NPS and EPF holdings from the investment ledger. Interest is recorded income, not an assumed yield.</p>
+                <p class="validation-message" id="asset-class-fixed-income-retirement-error" role="alert" hidden></p>
+                <p class="form-note" id="asset-class-fixed-income-retirement-totals" aria-live="polite"></p>
+                <div class="cash-flow-toolbar">
+                    <label class="field-label cash-flow-search-label" for="asset-class-fixed-income-retirement-search">Search holdings<input id="asset-class-fixed-income-retirement-search" type="search" placeholder="Instrument or account" autocomplete="off"></label>
+                    <label class="field-label" for="asset-class-fixed-income-retirement-sort">Sort<select id="asset-class-fixed-income-retirement-sort" class="filter-select sort-select"><option value="value-desc">Value: high to low</option><option value="value-asc">Value: low to high</option><option value="name-asc">Name A–Z</option></select></label>
+                </div>
+                <div class="table-wrap" id="asset-class-fixed-income-retirement-table"><table><thead><tr><th scope="col">Holding</th><th scope="col">Account</th><th scope="col" class="align-right">Quantity</th><th scope="col" class="align-right">Cost basis</th><th scope="col" class="align-right">Market value</th><th scope="col" class="align-right">Unrealised gain</th><th scope="col">Latest valuation</th></tr></thead><tbody id="asset-class-fixed-income-retirement-rows"></tbody></table></div>
+                <p class="empty-state" id="asset-class-fixed-income-retirement-empty" hidden><span class="empty-icon">▣</span><strong>No fixed-income or retirement holdings yet</strong><p>Add instruments and transactions in the <a href="#investment-ledger">Investment ledger</a>.</p></p>
+                <div class="table-footer" id="asset-class-fixed-income-retirement-pager"></div>
+                <p class="form-note">Drill down: <a href="#investment-portfolio-overview">Portfolio overview</a> for totals and XIRR, <a href="#investment-ledger">Investment ledger</a> for the underlying records.</p>
+            </section>
+
+            <section class="panel" id="asset-class-real-estate" aria-labelledby="asset-class-real-estate-heading">
+                <div class="panel-header"><div><p class="eyebrow">INVESTMENTS · ASSET CLASS</p><h2 id="asset-class-real-estate-heading">Real estate</h2></div><span class="panel-tag" id="asset-class-real-estate-status" aria-live="polite">Loading…</span></div>
+                <p class="financial-health-intro">Recorded real-estate investment holdings, plus manually valued property from the family record. Manual values are shown with their valuation basis and source; an estimate is never presented as verified.</p>
+                <p class="validation-message" id="asset-class-real-estate-error" role="alert" hidden></p>
+                <p class="form-note" id="asset-class-real-estate-totals" aria-live="polite"></p>
+                <div class="cash-flow-toolbar">
+                    <label class="field-label cash-flow-search-label" for="asset-class-real-estate-search">Search holdings<input id="asset-class-real-estate-search" type="search" placeholder="Instrument or account" autocomplete="off"></label>
+                    <label class="field-label" for="asset-class-real-estate-sort">Sort<select id="asset-class-real-estate-sort" class="filter-select sort-select"><option value="value-desc">Value: high to low</option><option value="value-asc">Value: low to high</option><option value="name-asc">Name A–Z</option></select></label>
+                </div>
+                <div class="table-wrap" id="asset-class-real-estate-table"><table><thead><tr><th scope="col">Holding</th><th scope="col">Account</th><th scope="col" class="align-right">Quantity</th><th scope="col" class="align-right">Cost basis</th><th scope="col" class="align-right">Market value</th><th scope="col" class="align-right">Unrealised gain</th><th scope="col">Latest valuation</th></tr></thead><tbody id="asset-class-real-estate-rows"></tbody></table></div>
+                <p class="empty-state" id="asset-class-real-estate-empty" hidden><span class="empty-icon">⌂</span><strong>No real-estate holdings yet</strong><p>Add property in <a href="#family-setup">Family setup</a> or real-estate instruments in the <a href="#investment-ledger">Investment ledger</a>.</p></p>
+                <div class="table-footer" id="asset-class-real-estate-pager"></div>
+                <p class="form-note">Drill down: <a href="#investment-portfolio-overview">Portfolio overview</a> for totals and XIRR, <a href="#family-setup">Family setup</a> for manually valued property.</p>
             </section>
 
             <section class="panel" id="family-wealth" aria-labelledby="family-wealth-heading">
@@ -1443,6 +1615,30 @@
                 <div class="panel-header"><div><p class="eyebrow">EVERY DOWNLOAD IN ONE PLACE</p><h2 id="reports-heading">Reports</h2></div><span class="panel-tag" id="reports-status" aria-live="polite">Checking report availability…</span></div>
                 <p class="financial-health-intro">Every report the dashboard can download, with whether it can be produced right now. A report is listed as available only when its source data exists; anything else states what is missing instead of offering a download that would fail. Downloads are generated from the same figures shown on screen — nothing is added or estimated for export.</p>
                 <div class="table-wrap"><table><thead><tr><th scope="col">Report</th><th scope="col">What it contains</th><th scope="col">Status</th><th scope="col">Detail</th><th scope="col">Where to get it</th></tr></thead><tbody id="reports-rows"></tbody></table></div>
+            </section>
+
+            <section class="panel" id="audit-backup" aria-labelledby="audit-backup-heading">
+                <div class="panel-header"><div><p class="eyebrow">OPERATIONS</p><h2 id="audit-backup-heading">Audit &amp; backup</h2></div><span class="panel-tag" id="audit-backup-status" aria-live="polite">Checking…</span></div>
+                <p class="financial-health-intro">The health of everything the household depends on: the local database, its integrity, verified backups, and the audit trails. Nothing here deletes, prunes or expires anything — the keep-all policy stands. Restore only stages a verified candidate; the active store is never switched automatically.</p>
+                <p class="validation-message" id="audit-backup-error" role="alert" hidden></p>
+                <p class="cash-flow-message" id="audit-backup-message" aria-live="polite" hidden></p>
+                <h3>Local database</h3>
+                <p class="financial-health-note" id="audit-backup-workspace" aria-live="polite">Checking workspace…</p>
+                <p class="financial-health-note" id="audit-backup-integrity" aria-live="polite">Checking integrity…</p>
+                <div class="button-row">
+                    <button class="button button-primary button-small" id="audit-backup-workspace-button" type="button">Create verified workspace backup</button>
+                    <button class="button button-secondary button-small" id="audit-backup-refresh" type="button">Refresh status</button>
+                </div>
+                <h3>Backtesting backups</h3>
+                <div id="audit-backup-list" aria-live="polite"></div>
+                <p class="empty-state" id="audit-backup-empty" hidden>No managed backtesting backups yet. Create one below or from the backtesting data section.</p>
+                <div class="button-row"><button class="button button-secondary button-small" id="audit-backup-backtesting-button" type="button">Create backtesting backup</button></div>
+                <h3>Audit trails</h3>
+                <div class="historical-detail-totals">
+                    <div><strong id="audit-backup-findings">—</strong><span>Reconciliation findings</span></div>
+                    <div><strong id="audit-backup-proposals">—</strong><span>Correction proposals</span></div>
+                </div>
+                <p class="form-note">Review the trails in the <a href="#ledger-reconciliation-findings-log">Reconciliation findings log</a> and <a href="#ledger-correction-proposals">Correction proposals</a> sections. Backups v1, v2 and v3 all restore; the workspace backup is a verified whole-file SQLite copy.</p>
             </section>
 
             <section class="panel" id="settings" aria-labelledby="settings-heading">

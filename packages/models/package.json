@@ -27,7 +27,8 @@
     "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
-    "@pfo/core": "workspace:*"
+    "@pfo/core": "workspace:*",
+    "@e965/xlsx": "0.20.3"
   },
   "devDependencies": {
     "typescript": "^6.0.3"

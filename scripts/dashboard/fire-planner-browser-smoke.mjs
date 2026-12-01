@@ -66,7 +66,14 @@ try {
     const pageErrors = [];
     page.on('pageerror', (error) => pageErrors.push(error.message));
 
-    await page.goto(baseUrl, { waitUntil: 'networkidle' });
+    // Wait for the load event and then for rendered content, not networkidle: the
+    // dashboard loads 19 module scripts plus several load-time API calls, and
+    // networkidle timed out in CI (PR #505, run 46614535706) even though every
+    // request completes in milliseconds. Playwright likewise discourages
+    // networkidle as a readiness signal. The locator assertion below still
+    // verifies the rendered sample-workspace content.
+    await page.goto(baseUrl, { waitUntil: 'load' });
+    await page.locator('#historical-snapshots-source').waitFor();
     assert.equal(await page.locator('#historical-snapshots-source').innerText(), 'Fictional development fixture · not saved');
     assert.equal(await page.locator('#historical-snapshot-rows tr').count(), 3,
         'local development sample workspace should show fictional multi-year history points only');
@@ -284,7 +291,7 @@ try {
         ['goal-tracker', '.goal-tracker-panel', 'Goal Tracker'],
         ['return-risk-analysis', '.return-risk-panel', 'return-risk analysis']
     ]) {
-        await page.goto(`${baseUrl}#${fragment}`, { waitUntil: 'networkidle' });
+        await page.goto(`${baseUrl}#${fragment}`, { waitUntil: 'load' });
         const panel = page.locator(selector);
         assert.ok(await panel.isVisible(), `${label} should remain visible at a 320 CSS-pixel viewport`);
         assert.ok(await panel.evaluate((element) => element.scrollWidth <= element.clientWidth),
@@ -295,7 +302,7 @@ try {
     await page.setViewportSize({ width: 1280, height: 900 });
     process.stdout.write('PASS: FIRE planner, Goal Tracker, and return-risk panels contain content at a 320 CSS-pixel viewport.\\n');
 
-    await page.goto(`${baseUrl}#fire-planner`, { waitUntil: 'networkidle' });
+    await page.goto(`${baseUrl}#fire-planner`, { waitUntil: 'load' });
     await page.waitForFunction(() => globalThis.document.querySelector('.nav-item[href="#fire-planner"]')?.getAttribute('aria-current') === 'page');
     assert.equal(await page.locator('#page-breadcrumb').innerText(), 'FIRE planner',
         'initial URL fragment should synchronize the breadcrumb');
@@ -613,7 +620,7 @@ try {
 
     // A 320 CSS-pixel viewport is the automated reflow proxy for 400% zoom from a 1280px baseline.
     // Headless Chromium does not expose browser-chrome zoom shortcuts, so do not claim to test browser UI zoom itself.
-    await page.goto(`${baseUrl}#fire-planner`, { waitUntil: 'networkidle' });
+    await page.goto(`${baseUrl}#fire-planner`, { waitUntil: 'load' });
     const initialCssViewportWidth = await page.evaluate(() => globalThis.window.innerWidth);
     const zoomEquivalentWidth = Math.floor(initialCssViewportWidth / 4);
     await page.setViewportSize({ width: zoomEquivalentWidth, height: 800 });
@@ -687,7 +694,7 @@ try {
     assert.equal(await page.locator('#goal-results').isHidden(), true, 'reset should clear goal results');
     process.stdout.write('PASS: goal tracker calculates accessible progress and reset clears its results.\n');
 
-    await page.goto(`${baseUrl}#return-risk-analysis`, { waitUntil: 'networkidle' });
+    await page.goto(`${baseUrl}#return-risk-analysis`, { waitUntil: 'load' });
     assert.equal(await page.locator('#page-breadcrumb').innerText(), 'Return risk analysis',
         'return risk navigation should synchronize the breadcrumb');
     await page.locator('#return-risk-observations').fill('2026-01-31,10\n2026-02-28,-20\n2026-03-31,5');
@@ -944,7 +951,7 @@ try {
     assert.equal(await page.locator('#cash-flow-rows tr').count(), 1, 'one-time filter should show one-time transactions only');
     assert.equal((await page.locator('#cash-flow-rows tr').innerText()).includes('Browser test rent'), true);
     await page.locator('#cash-flow-reset-filters').click();
-    await page.reload({ waitUntil: 'networkidle' });
+    await page.reload({ waitUntil: 'load' });
     assert.equal((await page.locator('#cash-flow-income-total').innerText()).replace(/[^0-9]/g, ''), '100000',
         'cash flow transactions should persist across reloads');
     const salaryRow = page.locator('#cash-flow-rows tr').filter({ hasText: 'Browser test salary' });
@@ -1683,10 +1690,10 @@ try {
     const backupPath = join(temporaryDirectory, 'pfo-os-full-workspace-backup.json');
     await backupDownload.saveAs(backupPath);
     const backup = JSON.parse(await readFile(backupPath, 'utf8'));
-    assert.equal(backup.schemaVersion, 13, 'private JSON backup should use schema version 13 with exposure policy history');
+    assert.equal(backup.schemaVersion, 14, 'private JSON backup should use schema version 14 with exposure policy history');
     assert.equal(backup.investmentExposurePolicies.length, 1, 'private JSON backup should include exposure policy history');
-    assert.deepEqual(backup.investmentDrawdownSnapshots, investmentStorage.drawdownSnapshots, 'schema-v13 backup should preserve all manually captured drawdown observations');
-    assert.equal(backup.investmentDrawdownCalendars.length, 2, 'schema-v13 backup should include both explicitly authored daily-close calendars');
+    assert.deepEqual(backup.investmentDrawdownSnapshots, investmentStorage.drawdownSnapshots, 'schema-v14 backup should preserve all manually captured drawdown observations');
+    assert.equal(backup.investmentDrawdownCalendars.length, 2, 'schema-v14 backup should include both explicitly authored daily-close calendars');
     assert.equal(backup.currency, 'INR', 'JSON backup should declare the workspace currency');
     assert.ok(Array.isArray(backup.records), 'JSON backup should contain a records array');
     assert.deepEqual(backup.goals, [], 'private JSON backup should include an empty goals array when no goals are saved');
@@ -1695,8 +1702,8 @@ try {
     assert.deepEqual(backup.budgets, [], 'private JSON backup should include category budgets');
     assert.equal(backup.historicalSnapshots.length, 1, 'private JSON backup should include historical snapshots');
     assert.equal(backup.historicalSnapshots[0].date, '2023-12-31');
-    for (const collection of ['investmentAccounts', 'investmentInstruments', 'investmentTransactions', 'investmentValuations', 'investmentCashAccounts', 'investmentCashMovements', 'investmentCashTransfers', 'investmentCashStatements', 'investmentAllocationPolicies', 'investmentConcentrationPolicies', 'investmentExposureClassifications', 'investmentExposurePolicies', 'investmentDrawdownSnapshots', 'investmentDrawdownCalendars', 'investmentStatementEvidence']) {
-        assert.ok(Array.isArray(backup[collection]), `schema-v13 backup should include ${collection}`);
+    for (const collection of ['investmentAccounts', 'investmentInstruments', 'investmentTransactions', 'investmentValuations', 'investmentCashAccounts', 'investmentCashMovements', 'investmentCashTransfers', 'investmentCashStatements', 'investmentAllocationPolicies', 'investmentConcentrationPolicies', 'investmentExposureClassifications', 'investmentExposurePolicies', 'investmentDrawdownSnapshots', 'investmentDrawdownCalendars', 'investmentStatementEvidence', 'familyMembers', 'familyInstitutions', 'familyAccounts', 'familyManualHoldings', 'familyLiabilities']) {
+        assert.ok(Array.isArray(backup[collection]), `schema-v14 backup should include ${collection}`);
         const expectedCount = {
             investmentAccounts: investmentStorage.accounts.length,
             investmentInstruments: investmentStorage.instruments.length,
@@ -1712,9 +1719,14 @@ try {
             investmentExposurePolicies: investmentStorage.exposurePolicies.length,
             investmentDrawdownSnapshots: investmentStorage.drawdownSnapshots.length,
             investmentDrawdownCalendars: investmentStorage.drawdownCalendars.length,
-            investmentStatementEvidence: 0
+            investmentStatementEvidence: 0,
+            familyMembers: 0,
+            familyInstitutions: 0,
+            familyAccounts: 0,
+            familyManualHoldings: 0,
+            familyLiabilities: 0
         }[collection];
-        assert.equal(backup[collection].length, expectedCount, `schema-v13 backup should preserve the saved ${collection}`);
+        assert.equal(backup[collection].length, expectedCount, `schema-v14 backup should preserve the saved ${collection}`);
     }
     assert.deepEqual(backup.investmentCashAccounts, investmentStorage.cashAccounts);
     assert.deepEqual(backup.investmentCashMovements, investmentStorage.cashMovements);
@@ -1758,7 +1770,7 @@ try {
         'PFO-native CSV replace import should round-trip the existing account without duplication');
 
     // Reload the private workspace and compare a fresh export byte-for-byte with the imported source.
-    await page.reload({ waitUntil: 'networkidle' });
+    await page.reload({ waitUntil: 'load' });
     if (await page.locator('#switch-private-button').isVisible()) await page.locator('#switch-private-button').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#investment-account-count')?.textContent === '1');
     const [investmentLedgerReloadCsvDownload] = await Promise.all([
@@ -2154,7 +2166,7 @@ try {
     const goalBackupPath = join(temporaryDirectory, 'goal-aware-backup.json');
     await goalBackupDownload.saveAs(goalBackupPath);
     const goalBackup = JSON.parse(await readFile(goalBackupPath, 'utf8'));
-    assert.equal(goalBackup.schemaVersion, 13, 'private backup should use schema v13 and include saved goals, history, and exposure policy collections');
+    assert.equal(goalBackup.schemaVersion, 14, 'private backup should use schema v14 and include saved goals, history, and exposure policy collections');
     assert.equal(goalBackup.investmentExposurePolicies.length, 1, 'full backup should preserve exposure policy history');
     assert.deepEqual(goalBackup.investmentDrawdownSnapshots, investmentStorage.drawdownSnapshots, 'goal backup should preserve all captured drawdown observations');
     assert.equal(goalBackup.investmentDrawdownCalendars.length, 2, 'goal backup should preserve both explicit drawdown calendars');
@@ -2164,7 +2176,7 @@ try {
     assert.ok(Array.isArray(goalBackup.cashFlowEntries), 'backup should include validated cash-flow transactions');
     assert.ok(Array.isArray(goalBackup.budgets), 'backup should include validated category budgets');
     assert.equal(goalBackup.historicalSnapshots.length, 1, 'goal backup should also preserve historical snapshots');
-    process.stdout.write('PASS: private schema-v13 backup includes records, goals, cash flow, budgets, history, and complete investment exposure policy history.\\n');
+    process.stdout.write('PASS: private schema-v14 backup includes records, goals, cash flow, budgets, history, and complete investment exposure policy history.\\n');
 
     const restoreFailureCases = [
         { key: 'pfo-os.dashboard.private.v1', message: 'Could not save financial records.' },
@@ -2249,7 +2261,7 @@ try {
     }
     process.stdout.write('PASS: failed writes to records, goals, cash flow, budgets, history, and exposure classifications each roll back the entire workspace.\\n');
 
-    await page.reload({ waitUntil: 'networkidle' });
+    await page.reload({ waitUntil: 'load' });
     await page.locator('#switch-private-button').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#saved-goals-list')?.innerText.includes('Browser test emergency fund'));
     assert.equal(await page.locator('#investment-account-count').innerText(), '1',
@@ -2289,7 +2301,7 @@ try {
         'cancelling deletion should leave the saved goal in the list');
     assert.match(await page.locator('#saved-goals-list').innerText(), /2,50,000 saved/,
         'cancelling deletion should preserve the saved goal progress');
-    await page.reload({ waitUntil: 'networkidle' });
+    await page.reload({ waitUntil: 'load' });
     await page.locator('#switch-private-button').click();
     await page.waitForFunction(() =>
         globalThis.document.querySelector('#saved-goals-list')?.innerText.includes('Browser test emergency fund')
@@ -2341,7 +2353,7 @@ try {
     await finalDeleteConfirmation;
     await page.waitForFunction(() => globalThis.document.querySelector('#saved-goals-empty')?.hidden === false);
 
-    await page.reload({ waitUntil: 'networkidle' });
+    await page.reload({ waitUntil: 'load' });
     await page.locator('#switch-private-button').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#saved-goals-count')?.textContent === '0 goals');
 
@@ -2922,7 +2934,7 @@ try {
     await page.waitForFunction(() => globalThis.document.querySelector('#cash-flow-budget-rows')?.innerText.includes('Review <img src=x> category'));
     assert.match(await page.locator('#cash-flow-budget-rows').innerText(), /Over budget/,
         'HTML-looking category text should still participate in normal budget calculations');
-    await page.reload({ waitUntil: 'networkidle' });
+    await page.reload({ waitUntil: 'load' });
     await page.locator('#cash-flow-budget-month').fill('2026-10');
     assert.match(await page.locator('#cash-flow-budget-rows').innerText(), /Groceries[\s\S]*Over budget/,
         'budget and ledger values should remain available after reload');
@@ -3144,7 +3156,7 @@ try {
     const validHistoryBeforeCorruption = await page.evaluate(() => globalThis.globalThis.localStorage.getItem('pfo-os.historical-snapshots.v1'));
     assert.ok(validHistoryBeforeCorruption, 'private history should be available before the malformed-storage check');
     await page.evaluate(() => globalThis.localStorage.setItem('pfo-os.historical-snapshots.v1', '{invalid'));
-    await page.reload({ waitUntil: 'networkidle' });
+    await page.reload({ waitUntil: 'load' });
     if (await page.locator('#switch-private-button').isVisible()) await page.locator('#switch-private-button').click();
     assert.equal(await page.locator('#historical-snapshots-error').isVisible(), true,
         'malformed saved history should produce an explicit recovery message');
@@ -3209,7 +3221,7 @@ try {
     const secondPage = await context.newPage();
     const secondPageErrors = [];
     secondPage.on('pageerror', (error) => secondPageErrors.push(error.message));
-    await secondPage.goto(baseUrl, { waitUntil: 'networkidle' });
+    await secondPage.goto(baseUrl, { waitUntil: 'load' });
     if ((await secondPage.locator('#workspace-label').innerText()).toLowerCase().includes('sample')) {
         await secondPage.locator('#switch-private-button').click();
     }
@@ -3404,7 +3416,7 @@ try {
     const policyBackupPath = join(temporaryDirectory, policyBackupDownload.suggestedFilename());
     await policyBackupDownload.saveAs(policyBackupPath);
     const policyBackup = JSON.parse(await readFile(policyBackupPath, 'utf8'));
-    assert.equal(policyBackup.schemaVersion, 13);
+    assert.equal(policyBackup.schemaVersion, 14);
     assert.equal(policyBackup.investmentAllocationPolicies.length, 3);
     assert.equal(policyBackup.investmentConcentrationPolicies.length, 2);
     assert.equal(policyBackup.investmentExposurePolicies.length, 1);
@@ -3478,7 +3490,7 @@ try {
     const databaseBackupPath = join(temporaryDirectory, databaseBackupDownload.suggestedFilename());
     await databaseBackupDownload.saveAs(databaseBackupPath);
     const databaseBackup = JSON.parse(await readFile(databaseBackupPath, 'utf8'));
-    assert.equal(databaseBackup.schemaVersion, 13, 'SQLite backup should retain the supported full-workspace schema version');
+    assert.equal(databaseBackup.schemaVersion, 14, 'SQLite backup should retain the supported full-workspace schema version');
     for (const collection of ['records', 'goals', 'cashFlowEntries', 'budgets', 'historicalSnapshots', 'investmentAccounts', 'investmentInstruments', 'investmentTransactions', 'investmentValuations', 'investmentCashAccounts', 'investmentCashMovements', 'investmentCashTransfers', 'investmentCashStatements', 'investmentAllocationPolicies', 'investmentConcentrationPolicies', 'investmentExposureClassifications', 'investmentExposurePolicies', 'investmentDrawdownSnapshots']) {
         assert.ok(Array.isArray(databaseBackup[collection]), `SQLite backup should include the ${collection} collection`);
     }
@@ -3494,23 +3506,23 @@ try {
         'portable JSON export must exactly match the committed SQLite snapshot across every field and nested collection');
     process.stdout.write('PASS: portable SQLite backup exactly matches the committed full workspace.\\n');
     assert.equal(databaseBackup.investmentAllocationPolicies.length, 3,
-        'schema-v13 backup should include all saved allocation policy versions, including those preserved by legacy restore');
+        'schema-v14 backup should include all saved allocation policy versions, including those preserved by legacy restore');
     assert.equal(databaseBackup.investmentConcentrationPolicies.length, 2,
-        'schema-v13 backup should include all user-defined concentration policy versions');
+        'schema-v14 backup should include all user-defined concentration policy versions');
     assert.equal(databaseBackup.investmentExposureClassifications.length, 1,
-        'schema-v13 backup should include the weighted exposure classification history');
+        'schema-v14 backup should include the weighted exposure classification history');
     assert.equal(databaseBackup.investmentDrawdownCalendars.length, 2,
-        'schema-v13 backup should include the explicitly authored daily-close calendar');
+        'schema-v14 backup should include the explicitly authored daily-close calendar');
     assert.deepEqual(databaseBackup.investmentDrawdownSnapshots, investmentStorage.drawdownSnapshots,
         'schema-v12 SQLite backup should preserve the manually captured drawdown observations');
     assert.equal(databaseBackup.investmentExposurePolicies.length, 1,
-        'schema-v13 backup should include user-defined exposure policy history');
+        'schema-v14 backup should include user-defined exposure policy history');
     await page.locator('#database-online-backup-button').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#database-integrity-result')?.textContent.includes('Verified SQLite backup created'));
     const onlineBackupStatus = await page.locator('#database-integrity-result').innerText();
     assert.match(onlineBackupStatus, /pfo-os-sqlite-.*\.sqlite/i,
         'the dashboard should report the verified online SQLite backup filename');
-    assert.match(onlineBackupStatus, /20 collections/i,
+    assert.match(onlineBackupStatus, /25 collections/i,
         'the online backup UI should report validation across all 20 workspace collections');
     assert.match(onlineBackupStatus, /\.backups/i,
         'the online backup UI should report the private backup directory');
@@ -3590,7 +3602,7 @@ try {
     const secondTab = await secondTabContext.newPage();
     const secondTabErrors = [];
     secondTab.on('pageerror', (error) => secondTabErrors.push(error.message));
-    await secondTab.goto(baseUrl, { waitUntil: 'networkidle' });
+    await secondTab.goto(baseUrl, { waitUntil: 'load' });
     if (await secondTab.locator('#switch-private-button').isVisible()) {
         await secondTab.locator('#switch-private-button').click();
     }
@@ -3752,7 +3764,7 @@ try {
 
     // Simulate browser workspace data being cleared while the durable SQLite snapshot remains.
     await page.evaluate(() => {
-        for (const key of ['pfo-os.dashboard.private.v1', 'pfo-os.dashboard.goals.v1', 'pfo-os.cash-flow.v1', 'pfo-os.cash-flow-budgets.v1', 'pfo-os.historical-snapshots.v1', 'pfo-os.investment-accounts.v1', 'pfo-os.investment-instruments.v1', 'pfo-os.investment-transactions.v1', 'pfo-os.investment-valuations.v1', 'pfo-os.investment-cash-accounts.v1', 'pfo-os.investment-cash-movements.v1', 'pfo-os.investment-cash-transfers.v1', 'pfo-os.investment-cash-statements.v1', 'pfo-os.investment-exposure-classifications.v1', 'pfo-os.investment-allocation-policies.v1', 'pfo-os.investment-concentration-policies.v1', 'pfo-os.' + 'investment-exposure-policies.v1', 'pfo-os.investment-drawdown-snapshots.v1', 'pfo-os.investment-drawdown-calendars.v1']) {
+        for (const key of ['pfo-os.dashboard.private.v1', 'pfo-os.dashboard.goals.v1', 'pfo-os.cash-flow.v1', 'pfo-os.cash-flow-budgets.v1', 'pfo-os.historical-snapshots.v1', 'pfo-os.investment-accounts.v1', 'pfo-os.investment-instruments.v1', 'pfo-os.investment-transactions.v1', 'pfo-os.investment-valuations.v1', 'pfo-os.investment-cash-accounts.v1', 'pfo-os.investment-cash-movements.v1', 'pfo-os.investment-cash-transfers.v1', 'pfo-os.investment-cash-statements.v1', 'pfo-os.investment-exposure-classifications.v1', 'pfo-os.investment-allocation-policies.v1', 'pfo-os.investment-concentration-policies.v1', 'pfo-os.' + 'investment-exposure-policies.v1', 'pfo-os.investment-drawdown-snapshots.v1', 'pfo-os.investment-drawdown-calendars.v1', 'pfo-os.investment-statement-evidence.v1', 'pfo-os.family-registry.v1']) {
             globalThis.localStorage.removeItem(key);
         }
     });

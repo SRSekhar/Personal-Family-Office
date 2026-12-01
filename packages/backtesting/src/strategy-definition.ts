@@ -36,12 +36,23 @@ import type {
  *   no optimisation — a definition that needs a disjunction is two
  *   definitions, each reviewed on its own.
  * - One explicit position sizing: a fixed whole-share quantity
- *   (`fixed-quantity`) or a fixed cash amount in integer paise
+ *   (`fixed-quantity`), a fixed cash amount in integer paise
  *   (`fixed-cash-minor-units`, converted to whole shares at the
  *   latest visible close, rounded DOWN, and producing no order when
- *   the amount buys less than one share). No leverage, no percentage
- *   of portfolio, no volatility sizing: those need market facts this
- *   repository does not evidence.
+ *   the amount buys less than one share), or a fraction of the
+ *   settled portfolio value (`percent-of-portfolio-value`, converted
+ *   to whole shares at the latest visible close, rounded DOWN, and
+ *   producing no order when the fraction buys less than one share
+ *   or when the portfolio cannot be valued from visible bars — see
+ *   below). No leverage, no volatility sizing: those need market
+ *   facts this repository does not evidence.
+ * - Optional explicit risk and portfolio constraints, all caps, all
+ *   enforced at order-intent time and all fail-closed: a maximum
+ *   position size as a fraction of portfolio value, a maximum number
+ *   of simultaneous positions, and a maximum invested (exposure)
+ *   fraction. A buy that would breach a cap is skipped, never
+ *   resized to fit the cap; sells are never constrained. Constraints
+ *   are part of the definition and its digest.
  * - One explicit exit behaviour when the rules stop holding:
  *   `sell-all` (sell the whole settled holding) or `hold` (keep
  *   whatever is held and place no order). There is no stop-loss, no
@@ -69,6 +80,13 @@ import type {
  * - A buy is placed only when the settled holding is zero: the
  *   definition never accumulates a position decision after
  *   decision, so a rule that stays true does not silently pyramid.
+ *   Percent-of-portfolio sizing and the constraints value the
+ *   settled portfolio from visible bars only (cash plus each settled
+ *   holding at its latest visible close, in whole paise). A settled
+ *   holding with no visible bar, a non-paise close, or a
+ *   non-positive portfolio value makes the value unknowable, and a
+ *   buy that needs the value is skipped rather than sized from a
+ *   guessed value.
  *   Execution stays next-bar-open (`simulation-v2-next-bar-open`):
  *   the compiled strategy only emits order intents; fills, costs,
  *   volume caps, lot/tick policies, corporate-action exclusion and
@@ -78,10 +96,12 @@ import type {
  * field anywhere, a missing or non-`1d` interval, an empty rule set,
  * more than eight rules, a duplicate rule, a moving-average window
  * outside 2..252 bars, a window on a previous-close rule, a
- * non-positive sizing quantity or amount, or an unknown exit mode all
- * reject with a `RangeError` before anything is compiled. There is no
- * default rule, no default sizing and no default exit: every part of
- * a definition is explicit. The window cap of 252 bars is one trading
+ * non-positive sizing quantity or amount, a sizing fraction outside
+ * (0, 1], a constraint fraction outside (0, 1], a non-positive
+ * `maxPositions`, or an unknown exit mode all reject with a
+ * `RangeError` before anything is compiled. There is no default
+ * rule, no default sizing, no default exit and no default
+ * constraint: every part of a definition is explicit. The window cap of 252 bars is one trading
  * year of NSE daily sessions as an explicit authoring bound, not a
  * market claim; a longer lookback is a new definition version, not a
  * silent extension.
@@ -135,7 +155,35 @@ export interface StrategyRule {
 
 export type StrategySizing =
     | { readonly mode: 'fixed-quantity'; readonly quantity: number }
-    | { readonly mode: 'fixed-cash-minor-units'; readonly amountMinorUnits: number };
+    | { readonly mode: 'fixed-cash-minor-units'; readonly amountMinorUnits: number }
+    | {
+          /**
+           * Fraction of the settled portfolio value (cash plus settled
+           * holdings at latest visible closes) spent on one buy, as a
+           * decimal fraction in (0, 1]. Converted to whole shares at
+           * the latest visible close, rounded down; buys less than one
+           * share, or a portfolio that cannot be valued from visible
+           * bars, produce no order.
+           */
+          readonly mode: 'percent-of-portfolio-value';
+          readonly fraction: number;
+      };
+
+/**
+ * Optional risk and portfolio constraints. Every field is a cap:
+ * a buy that would breach any cap is skipped, never resized to fit.
+ * Sells are never constrained. All fractions are decimal fractions
+ * in (0, 1]; `maxPositions` is a positive safe integer count of
+ * simultaneous settled positions.
+ */
+export interface StrategyConstraints {
+    /** Maximum value of one position as a fraction of portfolio value. */
+    readonly maxPositionFractionOfPortfolio?: number;
+    /** Maximum number of simultaneous settled positions. */
+    readonly maxPositions?: number;
+    /** Maximum invested value as a fraction of portfolio value. */
+    readonly maxExposureFraction?: number;
+}
 
 export type StrategyExitOnRuleFalse = 'sell-all' | 'hold';
 
@@ -150,6 +198,8 @@ export interface StrategyDefinition {
     readonly rules: readonly StrategyRule[];
     /** Explicit position sizing; no sizing is ever defaulted. */
     readonly sizing: StrategySizing;
+    /** Optional risk and portfolio constraints; absent means unconstrained. */
+    readonly constraints?: StrategyConstraints;
     /** Explicit exit behaviour when the rules stop holding. */
     readonly exitOnRuleFalse: StrategyExitOnRuleFalse;
 }
@@ -248,7 +298,11 @@ function validateSizing(sizing: unknown): StrategySizing {
     if (!isRecord(sizing)) {
         throw new RangeError('Strategy sizing must be an object.');
     }
-    rejectUnknownKeys(sizing, ['mode', 'quantity', 'amountMinorUnits'], 'Strategy sizing');
+    rejectUnknownKeys(
+        sizing,
+        ['mode', 'quantity', 'amountMinorUnits', 'fraction'],
+        'Strategy sizing',
+    );
     if (sizing['mode'] === 'fixed-quantity') {
         const quantity: unknown = sizing['quantity'];
         if (!Number.isSafeInteger(quantity) || (quantity as number) <= 0) {
@@ -267,9 +321,65 @@ function validateSizing(sizing: unknown): StrategySizing {
         }
         return { mode: 'fixed-cash-minor-units', amountMinorUnits: amountMinorUnits as number };
     }
+    if (sizing['mode'] === 'percent-of-portfolio-value') {
+        const fraction: unknown = sizing['fraction'];
+        if (
+            typeof fraction !== 'number' ||
+            !Number.isFinite(fraction) ||
+            fraction <= 0 ||
+            fraction > 1
+        ) {
+            throw new RangeError(
+                'Strategy percent-of-portfolio-value sizing fraction must be a finite number greater than 0 and at most 1.',
+            );
+        }
+        return { mode: 'percent-of-portfolio-value', fraction };
+    }
     throw new RangeError(
-        "Strategy sizing mode must be 'fixed-quantity' or 'fixed-cash-minor-units'; no sizing is defaulted.",
+        "Strategy sizing mode must be 'fixed-quantity', 'fixed-cash-minor-units' or 'percent-of-portfolio-value'; no sizing is defaulted.",
     );
+}
+
+function validateConstraints(constraints: unknown): StrategyConstraints {
+    if (!isRecord(constraints)) {
+        throw new RangeError('Strategy constraints must be an object.');
+    }
+    rejectUnknownKeys(
+        constraints,
+        ['maxPositionFractionOfPortfolio', 'maxPositions', 'maxExposureFraction'],
+        'Strategy constraints',
+    );
+    const result: {
+        maxPositionFractionOfPortfolio?: number;
+        maxPositions?: number;
+        maxExposureFraction?: number;
+    } = {};
+    for (const field of ['maxPositionFractionOfPortfolio', 'maxExposureFraction'] as const) {
+        const value: unknown = constraints[field];
+        if (value !== undefined) {
+            if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > 1) {
+                throw new RangeError(
+                    `Strategy constraints ${field} must be a finite number greater than 0 and at most 1.`,
+                );
+            }
+            result[field] = value;
+        }
+    }
+    const maxPositions: unknown = constraints['maxPositions'];
+    if (maxPositions !== undefined) {
+        if (!Number.isSafeInteger(maxPositions) || (maxPositions as number) <= 0) {
+            throw new RangeError(
+                'Strategy constraints maxPositions must be a positive safe integer.',
+            );
+        }
+        result.maxPositions = maxPositions as number;
+    }
+    if (Object.keys(result).length === 0) {
+        throw new RangeError(
+            'Strategy constraints, when supplied, must set at least one cap; an empty constraints object is rejected.',
+        );
+    }
+    return result;
 }
 
 /**
@@ -284,7 +394,7 @@ export function validateStrategyDefinition(definition: unknown): StrategyDefinit
     }
     rejectUnknownKeys(
         definition,
-        ['id', 'version', 'name', 'interval', 'rules', 'sizing', 'exitOnRuleFalse'],
+        ['id', 'version', 'name', 'interval', 'rules', 'sizing', 'constraints', 'exitOnRuleFalse'],
         'Strategy definition',
     );
     requireNonEmptyText(definition['id'], 'Strategy definition id');
@@ -321,6 +431,10 @@ export function validateStrategyDefinition(definition: unknown): StrategyDefinit
         seenRules.add(key);
     }
     const sizing = validateSizing(definition['sizing']);
+    const constraints =
+        definition['constraints'] === undefined
+            ? undefined
+            : validateConstraints(definition['constraints']);
     const exitOnRuleFalse: unknown = definition['exitOnRuleFalse'];
     if (exitOnRuleFalse !== 'sell-all' && exitOnRuleFalse !== 'hold') {
         throw new RangeError(
@@ -334,6 +448,7 @@ export function validateStrategyDefinition(definition: unknown): StrategyDefinit
         interval: '1d',
         rules,
         sizing,
+        ...(constraints === undefined ? {} : { constraints }),
         exitOnRuleFalse: exitOnRuleFalse,
     };
 }
@@ -383,7 +498,27 @@ export function describeStrategyDefinition(definition: StrategyDefinition): stri
     const sizingText =
         validated.sizing.mode === 'fixed-quantity'
             ? `fixed quantity of ${String(validated.sizing.quantity)} share(s) per buy`
-            : `fixed cash of ${String(validated.sizing.amountMinorUnits)} minor units (paise) per buy, converted to whole shares at the latest visible close rounded down`;
+            : validated.sizing.mode === 'fixed-cash-minor-units'
+              ? `fixed cash of ${String(validated.sizing.amountMinorUnits)} minor units (paise) per buy, converted to whole shares at the latest visible close rounded down`
+              : `fraction ${String(validated.sizing.fraction)} of the settled portfolio value per buy, converted to whole shares at the latest visible close rounded down`;
+    const constraintsText =
+        validated.constraints === undefined
+            ? 'No risk or portfolio constraints.'
+            : 'Constraints: ' +
+              [
+                  validated.constraints.maxPositionFractionOfPortfolio !== undefined
+                      ? `no position above ${String(validated.constraints.maxPositionFractionOfPortfolio * 100)}% of portfolio value`
+                      : null,
+                  validated.constraints.maxPositions !== undefined
+                      ? `at most ${String(validated.constraints.maxPositions)} simultaneous position(s)`
+                      : null,
+                  validated.constraints.maxExposureFraction !== undefined
+                      ? `invested value at most ${String(validated.constraints.maxExposureFraction * 100)}% of portfolio value`
+                      : null,
+              ]
+                  .filter((part): part is string => part !== null)
+                  .join('; ') +
+              '. A buy that would breach a cap is skipped, never resized; sells are never constrained.';
     const exitText =
         validated.exitOnRuleFalse === 'sell-all'
             ? 'sell the whole settled holding when the rules stop holding'
@@ -391,7 +526,7 @@ export function describeStrategyDefinition(definition: StrategyDefinition): stri
     return (
         `Strategy definition ${validated.id} version ${validated.version} (${STRATEGY_DEFINITION_VERSION})` +
         `${validated.name !== undefined ? ` "${validated.name}"` : ''}: rules over projected views only (NSE daily, 1d) — ${ruleText}. ` +
-        `Sizing: ${sizingText}. Exit: ${exitText}. ` +
+        `Sizing: ${sizingText}. ${constraintsText} Exit: ${exitText}. ` +
         'Rules are computed only from bars visible in the TIME-007/UNI-007 decision-time projection at the decision time; ' +
         'a non-member instrument or an instrument with too few visible bars to evaluate a rule receives no order, and a buy is placed only when the settled holding is zero. ' +
         'Execution is next-bar-open in the simulator; this definition emits order intents only and never executes, forecasts or recommends anything. ' +
@@ -427,6 +562,86 @@ export function compileStrategyDefinition(definition: StrategyDefinition): Simul
             const holdings = new Map(
                 portfolio.holdings.map((holding) => [holding.instrumentId, holding.quantity]),
             );
+            // Latest visible close per instrument, in whole paise.
+            // A latest close that is not representable in whole paise
+            // leaves the instrument unpriced: percent sizing and
+            // constraint checks treat the portfolio value as unknown
+            // rather than sizing from a rounded price.
+            const latestCloseMinorUnits = new Map<string, number>();
+            const latestEndAt = new Map<string, string>();
+            for (const bar of view.bars) {
+                const previousEnd = latestEndAt.get(bar.instrumentId);
+                if (previousEnd !== undefined && bar.endAt <= previousEnd) {
+                    continue;
+                }
+                latestEndAt.set(bar.instrumentId, bar.endAt);
+                const minorUnits = bar.close * 100;
+                if (Math.abs(minorUnits - Math.round(minorUnits)) > 1e-6) {
+                    latestCloseMinorUnits.delete(bar.instrumentId);
+                    continue;
+                }
+                latestCloseMinorUnits.set(bar.instrumentId, Math.round(minorUnits));
+            }
+            // Settled portfolio value in paise from visible bars only:
+            // cash plus each settled holding at its latest visible
+            // close. Null when any settled holding cannot be priced.
+            const portfolioValueMinorUnits = (): number | null => {
+                let value = portfolio.cashMinorUnits;
+                for (const holding of portfolio.holdings) {
+                    const closeMinorUnits = latestCloseMinorUnits.get(holding.instrumentId);
+                    if (closeMinorUnits === undefined) {
+                        return null;
+                    }
+                    value += holding.quantity * closeMinorUnits;
+                }
+                return value;
+            };
+            // Caps are enforced as written: a buy that would breach
+            // any cap is skipped, never resized to fit. Sells are
+            // never constrained.
+            const buyWithinConstraints = (
+                instrumentId: string,
+                quantity: number,
+                closeMinorUnits: number,
+                portfolioValue: number,
+            ): boolean => {
+                const constraints = validated.constraints;
+                if (constraints === undefined) {
+                    return true;
+                }
+                const buyValueMinorUnits = quantity * closeMinorUnits;
+                if (constraints.maxPositionFractionOfPortfolio !== undefined) {
+                    const heldQuantity = holdings.get(instrumentId) ?? 0;
+                    const heldValueMinorUnits = heldQuantity * closeMinorUnits;
+                    if (
+                        (heldValueMinorUnits + buyValueMinorUnits) / portfolioValue >
+                        constraints.maxPositionFractionOfPortfolio
+                    ) {
+                        return false;
+                    }
+                }
+                if (constraints.maxPositions !== undefined) {
+                    const positionCount = [...holdings.values()].filter(
+                        (quantityHeld) => quantityHeld > 0,
+                    ).length;
+                    if (
+                        (holdings.get(instrumentId) ?? 0) === 0 &&
+                        positionCount >= constraints.maxPositions
+                    ) {
+                        return false;
+                    }
+                }
+                if (constraints.maxExposureFraction !== undefined) {
+                    const investedMinorUnits = portfolioValue - portfolio.cashMinorUnits;
+                    if (
+                        (investedMinorUnits + buyValueMinorUnits) / portfolioValue >
+                        constraints.maxExposureFraction
+                    ) {
+                        return false;
+                    }
+                }
+                return true;
+            };
             for (const instrumentId of instrumentIds) {
                 if (!view.memberInstrumentIds.includes(instrumentId)) {
                     continue;
@@ -496,25 +711,44 @@ export function compileStrategyDefinition(definition: StrategyDefinition): Simul
                     if (holdingQuantity !== 0) {
                         continue;
                     }
-                    if (validated.sizing.mode === 'fixed-quantity') {
-                        intents.push({
-                            instrumentId,
-                            side: 'buy',
-                            quantity: validated.sizing.quantity,
-                        });
-                    } else {
-                        const closeMinorUnits = latest.close * 100;
-                        if (Math.abs(closeMinorUnits - Math.round(closeMinorUnits)) > 1e-6) {
-                            continue;
-                        }
-                        const quantity = Math.floor(
-                            validated.sizing.amountMinorUnits / Math.round(closeMinorUnits),
-                        );
-                        if (quantity < 1) {
-                            continue;
-                        }
-                        intents.push({ instrumentId, side: 'buy', quantity });
+                    const closeMinorUnits = latestCloseMinorUnits.get(instrumentId);
+                    if (closeMinorUnits === undefined) {
+                        continue;
                     }
+                    let quantity: number;
+                    if (validated.sizing.mode === 'fixed-quantity') {
+                        quantity = validated.sizing.quantity;
+                    } else if (validated.sizing.mode === 'fixed-cash-minor-units') {
+                        quantity = Math.floor(validated.sizing.amountMinorUnits / closeMinorUnits);
+                    } else {
+                        const portfolioValue = portfolioValueMinorUnits();
+                        if (portfolioValue === null || portfolioValue <= 0) {
+                            continue;
+                        }
+                        quantity = Math.floor(
+                            (validated.sizing.fraction * portfolioValue) / closeMinorUnits,
+                        );
+                    }
+                    if (quantity < 1) {
+                        continue;
+                    }
+                    if (validated.constraints !== undefined) {
+                        const portfolioValue = portfolioValueMinorUnits();
+                        if (portfolioValue === null || portfolioValue <= 0) {
+                            continue;
+                        }
+                        if (
+                            !buyWithinConstraints(
+                                instrumentId,
+                                quantity,
+                                closeMinorUnits,
+                                portfolioValue,
+                            )
+                        ) {
+                            continue;
+                        }
+                    }
+                    intents.push({ instrumentId, side: 'buy', quantity });
                 } else if (validated.exitOnRuleFalse === 'sell-all' && holdingQuantity > 0) {
                     intents.push({ instrumentId, side: 'sell', quantity: holdingQuantity });
                 }

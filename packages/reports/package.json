@@ -28,6 +28,7 @@
     "@pfo/models": "workspace:*"
   },
   "devDependencies": {
-    "typescript": "^6.0.3"
+    "typescript": "^6.0.3",
+    "@e965/xlsx": "0.20.3"
   }
 }

@@ -18,3 +18,38 @@ No LLM provider, SDK, endpoint, API key, remote call, market-data provider, brok
 Research output is advisory and evidence-limited. It cannot create or modify ledger entries, valuations, price targets, cash movements, tax lots or orders. This package does not calculate financial ratios or technical indicators; specialists must use authoritative deterministic calculators and cite their source observations. No portfolio holdings or household financial records are transmitted by this package.
 
 The local JSON repository is not encrypted and is intended for a single host process at a time; concurrent independent processes must not share one file. Use only a private local directory, provide host-managed backup/retention and do not commit run files. The engine intentionally has no default storage path.
+
+## Mission 7 additions
+
+- Deterministic financial-statement metrics (`metrics.ts`):
+  profitability, leverage, cash flow, valuation and growth
+  (CAGR), computed from caller-supplied figures only, in integer
+  paise. Missing inputs or zero denominators yield `null` with the
+  missing inputs named — never a guess.
+- Claim provenance (`provenance.ts`): five kinds
+  (`verified-fact`, `provider-derived-metric`,
+  `model-generated-interpretation`, `user-assumption`,
+  `missing-information`). Every claim must carry a source name and
+  date; verified facts must cite evidence and a source URL; model
+  interpretations must name model and prompt version. Validation
+  rejects unattributed claims.
+- Dataset eligibility (`eligibility.ts`):
+  `licensed_for_display` / `licensed_for_analysis` /
+  `licensed_for_backtesting` / `permission_required` /
+  `restricted` / `unknown`, checked fail-closed per use. Display
+  permission never implies analysis or backtesting. NSE bhavcopy
+  data is `restricted` and refused for every research use.
+- Peer comparison (`peers.ts`): same-date, same-metric ranking
+  with ties shared and missing metrics reported, never filled in.
+- Thesis and scenarios (`thesis.ts`): caller-classified
+  strengths/risks/open questions, evidence-strength label, and
+  bull/base/bear driver sets with ordering flags. No price target
+  or recommendation: there is no field for one.
+- Structured analysis report (`report.ts`): company overview,
+  metrics, peers, thesis, scenarios, attributed claims, missing
+  information, evidence register and dataset eligibility, with
+  strict JSON parse and script-free HTML rendering. Dataset inputs
+  are eligibility-checked before the report is built.
+- The AI provider layer lives in `@pfo/ai` and the versioned
+  prompt registry in `@pfo/prompts`; see
+  `docs/product/research-ai-architecture.md`.

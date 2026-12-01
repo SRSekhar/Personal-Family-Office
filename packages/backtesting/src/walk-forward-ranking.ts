@@ -65,8 +65,8 @@ import type {
  * this derived view of its aggregates.
  */
 
-/** One of the three metrics a walk-forward evaluation reports per window. */
-export type WalkForwardRankingMetric = 'totalReturn' | 'maxDrawdown' | 'xirr';
+/** One of the four metrics a walk-forward evaluation reports per window. */
+export type WalkForwardRankingMetric = 'totalReturn' | 'maxDrawdown' | 'xirr' | 'cagr';
 
 /** Which end of the chosen metric orders first. Supplied by the caller; no default. */
 export type WalkForwardRankingDirection = 'higher-is-better' | 'lower-is-better';
@@ -127,7 +127,12 @@ export interface WalkForwardParameterRanking {
     readonly statement: string;
 }
 
-const RANKING_METRICS: readonly WalkForwardRankingMetric[] = ['totalReturn', 'maxDrawdown', 'xirr'];
+const RANKING_METRICS: readonly WalkForwardRankingMetric[] = [
+    'totalReturn',
+    'maxDrawdown',
+    'xirr',
+    'cagr',
+];
 
 function metricSummary(
     aggregate: WalkForwardEvaluationResult['aggregates'][number] | undefined,
@@ -144,7 +149,9 @@ function metricLabel(metric: WalkForwardRankingMetric): string {
         ? 'total return'
         : metric === 'maxDrawdown'
           ? 'maximum drawdown'
-          : 'XIRR';
+          : metric === 'xirr'
+            ? 'XIRR'
+            : 'CAGR';
 }
 
 /**
@@ -172,7 +179,7 @@ export function rankWalkForwardParameterSets(
     const metric: unknown = input.metric;
     if (typeof metric !== 'string' || !(RANKING_METRICS as readonly string[]).includes(metric)) {
         throw new RangeError(
-            'Walk-forward ranking metric must be one of totalReturn, maxDrawdown or xirr; no metric is defaulted.',
+            'Walk-forward ranking metric must be one of totalReturn, maxDrawdown, xirr or cagr; no metric is defaulted.',
         );
     }
     const rankingMetric = metric as WalkForwardRankingMetric;
