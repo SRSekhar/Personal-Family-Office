@@ -340,9 +340,9 @@ try {
         if (!response.ok) return null;
         return response.json();
     }, baseUrl);
-    assert.ok(familyRecord, 'family record must be readable after setup');
-    const savingsAccount = familyRecord.accounts.find((account) => account.name === 'E2E Savings');
-    const amcAccount = familyRecord.accounts.find((account) => account.name === 'E2E AMC');
+    assert.ok(familyRecord?.record, 'family record payload must be readable after setup');
+    const savingsAccount = familyRecord.record.accounts.find((account) => account.name === 'E2E Savings');
+    const amcAccount = familyRecord.record.accounts.find((account) => account.name === 'E2E AMC');
     assert.ok(savingsAccount, 'family record must contain the E2E Savings account');
     assert.ok(amcAccount, 'family record must contain the E2E AMC account');
     const savingsId = savingsAccount.id;
