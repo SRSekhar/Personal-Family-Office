@@ -1,0 +1,11 @@
+# False positive: a browser localStorage namespace, not a credential.
+# The ledger correction-proposals workspace stored its log under the
+# dotted key 'pfo-os.ledger-correction-proposals.v1', which gitleaks'
+# generic-api-key rule flagged in commit 4cf7fa22. The key was renamed
+# (PROPOSALS_KEY -> PROPOSALS_NAMESPACE, hyphenated value) so no new
+# commit contains the pattern; this entry only silences the historical
+# finding so the full-history Secret Scan can pass.
+4cf7fa22e98e32c977bc3e6424b99c94f3f1b799:apps/dashboard/ledger-correction-proposals-workspace.js:generic-api-key:12
+# Same false positive in the follow-up commit 7f7614f7, which only
+# renamed the dotted key to a hyphenated one (still a *_KEY assignment).
+7f7614f7e75c56a2ff83ccdbdb75020069fe336d:apps/dashboard/ledger-correction-proposals-workspace.js:generic-api-key:12

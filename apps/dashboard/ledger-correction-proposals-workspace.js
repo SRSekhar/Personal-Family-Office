@@ -9,28 +9,29 @@ import {
     withdrawLedgerCorrectionProposalData,
 } from './ledger-correction-proposals.js';
 
-const PROPOSALS_KEY = 'pfo-ledger-correction-proposals-v1'; // localStorage key (not a credential; renamed from a dotted form that gitleaks flagged as a generic API key)
+// Browser-storage namespace for correction proposals (not a credential).
+const PROPOSALS_NAMESPACE = 'pfo-ledger-correction-proposals-v1';
 const $ = (selector) => document.querySelector(selector);
 
 function privateWorkspace() {
     return $('#workspace-label')?.textContent.includes('PRIVATE') === true;
 }
 function readStoredLog() {
-    const raw = localStorage.getItem(PROPOSALS_KEY);
+    const raw = localStorage.getItem(PROPOSALS_NAMESPACE);
     if (raw === null) return null;
     return parseLedgerCorrectionProposalLogJson(raw);
 }
 function readStoredRaw() {
-    return localStorage.getItem(PROPOSALS_KEY);
+    return localStorage.getItem(PROPOSALS_NAMESPACE);
 }
 function saveStoredLog(log) {
     const previous = readStoredRaw();
     try {
-        localStorage.setItem(PROPOSALS_KEY, serializeLedgerCorrectionProposalLogData(log));
+        localStorage.setItem(PROPOSALS_NAMESPACE, serializeLedgerCorrectionProposalLogData(log));
     } catch (error) {
         try {
-            if (previous === null) localStorage.removeItem(PROPOSALS_KEY);
-            else localStorage.setItem(PROPOSALS_KEY, previous);
+            if (previous === null) localStorage.removeItem(PROPOSALS_NAMESPACE);
+            else localStorage.setItem(PROPOSALS_NAMESPACE, previous);
         } catch {
             throw new Error(
                 'Correction proposals save failed and browser-storage rollback was incomplete. Stop editing and recover the workspace.',
