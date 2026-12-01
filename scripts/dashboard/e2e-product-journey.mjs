@@ -516,6 +516,14 @@ try {
     await page.waitForFunction(
         () => /WORKSPACE/.test(globalThis.document.querySelector('#workspace-label')?.textContent ?? ''),
     );
+    if (!(await page.locator('#workspace-label').innerText()).includes('PRIVATE')) {
+        await page.locator('#switch-private-button').click();
+        await page.waitForFunction(
+            () => globalThis.document.querySelector('#workspace-label')?.textContent.includes('PRIVATE WORKSPACE'),
+        );
+    }
+    assert.match(await page.locator('#workspace-label').innerText(), /PRIVATE WORKSPACE/,
+        'portfolio snapshot must be built in the private workspace');
     await page.locator('#investment-portfolio-snapshot-as-of').fill('2026-11-30');
     await page.locator('#investment-portfolio-snapshot-build').click();
     await page.waitForFunction(() => {
