@@ -1789,6 +1789,119 @@ describe('health, readiness, request logging and audit (Mission 7)', () => {
         expect(JSON.stringify(events)).not.toContain('Savings');
         expect(JSON.stringify(events)).not.toContain('1000');
     });
+
+    it('audits every ledger operation with identifiers only', async () => {
+        // Regression: the six ledger audit events are emitted by the ledger
+        // routes, but no test previously proved they reach the audit sink —
+        // a wiring regression (e.g. a dropped audit.record call) would have
+        // been silent. This test drives the full ledger flow and asserts the
+        // exact event sequence with identifiers only.
+        const root = await createRoot();
+        const { events, auditLogger } = captureAudit();
+        const origin = await startServer(root, {
+            databasePath: join(root, '..', 'audit-ledger.sqlite'),
+            auditLogger,
+        });
+        const template = {
+            templateId: 'template-1', name: 'Zerodha statement', providerId: 'zerodha', providerName: 'Zerodha',
+            mapping: {
+                accountId: 'account-1', dateColumn: 'Date', instrumentColumn: 'Symbol',
+                externalReferenceColumn: 'Order ID', typeColumn: 'Type', typeValues: { BUY: 'Purchase', SELL: 'Sale' },
+                amountColumn: 'Amount', currency: 'INR', dateFormat: 'dd-mmm-yyyy',
+            },
+            createdBy: 'operator',
+        };
+        const created = await fetch(`${origin}/api/v1/ledger/templates`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ template, expectedUpdatedAt: null }),
+        });
+        expect(created.status).toBe(200);
+        const createdBody = await created.json();
+        const updated = await fetch(`${origin}/api/v1/ledger/templates/template-1`, {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ changes: { name: 'Zerodha statement v2' }, expectedUpdatedAt: createdBody.updatedAt }),
+        });
+        expect(updated.status).toBe(200);
+        const updatedBody = await updated.json();
+        const payload = {
+            schemaVersion: 15, currency: 'INR', exportedAt: '2026-10-28T00:00:00.000Z',
+            records: [{ id: 'api-record-1', name: 'Savings', category: 'Cash', type: 'asset', value: 1000 }],
+            goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [],
+            investmentAccounts: [{ id: 'account-1', name: 'Brokerage', institution: 'Example', type: 'Brokerage', currency: 'INR' }],
+            investmentInstruments: [{ id: 'instrument-1', name: 'Example Fund', type: 'MutualFund', currency: 'INR' }],
+            investmentTransactions: [], investmentValuations: [], investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [], investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [], investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: [], familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [],
+            ledgerImportTemplates: (await (await fetch(`${origin}/api/v1/ledger/templates`)).json()).templates,
+            ledgerPendingReviewQueue: [], ledgerReconciliationHistory: [],
+        };
+        const seeded = await fetch(`${origin}/api/v1/workspace`, {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ payload, expectedUpdatedAt: updatedBody.updatedAt }),
+        });
+        expect(seeded.status).toBe(200);
+        const seededVersion = (await seeded.json()).updatedAt;
+        const item = {
+            itemId: 'item-1', sourceRowIndex: 0, sourceName: 'statement.csv',
+            candidate: {
+                id: 'tx-1', accountId: 'account-1', instrumentId: 'instrument-1', type: 'Purchase',
+                date: '2026-01-05T00:00:00.000Z', recordedAt: '2026-01-05T00:00:00.000Z',
+                quantity: 2, unitPricePaise: 10000, cashAmountPaise: -20000, currency: 'INR',
+            },
+            createdBy: 'operator',
+        };
+        const createdItem = await fetch(`${origin}/api/v1/ledger/pending-review`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ item, expectedUpdatedAt: seededVersion }),
+        });
+        expect(createdItem.status).toBe(200);
+        const createdItemBody = await createdItem.json();
+        const approved = await fetch(`${origin}/api/v1/ledger/pending-review/item-1/approve`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ by: 'reviewer', expectedUpdatedAt: createdItemBody.updatedAt }),
+        });
+        expect(approved.status).toBe(200);
+        const approvedBody = await approved.json();
+        const committed = await fetch(`${origin}/api/v1/ledger/pending-review/commit`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ committedBy: 'operator', expectedUpdatedAt: approvedBody.updatedAt }),
+        });
+        expect(committed.status).toBe(200);
+        const committedBody = await committed.json();
+        const { createHash } = await import('node:crypto');
+        const reportText = 'holdings-cash reconciliation as of 2026-01-31: 1 transaction, 0 findings';
+        const entry = {
+            entryId: 'entry-1', reportKind: 'holdings-cash', asOf: '2026-01-31T00:00:00.000Z',
+            sourceName: 'statement.csv', status: 'reconciled', transactionCount: 1, findingCount: 0,
+            mismatchCount: 0, unmatchedCount: 0, ambiguousCount: 0, reportText,
+        };
+        const appended = await fetch(`${origin}/api/v1/ledger/reconciliation-history`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ entry, expectedUpdatedAt: committedBody.updatedAt }),
+        });
+        expect(appended.status).toBe(200);
+        expect((await appended.json()).entry.reportDigest).toBe(
+            createHash('sha256').update(reportText, 'utf8').digest('hex'),
+        );
+
+        expect(events.map((entry) => entry.event)).toEqual([
+            'ledger.template.create',
+            'ledger.template.update',
+            'workspace.save',
+            'ledger.pending-review.create',
+            'ledger.pending-review.transition',
+            'ledger.pending-review.commit',
+            'ledger.reconciliation-history.append',
+        ]);
+        expect(events[0].detail).toEqual({ templateId: 'template-1', updatedAt: expect.any(String) });
+        expect(events[1].detail).toEqual({ templateId: 'template-1', updatedAt: expect.any(String) });
+        expect(events[3].detail).toEqual({ itemId: 'item-1', updatedAt: expect.any(String) });
+        expect(events[4].detail).toEqual({ itemId: 'item-1', action: 'approve', status: 'approved', updatedAt: expect.any(String) });
+        expect(events[5].detail).toEqual({ committedCount: 1, rejectedCount: 0, updatedAt: expect.any(String) });
+        expect(events[6].detail).toEqual({ entryId: 'entry-1', updatedAt: expect.any(String) });
+        // No candidate payload, amount, or template mapping ever reaches the audit trail.
+        expect(JSON.stringify(events)).not.toContain('tx-1');
+        expect(JSON.stringify(events)).not.toContain('20000');
+        expect(JSON.stringify(events)).not.toContain('Zerodha');
+    });
 });
 
 describe('operator integration status API (Mission 8)', () => {

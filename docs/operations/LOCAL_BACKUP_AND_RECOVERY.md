@@ -1,11 +1,11 @@
 # Local Backup and Recovery Guide
 
-This guide applies to the local-first PFO OS dashboard and the schema-v13 SQLite workspace. It documents the current manual backup/recovery workflow; it is not an automated backup or retention service.
+This guide applies to the local-first PFO OS dashboard and the schema-v15 SQLite workspace. It documents the current manual backup/recovery workflow; it is not an automated backup or retention service.
 
 ## Understand the copies
 
 - **Browser workspace:** The dashboard's private workspace in browser-local storage. It is the immediate working copy and remains available when SQLite autosave is delayed or fails, but it is tied to that browser profile and device.
-- **SQLite workspace:** The local dashboard server's last committed complete schema-v13 snapshot. It contains 20 collections: financial records, goals, cash-flow entries, budgets, historical snapshots, investment accounts, investment instruments, investment transactions, investment valuations, investment cash accounts, investment cash movements, investment cash transfers, investment cash statements, investment allocation policy versions, investment concentration policy versions, weighted investment exposure classifications, user-defined investment exposure policy versions, investment drawdown snapshots, investment drawdown calendars, and investment statement evidence.
+- **SQLite workspace:** The local dashboard server's last committed complete schema-v15 snapshot. It contains 28 collections: financial records, goals, cash-flow entries, budgets, historical snapshots, investment accounts, investment instruments, investment transactions, investment valuations, investment cash accounts, investment cash movements, investment cash transfers, investment cash statements, investment allocation policy versions, investment concentration policy versions, weighted investment exposure classifications, user-defined investment exposure policy versions, investment drawdown snapshots, investment drawdown calendars, investment statement evidence, family members, family institutions, family accounts, family manual holdings, family liabilities, ledger import templates, ledger pending-review queue entries, and reconciliation history entries.
 - **Portable JSON export:** A validated, versioned full-workspace snapshot downloaded from the dashboard's SQLite backup/export action. It represents the last committed SQLite snapshot, not browser edits that have not yet reached SQLite. It is the portable recovery format; CSV interchange is not a replacement.
 
 SQLite saves are opt-in and debounced when automatic mode is enabled. Transient save failures receive bounded retries, but retries can be exhausted. A successful SQLite integrity check does not prove that a backup can be restored or that financial values are correct.
@@ -31,7 +31,7 @@ A practical manual starting policy is:
 
 Do not store real exports in this public Git repository, issue trackers, chat transcripts, or unencrypted shared folders. PFO OS JSON exports and the SQLite database are not encrypted by this feature. Protect them with device/full-disk encryption and appropriate account access controls. PFO OS does not upload, encrypt, rotate, or delete backups for you.
 
-The SQLite database uses WAL journaling. Do not copy only the live `.sqlite` file while the server is running. Use **Create verified SQLite file backup** to create an online snapshot through Node's SQLite backup API. The server writes a unique file under `<database path>.backups`, verifies SQLite integrity and the complete schema-v13 payload (all 20 collections), flushes the file, and only then publishes it. Existing backup files are never overwritten. This is a manual action; scheduling, rotation, retention enforcement, encryption and remote copy are not provided. Continue to create portable JSON exports as an independent backup format.
+The SQLite database uses WAL journaling. Do not copy only the live `.sqlite` file while the server is running. Use **Create verified SQLite file backup** to create an online snapshot through Node's SQLite backup API. The server writes a unique file under `<database path>.backups`, verifies SQLite integrity and the complete schema-v15 payload (all 28 collections), flushes the file, and only then publishes it. Existing backup files are never overwritten. This is a manual action; scheduling, rotation, retention enforcement, encryption and remote copy are not provided. Continue to create portable JSON exports as an independent backup format.
 
 ## Create a portable backup
 
@@ -52,7 +52,7 @@ If automatic SQLite save is paused after retry exhaustion, do not assume the lat
 1. Start the local dashboard and review the currently displayed workspace.
 2. If possible, export the current committed SQLite snapshot before replacing anything.
 3. Run **Check database integrity**. If it fails, preserve the database file for diagnosis and use a known-good portable JSON export instead.
-4. Use **Restore from SQLite** and review the preview, including counts across all 20 collections.
+4. Use **Restore from SQLite** and review the preview, including counts across all 28 collections.
 5. Confirm only when the preview represents the intended snapshot.
 6. Inspect key balances, recent transactions, investment accounts/transactions, cash-ledger reconciliation, allocation/concentration/exposure policy history, goals, budgets, and historical snapshot dates.
 
@@ -66,7 +66,7 @@ If automatic SQLite save is paused after retry exhaustion, do not assume the lat
 6. Save the restored workspace to SQLite and wait for a successful save.
 7. Export a fresh backup from the destination device and retain it as the new recovery point.
 
-Schema-v13 backups preserve all 20 collections. Legacy JSON schemas v1–v9 remain importable. When a legacy backup omits newer investment policy, classification, drawdown, calendar or statement-evidence collections, PFO OS applies the documented compatibility rules and does not fabricate missing history. If references would become invalid, the import is rejected before any workspace write; the application does not silently discard or carry invalid policy history.
+Schema-v15 backups preserve all 28 collections. Legacy JSON schemas v1–v9 remain importable. When a legacy backup omits newer investment policy, classification, drawdown, calendar or statement-evidence collections, PFO OS applies the documented compatibility rules and does not fabricate missing history. If references would become invalid, the import is rejected before any workspace write; the application does not silently discard or carry invalid policy history.
 
 If import is rejected, preserve the rejected file for diagnosis. Do not repeatedly overwrite the current workspace or manually edit the JSON to bypass validation. Use another known-good export if available.
 
@@ -83,16 +83,18 @@ The SQLite workspace migrations are transactional and preserve existing collecti
 - v10→v11: flow-adjusted drawdown snapshots; starts empty and writes a pre-v11 recovery artifact.
 - v11→v12: explicit drawdown calendars; starts empty and writes a pre-v12 recovery artifact. No market sessions are inferred.
 - v12→v13: transaction and holdings statement evidence; starts empty and writes a pre-v13 recovery artifact. No broker history is inferred.
+- v13→v14: family registry (members, institutions, accounts, manual holdings, liabilities); starts empty and writes a pre-v14 recovery artifact. No family data is inferred.
+- v14→v15: ledger collections (import templates, pending-review queue, reconciliation history); start empty and write a pre-v15 recovery artifact. No ledger data is inferred.
 
 Each pre-migration JSON artifact is created before the schema transaction changes the live snapshot. On failure, the migration transaction rolls back. Keep recovery artifacts until the migrated workspace and a fresh portable backup have been verified.
 
 ## Device migration checklist
 
-- [ ] Export a fresh portable schema-v13 JSON backup after the latest SQLite save succeeds.
+- [ ] Export a fresh portable schema-v15 JSON backup after the latest SQLite save succeeds.
 - [ ] Copy it to a separate protected location.
 - [ ] Set up the destination with the repository's supported Node.js runtime and dashboard dependencies.
 - [ ] Start the local dashboard and import the JSON backup.
-- [ ] Review the preview and all 20 collection counts before confirming.
+- [ ] Review the preview and all 28 collection counts before confirming.
 - [ ] Inspect key financial values, investment policy versions and historical records.
 - [ ] Save the restored workspace to the destination SQLite database and confirm success.
 - [ ] Run the database integrity check.
