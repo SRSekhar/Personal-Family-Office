@@ -17,7 +17,13 @@ Implementation:
   (`packages/models/src/investments/LedgerImportTemplate.ts`).
 - Spreadsheet import — `LedgerSpreadsheetImport` in `@pfo/models`
   (`packages/models/src/investments/LedgerSpreadsheetImport.ts`),
-  built on `xlsx@0.18.5`.
+  built on `@e965/xlsx@0.20.3` (pinned exact). The npm `xlsx`
+  package stops at 0.18.5, which carries two HIGH advisories with no
+  npm fix (GHSA-4r6h-8v6p-xvw6 prototype pollution, GHSA-5pgg-2g8v-p4x9
+  ReDoS); `@e965/xlsx@0.20.3` is the vendor's 0.20.3 build republished
+  to npm, verified byte-identical to the official SheetJS CDN tarball
+  except for the package name and README, and it audits clean. See the
+  note at the top of `LedgerSpreadsheetImport.ts`.
 - Pending review — `LedgerPendingReview` in `@pfo/models`
   (`packages/models/src/investments/LedgerPendingReview.ts`).
 - Dividend & interest reconciliation —

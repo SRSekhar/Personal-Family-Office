@@ -29,6 +29,6 @@
   },
   "devDependencies": {
     "typescript": "^6.0.3",
-    "xlsx": "^0.18.5"
+    "@e965/xlsx": "0.20.3"
   }
 }

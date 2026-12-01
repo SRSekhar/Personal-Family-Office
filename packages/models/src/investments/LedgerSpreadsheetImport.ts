@@ -1,4 +1,4 @@
-import { read as readWorkbook, utils as xlsxUtils } from 'xlsx';
+import { read as readWorkbook, utils as xlsxUtils } from '@e965/xlsx';
 
 import { INVESTMENT_LEDGER_IMPORT_MAX_BYTES } from './InvestmentLedgerImportExport.js';
 import {
@@ -18,6 +18,23 @@ export type { StatementFieldMapping } from './InvestmentStatementImport.js';
  * takes, so one mapping, one preview and one commit gate serve both
  * file shapes.
  *
+ * The parser is `@e965/xlsx@0.20.3`, pinned exact — not the npm
+ * `xlsx` package. The npm registry stops at `xlsx@0.18.5`, which
+ * carries two HIGH advisories with no npm fix (GHSA-4r6h-8v6p-xvw6
+ * prototype pollution, fixed in 0.19.3; GHSA-5pgg-2g8v-p4x9 ReDoS,
+ * fixed in 0.20.2; the fixes ship only from the vendor's CDN), and
+ * the repo's CI audit gate (`pnpm audit --audit-level=high`) fails
+ * the tree while `xlsx@0.18.5` is in it. `@e965/xlsx@0.20.3` is the
+ * vendor's 0.20.3 build republished to npm: its 24 code files were
+ * verified byte-identical to the official SheetJS CDN tarball
+ * `xlsx-0.20.3.tgz` (only `package.json` name/repository and the
+ * README republish note differ), so it carries both fixes; no
+ * advisory is filed against the `@e965/xlsx` name, so it audits
+ * clean. The republish is unofficial — if a maintained, audited
+ * spreadsheet parser becomes the better choice, replace this
+ * dependency (and its lockfile entry) rather than returning to
+ * npm `xlsx`.
+ *
  * The workbook is never trusted as a ledger: every cell is converted
  * to text deterministically, the grid is rendered to CSV text with the
  * same formula-safe quoting the canonical exporter uses, and the
@@ -30,9 +47,10 @@ export type { StatementFieldMapping } from './InvestmentStatementImport.js';
  *   that is not a whole number of paise, so display rounding in the
  *   spreadsheet cannot silently change an amount.
  * - Excel dates (with `cellDates: true`) become `yyyy-mm-dd` from
- *   their local calendar components, matching the `iso` statement
- *   date format; a date stored as text is passed through unchanged
- *   and parsed by the mapping's declared date format.
+ *   their UTC calendar components: SheetJS 0.20.3 returns a date cell
+ *   as its wall-clock date at UTC, so the UTC date is the date shown
+ *   in Excel in every zone. A date stored as text is passed through
+ *   unchanged and parsed by the mapping's declared date format.
  * - Booleans become `TRUE` / `FALSE`; empty cells become empty text.
  * - Formula cells use their cached value, never evaluated here; a
  *   formula with no cached value is refused, as is any error cell.
@@ -259,18 +277,18 @@ function readSpreadsheetCell(
     }
 }
 function formatIsoDate(date: Date): string {
-    // An Excel date cell carries a calendar date, not a sub-second
-    // instant, but SheetJS round-trips it through floating-point
-    // serial arithmetic: in half-hour-offset zones (IST, +05:30) a
-    // local-midnight date can come back 1 ms before midnight
-    // (23:59:59.999 the previous local day), which would shift every
-    // statement date back one day. Snap to the nearest whole second
-    // first — the serial noise is sub-second, and only an instant
-    // within half a second of midnight can change day by it.
+    // SheetJS 0.20.3 returns a date cell as its wall-clock date/time
+    // at UTC (a local-midnight 5 Jan reads back as 5 Jan 00:00 UTC in
+    // every zone), so the cell's calendar date is the UTC calendar
+    // date — local getters would read the previous day in
+    // west-of-UTC zones and the next day in east-of-UTC zones for
+    // early/late times. Snap to the nearest whole second first: serial
+    // arithmetic can leave a sub-second residue around midnight, and a
+    // date cell carries a calendar date, not a sub-second instant.
     const snapped = new Date(Math.round(date.getTime() / 1000) * 1000);
-    const year = String(snapped.getFullYear()).padStart(4, '0');
-    const month = String(snapped.getMonth() + 1).padStart(2, '0');
-    const day = String(snapped.getDate()).padStart(2, '0');
+    const year = String(snapped.getUTCFullYear()).padStart(4, '0');
+    const month = String(snapped.getUTCMonth() + 1).padStart(2, '0');
+    const day = String(snapped.getUTCDate()).padStart(2, '0');
     return `${year}-${month}-${day}`;
 }
 
