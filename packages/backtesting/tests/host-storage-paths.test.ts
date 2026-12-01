@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 
 import { describe, expect, it } from 'vitest';
 
-import { resolveBacktestRepositoryRoot, resolveBacktestRunStoragePaths, resolveBacktestStoragePaths, resolveBacktestVersionedStoragePaths } from '../src/host-storage-paths.js';
+import { resolveBacktestRepositoryRoot, resolveBacktestRunStoragePaths, resolveBacktestStoragePaths, resolveBacktestVersionedStoragePaths, resolveFamilyOfficeStoragePaths } from '../src/host-storage-paths.js';
 
 describe('resolveBacktestStoragePaths', (): void => {
     it('uses Windows LocalAppData and sibling catalog/artifact roots', (): void => {
@@ -226,5 +226,63 @@ describe('resolveBacktestVersionedStoragePaths', (): void => {
         expect(versionedPaths.catalogPath).not.toBe(runPaths.catalogPath);
         expect(versionedPaths.artifactDirectory).not.toBe(datasetPaths.artifactDirectory);
         expect(versionedPaths.artifactDirectory).not.toBe(runPaths.artifactDirectory);
+    });
+});
+
+describe('resolveFamilyOfficeStoragePaths', (): void => {
+    it('uses sibling family-office catalog/artifact roots under the same application data root', (): void => {
+        expect(resolveFamilyOfficeStoragePaths({
+            platform: 'linux',
+            homeDirectory: '/home/sekhar',
+            repositoryRoot: '/work/pfo',
+            env: {}
+        })).toEqual({
+            catalogPath: '/home/sekhar/.local/share/PFO-OS/family-office-catalog/family-office.sqlite',
+            artifactDirectory: '/home/sekhar/.local/share/PFO-OS/family-office-artifacts'
+        });
+    });
+
+    it('requires both explicit family-office overrides and accepts an absolute disjoint pair', (): void => {
+        expect((): ReturnType<typeof resolveFamilyOfficeStoragePaths> => resolveFamilyOfficeStoragePaths({
+            platform: 'linux', repositoryRoot: '/work/pfo',
+            env: { PFO_FAMILY_OFFICE_CATALOG_PATH: '/var/lib/pfo-family/family-office.sqlite' }
+        })).toThrow(/set both PFO_FAMILY_OFFICE_CATALOG_PATH and PFO_FAMILY_OFFICE_ARTIFACT_DIRECTORY/i);
+
+        expect(resolveFamilyOfficeStoragePaths({
+            platform: 'linux', repositoryRoot: '/work/pfo',
+            env: {
+                PFO_FAMILY_OFFICE_CATALOG_PATH: '/var/lib/pfo-family/family-office.sqlite',
+                PFO_FAMILY_OFFICE_ARTIFACT_DIRECTORY: '/var/lib/pfo-family-artifacts'
+            }
+        })).toEqual({
+            catalogPath: '/var/lib/pfo-family/family-office.sqlite',
+            artifactDirectory: '/var/lib/pfo-family-artifacts'
+        });
+    });
+
+    it('never resolves family-office paths onto the dataset, run or versioned catalog or artifact paths', (): void => {
+        const options = {
+            platform: 'linux' as const, homeDirectory: '/home/sekhar', repositoryRoot: '/work/pfo', env: {}
+        };
+        const datasetPaths = resolveBacktestStoragePaths(options);
+        const runPaths = resolveBacktestRunStoragePaths(options);
+        const versionedPaths = resolveBacktestVersionedStoragePaths(options);
+        const familyOfficePaths = resolveFamilyOfficeStoragePaths(options);
+        expect(familyOfficePaths.catalogPath).not.toBe(datasetPaths.catalogPath);
+        expect(familyOfficePaths.catalogPath).not.toBe(runPaths.catalogPath);
+        expect(familyOfficePaths.catalogPath).not.toBe(versionedPaths.catalogPath);
+        expect(familyOfficePaths.artifactDirectory).not.toBe(datasetPaths.artifactDirectory);
+        expect(familyOfficePaths.artifactDirectory).not.toBe(runPaths.artifactDirectory);
+        expect(familyOfficePaths.artifactDirectory).not.toBe(versionedPaths.artifactDirectory);
+    });
+
+    it('refuses family-office paths inside the repository', (): void => {
+        expect((): ReturnType<typeof resolveFamilyOfficeStoragePaths> => resolveFamilyOfficeStoragePaths({
+            platform: 'linux', repositoryRoot: '/work/pfo',
+            env: {
+                PFO_FAMILY_OFFICE_CATALOG_PATH: '/work/pfo/family-office.sqlite',
+                PFO_FAMILY_OFFICE_ARTIFACT_DIRECTORY: '/var/lib/pfo-family-artifacts'
+            }
+        })).toThrow(/outside the repository/i);
     });
 });

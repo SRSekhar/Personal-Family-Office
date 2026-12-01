@@ -109,18 +109,48 @@ export function resolveBacktestVersionedStoragePaths(
     });
 }
 
+export interface FamilyOfficeStoragePaths {
+    readonly catalogPath: string;
+    readonly artifactDirectory: string;
+}
+
+/**
+ * Resolve separate local paths for the family-office catalog and
+ * immutable snapshot/research artifacts. The family-office paths are
+ * siblings of the dataset, run and versioned paths under the same
+ * application data root, never the same files or directories: the
+ * family-office catalog is a separate SQLite database, so no other
+ * catalog's schema migration is involved. This function does not
+ * create directories or initialize storage.
+ */
+export function resolveFamilyOfficeStoragePaths(
+    options: ResolveBacktestStoragePathsOptions = {},
+): FamilyOfficeStoragePaths {
+    return resolveBacktestStoragePathsWithNames(options, {
+        catalogOverrideEnv: 'PFO_FAMILY_OFFICE_CATALOG_PATH',
+        artifactOverrideEnv: 'PFO_FAMILY_OFFICE_ARTIFACT_DIRECTORY',
+        catalogDirectory: 'family-office-catalog',
+        catalogFile: 'family-office.sqlite',
+        artifactDirectory: 'family-office-artifacts',
+        label: 'Family-office',
+    });
+}
+
 interface BacktestStoragePathNames {
     readonly catalogOverrideEnv: string;
     readonly artifactOverrideEnv: string;
     readonly catalogDirectory: string;
     readonly catalogFile: string;
     readonly artifactDirectory: string;
+    /** Human label used in error messages; defaults to 'Backtest'. */
+    readonly label?: string;
 }
 
 function resolveBacktestStoragePathsWithNames(
     options: ResolveBacktestStoragePathsOptions,
     names: BacktestStoragePathNames
 ): BacktestStoragePaths {
+    const label = names.label ?? 'Backtest';
     const platform = options.platform ?? process.platform;
     const pathApi: PathApi = platform === 'win32' ? win32 : posix;
     const env = options.env ?? process.env;
@@ -141,7 +171,7 @@ function resolveBacktestStoragePathsWithNames(
             );
         }
         if (!catalogOverride || !artifactOverride) {
-            throw new RangeError('Backtest storage path overrides must not be empty.');
+            throw new RangeError(label + ' storage path overrides must not be empty.');
         }
         catalogPath = catalogOverride;
         artifactDirectory = artifactOverride;
@@ -168,7 +198,7 @@ function resolveBacktestStoragePathsWithNames(
     }
 
     if (!pathApi.isAbsolute(catalogPath) || !pathApi.isAbsolute(artifactDirectory)) {
-        throw new RangeError('Backtest storage path overrides must both be absolute.');
+        throw new RangeError(label + ' storage path overrides must both be absolute.');
     }
     if (!pathApi.isAbsolute(repositoryRootInput)) {
         throw new RangeError('Repository root must be an absolute path.');
@@ -179,12 +209,12 @@ function resolveBacktestStoragePathsWithNames(
     const repositoryRoot = pathApi.resolve(repositoryRootInput);
 
     if (isWithin(pathApi, repositoryRoot, catalogPath) || isWithin(pathApi, repositoryRoot, artifactDirectory)) {
-        throw new RangeError('Backtest catalog and artifacts must be stored outside the repository.');
+        throw new RangeError(label + ' catalog and artifacts must be stored outside the repository.');
     }
     const catalogDirectory = pathApi.dirname(catalogPath);
     if (isWithin(pathApi, catalogDirectory, artifactDirectory)
         || isWithin(pathApi, artifactDirectory, catalogDirectory)) {
-        throw new RangeError('Backtest catalog and artifact directories must have separate directory trees.');
+        throw new RangeError(label + ' catalog and artifact directories must have separate directory trees.');
     }
 
     return Object.freeze({ catalogPath, artifactDirectory });

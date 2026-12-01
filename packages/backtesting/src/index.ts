@@ -31,3 +31,4 @@ export * from './ai-advisory.js';
 export * from './ai-provider-evaluation.js';
 export * from './ai-provider-harness.js';
 export * from './strategy-definition.js';
+export * from './family-office-store.js';
