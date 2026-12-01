@@ -525,15 +525,10 @@ try {
             || (error && !error.hidden && error.textContent.trim().length > 0);
     });
     const snapshotError = await page.locator('#investment-portfolio-snapshot-error').textContent();
-    assert.match(
-        await page.locator('#investment-portfolio-snapshot-net-worth').textContent(),
-        new RegExp(EXPECTED_SNAPSHOT_NET_WORTH.replace(/[.*+?^${}()|[\]\\]/g, '\\    await page.locator('#investment-portfolio-snapshot-build').click();
-    await page.waitForFunction(
-        (expected) => globalThis.document.querySelector('#investment-portfolio-snapshot-net-worth')?.textContent.includes(expected),
-        EXPECTED_SNAPSHOT_NET_WORTH,
-    );
-')),
-        snapshotError?.trim() || 'the portfolio snapshot must render the expected verified net worth',
+    const snapshotNetWorth = await page.locator('#investment-portfolio-snapshot-net-worth').textContent();
+    assert.ok(
+        snapshotNetWorth.includes(EXPECTED_SNAPSHOT_NET_WORTH),
+        snapshotError?.trim() || `Expected verified net worth ${EXPECTED_SNAPSHOT_NET_WORTH}, received: ${snapshotNetWorth}`,
     );
     assert.match(await page.locator('#investment-portfolio-snapshot-source').innerText(), /server family record/);
     assert.match(await page.locator('#investment-portfolio-snapshot-excluded-rows').innerText(), /E2E test flat/);
