@@ -1456,3 +1456,24 @@ function parseExternalReferenceKey(key: string): { accountId: string; reference:
     }
     return { accountId: parsed[0], reference: parsed[1] };
 }
+
+/**
+ * Convert one ledger transaction input to its canonical export
+ * record (integer paise, canonical timestamps). This is the plain-JSON
+ * form a correction proposal stores its candidate in, so a proposal
+ * log stays serializable without class instances.
+ */
+export function investmentTransactionInputToRecord(
+    input: InvestmentTransactionInput,
+): InvestmentLedgerTransactionRecord {
+    return transactionToRecord(new InvestmentTransaction(input));
+}
+
+/**
+ * Parse one canonical export record back to a transaction input,
+ * with the same strict field, paise and trade-consistency checks the
+ * JSON importer applies to a row. Unknown fields are rejected.
+ */
+export function investmentTransactionRecordToInput(record: unknown): InvestmentTransactionInput {
+    return parseJsonRow(record, 0);
+}

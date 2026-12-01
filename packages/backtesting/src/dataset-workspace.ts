@@ -4,6 +4,7 @@ import { importBacktestDatasetCsv } from './csv-import.js';
 import { resolveBacktestRepositoryRoot, resolveBacktestStoragePaths } from './host-storage-paths.js';
 import type { ResolveBacktestStoragePathsOptions } from './host-storage-paths.js';
 import type { LedgerReconciliationFindingsLog } from '@pfo/reports';
+import type { InvestmentLedgerImportOutcomeCollection } from '@pfo/models';
 import { BACKTEST_STORAGE_LIMITS, BacktestDatasetStore } from './storage.js';
 import type {
     BacktestDatasetBackupResult,
@@ -93,6 +94,22 @@ export class BacktestDatasetWorkspace {
     /** Load the stored ledger reconciliation findings log, or null when none was saved. */
     loadFindingsLog(): Promise<LedgerReconciliationFindingsLog | null> {
         return this.store.loadFindingsLog();
+    }
+
+    /**
+     * Persist a validated import-outcome-report collection beside the
+     * catalog. The replacement must extend the stored collection; see
+     * `BacktestDatasetStore.saveImportOutcomeReports`.
+     */
+    async saveImportOutcomeReports(
+        collection: InvestmentLedgerImportOutcomeCollection,
+    ): Promise<void> {
+        return this.store.saveImportOutcomeReports(collection);
+    }
+
+    /** Load the stored import-outcome-report collection, or null when none was saved. */
+    loadImportOutcomeReports(): Promise<InvestmentLedgerImportOutcomeCollection | null> {
+        return this.store.loadImportOutcomeReports();
     }
 
     createBackup(destinationDirectory: string): Promise<BacktestDatasetBackupResult> {

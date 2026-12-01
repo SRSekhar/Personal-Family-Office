@@ -8,14 +8,22 @@ import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Identifier } from '@pfo/core';
 import {
+    appendImportOutcomeReportToCollection,
+    commitInvestmentLedgerImportPartial,
+    createImportOutcomeReportCollection,
     Currency,
+    exportInvestmentLedgerToCsv,
     InvestmentAccount,
     InvestmentAccountType,
     InvestmentInstrument,
+    InvestmentLedger,
+    type InvestmentLedgerImportOutcomeCollection,
     InvestmentTransaction,
     InvestmentTransactionType,
     InvestmentType,
     Money,
+    previewInvestmentLedgerCsvImport,
+    serializeImportOutcomeReportCollection,
 } from '@pfo/models';
 import {
     appendReconciliationCheckToLog,
@@ -247,6 +255,34 @@ afterEach(async () => {
     }
 });
 
+// A real partial-import outcome-report collection: one report, one
+// committed row, produced by the ledger recovery module — not a
+// hand-built shape.
+const outcomeSourceName = 'Synthetic broker statement';
+
+function outcomeReportCollection(): InvestmentLedgerImportOutcomeCollection {
+    const ledger = new InvestmentLedger([findingsPurchase('tx-1')]);
+    const csv = exportInvestmentLedgerToCsv(ledger, {
+        sourceName: outcomeSourceName,
+        exportedAt: new Date('2026-03-01T04:00:00.000Z'),
+    });
+    const preview = previewInvestmentLedgerCsvImport(csv, {
+        sourceName: outcomeSourceName,
+        parsedAt: new Date('2026-03-01T04:05:00.000Z'),
+    });
+    const { report } = commitInvestmentLedgerImportPartial(InvestmentLedger.empty(), preview, {
+        sourceName: outcomeSourceName,
+        importedAt: new Date('2026-03-01T04:10:00.000Z'),
+    });
+    return appendImportOutcomeReportToCollection(
+        createImportOutcomeReportCollection({
+            sourceName: outcomeSourceName,
+            createdAt: new Date('2026-03-01T04:00:00.000Z'),
+        }),
+        report,
+    );
+}
+
 describe('BacktestDatasetStore', () => {
     it('persists a validated dataset separately from the household workspace and reloads exact observations', async () => {
         const { store, root } = await createStore();
@@ -462,7 +498,7 @@ describe('BacktestDatasetStore', () => {
         const manifest = JSON.parse(await readFile(join(backupPath, 'manifest.json'), 'utf8')) as unknown as {
             format: string; formatVersion: number; catalogSha256: string; findingsLog: unknown; artifacts: Array<{ digest: string; byteLength: number; relativePath: string }>;
         };
-        expect(manifest).toMatchObject({ format: 'PFO-BACKTEST-BACKUP', formatVersion: 2, catalogSha256: result.catalogSha256, findingsLog: null });
+        expect(manifest).toMatchObject({ format: 'PFO-BACKTEST-BACKUP', formatVersion: 3, catalogSha256: result.catalogSha256, findingsLog: null, importOutcomeReports: null });
         expect(manifest.artifacts).toEqual([{
             digest: saved.rawArtifactDigest, byteLength: Buffer.byteLength(csv),
             relativePath: join('sha256', saved.rawArtifactDigest.slice(0, 2), saved.rawArtifactDigest.slice(2, 4), saved.rawArtifactDigest + '.csv')
@@ -746,7 +782,7 @@ describe('BacktestDatasetStore', () => {
             format: string; formatVersion: number; catalogSchemaVersion: number;
             findingsLog: { file: string; schemaVersion: number; sha256: string; byteLength: number; totalChecks: number; totalFindings: number } | null;
         };
-        expect(manifest).toMatchObject({ format: 'PFO-BACKTEST-BACKUP', formatVersion: 2, catalogSchemaVersion: 1 });
+        expect(manifest).toMatchObject({ format: 'PFO-BACKTEST-BACKUP', formatVersion: 3, catalogSchemaVersion: 1 });
         expect(manifest.findingsLog).toMatchObject({
             file: 'findings-log.json', schemaVersion: 1,
             sha256: createHash('sha256').update(serializeLedgerReconciliationFindingsLog(log)).digest('hex'),
@@ -810,6 +846,7 @@ describe('BacktestDatasetStore', () => {
         const manifestPath = join(backupPath, 'manifest.json');
         const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as Record<string, unknown>;
         delete manifest['findingsLog'];
+        delete manifest['importOutcomeReports'];
         manifest['formatVersion'] = 1;
         await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
 
@@ -960,6 +997,232 @@ describe('BacktestDatasetStore', () => {
             catalogPath: join(firstRoot, 'catalog', 'other.sqlite'),
             artifactDirectory: join(root, 'second-artifacts')
         })).rejects.toThrow(/findings-log destination already exists/);
+    });
+
+    it('loads no import outcome reports and reports none stored before any save', async () => {
+        const { store } = await createStore();
+        expect(await store.loadImportOutcomeReports()).toBeNull();
+        expect(await store.checkIntegrity()).toMatchObject({
+            ok: true,
+            importOutcomeReports: { present: false, valid: true, reportCount: 0, committedCount: 0, skippedCount: 0 }
+        });
+    });
+
+    it('saves and reloads an import outcome collection exactly, and refuses a shorter or edited replacement', async () => {
+        const { store, root } = await createStore();
+        const collection = outcomeReportCollection();
+        await store.saveImportOutcomeReports(collection);
+
+        const reloaded = await store.loadImportOutcomeReports();
+        expect(reloaded).toEqual(collection);
+        if (reloaded === null) {
+            throw new Error('Stored import outcome reports were not reloaded.');
+        }
+        expect(serializeImportOutcomeReportCollection(reloaded)).toBe(
+            serializeImportOutcomeReportCollection(collection),
+        );
+        expect(await store.checkIntegrity()).toMatchObject({
+            ok: true,
+            importOutcomeReports: { present: true, valid: true, reportCount: 1, committedCount: 1, skippedCount: 0 }
+        });
+        expect((await stat(join(root, 'catalog', 'import-outcome-reports.json'))).isFile()).toBe(true);
+        expect((await stat(join(root, 'catalog', 'import-outcome-reports.json'))).mode & 0o777).toBe(0o600);
+
+        const empty = createImportOutcomeReportCollection({
+            sourceName: outcomeSourceName,
+            createdAt: new Date('2026-03-01T04:00:00.000Z'),
+        });
+        await expect(store.saveImportOutcomeReports(empty)).rejects.toThrow(/must not drop stored reports/);
+        const otherSource = createImportOutcomeReportCollection({
+            sourceName: 'Another statement',
+            createdAt: new Date('2026-03-01T04:00:00.000Z'),
+        });
+        await expect(store.saveImportOutcomeReports(otherSource)).rejects.toThrow(/must keep the stored sourceName/);
+    });
+
+    it('reports a tampered stored outcome collection in checkIntegrity and refuses to back it up', async () => {
+        const { store, root } = await createStore();
+        await store.saveImportOutcomeReports(outcomeReportCollection());
+        const storedPath = join(root, 'catalog', 'import-outcome-reports.json');
+        const text = await readFile(storedPath, 'utf8');
+        await writeFile(storedPath, text.replace('"committedCount": 1', '"committedCount": 99'), 'utf8');
+
+        const report = await store.checkIntegrity();
+        expect(report.ok).toBe(false);
+        expect(report.importOutcomeReports).toMatchObject({ present: true, valid: false });
+        expect(report.catalogErrors.some((error) => error.includes('Import outcome report collection is invalid'))).toBe(true);
+        await expect(store.createBackup(join(root, 'refused'))).rejects.toThrow(/integrity check failed/);
+    });
+
+    it('backs up and restores a stored outcome collection with exact byte fidelity', async () => {
+        const { store, root } = await createStore();
+        const dataset = importBacktestDatasetCsv(csv, metadata);
+        await store.importDataset(dataset, Buffer.from(csv));
+        const collection = outcomeReportCollection();
+        await store.saveImportOutcomeReports(collection);
+        const backupPath = join(root, 'reports-bundle');
+        const result = await store.createBackup(backupPath);
+        expect(result).toMatchObject({
+            path: backupPath, datasetVersions: 1, artifacts: 1,
+            importOutcomeReports: { reportCount: 1, committedCount: 1, skippedCount: 0 }
+        });
+        const manifest = JSON.parse(await readFile(join(backupPath, 'manifest.json'), 'utf8')) as {
+            format: string; formatVersion: number; catalogSchemaVersion: number;
+            importOutcomeReports: { file: string; schemaVersion: number; sha256: string; byteLength: number; reportCount: number; committedCount: number; skippedCount: number } | null;
+        };
+        expect(manifest).toMatchObject({ format: 'PFO-BACKTEST-BACKUP', formatVersion: 3, catalogSchemaVersion: 1 });
+        expect(manifest.importOutcomeReports).toMatchObject({
+            file: 'import-outcome-reports.json', schemaVersion: 1,
+            reportCount: 1, committedCount: 1, skippedCount: 0,
+        });
+        expect(await readFile(join(backupPath, 'import-outcome-reports.json'), 'utf8')).toBe(
+            serializeImportOutcomeReportCollection(collection),
+        );
+
+        const restoreRoot = join(root, 'reports-restored');
+        const restored = await BacktestDatasetStore.restoreBackup(backupPath, {
+            catalogPath: join(restoreRoot, 'catalog', 'datasets.sqlite'),
+            artifactDirectory: join(restoreRoot, 'artifacts')
+        });
+        stores.push(restored);
+        expect(await restored.loadImportOutcomeReports()).toEqual(collection);
+        expect(await restored.loadDataset(dataset.id, dataset.version)).toEqual(dataset);
+        expect(await restored.checkIntegrity()).toMatchObject({
+            ok: true, importOutcomeReports: { present: true, valid: true, reportCount: 1, committedCount: 1, skippedCount: 0 }
+        });
+    });
+
+    it('backs up without an outcome collection and restores with none stored', async () => {
+        const { store, root } = await createStore();
+        const dataset = importBacktestDatasetCsv(csv, metadata);
+        await store.importDataset(dataset, Buffer.from(csv));
+        const backupPath = join(root, 'no-reports-bundle');
+        const result = await store.createBackup(backupPath);
+        expect(result.importOutcomeReports).toBeNull();
+        const manifest = JSON.parse(await readFile(join(backupPath, 'manifest.json'), 'utf8')) as {
+            importOutcomeReports: unknown;
+        };
+        expect(manifest.importOutcomeReports).toBeNull();
+        await expect(readFile(join(backupPath, 'import-outcome-reports.json'))).rejects.toThrow();
+
+        const restoreRoot = join(root, 'no-reports-restored');
+        const restored = await BacktestDatasetStore.restoreBackup(backupPath, {
+            catalogPath: join(restoreRoot, 'catalog', 'datasets.sqlite'),
+            artifactDirectory: join(restoreRoot, 'artifacts')
+        });
+        stores.push(restored);
+        expect(await restored.loadImportOutcomeReports()).toBeNull();
+        expect(await restored.loadDataset(dataset.id, dataset.version)).toEqual(dataset);
+    });
+
+    it('restores a format-version-2 bundle without an outcome collection', async () => {
+        const { store, root } = await createStore();
+        const dataset = importBacktestDatasetCsv(csv, metadata);
+        await store.importDataset(dataset, Buffer.from(csv));
+        await store.saveImportOutcomeReports(outcomeReportCollection());
+        const backupPath = join(root, 'v2-bundle');
+        await store.createBackup(backupPath);
+        const manifestPath = join(backupPath, 'manifest.json');
+        const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as Record<string, unknown>;
+        delete manifest['importOutcomeReports'];
+        manifest['formatVersion'] = 2;
+        await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+        await unlink(join(backupPath, 'import-outcome-reports.json'));
+
+        const restoreRoot = join(root, 'v2-restored');
+        const restored = await BacktestDatasetStore.restoreBackup(backupPath, {
+            catalogPath: join(restoreRoot, 'catalog', 'datasets.sqlite'),
+            artifactDirectory: join(restoreRoot, 'artifacts')
+        });
+        stores.push(restored);
+        expect(await restored.loadImportOutcomeReports()).toBeNull();
+        expect(await restored.loadDataset(dataset.id, dataset.version)).toEqual(dataset);
+        expect(await restored.checkIntegrity()).toMatchObject({ ok: true });
+    });
+
+    it('rejects a format-version-2 bundle that claims outcome reports', async () => {
+        const { store, root } = await createStore();
+        await store.saveImportOutcomeReports(outcomeReportCollection());
+        const backupPath = join(root, 'v2-claims-reports');
+        await store.createBackup(backupPath);
+        const manifestPath = join(backupPath, 'manifest.json');
+        const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as Record<string, unknown>;
+        manifest['formatVersion'] = 2;
+        await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+
+        await expect(BacktestDatasetStore.restoreBackup(backupPath, {
+            catalogPath: join(root, 'rejected', 'catalog', 'datasets.sqlite'),
+            artifactDirectory: join(root, 'rejected', 'artifacts')
+        })).rejects.toThrow(/must not carry an import outcome reports entry/);
+    });
+
+    it('rejects a bundle whose outcome-reports bytes were tampered', async () => {
+        const { store, root } = await createStore();
+        await store.saveImportOutcomeReports(outcomeReportCollection());
+        const backupPath = join(root, 'reports-tampered-bytes');
+        await store.createBackup(backupPath);
+        const reportsPath = join(backupPath, 'import-outcome-reports.json');
+        const text = await readFile(reportsPath, 'utf8');
+        await writeFile(reportsPath, text.replace('"committed"', '"committxd"'), 'utf8');
+
+        const restoreRoot = join(root, 'reports-tampered-rejected');
+        await expect(BacktestDatasetStore.restoreBackup(backupPath, {
+            catalogPath: join(restoreRoot, 'catalog', 'datasets.sqlite'),
+            artifactDirectory: join(restoreRoot, 'artifacts')
+        })).rejects.toThrow(/digest verification failed/);
+        await expect(readFile(join(restoreRoot, 'catalog', 'datasets.sqlite'))).rejects.toThrow();
+        await expect(readFile(join(restoreRoot, 'catalog', 'import-outcome-reports.json'))).rejects.toThrow();
+    });
+
+    it('rejects a bundle whose outcome-reports manifest counts disagree with the collection', async () => {
+        const { store, root } = await createStore();
+        await store.saveImportOutcomeReports(outcomeReportCollection());
+        const backupPath = join(root, 'reports-wrong-counts');
+        await store.createBackup(backupPath);
+        const manifestPath = join(backupPath, 'manifest.json');
+        const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
+            importOutcomeReports: { committedCount: number };
+        };
+        manifest.importOutcomeReports.committedCount = 99;
+        await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+
+        await expect(BacktestDatasetStore.restoreBackup(backupPath, {
+            catalogPath: join(root, 'rejected', 'catalog', 'datasets.sqlite'),
+            artifactDirectory: join(root, 'rejected', 'artifacts')
+        })).rejects.toThrow(/do not match/);
+    });
+
+    it('rejects a bundle whose outcome-reports schema version is not 1', async () => {
+        const { store, root } = await createStore();
+        await store.saveImportOutcomeReports(outcomeReportCollection());
+        const backupPath = join(root, 'reports-wrong-schema');
+        await store.createBackup(backupPath);
+        const manifestPath = join(backupPath, 'manifest.json');
+        const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
+            importOutcomeReports: { schemaVersion: number };
+        };
+        manifest.importOutcomeReports.schemaVersion = 2;
+        await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+
+        await expect(BacktestDatasetStore.restoreBackup(backupPath, {
+            catalogPath: join(root, 'rejected', 'catalog', 'datasets.sqlite'),
+            artifactDirectory: join(root, 'rejected', 'artifacts')
+        })).rejects.toThrow(/unsupported schema version/);
+    });
+
+    it('refuses to restore over an existing outcome collection', async () => {
+        const { store, root } = await createStore();
+        await store.saveImportOutcomeReports(outcomeReportCollection());
+        const backupPath = join(root, 'reports-overwrite-source');
+        await store.createBackup(backupPath);
+
+        const restoreRoot = join(root, 'reports-overwrite-target');
+        await mkdir(join(restoreRoot, 'catalog'), { recursive: true });
+        await writeFile(join(restoreRoot, 'catalog', 'import-outcome-reports.json'), '{}\n', 'utf8');
+        await expect(BacktestDatasetStore.restoreBackup(backupPath, {
+            catalogPath: join(restoreRoot, 'catalog', 'datasets.sqlite'),
+            artifactDirectory: join(restoreRoot, 'artifacts')
+        })).rejects.toThrow(/import-outcome-reports destination already exists/);
     });
 
     it('cleans a restore interrupted before catalog publication without leaving a published findings log', async () => {

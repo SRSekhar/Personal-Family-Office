@@ -31,6 +31,8 @@ export * from './investments/InvestmentTransactionType.js';
 export * from './investments/InvestmentLedger.js';
 export * from './investments/InvestmentLedgerImportExport.js';
 export * from './investments/InvestmentLedgerImportRecovery.js';
+export * from './investments/InvestmentStatementImport.js';
+export * from './investments/LedgerCorrectionProposal.js';
 
 export * from './properties/Property.js';
 export * from './properties/PropertyType.js';
@@ -47,3 +49,4 @@ export * from './goals/Goal.js';
 export * from './portfolio/Portfolio.js';
 
 export * from './snapshot/FinancialSnapshot.js';
+export * from './investments/InvestmentLedgerImportOutcomeCollection.js';

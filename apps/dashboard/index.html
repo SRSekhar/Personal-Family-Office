@@ -19,6 +19,7 @@
     <script type="module" src="./investment-statement-reconciliation-workspace.js"></script>
     <script type="module" src="./operator-auth.js"></script>
     <script type="module" src="./ledger-reconciliation-findings-log-workspace.js"></script>
+    <script type="module" src="./ledger-correction-proposals-workspace.js"></script>
 </head>
 <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -51,6 +52,7 @@
                 <a class="nav-item" href="#paper-portfolio"><span class="nav-icon">▦</span> Paper portfolio</a>
                 <a class="nav-item" href="#investment-statement-reconciliation"><span class="nav-icon">▤</span> Statement reconciliation</a>
                 <a class="nav-item" href="#ledger-reconciliation-findings-log"><span class="nav-icon">≣</span> Reconciliation findings log</a>
+                <a class="nav-item" href="#ledger-correction-proposals"><span class="nav-icon">✎</span> Correction proposals</a>
                 <a class="nav-item" href="#return-risk-analysis"><span class="nav-icon">△</span> Return risk analysis</a>
                 <a class="nav-item" href="#growth-projection"><span class="nav-icon">∿</span> Growth projection</a>
                 <a class="nav-item" href="#cagr-calculator"><span class="nav-icon">↻</span> CAGR calculator</a>
@@ -1271,6 +1273,28 @@
                         <button class="button button-secondary button-small" id="ledger-reconciliation-findings-log-export-csv" type="button" disabled>Download findings log CSV</button>
                         <button class="button button-secondary button-small" id="ledger-reconciliation-findings-log-download-raw" type="button" disabled>Download stored text (as saved)</button></div>
                     <p class="form-note">Checks are produced outside this view — run a reconciliation check with the PFO reports package, append it to the log there, and paste the resulting log JSON above. Keep a backup of the log file: a stored log that fails validation cannot be repaired from this view.</p>
+                </section>
+                <section class="ledger-correction-proposals" id="ledger-correction-proposals" aria-labelledby="ledger-correction-proposals-heading">
+                    <div class="section-heading"><div><p class="eyebrow">INVESTMENT LEDGER · CORRECTIONS</p><h3 id="ledger-correction-proposals-heading">Correction proposals</h3>
+                        <p class="form-note">Proposals for correcting the ledger — never edits to a historical record. Each proposal names the finding it answers, the new ledger event it would add (or that it only flags for review), and its full audit history: who proposed, approved, rejected, applied or withdrew it, and when. A proposal is applied only through the ledger import gate, never from this view; approving here records the review decision, it does not change any ledger record.</p></div></div>
+                    <div class="notice" id="ledger-correction-proposals-demo-note"><span class="notice-icon">✳</span><div><strong>Private workspace only</strong><p>Correction proposals are household financial history. The log is available only in the local private workspace.</p></div></div>
+                    <p class="validation-message" id="ledger-correction-proposals-error" role="alert" hidden></p>
+                    <p class="form-note" id="ledger-correction-proposals-status" role="status" aria-live="polite"></p>
+                    <form id="ledger-correction-proposals-import-form" class="panel-card">
+                        <h4>Record a correction proposals log</h4>
+                        <label class="field-label" for="ledger-correction-proposals-file">Select a correction proposals JSON file<input id="ledger-correction-proposals-file" type="file" accept=".json,application/json"></label>
+                        <label class="field-label" for="ledger-correction-proposals-json">Correction proposals JSON<textarea id="ledger-correction-proposals-json" rows="12" required spellcheck="false" placeholder="Paste a correction proposals log produced by the PFO models package (schemaVersion 1)."></textarea></label>
+                        <p class="form-note">The pasted log is validated strictly — unknown fields, invented statuses, invalid candidates and broken audit histories are all refused — and it must keep every stored proposal unchanged, with its audit history only ever extended. A log that drops or rewrites a stored proposal is refused.</p>
+                        <div class="button-row"><button class="button button-primary" type="submit">Validate and record proposals</button></div>
+                    </form>
+                    <h4>Stored proposals</h4>
+                    <p id="ledger-correction-proposals-summary" class="form-note" aria-live="polite"></p>
+                    <label class="field-label" for="ledger-correction-proposals-reviewer">Reviewed by<input id="ledger-correction-proposals-reviewer" type="text" placeholder="Your name, recorded on every review decision"></label>
+                    <div class="table-wrap"><table><thead><tr><th>Proposal</th><th>Source</th><th>Action</th><th>Status</th><th>Reason</th><th>Candidate</th><th>Applied transaction</th><th>Review</th></tr></thead><tbody id="ledger-correction-proposals-rows"></tbody></table></div>
+                    <div class="button-row"><button class="button button-secondary button-small" id="ledger-correction-proposals-export-json" type="button" disabled>Download proposals JSON</button>
+                        <button class="button button-secondary button-small" id="ledger-correction-proposals-export-csv" type="button" disabled>Download proposals CSV</button>
+                        <button class="button button-secondary button-small" id="ledger-correction-proposals-download-raw" type="button" disabled>Download stored text (as saved)</button></div>
+                    <p class="form-note">Proposals are produced outside this view — run a statement-vs-ledger comparison with the PFO reports package, propose the missing transaction with the PFO models package, and paste the resulting log JSON above. Applying an approved proposal commits its candidate through the ledger import gate; the applied transaction id then appears above. Keep a backup of the log file: a stored log that fails validation cannot be repaired from this view.</p>
                 </section>
                 <section class="investment-csv-interchange" id="investment-csv-interchange" aria-labelledby="investment-csv-heading">
                     <div class="section-heading"><div><p class="eyebrow">DATA PORTABILITY</p><h3 id="investment-csv-heading">Investment CSV import &amp; export</h3>

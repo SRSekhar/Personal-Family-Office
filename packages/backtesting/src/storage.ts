@@ -4,7 +4,14 @@ import { copyFile, mkdir, open, link, unlink, readdir, readFile, rename, rm, sta
 import { backup, DatabaseSync } from 'node:sqlite';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
-import { Currency } from '@pfo/models';
+import {
+    Currency,
+    INVESTMENT_LEDGER_IMPORT_OUTCOME_COLLECTION_MAX_BYTES,
+    parseImportOutcomeReportCollection,
+    serializeImportOutcomeReportCollection,
+    validateInvestmentLedgerImportOutcomeCollection,
+    type InvestmentLedgerImportOutcomeCollection,
+} from '@pfo/models';
 import {
     LEDGER_RECONCILIATION_FINDINGS_LOG_MAX_BYTES,
     parseLedgerReconciliationFindingsLog,
@@ -75,6 +82,16 @@ export interface BacktestDatasetBackupResult {
         readonly totalChecks: number;
         readonly totalFindings: number;
     } | null;
+    /**
+     * Import-outcome-report summary when a stored collection of
+     * partial-import outcome reports was bundled, or null when none
+     * was stored at backup time.
+     */
+    readonly importOutcomeReports: {
+        readonly reportCount: number;
+        readonly committedCount: number;
+        readonly skippedCount: number;
+    } | null;
 }
 
 export interface BacktestStorageIntegrityReport {
@@ -97,6 +114,19 @@ export interface BacktestStorageIntegrityReport {
         readonly valid: boolean;
         readonly totalChecks: number;
         readonly totalFindings: number;
+    };
+    /**
+     * Stored import-outcome-report collection state: absent (`present`
+     * false), or present and strictly valid with its totals. A stored
+     * collection that fails validation also appears in `catalogErrors`
+     * and makes `ok` false.
+     */
+    readonly importOutcomeReports: {
+        readonly present: boolean;
+        readonly valid: boolean;
+        readonly reportCount: number;
+        readonly committedCount: number;
+        readonly skippedCount: number;
     };
 }
 
@@ -143,17 +173,24 @@ const SCHEMA_VERSION = 1;
 /**
  * Backup bundle (`PFO-BACKTEST-BACKUP`) format versions. Version 1 bundles
  * carry no findings log. Version 2 adds the `findingsLog` manifest entry
- * (null when no log was stored); restore still accepts version 1 bundles,
- * which restore with no stored log. The catalog schema version is
- * unchanged: the log is a bundle file, not a catalog row.
+ * (null when no log was stored). Version 3 adds the
+ * `importOutcomeReports` manifest entry (null when no outcome-report
+ * collection was stored). Restore still accepts version 1 and 2 bundles,
+ * which restore with no stored log and no stored outcome reports. The
+ * catalog schema version is unchanged: both are bundle files, not
+ * catalog rows.
  */
 const BACKUP_FORMAT = 'PFO-BACKTEST-BACKUP';
-const BACKUP_FORMAT_VERSION = 2;
+const BACKUP_FORMAT_VERSION = 3;
 const BACKUP_FORMAT_VERSION_MIN = 1;
 /** Findings-log file name inside a backup bundle and beside the catalog. */
 const BACKUP_FINDINGS_LOG_FILE = 'findings-log.json';
 /** Findings-log schema version recorded in the bundle manifest (see `@pfo/reports`). */
 const FINDINGS_LOG_SCHEMA_VERSION = 1;
+/** Import-outcome-reports file name inside a backup bundle and beside the catalog. */
+const BACKUP_IMPORT_OUTCOME_REPORTS_FILE = 'import-outcome-reports.json';
+/** Import-outcome-reports schema version recorded in the bundle manifest (see `@pfo/models`). */
+const IMPORT_OUTCOME_REPORTS_SCHEMA_VERSION = 1;
 
 interface BackupFindingsLogEntry {
     readonly file: string;
@@ -162,6 +199,77 @@ interface BackupFindingsLogEntry {
     readonly byteLength: number;
     readonly totalChecks: number;
     readonly totalFindings: number;
+}
+
+interface BackupImportOutcomeReportsEntry {
+    readonly file: string;
+    readonly schemaVersion: number;
+    readonly sha256: string;
+    readonly byteLength: number;
+    readonly reportCount: number;
+    readonly committedCount: number;
+    readonly skippedCount: number;
+}
+
+/**
+ * Strictly validate a backup manifest's `importOutcomeReports` entry.
+ * Version 1 and 2 bundles must not carry one; version 3 bundles must
+ * carry either null (no collection stored) or a complete entry.
+ * Unknown fields, a wrong file name, a wrong collection schema
+ * version, a malformed digest or out-of-range size or counts all fail
+ * closed here, before any bundle file is read.
+ */
+function parseBackupImportOutcomeReportsEntry(
+    value: unknown,
+    formatVersion: number,
+): BackupImportOutcomeReportsEntry | null {
+    if (formatVersion < BACKUP_FORMAT_VERSION) {
+        if (value !== undefined) {
+            throw new RangeError('Backtest backup format versions 1 and 2 must not carry an import outcome reports entry.');
+        }
+        return null;
+    }
+    if (value === null) { return null; }
+    if (!isRecord(value)) {
+        throw new RangeError('Backtest backup import outcome reports entry must be an object or null.');
+    }
+    const unknownKeys = Object.keys(value).filter(
+        (key) => !['file', 'schemaVersion', 'sha256', 'byteLength', 'reportCount', 'committedCount', 'skippedCount'].includes(key),
+    );
+    if (unknownKeys.length > 0) {
+        throw new RangeError(
+            `Backtest backup import outcome reports entry has unknown field(s): ${unknownKeys.sort().join(', ')}.`,
+        );
+    }
+    if (value['file'] !== BACKUP_IMPORT_OUTCOME_REPORTS_FILE) {
+        throw new RangeError('Backtest backup import outcome reports entry file must be import-outcome-reports.json.');
+    }
+    if (value['schemaVersion'] !== IMPORT_OUTCOME_REPORTS_SCHEMA_VERSION) {
+        throw new RangeError('Backtest backup import outcome reports entry has an unsupported schema version.');
+    }
+    if (typeof value['sha256'] !== 'string' || !DIGEST_PATTERN.test(value['sha256'])) {
+        throw new RangeError('Backtest backup import outcome reports entry sha256 must be a SHA-256 hex digest.');
+    }
+    if (
+        !isNonNegativeSafeInteger(value['byteLength']) || value['byteLength'] < 1
+        || value['byteLength'] > INVESTMENT_LEDGER_IMPORT_OUTCOME_COLLECTION_MAX_BYTES
+    ) {
+        throw new RangeError('Backtest backup import outcome reports entry byteLength is outside the supported size limit.');
+    }
+    if (!isNonNegativeSafeInteger(value['reportCount'])
+        || !isNonNegativeSafeInteger(value['committedCount'])
+        || !isNonNegativeSafeInteger(value['skippedCount'])) {
+        throw new RangeError('Backtest backup import outcome reports entry counts must be non-negative integers.');
+    }
+    return {
+        file: BACKUP_IMPORT_OUTCOME_REPORTS_FILE,
+        schemaVersion: IMPORT_OUTCOME_REPORTS_SCHEMA_VERSION,
+        sha256: value['sha256'],
+        byteLength: value['byteLength'],
+        reportCount: value['reportCount'],
+        committedCount: value['committedCount'],
+        skippedCount: value['skippedCount'],
+    };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -246,6 +354,31 @@ function assertFindingsLogExtends(
     for (let index = 0; index < existing.entries.length; index += 1) {
         if (JSON.stringify(next.entries[index]) !== JSON.stringify(existing.entries[index])) {
             throw new RangeError('Ledger reconciliation findings log replacement must keep every stored check unchanged.');
+        }
+    }
+}
+
+/**
+ * Append-only guard for a stored import-outcome-report collection: a
+ * replacement must be the same collection (same sourceName and
+ * createdAt) with the stored reports as an exact prefix, extended by
+ * zero or more new reports. Anything shorter, reordered or edited is
+ * refused — there is no delete, prune or expire path for outcome
+ * reports.
+ */
+function assertImportOutcomeReportsExtend(
+    existing: InvestmentLedgerImportOutcomeCollection,
+    next: InvestmentLedgerImportOutcomeCollection,
+): void {
+    if (next.sourceName !== existing.sourceName || next.createdAt !== existing.createdAt) {
+        throw new RangeError('Import outcome report collection replacement must keep the stored sourceName and createdAt.');
+    }
+    if (next.reports.length < existing.reports.length) {
+        throw new RangeError('Import outcome report collection replacement must not drop stored reports.');
+    }
+    for (let index = 0; index < existing.reports.length; index += 1) {
+        if (JSON.stringify(next.reports[index]) !== JSON.stringify(existing.reports[index])) {
+            throw new RangeError('Import outcome report collection replacement must keep every stored report unchanged.');
         }
     }
 }
@@ -420,6 +553,7 @@ export class BacktestDatasetStore {
     private readonly database: DatabaseSync;
     private readonly catalogPath: string;
     private readonly findingsLogPath: string;
+    private readonly importOutcomeReportsPath: string;
     private readonly artifactDirectory: string;
     private readonly repositoryRoot: string;
     private readonly faultInjector: ((point: BacktestStorageFaultPoint) => void) | undefined;
@@ -456,6 +590,13 @@ export class BacktestDatasetStore {
         } catch (error) {
             if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') { throw error; }
         }
+        const importOutcomeReportsDestination = join(dirname(paths.catalogPath), BACKUP_IMPORT_OUTCOME_REPORTS_FILE);
+        try {
+            await stat(importOutcomeReportsDestination);
+            throw new Error('Restore import-outcome-reports destination already exists; restore never overwrites existing data.');
+        } catch (error) {
+            if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') { throw error; }
+        }
 
         const manifestPath = join(bundlePath, 'manifest.json');
         const manifestDetails = await stat(manifestPath);
@@ -474,6 +615,7 @@ export class BacktestDatasetStore {
             }>;
             artifacts: Array<{ digest: string; byteLength: number; relativePath: string }>;
             findingsLog?: unknown;
+            importOutcomeReports?: unknown;
         };
         if (manifest.format !== BACKUP_FORMAT || manifest.formatVersion < BACKUP_FORMAT_VERSION_MIN
             || manifest.formatVersion > BACKUP_FORMAT_VERSION
@@ -483,6 +625,7 @@ export class BacktestDatasetStore {
             throw new RangeError('Backtest backup manifest is invalid or unsupported.');
         }
         const findingsLogEntry = parseBackupFindingsLogEntry(manifest.findingsLog, manifest.formatVersion);
+        const importOutcomeReportsEntry = parseBackupImportOutcomeReportsEntry(manifest.importOutcomeReports, manifest.formatVersion);
         assertBackupManifestLimits(manifest);
         const backupCatalogPath = join(bundlePath, 'catalog.sqlite');
         const catalogDetails = await stat(backupCatalogPath);
@@ -530,6 +673,8 @@ export class BacktestDatasetStore {
         let catalogPublished = false;
         let stagedFindingsLogPath: string | null = null;
         let findingsLogPublished = false;
+        let stagedImportOutcomeReportsPath: string | null = null;
+        let importOutcomeReportsPublished = false;
         try {
             await copyFile(backupCatalogPath, stagedCatalogPath, constants.COPYFILE_EXCL);
             secureCatalogFilePermissions(stagedCatalogPath);
@@ -584,6 +729,42 @@ export class BacktestDatasetStore {
                 }
             }
 
+            // The bundled import-outcome-report collection is verified
+            // before anything is published: digest against the manifest
+            // entry, then the strict collection parser (a report with
+            // invented counts is refused even with a recomputed entry
+            // checksum), then the manifest counts. A version-mismatched
+            // collection never reaches the staged copy.
+            if (importOutcomeReportsEntry !== null) {
+                const bundleReportsPath = join(bundlePath, BACKUP_IMPORT_OUTCOME_REPORTS_FILE);
+                let bundleReportsDetails;
+                try {
+                    bundleReportsDetails = await stat(bundleReportsPath);
+                } catch (error) {
+                    throw new RangeError('Backtest backup import outcome reports are missing from the bundle.', { cause: error });
+                }
+                if (!bundleReportsDetails.isFile()
+                    || bundleReportsDetails.size !== importOutcomeReportsEntry.byteLength) {
+                    throw new RangeError('Backtest backup import outcome reports have an unexpected byte length.');
+                }
+                const bundleReportsBytes = await readFile(bundleReportsPath);
+                if (sha256(bundleReportsBytes) !== importOutcomeReportsEntry.sha256) {
+                    throw new Error('Backtest backup import outcome reports digest verification failed.');
+                }
+                const bundledReports = parseImportOutcomeReportCollection(bundleReportsBytes.toString('utf8'));
+                if (bundledReports.reportCount !== importOutcomeReportsEntry.reportCount
+                    || bundledReports.committedCount !== importOutcomeReportsEntry.committedCount
+                    || bundledReports.skippedCount !== importOutcomeReportsEntry.skippedCount) {
+                    throw new Error('Backtest backup import outcome reports counts do not match their manifest entry.');
+                }
+                stagedImportOutcomeReportsPath = join(dirname(paths.catalogPath), '.' + basename(paths.catalogPath) + '.import-outcome-reports.restore-' + restoreId);
+                await copyFile(bundleReportsPath, stagedImportOutcomeReportsPath, constants.COPYFILE_EXCL);
+                secureFilePermissions(stagedImportOutcomeReportsPath);
+                if ((await hashFile(stagedImportOutcomeReportsPath)).digest !== importOutcomeReportsEntry.sha256) {
+                    throw new Error('Staged restored import outcome reports failed digest verification.');
+                }
+            }
+
             const stagedDatabase = new DatabaseSync(stagedCatalogPath);
             try {
                 const integrity = stagedDatabase.prepare('PRAGMA integrity_check').all() as Array<{ integrity_check: string }>;
@@ -596,7 +777,8 @@ export class BacktestDatasetStore {
             }
 
             // Publish the complete artifact tree first; the findings log
-            // next; the catalog becomes visible only afterwards.
+            // and the import-outcome-report collection next; the catalog
+            // becomes visible only afterwards.
             await rename(stagedArtifactDirectory, paths.artifactDirectory);
             artifactsPublished = true;
             options.faultInjector?.('restore-artifacts-published');
@@ -605,6 +787,12 @@ export class BacktestDatasetStore {
                 findingsLogPublished = true;
                 stagedFindingsLogPath = null;
                 secureFilePermissions(findingsLogDestination);
+            }
+            if (stagedImportOutcomeReportsPath !== null) {
+                await rename(stagedImportOutcomeReportsPath, importOutcomeReportsDestination);
+                importOutcomeReportsPublished = true;
+                stagedImportOutcomeReportsPath = null;
+                secureFilePermissions(importOutcomeReportsDestination);
             }
             options.faultInjector?.('before-restore-catalog-publish');
             await link(stagedCatalogPath, paths.catalogPath);
@@ -623,12 +811,18 @@ export class BacktestDatasetStore {
             if (stagedFindingsLogPath !== null) {
                 await unlink(stagedFindingsLogPath).catch(() => undefined);
             }
+            if (stagedImportOutcomeReportsPath !== null) {
+                await unlink(stagedImportOutcomeReportsPath).catch(() => undefined);
+            }
             await rm(stagedArtifactDirectory, { recursive: true, force: true }).catch(() => undefined);
             if (artifactsPublished && !catalogPublished) {
                 await rm(paths.artifactDirectory, { recursive: true, force: true }).catch(() => undefined);
             }
             if (findingsLogPublished && !catalogPublished) {
                 await unlink(findingsLogDestination).catch(() => undefined);
+            }
+            if (importOutcomeReportsPublished && !catalogPublished) {
+                await unlink(importOutcomeReportsDestination).catch(() => undefined);
             }
             throw error;
         }
@@ -638,6 +832,7 @@ export class BacktestDatasetStore {
         const paths = validatePaths(options);
         this.catalogPath = paths.catalogPath;
         this.findingsLogPath = join(dirname(paths.catalogPath), BACKUP_FINDINGS_LOG_FILE);
+        this.importOutcomeReportsPath = join(dirname(paths.catalogPath), BACKUP_IMPORT_OUTCOME_REPORTS_FILE);
         this.artifactDirectory = paths.artifactDirectory;
         this.repositoryRoot = paths.repositoryRoot;
         this.faultInjector = options.faultInjector;
@@ -1021,6 +1216,69 @@ export class BacktestDatasetStore {
         return parseLedgerReconciliationFindingsLog(text);
     }
 
+    /**
+     * Persist a validated import-outcome-report collection beside the
+     * catalog (`import-outcome-reports.json`, owner-only). The
+     * collection is the durable home the partial-import outcome
+     * reports lacked: it is what `createBackup` bundles and
+     * `restoreBackup` restores. A replacement must extend the stored
+     * collection — same source and creation time, every stored report
+     * unchanged — so saving can only append reports, never drop,
+     * reorder or rewrite one. There is no delete, prune or expire
+     * operation for outcome reports.
+     */
+    async saveImportOutcomeReports(
+        collection: InvestmentLedgerImportOutcomeCollection,
+    ): Promise<void> {
+        this.assertOpen();
+        validateInvestmentLedgerImportOutcomeCollection(collection);
+        const serialized = serializeImportOutcomeReportCollection(collection);
+        const bytes = Buffer.from(serialized, 'utf8');
+        if (bytes.byteLength > INVESTMENT_LEDGER_IMPORT_OUTCOME_COLLECTION_MAX_BYTES) {
+            throw new RangeError('Import outcome report collection exceeds the 10 MiB size limit.');
+        }
+        const existing = await this.loadImportOutcomeReports();
+        if (existing !== null) {
+            assertImportOutcomeReportsExtend(existing, collection);
+        }
+        const stagingPath = join(
+            dirname(this.importOutcomeReportsPath),
+            '.' + basename(this.importOutcomeReportsPath) + '.save-' + randomUUID(),
+        );
+        const handle = await open(stagingPath, 'wx', 0o600);
+        try {
+            await handle.writeFile(bytes);
+            await handle.sync();
+        } finally {
+            await handle.close();
+        }
+        try {
+            await rename(stagingPath, this.importOutcomeReportsPath);
+        } catch (error) {
+            await unlink(stagingPath).catch(() => undefined);
+            throw error;
+        }
+        secureFilePermissions(this.importOutcomeReportsPath);
+    }
+
+    /**
+     * Load the stored import-outcome-report collection, or null when
+     * none has been saved yet. A stored collection that fails strict
+     * validation (tampered report, invented counts, broken sequence)
+     * is refused, never repaired or partially returned.
+     */
+    async loadImportOutcomeReports(): Promise<InvestmentLedgerImportOutcomeCollection | null> {
+        this.assertOpen();
+        let text: string;
+        try {
+            text = await readFile(this.importOutcomeReportsPath, 'utf8');
+        } catch (error) {
+            if (error instanceof Error && 'code' in error && error.code === 'ENOENT') { return null; }
+            throw error;
+        }
+        return parseImportOutcomeReportCollection(text);
+    }
+
     /** Detect missing/corrupt references and unreferenced artifacts. Never deletes anything. */
     async checkIntegrity(): Promise<BacktestStorageIntegrityReport> {
         this.assertOpen();
@@ -1096,9 +1354,30 @@ export class BacktestDatasetStore {
                 `Ledger reconciliation findings log is invalid: ${error instanceof Error ? error.message : 'Unknown findings-log validation error.'}`,
             );
         }
+        let importOutcomeReportsPresent = false;
+        let importOutcomeReportsValid = true;
+        let importOutcomeReportCount = 0;
+        let importOutcomeCommittedCount = 0;
+        let importOutcomeSkippedCount = 0;
+        try {
+            const storedReports = await this.loadImportOutcomeReports();
+            if (storedReports !== null) {
+                importOutcomeReportsPresent = true;
+                importOutcomeReportCount = storedReports.reportCount;
+                importOutcomeCommittedCount = storedReports.committedCount;
+                importOutcomeSkippedCount = storedReports.skippedCount;
+            }
+        } catch (error) {
+            importOutcomeReportsPresent = true;
+            importOutcomeReportsValid = false;
+            catalogErrors.push(
+                `Import outcome report collection is invalid: ${error instanceof Error ? error.message : 'Unknown import-outcome-reports validation error.'}`,
+            );
+        }
         return {
             ok: missingArtifacts.length === 0 && corruptArtifacts.length === 0
-                && catalogErrors.length === 0 && stagingFiles.length === 0 && findingsLogValid,
+                && catalogErrors.length === 0 && stagingFiles.length === 0 && findingsLogValid
+                && importOutcomeReportsValid,
             referencedArtifacts: artifactRows.length,
             verifiedArtifacts,
             missingArtifacts,
@@ -1111,6 +1390,13 @@ export class BacktestDatasetStore {
                 valid: findingsLogValid,
                 totalChecks: findingsLogTotalChecks,
                 totalFindings: findingsLogTotalFindings
+            },
+            importOutcomeReports: {
+                present: importOutcomeReportsPresent,
+                valid: importOutcomeReportsValid,
+                reportCount: importOutcomeReportCount,
+                committedCount: importOutcomeCommittedCount,
+                skippedCount: importOutcomeSkippedCount
             }
         };
     }
@@ -1119,9 +1405,10 @@ export class BacktestDatasetStore {
     /**
      * Create a standalone backup bundle containing a consistent SQLite catalog snapshot,
      * all referenced immutable CSV artifacts, the stored ledger reconciliation
-     * findings log when one exists, and a digest manifest. The bundle is published
-     * only after every copied artifact, the findings log and the backup database
-     * have passed verification.
+     * findings log when one exists, the stored import-outcome-report
+     * collection when one exists, and a digest manifest. The bundle is published
+     * only after every copied artifact, the findings log, the outcome-report
+     * collection and the backup database have passed verification.
      */
     async createBackup(destinationDirectory: string): Promise<BacktestDatasetBackupResult> {
         this.assertOpen();
@@ -1235,6 +1522,43 @@ export class BacktestDatasetStore {
                 };
             }
 
+            // The stored import-outcome-report collection, when one
+            // exists, rides in the bundle as its own digest-listed file,
+            // next to the findings log; the catalog snapshot is
+            // untouched, so the catalog schema version does not change.
+            let importOutcomeReportsEntry: BackupImportOutcomeReportsEntry | null = null;
+            let importOutcomeReportsSummary: BacktestDatasetBackupResult['importOutcomeReports'] = null;
+            const storedReports = await this.loadImportOutcomeReports();
+            if (storedReports !== null) {
+                const serializedReports = serializeImportOutcomeReportCollection(storedReports);
+                const reportsBytes = Buffer.from(serializedReports, 'utf8');
+                if (reportsBytes.byteLength > INVESTMENT_LEDGER_IMPORT_OUTCOME_COLLECTION_MAX_BYTES) {
+                    throw new RangeError('Stored import outcome report collection exceeds the 10 MiB size limit.');
+                }
+                const stagedReportsPath = join(stagingDirectory, BACKUP_IMPORT_OUTCOME_REPORTS_FILE);
+                const reportsHandle = await open(stagedReportsPath, 'wx', 0o600);
+                try {
+                    await reportsHandle.writeFile(reportsBytes);
+                    await reportsHandle.sync();
+                } finally {
+                    await reportsHandle.close();
+                }
+                importOutcomeReportsEntry = {
+                    file: BACKUP_IMPORT_OUTCOME_REPORTS_FILE,
+                    schemaVersion: IMPORT_OUTCOME_REPORTS_SCHEMA_VERSION,
+                    sha256: sha256(reportsBytes),
+                    byteLength: reportsBytes.byteLength,
+                    reportCount: storedReports.reportCount,
+                    committedCount: storedReports.committedCount,
+                    skippedCount: storedReports.skippedCount
+                };
+                importOutcomeReportsSummary = {
+                    reportCount: storedReports.reportCount,
+                    committedCount: storedReports.committedCount,
+                    skippedCount: storedReports.skippedCount
+                };
+            }
+
             const manifest = {
                 format: BACKUP_FORMAT,
                 formatVersion: BACKUP_FORMAT_VERSION,
@@ -1244,7 +1568,8 @@ export class BacktestDatasetStore {
                 catalogSha256: catalogDigest,
                 datasetVersions: datasetRows,
                 artifacts: manifestArtifacts,
-                findingsLog: findingsLogEntry
+                findingsLog: findingsLogEntry,
+                importOutcomeReports: importOutcomeReportsEntry
             };
             this.faultInjector?.('backup-staged');
             const manifestText = JSON.stringify(manifest, null, 2) + '\n';
@@ -1266,7 +1591,8 @@ export class BacktestDatasetStore {
                 artifacts: artifactRows.length,
                 artifactBytes,
                 catalogSha256: catalogDigest,
-                findingsLog: findingsLogSummary
+                findingsLog: findingsLogSummary,
+                importOutcomeReports: importOutcomeReportsSummary
             };
         } catch (error) {
             await rm(stagingDirectory, { recursive: true, force: true }).catch(() => undefined);
