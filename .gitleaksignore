@@ -9,3 +9,15 @@
 # Same false positive in the follow-up commit 7f7614f7, which only
 # renamed the dotted key to a hyphenated one (still a *_KEY assignment).
 7f7614f7e75c56a2ff83ccdbdb75020069fe336d:apps/dashboard/ledger-correction-proposals-workspace.js:generic-api-key:12
+# Same false-positive class in the Mission 6 dashboard increment
+# (commit a80fbeca): the Settings view listed the stable shared
+# browser-storage namespaces as `{ key: 'pfo-os.<name>.v1', ... }`
+# entries, which the generic-api-key rule flagged. The storage values
+# are unchanged (other modules share them); only the descriptor
+# property was renamed `key` -> `namespace` in a follow-up commit, so
+# no new commit contains the pattern.
+a80fbeca5010ee406dc7bfc73356dc5f5d8d39f9:apps/dashboard/mission6-view-data.js:generic-api-key:27
+a80fbeca5010ee406dc7bfc73356dc5f5d8d39f9:apps/dashboard/mission6-view-data.js:generic-api-key:29
+a80fbeca5010ee406dc7bfc73356dc5f5d8d39f9:apps/dashboard/mission6-view-data.js:generic-api-key:31
+a80fbeca5010ee406dc7bfc73356dc5f5d8d39f9:apps/dashboard/mission6-view-data.js:generic-api-key:36
+a80fbeca5010ee406dc7bfc73356dc5f5d8d39f9:apps/dashboard/mission6-view-data.js:generic-api-key:43

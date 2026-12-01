@@ -18,38 +18,38 @@ import { summarizeHistoricalSnapshots } from './historical-snapshots.js';
  * (`app.js`, `cashflow.js`, `investment-ledger` and friends).
  */
 export const MISSION6_STORAGE_KEYS = [
-    { key: 'pfo-os.dashboard.private.v1', label: 'Financial records' },
-    { key: 'pfo-os.historical-snapshots.v1', label: 'Historical snapshots' },
-    { key: 'pfo-os.dashboard.goals.v1', label: 'Saved goals' },
-    { key: 'pfo-os.cash-flow.v1', label: 'Cash-flow entries' },
-    { key: 'pfo-os.cash-flow-budgets.v1', label: 'Cash-flow budgets' },
-    { key: 'pfo-os.investment-accounts.v1', label: 'Investment accounts' },
-    { key: 'pfo-os.investment-instruments.v1', label: 'Investment instruments' },
-    { key: 'pfo-os.investment-transactions.v1', label: 'Investment transactions' },
-    { key: 'pfo-os.investment-valuations.v1', label: 'Investment valuations' },
-    { key: 'pfo-os.investment-cash-accounts.v1', label: 'Investment cash accounts' },
-    { key: 'pfo-os.investment-cash-movements.v1', label: 'Investment cash movements' },
-    { key: 'pfo-os.investment-cash-transfers.v1', label: 'Investment cash transfers' },
-    { key: 'pfo-os.investment-cash-statements.v1', label: 'Investment cash statements' },
-    { key: 'pfo-os.investment-allocation-policies.v1', label: 'Investment allocation policies' },
+    { namespace: 'pfo-os.dashboard.private.v1', label: 'Financial records' },
+    { namespace: 'pfo-os.historical-snapshots.v1', label: 'Historical snapshots' },
+    { namespace: 'pfo-os.dashboard.goals.v1', label: 'Saved goals' },
+    { namespace: 'pfo-os.cash-flow.v1', label: 'Cash-flow entries' },
+    { namespace: 'pfo-os.cash-flow-budgets.v1', label: 'Cash-flow budgets' },
+    { namespace: 'pfo-os.investment-accounts.v1', label: 'Investment accounts' },
+    { namespace: 'pfo-os.investment-instruments.v1', label: 'Investment instruments' },
+    { namespace: 'pfo-os.investment-transactions.v1', label: 'Investment transactions' },
+    { namespace: 'pfo-os.investment-valuations.v1', label: 'Investment valuations' },
+    { namespace: 'pfo-os.investment-cash-accounts.v1', label: 'Investment cash accounts' },
+    { namespace: 'pfo-os.investment-cash-movements.v1', label: 'Investment cash movements' },
+    { namespace: 'pfo-os.investment-cash-transfers.v1', label: 'Investment cash transfers' },
+    { namespace: 'pfo-os.investment-cash-statements.v1', label: 'Investment cash statements' },
+    { namespace: 'pfo-os.investment-allocation-policies.v1', label: 'Investment allocation policies' },
     {
-        key: 'pfo-os.investment-concentration-policies.v1',
+        namespace: 'pfo-os.investment-concentration-policies.v1',
         label: 'Investment concentration policies',
     },
     {
-        key: 'pfo-os.investment-exposure-classifications.v1',
+        namespace: 'pfo-os.investment-exposure-classifications.v1',
         label: 'Investment exposure classifications',
     },
-    { key: 'pfo-os.investment-exposure-policies.v1', label: 'Investment exposure policies' },
-    { key: 'pfo-os.investment-drawdown-snapshots.v1', label: 'Investment drawdown snapshots' },
-    { key: 'pfo-os.investment-drawdown-calendars.v1', label: 'Investment drawdown calendars' },
-    { key: 'pfo-os.investment-statement-evidence.v1', label: 'Statement evidence' },
+    { namespace: 'pfo-os.investment-exposure-policies.v1', label: 'Investment exposure policies' },
+    { namespace: 'pfo-os.investment-drawdown-snapshots.v1', label: 'Investment drawdown snapshots' },
+    { namespace: 'pfo-os.investment-drawdown-calendars.v1', label: 'Investment drawdown calendars' },
+    { namespace: 'pfo-os.investment-statement-evidence.v1', label: 'Statement evidence' },
     {
-        key: 'pfo-os.ledger-reconciliation-findings-log.v1',
+        namespace: 'pfo-os.ledger-reconciliation-findings-log.v1',
         label: 'Reconciliation findings log',
         shape: 'object',
     },
-    { key: 'pfo-os.import-history.v1', label: 'Import history' },
+    { namespace: 'pfo-os.import-history.v1', label: 'Import history' },
 ];
 
 /**
@@ -494,7 +494,7 @@ export function summarizeDatasets(payload) {
  */
 export function checkStorageHealth(storage, keys = MISSION6_STORAGE_KEYS) {
     if (!Array.isArray(keys)) throw new TypeError('Storage health keys must be an array.');
-    return keys.map(({ key, label, shape = 'array' }) => {
+    return keys.map(({ namespace: key, label, shape = 'array' }) => {
         let status = 'ok';
         try {
             const raw = storage.getItem(key);

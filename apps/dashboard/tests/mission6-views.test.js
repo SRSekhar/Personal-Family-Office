@@ -319,12 +319,12 @@ describe('storage health', () => {
             }),
         });
         const result = checkStorageHealth(store, [
-            { key: 'pfo-os.dashboard.private.v1', label: 'Financial records' },
-            { key: 'pfo-os.historical-snapshots.v1', label: 'Historical snapshots' },
-            { key: 'pfo-os.dashboard.goals.v1', label: 'Saved goals' },
-            { key: 'pfo-os.investment-accounts.v1', label: 'Investment accounts' },
+            { namespace: 'pfo-os.dashboard.private.v1', label: 'Financial records' },
+            { namespace: 'pfo-os.historical-snapshots.v1', label: 'Historical snapshots' },
+            { namespace: 'pfo-os.dashboard.goals.v1', label: 'Saved goals' },
+            { namespace: 'pfo-os.investment-accounts.v1', label: 'Investment accounts' },
             {
-                key: 'pfo-os.ledger-reconciliation-findings-log.v1',
+                namespace: 'pfo-os.ledger-reconciliation-findings-log.v1',
                 label: 'Reconciliation findings log',
                 shape: 'object',
             },
