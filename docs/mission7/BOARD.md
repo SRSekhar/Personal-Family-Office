@@ -79,16 +79,20 @@ resolved in favour of E (C's snapshot adapter double-converted; fix
 `1e706c09`). One CI failure fixed on the branch: bare `@pfo/*` imports
 outside vitest alias scope (fix `7a41cf56`).
 
-**Current status (2026-12-01 ~19:28 IST): PR #506 MERGED by the owner.**
-Merge commit `90289f66` (main `6f36572c` → `90289f66`), final PR head
-`22628be7` (incl. the one-line FIRE locator fix). Final verification on
-merged main: full suite **242 files / 2634 tests passed under IST**, A–I
-13/13, tsc clean, HTTP journey passes. CI on merged main: Deploy ✓, Secret
-Scan ✓, CI **failure at step 24 "Verify FIRE planner in a real browser"**
-(run 46662112615, ~29 s — the locator fix got past line 693; a later
-assertion fails). Step 24 is now a main-branch follow-up, not a merge
-blocker; a diagnosis agent is extending the jsdom walk past smoke line 794.
-Agent H docs land as a follow-up PR from merged main.
+**Current status (2026-12-01 ~21:02 IST): Mission 8.1 MERGED (PR #508).**
+Merge commit `ee2e6a74` (main `5499134a` → `ee2e6a74`), final PR head
+`5f273aed` (7 files, +420/−42). Final verification on the integrated
+branch: full suite **242 files / 2637 tests passed under IST**, A–I
+13/13, tsc clean, HTTP journey passes. CI on the PR (run 46679303107):
+Build ✓ — steps 24, 25 and 26 (all three browser smokes) **success**,
+the first green browser-smoke run since the Mission 8 merge; Secret
+Scan ✓. The step-24 root cause was the stale `/25 collections/i`
+assertion (description said 20); the authoritative count is 28 and the
+smoke now derives it from the backup response. The 4 workflow files
+are NOT in this merge — owner-side patch `~/workspace/m8.1-workflows.patch`
+(177 lines, +94/−6) still pending; the App still lacks `workflows`
+permission (403 re-probed in Mission 8.1). Mission 8.1 docs land as a
+follow-up PR from merged main.
 
 **Open owner decisions (unchanged from the Mission 7 register, plus one):**
 sub-paise rounding policy (new — snapshot fails closed on fractional paise);
@@ -222,6 +226,18 @@ Recorded in `docs/architecture/mission7-architecture-map.md` and
   merged main: Deploy ✓, Secret Scan ✓, CI step 24 still failing (run
   46662112615) — open follow-up. Agent H docs land as a follow-up PR from
   merged main.
+- 2026-12-01 ~21:02 IST — **Mission 8.1: PR #508 MERGED (merge commit
+  `ee2e6a74`, main `5499134a` → `ee2e6a74`).** FIRE smoke stale
+  collection-count fix (25/20 → 28, derived from the backup response),
+  journey evidence kept on failure, two new regression tests (populated
+  28-collection backup round-trip; ledger audit events), workflow route doc
+  updated. Final verification on the integrated branch: full suite 242/2637
+  under IST, A–I 13/13. CI on the PR (run 46679303107): Build ✓, steps 24,
+  25, 26 (all three browser smokes) success — first green since the Mission 8
+  merge; Secret Scan ✓. Workflow files NOT in the merge — owner-side patch
+  `~/workspace/m8.1-workflows.patch` (177 lines, +94/−6) still pending; the
+  App still lacks `workflows` permission (403 re-probed). Mission 8.1 docs
+  land as a follow-up PR from merged main.
 
 ## Update log
 
