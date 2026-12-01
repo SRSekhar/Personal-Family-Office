@@ -11,6 +11,7 @@ export * from './paper-reporting.js';
 export * from './consolidated-holdings.js';
 export * from './walk-forward.js';
 export * from './walk-forward-ranking.js';
+export * from './walk-forward-stability.js';
 export * from './csv-import.js';
 export * from './storage.js';
 export * from './generation-manifest.js';

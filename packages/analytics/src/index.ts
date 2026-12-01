@@ -77,6 +77,15 @@ export type {
     FamilyWealthPriorSnapshot,
     FamilyWealthSectorConcentration,
 } from './FamilyWealthAnalysis.js';
+export { compareToBenchmark } from './BenchmarkComparison.js';
+export type { BenchmarkComparison, BenchmarkComparisonInput } from './BenchmarkComparison.js';
+
+export { analyzePortfolioPerformance } from './PortfolioPerformance.js';
+export type {
+    PortfolioPerformanceAnalysis,
+    PortfolioPerformanceInput,
+    PortfolioValuationEndpoints
+} from './PortfolioPerformance.js';
 
 export { mapPortfolioPositions } from './PortfolioPositionMapper.js';
 export type {

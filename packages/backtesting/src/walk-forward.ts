@@ -27,6 +27,14 @@ import type {
     WalkForwardParameterRankingRequest,
 } from './walk-forward-ranking.js';
 import { rankWalkForwardParameterSets } from './walk-forward-ranking.js';
+import type {
+    WalkForwardStabilityAssessment,
+    WalkForwardStabilityRequest,
+} from './walk-forward-stability.js';
+import {
+    assessWalkForwardStability,
+    validateWalkForwardStabilityRequest,
+} from './walk-forward-stability.js';
 
 /**
  * Walk-forward / out-of-sample evaluation over the deterministic
@@ -69,6 +77,17 @@ import { rankWalkForwardParameterSets } from './walk-forward-ranking.js';
  * stability verdict: no stability threshold is defined here or in the
  * ranking module (see the threshold proposal in
  * `docs/architecture/WALK-FORWARD-STABILITY-THRESHOLD-PROPOSAL.md`).
+ *
+ * A second narrow, caller-supplied exception exists (Mission 6): the caller may request a
+ * flag-only stability assessment in `./walk-forward-stability.ts` (`stability` on the
+ * evaluation input). That step runs after the evaluation, over the already-computed
+ * aggregates only, against thresholds the caller supplies whole — values plus a named
+ * source for each, with no default value anywhere. A breach flags a set for owner review
+ * and selects, recommends, excludes or rejects nothing; a set that cannot be judged is
+ * reported unjudgeable, never treated as passing. The assessment does not enter the
+ * evaluation digest, and without the request the result carries no assessment at all.
+ * No threshold value in this repository is owner-approved: the proposal's decisions
+ * D1–D7 remain open, and the mechanism endorses no value.
  *
  * Fail-closed: overlapping or non-chronological windows, windows outside
  * the base run window or the dataset/calendar coverage, a missing
@@ -151,6 +170,21 @@ export interface WalkForwardEvaluationInput {
      * runs, and it does not enter the evaluation digest.
      */
     readonly ranking?: WalkForwardParameterRankingRequest;
+    /**
+     * Optional caller-supplied flag-only stability assessment
+     * (`./walk-forward-stability.ts`). When absent — the default — the
+     * evaluation performs no stability assessment and the result carries
+     * no `stabilityAssessment`. When present, `assessWalkForwardStability()`
+     * runs after the evaluation over the already-computed aggregates
+     * (thresholds supplied whole by the caller: value plus a named source
+     * for each form, no defaults; a caller-supplied minimum number of
+     * available out-of-sample values, at least 2) and its result is
+     * attached as `stabilityAssessment`. A breach flags a set for owner
+     * review only; it selects, recommends, excludes or rejects nothing.
+     * The request is validated up front, before any window runs, and it
+     * does not enter the evaluation digest.
+     */
+    readonly stability?: WalkForwardStabilityRequest;
 }
 
 /** Descriptive summary of one metric across a set of observations. */
@@ -289,6 +323,14 @@ export interface WalkForwardEvaluationResult {
      * evaluation performs no ranking. See `./walk-forward-ranking.ts`.
      */
     readonly parameterRanking?: WalkForwardParameterRanking;
+    /**
+     * Flag-only stability assessment, present only when the caller
+     * requested the stability step (`stability` on the evaluation
+     * input). Absent by default: without the request the evaluation
+     * performs no stability assessment. See
+     * `./walk-forward-stability.ts`.
+     */
+    readonly stabilityAssessment?: WalkForwardStabilityAssessment;
 }
 
 export const WALK_FORWARD_EVALUATION_VERSION = 'walk-forward-v1' as const;
@@ -312,6 +354,9 @@ const NO_OPTIMISATION_STATEMENT_WITH_RANKING =
     'The attached parameter ranking (parameterRanking) is a descriptive ordering by the caller-chosen aggregate metric only — it selects, recommends or endorses no parameter set — ' +
     'and choosing a parameter set from these results is an explicit owner decision; ' +
     'any future optimiser must be a separately reviewed contract, because searching parameters against in-sample results invites overfitting.';
+
+const WALK_FORWARD_STABILITY_LIMITATION_WITH_ASSESSMENT =
+    'Caller-supplied stability thresholds were applied as a flag-only descriptive assessment (see stabilityAssessment): a breach flags a parameter set (or, for the cross-set form, the evaluation) for owner review and selects, recommends, excludes or rejects nothing; a set that could not be judged is reported unjudgeable, never treated as stable. No threshold value in the assessment is owner-approved unless its stated source says so.';
 
 const WALK_FORWARD_LIMITATIONS: readonly string[] = [
     'Each window is an independent runSimulation() run that restarts from the base initial capital: cash, holdings and decisions never carry between windows, so aggregate means are arithmetic means of per-window metrics and are NOT a compounded portfolio return.',
@@ -559,6 +604,15 @@ function validateEvaluationInput(input: WalkForwardEvaluationInput): void {
             );
         }
     }
+    // The optional flag-only stability assessment is validated up front,
+    // before any window runs, for the same reason: a malformed threshold
+    // request rejects the whole evaluation instead of running every
+    // window and then failing to assess. The assessment itself validates
+    // again when it runs (see `./walk-forward-stability.ts`); there is
+    // no default threshold value, form or minimum anywhere.
+    if (input.stability !== undefined) {
+        validateWalkForwardStabilityRequest(input.stability);
+    }
 }
 
 function derivedConfiguration(
@@ -774,9 +828,16 @@ export function runWalkForwardEvaluation(input: WalkForwardEvaluationInput): Wal
         corporateActionAdjustments: { ...corporateActionAdjustments },
         corporateActionAdjustmentLimitation: firstRun.corporateActionAdjustmentLimitation,
         noOptimisationStatement,
-        limitations: [...WALK_FORWARD_LIMITATIONS, noOptimisationStatement]
+        limitations: [
+            ...WALK_FORWARD_LIMITATIONS.map((limitation) =>
+                limitation.startsWith('Parameter-stability figures are descriptive dispersion')
+                    && input.stability !== undefined
+                    ? WALK_FORWARD_STABILITY_LIMITATION_WITH_ASSESSMENT
+                    : limitation),
+            noOptimisationStatement
+        ]
     };
-    if (input.ranking === undefined) {
+    if (input.ranking === undefined && input.stability === undefined) {
         return result;
     }
     // The ranking runs over the finished result's aggregates only: it
@@ -785,11 +846,27 @@ export function runWalkForwardEvaluation(input: WalkForwardEvaluationInput): Wal
     // failure here would mean the just-computed aggregates are malformed;
     // the evaluation throws rather than returning a result with a
     // silently missing ranking.
-    const parameterRanking = rankWalkForwardParameterSets({
-        evaluation: result,
-        kind: input.ranking.kind,
-        metric: input.ranking.metric,
-        direction: input.ranking.direction,
-    });
-    return { ...result, parameterRanking };
+    let assessed = result;
+    if (input.ranking !== undefined) {
+        const parameterRanking = rankWalkForwardParameterSets({
+            evaluation: assessed,
+            kind: input.ranking.kind,
+            metric: input.ranking.metric,
+            direction: input.ranking.direction,
+        });
+        assessed = { ...assessed, parameterRanking };
+    }
+    // The stability assessment runs over the finished result's aggregates
+    // only, under the same rules as the ranking: it re-runs no window,
+    // changes no metric, selects nothing, and does not enter the
+    // evaluation digest.
+    if (input.stability !== undefined) {
+        const stabilityAssessment = assessWalkForwardStability({
+            evaluation: assessed,
+            thresholds: input.stability.thresholds,
+            minimumOutOfSampleValues: input.stability.minimumOutOfSampleValues,
+        });
+        assessed = { ...assessed, stabilityAssessment };
+    }
+    return assessed;
 }
