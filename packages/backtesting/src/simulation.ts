@@ -12,6 +12,8 @@ import type { DecisionTimeView } from './decision-time-projection.js';
 import { buildDecisionTimeViews, projectDecisionView } from './decision-time-projection.js';
 import type { MetricsConfigurationProvenance, SimulationMetricsConfiguration } from './benchmark-metrics.js';
 import { computeRiskMetrics, validateMetricsConfiguration } from './benchmark-metrics.js';
+import type { RunTradeStatistics } from './run-metrics.js';
+import { computeCagr, computeExposure, computeTradeStatistics } from './run-metrics.js';
 import type {
     CorporateActionAdjustmentPolicies,
     CorporateActionAdjustmentRecord
@@ -424,6 +426,28 @@ export interface SimulationMetrics {
     readonly xirr: number | null;
     readonly xirrUnavailableReason: string | null;
     /**
+     * CAGR (Mission 7, `./run-metrics.ts`): (final / initial) ^
+     * (1 / years) - 1 over the run window in 365.25-day years. A
+     * different annualisation of the same outcome as XIRR, reported
+     * alongside it, never substituted for it.
+     */
+    readonly cagr: number | null;
+    readonly cagrUnavailableReason: string | null;
+    /** Win rate over closed trades (Mission 7, `./run-metrics.ts`). */
+    readonly winRate: number | null;
+    readonly winRateUnavailableReason: string | null;
+    /** FIFO trade statistics (Mission 7, `./run-metrics.ts`). */
+    readonly tradeStatistics: RunTradeStatistics;
+    /** Average invested fraction over decisions (Mission 7). */
+    readonly averageExposure: number | null;
+    readonly averageExposureUnavailableReason: string | null;
+    /** Largest invested fraction over decisions (Mission 7). */
+    readonly maxExposure: number | null;
+    readonly maxExposureUnavailableReason: string | null;
+    /** Share of decisions holding at least one position (Mission 7). */
+    readonly timeInMarket: number | null;
+    readonly timeInMarketUnavailableReason: string | null;
+    /**
      * Benchmark and risk-adjusted metrics (IPM-08.4, see
      * `./benchmark-metrics.ts`). Each is null with an explicit reason
      * when it was not requested, when its explicit configuration was
@@ -781,6 +805,23 @@ function computeMetrics(
         }
     }
 
+    // Mission 7 run metrics (./run-metrics.ts): CAGR over the run
+    // window, FIFO trade statistics and per-decision exposure. Each
+    // is null with a reason when it cannot be computed; none of them
+    // changes the cash accounting.
+    const cagrResult = computeCagrResult(
+        configuration,
+        decisionTimes,
+        initialCapitalMinorUnits,
+        finalPortfolioValueMinorUnits
+    );
+    const tradeStatistics = computeTradeStatistics({
+        decisions,
+        finalPortfolioValueMinorUnits,
+        finalCashMinorUnits
+    });
+    const exposureResult = computeExposure({ decisions });
+
     return {
         initialCapitalMinorUnits,
         finalPortfolioValueMinorUnits,
@@ -795,8 +836,31 @@ function computeMetrics(
         drawdownTroughAt,
         drawdownRecoveryAt,
         xirr,
-        xirrUnavailableReason
+        xirrUnavailableReason,
+        ...cagrResult,
+        winRate: tradeStatistics.winRate,
+        winRateUnavailableReason: tradeStatistics.winRateUnavailableReason,
+        tradeStatistics,
+        ...exposureResult
     };
+}
+
+function computeCagrResult(
+    configuration: BacktestRunConfiguration,
+    decisionTimes: readonly IsoTimestamp[],
+    initialCapitalMinorUnits: number,
+    finalPortfolioValueMinorUnits: number
+): { readonly cagr: number | null; readonly cagrUnavailableReason: string | null } {
+    const lastDecisionAt = decisionTimes[decisionTimes.length - 1];
+    if (lastDecisionAt === undefined) {
+        return { cagr: null, cagrUnavailableReason: 'CAGR requires at least one decision valuation.' };
+    }
+    return computeCagr({
+        initialCapitalMinorUnits,
+        finalPortfolioValueMinorUnits,
+        startAt: configuration.startAt,
+        endAt: lastDecisionAt
+    });
 }
 
 /**

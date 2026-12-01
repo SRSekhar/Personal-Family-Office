@@ -8,6 +8,7 @@ import { validateInvestmentExposurePolicyCollections } from './investment-exposu
 import { validateInvestmentDrawdownSnapshots } from './investment-drawdown-snapshots.js';
 import { validateInvestmentDrawdownCalendars } from './investment-drawdown-calendars.js';
 import { validateInvestmentStatementEvidence } from './investment-statement-reconciliation.js';
+import { validateFamilyRegistryCollections } from './family-registry.js';
 import { initializeInvestmentDrawdownCalendarWorkspace } from './investment-drawdown-calendar-workspace.js';
 import { initializeInvestmentDrawdownSnapshotWorkspace } from './investment-drawdown-snapshot-workspace.js';
 import { initializeInvestmentDrawdownReportWorkspace } from './investment-drawdown-report-workspace.js';
@@ -25,6 +26,7 @@ import { persistJson, readJsonArray } from './storage.js';
 import { GOALS_STORAGE_KEY, readSavedGoals, saveSavedGoals } from './goals-storage.js';
 import { goalProgressToCsv } from './goal-progress-export.js';
 import { renderGoalProgressReportHtml } from './goal-progress-report.js';
+import { buildFinancialPlanningReportHtml, rupeesToPaise } from './financial-planning-report.js';
 import { isPrivateWorkspaceAllowed } from './workspace-security.js';
 import { calculateFireReadiness } from './calculators-runtime/FireReadiness.js';
 import { compareFireReadinessScenarios } from './calculators-runtime/FireScenarioComparison.js';
@@ -70,6 +72,7 @@ const INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY = 'pfo-os.' + 'investment-exposure-
 const INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY = 'pfo-os.investment-drawdown-snapshots.v1';
 const INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY = 'pfo-os.investment-drawdown-calendars.v1';
 const INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY = 'pfo-os.investment-statement-evidence.v1';
+const FAMILY_REGISTRY_STORAGE_KEY = 'pfo-os.family-registry.v1';
 const DATABASE_AUTO_SAVE_KEY = 'pfo-os.sqlite-auto-save.v1';
 const CURRENCY = 'INR';
 const COLORS = ['#176b4d', '#4d8b70', '#9dbb9f', '#c4a15d', '#7898b6', '#a18cb5', '#d18b70', '#7c8a82'];
@@ -116,6 +119,7 @@ let investmentExposurePolicyStorageHealthy = true;
 let investmentDrawdownSnapshotStorageHealthy = true;
 let investmentDrawdownCalendarStorageHealthy = true;
 let investmentStatementEvidenceStorageHealthy = true;
+let familyRegistryStorageHealthy = true;
 let drawdownCalendarWorkspace;
 let drawdownSnapshotWorkspace;
 let drawdownReportWorkspace;
@@ -421,8 +425,14 @@ function goalFormInput() {
         currentAmount: Number(form.elements.currentAmount.value),
         targetDate: form.elements.targetDate.value
     };
+    const priority = form.elements.goalPriority.value;
+    if (!['high', 'medium', 'low'].includes(priority)) throw new RangeError('Choose a goal priority of high, medium, or low.');
+    const monthlyContribution = Number(form.elements.monthlyContribution.value);
+    if (!Number.isFinite(monthlyContribution) || monthlyContribution < 0) {
+        throw new RangeError('Monthly contribution must be a non-negative number of rupees.');
+    }
     const result = calculateGoalProgress(input);
-    return { name, ...input, result };
+    return { name, ...input, priority, monthlyContribution, result };
 }
 
 function calculateGoal(event) {
@@ -505,6 +515,8 @@ function saveGoal() {
             targetAmount: input.targetAmount,
             currentAmount: input.currentAmount,
             targetDate: input.targetDate,
+            priority: input.priority,
+            monthlyContributionPaise: rupeesToPaise(input.monthlyContribution, 'Monthly contribution'),
             createdAt: existing?.createdAt ?? now,
             updatedAt: now
         };
@@ -533,6 +545,8 @@ function editSavedGoal(id) {
     form.elements.targetAmount.value = String(goal.targetAmount);
     form.elements.currentAmount.value = String(goal.currentAmount);
     form.elements.targetDate.value = goal.targetDate;
+    form.elements.goalPriority.value = goal.priority ?? 'medium';
+    form.elements.monthlyContribution.value = String((goal.monthlyContributionPaise ?? 0) / 100);
     $('#goal-save-button').textContent = 'Update saved goal';
     $('#goal-cancel-edit-button').hidden = false;
     $('#goal-validation').hidden = true;
@@ -577,7 +591,11 @@ function renderSavedGoals() {
             : result.monthlyContributionNeeded === null
                 ? (result.isOverdue ? 'Target date passed; shortfall remains.' : 'Target date is today; shortfall remains.')
                 : 'Approx. ' + money(result.monthlyContributionNeeded) + ' per month needed (no returns assumed).';
-        card.innerHTML = `<div class="saved-goal-heading"><div><h4>${escapeHtml(goal.name)}</h4><p class="saved-goal-meta">Target ${escapeHtml(money(goal.targetAmount))} · Due ${escapeHtml(formatter.format(new Date(goal.targetDate + 'T00:00:00Z')))}</p></div><span class="saved-goal-status ${statusClass}">${statusText}</span></div><div class="saved-goal-progress"><span>${escapeHtml(money(goal.currentAmount))} saved</span><strong>${escapeHtml(number(result.progressPercent))}%</strong></div><progress max="100" value="${Math.min(100, result.progressPercent)}" aria-label="${escapeHtml(goal.name)} progress">${Math.min(100, result.progressPercent)}%</progress><p class="saved-goal-meta">${result.isComplete ? 'Target reached' : result.isOverdue ? Math.abs(result.daysRemaining) + ' days overdue · ' + escapeHtml(money(result.amountRemaining)) + ' remaining' : result.daysRemaining + ' days remaining · ' + escapeHtml(money(result.amountRemaining)) + ' remaining'}</p><p class="saved-goal-meta">${escapeHtml(monthlyPace)}</p><div class="saved-goal-actions"><button class="button button-secondary" type="button" data-goal-edit="${escapeHtml(goal.id)}">Edit / update progress</button><button class="button button-secondary" type="button" data-goal-delete="${escapeHtml(goal.id)}">Delete goal</button></div>`;
+        const priorityText = goal.priority ? ` · ${goal.priority} priority` : '';
+        const monthlyText = goal.monthlyContributionPaise > 0
+            ? ` · ${escapeHtml(money(goal.monthlyContributionPaise / 100))} per month planned`
+            : '';
+        card.innerHTML = `<div class="saved-goal-heading"><div><h4>${escapeHtml(goal.name)}</h4><p class="saved-goal-meta">Target ${escapeHtml(money(goal.targetAmount))} · Due ${escapeHtml(formatter.format(new Date(goal.targetDate + 'T00:00:00Z')))}${priorityText}${monthlyText}</p></div><span class="saved-goal-status ${statusClass}">${statusText}</span></div><div class="saved-goal-progress"><span>${escapeHtml(money(goal.currentAmount))} saved</span><strong>${escapeHtml(number(result.progressPercent))}%</strong></div><progress max="100" value="${Math.min(100, result.progressPercent)}" aria-label="${escapeHtml(goal.name)} progress">${Math.min(100, result.progressPercent)}%</progress><p class="saved-goal-meta">${result.isComplete ? 'Target reached' : result.isOverdue ? Math.abs(result.daysRemaining) + ' days overdue · ' + escapeHtml(money(result.amountRemaining)) + ' remaining' : result.daysRemaining + ' days remaining · ' + escapeHtml(money(result.amountRemaining)) + ' remaining'}</p><p class="saved-goal-meta">${escapeHtml(monthlyPace)}</p><div class="saved-goal-actions"><button class="button button-secondary" type="button" data-goal-edit="${escapeHtml(goal.id)}">Edit / update progress</button><button class="button button-secondary" type="button" data-goal-delete="${escapeHtml(goal.id)}">Delete goal</button></div>`;
         container.append(card);
     }
     renderFinancialHealth();
@@ -591,6 +609,7 @@ function renderSavedGoals() {
         && isPrivateWorkspaceAllowed(window.location.hostname)
         && privateStorageHealthy && goalsStorageHealthy
         && savedGoals.length > 0);
+    $('#saved-goals-export-planning').disabled = $('#saved-goals-export-html').disabled;
 }
 
 function loadSavedGoals() {
@@ -698,6 +717,41 @@ function exportSavedGoalsHtml() {
     }
 }
 
+function exportFinancialPlanningReport() {
+    if (!isPrivateWorkspaceAllowed(window.location.hostname) || workspace !== 'private'
+        || !privateStorageHealthy || !goalsStorageHealthy || savedGoals.length === 0) {
+        showGoalMessage('Planning report export requires validated saved goals in the loopback-only private workspace.');
+        return;
+    }
+    try {
+        const asOfDate = new Date();
+        const asOfDateString = [asOfDate.getFullYear(), String(asOfDate.getMonth() + 1).padStart(2, '0'),
+            String(asOfDate.getDate()).padStart(2, '0')].join('-');
+        const entriesRaw = localStorage.getItem('pfo-os.cash-flow.v1');
+        const cashFlowEntries = entriesRaw === null ? [] : validateCashFlowEntries(JSON.parse(entriesRaw));
+        const fire = fireInput();
+        // The FIRE planner form has no current-age field, so the report's
+        // FIRE-by-age section is omitted rather than built on an invented age.
+        const report = buildFinancialPlanningReportHtml({
+            goals: savedGoals, records, cashFlowEntries,
+            assumptions: { expectedAnnualReturn: fire.expectedAnnualReturn, annualInflationRate: fire.annualInflationRate },
+            asOfDate: asOfDateString, generatedAt: asOfDate.toISOString()
+        });
+        const blob = new Blob([report], { type: 'text/html;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'pfo-financial-planning-report.html';
+        document.body.append(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 0);
+        showToast('Financial planning report exported to this device.');
+    } catch (error) {
+        showGoalMessage(error instanceof Error ? error.message : 'Could not export the financial planning report.');
+    }
+}
+
 function resetGoal() {
     const form = $('#goal-tracker-form');
     form.reset();
@@ -705,6 +759,8 @@ function resetGoal() {
     form.elements.targetAmount.value = '1000000';
     form.elements.currentAmount.value = '0';
     form.elements.targetDate.value = new Date(Date.now() + 365 * 86_400_000).toISOString().slice(0, 10);
+    form.elements.goalPriority.value = 'medium';
+    form.elements.monthlyContribution.value = '0';
     editingGoalId = null;
     $('#goal-save-button').textContent = 'Save goal';
     $('#goal-cancel-edit-button').hidden = true;
@@ -974,11 +1030,34 @@ function persistInvestmentStatementEvidence(evidence, source = null) {
     return validated;
 }
 
+function readFamilyRegistryCollections() {
+    try {
+        const raw = localStorage.getItem(FAMILY_REGISTRY_STORAGE_KEY);
+        const registry = raw === null ? { familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [] } : JSON.parse(raw);
+        const validated = validateFamilyRegistryCollections(registry);
+        familyRegistryStorageHealthy = true;
+        return validated;
+    } catch (error) {
+        familyRegistryStorageHealthy = false;
+        showToast(error instanceof Error ? 'Family registry could not be validated and was left untouched: ' + error.message : 'Family registry could not be validated. Existing storage was left untouched.');
+        return { familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [] };
+    }
+}
+
+function persistFamilyRegistryCollections(registry) {
+    const validated = validateFamilyRegistryCollections(registry);
+    if (!persistJson(localStorage, FAMILY_REGISTRY_STORAGE_KEY, validated)) {
+        throw new Error('Could not save family registry to browser storage.');
+    }
+    familyRegistryStorageHealthy = true;
+    return validated;
+}
+
 function switchWorkspace(nextWorkspace) {
     workspace = nextWorkspace;
     records = workspace === 'demo' ? structuredClone(demoRecords) : readPrivateRecords();
-    if (workspace === 'private') { readInvestmentLedgerCollections(); readInvestmentCashCollections(); readInvestmentAllocationPolicies(); readInvestmentConcentrationPolicies(); readInvestmentExposureClassifications(); readInvestmentExposurePolicies(); readInvestmentDrawdownSnapshots(); readInvestmentDrawdownCalendars(); readInvestmentStatementEvidence(); }
-    else { investmentStorageHealthy = true; investmentAllocationStorageHealthy = true; investmentConcentrationStorageHealthy = true; investmentExposureStorageHealthy = true; investmentExposurePolicyStorageHealthy = true; investmentDrawdownSnapshotStorageHealthy = true; investmentDrawdownCalendarStorageHealthy = true; investmentStatementEvidenceStorageHealthy = true; }
+    if (workspace === 'private') { readInvestmentLedgerCollections(); readInvestmentCashCollections(); readInvestmentAllocationPolicies(); readInvestmentConcentrationPolicies(); readInvestmentExposureClassifications(); readInvestmentExposurePolicies(); readInvestmentDrawdownSnapshots(); readInvestmentDrawdownCalendars(); readInvestmentStatementEvidence(); readFamilyRegistryCollections(); }
+    else { investmentStorageHealthy = true; investmentAllocationStorageHealthy = true; investmentConcentrationStorageHealthy = true; investmentExposureStorageHealthy = true; investmentExposurePolicyStorageHealthy = true; investmentDrawdownSnapshotStorageHealthy = true; investmentDrawdownCalendarStorageHealthy = true; investmentStatementEvidenceStorageHealthy = true; familyRegistryStorageHealthy = true; }
     loadSavedGoals();
     $('#workspace-label').textContent = workspace === 'demo' ? 'SAMPLE WORKSPACE' : 'PRIVATE WORKSPACE';
     $('#sample-notice').hidden = workspace !== 'demo';
@@ -1756,12 +1835,12 @@ function showToast(message) {
 
 function exportData() {
     const isPrivateExport = workspace === 'private' && isPrivateWorkspaceAllowed(window.location.hostname);
-    if (isPrivateExport && (!privateStorageHealthy || !goalsStorageHealthy || !historicalStorageHealthy || !investmentStorageHealthy || !investmentCashStorageHealthy || !investmentAllocationStorageHealthy || !investmentConcentrationStorageHealthy || !investmentExposureStorageHealthy || !investmentExposurePolicyStorageHealthy || !investmentDrawdownSnapshotStorageHealthy || !investmentDrawdownCalendarStorageHealthy || !investmentStatementEvidenceStorageHealthy)) {
+    if (isPrivateExport && (!privateStorageHealthy || !goalsStorageHealthy || !historicalStorageHealthy || !investmentStorageHealthy || !investmentCashStorageHealthy || !investmentAllocationStorageHealthy || !investmentConcentrationStorageHealthy || !investmentExposureStorageHealthy || !investmentExposurePolicyStorageHealthy || !investmentDrawdownSnapshotStorageHealthy || !investmentDrawdownCalendarStorageHealthy || !investmentStatementEvidenceStorageHealthy || !familyRegistryStorageHealthy)) {
         showToast('Export is paused because saved records or goals could not be read safely. Existing storage remains untouched; import a valid backup to recover.');
         return;
     }
     const payload = {
-        schemaVersion: isPrivateExport ? 13 : 1,
+        schemaVersion: isPrivateExport ? 14 : 1,
         currency: CURRENCY,
         exportedAt: new Date().toISOString(),
         records
@@ -1793,6 +1872,7 @@ function exportData() {
             Object.assign(payload, readInvestmentDrawdownCalendars());
             if (!investmentDrawdownCalendarStorageHealthy) throw new Error('Investment drawdown calendar storage could not be validated.');
             Object.assign(payload, readInvestmentStatementEvidence());
+            Object.assign(payload, readFamilyRegistryCollections());
             if (!investmentStatementEvidenceStorageHealthy) throw new Error('Investment statement evidence storage could not be validated.');
         } catch (error) {
             showToast(error instanceof Error ? 'Full workspace export paused: ' + error.message : 'Full workspace data could not be validated; nothing was exported.');
@@ -2167,7 +2247,7 @@ function buildDatabaseWorkspacePayload() {
     if (workspace !== 'private' || !isPrivateWorkspaceAllowed(window.location.hostname)) {
         throw new Error('Switch to the local private workspace before saving to SQLite.');
     }
-    if (!privateStorageHealthy || !goalsStorageHealthy || !historicalStorageHealthy || !investmentStorageHealthy || !investmentCashStorageHealthy || !investmentAllocationStorageHealthy || !investmentConcentrationStorageHealthy || !investmentExposureStorageHealthy || !investmentExposurePolicyStorageHealthy || !investmentDrawdownSnapshotStorageHealthy || !investmentDrawdownCalendarStorageHealthy || !investmentStatementEvidenceStorageHealthy) {
+    if (!privateStorageHealthy || !goalsStorageHealthy || !historicalStorageHealthy || !investmentStorageHealthy || !investmentCashStorageHealthy || !investmentAllocationStorageHealthy || !investmentConcentrationStorageHealthy || !investmentExposureStorageHealthy || !investmentExposurePolicyStorageHealthy || !investmentDrawdownSnapshotStorageHealthy || !investmentDrawdownCalendarStorageHealthy || !investmentStatementEvidenceStorageHealthy || !familyRegistryStorageHealthy) {
         throw new Error('Database save is paused because saved workspace data could not be validated. Recover from a verified backup first.');
     }
     const entriesRaw = localStorage.getItem('pfo-os.cash-flow.v1');
@@ -2192,8 +2272,10 @@ function buildDatabaseWorkspacePayload() {
     if (!investmentDrawdownCalendarStorageHealthy) throw new Error('Investment drawdown calendar validation failed; database save is paused.');
     const investmentStatementEvidence = readInvestmentStatementEvidence();
     if (!investmentStatementEvidenceStorageHealthy) throw new Error('Investment statement evidence validation failed; database save is paused.');
+    const familyRegistry = readFamilyRegistryCollections();
+    if (!familyRegistryStorageHealthy) throw new Error('Family registry validation failed; database save is paused.');
     const payload = {
-        schemaVersion: 13,
+        schemaVersion: 14,
         currency: CURRENCY,
         exportedAt: new Date().toISOString(),
         records,
@@ -2209,7 +2291,8 @@ function buildDatabaseWorkspacePayload() {
         ...investmentExposurePolicies,
         ...investmentDrawdownSnapshots,
         ...investmentDrawdownCalendars,
-        ...investmentStatementEvidence
+        ...investmentStatementEvidence,
+        ...familyRegistry
     };
     // Run the same backup validator used by file restore before sending anything to the server.
     validateBackupPayload(payload, CURRENCY);
@@ -2230,7 +2313,7 @@ function updateDatabaseAutoSaveButton() {
 
 // Unreadable browser values count as existing data: recovery must never assume they are disposable.
 function hasBrowserWorkspaceData() {
-    const keys = [STORAGE_KEY, GOALS_STORAGE_KEY, 'pfo-os.cash-flow.v1', 'pfo-os.cash-flow-budgets.v1', HISTORICAL_STORAGE_KEY, ...Object.values(INVESTMENT_STORAGE_KEYS), ...Object.values(INVESTMENT_CASH_STORAGE_KEYS), INVESTMENT_ALLOCATION_STORAGE_KEY, INVESTMENT_CONCENTRATION_STORAGE_KEY, INVESTMENT_EXPOSURE_STORAGE_KEY, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY];
+    const keys = [STORAGE_KEY, GOALS_STORAGE_KEY, 'pfo-os.cash-flow.v1', 'pfo-os.cash-flow-budgets.v1', HISTORICAL_STORAGE_KEY, ...Object.values(INVESTMENT_STORAGE_KEYS), ...Object.values(INVESTMENT_CASH_STORAGE_KEYS), INVESTMENT_ALLOCATION_STORAGE_KEY, INVESTMENT_CONCENTRATION_STORAGE_KEY, INVESTMENT_EXPOSURE_STORAGE_KEY, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, FAMILY_REGISTRY_STORAGE_KEY];
     try {
         return keys.some((key) => {
             const raw = localStorage.getItem(key);
@@ -2369,7 +2452,8 @@ async function createOnlineSqliteBackup() {
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || 'The verified SQLite backup could not be created.');
         const count = Object.values(result.collectionCounts ?? {}).reduce((sum, value) => sum + value, 0);
-        resultElement.textContent = `Verified SQLite backup created: ${result.filename} (${number(result.bytes)} bytes; ${count} records across 20 collections). Location: ${result.directory}. Copy this file to separate protected storage. Backups are not automatically rotated or encrypted.`;
+        const collectionCount = Object.keys(result.collectionCounts ?? {}).length;
+        resultElement.textContent = `Verified SQLite backup created: ${result.filename} (${number(result.bytes)} bytes; ${count} records across ${collectionCount} collections). Location: ${result.directory}. Copy this file to separate protected storage. Backups are not automatically rotated or encrypted.`;
     } catch (error) {
         resultElement.textContent = error instanceof Error ? error.message : 'The verified SQLite backup could not be created.';
     } finally {
@@ -2650,6 +2734,16 @@ function importData(file, options = {}) {
                     throw new Error('This older backup would invalidate existing statement evidence account or instrument references. Evidence was preserved and no data was imported.', { cause: error });
                 }
             }
+            if (!backup.includesFamilyRegistry) {
+                const existingRaw = localStorage.getItem(FAMILY_REGISTRY_STORAGE_KEY);
+                const existingRegistry = existingRaw === null ? { familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [] } : JSON.parse(existingRaw);
+                try {
+                    validateFamilyRegistryCollections(existingRegistry);
+                    familyRegistryStorageHealthy = true;
+                } catch (error) {
+                    throw new Error('This older backup does not include a family registry, and the existing registry could not be validated. The registry was preserved and no data was imported.', { cause: error });
+                }
+            }
             const validatedRecords = backup.records.map((item) => ({
                 ...item,
                 id: options.preserveRecordIds && typeof item.id === 'string' && item.id.trim()
@@ -2668,6 +2762,8 @@ function importData(file, options = {}) {
             ];
             if (preview.includesGoals) previewLines.push('Saved goals: ' + preview.goalCount);
             else previewLines.push('Saved goals: not included (existing goals will be preserved)');
+            if (preview.includesFamilyRegistry) previewLines.push('Family members: ' + preview.familyMemberCount + '; institutions: ' + preview.familyInstitutionCount + '; accounts: ' + preview.familyAccountCount + '; manual holdings: ' + preview.familyManualHoldingCount + '; liabilities: ' + preview.familyLiabilityCount);
+            else previewLines.push('Family registry: not included in this backup; existing registry is preserved.');
             if (preview.includesHistoricalSnapshots) previewLines.push('Historical snapshots: ' + preview.historicalSnapshotCount);
             else previewLines.push('Historical snapshots: not included (existing history will be preserved)');
             if (preview.includesCashFlow) {
@@ -2737,7 +2833,8 @@ function importData(file, options = {}) {
                     ...(backup.includesInvestmentExposurePolicies ? [INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY] : []),
                     ...(backup.includesInvestmentDrawdownSnapshots ? [INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY] : []),
                     ...(backup.includesInvestmentDrawdownCalendars ? [INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY] : []),
-                    ...(backup.includesInvestmentStatementEvidence ? [INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY] : [])];
+                    ...(backup.includesInvestmentStatementEvidence ? [INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY] : []),
+                    ...(backup.includesFamilyRegistry ? [FAMILY_REGISTRY_STORAGE_KEY] : [])];
                 let previousValues;
                 try {
                     previousValues = storageKeys.map((key) => [key, localStorage.getItem(key)]);
@@ -2761,6 +2858,7 @@ function importData(file, options = {}) {
                     if (backup.includesInvestmentDrawdownSnapshots) persistInvestmentDrawdownSnapshots(backup.investmentDrawdownSnapshots, backup);
                     if (backup.includesInvestmentDrawdownCalendars) persistInvestmentDrawdownCalendars(backup.investmentDrawdownCalendars, backup);
                     if (backup.includesInvestmentStatementEvidence) persistInvestmentStatementEvidence(backup.investmentStatementEvidence, backup);
+                    if (backup.includesFamilyRegistry) persistFamilyRegistryCollections(backup);
                 } catch (error) {
                     const restored = previousValues.map(([key, value]) => restoreStorageValue(key, value)).every(Boolean);
                     if (!restored) {
@@ -2776,6 +2874,7 @@ function importData(file, options = {}) {
                         investmentDrawdownSnapshotStorageHealthy = false;
                         investmentDrawdownCalendarStorageHealthy = false;
                         investmentStatementEvidenceStorageHealthy = false;
+                        familyRegistryStorageHealthy = false;
                         showToast('Workspace restore failed and rollback was incomplete. Stop editing and preserve this browser profile for recovery.');
                     } else {
                         showToast(error instanceof Error ? error.message + ' The previous workspace data was restored.' : 'Workspace restore failed; the previous data was restored.');
@@ -2797,6 +2896,7 @@ function importData(file, options = {}) {
                 if (backup.includesInvestmentDrawdownSnapshots) investmentDrawdownSnapshotStorageHealthy = true;
                 if (backup.includesInvestmentDrawdownCalendars) investmentDrawdownCalendarStorageHealthy = true;
                 if (backup.includesInvestmentStatementEvidence) investmentStatementEvidenceStorageHealthy = true;
+                if (backup.includesFamilyRegistry) familyRegistryStorageHealthy = true;
                 renderSavedGoals();
                 showGoalMessage();
                 render();
@@ -2892,6 +2992,7 @@ $('#goal-save-button').addEventListener('click', saveGoal);
 $('#goal-cancel-edit-button').addEventListener('click', resetGoal);
 $('#saved-goals-export-csv').addEventListener('click', exportSavedGoalsCsv);
 $('#saved-goals-export-html').addEventListener('click', exportSavedGoalsHtml);
+$('#saved-goals-export-planning').addEventListener('click', exportFinancialPlanningReport);
 $('#saved-goals-list').addEventListener('click', (event) => {
     const button = event.target.closest('button');
     if (!button) return;

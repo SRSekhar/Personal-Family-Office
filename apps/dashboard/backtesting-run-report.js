@@ -254,6 +254,39 @@ function validateMetricPair(metrics, key, label) {
     }
 }
 
+function validateTradeStatistics(stats) {
+    if (!stats || typeof stats !== 'object')
+        throw new TypeError('Backtest trade statistics are required.');
+    for (const key of [
+        'closedTradeCount',
+        'winningTradeCount',
+        'losingTradeCount',
+        'breakevenTradeCount',
+        'openTradeCount',
+        'unmatchedSellQuantity',
+    ]) {
+        finiteInt(stats[key], 'Backtest trade statistics ' + key, { minimum: 0 });
+    }
+    finiteInt(stats.totalRealizedMinorUnits, 'Backtest total realised P&L');
+    finiteInt(stats.grossWinningMinorUnits, 'Backtest gross winning P&L', { minimum: 0 });
+    finiteInt(stats.grossLosingMinorUnits, 'Backtest gross losing P&L');
+    finiteInt(stats.openPositionValueMinorUnits, 'Backtest open position value', { minimum: 0 });
+    validateMetricPair(stats, 'winRate', 'Backtest trade win rate');
+    validateMetricPair(stats, 'profitFactor', 'Backtest profit factor');
+    validateMetricPair(stats, 'averageWinMinorUnits', 'Backtest average win');
+    validateMetricPair(stats, 'averageLossMinorUnits', 'Backtest average loss');
+    validateMetricPair(stats, 'largestWinMinorUnits', 'Backtest largest win');
+    validateMetricPair(stats, 'largestLossMinorUnits', 'Backtest largest loss');
+    if (
+        stats.closedTradeCount !==
+        stats.winningTradeCount + stats.losingTradeCount + stats.breakevenTradeCount
+    ) {
+        throw new RangeError(
+            'Backtest closed trades must equal wins plus losses plus breakeven trades.',
+        );
+    }
+}
+
 function validateMetrics(metrics) {
     if (!metrics || typeof metrics !== 'object')
         throw new TypeError('Backtest metrics are required.');
@@ -267,7 +300,13 @@ function validateMetrics(metrics) {
     validateMetricPair(metrics, 'totalReturn', 'Backtest total return');
     validateMetricPair(metrics, 'maxDrawdown', 'Backtest maximum drawdown');
     validateMetricPair(metrics, 'xirr', 'Backtest XIRR');
+    validateMetricPair(metrics, 'cagr', 'Backtest CAGR');
+    validateMetricPair(metrics, 'winRate', 'Backtest win rate');
+    validateMetricPair(metrics, 'averageExposure', 'Backtest average exposure');
+    validateMetricPair(metrics, 'maxExposure', 'Backtest maximum exposure');
+    validateMetricPair(metrics, 'timeInMarket', 'Backtest time in market');
     for (const [key, label] of RISK_METRICS) validateMetricPair(metrics, key, 'Backtest ' + label);
+    validateTradeStatistics(metrics.tradeStatistics);
     if (metrics.totalReturn !== null) {
         const expected =
             (metrics.finalPortfolioValueMinorUnits - metrics.initialCapitalMinorUnits) /
@@ -552,6 +591,19 @@ export function renderBacktestRunReportHtml(run, generatedAt = new Date().toISOS
         ['Total return', metricText(metrics.totalReturn, metrics.totalReturnUnavailableReason)],
         ['Maximum drawdown', metricText(metrics.maxDrawdown, metrics.maxDrawdownUnavailableReason)],
         ['Annualised return (XIRR)', metricText(metrics.xirr, metrics.xirrUnavailableReason)],
+        [
+            'Annualised return (CAGR, run start to last decision)',
+            metricText(metrics.cagr, metrics.cagrUnavailableReason),
+        ],
+        ['Win rate', metricText(metrics.winRate, metrics.winRateUnavailableReason)],
+        [
+            'Average exposure',
+            metricText(metrics.averageExposure, metrics.averageExposureUnavailableReason),
+        ],
+        ['Maximum exposure', metricText(metrics.maxExposure, metrics.maxExposureUnavailableReason)],
+        ['Time in market', metricText(metrics.timeInMarket, metrics.timeInMarketUnavailableReason)],
+        ['Closed trades', String(metrics.tradeStatistics.closedTradeCount)],
+        ['Total realised P&L', money(metrics.tradeStatistics.totalRealizedMinorUnits)],
         ['Total costs', money(metrics.totalCostsMinorUnits)],
         ['Total slippage', money(metrics.totalSlippageMinorUnits)],
     ];
@@ -940,6 +992,48 @@ export function backtestRunReportToCsv(run) {
         row[25] = csvNumber(metrics[key]);
         row[26] = csvText(metrics[key] === null ? 'unavailable' : 'available');
         row[27] = csvText(metrics[key + 'UnavailableReason'] ?? '');
+        rows.push(row.join(','));
+    }
+    // CAGR, win rate and exposure are proportions like the risk
+    // metrics above; trade statistics are counts and paise amounts.
+    for (const [key, label] of [
+        ['cagr', 'CAGR'],
+        ['winRate', 'Win rate'],
+        ['averageExposure', 'Average exposure'],
+        ['maxExposure', 'Maximum exposure'],
+        ['timeInMarket', 'Time in market'],
+    ]) {
+        const row = runColumns(blank());
+        row[0] = csvText('Metric');
+        row[24] = csvText(label);
+        row[25] = csvNumber(metrics[key]);
+        row[26] = csvText(metrics[key] === null ? 'unavailable' : 'available');
+        row[27] = csvText(metrics[key + 'UnavailableReason'] ?? '');
+        rows.push(row.join(','));
+    }
+    const tradeStatistics = metrics.tradeStatistics;
+    for (const [label, value] of [
+        ['Closed trades', tradeStatistics.closedTradeCount],
+        ['Winning trades', tradeStatistics.winningTradeCount],
+        ['Losing trades', tradeStatistics.losingTradeCount],
+        ['Breakeven trades', tradeStatistics.breakevenTradeCount],
+        ['Total realised P&L (paise)', tradeStatistics.totalRealizedMinorUnits],
+        ['Gross winning P&L (paise)', tradeStatistics.grossWinningMinorUnits],
+        ['Gross losing P&L (paise)', tradeStatistics.grossLosingMinorUnits],
+        ['Profit factor', tradeStatistics.profitFactor],
+        ['Average win (paise)', tradeStatistics.averageWinMinorUnits],
+        ['Average loss (paise)', tradeStatistics.averageLossMinorUnits],
+        ['Largest win (paise)', tradeStatistics.largestWinMinorUnits],
+        ['Largest loss (paise)', tradeStatistics.largestLossMinorUnits],
+        ['Open trades', tradeStatistics.openTradeCount],
+        ['Open position value (paise)', tradeStatistics.openPositionValueMinorUnits],
+        ['Unmatched sell quantity', tradeStatistics.unmatchedSellQuantity],
+    ]) {
+        const row = runColumns(blank());
+        row[0] = csvText('Metric');
+        row[24] = csvText(label);
+        row[25] = csvNumber(value);
+        row[26] = csvText(value === null ? 'unavailable' : 'available');
         rows.push(row.join(','));
     }
     for (const dataset of data.datasetVersions) {

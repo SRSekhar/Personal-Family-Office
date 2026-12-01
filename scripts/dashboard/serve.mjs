@@ -40,6 +40,9 @@ import {
     validatePaperCancelInput,
     validatePaperOrderInput,
 } from './paper-portfolio.mjs';
+import { REQUEST_ID_HEADER, createServerLogger, logRequest, newRequestId } from './server-log.mjs';
+import { HEALTH_PATH, READINESS_PATH, buildHealthStatus, buildReadinessStatus, verifyDatabaseStartup } from './server-health.mjs';
+import { AUDIT_EVENTS, createAuditLogger, resolveAuditLogPath } from './server-audit.mjs';
 
 const dashboardRoot = realpathSync(new URL('../../apps/dashboard/', import.meta.url));
 
@@ -212,7 +215,25 @@ async function listManagedBackups(directory) {
 
 export function createDashboardServer(rootDirectory = dashboardRoot, options = {}) {
     const root = realpathSync(resolve(rootDirectory));
+    const serverStartedAt = Date.now();
     const database = options.databasePath ? new WorkspaceDatabase(options.databasePath) : null;
+    // Structured request logging (JSON lines) and audit events. Both
+    // default to the process stdout logger; tests inject captures.
+    // Bodies, headers, tokens and financial payloads are never logged.
+    const logger = options.logger ?? createServerLogger();
+    const audit = options.auditLogger ?? createAuditLogger({
+        output: logger,
+        filePath: options.auditLogPath ?? resolveAuditLogPath(),
+    });
+    // Startup check: a database that fails its integrity check must
+    // fail closed before the server listens, with a recovery pointer,
+    // instead of serving reads from a damaged workspace. The
+    // constructor already runs the v4..v13 migrations; this verifies
+    // the resulting file, it does not re-run them.
+    if (database) {
+        try { verifyDatabaseStartup(database, logger); }
+        catch (error) { database.close(); throw error; }
+    }
     // Optional operator-token gate (disabled by default). Resolving the
     // config throws fail-closed when enabled without a usable token, so
     // a misconfigured server never starts unprotected.
@@ -227,6 +248,12 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
     let backtestWorkspace = options.backtestWorkspace ?? null;
     const backtestBackupDirectory = options.backtestBackupDirectory ?? null;
     const runBacktest = options.runBacktest ?? null;
+    // Immutable run history: stores completed runs (configuration,
+    // result and dataset provenance) in the dedicated run catalog.
+    // There is no delete, prune or expiry operation. When no run
+    // workspace is configured, POST /runs still returns the result
+    // without persisting it and the history routes answer 503.
+    const runWorkspace = options.runWorkspace ?? null;
     const paperPortfolioStore = options.paperPortfolioStore
         ?? (backtestWorkspace
             ? createPaperPortfolioStore(async (configuration) =>
@@ -234,7 +261,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
             : null);
     const createBacktestBackup = options.createBacktestBackup ?? ((destination) => backtestWorkspace.createBackup(destination));
     const restoreBacktestBackup = options.restoreBacktestBackup ?? null;
-    const server = createServer(async (request, response) => {
+    const handleRequest = async (request, response, requestId) => {
         for (const [name, value] of Object.entries(securityHeaders)) {
             response.setHeader(name, value);
         }
@@ -264,6 +291,34 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 return;
             }
             sendJson(response, 200, operatorAuthStatus(operatorAuth));
+            return;
+        }
+        // Liveness and readiness probes (Mission 7, operations). Both
+        // are loopback-only like every other API route and ungated by
+        // the operator token, like the auth-status endpoint: they
+        // reveal component state, never household data, and a probe
+        // must work before any credential exists. Health never touches
+        // the database; readiness reports per-component state and
+        // answers 503 while any component is unusable.
+        if (pathname === HEALTH_PATH || pathname === READINESS_PATH) {
+            if (request.method !== 'GET') {
+                sendJson(response, 405, { error: 'Method not allowed.' });
+                return;
+            }
+            if (!isSafeLocalApiRequest(request)) {
+                sendJson(response, 403, { error: 'Health probes accept requests only from this local dashboard origin.' });
+                return;
+            }
+            if (pathname === HEALTH_PATH) {
+                sendJson(response, 200, buildHealthStatus({ startedAt: serverStartedAt }));
+                return;
+            }
+            const readiness = buildReadinessStatus({
+                database,
+                backtestWorkspace,
+                missingRuntimeModules: findMissingRuntimeModules(root),
+            });
+            sendJson(response, readiness.ready ? 200 : 503, readiness);
             return;
         }
         // Browser session endpoints (D-2). They exist only while the
@@ -304,14 +359,17 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     }
                     presented = body.token;
                 } catch {
+                    audit.record(AUDIT_EVENTS.LOGIN_FAILURE, { reason: 'invalid credential' }, requestId);
                     sendJson(response, 401, { error: 'Operator authentication is required for this local API.' });
                     return;
                 }
                 if (!verifyOperatorToken(presented, operatorAuth)) {
+                    audit.record(AUDIT_EVENTS.LOGIN_FAILURE, { reason: 'invalid credential' }, requestId);
                     sendJson(response, 401, { error: 'Operator authentication is required for this local API.' });
                     return;
                 }
                 const session = operatorSessions.create();
+                audit.record(AUDIT_EVENTS.LOGIN_SUCCESS, { method: 'session' }, requestId);
                 sendJson(response, 200,
                     { authenticated: true, expiresAt: new Date(session.expiresAt).toISOString() },
                     { 'Set-Cookie': buildOperatorSessionCookie(session, operatorSessionTtlMs) });
@@ -323,6 +381,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     return;
                 }
                 operatorSessions.revoke(parseOperatorSessionCookie(request));
+                audit.record(AUDIT_EVENTS.LOGOUT, {}, requestId);
                 sendJson(response, 200, { authenticated: false }, { 'Set-Cookie': clearOperatorSessionCookie() });
                 return;
             }
@@ -339,6 +398,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
         }
         if (pathname.startsWith('/api/v1/')) {
             if (operatorAuth.enabled && !isOperatorAuthorized(request, operatorAuth) && !isSessionAuthorized(request, operatorSessions)) {
+                audit.record(AUDIT_EVENTS.UNAUTHORIZED, { path: pathname }, requestId);
                 sendJson(response, 401, { error: 'Operator authentication is required for this local API.' });
                 return;
             }
@@ -377,10 +437,76 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 try {
                     const body = await readJsonRequest(request, BACKTEST_RUN_BODY_LIMIT_BYTES);
                     const input = await buildBacktestRunInput(body, (id, version) => backtestWorkspace.loadDataset(id, version));
-                    sendJson(response, 201, { run: await runBacktest(input) });
+                    const run = await runBacktest(input);
+                    if (!runWorkspace) {
+                        sendJson(response, 201, { run, runStored: false });
+                        return;
+                    }
+                    try {
+                        const datasetProvenance = input.context.datasets.map((dataset) => ({
+                            id: dataset.id,
+                            version: dataset.version,
+                            contentDigest: dataset.contentDigest,
+                        }));
+                        const stored = await runWorkspace.storeRun(run, input.configuration, datasetProvenance);
+                        sendJson(response, 201, { run, runStored: true, runId: stored.id });
+                    } catch (storageError) {
+                        // The run itself is valid; a storage failure must
+                        // not lose the result. Report it explicitly so
+                        // the caller knows the run was not persisted.
+                        sendJson(response, 201, {
+                            run,
+                            runStored: false,
+                            runStorageError: storageError instanceof Error ? storageError.message : 'Run could not be stored.',
+                        });
+                    }
                 } catch (error) {
                     const status = Number.isInteger(error?.statusCode) ? error.statusCode : 400;
                     sendJson(response, status, { error: error instanceof Error ? error.message : 'Simulation run failed validation.' });
+                }
+                return;
+            }
+            if (pathname === '/api/v1/backtesting/runs' && request.method === 'GET') {
+                if (!runWorkspace) { sendJson(response, 503, { error: 'Run history is not configured for this server instance.' }); return; }
+                try { sendJson(response, 200, { runs: runWorkspace.listRuns() }); }
+                catch { sendJson(response, 500, { error: 'Runs could not be listed.' }); }
+                return;
+            }
+            if (pathname === '/api/v1/backtesting/runs/compare' && request.method === 'GET') {
+                if (!runWorkspace) { sendJson(response, 503, { error: 'Run history is not configured for this server instance.' }); return; }
+                try {
+                    const ids = new URL(request.url ?? '/', 'http://127.0.0.1').searchParams.get('ids');
+                    const idList = (ids ?? '').split(',').map((id) => id.trim()).filter((id) => id.length > 0);
+                    if (idList.length < 2 || idList.length > 10) {
+                        sendJson(response, 400, { error: 'compare requires between 2 and 10 run ids in the ids query parameter.' });
+                        return;
+                    }
+                    const records = [];
+                    for (const id of idList) {
+                        try {
+                            records.push(await runWorkspace.loadRun(id));
+                        } catch {
+                            sendJson(response, 404, { error: `Stored run ${id} was not found.` });
+                            return;
+                        }
+                    }
+                    const { compareRuns } = await import('../../packages/backtesting/dist/index.js');
+                    sendJson(response, 200, { comparison: compareRuns(records.map((record) => record.result)) });
+                } catch {
+                    sendJson(response, 500, { error: 'Runs could not be compared.' });
+                }
+                return;
+            }
+            if (pathname.startsWith('/api/v1/backtesting/runs/') && request.method === 'GET') {
+                if (!runWorkspace) { sendJson(response, 503, { error: 'Run history is not configured for this server instance.' }); return; }
+                const runId = pathname.slice('/api/v1/backtesting/runs/'.length);
+                if (!runId || runId.includes('/')) { sendJson(response, 404, { error: 'Unknown backtesting run endpoint.' }); return; }
+                try {
+                    const record = await runWorkspace.loadRun(runId);
+                    const verification = await runWorkspace.verifyRun(runId);
+                    sendJson(response, 200, { record, verification });
+                } catch {
+                    sendJson(response, 404, { error: `Stored run ${runId} was not found.` });
                 }
                 return;
             }
@@ -509,6 +635,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 try {
                     const id = 'backup-' + Date.now() + '-' + randomUUID();
                     const result = await createBacktestBackup(join(backtestBackupDirectory, id));
+                    audit.record(AUDIT_EVENTS.BACKTEST_BACKUP, { backupId: id, datasetVersions: result.datasetVersions, artifacts: result.artifacts }, requestId);
                     sendJson(response, 201, { backup: { id, createdAt: new Date().toISOString(), datasetVersions: result.datasetVersions, artifacts: result.artifacts, artifactBytes: result.artifactBytes, catalogSha256: result.catalogSha256 } });
                 } catch { sendJson(response, 500, { error: 'A verified, non-overwriting historical dataset backup could not be created.' }); }
                 return;
@@ -524,6 +651,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     const available = await listManagedBackups(backtestBackupDirectory);
                     if (!available.some((item) => item.id === body.backupId)) { sendJson(response, 404, { error: 'Managed backup was not found or is incomplete.' }); return; }
                     const restored = await restoreBacktestBackup(body.backupId);
+                    audit.record(AUDIT_EVENTS.BACKTEST_RESTORE, { backupId: body.backupId, verified: true }, requestId);
                     sendJson(response, 201, { restore: restored });
                 } catch { sendJson(response, 400, { error: 'Backup validation or non-overwriting restore failed. Existing datasets were not overwritten.' }); }
                 return;
@@ -563,7 +691,9 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
             }
             if (pathname === '/api/v1/database/backup' && request.method === 'POST') {
                 try {
-                    sendJson(response, 201, await database.createOnlineBackup());
+                    const backup = await database.createOnlineBackup();
+                    audit.record(AUDIT_EVENTS.WORKSPACE_BACKUP, { filename: backup.filename, bytes: backup.bytes, schemaVersion: backup.schemaVersion }, requestId);
+                    sendJson(response, 201, backup);
                 } catch {
                     sendJson(response, 500, { error: 'A verified online SQLite backup could not be created. The committed workspace was not modified.' });
                 }
@@ -595,7 +725,9 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                         sendJson(response, 400, { error: 'Request must include a complete workspace payload and its last-read database timestamp (or null when no snapshot exists).' });
                         return;
                     }
-                    sendJson(response, 200, database.saveWorkspace(body.payload, body.expectedUpdatedAt));
+                    const saved = database.saveWorkspace(body.payload, body.expectedUpdatedAt);
+                    audit.record(AUDIT_EVENTS.WORKSPACE_SAVE, { updatedAt: saved.updatedAt, recordCount: saved.recordCount }, requestId);
+                    sendJson(response, 200, saved);
                 } catch (error) {
                     const status = error instanceof WorkspaceConflictError ? 409
                         : error instanceof WorkspaceValidationError ? 400
@@ -604,6 +736,52 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                         error: status === 500
                             ? 'The workspace could not be saved to SQLite. The previous database snapshot was preserved.'
                             : error instanceof Error ? error.message : 'The workspace request is invalid.'
+                    });
+                }
+                return;
+            }
+            if (pathname === '/api/v1/family-wealth' && request.method === 'GET') {
+                try {
+                    const stored = database.getFamilyWealth();
+                    if (!stored) {
+                        sendJson(response, 404, { error: 'No family-wealth record has been saved to the local SQLite database yet.' });
+                        return;
+                    }
+                    sendJson(response, 200, stored);
+                } catch {
+                    sendJson(response, 500, { error: 'The saved family-wealth record could not be validated. No database data was changed.' });
+                }
+                return;
+            }
+            if (pathname === '/api/v1/family-wealth' && request.method === 'PUT') {
+                if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                    sendJson(response, 415, { error: 'Content-Type must be application/json.' });
+                    return;
+                }
+                try {
+                    const body = await readJsonRequest(request);
+                    if (!body || typeof body !== 'object' || !Object.hasOwn(body, 'record')
+                        || !Object.hasOwn(body, 'expectedUpdatedAt')
+                        || !(body.expectedUpdatedAt === null || (typeof body.expectedUpdatedAt === 'string' && Number.isFinite(Date.parse(body.expectedUpdatedAt))))) {
+                        sendJson(response, 400, { error: 'Request must include a family-wealth record and its last-read database timestamp (or null when no record exists).' });
+                        return;
+                    }
+                    // Strict model validation: the record is parsed from
+                    // its JSON form and never repaired. The models dist is
+                    // loaded lazily like the backtesting dist so a missing
+                    // build fails this route, not server startup.
+                    const { parseFamilyWealthRecord } = await import('../../packages/models/dist/index.js');
+                    const record = parseFamilyWealthRecord(JSON.stringify(body.record));
+                    sendJson(response, 200, database.saveFamilyWealth(record, body.expectedUpdatedAt));
+                } catch (error) {
+                    const status = error instanceof WorkspaceConflictError ? 409
+                        : error instanceof WorkspaceValidationError ? 400
+                            : error instanceof RangeError ? 400
+                            : Number.isInteger(error?.statusCode) ? error.statusCode : 500;
+                    sendJson(response, status, {
+                        error: status === 500
+                            ? 'The family-wealth record could not be saved to SQLite. The previous database record was preserved.'
+                            : error instanceof Error ? error.message : 'The family-wealth request is invalid.'
                     });
                 }
                 return;
@@ -672,8 +850,31 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 : 'Internal server error\n';
             response.end(request.method === 'HEAD' ? undefined : body);
         }
+    };
+    // Correlation-id + request-logging wrapper. The id is set on every
+    // response (success or error) so an operator can match a reported
+    // failure to the server log; error bodies are unchanged. An
+    // uncaught throw in a route handler answers a generic 500 instead
+    // of rejecting the request listener and taking the server down.
+    const server = createServer((request, response) => {
+        const requestId = newRequestId(request);
+        response.setHeader(REQUEST_ID_HEADER, requestId);
+        const startedAt = Date.now();
+        let path = '/';
+        try { path = new URL(request.url ?? '/', 'http://127.0.0.1').pathname; } catch { path = '/'; }
+        handleRequest(request, response, requestId).then(() => {
+            logRequest(logger, {
+                requestId, method: request.method, path,
+                status: response.statusCode, durationMs: Date.now() - startedAt,
+            });
+        }).catch(() => {
+            logger.error('http.uncaught', { requestId, method: request.method, path });
+            if (!response.headersSent) {
+                sendJson(response, 500, { error: 'Internal server error' });
+            }
+        });
     });
-    if (database || backtestWorkspace) server.once('close', () => { database?.close(); backtestWorkspace?.close(); });
+    if (database || backtestWorkspace || runWorkspace) server.once('close', () => { database?.close(); backtestWorkspace?.close(); runWorkspace?.close(); });
     return server;
 }
 
@@ -687,11 +888,13 @@ export async function startDashboardServer(options = {}) {
     let createBacktestBackup = options.createBacktestBackup ?? null;
     let restoreBacktestBackup = options.restoreBacktestBackup ?? null;
     let runBacktest = options.runBacktest ?? null;
+    let runWorkspace = options.runWorkspace ?? null;
     if (!backtestWorkspace && process.env['PFO_BACKTESTING_ENABLED'] === 'true') {
-        const { BacktestDatasetWorkspace, resolveBacktestStoragePaths, runSimulation } = await import('../../packages/backtesting/dist/index.js');
+        const { BacktestDatasetWorkspace, BacktestRunWorkspace, resolveBacktestStoragePaths, runSimulation } = await import('../../packages/backtesting/dist/index.js');
         runBacktest = runBacktest ?? ((input) => runSimulation(input));
         const storagePaths = resolveBacktestStoragePaths();
         backtestWorkspace = BacktestDatasetWorkspace.open();
+        runWorkspace = runWorkspace ?? BacktestRunWorkspace.open();
         const configuredBackupDirectory = process.env['PFO_BACKTEST_BACKUP_DIRECTORY'];
         if (configuredBackupDirectory !== undefined && !isAbsolute(configuredBackupDirectory)) { backtestWorkspace.close(); throw new Error('PFO_BACKTEST_BACKUP_DIRECTORY must be an absolute path.'); }
         backtestBackupDirectory = backtestBackupDirectory ?? configuredBackupDirectory ?? join(dirname(storagePaths.artifactDirectory), 'backtesting-backups');
@@ -712,7 +915,8 @@ export async function startDashboardServer(options = {}) {
     // Fail-closed: throws before listening when the operator-token gate
     // is enabled without a usable token (see operator-auth.mjs).
     const operatorAuth = parseOperatorAuthConfig();
-    const server = createDashboardServer(rootDirectory, { databasePath, backtestWorkspace, backtestBackupDirectory, createBacktestBackup, restoreBacktestBackup, runBacktest, operatorAuth });
+    const logger = createServerLogger({ output });
+    const server = createDashboardServer(rootDirectory, { databasePath, backtestWorkspace, backtestBackupDirectory, createBacktestBackup, restoreBacktestBackup, runBacktest, runWorkspace, operatorAuth, logger });
 
     const missingRuntimeModules = findMissingRuntimeModules(rootDirectory);
     if (missingRuntimeModules.length > 0) {
@@ -725,6 +929,7 @@ export async function startDashboardServer(options = {}) {
     });
     server.listen(port, '127.0.0.1', () => {
         output.write(`PFO dashboard: http://127.0.0.1:${port}/\nBacktesting dataset storage: ${backtestWorkspace ? 'enabled' : 'disabled'}\nOperator authentication: ${operatorAuth.enabled ? 'enabled (local API requires the operator token; browser sign-in available, sessions last 30 minutes)' : 'disabled (loopback-only, no login)'}\nPress Ctrl+C to stop.\n`);
+        logger.info('server.listening', { port, backtestingEnabled: Boolean(backtestWorkspace), operatorAuthEnabled: operatorAuth.enabled });
     });
 
     return server;

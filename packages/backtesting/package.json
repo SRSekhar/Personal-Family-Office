@@ -27,6 +27,7 @@
     "benchmark:storage": "pnpm build && node benchmarks/storage-benchmark.mjs"
   },
   "dependencies": {
+    "@pfo/accounts": "workspace:*",
     "@pfo/calculators": "workspace:*",
     "@pfo/market-data": "workspace:*",
     "@pfo/models": "workspace:*",

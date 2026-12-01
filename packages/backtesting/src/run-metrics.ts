@@ -1,0 +1,323 @@
+import type { IsoTimestamp } from './contracts.js';
+import type { SimulationDecisionResult, SimulationRunResult } from './simulation.js';
+
+/**
+ * Run-level metrics computed from a finished `SimulationRunResult`
+ * (Mission 7): CAGR, win rate, FIFO trade statistics and exposure.
+ *
+ * Definitions (all values are reports, never cash-accounting inputs;
+ * cash stays in integer paise in the simulator):
+ *
+ * - CAGR = (final value / initial capital) ^ (1 / years) - 1, where
+ *   years is the elapsed time from the run start to the last decision
+ *   time measured in 365.25-day years. Requires positive initial and
+ *   final values and a last decision strictly after the run start.
+ *   (XIRR, already in `SimulationMetrics`, uses its own day-count
+ *   convention over the same two cash flows; the two are different
+ *   annualisations of the same outcome and are reported side by
+ *   side, never substituted for each other.)
+ * - Trade statistics are reconstructed from filled orders with FIFO
+ *   lot matching, in decision order. A buy fill opens a lot whose
+ *   cost basis is the cash actually paid (`-netCashMinorUnits`,
+ *   which includes fees, commission and slippage); a sell fill
+ *   closes lots oldest-first at the cash actually received
+ *   (`netCashMinorUnits`, net of costs). One closed trade is one sell
+ *   fill event aggregated across the lots it closes; its realised
+ *   P&L is the sell proceeds minus the matched cost basis, rounded
+ *   to whole paise. A trade wins when its realised P&L is positive,
+ *   loses when negative, and breaks even at exactly zero.
+ *   Profit factor is gross winning P&L divided by the absolute gross
+ *   losing P&L; it is unavailable when there are no losing trades.
+ *   Lots still held at the last decision are open trades; their value
+ *   is final portfolio value minus final cash.
+ * - Exposure is measured per decision: invested fraction =
+ *   (portfolio value - cash) / portfolio value. Average exposure is
+ *   the mean over decisions, maximum exposure the largest, and time
+ *   in market the share of decisions holding at least one position.
+ *
+ * Every metric that cannot be computed is null with an explicit
+ * reason, never guessed. A sell fill that cannot be matched to a buy
+ * lot (short sales are rejected by the engine, so this should not
+ * happen) is counted in `unmatchedSellQuantity` and excluded from
+ * realised P&L rather than invented into a lot.
+ */
+
+export interface RunTradeStatistics {
+    /** Closed trades (one per sell fill event that matched buy lots). */
+    readonly closedTradeCount: number;
+    readonly winningTradeCount: number;
+    readonly losingTradeCount: number;
+    readonly breakevenTradeCount: number;
+    /** Winning closed trades / closed trades; null with no closed trade. */
+    readonly winRate: number | null;
+    readonly winRateUnavailableReason: string | null;
+    /** Net realised P&L in paise (sum of rounded per-trade P&L; may be negative). */
+    readonly totalRealizedMinorUnits: number;
+    /** Sum of positive per-trade P&L, in paise. */
+    readonly grossWinningMinorUnits: number;
+    /** Sum of negative per-trade P&L, in paise (a negative number or zero). */
+    readonly grossLosingMinorUnits: number;
+    /** Gross wins / absolute gross losses; null when there are no losing trades. */
+    readonly profitFactor: number | null;
+    readonly profitFactorUnavailableReason: string | null;
+    readonly averageWinMinorUnits: number | null;
+    readonly averageWinMinorUnitsUnavailableReason: string | null;
+    /** Mean losing P&L, in paise (a negative number); null with no losing trade. */
+    readonly averageLossMinorUnits: number | null;
+    readonly averageLossMinorUnitsUnavailableReason: string | null;
+    readonly largestWinMinorUnits: number | null;
+    readonly largestWinMinorUnitsUnavailableReason: string | null;
+    /** Most negative per-trade P&L, in paise; null with no losing trade. */
+    readonly largestLossMinorUnits: number | null;
+    readonly largestLossMinorUnitsUnavailableReason: string | null;
+    /** Lots still held at the last decision. */
+    readonly openTradeCount: number;
+    /** Final portfolio value minus final cash, in paise. */
+    readonly openPositionValueMinorUnits: number;
+    /** Sell quantity with no matching buy lot; zero in a valid run. */
+    readonly unmatchedSellQuantity: number;
+}
+
+export interface RunMetrics {
+    readonly cagr: number | null;
+    readonly cagrUnavailableReason: string | null;
+    readonly winRate: number | null;
+    readonly winRateUnavailableReason: string | null;
+    readonly tradeStatistics: RunTradeStatistics;
+    readonly averageExposure: number | null;
+    readonly averageExposureUnavailableReason: string | null;
+    readonly maxExposure: number | null;
+    readonly maxExposureUnavailableReason: string | null;
+    /** Share of decisions holding at least one position. */
+    readonly timeInMarket: number | null;
+    readonly timeInMarketUnavailableReason: string | null;
+}
+
+const MS_PER_YEAR = 365.25 * 24 * 60 * 60 * 1000;
+
+export function computeCagr(input: {
+    readonly initialCapitalMinorUnits: number;
+    readonly finalPortfolioValueMinorUnits: number;
+    readonly startAt: IsoTimestamp;
+    readonly endAt: IsoTimestamp;
+}): { readonly cagr: number | null; readonly cagrUnavailableReason: string | null } {
+    const { initialCapitalMinorUnits, finalPortfolioValueMinorUnits, startAt, endAt } = input;
+    if (initialCapitalMinorUnits <= 0) {
+        return { cagr: null, cagrUnavailableReason: 'CAGR requires positive initial capital.' };
+    }
+    if (finalPortfolioValueMinorUnits <= 0) {
+        return {
+            cagr: null,
+            cagrUnavailableReason: 'CAGR requires a positive final portfolio value.',
+        };
+    }
+    const startMs = Date.parse(startAt);
+    const endMs = Date.parse(endAt);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+        return {
+            cagr: null,
+            cagrUnavailableReason: 'CAGR requires a final valuation strictly after the run start.',
+        };
+    }
+    const years = (endMs - startMs) / MS_PER_YEAR;
+    return {
+        cagr: Math.pow(finalPortfolioValueMinorUnits / initialCapitalMinorUnits, 1 / years) - 1,
+        cagrUnavailableReason: null,
+    };
+}
+
+interface Lot {
+    quantity: number;
+    /** Cost basis per share in paise (cash actually paid, costs included). */
+    costPerShareMinorUnits: number;
+}
+
+export function computeTradeStatistics(input: {
+    readonly decisions: readonly SimulationDecisionResult[];
+    readonly finalPortfolioValueMinorUnits: number;
+    readonly finalCashMinorUnits: number;
+}): RunTradeStatistics {
+    const lotsByInstrument = new Map<string, Lot[]>();
+    const closedRealized: number[] = [];
+    let unmatchedSellQuantity = 0;
+    for (const decision of input.decisions) {
+        for (const order of decision.orders) {
+            if (order.filledQuantity <= 0) {
+                continue;
+            }
+            if (order.side === 'buy') {
+                // Cash actually paid, costs included; netCash is
+                // negative for a buy.
+                const costTotalMinorUnits = -order.netCashMinorUnits;
+                const lots = lotsByInstrument.get(order.instrumentId) ?? [];
+                lots.push({
+                    quantity: order.filledQuantity,
+                    costPerShareMinorUnits: costTotalMinorUnits / order.filledQuantity,
+                });
+                lotsByInstrument.set(order.instrumentId, lots);
+            } else {
+                // Cash actually received, net of costs.
+                const proceedsPerShareMinorUnits = order.netCashMinorUnits / order.filledQuantity;
+                const lots = lotsByInstrument.get(order.instrumentId) ?? [];
+                let remaining = order.filledQuantity;
+                let realizedMinorUnits = 0;
+                while (remaining > 0 && lots.length > 0) {
+                    const lot = lots[0];
+                    if (lot === undefined) {
+                        break;
+                    }
+                    const matched = Math.min(remaining, lot.quantity);
+                    realizedMinorUnits +=
+                        matched * (proceedsPerShareMinorUnits - lot.costPerShareMinorUnits);
+                    lot.quantity -= matched;
+                    remaining -= matched;
+                    if (lot.quantity === 0) {
+                        lots.shift();
+                    }
+                }
+                if (remaining > 0) {
+                    unmatchedSellQuantity += remaining;
+                }
+                closedRealized.push(Math.round(realizedMinorUnits));
+            }
+        }
+    }
+    const wins = closedRealized.filter((value) => value > 0);
+    const losses = closedRealized.filter((value) => value < 0);
+    const breakeven = closedRealized.filter((value) => value === 0);
+    const grossWinning = wins.reduce((total, value) => total + value, 0);
+    const grossLosing = losses.reduce((total, value) => total + value, 0);
+    let openTradeCount = 0;
+    for (const lots of lotsByInstrument.values()) {
+        openTradeCount += lots.length;
+    }
+    return {
+        closedTradeCount: closedRealized.length,
+        winningTradeCount: wins.length,
+        losingTradeCount: losses.length,
+        breakevenTradeCount: breakeven.length,
+        winRate: closedRealized.length === 0 ? null : wins.length / closedRealized.length,
+        winRateUnavailableReason:
+            closedRealized.length === 0 ? 'Win rate requires at least one closed trade.' : null,
+        totalRealizedMinorUnits: closedRealized.reduce((total, value) => total + value, 0),
+        grossWinningMinorUnits: grossWinning,
+        grossLosingMinorUnits: grossLosing,
+        profitFactor: losses.length === 0 ? null : grossWinning / Math.abs(grossLosing),
+        profitFactorUnavailableReason:
+            losses.length === 0 ? 'Profit factor requires at least one losing trade.' : null,
+        averageWinMinorUnits: wins.length === 0 ? null : grossWinning / wins.length,
+        averageWinMinorUnitsUnavailableReason:
+            wins.length === 0 ? 'Average win requires at least one winning trade.' : null,
+        averageLossMinorUnits: losses.length === 0 ? null : grossLosing / losses.length,
+        averageLossMinorUnitsUnavailableReason:
+            losses.length === 0 ? 'Average loss requires at least one losing trade.' : null,
+        largestWinMinorUnits: wins.length === 0 ? null : Math.max(...wins),
+        largestWinMinorUnitsUnavailableReason:
+            wins.length === 0 ? 'Largest win requires at least one winning trade.' : null,
+        largestLossMinorUnits: losses.length === 0 ? null : Math.min(...losses),
+        largestLossMinorUnitsUnavailableReason:
+            losses.length === 0 ? 'Largest loss requires at least one losing trade.' : null,
+        openTradeCount,
+        openPositionValueMinorUnits:
+            input.finalPortfolioValueMinorUnits - input.finalCashMinorUnits,
+        unmatchedSellQuantity,
+    };
+}
+
+export function computeExposure(input: {
+    readonly decisions: readonly SimulationDecisionResult[];
+}): {
+    readonly averageExposure: number | null;
+    readonly averageExposureUnavailableReason: string | null;
+    readonly maxExposure: number | null;
+    readonly maxExposureUnavailableReason: string | null;
+    readonly timeInMarket: number | null;
+    readonly timeInMarketUnavailableReason: string | null;
+} {
+    if (input.decisions.length === 0) {
+        const reason = 'Exposure requires at least one decision valuation.';
+        return {
+            averageExposure: null,
+            averageExposureUnavailableReason: reason,
+            maxExposure: null,
+            maxExposureUnavailableReason: reason,
+            timeInMarket: null,
+            timeInMarketUnavailableReason: reason,
+        };
+    }
+    if (input.decisions.some((decision) => decision.portfolioValueMinorUnits <= 0)) {
+        const reason = 'Exposure requires a positive portfolio valuation at every decision.';
+        return {
+            averageExposure: null,
+            averageExposureUnavailableReason: reason,
+            maxExposure: null,
+            maxExposureUnavailableReason: reason,
+            timeInMarket: null,
+            timeInMarketUnavailableReason: reason,
+        };
+    }
+    const fractions = input.decisions.map(
+        (decision) =>
+            (decision.portfolioValueMinorUnits - decision.cashMinorUnits) /
+            decision.portfolioValueMinorUnits,
+    );
+    const averageExposure = fractions.reduce((total, value) => total + value, 0) / fractions.length;
+    const decisionsWithHoldings = input.decisions.filter(
+        (decision) => decision.holdings.length > 0,
+    ).length;
+    return {
+        averageExposure,
+        averageExposureUnavailableReason: null,
+        maxExposure: Math.max(...fractions),
+        maxExposureUnavailableReason: null,
+        timeInMarket: decisionsWithHoldings / input.decisions.length,
+        timeInMarketUnavailableReason: null,
+    };
+}
+
+/**
+ * Compute the full run-metrics set from a finished run result.
+ *
+ * `startAt` is the run window start from the run configuration: the
+ * result itself does not carry it, and the first decision time is not
+ * a substitute (decisions happen after the window opens, so using it
+ * would understate the period and overstate CAGR). A caller that
+ * cannot name the run start must not call this for CAGR; the
+ * simulator computes the in-run CAGR itself in `computeMetrics`,
+ * where the configuration start is available.
+ */
+export function computeRunMetrics(result: SimulationRunResult, startAt: IsoTimestamp): RunMetrics {
+    const decisionTimes = result.decisions.map((decision) => decision.decisionAt);
+    const lastDecisionAt = decisionTimes[decisionTimes.length - 1];
+    const cagr =
+        lastDecisionAt === undefined
+            ? {
+                  cagr: null,
+                  cagrUnavailableReason: 'CAGR requires at least one decision valuation.',
+              }
+            : computeCagr({
+                  initialCapitalMinorUnits: result.metrics.initialCapitalMinorUnits,
+                  finalPortfolioValueMinorUnits: result.metrics.finalPortfolioValueMinorUnits,
+                  startAt,
+                  endAt: lastDecisionAt,
+              });
+    const tradeStatistics = computeTradeStatistics({
+        decisions: result.decisions,
+        finalPortfolioValueMinorUnits: result.metrics.finalPortfolioValueMinorUnits,
+        finalCashMinorUnits: result.metrics.finalCashMinorUnits,
+    });
+    const exposure = computeExposure({ decisions: result.decisions });
+    return {
+        cagr: cagr.cagr,
+        cagrUnavailableReason: cagr.cagrUnavailableReason,
+        winRate: tradeStatistics.winRate,
+        winRateUnavailableReason: tradeStatistics.winRateUnavailableReason,
+        tradeStatistics,
+        averageExposure: exposure.averageExposure,
+        averageExposureUnavailableReason: exposure.averageExposureUnavailableReason,
+        maxExposure: exposure.maxExposure,
+        maxExposureUnavailableReason: exposure.maxExposureUnavailableReason,
+        timeInMarket: exposure.timeInMarket,
+        timeInMarketUnavailableReason: exposure.timeInMarketUnavailableReason,
+    };
+}

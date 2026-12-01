@@ -1,0 +1,253 @@
+import { execFile } from 'node:child_process';
+import { Buffer } from 'node:buffer';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import { WorkspaceDatabase } from '../dashboard/workspace-database.mjs';
+import { BacktestDatasetWorkspace } from '../../packages/backtesting/dist/index.js';
+import { Currency } from '../../packages/models/dist/index.js';
+
+const CLI = join(dirname(fileURLToPath(import.meta.url)), 'verify-backups.mjs');
+const temporaryDirectories = [];
+afterEach(async () => {
+    await Promise.all(
+        temporaryDirectories
+            .splice(0)
+            .map((directory) => rm(directory, { recursive: true, force: true })),
+    );
+});
+
+function runCli(args) {
+    return new Promise((resolvePromise) => {
+        execFile(process.execPath, [CLI, ...args], { timeout: 120000 }, (error, stdout, stderr) => {
+            resolvePromise({
+                code: error ? (typeof error.code === 'number' ? error.code : 1) : 0,
+                stdout,
+                stderr,
+            });
+        });
+    });
+}
+
+const WORKSPACE_PAYLOAD = {
+    schemaVersion: 14,
+    currency: 'INR',
+    exportedAt: '2026-10-28T00:00:00.000Z',
+    records: [
+        { id: 'api-record-1', name: 'Savings', category: 'Cash', type: 'asset', value: 1000 },
+    ],
+    goals: [],
+    cashFlowEntries: [],
+    budgets: [],
+    historicalSnapshots: [],
+    investmentAccounts: [],
+    investmentInstruments: [],
+    investmentTransactions: [],
+    investmentValuations: [],
+    investmentCashAccounts: [],
+    investmentCashMovements: [],
+    investmentCashTransfers: [],
+    investmentCashStatements: [],
+    investmentAllocationPolicies: [],
+    investmentConcentrationPolicies: [],
+    investmentExposureClassifications: [],
+    investmentExposurePolicies: [],
+    investmentDrawdownSnapshots: [],
+    investmentDrawdownCalendars: [],
+    investmentStatementEvidence: [],
+    familyMembers: [],
+    familyInstitutions: [],
+    familyAccounts: [],
+    familyManualHoldings: [],
+    familyLiabilities: [],
+};
+
+const CSV =
+    [
+        '#PFO-BACKTEST-DATASET,1,OHLCV',
+        'startAt,endAt,open,high,low,close,volume,availableAt,recordedAt,providerInstrumentId',
+        '2026-01-01T00:00:00.000Z,2026-01-01T10:00:00.000Z,100,110,95,105,1000,2026-01-01T10:05:00.000Z,2026-01-01T11:00:00.000Z,SYN-1',
+        '2026-01-02T00:00:00.000Z,2026-01-02T10:00:00.000Z,110,120,108,115,1200,2026-01-02T10:05:00.000Z,2026-01-02T11:00:00.000Z,SYN-1',
+    ].join('\r\n') + '\r\n';
+
+const METADATA = {
+    id: 'verify-fixture',
+    version: 1,
+    instrument: {
+        instrumentId: 'instrument-1',
+        name: 'Synthetic Instrument',
+        currency: Currency.INR,
+        symbol: 'SYN',
+        exchange: 'NSE',
+    },
+    interval: '1d',
+    adjustmentBasis: 'unadjusted',
+    marketTimeZone: 'Asia/Kolkata',
+    source: {
+        kind: 'user-supplied',
+        name: 'Synthetic fixture',
+        licenseName: 'Synthetic fixture terms',
+        licenseStatus: 'reviewed',
+        attributionText: 'Synthetic test data; not live market data.',
+        retrievedAt: '2026-01-01T00:00:00.000Z',
+        licenseReviewedAt: '2026-01-01T00:00:00.000Z',
+        pointInTimeStatus: 'per-observation',
+    },
+    recordedAt: '2026-01-03T12:00:00.000Z',
+    coverage: {
+        startAt: '2025-12-31T00:00:00.000Z',
+        endAt: '2026-01-02T23:59:59.000Z',
+        status: 'complete',
+        expectedBarEndAt: ['2026-01-01T10:00:00.000Z', '2026-01-02T10:00:00.000Z'],
+    },
+};
+
+async function makeSqliteBackup() {
+    const directory = await mkdtemp(join(tmpdir(), 'pfo-verify-sqlite-'));
+    temporaryDirectories.push(directory);
+    const databasePath = join(directory, 'workspace.sqlite');
+    const database = new WorkspaceDatabase(databasePath);
+    try {
+        database.saveWorkspace(WORKSPACE_PAYLOAD, null);
+        const backup = await database.createOnlineBackup();
+        return { directory, databasePath, backup };
+    } finally {
+        database.close();
+    }
+}
+
+async function makeManagedBackup() {
+    const directory = await mkdtemp(join(tmpdir(), 'pfo-verify-managed-'));
+    temporaryDirectories.push(directory);
+    const root = join(directory, 'store');
+    const workspace = BacktestDatasetWorkspace.open({
+        env: {
+            ...process.env,
+            PFO_BACKTEST_CATALOG_PATH: join(root, 'catalog', 'catalog.sqlite'),
+            PFO_BACKTEST_ARTIFACT_DIRECTORY: join(root, 'artifacts'),
+        },
+        repositoryRoot: process.cwd(),
+    });
+    try {
+        await workspace.importCsv(Buffer.from(CSV, 'utf8'), METADATA);
+        const managedDir = join(directory, 'managed-backups');
+        const id = 'backup-' + Date.now() + '-11111111-2222-3333-4444-555555555555';
+        await workspace.createBackup(join(managedDir, id));
+        return { directory, managedDir, id };
+    } finally {
+        workspace.close();
+    }
+}
+
+// Each test builds real backups and spawns the CLI as a child process,
+// so they run well past the 5 s default under full-suite CPU contention
+// (the three heaviest timed out at ~5 s in the full run). The 30 s budget
+// follows the existing convention in backtesting-run-report.test.js; it
+// changes no assertion, only the time allowed for real I/O.
+describe('verify-backups CLI', () => {
+    it('verifies a real SQLite backup and passes a restore drill', async () => {
+        const { databasePath } = await makeSqliteBackup();
+        const verified = await runCli(['--database-path', databasePath]);
+        expect(verified.code).toBe(0);
+        expect(verified.stdout).toContain('PASS sqlite');
+        expect(verified.stdout).toContain('RESULT: OK');
+
+        const drilled = await runCli(['--database-path', databasePath, '--drill', 'latest']);
+        expect(drilled.code).toBe(0);
+        expect(drilled.stdout).toContain('PASS drill sqlite');
+        expect(drilled.stdout).toContain('restored in isolation, integrity ok');
+        expect(drilled.stdout).toContain('1 records, 0 investment transactions');
+    }, 30000);
+
+    it('fails a corrupted SQLite backup without touching the live database', async () => {
+        const { databasePath, backup } = await makeSqliteBackup();
+        const corruptRoot = await mkdtemp(join(tmpdir(), 'pfo-verify-corrupt-'));
+        temporaryDirectories.push(corruptRoot);
+        const corruptDir = join(corruptRoot, 'backups');
+        const { mkdir } = await import('node:fs/promises');
+        await mkdir(corruptDir, { recursive: true });
+        const bytes = await readFile(backup.path);
+        // Truncation deterministically breaks the SQLite image.
+        await writeFile(
+            join(corruptDir, backup.filename),
+            bytes.subarray(0, Math.floor(bytes.byteLength / 2)),
+        );
+        const result = await runCli(['--database-path', databasePath, '--backups-dir', corruptDir]);
+        expect(result.code).toBe(1);
+        expect(result.stdout).toContain('FAIL sqlite');
+        // The live database still opens and validates afterwards.
+        const live = new WorkspaceDatabase(databasePath);
+        try {
+            expect(live.checkIntegrity().ok).toBe(true);
+            expect(live.getWorkspace().payload.records).toHaveLength(1);
+        } finally {
+            live.close();
+        }
+    }, 30000);
+
+    it('exits non-zero when no backups exist', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'pfo-verify-empty-'));
+        temporaryDirectories.push(directory);
+        const result = await runCli(['--database-path', join(directory, 'workspace.sqlite')]);
+        expect(result.code).toBe(1);
+        expect(result.stdout).toContain('No SQLite backups found');
+    }, 30000);
+
+    it('verifies a real managed backup, drills it, and fails a tampered manifest', async () => {
+        const sqlite = await makeSqliteBackup();
+        const managed = await makeManagedBackup();
+        const args = [
+            '--database-path',
+            sqlite.databasePath,
+            '--managed-backups-dir',
+            managed.managedDir,
+        ];
+        const verified = await runCli(args);
+        expect(verified.code).toBe(0);
+        expect(verified.stdout).toContain(`PASS managed ${managed.id}`);
+
+        const drilled = await runCli([...args, '--managed-drill', 'latest']);
+        expect(drilled.code).toBe(0);
+        expect(drilled.stdout).toContain(`PASS drill managed ${managed.id}`);
+        expect(drilled.stdout).toContain('1 datasets');
+
+        const manifestPath = join(managed.managedDir, managed.id, 'manifest.json');
+        const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+        manifest.catalogSha256 =
+            (manifest.catalogSha256[0] === 'a' ? 'b' : 'a') + manifest.catalogSha256.slice(1);
+        await writeFile(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+        const tampered = await runCli(args);
+        expect(tampered.code).toBe(1);
+        expect(tampered.stdout).toContain(`FAIL managed ${managed.id}`);
+        expect(tampered.stdout).toContain('digest does not match');
+    }, 30000);
+
+    it('emits machine-readable JSON and rejects unknown arguments', async () => {
+        const { databasePath } = await makeSqliteBackup();
+        const result = await runCli(['--database-path', databasePath, '--json']);
+        expect(result.code).toBe(0);
+        const parsed = JSON.parse(result.stdout);
+        expect(parsed.ok).toBe(true);
+        expect(parsed.sqlite).toHaveLength(1);
+        expect(parsed.sqlite[0].ok).toBe(true);
+
+        const usage = await runCli(['--nope']);
+        expect(usage.code).toBe(2);
+        expect(usage.stderr).toContain('Unknown argument');
+    }, 30000);
+
+    it('refuses a drill target that does not exist', async () => {
+        const { databasePath } = await makeSqliteBackup();
+        const result = await runCli([
+            '--database-path',
+            databasePath,
+            '--drill',
+            'pfo-os-sqlite-nope.sqlite',
+        ]);
+        expect(result.code).toBe(1);
+        expect(result.stdout).toContain('Drill target');
+    }, 30000);
+});

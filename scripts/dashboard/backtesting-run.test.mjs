@@ -216,4 +216,74 @@ describe('dashboard simulation-run request boundary', () => {
         expect(result.executionTiming).toBe('next-bar-open');
         expect(result.currency).toBe('INR');
     });
+
+    it('runs a validated strategy definition: close-above-previous-close buys and sells on the synthetic bars', async () => {
+        // Closes 100, 110, 90, 120. DEC1 has one visible bar, so no
+        // order. DEC2: 110 above 100, buy 10 fills DEC3 open 110
+        // (cash 890,000). DEC3: 90 below 110, sell-all 10 fills DEC4
+        // open 90 (cash 980,000). DEC4: 120 above 90, buy 10 is
+        // pending after the last decision, so the final value stays
+        // 980,000 paise.
+        const definition = {
+            id: 'strategy-ma-2',
+            version: '1.0.0',
+            interval: '1d',
+            rules: [{ instrumentId: 'instrument-1', kind: 'close-above-previous-close' }],
+            sizing: { mode: 'fixed-quantity', quantity: 10 },
+            exitOnRuleFalse: 'sell-all',
+        };
+        const request = syntheticRunRequest({ request: { strategyDefinition: definition } });
+        delete request.orders;
+        const result = await runBacktestFromRequest(request, loadDataset);
+        expect(result.strategy.id).toBe('strategy-ma-2');
+        expect(result.metrics.finalPortfolioValueMinorUnits).toBe(980_000);
+        expect(result.decisions[1].orders[0]).toMatchObject({
+            side: 'buy', status: 'filled', executedPriceMinorUnits: 11000,
+        });
+        expect(result.decisions[2].orders[0]).toMatchObject({
+            side: 'sell', status: 'filled', executedPriceMinorUnits: 9000,
+        });
+    });
+
+    it('rejects a request with both orders and a strategy definition, or with neither', async () => {
+        const both = syntheticRunRequest({
+            request: {
+                strategyDefinition: {
+                    id: 'strategy-ma-2',
+                    version: '1.0.0',
+                    interval: '1d',
+                    rules: [{ instrumentId: 'instrument-1', kind: 'close-above-previous-close' }],
+                    sizing: { mode: 'fixed-quantity', quantity: 10 },
+                    exitOnRuleFalse: 'sell-all',
+                },
+            },
+        });
+        await expect(buildBacktestRunInput(both, loadDataset)).rejects.toThrow(
+            /exactly one of orders or strategyDefinition/,
+        );
+        const neither = syntheticRunRequest();
+        delete neither.orders;
+        await expect(buildBacktestRunInput(neither, loadDataset)).rejects.toThrow(
+            /exactly one of orders or strategyDefinition/,
+        );
+    });
+
+    it('rejects an invalid strategy definition instead of running it', async () => {
+        const invalid = syntheticRunRequest({
+            request: {
+                strategyDefinition: {
+                    id: 'strategy-pct',
+                    version: '1.0.0',
+                    interval: '1d',
+                    rules: [{ instrumentId: 'instrument-1', kind: 'close-above-previous-close' }],
+                    sizing: { mode: 'percent-of-portfolio-value', fraction: 2 },
+                    exitOnRuleFalse: 'sell-all',
+                },
+            },
+        });
+        delete invalid.orders;
+        await expect(buildBacktestRunInput(invalid, loadDataset)).rejects.toThrow(
+            /fraction must be a finite number greater than 0 and at most 1/,
+        );
+    });
 });

@@ -142,6 +142,12 @@ function formatMetric(value, unavailableReason) {
         : formatPercent(value);
 }
 
+function formatRatio(value, unavailableReason) {
+    return value === null || value === undefined
+        ? 'Unavailable — ' + (unavailableReason || 'no reason recorded')
+        : Number(value).toFixed(2);
+}
+
 function textCell(value) {
     const cell = document.createElement('td');
     cell.textContent = value;
@@ -167,6 +173,54 @@ function renderRun(run) {
             formatMetric(metrics.maxDrawdown, metrics.maxDrawdownUnavailableReason),
         ],
         ['XIRR', formatMetric(metrics.xirr, metrics.xirrUnavailableReason)],
+        [
+            'CAGR (annualised from run start to last decision)',
+            formatMetric(metrics.cagr, metrics.cagrUnavailableReason),
+        ],
+        ['Win rate', formatMetric(metrics.winRate, metrics.winRateUnavailableReason)],
+        [
+            'Average exposure',
+            formatMetric(metrics.averageExposure, metrics.averageExposureUnavailableReason),
+        ],
+        [
+            'Maximum exposure',
+            formatMetric(metrics.maxExposure, metrics.maxExposureUnavailableReason),
+        ],
+        [
+            'Time in market',
+            formatMetric(metrics.timeInMarket, metrics.timeInMarketUnavailableReason),
+        ],
+        ['Volatility', formatMetric(metrics.volatility, metrics.volatilityUnavailableReason)],
+        ['Sharpe ratio', formatRatio(metrics.sharpeRatio, metrics.sharpeRatioUnavailableReason)],
+        ['Sortino ratio', formatRatio(metrics.sortinoRatio, metrics.sortinoRatioUnavailableReason)],
+        ['Turnover', formatRatio(metrics.turnover, metrics.turnoverUnavailableReason)],
+        [
+            'Benchmark return',
+            formatMetric(
+                metrics.benchmarkTotalReturn,
+                metrics.benchmarkTotalReturnUnavailableReason,
+            ),
+        ],
+        [
+            'Alpha vs benchmark',
+            formatMetric(metrics.alphaVsBenchmark, metrics.alphaVsBenchmarkUnavailableReason),
+        ],
+        [
+            'Tracking error',
+            formatMetric(metrics.trackingError, metrics.trackingErrorUnavailableReason),
+        ],
+        ['Closed trades', String(metrics.tradeStatistics.closedTradeCount)],
+        [
+            'Total realised P&L',
+            formatInr(metrics.tradeStatistics.totalRealizedMinorUnits) +
+                ' (' +
+                metrics.tradeStatistics.winningTradeCount +
+                ' wins, ' +
+                metrics.tradeStatistics.losingTradeCount +
+                ' losses, ' +
+                metrics.tradeStatistics.breakevenTradeCount +
+                ' breakeven)',
+        ],
         ['Total costs', formatInr(metrics.totalCostsMinorUnits)],
         ['Total slippage', formatInr(metrics.totalSlippageMinorUnits)],
     ];
@@ -298,7 +352,11 @@ runButton.addEventListener('click', async () => {
                 body.run.engineVersion +
                 ' · final value ' +
                 formatInr(body.run.metrics.finalPortfolioValueMinorUnits) +
-                ' · run results are not persisted; export the report below to keep this result.',
+                (body.runStored
+                    ? ' · stored in run history as ' + body.runId + '.'
+                    : body.runStorageError
+                      ? ' · NOT stored: ' + body.runStorageError
+                      : ' · run results are not persisted; export the report below to keep this result.'),
         );
     } catch (error) {
         resultNode.replaceChildren();

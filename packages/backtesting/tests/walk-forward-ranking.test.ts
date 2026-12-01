@@ -55,6 +55,7 @@ function aggregate(
         totalReturn: metricSummary(means.totalReturn ?? null),
         maxDrawdown: metricSummary(means.maxDrawdown ?? null),
         xirr: metricSummary(means.xirr ?? null),
+        cagr: metricSummary(means.cagr ?? null),
     };
 }
 
@@ -163,6 +164,28 @@ describe('descriptive walk-forward parameter-set ranking', () => {
             'params-b',
         ]);
         expect(byXirr.ranked[0]?.metricValue).toBe(0.03);
+    });
+
+    it('orders by CAGR, higher first, using the same descriptive statement', () => {
+        const ranking = rankWalkForwardParameterSets({
+            evaluation: evaluationResult(
+                ['params-a', 'params-b'],
+                [
+                    aggregate('params-a', 'out-of-sample', { cagr: 0.04 }),
+                    aggregate('params-b', 'out-of-sample', { cagr: 0.12 }),
+                ],
+            ),
+            kind: 'out-of-sample',
+            metric: 'cagr',
+            direction: 'higher-is-better',
+        });
+        expect(ranking.metric).toBe('cagr');
+        expect(ranking.ranked.map((entry) => entry.parameterSetId)).toEqual([
+            'params-b',
+            'params-a',
+        ]);
+        expect(ranking.ranked[0]?.metricValue).toBe(0.12);
+        expect(ranking.statement).toMatch(/selects, recommends or endorses no parameter set/i);
     });
 
     it('breaks ties deterministically by parameter-set id', () => {
@@ -335,7 +358,7 @@ describe('descriptive walk-forward parameter-set ranking', () => {
                 metric: 'sharpe' as WalkForwardRankingMetric,
                 direction: 'higher-is-better',
             }),
-        ).toThrow(/metric must be one of totalReturn, maxDrawdown or xirr/i);
+        ).toThrow(/metric must be one of totalReturn, maxDrawdown, xirr or cagr/i);
         expect(() =>
             rankWalkForwardParameterSets({
                 evaluation,

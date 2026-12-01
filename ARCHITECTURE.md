@@ -1,5 +1,14 @@
 # PFO OS Architecture
 
+> Status note (Mission 7, 2026-12-01): this document describes an aspirational
+> layout (`data/`, `reports/`, `templates/`, `.ai/`, an Application layer) that
+> does not match the repository as built. The grounded map of the actual
+> packages, stores, server routes and workflows on main `5a008a48` is
+> `docs/architecture/mission7-architecture-map.md`, with the cross-package
+> contracts in `docs/architecture/mission7-contracts.md`. Treat those two
+> documents as authoritative for Mission 7 work; this file is retained for
+> history and is not being rewritten in this mission.
+
 ## Purpose
 
 This document defines the architecture of PFO OS.

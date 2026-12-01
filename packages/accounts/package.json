@@ -1,0 +1,36 @@
+{
+    "dependencies": {
+        "@pfo/core": "workspace:*",
+        "@pfo/models": "workspace:*"
+    },
+    "description": "Provider-independent financial account integrations for PFO OS: provider registry, read-only connectors, sync and reconciliation.",
+    "devDependencies": {
+        "typescript": "^6.0.3"
+    },
+    "exports": {
+        ".": {
+            "import": "./dist/index.js",
+            "types": "./dist/index.d.ts"
+        }
+    },
+    "files": [
+        "dist"
+    ],
+    "main": "./dist/index.js",
+    "name": "@pfo/accounts",
+    "private": true,
+    "scripts": {
+        "build": "tsc -b",
+        "clean": "rimraf dist",
+        "format": "prettier src --write",
+        "lint": "eslint src",
+        "test": "vitest run",
+        "test:coverage": "vitest run --coverage",
+        "test:watch": "vitest",
+        "typecheck": "tsc -p tsconfig.json --noEmit",
+        "watch": "tsc -b --watch"
+    },
+    "type": "module",
+    "types": "./dist/index.d.ts",
+    "version": "0.1.0"
+}

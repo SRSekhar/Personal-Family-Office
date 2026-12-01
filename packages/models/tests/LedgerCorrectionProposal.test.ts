@@ -16,6 +16,7 @@ import {
     createLedgerCorrectionProposalLog,
     parseLedgerCorrectionProposalLog,
     proposeMissingStatementTransaction,
+    proposeMissingSyncTransaction,
     rejectLedgerCorrectionProposal,
     serializeLedgerCorrectionProposalLog,
     validateLedgerCorrectionProposal,
@@ -260,6 +261,37 @@ describe('proposeMissingStatementTransaction', () => {
         expect(created.sourceKind).toBe('statement-comparison');
         expect(created.candidate?.id.toString()).toBe('stmt:account-1:DIV-1');
         expect(created.candidate?.cashAmount.amount).toBe(250);
+    });
+});
+
+describe('proposeMissingSyncTransaction', () => {
+    it('builds an add-transaction proposal from a provider transaction', () => {
+        const statement = new InvestmentTransaction({
+            id: Identifier.create('sync:kite-connect:kite:AB1234:T-1001'),
+            accountId: 'account-1',
+            instrumentId: 'NSE:SBIN',
+            type: InvestmentTransactionType.Purchase,
+            cashAmount: new Money(-7505, Currency.INR),
+            quantity: 10,
+            unitPrice: new Money(750.5, Currency.INR),
+            date: new Date('2026-11-20T10:15:30.000Z'),
+            recordedAt: new Date('2026-12-01T10:00:00.000Z'),
+            externalReference: 'sync:kite-connect:kite:AB1234:T-1001',
+        });
+        const created = proposeMissingSyncTransaction({
+            proposalId: 'proposal-sync-1',
+            createdAt,
+            createdBy: 'operator',
+            candidate: statement,
+            providerId: 'kite-connect',
+            reason: 'Provider reports a holding the ledger does not have.',
+        });
+        expect(created.action).toBe('add-transaction');
+        expect(created.sourceKind).toBe('provider-sync-reconciliation');
+        expect(created.sourceReference).toBe(
+            'missing-from-ledger:sync:kite-connect:kite:AB1234:T-1001@kite-connect',
+        );
+        expect(created.candidate?.id.toString()).toBe('sync:kite-connect:kite:AB1234:T-1001');
     });
 });
 

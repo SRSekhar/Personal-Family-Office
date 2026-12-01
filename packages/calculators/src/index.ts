@@ -60,6 +60,32 @@ export type {
 export { calculateGoalProgress } from './GoalProgress.js';
 export type { GoalProgressInput, GoalProgressResult } from './GoalProgress.js';
 
+export {
+    MAX_PLANNING_MONTHS,
+    PLANNING_GOAL_PRIORITIES,
+    analyzeEmergencyReserve,
+    analyzePlanningSensitivity,
+    analyzeRetirementAges,
+    calculatePlanningSavingsRate,
+    compareDebtVsInvesting,
+    inflationAdjustedTargetPaise,
+    projectPlanningGoal,
+    requiredMonthlyContributionForGoal,
+    wholeMonthsBetween,
+} from './FinancialPlanning.js';
+export type {
+    DebtVsInvestingComparison,
+    EmergencyReserveAnalysis,
+    PlanningGoal,
+    PlanningGoalPriority,
+    PlanningGoalProjection,
+    PlanningGoalProjectionRow,
+    PlanningSavingsRate,
+    PlanningSensitivityAnalysis,
+    PlanningSensitivityScenario,
+    RetirementAgeRow,
+} from './FinancialPlanning.js';
+
 export { calculateLoanAmortization } from './LoanAmortization.js';
 export { calculateLoanAmortizationMath } from './LoanAmortizationMath.js';
 export type { LoanAmortizationMathInput, LoanAmortizationMathPayment, LoanAmortizationMathResult } from './LoanAmortizationMath.js';

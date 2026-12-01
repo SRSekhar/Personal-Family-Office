@@ -772,4 +772,61 @@ describe('combined dataset + instrument-master + evidence quality gate', () => {
         expect(resignedReport.instruments[0]?.contentDigestPassed).toBe(true);
         expect(resignedReport.findings).toHaveLength(1);
     });
+
+    it('(19) a reviewed dataset whose permitted uses omit backtesting fails with the eligibility named', () => {
+        const report = runDatasetQualityGate(
+            gateInput({
+                context: {
+                    datasets: [
+                        dataset({
+                            source: { ...source, permittedUses: ['display', 'analysis'] },
+                        }),
+                    ],
+                    universe: universe(),
+                    calendar: calendar(),
+                    corporateActions: [],
+                },
+            }),
+        );
+        expect(report.passed).toBe(false);
+        expect(
+            report.findings.some(
+                (item) =>
+                    item.check === 'dataset-validation' &&
+                    /not eligible for backtest execution.*licensed_for_analysis/i.test(
+                        item.message,
+                    ),
+            ),
+        ).toBe(true);
+    });
+
+    it('(20) a restricted (NSE-style) dataset fails with the eligibility named', () => {
+        const report = runDatasetQualityGate(
+            gateInput({
+                context: {
+                    datasets: [
+                        dataset({
+                            source: {
+                                ...source,
+                                name: 'NSE bhavcopy',
+                                licenseName: 'NSE Terms of Use',
+                                licenseStatus: 'restricted',
+                            },
+                        }),
+                    ],
+                    universe: universe(),
+                    calendar: calendar(),
+                    corporateActions: [],
+                },
+            }),
+        );
+        expect(report.passed).toBe(false);
+        expect(
+            report.findings.some(
+                (item) =>
+                    item.check === 'dataset-validation' &&
+                    /not eligible for backtest execution.*restricted/i.test(item.message),
+            ),
+        ).toBe(true);
+    });
 });

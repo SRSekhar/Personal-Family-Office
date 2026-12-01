@@ -33,6 +33,11 @@ export * from './investments/InvestmentLedgerImportExport.js';
 export * from './investments/InvestmentLedgerImportRecovery.js';
 export * from './investments/InvestmentStatementImport.js';
 export * from './investments/LedgerCorrectionProposal.js';
+export * from './investments/LedgerImportTemplate.js';
+export * from './investments/LedgerSpreadsheetImport.js';
+export * from './investments/LedgerPendingReview.js';
+export * from './investments/LedgerReconciliationHistory.js';
+export * from './investments/LedgerUnifiedTransaction.js';
 
 export * from './properties/Property.js';
 export * from './properties/PropertyType.js';
@@ -55,6 +60,7 @@ export * from './family-wealth/FamilyAccount.js';
 export * from './family-wealth/ManualAssetHolding.js';
 export * from './family-wealth/AccountOrderPolicy.js';
 export * from './family-wealth/FamilyWealthStore.js';
+export * from './family-wealth/InvestmentTaxonomy.js';
 
 export * from './snapshot/FinancialSnapshot.js';
 export * from './investments/InvestmentLedgerImportOutcomeCollection.js';

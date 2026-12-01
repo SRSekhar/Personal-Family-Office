@@ -158,6 +158,36 @@ no timeout loosening, no failure hiding.
 4. If the next run still fails at the agent step after auth is confirmed
    good, the log line from step 1 is the new evidence — do not re-run blind.
 
+## Mission 7 addendum (2026-12-01, Agent 10)
+
+- **The Mission 6 workflow fixes never reached `main`.** Commit
+  `8df884fc` (Node/pnpm setup + gateway probe) lived only on local
+  branch `mission/m6-integration`, based on `9ecb0d4f`; the Mission 6
+  batch integration did not carry those workflow-file changes
+  forward, and `main` at `5a008a48` still has neither the setup
+  steps nor the probe. The same two workflow changes are re-applied
+  on branch `m7/security-ops`, together with the F4 action pinning
+  for `deploy-dashboard.yml` (five SHAs re-resolved 2026-12-01 via
+  `git ls-remote`, matching the F4 findings document).
+- **No hourly run has succeeded since #145.** `git ls-remote origin
+  'refs/heads/agent/pfo-hourly-*'` returns nothing on 2026-12-01:
+  no agent branch has ever been published. The public REST API was
+  rate-limited during this session, so the latest run numbers past
+  #145 were not re-checked from the API; the branch check above is
+  the evidence that no run has completed successfully.
+- **Landing route.** Workflow files still cannot go through the
+  Muse GitHub App (403, no `workflows` permission). The owner-side
+  route is now scripted (`scripts/ops/push-workflow-changes.sh`,
+  uses the owner's own `gh` auth, stores no token) and documented
+  with the manual fallback and the exact minimum permission at
+  `docs/operations/f4-workflow-push-route.md`. The F4 fix is **not**
+  operational until the owner pushes the workflow changes via that
+  route or grants the App the `workflows` permission.
+- Owner actions 1–2 from above (read the agent-step log; check the
+  credential for the active auth mode) are unchanged and still
+  required: the workflow fixes remove a certain secondary defect
+  and add diagnostics, they do not fix a dead credential.
+
 ## Related notes
 
 - The scheduler itself is healthy: its runs complete `success` (e.g. #138

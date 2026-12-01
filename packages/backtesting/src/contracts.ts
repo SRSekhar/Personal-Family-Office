@@ -1,5 +1,6 @@
 import type { BarInterval, PriceAdjustmentBasis } from '@pfo/market-data';
 import type { InstrumentReference } from '@pfo/market-data';
+import type { DatasetEligibility } from '@pfo/market-data';
 import type { Currency } from '@pfo/models';
 import type { InstrumentMaster } from './instrument-master.js';
 import type {
@@ -10,6 +11,8 @@ import type {
 export type IsoTimestamp = string;
 export type BacktestSourceKind = 'provider' | 'exchange' | 'issuer' | 'user-supplied' | 'other';
 export type BacktestLicenseStatus = 'reviewed' | 'unreviewed' | 'restricted';
+/** Explicit permitted uses recorded from licence terms (see `dataset-eligibility.ts`). */
+export type DatasetPermittedUse = 'display' | 'analysis' | 'backtesting';
 export type BacktestPointInTimeStatus = 'per-observation' | 'snapshot-only' | 'not-guaranteed' | 'unknown';
 
 export interface BacktestDatasetSource {
@@ -18,11 +21,36 @@ export interface BacktestDatasetSource {
     readonly url?: string;
     readonly licenseName: string;
     readonly licenseStatus: BacktestLicenseStatus;
+    /**
+     * What the dataset's licence permits, per use (`@pfo/market-data`
+     * eligibility). Optional for datasets created before Mission 7:
+     * when absent, the effective eligibility is resolved from
+     * `licenseStatus` by `resolveDatasetEligibility` — `restricted`
+     * stays restricted, `unreviewed` resolves to `unknown`, and
+     * `reviewed` resolves to `licensed_for_backtesting` (that
+     * status was always a human review specifically for backtest
+     * use). New datasets should carry an explicit eligibility. When
+     * `permittedUses` is also recorded, the effective eligibility is
+     * the more restrictive of the two — see `permittedUses` below.
+     */
+    readonly eligibility?: DatasetEligibility;
     readonly termsUrl?: string;
     readonly attributionText: string;
     readonly retrievedAt: IsoTimestamp;
     readonly contentDigest: string;
     readonly licenseReviewedAt?: IsoTimestamp;
+    /**
+     * Explicit permitted uses recorded from the licence terms (Mission
+     * 7 dataset eligibility). Absent means the legacy `reviewed`
+     * meaning applies: reviewed for backtest execution. When present,
+     * the effective eligibility is the more restrictive of this list
+     * and the explicit `eligibility` (else the legacy mapping) — see
+     * `resolveDatasetEligibility` in `@pfo/market-data` and
+     * `dataset-eligibility.ts`. A dataset permitted for display or
+     * analysis only is never eligible for a run. Populated by the
+     * licensed market-data platform from vendor terms; never inferred.
+     */
+    readonly permittedUses?: readonly DatasetPermittedUse[];
     readonly pointInTimeStatus: BacktestPointInTimeStatus;
     readonly pointInTimeLimitation?: string;
 }

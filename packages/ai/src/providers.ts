@@ -1,0 +1,553 @@
+import { createHash } from 'node:crypto';
+
+import type {
+    AiCompletionRequest,
+    AiCompletionResponse,
+    AiHealthStatus,
+    AiProvider,
+    AiProviderKind,
+} from './contracts.js';
+import { AiError } from './contracts.js';
+
+const CREDENTIAL_KEY_PATTERN =
+    /(api[_-]?key|apikey|secret|password|passwd|token|bearer|credential|private[_-]?key)/i;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Collect credential-like key paths anywhere in a config value. */
+export function findCredentialKeys(value: unknown, path = ''): readonly string[] {
+    if (isRecord(value)) {
+        const found: string[] = [];
+        for (const [key, child] of Object.entries(value)) {
+            const childPath = path === '' ? key : `${path}.${key}`;
+            if (CREDENTIAL_KEY_PATTERN.test(key)) {
+                found.push(childPath);
+            }
+            found.push(...findCredentialKeys(child, childPath));
+        }
+        return found;
+    }
+    if (Array.isArray(value)) {
+        return value.flatMap((child, index) =>
+            findCredentialKeys(child, `${path}[${String(index)}]`),
+        );
+    }
+    return [];
+}
+
+function requireCredentialFree(config: unknown, label: string): void {
+    const keys = findCredentialKeys(config);
+    if (keys.length > 0) {
+        throw new AiError(
+            'invalid-config',
+            `${label} must not contain credentials: credential-like key(s) ${keys.join(', ')}. ` +
+                'Provider credentials are not accepted by this layer; a live provider integration must obtain them through the platform secure credential flow.',
+        );
+    }
+}
+
+function validateHttpsEndpoint(value: unknown, label: string): string {
+    if (typeof value !== 'string' || value.length === 0) {
+        throw new AiError('invalid-config', `${label} must be a non-empty endpoint URL string.`);
+    }
+    let url: URL;
+    try {
+        url = new URL(value);
+    } catch {
+        throw new AiError('invalid-config', `${label} must be a valid URL, got '${value}'.`);
+    }
+    if (url.protocol !== 'https:') {
+        throw new AiError('invalid-config', `${label} must use https, got '${url.protocol}'.`);
+    }
+    return value;
+}
+
+function validateModelId(value: unknown, label: string): string {
+    if (typeof value !== 'string' || value.trim().length === 0) {
+        throw new AiError(
+            'invalid-config',
+            `${label} must be a non-empty model identifier string.`,
+        );
+    }
+    return value;
+}
+
+function validateCompletionRequest(request: AiCompletionRequest): void {
+    if (!isRecord(request)) {
+        throw new AiError('invalid-config', 'Completion request must be an object.');
+    }
+    if (typeof request.prompt !== 'string' || request.prompt.trim().length === 0) {
+        throw new AiError(
+            'invalid-config',
+            'Completion request prompt must be a non-empty string.',
+        );
+    }
+    if (
+        request.maxTokens !== undefined &&
+        (!Number.isInteger(request.maxTokens) || request.maxTokens <= 0)
+    ) {
+        throw new AiError(
+            'invalid-config',
+            'Completion request maxTokens must be a positive integer when supplied.',
+        );
+    }
+    if (
+        request.temperature !== undefined &&
+        (typeof request.temperature !== 'number' ||
+            request.temperature < 0 ||
+            request.temperature > 2)
+    ) {
+        throw new AiError(
+            'invalid-config',
+            'Completion request temperature must be a number between 0 and 2 when supplied.',
+        );
+    }
+}
+
+function notConfiguredHealth(
+    kind: AiProviderKind,
+    modelId: string,
+    detail: string,
+): AiHealthStatus {
+    return {
+        providerKind: kind,
+        modelId,
+        status: 'not-configured',
+        detail,
+        checkedAt: new Date().toISOString(),
+    };
+}
+
+function digest(text: string): string {
+    return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+/**
+ * Deterministic local provider. It performs no model call and no
+ * network access: it answers with a fixed, clearly labelled stub
+ * response so the rest of the system can be exercised end to end
+ * without any provider. Its output must never be mistaken for model
+ * output — the text says so, and `finishReason` is `stop` with zero
+ * tokens because nothing was generated.
+ */
+export function createLocalAiProvider(): AiProvider {
+    const modelId = 'pfo-local-stub';
+    const provider: AiProvider = {
+        kind: 'local',
+        modelId,
+        describe(): string {
+            return 'Local deterministic provider (model pfo-local-stub): no model call, no network access; answers with a labelled stub response only.';
+        },
+        complete(request: AiCompletionRequest, signal: AbortSignal): Promise<AiCompletionResponse> {
+            return Promise.resolve().then(() => {
+                validateCompletionRequest(request);
+                if (signal.aborted) {
+                    throw new AiError('provider-timeout', 'Completion was aborted before it started.', 'local');
+                }
+                return {
+                    text:
+                        'Local deterministic stub response (no model was called). ' +
+                        `Prompt digest ${digest(request.prompt).slice(0, 16)} was received; ` +
+                        'configure a real provider to obtain model output.',
+                    providerKind: 'local' as const,
+                    modelId,
+                    usage: { promptTokens: 0, completionTokens: 0 },
+                    finishReason: 'stop' as const,
+                    latencyMs: 0,
+                };
+            });
+        },
+        checkHealth(): Promise<AiHealthStatus> {
+            return Promise.resolve({
+                providerKind: 'local',
+                modelId,
+                status: 'healthy',
+                detail: 'Local deterministic provider is always available; it performs no model call.',
+                checkedAt: new Date().toISOString(),
+            });
+        },
+    };
+    return provider;
+}
+
+export interface BedrockAiProviderConfig {
+    readonly endpoint: string;
+    readonly region: string;
+    readonly modelId: string;
+}
+
+export interface ClaudeAiProviderConfig {
+    readonly endpoint: string;
+    readonly model: string;
+}
+
+export interface OpenAiCompatibleAiProviderConfig {
+    readonly endpoint: string;
+    readonly model: string;
+    readonly apiVersion?: string;
+}
+
+function parseRemoteConfig(
+    config: unknown,
+    kind: AiProviderKind,
+    fields: readonly string[],
+): Record<string, unknown> {
+    requireCredentialFree(config, `${kind} provider config`);
+    if (!isRecord(config)) {
+        throw new AiError('invalid-config', `${kind} provider config must be an object.`);
+    }
+    for (const key of Object.keys(config)) {
+        if (!fields.includes(key)) {
+            throw new AiError(
+                'invalid-config',
+                `${kind} provider config has unknown field '${key}'; unknown fields are rejected rather than ignored.`,
+            );
+        }
+    }
+    return config;
+}
+
+/**
+ * Config-only Amazon Bedrock adapter. It validates the config and
+ * holds it, but it is NOT connected: `complete()` answers
+ * `provider-unavailable` without any network attempt, and health
+ * reports `not-configured`. Wiring a live Bedrock integration —
+ * credentials via the platform secure credential flow, request
+ * signing, model invocation — is an owner decision this adapter
+ * does not take.
+ */
+export function createBedrockAiProvider(config: unknown): AiProvider {
+    const parsed = parseRemoteConfig(config, 'bedrock', ['endpoint', 'region', 'modelId']);
+    const endpoint = validateHttpsEndpoint(parsed['endpoint'], 'Bedrock endpoint');
+    const region = parsed['region'];
+    if (typeof region !== 'string' || region.trim().length === 0) {
+        throw new AiError(
+            'invalid-config',
+            'Bedrock provider config region must be a non-empty string.',
+        );
+    }
+    const modelId = validateModelId(parsed['modelId'], 'Bedrock modelId');
+    const detail = `Bedrock adapter is configuration-only (endpoint ${endpoint}, region ${region}, model ${modelId}); no live connection is wired.`;
+    const provider: AiProvider = {
+        kind: 'bedrock',
+        modelId,
+        describe(): string {
+            return `Amazon Bedrock adapter (model ${modelId}): ${detail}`;
+        },
+        complete(): Promise<AiCompletionResponse> {
+            return Promise.reject(
+                new AiError(
+                    'provider-unavailable',
+                    'Bedrock provider is not connected: this adapter is configuration-only and makes no network call. Live Bedrock wiring is an owner decision.',
+                    'bedrock',
+                ),
+            );
+        },
+        checkHealth(): Promise<AiHealthStatus> {
+            return Promise.resolve(notConfiguredHealth('bedrock', modelId, detail));
+        },
+    };
+    return provider;
+}
+
+/**
+ * Config-only Claude (Anthropic API) adapter. Same contract as the
+ * Bedrock adapter: validated config, no credential, no network
+ * attempt, `unavailable` on completion, `not-configured` on health.
+ */
+export function createClaudeAiProvider(config: unknown): AiProvider {
+    const parsed = parseRemoteConfig(config, 'claude', ['endpoint', 'model']);
+    const endpoint = validateHttpsEndpoint(parsed['endpoint'], 'Claude endpoint');
+    const modelId = validateModelId(parsed['model'], 'Claude model');
+    const detail = `Claude adapter is configuration-only (endpoint ${endpoint}, model ${modelId}); no live connection is wired.`;
+    const provider: AiProvider = {
+        kind: 'claude',
+        modelId,
+        describe(): string {
+            return `Claude adapter (model ${modelId}): ${detail}`;
+        },
+        complete(): Promise<AiCompletionResponse> {
+            return Promise.reject(
+                new AiError(
+                    'provider-unavailable',
+                    'Claude provider is not connected: this adapter is configuration-only and makes no network call. Live Claude wiring is an owner decision.',
+                    'claude',
+                ),
+            );
+        },
+        checkHealth(): Promise<AiHealthStatus> {
+            return Promise.resolve(notConfiguredHealth('claude', modelId, detail));
+        },
+    };
+    return provider;
+}
+
+/**
+ * Config-only adapter for any OpenAI-compatible hosted provider.
+ * Same contract: validated config, no credential, no network
+ * attempt. The endpoint must be HTTPS; the host is recorded in the
+ * description so the operator can audit which service would be
+ * contacted once a live integration is approved.
+ */
+export function createOpenAiCompatibleAiProvider(config: unknown): AiProvider {
+    const parsed = parseRemoteConfig(config, 'openai-compatible', [
+        'endpoint',
+        'model',
+        'apiVersion',
+    ]);
+    const endpoint = validateHttpsEndpoint(parsed['endpoint'], 'OpenAI-compatible endpoint');
+    const modelId = validateModelId(parsed['model'], 'OpenAI-compatible model');
+    const detail = `OpenAI-compatible adapter is configuration-only (endpoint ${endpoint}, model ${modelId}); no live connection is wired.`;
+    const provider: AiProvider = {
+        kind: 'openai-compatible',
+        modelId,
+        describe(): string {
+            return `OpenAI-compatible adapter (model ${modelId}): ${detail}`;
+        },
+        complete(): Promise<AiCompletionResponse> {
+            return Promise.reject(
+                new AiError(
+                    'provider-unavailable',
+                    'OpenAI-compatible provider is not connected: this adapter is configuration-only and makes no network call. Live wiring is an owner decision.',
+                    'openai-compatible',
+                ),
+            );
+        },
+        checkHealth(): Promise<AiHealthStatus> {
+            return Promise.resolve(notConfiguredHealth('openai-compatible', modelId, detail));
+        },
+    };
+    return provider;
+}
+
+export interface OllamaAiProviderConfig {
+    /** Loopback base URL only; defaults to http://127.0.0.1:11434. Remote hosts are refused. */
+    readonly baseUrl?: string;
+    readonly model: string;
+    /** Test seam; defaults to the global fetch. */
+    readonly fetchImpl?: typeof fetch;
+}
+
+function validateLoopbackBaseUrl(value: string): string {
+    let url: URL;
+    try {
+        url = new URL(value);
+    } catch {
+        throw new AiError('invalid-config', `Ollama baseUrl must be a valid URL, got '${value}'.`);
+    }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+        throw new AiError(
+            'invalid-config',
+            `Ollama baseUrl must use http or https, got '${url.protocol}'.`,
+        );
+    }
+    if (url.hostname !== 'localhost' && url.hostname !== '127.0.0.1' && url.hostname !== '::1') {
+        throw new AiError(
+            'invalid-config',
+            `Ollama baseUrl must be a loopback host (localhost, 127.0.0.1 or ::1), got '${url.hostname}'. Remote model servers are not permitted.`,
+        );
+    }
+    if (url.username !== '' || url.password !== '') {
+        throw new AiError('invalid-config', 'Ollama baseUrl must not contain credentials.');
+    }
+    return value.replace(/\/$/, '');
+}
+
+/**
+ * Ollama adapter against a local server only. This is the one
+ * provider in this package that performs a real model call, and it
+ * talks only to a loopback URL the operator runs. No credential is
+ * involved (Ollama local servers take none). When no server is
+ * present, or the model is absent, it fails closed with an
+ * `AiError` — it never invents a response. The caller supplies a
+ * timeout through the completion signal; this adapter additionally
+ * bounds each HTTP round-trip.
+ */
+export function createOllamaAiProvider(config: OllamaAiProviderConfig): AiProvider {
+    requireCredentialFree(config, 'Ollama provider config');
+    if (!isRecord(config)) {
+        throw new AiError('invalid-config', 'Ollama provider config must be an object.');
+    }
+    for (const key of Object.keys(config)) {
+        if (!['baseUrl', 'model', 'fetchImpl'].includes(key)) {
+            throw new AiError(
+                'invalid-config',
+                `Ollama provider config has unknown field '${key}'; unknown fields are rejected rather than ignored.`,
+            );
+        }
+    }
+    const baseUrl = validateLoopbackBaseUrl(config.baseUrl ?? 'http://127.0.0.1:11434');
+    const modelId = validateModelId(config.model, 'Ollama model');
+    const fetchImpl = config.fetchImpl ?? globalThis.fetch;
+    if (typeof fetchImpl !== 'function') {
+        throw new AiError('invalid-config', 'Ollama provider requires a fetch implementation.');
+    }
+
+    async function requestJson(
+        path: string,
+        init: RequestInit,
+        signal: AbortSignal,
+    ): Promise<unknown> {
+        let response: Response;
+        try {
+            response = await fetchImpl(`${baseUrl}${path}`, { ...init, signal });
+        } catch (error) {
+            if (signal.aborted) {
+                throw new AiError('provider-timeout', 'Ollama request was aborted.', 'ollama');
+            }
+            throw new AiError(
+                'provider-unavailable',
+                `Ollama server at ${baseUrl} could not be reached (${error instanceof Error ? error.message : 'unknown error'}). Is the local Ollama server running?`,
+                'ollama',
+            );
+        }
+        if (!response.ok) {
+            if (response.status === 404) {
+                throw new AiError(
+                    'provider-error',
+                    `Ollama server at ${baseUrl} answered 404 for ${path}; the model '${modelId}' may not be installed (run 'ollama pull ${modelId}').`,
+                    'ollama',
+                );
+            }
+            throw new AiError(
+                'provider-error',
+                `Ollama server at ${baseUrl} answered HTTP ${String(response.status)} for ${path}.`,
+                'ollama',
+            );
+        }
+        return response.json();
+    }
+
+    const provider: AiProvider = {
+        kind: 'ollama',
+        modelId,
+        describe(): string {
+            return `Ollama adapter (model ${modelId}, loopback server ${baseUrl}): the only provider in this layer that performs a real model call, against a local server only.`;
+        },
+        async complete(
+            request: AiCompletionRequest,
+            signal: AbortSignal,
+        ): Promise<AiCompletionResponse> {
+            validateCompletionRequest(request);
+            if (signal.aborted) {
+                throw new AiError(
+                    'provider-timeout',
+                    'Completion was aborted before it started.',
+                    'ollama',
+                );
+            }
+            const startedAt = Date.now();
+            const body: Record<string, unknown> = {
+                model: modelId,
+                prompt:
+                    request.systemPrompt !== undefined
+                        ? `${request.systemPrompt}\n\n${request.prompt}`
+                        : request.prompt,
+                stream: false,
+            };
+            if (request.temperature !== undefined) {
+                body['options'] = { temperature: request.temperature };
+            }
+            const parsed = await requestJson(
+                '/api/generate',
+                {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify(body),
+                },
+                signal,
+            );
+            if (!isRecord(parsed) || typeof parsed['response'] !== 'string') {
+                throw new AiError(
+                    'provider-error',
+                    'Ollama server returned a malformed completion response.',
+                    'ollama',
+                );
+            }
+            const evalCount = parsed['eval_count'];
+            const promptEvalCount = parsed['prompt_eval_count'];
+            return {
+                text: parsed['response'],
+                providerKind: 'ollama',
+                modelId,
+                finishReason: parsed['done'] === false ? 'length' : 'stop',
+                usage: {
+                    promptTokens: typeof promptEvalCount === 'number' ? promptEvalCount : 0,
+                    completionTokens: typeof evalCount === 'number' ? evalCount : 0,
+                },
+                latencyMs: Date.now() - startedAt,
+            };
+        },
+        async checkHealth(signal?: AbortSignal): Promise<AiHealthStatus> {
+            const startedAt = Date.now();
+            const controller = new AbortController();
+            const timeout = setTimeout(() => {
+                controller.abort();
+            }, 5000);
+            try {
+                const combined =
+                    signal === undefined
+                        ? controller.signal
+                        : AbortSignal.any([signal, controller.signal]);
+                const parsed = await requestJson('/api/tags', { method: 'GET' }, combined);
+                const models =
+                    isRecord(parsed) && Array.isArray(parsed['models']) ? parsed['models'] : [];
+                const installed = models.some(
+                    (entry) => isRecord(entry) && entry['name'] === modelId,
+                );
+                return {
+                    providerKind: 'ollama',
+                    modelId,
+                    status: installed ? 'healthy' : 'degraded',
+                    detail: installed
+                        ? `Ollama server at ${baseUrl} is reachable and model '${modelId}' is installed.`
+                        : `Ollama server at ${baseUrl} is reachable but model '${modelId}' is not installed (run 'ollama pull ${modelId}').`,
+                    checkedAt: new Date().toISOString(),
+                    latencyMs: Date.now() - startedAt,
+                };
+            } catch (error) {
+                return {
+                    providerKind: 'ollama',
+                    modelId,
+                    status: 'unavailable',
+                    detail:
+                        error instanceof AiError ? error.message : 'Ollama health check failed.',
+                    checkedAt: new Date().toISOString(),
+                    latencyMs: Date.now() - startedAt,
+                };
+            } finally {
+                clearTimeout(timeout);
+            }
+        },
+    };
+    return provider;
+}
+
+/** Create a provider of the named kind from its config. `local` takes no config. */
+export function createAiProvider(kind: AiProviderKind, config?: unknown): AiProvider {
+    switch (kind) {
+        case 'local':
+            if (config !== undefined) {
+                throw new AiError('invalid-config', 'Local provider takes no config.');
+            }
+            return createLocalAiProvider();
+        case 'bedrock':
+            return createBedrockAiProvider(config);
+        case 'claude':
+            return createClaudeAiProvider(config);
+        case 'openai-compatible':
+            return createOpenAiCompatibleAiProvider(config);
+        case 'ollama':
+            if (!isRecord(config)) {
+                throw new AiError(
+                    'invalid-config',
+                    'Ollama provider requires a config object with a model.',
+                );
+            }
+            return createOllamaAiProvider(config as unknown as OllamaAiProviderConfig);
+        default:
+            throw new AiError('invalid-config', `Unknown AI provider kind '${String(kind)}'.`);
+    }
+}

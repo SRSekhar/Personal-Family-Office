@@ -11,6 +11,7 @@
 export {};
 export { analyzeInvestmentLedger } from './InvestmentLedgerAnalysis.js';
 export type {
+    InvestmentCorporateAction,
     InvestmentLedgerAnalysisInput,
     InvestmentLedgerPosition,
     InvestmentValuationObservation,
@@ -79,6 +80,27 @@ export type {
 } from './FamilyWealthAnalysis.js';
 export { compareToBenchmark } from './BenchmarkComparison.js';
 export type { BenchmarkComparison, BenchmarkComparisonInput } from './BenchmarkComparison.js';
+
+export {
+    buildPortfolioSnapshot,
+    PORTFOLIO_SNAPSHOT_VERSION,
+    validatePortfolioSnapshot,
+} from './PortfolioSnapshot.js';
+export type {
+    PortfolioAllocation,
+    PortfolioAllocationRow,
+    PortfolioHistoryPoint,
+    PortfolioIncomeHistoryRow,
+    PortfolioInstitutionAllocation,
+    PortfolioPerformanceHistory,
+    PortfolioPerformanceHistoryRow,
+    PortfolioSnapshot,
+    PortfolioSnapshotCashInput,
+    PortfolioSnapshotInput,
+    PortfolioSnapshotInstrumentInput,
+    PortfolioSnapshotLiabilityInput,
+    PortfolioTransactionHistoryRow,
+} from './PortfolioSnapshot.js';
 
 export { analyzePortfolioPerformance } from './PortfolioPerformance.js';
 export type {

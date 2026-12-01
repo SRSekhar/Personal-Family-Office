@@ -90,6 +90,17 @@ describe('backtest run report', () => {
         // with their reasons instead of being invented.
         expect(html).toContain('Sharpe ratio');
         expect(html).toContain('Unavailable —');
+        // The new research metrics are rendered with hand-checked
+        // values: CAGR -65.81% (0.99 annualised over 3.42 days),
+        // win rate 0% (one closed losing trade), one closed trade
+        // with realised P&L of -10,000 paise.
+        expect(html).toContain('CAGR');
+        expect(html).toContain('Win rate');
+        expect(html).toContain('Closed trades');
+        expect(run.metrics.cagr).toBeCloseTo(-0.658, 3);
+        expect(run.metrics.winRate).toBe(0);
+        expect(run.metrics.tradeStatistics.closedTradeCount).toBe(1);
+        expect(run.metrics.tradeStatistics.totalRealizedMinorUnits).toBe(-10_000);
 
         const csv = backtestRunReportToCsv(run);
         const lines = csv.split('\r\n').filter(Boolean);
@@ -101,7 +112,11 @@ describe('backtest run report', () => {
         for (const line of lines.slice(1)) expect(parseCsvLine(line)).toHaveLength(28);
         const byType = (type) => lines.filter((line) => parseCsvLine(line)[0] === type);
         expect(byType('Summary')).toHaveLength(1);
-        expect(byType('Metric')).toHaveLength(8);
+        // 8 risk metrics + 5 proportions (CAGR, win rate, exposures,
+        // time in market) + 15 trade-statistic rows.
+        expect(byType('Metric')).toHaveLength(28);
+        expect(csv).toContain('CAGR');
+        expect(csv).toContain('Total realised P&L (paise)');
         expect(byType('Dataset')).toHaveLength(1);
         expect(byType('Decision')).toHaveLength(4);
         expect(byType('Order')).toHaveLength(2);

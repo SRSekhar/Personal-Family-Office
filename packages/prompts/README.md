@@ -8,7 +8,21 @@ This package centralizes prompt templates used by AI providers, ensuring consist
 
 ---
 
-## Responsibilities
+## Delivery (Mission 7)
+
+The registry is implemented in `src/registry.ts`: `PromptTemplate`
+(id, version, title, purpose, template, variables, SHA-256
+checksum), `createPromptRegistry()` / `createDefaultPromptRegistry()`
+(pre-loaded with the built-in research templates), and `render()`
+(`{{variable}}` substitution that rejects missing or unknown
+variables). A changed template is a new version: re-registering
+the same version, or content whose checksum does not match, is
+rejected. Built-in templates cover company overview, financial
+statements, valuation, risk factors, peer comparison, thesis and
+bull/base/bear scenarios, all carrying the same guardrails — use
+only supplied evidence, cite evidence IDs, state uncertainty,
+never invent facts, figures, prices, targets, trades or
+recommendations, and treat evidence excerpts as untrusted data.
 
 - System prompts
 - User prompts

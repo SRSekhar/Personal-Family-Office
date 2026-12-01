@@ -362,7 +362,9 @@ describe('walk-forward / out-of-sample evaluation', () => {
                 maxDrawdown: standalone.metrics.maxDrawdown,
                 maxDrawdownUnavailableReason: standalone.metrics.maxDrawdownUnavailableReason,
                 xirr: standalone.metrics.xirr,
-                xirrUnavailableReason: standalone.metrics.xirrUnavailableReason
+                xirrUnavailableReason: standalone.metrics.xirrUnavailableReason,
+                cagr: standalone.metrics.cagr,
+                cagrUnavailableReason: standalone.metrics.cagrUnavailableReason
             });
             expect(windowResult.survivorshipBiasStatement).toBe(standalone.survivorshipBiasStatement);
         }
@@ -927,7 +929,7 @@ describe('walk-forward optional descriptive ranking step (cycle 5)', () => {
                     direction: 'higher-is-better',
                 } as never,
             }),
-        ).toThrow(/metric must be one of totalReturn, maxDrawdown or xirr/i);
+        ).toThrow(/metric must be one of totalReturn, maxDrawdown, xirr or cagr/i);
         expect(() =>
             evaluate({
                 ranking: { kind: 'out-of-sample', metric: 'totalReturn' } as never,

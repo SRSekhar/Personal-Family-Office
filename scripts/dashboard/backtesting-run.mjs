@@ -11,16 +11,22 @@ import { createHash } from 'node:crypto';
  * the request (there is no universe/calendar store yet) and are validated
  * with the same validators the simulator's own entry point uses.
  *
- * The strategy is deliberately NOT caller-supplied code. The only
- * strategy this route offers is `explicit-orders`: the caller lists the
- * order intents for each decision time, the server derives the strategy
- * descriptor digests from the canonical JSON of those intents, and the
- * strategy callback returns exactly those intents for its decision time.
- * A request that supplies its own `strategy` inside `configuration` is
- * rejected, so two different strategy descriptions can never disagree
- * about what ran. Runs are deterministic: the run ID is the run
- * configuration ID (`runSimulation()` sets `runId` from it) and no run
- * result is persisted — the result is returned once in the response.
+ * The strategy is deliberately NOT caller-supplied code. The caller
+ * supplies exactly one of two deterministic strategy sources:
+ * `orders` (the `explicit-orders` strategy: the caller lists the
+ * order intents for each decision time, the server derives the
+ * strategy descriptor digests from the canonical JSON of those
+ * intents, and the strategy callback returns exactly those intents
+ * for its decision time) or `strategyDefinition` (a validated
+ * strategy definition compiled by the backtesting package; rules
+ * read only the decision-time projected view and the settled
+ * portfolio snapshot). A request that supplies its own `strategy`
+ * inside `configuration` is rejected, so two different strategy
+ * descriptions can never disagree about what ran. Runs are
+ * deterministic: the run ID is the run configuration ID
+ * (`runSimulation()` sets `runId` from it) and no run result is
+ * persisted by this module — the server stores it when a run
+ * workspace is configured (see `serve.mjs`).
  *
  * Loopback-only and no-auth: this module performs no authentication.
  * The dashboard server only accepts these requests from the local
@@ -35,15 +41,22 @@ export const MAX_BACKTEST_RUN_DATASETS = 100;
 export const MAX_BACKTEST_RUN_DECISION_TIMES = 1000;
 export const MAX_BACKTEST_RUN_ORDERS = 10000;
 
-const RUN_REQUEST_KEYS = [
+// The caller supplies exactly one way to decide orders: either
+// `orders` (an explicit per-decision order script) or
+// `strategyDefinition` (a validated strategy definition compiled to
+// a SimulationStrategy). Both at once, or neither, is rejected.
+// Eligibility stays enforced by runSimulation: a dataset whose
+// licence does not permit backtesting is refused before any window
+// runs, whether the orders are explicit or strategy-derived.
+const BASE_REQUEST_KEYS = [
     'configuration',
     'universe',
     'calendar',
     'datasetSelections',
     'decisionTimes',
-    'orders',
     'executionAssumptions',
 ];
+const STRATEGY_REQUEST_KEYS = ['orders', 'strategyDefinition'];
 const CONFIGURATION_KEYS = [
     'id',
     'startAt',
@@ -254,16 +267,22 @@ function validateExecutionAssumptions(value, configuration) {
  *   only — no browser-supplied filesystem path is ever accepted.
  * @returns the `SimulationRunInput` for `runSimulation()`.
  * @throws an `Error` with a `statusCode` (400, or 404 when a referenced
- *   dataset version was not found). Nothing is persisted.
+ *   dataset version was not found). Nothing is persisted by this module.
  */
 export async function buildBacktestRunInput(body, loadDataset) {
     requirePlainObject(body, 'Run request');
-    requireExactKeys(body, RUN_REQUEST_KEYS, 'Run request');
+    const strategyKeys = STRATEGY_REQUEST_KEYS.filter((key) => Object.hasOwn(body, key));
+    if (strategyKeys.length !== 1) {
+        fail(
+            'Run request must contain exactly one of orders or strategyDefinition: the explicit order script or a validated strategy definition.',
+        );
+    }
+    requireExactKeys(body, [...BASE_REQUEST_KEYS, strategyKeys[0]], 'Run request');
 
     const configuration = requirePlainObject(body.configuration, 'configuration');
     if (Object.hasOwn(configuration, 'strategy')) {
         fail(
-            'configuration.strategy must not be supplied: the server derives the explicit-orders strategy descriptor from the orders in this request, so a caller-supplied descriptor could disagree with what ran.',
+            'configuration.strategy must not be supplied: the server derives the strategy descriptor from the orders or strategy definition in this request, so a caller-supplied descriptor could disagree with what ran.',
         );
     }
     requireExactKeys(configuration, CONFIGURATION_KEYS, 'configuration');
@@ -308,39 +327,53 @@ export async function buildBacktestRunInput(body, loadDataset) {
         datasets.push(dataset);
     }
     const knownInstrumentIds = new Set(datasets.map((dataset) => dataset.instrument.instrumentId));
-    const ordersByDecision = validateOrders(body.orders, decisionTimes, knownInstrumentIds);
     const executionAssumptions = validateExecutionAssumptions(
         body.executionAssumptions,
         configuration,
     );
 
-    // The strategy descriptor is derived from the orders themselves, so
-    // the digest in the run result always describes exactly what ran.
-    const implementationDigest = sha256Hex(
-        canonicalJson({
-            id: EXPLICIT_ORDERS_STRATEGY_ID,
-            version: EXPLICIT_ORDERS_STRATEGY_VERSION,
-            orders: ordersByDecision,
-        }),
-    );
-    const parametersDigest = sha256Hex(canonicalJson(ordersByDecision));
-    const strategyDescriptor = {
-        id: EXPLICIT_ORDERS_STRATEGY_ID,
-        version: EXPLICIT_ORDERS_STRATEGY_VERSION,
-        implementationDigest,
-        parametersDigest,
-        supportedIntervals: ['1d'],
-    };
-    const strategy = {
-        ...strategyDescriptor,
-        evaluate: (view) => [...(ordersByDecision[view.decisionAt] ?? [])],
-    };
-    const fullConfiguration = { ...configuration, strategy: strategyDescriptor };
-
     // Validators and the simulator itself are loaded from the built
     // package output on demand, matching serve.mjs: importing this
     // module must not require a build to exist.
     const backtesting = await import('../../packages/backtesting/dist/index.js');
+
+    let strategy;
+    let strategyDescriptor;
+    if (Object.hasOwn(body, 'strategyDefinition')) {
+        // A validated definition is compiled, never executed as
+        // caller code: the compiled strategy reads only the projected
+        // decision-time view and the settled portfolio snapshot.
+        const definition = backtesting.validateStrategyDefinition(body.strategyDefinition);
+        const compiled = backtesting.compileStrategyDefinition(definition);
+        strategyDescriptor = backtesting.strategyDescriptorForDefinition(definition);
+        strategy = compiled;
+    } else {
+        const ordersByDecision = validateOrders(body.orders, decisionTimes, knownInstrumentIds);
+        // The strategy descriptor is derived from the orders
+        // themselves, so the digest in the run result always
+        // describes exactly what ran.
+        const implementationDigest = sha256Hex(
+            canonicalJson({
+                id: EXPLICIT_ORDERS_STRATEGY_ID,
+                version: EXPLICIT_ORDERS_STRATEGY_VERSION,
+                orders: ordersByDecision,
+            }),
+        );
+        const parametersDigest = sha256Hex(canonicalJson(ordersByDecision));
+        strategyDescriptor = {
+            id: EXPLICIT_ORDERS_STRATEGY_ID,
+            version: EXPLICIT_ORDERS_STRATEGY_VERSION,
+            implementationDigest,
+            parametersDigest,
+            supportedIntervals: ['1d'],
+        };
+        strategy = {
+            ...strategyDescriptor,
+            evaluate: (view) => [...(ordersByDecision[view.decisionAt] ?? [])],
+        };
+    }
+    const fullConfiguration = { ...configuration, strategy: strategyDescriptor };
+
     backtesting.validateBacktestUniverse(universe);
     backtesting.validateBacktestTradingCalendar(calendar);
     const context = { datasets, universe, calendar };

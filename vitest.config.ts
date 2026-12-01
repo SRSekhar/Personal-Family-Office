@@ -20,6 +20,8 @@ export default defineConfig({
             },
             'scripts/dashboard',
             'scripts/maintenance',
+            'tests/product-acceptance',
+            'scripts/ops',
         ],
     },
 });

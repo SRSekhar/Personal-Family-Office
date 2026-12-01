@@ -13,7 +13,8 @@
     { "path": "../calculators" },
     { "path": "../models" },
     { "path": "../market-data" },
-    { "path": "../reports" }
+    { "path": "../reports" },
+    { "path": "../accounts" }
   ],
   "include": ["src/**/*.ts"],
   "exclude": ["dist", "node_modules"]

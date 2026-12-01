@@ -27,7 +27,33 @@ export interface InvestmentLedgerAnalysisInput {
     readonly transactions: readonly InvestmentTransaction[];
     readonly valuations: readonly InvestmentValuationObservation[];
     readonly asOfDate: Date;
+    /** Splits and bonuses applied to open lots, in timeline order. */
+    readonly corporateActions?: readonly InvestmentCorporateAction[];
 }
+
+/**
+ * A corporate action that changes the quantity of a held instrument.
+ *
+ * `ratio` is the new (split) or additional (bonus) quantity per 1 unit
+ * held, and must be positive. A split scales every open lot — quantity
+ * × ratio, unit cost ÷ ratio — so the cost basis is preserved exactly.
+ * A bonus adds a zero-cost lot for the additional quantity. Actions
+ * dated after the as-of date, and actions on a position that has
+ * already been exited, are no-ops; an action never creates a position.
+ *
+ * Ordering with same-day transactions is deterministic: events sort by
+ * (date, recordedAt), transactions before actions, then input order.
+ */
+export interface InvestmentCorporateAction {
+    readonly instrumentId: string;
+    readonly kind: 'split' | 'bonus';
+    readonly ratio: number;
+    readonly date: Date;
+    readonly recordedAt: Date;
+}
+
+/** Runtime set for the fail-closed kind check on untrusted input. */
+const CORPORATE_ACTION_KINDS: ReadonlySet<string> = new Set(['split', 'bonus']);
 
 export interface InvestmentLedgerPosition {
     readonly accountId: string;
@@ -53,7 +79,7 @@ export interface InvestmentLedgerPosition {
 
 interface CostLot {
     remainingQuantity: number;
-    readonly unitCost: number;
+    unitCost: number;
 }
 
 interface MutablePosition {
@@ -80,7 +106,8 @@ export function analyzeInvestmentLedger({
     instruments,
     transactions,
     valuations,
-    asOfDate
+    asOfDate,
+    corporateActions = []
 }: InvestmentLedgerAnalysisInput): InvestmentLedgerPosition[] {
     if (!(asOfDate instanceof Date) || !Number.isFinite(asOfDate.getTime())) {
         throw new RangeError('Investment ledger analysis requires a valid as-of date.');
@@ -93,14 +120,63 @@ export function analyzeInvestmentLedger({
     const instrumentById = new Map(instruments.map((item) => [item.id.toString(), item] as const));
     const positions = new Map<string, MutablePosition>();
 
-    const orderedTransactions = transactions
-        .map((transaction, index) => ({ transaction, index }))
-        .sort((left, right) =>
-            left.transaction.date.getTime() - right.transaction.date.getTime()
-            || left.index - right.index
-        );
+    for (const [index, action] of corporateActions.entries()) {
+        if (!instrumentById.has(action.instrumentId)) {
+            throw new RangeError(
+                `Corporate action ${String(index)} references unknown instrument "${action.instrumentId}".`,
+            );
+        }
+        if (!CORPORATE_ACTION_KINDS.has(action.kind)) {
+            throw new RangeError(
+                `Corporate action ${String(index)} kind must be 'split' or 'bonus'.`,
+            );
+        }
+        if (typeof action.ratio !== 'number' || !Number.isFinite(action.ratio) || action.ratio <= 0) {
+            throw new RangeError(
+                `Corporate action ${String(index)} ratio must be a positive finite number.`,
+            );
+        }
+        if (!(action.date instanceof Date) || !Number.isFinite(action.date.getTime())
+            || !(action.recordedAt instanceof Date) || !Number.isFinite(action.recordedAt.getTime())) {
+            throw new RangeError(`Corporate action ${String(index)} dates must be valid.`);
+        }
+    }
 
-    for (const { transaction } of orderedTransactions) {
+    type LedgerEvent =
+        | { readonly kind: 'transaction'; readonly date: Date; readonly recordedAt: Date; readonly order: number; readonly index: number; readonly transaction: InvestmentTransaction }
+        | { readonly kind: 'action'; readonly date: Date; readonly recordedAt: Date; readonly order: number; readonly index: number; readonly action: InvestmentCorporateAction };
+
+    const events: LedgerEvent[] = [
+        ...transactions.map((transaction, index) => ({
+            kind: 'transaction' as const,
+            date: transaction.date,
+            recordedAt: transaction.recordedAt,
+            order: 0,
+            index,
+            transaction
+        })),
+        ...corporateActions.map((action, index) => ({
+            kind: 'action' as const,
+            date: action.date,
+            recordedAt: action.recordedAt,
+            order: 1,
+            index,
+            action
+        }))
+    ];
+    events.sort((left, right) =>
+        left.date.getTime() - right.date.getTime()
+        || left.recordedAt.getTime() - right.recordedAt.getTime()
+        || left.order - right.order
+        || left.index - right.index
+    );
+
+    for (const event of events) {
+        if (event.kind === 'action') {
+            applyCorporateAction(event.action, positions, asOfDate);
+            continue;
+        }
+        const { transaction } = event;
         if (!(transaction.date instanceof Date) || !Number.isFinite(transaction.date.getTime())
             || !(transaction.recordedAt instanceof Date) || !Number.isFinite(transaction.recordedAt.getTime())) {
             throw new RangeError('Investment transaction dates must be valid.');
@@ -177,6 +253,39 @@ export function analyzeInvestmentLedger({
             left.instrumentName.localeCompare(right.instrumentName)
             || left.accountId.localeCompare(right.accountId)
         );
+}
+
+/**
+ * Applies one corporate action to every open position in the instrument.
+ * An action dated after the as-of date, or on a position with no open
+ * quantity, is a no-op and never creates a position.
+ */
+function applyCorporateAction(
+    action: InvestmentCorporateAction,
+    positions: ReadonlyMap<string, MutablePosition>,
+    asOfDate: Date
+): void {
+    if (action.date.getTime() > asOfDate.getTime()
+        || action.recordedAt.getTime() > asOfDate.getTime()) {
+        return;
+    }
+    for (const position of positions.values()) {
+        if (position.instrument.id.toString() !== action.instrumentId) {
+            continue;
+        }
+        const openQuantity = position.lots.reduce((total, lot) => total + lot.remainingQuantity, 0);
+        if (openQuantity <= QUANTITY_TOLERANCE) {
+            continue;
+        }
+        if (action.kind === 'split') {
+            for (const lot of position.lots) {
+                lot.remainingQuantity *= action.ratio;
+                lot.unitCost /= action.ratio;
+            }
+        } else {
+            position.lots.push({ remainingQuantity: openQuantity * action.ratio, unitCost: 0 });
+        }
+    }
 }
 
 function selectLatestValuations(

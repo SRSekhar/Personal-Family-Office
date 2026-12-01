@@ -1,0 +1,96 @@
+/**
+ * Append-only audit logging for security-relevant dashboard events.
+ *
+ * Events are one JSON object per line: `{ ts, event, requestId?,
+ * ...detail }`. The audit trail answers "who did what, when" for
+ * the events that change security or financial state — logins,
+ * logouts, authorization failures, workspace saves, and backup /
+ * restore operations — without recording the data itself.
+ *
+ * Privacy rules, pinned by tests:
+ * - Never record tokens, session ids, request bodies, or financial
+ *   payloads. Detail carries only identifiers an operator needs to
+ *   trace an event (backup id, schema version, record counts).
+ * - The sink is chosen by the operator, never by the application:
+ *   when `PFO_AUDIT_LOG_PATH` is set, events append to that file
+ *   (parent directory 0700, file 0600 on non-Windows platforms);
+ *   otherwise events go through the structured server logger with
+ *   `audit: true` so they stay visible in the server log.
+ * - A failed audit write never fails the request it audits: the
+ *   failure is reported once to the server logger and the request
+ *   continues. Losing an audit line is bad; failing a legitimate
+ *   save because the audit sink is full is worse.
+ */
+
+import { appendFileSync, mkdirSync, chmodSync } from 'node:fs';
+import { dirname } from 'node:path';
+import process from 'node:process';
+
+export const AUDIT_EVENTS = Object.freeze({
+    LOGIN_SUCCESS: 'auth.login.success',
+    LOGIN_FAILURE: 'auth.login.failure',
+    LOGOUT: 'auth.logout',
+    UNAUTHORIZED: 'auth.unauthorized',
+    WORKSPACE_SAVE: 'workspace.save',
+    WORKSPACE_BACKUP: 'workspace.backup',
+    BACKTEST_BACKUP: 'backtest.backup',
+    BACKTEST_RESTORE: 'backtest.restore',
+});
+
+/**
+ * Create an audit logger. `output` is the fallback structured-log
+ * writer (a server logger); `filePath` selects the file sink;
+ * `now` is injectable for tests.
+ */
+export function createAuditLogger({
+    output = null,
+    filePath = null,
+    now = () => new Date().toISOString(),
+} = {}) {
+    let fileReady = false;
+    if (typeof filePath === 'string' && filePath.trim() !== '') {
+        try {
+            mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
+            appendFileSync(filePath, '', { mode: 0o600 });
+            if (process.platform !== 'win32') chmodSync(filePath, 0o600);
+            fileReady = true;
+        } catch {
+            fileReady = false;
+        }
+    }
+
+    function record(event, detail = {}, requestId = null) {
+        const line =
+            JSON.stringify({
+                ts: now(),
+                event,
+                ...(requestId ? { requestId } : {}),
+                ...detail,
+            }) + '\n';
+        if (fileReady) {
+            try {
+                appendFileSync(filePath, line);
+                return;
+            } catch {
+                // Fall through to the logger: the event must not be
+                // silently dropped when the file sink fails.
+            }
+        }
+        if (output && typeof output.info === 'function') {
+            output.info('audit.event', {
+                audit: true,
+                event,
+                ...(requestId ? { requestId } : {}),
+                ...detail,
+            });
+        }
+    }
+
+    return { record, fileReady };
+}
+
+/** Resolve the audit file sink from the environment. Empty means "log only". */
+export function resolveAuditLogPath(env = process.env) {
+    const value = env?.['PFO_AUDIT_LOG_PATH'];
+    return typeof value === 'string' && value.trim() !== '' ? value.trim() : null;
+}
