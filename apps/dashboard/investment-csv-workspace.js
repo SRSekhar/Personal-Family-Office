@@ -3,6 +3,7 @@ import {
     exportInvestmentCsvErrorReport, previewInvestmentCsvImport
 } from './investment-csv.js';
 import { validateInvestmentAllocationCollections } from './investment-allocation.js';
+import { createImportEvent, recordImportEvent } from './import-history.js';
 
 const MAX_INVESTMENT_CSV_BYTES = 10 * 1024 * 1024;
 const STORAGE_KEYS = {
@@ -127,6 +128,16 @@ function commitPreview() {
     }
     window.dispatchEvent(new Event('pfo:investment-updated'));
     window.dispatchEvent(new Event('pfo:workspace-updated'));
+    try {
+        recordImportEvent(localStorage, createImportEvent({
+            kind: 'investment-csv',
+            label: 'Investment CSV import',
+            status: 'success',
+            detail: 'Committed collections: ' + Object.keys(pendingPreview.imported).join(', ') + '.'
+        }));
+    } catch {
+        /* import history is best-effort; the import itself already reported success */
+    }
     clearPreview('Import committed. All selected collections passed validation and were saved.');
 }
 async function previewFiles(files) {
@@ -197,7 +208,19 @@ function initialize() {
     });
     $('#investment-csv-confirm').addEventListener('click', () => {
         try { commitPreview(); }
-        catch (error) { $('#investment-csv-status').textContent = error.message; }
+        catch (error) {
+            $('#investment-csv-status').textContent = error.message;
+            try {
+                recordImportEvent(localStorage, createImportEvent({
+                    kind: 'investment-csv',
+                    label: 'Investment CSV import',
+                    status: 'failed',
+                    detail: String(error instanceof Error ? error.message : 'Investment CSV import failed.').slice(0, 500)
+                }));
+            } catch {
+                /* import history is best-effort; the failure is already shown */
+            }
+        }
     });
     $('#investment-csv-cancel').addEventListener('click', () => clearPreview('Import preview cancelled. No data was changed.'));
     window.addEventListener('pfo:workspace-updated', () => {

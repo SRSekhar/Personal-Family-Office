@@ -325,14 +325,14 @@ use it as an excuse to weaken it:
 
 ## 9. Open decisions for the owner
 
-| #   | Decision                                                                                                                       | Why the owner decides it                                                                                                                                                                                                                                                                                       |
-| --- | ------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| D-1 | Is the operator-token gate (§6) the accepted authentication for the local dashboard, enabled by default-off opt-in?            | It is the only auth mechanism in the code. If the owner wants it on by default, that is a behaviour change for every operator start.                                                                                                                                                                           |
-| D-2 | Should the browser UI work while the gate is on — i.e. build option B (session cookie + login form)?                           | **Implemented in cycle 5 (§6A)** as an opt-in capability that only activates when the gate is enabled: the login form takes the operator token itself (no separate password), sessions are 30-minute, in-memory, HttpOnly `SameSite=Strict` cookies. Static files stay ungated by design (§5). D-1 still open. |
-| D-3 | Is client-certificate (mTLS) authentication wanted for API clients?                                                            | Only relevant if strong non-browser client identity is needed; heavy operational cost.                                                                                                                                                                                                                         |
-| D-4 | Should OS-user / reverse-proxy authentication be supported for API-only use?                                                   | Ties the dashboard to a deployment shape; incompatible with the browser UI as built.                                                                                                                                                                                                                           |
-| D-5 | Token lifecycle: who generates/rotates the token, how often, and where is it kept (operator-managed file, OS keychain, other)? | The dashboard deliberately does not manage the token; the operator's storage choice is a security decision.                                                                                                                                                                                                    |
-| D-6 | Is any non-loopback access ever acceptable (LAN, tunnel, hosted), and under what auth + TLS conditions?                        | Default answer is no. Any yes needs a separate design and review; the gate alone never justifies it.                                                                                                                                                                                                           |
+| #   | Decision                                                                                                                       | Why the owner decides it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| --- | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| D-1 | Is the operator-token gate (§6) the accepted authentication for the local dashboard, enabled by default-off opt-in?            | It is the only auth mechanism in the code. If the owner wants it on by default, that is a behaviour change for every operator start. **Mission 6 (2026-11-30): still open — nothing in Mission 6 changes the default. The gate stays off by default and the Settings & data view in the dashboard states that D-1 is pending owner approval.**                                                                                                                                                                     |
+| D-2 | Should the browser UI work while the gate is on — i.e. build option B (session cookie + login form)?                           | **Implemented in cycle 5 (§6A)** as an opt-in capability that only activates when the gate is enabled: the login form takes the operator token itself (no separate password), sessions are 30-minute, in-memory, HttpOnly `SameSite=Strict` cookies. Static files stay ungated by design (§5). D-1 still open.                                                                                                                                                                                                     |
+| D-3 | Is client-certificate (mTLS) authentication wanted for API clients?                                                            | Only relevant if strong non-browser client identity is needed; heavy operational cost. **Mission 6 (2026-11-30): deferred, with the secure default of not building it.** The dashboard has only one client (the local browser UI) and one operator; mTLS would add certificate issuance, distribution, renewal and revocation for no current threat-model gain, and the server would need TLS termination it does not have. Revisit only if the dashboard ever needs non-browser API clients with strong identity. |
+| D-4 | Should OS-user / reverse-proxy authentication be supported for API-only use?                                                   | Ties the dashboard to a deployment shape; incompatible with the browser UI as built. **Mission 6 (2026-11-30): deferred, with the secure default of not building it.** Unix-socket peer credentials do not work for browser fetch, and a reverse proxy adds a deployment component the operator must run and secure. Attractive for API-only use only; the browser UI is the supported client.                                                                                                                     |
+| D-5 | Token lifecycle: who generates/rotates the token, how often, and where is it kept (operator-managed file, OS keychain, other)? | The dashboard deliberately does not manage the token; the operator's storage choice is a security decision. **Mission 6 (2026-11-30): settled as operator-managed by design, with a documented rotation procedure (see §9A).** The dashboard never generates, stores or rotates the token; rotation is a server restart with a new token, which ends all browser sessions immediately because sessions live only in server memory.                                                                                 |
+| D-6 | Is any non-loopback access ever acceptable (LAN, tunnel, hosted), and under what auth + TLS conditions?                        | Default answer is no. Any yes needs a separate design and review; the gate alone never justifies it. **Mission 6 (2026-11-30): default no, enforced in code.** The server binds `127.0.0.1` only (`scripts/dashboard/serve.mjs`, `server.listen(port, '127.0.0.1', …)`), and every API request is checked against a loopback-only host and a same-origin loopback origin. There is no host configuration to set wrong.                                                                                             |
 
 Until D-1 is approved, the gate stays off by default and the
 dashboard's stated boundary remains loopback-only with no login.
@@ -340,6 +340,38 @@ D-2 was built in cycle 5 as the mission-directed next step, but as an
 opt-in capability only: with the gate off there is no login form and
 no session, so building it changes nothing about the default
 behaviour and does not settle D-1.
+
+## 9A. Mission 6 secure defaults (2026-11-30)
+
+Mission 6 did not ask the owner to decide D-1 or D-6, and did not
+build the deferred mechanisms. What it did settle, using secure
+defaults where possible:
+
+- **D-1 stays open.** The gate remains off by default. The dashboard
+  now says so in the Settings & data view, next to the live gate and
+  session state, instead of leaving the decision visible only in
+  this document.
+- **D-3 and D-4 are deferred, not built.** No mTLS, no OS-user or
+  reverse-proxy authentication. The reasons in the table above are
+  the decision record; either can be reopened if a non-browser API
+  client with strong identity is ever needed.
+- **D-5 rotation procedure.** To rotate the operator token: stop the
+  server, set a new `PFO_DASHBOARD_OPERATOR_TOKEN` (at least 32
+  characters, no whitespace — generate one with, for example,
+  `openssl rand -hex 32`), and start the server again. Restarting
+  ends all browser sessions immediately, because sessions live only
+  in server memory and there is no refresh endpoint. Keep the token
+  in an operator-managed file or OS keychain — never in the
+  repository, never in a URL, and never in browser storage. The
+  dashboard never sees the token except as the one-time JSON body of
+  `POST /api/v1/auth/login`, and the login form clears the field
+  immediately after submitting.
+- **D-6 default no, enforced in code.** The loopback-only bind is
+  hardcoded, not configurable, and the host/origin checks reject
+  anything that is not loopback. A static test asserts the
+  production bind (`apps/dashboard/tests/mission6-views.test.js`
+  checks `serve.mjs` binds `127.0.0.1` and rejects non-loopback
+  hosts and origins).
 
 ## 10. Tests
 
