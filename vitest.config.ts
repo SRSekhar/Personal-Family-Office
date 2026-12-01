@@ -1,5 +1,7 @@
 import { defineConfig } from 'vitest/config';
 
+import { workspaceAliases } from './vitest.workspace-alias.js';
+
 // NOTE: workspace projects do not inherit `resolve.alias` (or `test.alias`)
 // from this file — each project runs its own Vite server — so the `@pfo/*`
 // source alias lives in `vitest.workspace-alias.ts` and is imported by each
@@ -13,6 +15,15 @@ export default defineConfig({
             'packages/*',
             'apps/cli',
             {
+                // The dashboard-app project has no own vitest.config.ts,
+                // so the alias lives here: without it, the dashboard
+                // tests' bare `@pfo/*` imports resolve through Node and
+                // fail with ERR_MODULE_NOT_FOUND on a fresh checkout
+                // (nothing declares them, so pnpm creates no
+                // `node_modules/@pfo/*` links — CI run 46648928300).
+                resolve: {
+                    alias: workspaceAliases,
+                },
                 test: {
                     name: 'dashboard-app',
                     include: ['apps/dashboard/**/*.test.js'],

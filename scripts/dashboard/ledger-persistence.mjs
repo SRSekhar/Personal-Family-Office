@@ -32,7 +32,15 @@
  * reason at commit time, exactly like a gate rejection.
  */
 
-import { Identifier } from '@pfo/core';
+// The built `@pfo/core` Identifier, imported by relative dist path —
+// the same pattern the server uses for `@pfo/backtesting` and
+// `@pfo/models` (see serve.mjs). A bare `@pfo/core` specifier does NOT
+// resolve here: nothing declares it as a dependency, so a fresh
+// `pnpm install` creates no `node_modules/@pfo/core` link and both the
+// real server (plain node) and these tests fail with
+// ERR_MODULE_NOT_FOUND (CI run 46648928300). The dist is built before
+// tests run (`pnpm test` builds first), so this is never stale here.
+import { Identifier } from '../../packages/core/dist/index.js';
 
 const WORKSPACE_SOURCE_NAME = 'pfo-os-workspace';
 
