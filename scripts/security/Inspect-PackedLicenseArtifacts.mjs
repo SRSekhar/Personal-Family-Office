@@ -17,7 +17,10 @@ import process from 'node:process';
 // check is deliberately fail-closed and does not derive versions from the
 // lockfile (a flagged package disappearing silently would weaken it).
 const packages = [
-    ['glob', '14.0.3'],
+    // glob tracks the version resolved by rimraf: 14.0.7 was picked up
+    // by the 2026-12-01 bump past GHSA-qxr8-q827-836c (CVE-2026-137196,
+    // fixed in 14.0.6), which moved the lockfile off 14.0.3.
+    ['glob', '14.0.7'],
     ['lru-cache', '11.5.3'],
     ['minimatch', '11.0.9'],
     ['minipass', '7.1.3'],
