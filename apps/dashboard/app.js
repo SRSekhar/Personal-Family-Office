@@ -32,6 +32,7 @@ import { createFireScenarioReport, renderFireScenarioReportHtml } from './report
 import { calculateRequiredFireContribution } from './calculators-runtime/RequiredFireContribution.js';
 import { calculateGoalProgress } from './calculators-runtime/GoalProgress.js';
 import { initializeCashFlowTracker } from './cashflow.js';
+import { createImportEvent, recordImportEvent } from './import-history.js';
 import { initializeTaxEstimator } from './tax-estimator.js';
 import { initializeLoanAmortizationCalculator } from './loan-amortization.js';
 import { initializeInvestmentPerformanceCalculator } from './investment-performance.js';
@@ -1813,6 +1814,21 @@ function exportData() {
         : 'Sample financial records exported to this device.');
 }
 
+function recordDashboardImport(kind, fileName, succeeded, detail) {
+    // Import history is best-effort metadata: a failure to record it
+    // must never change the outcome the operator was already shown.
+    try {
+        recordImportEvent(localStorage, createImportEvent({
+            kind,
+            label: fileName,
+            status: succeeded ? 'success' : 'failed',
+            detail: String(detail ?? '').slice(0, 500)
+        }));
+    } catch {
+        /* the import itself already reported its outcome */
+    }
+}
+
 function importCsvData(file) {
     if (!isPrivateWorkspaceAllowed(window.location.hostname)) {
         showLocalWorkspaceRequired();
@@ -1824,6 +1840,7 @@ function importCsvData(file) {
     const maximumBackupBytes = 10 * 1024 * 1024;
     if (file.size > maximumBackupBytes) {
         showToast('Backup file exceeds the 10 MiB limit. No records were imported.');
+        recordDashboardImport('records-csv', file.name, false, 'File exceeds the 10 MiB limit.');
         $('#import-file').value = '';
         return;
     }
@@ -1845,15 +1862,18 @@ function importCsvData(file) {
                 records = parsedRecords;
                 render();
                 showToast(`Imported ${records.length} financial records from CSV. Saved goals, cash flow, budgets, and historical snapshots were preserved.`);
+                recordDashboardImport('records-csv', file.name, true, `Imported ${records.length} financial records from CSV.`);
             }
         } catch (error) {
             showToast(error instanceof Error ? error.message : 'Could not import this CSV.');
+            recordDashboardImport('records-csv', file.name, false, error instanceof Error ? error.message : 'Could not import this CSV.');
         } finally {
             $('#import-csv-file').value = '';
         }
     });
     reader.addEventListener('error', () => {
         showToast('Could not read the selected CSV file.');
+        recordDashboardImport('records-csv', file.name, false, 'Could not read the selected CSV file.');
         $('#import-csv-file').value = '';
     });
     reader.readAsText(file);
@@ -2793,6 +2813,7 @@ function importData(file, options = {}) {
                     + ' goals, ' + backup.cashFlowEntries.length + ' cash-flow transactions, ' + backup.budgets.length + ' budgets'
                     + (backup.includesHistoricalSnapshots ? ', ' + backup.historicalSnapshots.length + ' historical snapshots' : '')
                     + (backup.includesInvestmentLedger ? ', ' + backup.investmentAccounts.length + ' investment accounts, ' + backup.investmentInstruments.length + ' instruments, ' + backup.investmentTransactions.length + ' investment transactions, and ' + backup.investmentValuations.length + ' valuations.' : '. Investment ledger data was preserved because this older backup did not include it.'));
+                recordDashboardImport('workspace-backup', file.name, true, 'Restored full workspace: ' + records.length + ' records, ' + savedGoals.length + ' goals.');
                 return;
             }
 
@@ -2831,14 +2852,17 @@ function importData(file, options = {}) {
             showToast(backup.includesGoals
                 ? `Imported ${records.length} records and ${savedGoals.length} saved goals into your private workspace${sourceSuffix}.`
                 : `Imported ${records.length} records${sourceSuffix}. This legacy backup did not contain goals; saved goals were preserved.`);
+            recordDashboardImport('workspace-backup', file.name, true, 'Imported ' + records.length + ' records' + (backup.includesGoals ? ' and ' + savedGoals.length + ' saved goals.' : '.'));
         } catch (error) {
             showToast(error instanceof Error ? error.message : 'Could not import this backup.');
+            recordDashboardImport('workspace-backup', file.name, false, error instanceof Error ? error.message : 'Could not import this backup.');
         } finally {
             $('#import-file').value = '';
         }
     });
     reader.addEventListener('error', () => {
         showToast('Could not read the selected file.');
+        recordDashboardImport('workspace-backup', file.name, false, 'Could not read the selected file.');
         $('#import-file').value = '';
     });
     reader.readAsText(file);

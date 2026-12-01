@@ -1,3 +1,18 @@
+import { createImportEvent, recordImportEvent } from './import-history.js';
+function recordDatasetImport(fileName, succeeded, detail) {
+    // Import history is best-effort metadata: a failure to record it
+    // must never change the outcome the operator was already shown.
+    try {
+        recordImportEvent(localStorage, createImportEvent({
+            kind: 'backtesting-dataset',
+            label: fileName,
+            status: succeeded ? 'success' : 'failed',
+            detail: String(detail ?? '').slice(0, 500)
+        }));
+    } catch {
+        /* the import itself already reported its outcome */
+    }
+}
 const statusNode=document.querySelector('#backtesting-status'),detailNode=document.querySelector('#backtesting-detail'),listNode=document.querySelector('#backtesting-dataset-list'),fileNode=document.querySelector('#backtesting-csv'),metadataNode=document.querySelector('#backtesting-metadata'),importButton=document.querySelector('#backtesting-import'),backupListNode=document.querySelector('#backtesting-backup-list'),backupButton=document.querySelector('#backtesting-create-backup'),restoreResultNode=document.querySelector('#backtesting-restore-result');
 metadataNode.value=JSON.stringify({id:'replace-with-stable-dataset-id',version:1,instrument:{instrumentId:'replace-with-stable-instrument-id',name:'Replace with instrument name',symbol:'REPLACE',exchange:'NSE',currency:'INR'},interval:'1d',adjustmentBasis:'unadjusted',marketTimeZone:'Asia/Kolkata',source:{kind:'user-supplied',name:'Actual source name',licenseName:'Actual license',licenseStatus:'unreviewed',attributionText:'Required attribution',retrievedAt:'2026-01-01T00:00:00.000Z',pointInTimeStatus:'unknown'},recordedAt:'2026-01-01T00:00:00.000Z',coverage:{startAt:'2026-01-01T00:00:00.000Z',endAt:'2026-01-01T10:00:00.000Z',status:'unknown',expectedBarEndAt:['2026-01-01T10:00:00.000Z']}},null,2);
 function status(a,b){statusNode.textContent=a;detailNode.textContent=b;}
@@ -11,5 +26,5 @@ document.querySelector('#backtesting-refresh').addEventListener('click',refresh)
 backupButton.addEventListener('click',async()=>{backupButton.disabled=true;try{const result=await request('backup',{method:'POST'});status('Backup verified',result.backup.id+' · '+result.backup.datasetVersions+' dataset version(s) · '+result.backup.artifacts+' artifact(s)');await refreshBackups();}catch(e){status('Backup failed',e.message);}finally{backupButton.disabled=false;}});
 document.querySelector('#backtesting-integrity').addEventListener('click',async()=>{try{const r=await request('integrity');status(r.ok?'Integrity verified':'Integrity issues detected',Array.isArray(r.messages)?r.messages.join(' · '):JSON.stringify(r));}catch(e){status('Integrity check failed',e.message);}});
 fileNode.addEventListener('change',()=>{importButton.disabled=!fileNode.files?.[0];});
-importButton.addEventListener('click',async()=>{const file=fileNode.files?.[0];if(!file)return;if(file.size>64*1024*1024){status('Import rejected','CSV exceeds 64 MiB.');return;}importButton.disabled=true;try{const metadata=JSON.parse(metadataNode.value),bytes=new Uint8Array(await file.arrayBuffer());const result=await request('import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({csvBase64:base64(bytes),metadata})});status('Import validated',result.dataset.id+' v'+result.dataset.version+' stored in the separate historical catalog.');fileNode.value='';await refresh();}catch(e){status('Import failed',e.message);}finally{importButton.disabled=!fileNode.files?.[0];}});
+importButton.addEventListener('click',async()=>{const file=fileNode.files?.[0];if(!file)return;if(file.size>64*1024*1024){status('Import rejected','CSV exceeds 64 MiB.');recordDatasetImport(file.name,false,'CSV exceeds 64 MiB.');return;}importButton.disabled=true;try{const metadata=JSON.parse(metadataNode.value),bytes=new Uint8Array(await file.arrayBuffer());const result=await request('import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({csvBase64:base64(bytes),metadata})});status('Import validated',result.dataset.id+' v'+result.dataset.version+' stored in the separate historical catalog.');recordDatasetImport(file.name,true,result.dataset.id+' v'+result.dataset.version+' stored in the separate historical catalog.');fileNode.value='';await refresh();}catch(e){status('Import failed',e.message);recordDatasetImport(file.name,false,e.message);}finally{importButton.disabled=!fileNode.files?.[0];}});
 await refresh();

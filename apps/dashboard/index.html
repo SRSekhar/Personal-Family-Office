@@ -20,6 +20,7 @@
     <script type="module" src="./operator-auth.js"></script>
     <script type="module" src="./ledger-reconciliation-findings-log-workspace.js"></script>
     <script type="module" src="./ledger-correction-proposals-workspace.js"></script>
+    <script type="module" src="./mission6-views.js"></script>
 </head>
 <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -32,6 +33,7 @@
             <div class="workspace-label">WORKSPACE</div>
             <nav>
                 <a class="nav-item active" href="#overview" aria-current="page"><span class="nav-icon">◫</span> Overview</a>
+                <a class="nav-item" href="#net-worth-view"><span class="nav-icon">₹</span> Net worth</a>
                 <a class="nav-item" href="#records"><span class="nav-icon">▤</span> Financial records</a>
                 <a class="nav-item" href="#historical-snapshots"><span class="nav-icon">↗</span> History</a>
                 <a class="nav-item" href="#fire-planner"><span class="nav-icon">◎</span> FIRE planner</a>
@@ -40,6 +42,7 @@
                 <a class="nav-item" href="#loan-calculator"><span class="nav-icon">↘</span> Loan calculator</a>
                 <a class="nav-item" href="#investment-performance"><span class="nav-icon">↗</span> Investment returns</a>
                 <a class="nav-item" href="#investment-portfolio-overview"><span class="nav-icon">▦</span> Portfolio overview</a>
+                <a class="nav-item" href="#family-wealth"><span class="nav-icon">▣</span> Family wealth</a>
                 <a class="nav-item" href="#investment-ledger"><span class="nav-icon">▥</span> Investment ledger</a>
                 <a class="nav-item" href="#investment-cash-ledger"><span class="nav-icon">₹</span> Investment cash ledger</a>
                 <a class="nav-item" href="#investment-allocation-workspace"><span class="nav-icon">▦</span> Allocation targets</a>
@@ -53,10 +56,14 @@
                 <a class="nav-item" href="#investment-statement-reconciliation"><span class="nav-icon">▤</span> Statement reconciliation</a>
                 <a class="nav-item" href="#ledger-reconciliation-findings-log"><span class="nav-icon">≣</span> Reconciliation findings log</a>
                 <a class="nav-item" href="#ledger-correction-proposals"><span class="nav-icon">✎</span> Correction proposals</a>
+                <a class="nav-item" href="#import-management"><span class="nav-icon">⇧</span> Import management</a>
+                <a class="nav-item" href="#research"><span class="nav-icon">⌕</span> Research</a>
                 <a class="nav-item" href="#return-risk-analysis"><span class="nav-icon">△</span> Return risk analysis</a>
                 <a class="nav-item" href="#growth-projection"><span class="nav-icon">∿</span> Growth projection</a>
                 <a class="nav-item" href="#cagr-calculator"><span class="nav-icon">↻</span> CAGR calculator</a>
                 <a class="nav-item" href="#tax-estimator"><span class="nav-icon">%</span> Tax estimator</a>
+                <a class="nav-item" href="#reports"><span class="nav-icon">≣</span> Reports</a>
+                <a class="nav-item" href="#settings"><span class="nav-icon">⚙</span> Settings &amp; data</a>
             </nav>
             <div class="sidebar-bottom">
                 <div class="privacy-card"><span class="privacy-dot"></span><div><strong>Private by design</strong><p>Your workspace stays on this device.</p></div></div>
@@ -1371,6 +1378,91 @@
                 <div id="paper-portfolio-report" class="backtesting-run-result" aria-live="polite"><p class="empty-state">No paper portfolio report yet. Create an account above, place orders at decision times, then advance paper time past their fill session opens. Fills execute at the open of the next eligible trading session after the decision — never on the signal bar.</p></div>
                 <p class="form-note">First-release constraints: INR only, integer-paise virtual cash, whole shares, market orders at next-bar open only, no short positions. Costs, slippage and transaction-tax rates must be configured explicitly, including zero — a missing value rejects account creation. An order can be cancelled only after placement and before its fill session opens; a cancelled order never fills. Reports are generated from the same paper data shown here — nothing is added or estimated for export.</p>
             </section>
+            <section class="panel" id="net-worth-view" aria-labelledby="net-worth-heading">
+                <div class="panel-header"><div><p class="eyebrow">WHAT YOU OWN MINUS WHAT YOU OWE</p><h2 id="net-worth-heading">Net worth</h2></div><span class="panel-tag" id="net-worth-status" aria-live="polite">Loading net worth…</span></div>
+                <p class="financial-health-intro">Net worth is assets minus liabilities, computed only from your recorded financial records. Values are user-entered and are not independently verified; nothing here is a forecast or a recommendation.</p>
+                <p class="validation-message" id="net-worth-error" role="alert" hidden></p>
+                <div class="empty-state" id="net-worth-empty" hidden><span class="empty-icon">₹</span><strong>No financial records yet</strong><p>Add your first asset or liability to see your net worth.</p><button class="button button-primary" id="net-worth-empty-add" type="button">＋ Add your first record</button></div>
+                <div id="net-worth-content" hidden>
+                    <div class="historical-detail-totals">
+                        <div><strong id="net-worth-total">—</strong><span>Net worth</span></div>
+                        <div><strong id="net-worth-assets">—</strong><span>Total assets (<span id="net-worth-asset-count">0 assets</span>)</span></div>
+                        <div><strong id="net-worth-liabilities">—</strong><span>Total liabilities (<span id="net-worth-liability-count">0 liabilities</span>)</span></div>
+                    </div>
+                    <p class="form-note" id="net-worth-trend" aria-live="polite"></p>
+                    <h3>By category</h3>
+                    <div class="table-wrap"><table><thead><tr><th scope="col">Type</th><th scope="col">Category</th><th scope="col" class="align-right">Value</th><th scope="col" class="align-right">Share of type total</th></tr></thead><tbody id="net-worth-category-rows"></tbody></table></div>
+                    <p class="empty-state" id="net-worth-categories-empty" hidden>No categories to show.</p>
+                    <p class="form-note">See <a href="#historical-snapshots">History</a> for the dated snapshot trend and <a href="#records">Financial records</a> to add or edit records.</p>
+                </div>
+            </section>
+
+            <section class="panel" id="family-wealth" aria-labelledby="family-wealth-heading">
+                <div class="panel-header"><div><p class="eyebrow">THE WHOLE HOUSEHOLD</p><h2 id="family-wealth-heading">Family wealth</h2></div><span class="panel-tag" id="family-wealth-status" aria-live="polite">Loading paper portfolios…</span></div>
+                <p class="financial-health-intro">One view over the real recorded investment ledger and every paper portfolio in this server session. Paper accounts are virtual money; the real-ledger figures report recorded holdings. Currencies are shown separately; no FX conversion is performed and no price is fetched or inferred.</p>
+                <p class="validation-message" id="family-wealth-error" role="alert" hidden></p>
+                <h3>Real investment ledger</h3>
+                <div class="historical-detail-totals">
+                    <div><strong id="family-wealth-accounts">—</strong><span>Accounts</span></div>
+                    <div><strong id="family-wealth-instruments">—</strong><span>Instruments</span></div>
+                    <div><strong id="family-wealth-transactions">—</strong><span>Transactions</span></div>
+                    <div><strong id="family-wealth-valuations">—</strong><span>Valuations</span></div>
+                </div>
+                <p class="form-note">Manage accounts, instruments, transactions and valuations in the <a href="#investment-ledger">Investment ledger</a>. Holdings, cash, income and performance are in the <a href="#investment-portfolio-overview">Portfolio overview</a>.</p>
+                <h3>Paper portfolios (this server session)</h3>
+                <div id="family-wealth-paper" aria-live="polite"></div>
+                <p class="empty-state" id="family-wealth-paper-empty" hidden>No paper portfolios exist in this server session. Create one in the <a href="#paper-portfolio">Paper portfolio</a> section.</p>
+                <div class="button-row"><button class="button button-primary button-small" id="family-wealth-open-consolidated" type="button">Open consolidated family holdings</button></div>
+                <p class="form-note">The consolidated family holdings view combines the real ledger and every paper portfolio per currency, with allocation by instrument, asset class and account. Family XIRR and drawdown are not computed: they would need a combined dated cash-flow series and a dated series of family values, which the inputs do not carry. Paper portfolios live in server memory only and are discarded when the server restarts.</p>
+            </section>
+
+            <section class="panel" id="import-management" aria-labelledby="import-management-heading">
+                <div class="panel-header"><div><p class="eyebrow">BRING DATA IN, SAFELY</p><h2 id="import-management-heading">Import management</h2></div><span class="panel-tag" id="import-history-status" aria-live="polite">No imports recorded yet</span></div>
+                <p class="financial-health-intro">Every import route in one place. Each importer validates before it changes anything; invalid rows are reported, not guessed, and a failed import leaves saved data untouched.</p>
+                <h3>Import routes</h3>
+                <div class="table-wrap"><table><thead><tr><th scope="col">Import</th><th scope="col">Format</th><th scope="col">Destination</th><th scope="col">Importer</th><th scope="col">Notes</th></tr></thead><tbody id="import-routes-rows"></tbody></table></div>
+                <h3>Import history</h3>
+                <p class="form-note">Metadata only — file names, outcomes and short reasons. File contents are never stored here.</p>
+                <div id="import-history-list" aria-live="polite"></div>
+                <p class="empty-state" id="import-history-empty" hidden>No imports recorded yet. Imports you run from any section above are recorded here.</p>
+                <div class="button-row"><button class="button button-secondary button-small" id="import-history-clear" type="button" disabled>Clear import history</button></div>
+            </section>
+
+            <section class="panel" id="research" aria-labelledby="research-heading">
+                <div class="panel-header"><div><p class="eyebrow">EVIDENCE-BACKED RESEARCH</p><h2 id="research-heading">Research</h2></div><span class="panel-tag" id="research-status" aria-live="polite">Loading datasets…</span></div>
+                <p class="financial-health-intro">Research in PFO OS runs only on historical datasets you have imported yourself: NSE daily (1d) OHLCV, INR only. There is no live market data feed, no price is fetched or inferred, and no market data is fabricated. A dataset that has not been imported does not exist here.</p>
+                <p class="financial-health-note" id="research-detail" role="status" aria-live="polite">Checking the local historical dataset catalog.</p>
+                <div id="research-datasets" aria-live="polite"></div>
+                <p class="empty-state" id="research-empty" hidden>No datasets catalogued yet. Import an NSE daily OHLCV CSV in the <a href="#backtesting-datasets">Backtesting data</a> section.</p>
+                <div class="button-row"><button class="button button-secondary button-small" id="research-integrity" type="button">Check storage integrity</button></div>
+                <p class="financial-health-note" id="research-integrity-result" role="status" aria-live="polite"></p>
+                <p class="form-note">Run simulations from these datasets in <a href="#backtesting-runs">Simulation runs</a>, or open a simulated account in <a href="#paper-portfolio">Paper portfolio</a>. Results are historical research, not investment advice and not a prediction of future returns.</p>
+            </section>
+
+            <section class="panel" id="reports" aria-labelledby="reports-heading">
+                <div class="panel-header"><div><p class="eyebrow">EVERY DOWNLOAD IN ONE PLACE</p><h2 id="reports-heading">Reports</h2></div><span class="panel-tag" id="reports-status" aria-live="polite">Checking report availability…</span></div>
+                <p class="financial-health-intro">Every report the dashboard can download, with whether it can be produced right now. A report is listed as available only when its source data exists; anything else states what is missing instead of offering a download that would fail. Downloads are generated from the same figures shown on screen — nothing is added or estimated for export.</p>
+                <div class="table-wrap"><table><thead><tr><th scope="col">Report</th><th scope="col">What it contains</th><th scope="col">Status</th><th scope="col">Detail</th><th scope="col">Where to get it</th></tr></thead><tbody id="reports-rows"></tbody></table></div>
+            </section>
+
+            <section class="panel" id="settings" aria-labelledby="settings-heading">
+                <div class="panel-header"><div><p class="eyebrow">WORKSPACE, STORAGE, ACCESS</p><h2 id="settings-heading">Settings &amp; data management</h2></div><div class="panel-header-actions"><button class="button button-secondary button-small" id="settings-refresh" type="button">Refresh status</button></div></div>
+                <p class="financial-health-intro">Workspace state, local storage health, the local database, and who can use the local API. The dashboard binds to this computer only (127.0.0.1) and is never exposed on a LAN or publicly.</p>
+                <h3>Workspace</h3>
+                <p class="form-note" id="settings-workspace" aria-live="polite">Checking workspace…</p>
+                <h3>Local storage health</h3>
+                <div class="table-wrap"><table><thead><tr><th scope="col">Stored data</th><th scope="col">Status</th></tr></thead><tbody id="settings-storage-rows"></tbody></table></div>
+                <p class="form-note">Shape only: a collection is reported corrupt when it cannot be parsed or is not the expected shape. Corrupt data is left untouched — import a valid backup to recover. Export a full workspace backup from the overview quick actions before making changes you cannot undo.</p>
+                <h3>Local database (SQLite)</h3>
+                <p class="financial-health-note" id="settings-database-status" role="status" aria-live="polite">Checking local database…</p>
+                <p class="form-note">Save, restore and back up the workspace in the <a href="#database-storage">local-database panel</a> on the overview.</p>
+                <h3>Access &amp; sessions</h3>
+                <p class="financial-health-note" id="settings-auth-status" role="status" aria-live="polite">Checking operator authentication…</p>
+                <p class="form-note">Owner decision D-1 is still open: the operator-token gate stays off by default and the local API is loopback-only with no login until the owner accepts the gate. See <code>docs/architecture/IPM-08-AUTHENTICATED-DASHBOARD.md</code>. When the gate is on, sign in with the operator token in the <a href="#database-storage">local-database panel</a>; sessions last 30 minutes, live only in server memory, and end on server restart or sign-out.</p>
+                <p class="form-note">Token lifecycle (D-5) is operator-managed by design: the dashboard never generates, stores or rotates the token. To rotate it, stop the server, set a new <code>PFO_DASHBOARD_OPERATOR_TOKEN</code> (at least 32 characters, no whitespace) and start the server again. Restarting ends all browser sessions immediately, because sessions live only in server memory. Keep the token in an operator-managed file or OS keychain — never in the repository, never in a URL, and never in browser storage.</p>
+                <p class="form-note">Non-loopback access (D-6) is not available: the server binds 127.0.0.1 only, and the operator-token gate alone never justifies LAN, tunnel or hosted access — that would need a separate design and review. Client certificates (D-3) and OS-user / reverse-proxy authentication (D-4) are deferred: they are only relevant if strong non-browser client identity is ever needed, and both carry operational costs the single-user local dashboard does not need today.</p>
+            </section>
+
             <footer class="app-footer"><span>© PFO OS · Built for clarity and control.</span><span>Early development · Not financial advice</span></footer>
         </main>
     </div>
