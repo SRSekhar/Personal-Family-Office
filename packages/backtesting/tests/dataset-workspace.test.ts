@@ -5,14 +5,21 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Identifier } from '@pfo/core';
 import {
+    appendImportOutcomeReportToCollection,
+    commitInvestmentLedgerImportPartial,
+    createImportOutcomeReportCollection,
     Currency,
+    exportInvestmentLedgerToCsv,
     InvestmentAccount,
     InvestmentAccountType,
     InvestmentInstrument,
+    InvestmentLedger,
     InvestmentTransaction,
     InvestmentTransactionType,
     InvestmentType,
     Money,
+    previewInvestmentLedgerCsvImport,
+    serializeImportOutcomeReportCollection,
 } from '@pfo/models';
 import {
     appendReconciliationCheckToLog,
@@ -251,6 +258,68 @@ describe('BacktestDatasetWorkspace', () => {
         );
         expect(await restored.checkIntegrity()).toMatchObject({
             ok: true, findingsLog: { present: true, valid: true, totalChecks: 1, totalFindings: 0 }
+        });
+    });
+
+    it('saves, backs up and restores an import outcome collection through the workspace', async () => {
+        const { workspace, root } = await createWorkspace();
+        const ledger = new InvestmentLedger([
+            new InvestmentTransaction({
+                id: Identifier.create('tx-1'),
+                accountId: 'account-1',
+                instrumentId: 'instrument-1',
+                type: InvestmentTransactionType.Purchase,
+                quantity: 10,
+                unitPrice: new Money(100, Currency.INR),
+                cashAmount: new Money(-1_000, Currency.INR),
+                date: new Date('2026-01-15T00:00:00.000Z'),
+                recordedAt: new Date('2026-01-15T00:00:00.000Z'),
+            }),
+        ]);
+        const csvText = exportInvestmentLedgerToCsv(ledger, {
+            sourceName: 'Synthetic broker statement',
+            exportedAt: new Date('2026-03-01T04:00:00.000Z'),
+        });
+        const preview = previewInvestmentLedgerCsvImport(csvText, {
+            sourceName: 'Synthetic broker statement',
+            parsedAt: new Date('2026-03-01T04:05:00.000Z'),
+        });
+        const { report } = commitInvestmentLedgerImportPartial(InvestmentLedger.empty(), preview, {
+            sourceName: 'Synthetic broker statement',
+            importedAt: new Date('2026-03-01T04:10:00.000Z'),
+        });
+        const collection = appendImportOutcomeReportToCollection(
+            createImportOutcomeReportCollection({
+                sourceName: 'Synthetic broker statement',
+                createdAt: new Date('2026-03-01T04:00:00.000Z'),
+            }),
+            report,
+        );
+        await workspace.saveImportOutcomeReports(collection);
+        expect(await workspace.loadImportOutcomeReports()).toEqual(collection);
+
+        const backupDirectory = join(root, 'reports-backup');
+        const backup = await workspace.createBackup(backupDirectory);
+        expect(backup).toMatchObject({
+            importOutcomeReports: { reportCount: 1, committedCount: 1, skippedCount: 0 },
+        });
+
+        const restoreRoot = join(root, 'reports-restored');
+        const restored = await BacktestDatasetWorkspace.restoreBackup(
+            backupDirectory, makeOptions(restoreRoot)
+        );
+        workspaces.push(restored);
+        const restoredCollection = await restored.loadImportOutcomeReports();
+        expect(restoredCollection).toEqual(collection);
+        if (restoredCollection === null) {
+            throw new Error('Restored import outcome reports were not loaded.');
+        }
+        expect(serializeImportOutcomeReportCollection(restoredCollection)).toBe(
+            serializeImportOutcomeReportCollection(collection),
+        );
+        expect(await restored.checkIntegrity()).toMatchObject({
+            ok: true,
+            importOutcomeReports: { present: true, valid: true, reportCount: 1, committedCount: 1, skippedCount: 0 },
         });
     });
 });

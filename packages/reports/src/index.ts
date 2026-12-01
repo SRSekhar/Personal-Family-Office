@@ -70,3 +70,20 @@ export type {
     LedgerReconciliationFindingsLogEntry,
     LedgerReconciliationSchedule
 } from './LedgerReconciliationFindingsLog.js';
+
+export {
+    compareStatementToLedger,
+    parseStatementLedgerComparison,
+    renderStatementLedgerComparisonCsv,
+    renderStatementLedgerComparisonHtml,
+    serializeStatementLedgerComparison,
+    STATEMENT_LEDGER_COMPARISON_ROW_KINDS,
+    validateStatementLedgerComparison
+} from './StatementLedgerComparison.js';
+export type {
+    StatementLedgerComparisonData,
+    StatementLedgerComparisonInput,
+    StatementLedgerComparisonRow,
+    StatementLedgerComparisonRowKind,
+    StatementLedgerComparisonStatus
+} from './StatementLedgerComparison.js';

@@ -75,11 +75,12 @@ describe('no automatic deletion', () => {
         expect(prototypeMethodNames(BacktestDatasetStore.prototype).sort()).toEqual([
             'artifactPath', 'assertOpen', 'checkIntegrity', 'close', 'constructor', 'createBackup',
             'importDataset', 'initializeSchema', 'listDatasets', 'loadDataset', 'loadFindingsLog',
-            'publishArtifact', 'saveFindingsLog', 'verifyArtifact'
+            'loadImportOutcomeReports', 'publishArtifact', 'saveFindingsLog', 'saveImportOutcomeReports',
+            'verifyArtifact'
         ]);
         expect(prototypeMethodNames(BacktestDatasetWorkspace.prototype).sort()).toEqual([
             'checkIntegrity', 'close', 'constructor', 'createBackup', 'importCsv', 'listDatasets', 'loadDataset',
-            'loadFindingsLog', 'saveFindingsLog'
+            'loadFindingsLog', 'loadImportOutcomeReports', 'saveFindingsLog', 'saveImportOutcomeReports'
         ]);
     });
 
