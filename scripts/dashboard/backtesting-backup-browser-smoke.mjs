@@ -78,7 +78,10 @@ try {
     const pageErrors = [];
     page.on('pageerror', (error) => pageErrors.push(error.message));
 
-    await page.goto(baseUrl, { waitUntil: 'networkidle' });
+    // See fire-planner-browser-smoke.mjs: wait for the load event, not networkidle,
+    // which timed out in CI on PR #505 (run 46614535706) even though every request
+    // completes in milliseconds. The waitForFunction below is the readiness signal.
+    await page.goto(baseUrl, { waitUntil: 'load' });
     await page.waitForFunction(() => {
         const status = globalThis.document.querySelector('#backtesting-status');
         return status?.textContent.includes('Storage enabled');

@@ -50,7 +50,11 @@ try {
         };
         for (const [key, value] of Object.entries(collections)) globalThis.localStorage.setItem(key, JSON.stringify(value));
     });
-    await page.goto(baseUrl, { waitUntil: 'networkidle' });
+    // See fire-planner-browser-smoke.mjs: wait for the load event and rendered
+    // content, not networkidle, which timed out in CI on PR #505 (run 46614535706)
+    // even though every request completes in milliseconds.
+    await page.goto(baseUrl, { waitUntil: 'load' });
+    await page.locator('#investment-statement-demo-note').waitFor({ state: 'visible' });
     const controls = page.locator('#investment-statement-evidence-form').locator('input, textarea, button');
     assert.ok(await page.locator('#investment-statement-demo-note').isVisible(),
         'statement evidence must show a private-workspace notice in the hosted/sample workspace');

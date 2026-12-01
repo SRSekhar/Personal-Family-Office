@@ -66,7 +66,14 @@ try {
     const pageErrors = [];
     page.on('pageerror', (error) => pageErrors.push(error.message));
 
-    await page.goto(baseUrl, { waitUntil: 'networkidle' });
+    // Wait for the load event and then for rendered content, not networkidle: the
+    // dashboard loads 19 module scripts plus several load-time API calls, and
+    // networkidle timed out in CI (PR #505, run 46614535706) even though every
+    // request completes in milliseconds. Playwright likewise discourages
+    // networkidle as a readiness signal. The locator assertion below still
+    // verifies the rendered sample-workspace content.
+    await page.goto(baseUrl, { waitUntil: 'load' });
+    await page.locator('#historical-snapshots-source').waitFor();
     assert.equal(await page.locator('#historical-snapshots-source').innerText(), 'Fictional development fixture · not saved');
     assert.equal(await page.locator('#historical-snapshot-rows tr').count(), 3,
         'local development sample workspace should show fictional multi-year history points only');
@@ -284,7 +291,7 @@ try {
         ['goal-tracker', '.goal-tracker-panel', 'Goal Tracker'],
         ['return-risk-analysis', '.return-risk-panel', 'return-risk analysis']
     ]) {
-        await page.goto(`${baseUrl}#${fragment}`, { waitUntil: 'networkidle' });
+        await page.goto(`${baseUrl}#${fragment}`, { waitUntil: 'load' });
         const panel = page.locator(selector);
         assert.ok(await panel.isVisible(), `${label} should remain visible at a 320 CSS-pixel viewport`);
         assert.ok(await panel.evaluate((element) => element.scrollWidth <= element.clientWidth),
@@ -295,7 +302,7 @@ try {
     await page.setViewportSize({ width: 1280, height: 900 });
     process.stdout.write('PASS: FIRE planner, Goal Tracker, and return-risk panels contain content at a 320 CSS-pixel viewport.\\n');
 
-    await page.goto(`${baseUrl}#fire-planner`, { waitUntil: 'networkidle' });
+    await page.goto(`${baseUrl}#fire-planner`, { waitUntil: 'load' });
     await page.waitForFunction(() => globalThis.document.querySelector('.nav-item[href="#fire-planner"]')?.getAttribute('aria-current') === 'page');
     assert.equal(await page.locator('#page-breadcrumb').innerText(), 'FIRE planner',
         'initial URL fragment should synchronize the breadcrumb');
@@ -613,7 +620,7 @@ try {
 
     // A 320 CSS-pixel viewport is the automated reflow proxy for 400% zoom from a 1280px baseline.
     // Headless Chromium does not expose browser-chrome zoom shortcuts, so do not claim to test browser UI zoom itself.
-    await page.goto(`${baseUrl}#fire-planner`, { waitUntil: 'networkidle' });
+    await page.goto(`${baseUrl}#fire-planner`, { waitUntil: 'load' });
     const initialCssViewportWidth = await page.evaluate(() => globalThis.window.innerWidth);
     const zoomEquivalentWidth = Math.floor(initialCssViewportWidth / 4);
     await page.setViewportSize({ width: zoomEquivalentWidth, height: 800 });
@@ -687,7 +694,7 @@ try {
     assert.equal(await page.locator('#goal-results').isHidden(), true, 'reset should clear goal results');
     process.stdout.write('PASS: goal tracker calculates accessible progress and reset clears its results.\n');
 
-    await page.goto(`${baseUrl}#return-risk-analysis`, { waitUntil: 'networkidle' });
+    await page.goto(`${baseUrl}#return-risk-analysis`, { waitUntil: 'load' });
     assert.equal(await page.locator('#page-breadcrumb').innerText(), 'Return risk analysis',
         'return risk navigation should synchronize the breadcrumb');
     await page.locator('#return-risk-observations').fill('2026-01-31,10\n2026-02-28,-20\n2026-03-31,5');
@@ -944,7 +951,7 @@ try {
     assert.equal(await page.locator('#cash-flow-rows tr').count(), 1, 'one-time filter should show one-time transactions only');
     assert.equal((await page.locator('#cash-flow-rows tr').innerText()).includes('Browser test rent'), true);
     await page.locator('#cash-flow-reset-filters').click();
-    await page.reload({ waitUntil: 'networkidle' });
+    await page.reload({ waitUntil: 'load' });
     assert.equal((await page.locator('#cash-flow-income-total').innerText()).replace(/[^0-9]/g, ''), '100000',
         'cash flow transactions should persist across reloads');
     const salaryRow = page.locator('#cash-flow-rows tr').filter({ hasText: 'Browser test salary' });
@@ -1763,7 +1770,7 @@ try {
         'PFO-native CSV replace import should round-trip the existing account without duplication');
 
     // Reload the private workspace and compare a fresh export byte-for-byte with the imported source.
-    await page.reload({ waitUntil: 'networkidle' });
+    await page.reload({ waitUntil: 'load' });
     if (await page.locator('#switch-private-button').isVisible()) await page.locator('#switch-private-button').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#investment-account-count')?.textContent === '1');
     const [investmentLedgerReloadCsvDownload] = await Promise.all([
@@ -2254,7 +2261,7 @@ try {
     }
     process.stdout.write('PASS: failed writes to records, goals, cash flow, budgets, history, and exposure classifications each roll back the entire workspace.\\n');
 
-    await page.reload({ waitUntil: 'networkidle' });
+    await page.reload({ waitUntil: 'load' });
     await page.locator('#switch-private-button').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#saved-goals-list')?.innerText.includes('Browser test emergency fund'));
     assert.equal(await page.locator('#investment-account-count').innerText(), '1',
@@ -2294,7 +2301,7 @@ try {
         'cancelling deletion should leave the saved goal in the list');
     assert.match(await page.locator('#saved-goals-list').innerText(), /2,50,000 saved/,
         'cancelling deletion should preserve the saved goal progress');
-    await page.reload({ waitUntil: 'networkidle' });
+    await page.reload({ waitUntil: 'load' });
     await page.locator('#switch-private-button').click();
     await page.waitForFunction(() =>
         globalThis.document.querySelector('#saved-goals-list')?.innerText.includes('Browser test emergency fund')
@@ -2346,7 +2353,7 @@ try {
     await finalDeleteConfirmation;
     await page.waitForFunction(() => globalThis.document.querySelector('#saved-goals-empty')?.hidden === false);
 
-    await page.reload({ waitUntil: 'networkidle' });
+    await page.reload({ waitUntil: 'load' });
     await page.locator('#switch-private-button').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#saved-goals-count')?.textContent === '0 goals');
 
@@ -2927,7 +2934,7 @@ try {
     await page.waitForFunction(() => globalThis.document.querySelector('#cash-flow-budget-rows')?.innerText.includes('Review <img src=x> category'));
     assert.match(await page.locator('#cash-flow-budget-rows').innerText(), /Over budget/,
         'HTML-looking category text should still participate in normal budget calculations');
-    await page.reload({ waitUntil: 'networkidle' });
+    await page.reload({ waitUntil: 'load' });
     await page.locator('#cash-flow-budget-month').fill('2026-10');
     assert.match(await page.locator('#cash-flow-budget-rows').innerText(), /Groceries[\s\S]*Over budget/,
         'budget and ledger values should remain available after reload');
@@ -3149,7 +3156,7 @@ try {
     const validHistoryBeforeCorruption = await page.evaluate(() => globalThis.globalThis.localStorage.getItem('pfo-os.historical-snapshots.v1'));
     assert.ok(validHistoryBeforeCorruption, 'private history should be available before the malformed-storage check');
     await page.evaluate(() => globalThis.localStorage.setItem('pfo-os.historical-snapshots.v1', '{invalid'));
-    await page.reload({ waitUntil: 'networkidle' });
+    await page.reload({ waitUntil: 'load' });
     if (await page.locator('#switch-private-button').isVisible()) await page.locator('#switch-private-button').click();
     assert.equal(await page.locator('#historical-snapshots-error').isVisible(), true,
         'malformed saved history should produce an explicit recovery message');
@@ -3214,7 +3221,7 @@ try {
     const secondPage = await context.newPage();
     const secondPageErrors = [];
     secondPage.on('pageerror', (error) => secondPageErrors.push(error.message));
-    await secondPage.goto(baseUrl, { waitUntil: 'networkidle' });
+    await secondPage.goto(baseUrl, { waitUntil: 'load' });
     if ((await secondPage.locator('#workspace-label').innerText()).toLowerCase().includes('sample')) {
         await secondPage.locator('#switch-private-button').click();
     }
@@ -3595,7 +3602,7 @@ try {
     const secondTab = await secondTabContext.newPage();
     const secondTabErrors = [];
     secondTab.on('pageerror', (error) => secondTabErrors.push(error.message));
-    await secondTab.goto(baseUrl, { waitUntil: 'networkidle' });
+    await secondTab.goto(baseUrl, { waitUntil: 'load' });
     if (await secondTab.locator('#switch-private-button').isVisible()) {
         await secondTab.locator('#switch-private-button').click();
     }
