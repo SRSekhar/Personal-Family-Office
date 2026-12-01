@@ -1,10 +1,12 @@
-# F4 — workflow-file push route (Mission 7, 2026-12-01; updated Mission 8, 2026-12-01)
+# F4 — workflow-file push route (Mission 7, 2026-12-01; updated Mission 8, 2026-12-01; updated Mission 8.1, 2026-12-01)
 
-Status: **Workflow changes ready on branch `m8/workflows` (see the
-Mission 8 handoff for the exact commit SHA); landing them still
-needs the owner-side route.** Nothing in this document claims the
-F4 fix is operational: no workflow file has reached `main` through
-this route yet, and no hourly run has succeeded.
+Status: **Workflow changes ready as patch `m8.1-workflows.patch`
+(177 lines, 4 files, base main `5499134a`); landing them still
+needs the owner-side route — the permission probe was re-run in
+Mission 8.1 and failed again with the same 403 (see below).**
+Nothing in this document claims the F4 fix is operational: no
+workflow file has reached `main` through this route yet, and no
+hourly run has succeeded.
 
 ## What F4 is
 
@@ -14,7 +16,17 @@ Two separate problems share the label:
    containing `.github/workflows/` changes: the App installation
    lacks the `workflows` permission, so tree creation fails with
    `403 Resource not accessible by integration` before any commit
-   exists. Verified twice in earlier cycles; not retried here.
+   exists. Verified in Missions 7 and 8, and re-verified in Mission
+   8.1 (2026-12-01): a probe push of a one-line comment to
+   `.github/workflows/ci.yml` on scratch branch `m8.1/perm-probe`
+   via the App's `github push-files` route failed with exactly
+   `failed to create tree: POST
+   https://api.github.com/repos/SRSekhar/Personal-Family-Office/git/trees:
+   403 Resource not accessible by integration`. The probe was
+   attempted once, with the owner's approval of the push; it was
+   not retried. No remote probe branch was created (tree creation
+   fails before any commit exists); the local probe branch was
+   deleted.
 2. **The pinning gap (LOW-1).** `.github/workflows/deploy-dashboard.yml`
    referenced five actions by mutable major-version tags while every
    other workflow pins by full commit SHA. A compromised or moved tag
@@ -22,7 +34,18 @@ Two separate problems share the label:
    in-repo on this branch (see below); the fix is subject to the
    same push block.
 
-## What is ready on this branch
+## What is ready in the Mission 8.1 patch (`m8.1-workflows.patch`)
+
+The patch contains only the four workflow files below (177 lines,
++94/−6 vs main `5499134a`). The `e2e-product-journey.mjs`
+networkidle fix and this route document are already on main via
+PR #506 and are therefore NOT in the patch — the Mission 8 patch
+(`m8-workflows.patch`, 383 lines, base `6f36572c`) no longer applies
+cleanly for that reason. One change is new in Mission 8.1: the
+`deploy` job in `deploy-dashboard.yml` is now gated on
+`github.ref == 'refs/heads/main'` as well as non-PR, so a manual
+`workflow_dispatch` run from an unapproved branch cannot deploy to
+production.
 
 - **Playwright E2E wiring in `ci.yml`:** two steps appended after
   the backtesting-backup browser smoke — "Verify the product
@@ -32,15 +55,17 @@ Two separate problems share the label:
   (`node scripts/dashboard/e2e-product-journey.mjs`). Main's
   `ci.yml` already contains the Playwright install and the three
   browser-smoke steps; only the journey wiring was missing.
-- **Same `networkidle` fix in `e2e-product-journey.mjs`:** the
-  journey script used `waitUntil: 'networkidle'` on all 12
-  navigations/reloads — the exact pattern that timed out twice in
-  CI on PR #505 (runs 46614535706, 46631692102) even though every
-  request completes in milliseconds. All 12 now use `waitUntil:
-  'load'` plus the rendered-content waits the script already had
-  after each navigation, matching the fix applied to the three CI
-  browser smokes in PR #505 (commit `ff5f7890`). No app code
-  changed; no assertion weakened.
+- **Journey script fix (already on main, NOT in this patch):** the
+  `networkidle` fix in `e2e-product-journey.mjs` (all 12 navigations
+  `networkidle` → `load`) landed via PR #506. The `ci.yml` journey
+  wiring in this patch is FINAL as of Mission 8.1: Agent S2's audit
+  spec was incorporated — the two journey steps (HTTP + real browser,
+  Mission 8 baseline) plus a failure-only `upload-artifact` step
+  (`product-journey-evidence`, `/tmp/pfo-e2e-journey-*`, SHA-pinned
+  `actions/upload-artifact` v7.0.2, the same pin already used twice
+  in main's `ci.yml`). The journey script itself now keeps its temp
+  directory on failure (S2's fix, on main via the Mission 8.1 PR),
+  so the artifact has content. `ci.yml` is +13 in the final patch.
 - **Hourly-agent workflow fixes** (re-applied from Mission 6
   commit `8df884fc`, which lived only on local branch
   `mission/m6-integration` and never reached `main`):
@@ -103,23 +128,43 @@ Exactly one of these closes F4:
 
 ### Getting the branch onto the owner's machine (patch handoff)
 
-The `m8/workflows` branch exists only in the agent sandbox; the
-owner cannot fetch it directly, and the Muse GitHub App cannot
-push it (that is the F4 block itself). The branch is therefore
-delivered as a patch file (`m8-workflows.patch`, produced with
-`git format-patch`), which the owner applies on their own machine:
+The workflow changes exist only in the agent sandbox as a patch
+file; the owner cannot fetch a branch directly, and the Muse
+GitHub App cannot push workflow files (that is the F4 block
+itself). The patch is `m8.1-workflows.patch` (177 lines, produced
+with `git diff` against main `5499134a`; it is a plain unified
+diff, so apply it with `git apply`, not `git am`). The owner
+applies it on their own machine:
 
 ```sh
 git fetch origin
-git checkout -b m8/workflows origin/main
-git am m8-workflows.patch
-git log --oneline -3   # confirm the commit landed on top of origin/main
+git checkout -b m8.1/workflows origin/main
+git apply --check m8.1-workflows.patch   # must print nothing (clean)
+git apply m8.1-workflows.patch
+git status --short   # expect exactly the 4 .github/workflows/ files modified
+git diff --stat      # expect 4 files, +94/−6
 ```
 
-If `git am` reports a conflict, the branch has drifted from the
-owner's `main` — stop and ask for a rebased patch instead of
+### Validation (after applying, before pushing)
+
+```sh
+# All four workflow files must parse as YAML:
+python3 -c "import yaml; [yaml.safe_load(open(f)) for f in ['.github/workflows/ci.yml','.github/workflows/deploy-dashboard.yml','.github/workflows/parallel-agents.yml','.github/workflows/autonomous-development.yml']]; print('YAML OK')"
+# Every action reference must be SHA-pinned — this must print nothing:
+grep -h "uses:" .github/workflows/*.yml | grep -vE "@[0-9a-f]{40}"
+# The journey steps must be present in ci.yml:
+grep -n "product journey" .github/workflows/ci.yml
+```
+
+If `git apply --check` reports a failure, main has drifted from
+`5499134a` — stop and ask for a rebased patch instead of
 resolving workflow files by hand. Once the patch applies cleanly,
-push with the script below or the manual fallback.
+commit it and push with the script below or the manual fallback.
+
+```sh
+git add .github/workflows
+git commit -m "Mission 8.1: workflow integration (CI journey wiring, F4 pinning, hourly fixes, deploy main-branch gate)"
+```
 
 ### Scripted
 

@@ -3520,13 +3520,27 @@ try {
         'schema-v12 SQLite backup should preserve the manually captured drawdown observations');
     assert.equal(databaseBackup.investmentExposurePolicies.length, 1,
         'schema-v15 backup should include user-defined exposure policy history');
+    // Capture the backup response the UI itself renders: the record and
+    // collection totals come from its collectionCounts object
+    // (scripts/dashboard/workspace-database.mjs, createOnlineBackup), so the
+    // expectation follows the server instead of a hardcoded number. The
+    // literal 28 below is the tripwire: it must match the collection list
+    // in validateWorkspacePayload, so adding or dropping a schema-v15
+    // collection fails loudly here instead of drifting silently.
+    const onlineBackupResponsePromise = page.waitForResponse((response) => response.url().includes('/api/v1/database/backup') && response.request().method() === 'POST');
     await page.locator('#database-online-backup-button').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#database-integrity-result')?.textContent.includes('Verified SQLite backup created'));
+    const onlineBackupResult = await (await onlineBackupResponsePromise).json();
+    const onlineBackupCounts = onlineBackupResult.collectionCounts ?? {};
+    const expectedBackupRecordCount = Object.values(onlineBackupCounts).reduce((sum, value) => sum + value, 0);
+    const expectedBackupCollectionCount = Object.keys(onlineBackupCounts).length;
     const onlineBackupStatus = await page.locator('#database-integrity-result').innerText();
     assert.match(onlineBackupStatus, /pfo-os-sqlite-.*\.sqlite/i,
         'the dashboard should report the verified online SQLite backup filename');
-    assert.match(onlineBackupStatus, /25 collections/i,
-        'the online backup UI should report validation across all 20 workspace collections');
+    assert.match(onlineBackupStatus, new RegExp(`${expectedBackupRecordCount} records across ${expectedBackupCollectionCount} collections`, 'i'),
+        'the online backup UI should report the record and collection totals from the verified backup response');
+    assert.equal(expectedBackupCollectionCount, 28,
+        'the verified online backup must cover all 28 schema-v15 workspace collections (see collectionCounts in scripts/dashboard/workspace-database.mjs and the required list in validateWorkspacePayload)');
     assert.match(onlineBackupStatus, /\.backups/i,
         'the online backup UI should report the private backup directory');
     process.stdout.write('PASS: dashboard creates and verifies a native online SQLite backup file.\\n');
@@ -3586,8 +3600,8 @@ try {
         investmentStatementEvidence: JSON.parse(globalThis.localStorage.getItem('pfo-os.investment-statement-evidence.v1') || '[]')
     }));
     assert.deepEqual(restoredDatabaseState, savedDatabaseState,
-        'SQLite restore must exactly preserve all values, stable IDs, and nested historical records across all twenty collections');
-    process.stdout.write('PASS: explicit SQLite save/restore exactly round-trips all twenty workspace collections.\\n');
+        'SQLite restore must exactly preserve all values, stable IDs, and nested historical records across the twenty localStorage collections compared in this round-trip (the family-registry and ledger mirrors are covered by the backup-content checks above, not by this comparison)');
+    process.stdout.write('PASS: explicit SQLite save/restore exactly round-trips the twenty localStorage collections compared in this round-trip.\\n');
 
     // Open an isolated second browser tab with the same persisted browser baseline.
     // Its localStorage copy is deliberately isolated so it cannot see the first tab's later edit.

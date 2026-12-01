@@ -830,6 +830,199 @@ describe('SQLite workspace persistence schema v15', () => {
         expect(recovered.payload.investmentCashTransfers[0].amount).toEqual({ amount: 100, currency: 'INR' });
         expect(recovered.payload.investmentValuations[0].sourceName).toBe('User-entered');
     });
+    it('reports every workspace collection in online-backup counts, derived from the payload itself', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'pfo-backup-counts-')); directories.push(directory);
+        const path = join(directory, 'workspace.sqlite');
+        const database = new WorkspaceDatabase(path); databases.push(database);
+        database.saveWorkspace(payload());
+        const backup = await database.createOnlineBackup();
+        const saved = database.getWorkspace().payload;
+        // The authoritative collection list is the validated payload's own
+        // array-valued keys — not a hardcoded number — so adding or dropping
+        // a collection breaks this test instead of drifting silently.
+        const expectedCollections = Object.keys(saved).filter((key) => Array.isArray(saved[key])).sort();
+        expect(Object.keys(backup.collectionCounts).sort()).toEqual(expectedCollections);
+        for (const collection of expectedCollections) {
+            expect(backup.collectionCounts[collection]).toBe(saved[collection].length);
+        }
+        // The schema-v15 workspace carries 28 collections; keep the literal
+        // visible so a schema change must update it consciously.
+        expect(expectedCollections).toHaveLength(28);
+    });
+    it('backs up and restores one valid record in every one of the 28 collections', async () => {
+        // Regression: the 28-collection backup test above asserts counts for
+        // all 28 keys, but the family, exposure-policy, drawdown and ledger
+        // collections were all empty there — a validator silently dropping a
+        // populated collection would not have been caught. This test puts one
+        // valid record in every collection and proves the whole payload
+        // survives a backup round-trip byte-for-byte (up to save-time
+        // normalization, which is identity for these fixtures).
+        const directory = await mkdtemp(join(tmpdir(), 'pfo-sqlite-all-collections-')); directories.push(directory);
+        const path = join(directory, 'workspace.sqlite');
+        const original = payload({
+            goals: [{
+                id: 'goal-recovery-1', name: 'Emergency reserve', targetAmount: 500000, currentAmount: 125000,
+                targetDate: '2027-12-31', createdAt: '2026-10-01T00:00:00.000Z', updatedAt: '2026-10-02T00:00:00.000Z'
+            }],
+            investmentCashAccounts: [
+                { id: 'cash-recovery-1', investmentAccountId: 'account-1', name: 'Primary cash', currency: 'INR', createdAt: '2026-10-01T00:00:00.000Z' },
+                { id: 'cash-recovery-2', investmentAccountId: 'account-1', name: 'Secondary cash', currency: 'INR', createdAt: '2026-10-01T00:00:00.000Z' }
+            ],
+            investmentCashMovements: [
+                { id: 'cash-opening-1', cashAccountId: 'cash-recovery-1', type: 'OpeningBalance',
+                    amount: { amount: 1000, currency: 'INR' }, effectiveAt: '2026-10-01T00:00:00.000Z',
+                    recordedAt: '2026-10-01T00:00:00.000Z', openingBalanceSource: 'statement' },
+                { id: 'cash-opening-2', cashAccountId: 'cash-recovery-2', type: 'OpeningBalance',
+                    amount: { amount: 250, currency: 'INR' }, effectiveAt: '2026-10-01T00:00:00.000Z',
+                    recordedAt: '2026-10-01T00:00:00.000Z', openingBalanceSource: 'statement' }
+            ],
+            investmentCashTransfers: [{
+                id: 'cash-transfer-recovery-1', sourceCashAccountId: 'cash-recovery-1', destinationCashAccountId: 'cash-recovery-2',
+                amount: { amount: 100, currency: 'INR' }, effectiveAt: '2026-10-02T00:00:00.000Z',
+                recordedAt: '2026-10-02T00:00:00.000Z'
+            }],
+            investmentAllocationPolicies: [{
+                id: 'allocation-policy-recovery-1', policySetId: 'recovery-policy', version: 1, name: 'Recovery allocation',
+                currency: 'INR', scope: 'portfolio', groupBy: 'instrumentType', effectiveFrom: '2026-01-01',
+                recordedAt: '2026-10-01T00:00:00.000Z', targets: [{ key: 'MutualFund', weightPercent: 100 }]
+            }],
+            investmentConcentrationPolicies: [{
+                id: 'concentration-policy-recovery-1', policySetId: 'recovery-concentration', version: 1, name: 'Recovery concentration',
+                currency: 'INR', scope: 'portfolio', groupBy: 'instrumentType', effectiveFrom: '2026-01-01',
+                recordedAt: '2026-10-01T00:00:00.000Z',
+                rules: [{ key: 'MutualFund', maxWeightPercent: 65, operator: '>' }]
+            }],
+            investmentCashStatements: [
+                { id: 'cash-statement-1', cashAccountId: 'cash-recovery-1', closingBalance: { amount: 900, currency: 'INR' },
+                    periodStart: '2026-10-01T00:00:00.000Z', periodEnd: '2026-10-31T00:00:00.000Z',
+                    statementAsOf: '2026-10-31T00:00:00.000Z', recordedAt: '2026-10-31T00:00:00.000Z', sourceName: 'Primary statement' },
+                { id: 'cash-statement-2', cashAccountId: 'cash-recovery-2', closingBalance: { amount: 350, currency: 'INR' },
+                    periodStart: '2026-10-01T00:00:00.000Z', periodEnd: '2026-10-31T00:00:00.000Z',
+                    statementAsOf: '2026-10-31T00:00:00.000Z', recordedAt: '2026-10-31T00:00:00.000Z', sourceName: 'Secondary statement' }
+            ],
+            investmentStatementEvidence: [{
+                id: 'statement-evidence-recovery-1', kind: 'transactions', accountId: 'account-1', currency: 'INR',
+                periodStart: '2026-10-01T00:00:00.000Z', periodEnd: '2026-10-31T23:59:59.000Z',
+                statementAsOf: '2026-10-31T00:00:00.000Z', recordedAt: '2026-11-01T00:00:00.000Z',
+                sourceName: 'Broker statement', statementReference: 'broker-oct-2026',
+                rows: [{ sourceRowId: 'broker-line-1', effectiveAt: '2026-10-01T00:00:00.000Z',
+                    instrumentId: 'instrument-1', type: 'Purchase', cashAmount: { amount: -200, currency: 'INR' },
+                    quantity: 2, unitPrice: { amount: 100, currency: 'INR' } }]
+            }],
+            investmentExposureClassifications: [{
+                id: 'sector-v1', instrumentId: 'instrument-1', dimensionId: 'sector', dimensionName: 'Sector',
+                effectiveFrom: '2026-01-01', recordedAt: '2026-01-01T00:00:00.000Z',
+                sourceType: 'manual', sourceName: 'User-entered',
+                allocations: [{ groupId: 'technology', groupName: 'Technology', weightPercent: 60 },
+                    { groupId: 'healthcare', groupName: 'Healthcare', weightPercent: 40 }]
+            }],
+            investmentExposurePolicies: [{
+                id: 'policy-v1', policySetId: 'sector-limits', version: 1, name: 'Sector exposure limits',
+                currency: 'INR', scope: 'portfolio', dimensionId: 'sector', dimensionName: 'Sector',
+                effectiveFrom: '2026-01-01', recordedAt: '2026-01-01T00:00:00.000Z',
+                rules: [{ groupId: 'technology', maxWeightPercent: 35, operator: '>' },
+                    { groupId: 'healthcare', maxWeightPercent: 25, operator: '>=' }]
+            }],
+            investmentDrawdownSnapshots: [{
+                id: 'snapshot-1', scope: 'portfolio', currency: 'INR', kind: 'DailyClose',
+                effectiveAt: '2026-01-05T16:00:00.000Z', recordedAt: '2026-01-05T17:00:00.000Z',
+                sourceType: 'manual', sourceName: 'Manual capture', complete: true,
+                components: [
+                    { id: 'position-component-1', type: 'position', accountId: 'account-1', instrumentId: 'instrument-1',
+                        quantity: 1.5, unitPrice: { amount: 100, currency: 'INR' }, value: { amount: 150, currency: 'INR' },
+                        valuedAt: '2026-01-05T16:00:00.000Z', sourceType: 'manual', sourceName: 'Manual valuation' },
+                    { id: 'cash-component-1', type: 'cash', cashAccountId: 'cash-recovery-1',
+                        value: { amount: 1360, currency: 'INR' }, valuedAt: '2026-01-05T16:00:00.000Z',
+                        sourceType: 'manual', sourceName: 'Bank balance' }
+                ],
+                totalValue: { amount: 1510, currency: 'INR' }
+            }],
+            investmentDrawdownCalendars: [{
+                id: 'calendar-1', calendarSetId: 'portfolio-inr-2026', version: 1,
+                scope: 'portfolio', currency: 'INR',
+                startAt: '2026-11-02T00:00:00.000Z', endAt: '2026-11-04T23:59:59.999Z',
+                recordedAt: '2026-11-05T10:00:00.000Z',
+                expectedDailyCloseAt: [
+                    '2026-11-02T15:30:00.000Z',
+                    '2026-11-03T15:30:00.000Z',
+                    '2026-11-04T15:30:00.000Z'
+                ]
+            }],
+            familyMembers: [{ id: 'member-1', name: 'Self' }],
+            familyInstitutions: [{ id: 'institution-1', name: 'Example Bank', kind: 'bank' }],
+            familyAccounts: [{ id: 'family-account-1', name: 'Self brokerage', memberId: 'member-1',
+                institutionId: 'institution-1', type: 'Brokerage', currency: 'INR',
+                ownershipBasis: 'actual', fractionalSharesAllowed: false }],
+            familyManualHoldings: [{ id: 'manual-holding-1', memberId: 'member-1', accountId: 'family-account-1',
+                assetClass: 'Equity', description: 'Unlisted shares', valueMinorUnits: 500000,
+                ownershipBasis: 'actual', valuationBasis: 'manual-estimate', valuationSource: 'User estimate',
+                asOf: '2026-10-31T00:00:00.000Z', recordedAt: '2026-10-31T00:00:00.000Z' }],
+            familyLiabilities: [{ memberId: 'member-1', accountId: 'family-account-1', institutionId: 'institution-1',
+                description: 'Personal loan', amountMinorUnits: 250000, basis: 'verified' }],
+            ledgerImportTemplates: [{
+                templateId: 'template-1', name: 'Synthetic Broker', providerId: 'synthetic-broker',
+                providerName: 'Synthetic Broker',
+                mapping: { accountId: 'account-1', currency: 'INR', dateColumn: 'TradeDate',
+                    dateFormat: 'dd-mmm-yyyy', instrumentColumn: 'Symbol', externalReferenceColumn: 'OrderId',
+                    sideColumn: 'Side', quantityColumn: 'Qty', unitPriceColumn: 'Price', amountColumn: 'Amount' },
+                createdAt: '2026-12-01T04:00:00.000Z', createdBy: 'operator-1',
+                updatedAt: '2026-12-01T04:00:00.000Z'
+            }],
+            ledgerPendingReviewQueue: [{
+                itemId: 'review-0001',
+                candidate: { id: 'tx-review-0001', accountId: 'account-1', instrumentId: 'instrument-1',
+                    type: 'Purchase', quantity: 10, unitPricePaise: 10000,
+                    cashAmountPaise: -100000, currency: 'INR',
+                    date: '2026-01-15T00:00:00.000Z', recordedAt: '2026-01-15T00:00:00.000Z',
+                    externalReference: 'EXT-tx-review-0001' },
+                sourceName: 'Synthetic broker statement', sourceRowIndex: 0, templateId: 'template-1',
+                importBatchId: 'batch-1', status: 'pending',
+                createdAt: '2026-12-01T04:00:00.000Z', createdBy: 'operator-1',
+                history: [{ at: '2026-12-01T04:00:00.000Z', by: 'operator-1', action: 'created' }]
+            }],
+            ledgerReconciliationHistory: [{
+                entryId: 'history-1', reportKind: 'income', asOf: '2026-01-31T00:00:00.000Z',
+                generatedAt: '2026-02-01T00:00:00.000Z', sourceName: 'Synthetic broker statement',
+                status: 'reconciled', transactionCount: 5, findingCount: 0, mismatchCount: 0,
+                unmatchedCount: 0, ambiguousCount: 0, reportDigest: '0123456789abcdef'.repeat(4)
+            }]
+        });
+        const expectedCounts = {
+            records: 2, goals: 1, cashFlowEntries: 1, budgets: 1, historicalSnapshots: 1,
+            investmentAccounts: 1, investmentInstruments: 1, investmentTransactions: 1, investmentValuations: 1,
+            investmentCashAccounts: 2, investmentCashMovements: 2, investmentCashTransfers: 1, investmentCashStatements: 2,
+            investmentAllocationPolicies: 1, investmentConcentrationPolicies: 1,
+            investmentExposureClassifications: 1, investmentExposurePolicies: 1,
+            investmentDrawdownSnapshots: 1, investmentDrawdownCalendars: 1, investmentStatementEvidence: 1,
+            familyMembers: 1, familyInstitutions: 1, familyAccounts: 1, familyManualHoldings: 1, familyLiabilities: 1,
+            ledgerImportTemplates: 1, ledgerPendingReviewQueue: 1, ledgerReconciliationHistory: 1
+        };
+        const first = new WorkspaceDatabase(path); databases.push(first);
+        const committed = first.saveWorkspace(original, null);
+        expect(committed).toMatchObject({ schemaVersion: 15,
+            recordCount: 2, goalCount: 1, cashFlowTransactionCount: 1, budgetCount: 1, historicalSnapshotCount: 1,
+            investmentAccountCount: 1, investmentInstrumentCount: 1, investmentTransactionCount: 1, investmentValuationCount: 1,
+            investmentCashAccountCount: 2, investmentCashMovementCount: 2, investmentCashTransferCount: 1, investmentCashStatementCount: 2,
+            investmentAllocationPolicyCount: 1, investmentConcentrationPolicyCount: 1,
+            investmentExposureClassificationCount: 1, investmentExposurePolicyCount: 1,
+            investmentDrawdownSnapshotCount: 1, investmentDrawdownCalendarCount: 1, investmentStatementEvidenceCount: 1,
+            familyMemberCount: 1, familyInstitutionCount: 1, familyAccountCount: 1, familyManualHoldingCount: 1, familyLiabilityCount: 1,
+            ledgerImportTemplateCount: 1, ledgerPendingReviewItemCount: 1, ledgerReconciliationHistoryEntryCount: 1 });
+        const backup = await first.createOnlineBackup();
+        // Exact key set AND exact counts: a dropped or renamed collection
+        // must fail here, not just a wrong total.
+        expect(Object.keys(backup.collectionCounts).sort()).toEqual(Object.keys(expectedCounts).sort());
+        expect(backup.collectionCounts).toEqual(expectedCounts);
+        const savedPayload = first.getWorkspace().payload;
+        first.close(); databases.splice(databases.indexOf(first), 1);
+        const restored = new WorkspaceDatabase(backup.path); databases.push(restored);
+        expect(restored.getWorkspace().payload).toEqual(savedPayload);
+        expect(restored.checkIntegrity()).toEqual({ ok: true, messages: ['ok'] });
+        expect(restored.getWorkspace().payload.familyAccounts[0].id).toBe('family-account-1');
+        expect(restored.getWorkspace().payload.investmentExposurePolicies[0].id).toBe('policy-v1');
+        expect(restored.getWorkspace().payload.investmentDrawdownSnapshots[0].id).toBe('snapshot-1');
+        expect(restored.getWorkspace().payload.ledgerImportTemplates[0].templateId).toBe('template-1');
+    });
     it('migrates a v14 workspace to v15 with a protected recovery artifact and empty ledger collections', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'pfo-v14-migration-')); directories.push(directory);
         const path = join(directory, 'workspace.sqlite');

@@ -53,7 +53,9 @@
  * development sandbox, so this script is verified there only by
  * `node --check` plus the HTTP-level journey in
  * `e2e-http-journey.mjs`, which exercises the same server paths
- * without a browser.
+ * without a browser. On failure the temporary directory is kept and
+ * its path is printed to stderr, so CI can upload it as an artifact;
+ * a passing run removes it.
  */
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
@@ -698,5 +700,14 @@ try {
     try { await browser?.close(); } catch { /* already closed */ }
     await stopServer();
     try { backtestWorkspace?.close(); } catch { /* already closed */ }
-    if (temporaryDirectory) await rm(temporaryDirectory, { recursive: true, force: true });
+    if (temporaryDirectory) {
+        // Keep the evidence on failure so CI can upload the temporary
+        // directory (server database, downloads, backtesting store) as
+        // an artifact; a passing run cleans up after itself.
+        if (process.exitCode) {
+            process.stderr.write('Product journey failed; temporary evidence kept at ' + temporaryDirectory + '\n');
+        } else {
+            await rm(temporaryDirectory, { recursive: true, force: true });
+        }
+    }
 }
