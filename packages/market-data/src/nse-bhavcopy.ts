@@ -13,7 +13,7 @@ import type {
     ResolveInstrumentRequest,
 } from './contracts.js';
 import { MarketDataProviderError } from './execution.js';
-import type { MarketDataProvider } from './provider.js';
+import type { MarketDataProvider, MarketDataProviderHealthStatus } from './provider.js';
 import type { MarketDataHttpTransport } from './transport.js';
 
 /**
@@ -828,10 +828,29 @@ export function createNseBhavcopyProvider(options: NseBhavcopyProviderOptions): 
         },
     };
 
+    /**
+     * No network, no probe: NSE-sourced datasets are `restricted`
+     * under D-M6-MD-1 (NSE Terms of Use prohibit systematic
+     * collection and use for simulation without prior written
+     * permission), so this provider is `not-configured` until the
+     * owner documents that permission or directs a licensed vendor.
+     * Reporting `healthy` here would mislead the operator into
+     * thinking the data may be used.
+     */
+    function checkHealth(): Promise<MarketDataProviderHealthStatus> {
+        return Promise.resolve({
+            providerId: NSE_BHAVCOPY_PROVIDER_ID,
+            status: 'not-configured',
+            detail: 'NSE bhavcopy data is restricted for simulation and backtesting (D-M6-MD-1): the owner must obtain NSE\'s prior written permission or direct a licensed vendor before this provider can be used.',
+            checkedAt: now(),
+        });
+    }
+
     return {
         descriptor: NSE_BHAVCOPY_DESCRIPTOR,
         instrumentIdentity,
         quotes,
         historicalBars,
+        checkHealth,
     };
 }

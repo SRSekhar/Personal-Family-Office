@@ -394,7 +394,7 @@ describe('Mission 7 product acceptance — workflows A–I (synthetic fixtures o
             expect(afterRestart.body.updatedAt).toBe(updatedAt);
             expect(afterRestart.body.payload).toEqual(readBack.body.payload);
             const status = await fetchJson(second.baseUrl, '/api/v1/database/status');
-            expect(status.body).toMatchObject({ hasWorkspace: true, schemaVersion: 14 });
+            expect(status.body).toMatchObject({ hasWorkspace: true, schemaVersion: 15 });
         });
     });
 
@@ -946,7 +946,7 @@ describe('Mission 7 product acceptance — workflows A–I (synthetic fixtures o
             });
             database.saveWorkspace(workspacePayload());
             const backup = await database.createOnlineBackup();
-            expect(backup.schemaVersion).toBe(14);
+            expect(backup.schemaVersion).toBe(15);
             expect(backup.bytes).toBeGreaterThan(0);
             expect(database.checkIntegrity().ok).toBe(true);
         });

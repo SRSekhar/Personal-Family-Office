@@ -5,5 +5,6 @@ export * from './connector.js';
 export * from './connections.js';
 export * from './history.js';
 export * from './sync.js';
+export * from './diagnostics.js';
 export * from './manual.js';
 export * from './kite-connect.js';

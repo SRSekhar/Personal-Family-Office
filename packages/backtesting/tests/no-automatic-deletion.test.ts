@@ -73,7 +73,7 @@ describe('no automatic deletion', () => {
 
     it('documents the complete public surface so a future deletion method cannot slip in unnoticed', () => {
         expect(prototypeMethodNames(BacktestDatasetStore.prototype).sort()).toEqual([
-            'artifactPath', 'assertOpen', 'checkIntegrity', 'close', 'constructor', 'createBackup',
+            'accountIntegrationWorkspace', 'artifactPath', 'assertOpen', 'checkIntegrity', 'close', 'constructor', 'createBackup',
             'importDataset', 'initializeSchema', 'listDatasets', 'loadDataset', 'loadFindingsLog',
             'loadImportOutcomeReports', 'publishArtifact', 'saveFindingsLog', 'saveImportOutcomeReports',
             'verifyArtifact'

@@ -1,7 +1,7 @@
 import type { BacktestDataset } from './contracts.js';
 import type { BacktestDatasetCsvImportMetadata } from './csv-import.js';
 import { importBacktestDatasetCsv } from './csv-import.js';
-import { resolveBacktestRepositoryRoot, resolveBacktestStoragePaths } from './host-storage-paths.js';
+import { resolveBacktestRepositoryRoot, resolveAccountIntegrationPaths, resolveBacktestStoragePaths } from './host-storage-paths.js';
 import type { ResolveBacktestStoragePathsOptions } from './host-storage-paths.js';
 import type { LedgerReconciliationFindingsLog } from '@pfo/reports';
 import type { InvestmentLedgerImportOutcomeCollection } from '@pfo/models';
@@ -24,8 +24,10 @@ export class BacktestDatasetWorkspace {
     /** Explicitly initialize/open the dedicated local dataset catalog and artifact store. */
     static open(options: ResolveBacktestStoragePathsOptions = {}): BacktestDatasetWorkspace {
         const paths = resolveBacktestStoragePaths(options);
+        const accountPaths = resolveAccountIntegrationPaths(options);
         const storeOptions: BacktestDatasetStorageOptions = {
             ...paths,
+            accountIntegrationDirectory: accountPaths.directory,
             repositoryRoot: options.repositoryRoot ?? resolveBacktestRepositoryRoot()
         };
         return new BacktestDatasetWorkspace(new BacktestDatasetStore(storeOptions));
@@ -37,8 +39,10 @@ export class BacktestDatasetWorkspace {
         options: ResolveBacktestStoragePathsOptions = {}
     ): Promise<BacktestDatasetWorkspace> {
         const paths = resolveBacktestStoragePaths(options);
+        const accountPaths = resolveAccountIntegrationPaths(options);
         const storeOptions: BacktestDatasetStorageOptions = {
             ...paths,
+            accountIntegrationDirectory: accountPaths.directory,
             repositoryRoot: options.repositoryRoot ?? resolveBacktestRepositoryRoot()
         };
         const store = await BacktestDatasetStore.restoreBackup(backupDirectory, storeOptions);

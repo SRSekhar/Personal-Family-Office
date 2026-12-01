@@ -100,6 +100,10 @@ const QUANTITY_TOLERANCE = 1e-10;
  * events using FIFO cost basis. Prices are selected only from observations
  * dated on or before asOfDate. No market-data lookup, FX conversion, tax
  * calculation, or investment recommendation is performed.
+ *
+ * Money amounts are major units (rupees); the returned positions carry
+ * the same unit. Consumers that report integer paise must convert with
+ * `amount * 100` and reject values that are not whole paise.
  */
 export function analyzeInvestmentLedger({
     accounts,

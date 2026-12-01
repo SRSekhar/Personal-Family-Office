@@ -42,11 +42,11 @@ const SQLITE_BACKUP_PATTERN = /^pfo-os-sqlite-.*\.sqlite$/u;
 const MANAGED_BACKUP_PATTERN = /^backup-[0-9]{13}-[0-9a-f-]{36}$/u;
 const MANAGED_BACKUP_FORMAT = 'PFO-BACKTEST-BACKUP';
 const MANAGED_BACKUP_FORMAT_VERSION_MIN = 1;
-const MANAGED_BACKUP_FORMAT_VERSION_CURRENT = 3;
+const MANAGED_BACKUP_FORMAT_VERSION_CURRENT = 4;
 // Workspace schema version verified for SQLite backups. Keep in step
 // with SCHEMA_VERSION in scripts/dashboard/workspace-database.mjs
-// (v14 added the five family-registry collections).
-const EXPECTED_WORKSPACE_SCHEMA_VERSION = 14;
+// (v15 added the three ledger collections: import templates, pending-review queue, reconciliation history).
+const EXPECTED_WORKSPACE_SCHEMA_VERSION = 15;
 const MAX_MANIFEST_BYTES = 16 * 1024 * 1024;
 
 function usageError(message) {
@@ -222,6 +222,18 @@ async function verifyManagedBackup(backupDirectory, id) {
         'Import outcome reports',
         problems,
     );
+    await verifyDigestFile(
+        backupDirectory,
+        manifest.accountConnections ?? null,
+        'Account connections',
+        problems,
+    );
+    await verifyDigestFile(
+        backupDirectory,
+        manifest.accountSyncHistory ?? null,
+        'Account sync history',
+        problems,
+    );
     return {
         id,
         ok: problems.length === 0,
@@ -241,11 +253,17 @@ async function drillManagedBackup(backupDirectory, id) {
     try {
         const catalogPath = join(scratch, 'catalog', 'catalog.sqlite');
         const artifactDirectory = join(scratch, 'artifacts');
+        // The drill restores account-integration documents into the same
+        // isolated scratch tree, never the operator's real account
+        // directory: without an explicit override the resolver would
+        // default to the application data root.
+        const accountIntegrationDirectory = join(scratch, 'account-integration');
         const restored = await BacktestDatasetWorkspace.restoreBackup(backupDirectory, {
             env: {
                 ...process.env,
                 PFO_BACKTEST_CATALOG_PATH: catalogPath,
                 PFO_BACKTEST_ARTIFACT_DIRECTORY: artifactDirectory,
+                PFO_ACCOUNT_INTEGRATION_DIRECTORY: accountIntegrationDirectory,
             },
         });
         try {
@@ -257,7 +275,14 @@ async function drillManagedBackup(backupDirectory, id) {
                     ok: false,
                     problems: ['Restored candidate failed its integrity check.'],
                 };
-            return { id, ok: true, datasetCount: datasets.length };
+            return {
+                id,
+                ok: true,
+                datasetCount: datasets.length,
+                accountIntegrationPresent: integrity.accountIntegration.present,
+                accountConnectionCount: integrity.accountIntegration.connectionCount,
+                accountSyncRunCount: integrity.accountIntegration.runCount,
+            };
         } finally {
             restored.close();
         }
@@ -358,6 +383,9 @@ async function drillSqliteBackup(filePath, filename, WorkspaceDatabase) {
                 schemaVersion: status.schemaVersion,
                 recordCount: workspace.payload.records.length,
                 investmentTransactionCount: workspace.payload.investmentTransactions.length,
+                ledgerImportTemplateCount: workspace.payload.ledgerImportTemplates.length,
+                ledgerPendingReviewItemCount: workspace.payload.ledgerPendingReviewQueue.length,
+                ledgerReconciliationHistoryEntryCount: workspace.payload.ledgerReconciliationHistory.length,
             };
         } finally {
             database.close();
@@ -500,13 +528,13 @@ async function main(argv) {
             if (result.kind === 'sqlite') {
                 lines.push(
                     result.ok
-                        ? `PASS drill sqlite ${result.filename}: restored in isolation, integrity ok, schema v${result.schemaVersion}, ${result.recordCount} records, ${result.investmentTransactionCount} investment transactions`
+                        ? `PASS drill sqlite ${result.filename}: restored in isolation, integrity ok, schema v${result.schemaVersion}, ${result.recordCount} records, ${result.investmentTransactionCount} investment transactions, ${result.ledgerImportTemplateCount} import templates, ${result.ledgerPendingReviewItemCount} pending-review items, ${result.ledgerReconciliationHistoryEntryCount} reconciliation-history entries`
                         : `FAIL drill sqlite ${result.filename ?? ''}: ${result.problems.join(' ')}`,
                 );
             } else {
                 lines.push(
                     result.ok
-                        ? `PASS drill managed ${result.id}: restored in isolation, integrity ok, ${result.datasetCount} datasets`
+                        ? `PASS drill managed ${result.id}: restored in isolation, integrity ok, ${result.datasetCount} datasets${result.accountIntegrationPresent ? `, account docs: ${result.accountConnectionCount} connections, ${result.accountSyncRunCount} sync runs` : ', no account docs'}`
                         : `FAIL drill managed ${result.id ?? ''}: ${result.problems.join(' ')}`,
                 );
             }

@@ -180,6 +180,75 @@ export function createUsageLedger(): AiUsageLedger {
     };
 }
 
+export interface UsageBreakdownEntry {
+    readonly modelId: string;
+    readonly purpose: string;
+    readonly records: number;
+    readonly promptTokens: number;
+    readonly completionTokens: number;
+    readonly totalTokens: number;
+    readonly costKnownRecords: number;
+    readonly costUnknownRecords: number;
+    readonly costByCurrency: Readonly<Record<string, number>>;
+}
+
+export interface UsageSummary {
+    readonly totals: UsageTotals;
+    /** One entry per (model, purpose) pair, sorted by model then purpose. */
+    readonly byModelAndPurpose: readonly UsageBreakdownEntry[];
+}
+
+/**
+ * Usage and cost visibility for the operator: ledger totals plus a
+ * per-model, per-purpose breakdown, recomputed from the records.
+ * Cost is shown only where pricing was registered; a model with no
+ * pricing appears under `costUnknownRecords`, never with an
+ * estimated cost.
+ */
+export function summarizeUsage(ledger: AiUsageLedger): UsageSummary {
+    const byKey = new Map<string, UsageBreakdownEntry & { costByCurrency: Record<string, number> }>();
+    for (const record of ledger.records()) {
+        const key = `${record.modelId}\n${record.purpose}`;
+        const existing = byKey.get(key);
+        if (existing === undefined) {
+            byKey.set(key, {
+                modelId: record.modelId,
+                purpose: record.purpose,
+                records: 1,
+                promptTokens: record.promptTokens,
+                completionTokens: record.completionTokens,
+                totalTokens: record.promptTokens + record.completionTokens,
+                costKnownRecords: record.costKnown ? 1 : 0,
+                costUnknownRecords: record.costKnown ? 0 : 1,
+                costByCurrency:
+                    record.costKnown && record.costAmountMinor !== undefined && record.costCurrency !== undefined
+                        ? { [record.costCurrency]: record.costAmountMinor }
+                        : {},
+            });
+            continue;
+        }
+        const next: UsageBreakdownEntry & { costByCurrency: Record<string, number> } = {
+            ...existing,
+            records: existing.records + 1,
+            promptTokens: existing.promptTokens + record.promptTokens,
+            completionTokens: existing.completionTokens + record.completionTokens,
+            totalTokens: existing.totalTokens + record.promptTokens + record.completionTokens,
+            costKnownRecords: existing.costKnownRecords + (record.costKnown ? 1 : 0),
+            costUnknownRecords: existing.costUnknownRecords + (record.costKnown ? 0 : 1),
+            costByCurrency: { ...existing.costByCurrency },
+        };
+        if (record.costKnown && record.costAmountMinor !== undefined && record.costCurrency !== undefined) {
+            next.costByCurrency[record.costCurrency] =
+                (next.costByCurrency[record.costCurrency] ?? 0) + record.costAmountMinor;
+        }
+        byKey.set(key, next);
+    }
+    const byModelAndPurpose = [...byKey.values()].sort(
+        (a, b) => a.modelId.localeCompare(b.modelId) || a.purpose.localeCompare(b.purpose),
+    );
+    return { totals: ledger.totals(), byModelAndPurpose };
+}
+
 /** Parse a serialized ledger, refusing a digest mismatch or an invalid record. */
 export function parseUsageLedger(value: unknown): AiUsageLedger {
     if (typeof value !== 'object' || value === null || Array.isArray(value)) {

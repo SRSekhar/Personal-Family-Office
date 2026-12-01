@@ -33,7 +33,7 @@ function runCli(args) {
 }
 
 const WORKSPACE_PAYLOAD = {
-    schemaVersion: 14,
+    schemaVersion: 15,
     currency: 'INR',
     exportedAt: '2026-10-28T00:00:00.000Z',
     records: [
@@ -63,6 +63,9 @@ const WORKSPACE_PAYLOAD = {
     familyAccounts: [],
     familyManualHoldings: [],
     familyLiabilities: [],
+    ledgerImportTemplates: [],
+    ledgerPendingReviewQueue: [],
+    ledgerReconciliationHistory: [],
 };
 
 const CSV =

@@ -50,10 +50,10 @@ export const FAMILY_WEALTH_EXPECTED = {
     largestInstrumentId: 'RELIANCE',
 };
 
-/** Minimal valid schema-v14 workspace payload (server snapshot shape). */
+/** Minimal valid schema-v15 workspace payload (server snapshot shape). */
 export function workspacePayload(overrides = {}) {
     return {
-        schemaVersion: 14,
+        schemaVersion: 15,
         currency: 'INR',
         exportedAt: '2026-11-30T00:00:00.000Z',
         records: [
@@ -88,6 +88,9 @@ export function workspacePayload(overrides = {}) {
         familyAccounts: [],
         familyManualHoldings: [],
         familyLiabilities: [],
+        ledgerImportTemplates: [],
+        ledgerPendingReviewQueue: [],
+        ledgerReconciliationHistory: [],
         ...overrides,
     };
 }

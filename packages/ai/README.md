@@ -33,6 +33,29 @@ and fallback.
   requires an operator, a timestamp and non-empty provider and
   purpose allow-lists, enforced per purpose and per provider kind.
 
+## Operator status
+
+- `summarizeUsage(ledger)` (`usage.ts`) — ledger totals plus a
+  per-model, per-purpose breakdown (records, tokens, cost-known /
+  cost-unknown counts, cost by currency). Cost appears only where
+  pricing was registered; a model with no pricing is reported as
+  cost-unknown, never estimated.
+- `summarizeAiOperations({ client, enablement, usageLedger, logger })`
+  (`operations.ts`) — one read-only operator status object:
+  enablement, per-provider health, usage summary, logged-request
+  outcomes and dropped log entries. It enables nothing and sends
+  nothing.
+- `client.checkHealth()` isolates a throwing provider: one
+  provider's failing health check reports that provider as
+  `unavailable` instead of failing the whole report, so the
+  operator still sees every other provider's status.
+- The local deterministic stub (`createLocalAiProvider()`) is the
+  only provider that answers with no paid service configured; its
+  responses are labelled stub responses and it performs no model
+  call and no network access. Bedrock/Claude and other paid
+  providers stay disabled unless explicitly configured and
+  authorised by the owner.
+
 ## Deliberate boundaries
 
 No credential is accepted anywhere in this layer; no outbound call

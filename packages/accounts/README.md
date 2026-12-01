@@ -113,6 +113,31 @@ to the family office, read-only, with full provenance.
   ledger and the family-wealth records; this package only moves
   provider records into them through the existing gates.
 
+## Connection diagnostics
+
+`packages/accounts/src/diagnostics.ts` is the operator view over a
+connection and its append-only sync history — no credential material
+is ever included:
+
+- `summarizeSyncHistory(history)` — totals, last run, last error,
+  trailing consecutive failures, last success, imported/rejected/
+  duplicates/proposals counts.
+- `describeConnectionStatus(connection, history?)` — the state, a
+  plain-language `stateDetail`, whether a credential is configured,
+  the last sync outcome and the `nextAction` for the state.
+- `computeNextAttemptDelayMs(error, consecutiveFailures)` /
+  `nextAttemptAt(...)` — honours the provider's `Retry-After` on a
+  429 (else one minute); other retryable failures back off
+  exponentially from 30 s, capped at 8 minutes; non-retryable
+  failures refuse to retry (`null`).
+- `describeRateLimit(error)` — the rate-limit position in plain
+  language (`null` when the error is not a rate limit).
+
+The Kite connector stays read-only: `diagnostics.test.ts`
+enumerates `KiteConnectConnector.prototype` and refuses any
+order/write verb, and asserts the descriptor declares only
+read-only capabilities.
+
 ## Operator note
 
 See `docs/operations/account-integrations.md` for the end-to-end

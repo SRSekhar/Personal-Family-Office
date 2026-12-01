@@ -226,6 +226,38 @@ function isCanonicalTimestamp(value: unknown): value is string {
     );
 }
 
+const INELIGIBLE_REASONS: Readonly<Record<DatasetEligibility, string>> = {
+    licensed_for_display: 'the licence permits display only',
+    licensed_for_analysis: 'the licence permits display and analysis, never backtesting',
+    // Unreachable in practice — this state grants every use — but the
+    // map is total so a future state cannot slip through unnamed.
+    licensed_for_backtesting: 'the licence permits every use',
+    permission_required: 'a further permission is required before any use',
+    restricted: "the source's own terms forbid this use",
+    unknown: 'no licence position has been established',
+};
+
+/**
+ * Fail-closed gate for one requested use. Returns the resolved
+ * eligibility when the use is permitted; throws a `RangeError`
+ * naming the use and the resolved state otherwise. Callers at
+ * every layer — display, analysis and backtesting entry points —
+ * use this one gate so a restricted or unknown dataset cannot
+ * enter any use through a layer that forgot to check.
+ */
+export function requireEligibleForUse(
+    source: DatasetEligibilitySource | undefined | null,
+    use: DatasetUse,
+): DatasetEligibility {
+    const eligibility = resolveDatasetEligibility(source);
+    if (!isEligibleForUse(eligibility, use)) {
+        throw new RangeError(
+            `Dataset is not eligible for ${use}: eligibility is '${eligibility}' — ${INELIGIBLE_REASONS[eligibility]}.`,
+        );
+    }
+    return eligibility;
+}
+
 /**
  * Record a human licence review on a dataset source, returning a
  * new source object. This is the ONLY way an eligibility is ever

@@ -33,6 +33,12 @@ export const AUDIT_EVENTS = Object.freeze({
     UNAUTHORIZED: 'auth.unauthorized',
     WORKSPACE_SAVE: 'workspace.save',
     WORKSPACE_BACKUP: 'workspace.backup',
+    LEDGER_TEMPLATE_CREATE: 'ledger.template.create',
+    LEDGER_TEMPLATE_UPDATE: 'ledger.template.update',
+    LEDGER_PENDING_REVIEW_CREATE: 'ledger.pending-review.create',
+    LEDGER_PENDING_REVIEW_TRANSITION: 'ledger.pending-review.transition',
+    LEDGER_PENDING_REVIEW_COMMIT: 'ledger.pending-review.commit',
+    LEDGER_RECONCILIATION_HISTORY_APPEND: 'ledger.reconciliation-history.append',
     BACKTEST_BACKUP: 'backtest.backup',
     BACKTEST_RESTORE: 'backtest.restore',
 });

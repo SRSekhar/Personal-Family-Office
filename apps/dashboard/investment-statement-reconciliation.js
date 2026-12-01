@@ -253,3 +253,28 @@ export function reconcileInvestmentStatementEvidence(input) {
             differences: reports.filter((item) => item.status === 'difference').length,
             incomplete: reports.filter((item) => item.status === 'incomplete' || item.status === 'unavailable').length } };
 }
+
+/**
+ * Serialize a statement reconciliation report to its canonical CSV
+ * text: one row per statement row, deterministic header, CRLF line
+ * endings, CSV quoting with formula-injection guard. The same text
+ * is downloaded by the statement workspace and digested by the
+ * reconciliation history, so a recorded run always refers to exactly
+ * the text the operator could download.
+ */
+export function investmentStatementReconciliationReportToCsv(report) {
+    const quote = (value) => '"' + String(value ?? '').replaceAll('"', '""') + '"';
+    const rows = [['statementId', 'kind', 'accountId', 'currency', 'statementAsOf', 'status', 'sourceRowId', 'transactionId', 'instrumentId', 'statementQuantity', 'ledgerQuantity', 'difference', 'rowStatus', 'reason']];
+    for (const item of report.reports) {
+        for (const row of item.rows) rows.push([
+            item.statementId, item.kind, item.accountId, item.currency, item.statementAsOf, item.status,
+            row.sourceRowId, row.transactionId, row.instrumentId, row.statementQuantity, row.ledgerQuantity,
+            row.difference, row.status, row.reason
+        ]);
+    }
+    return rows.map((row) => row.map((value) => {
+        const text = String(value ?? '');
+        const safe = /^[\s]*[=+\-@]/u.test(text) ? "'" + text : text;
+        return quote(safe);
+    }).join(',')).join('\r\n') + '\r\n';
+}

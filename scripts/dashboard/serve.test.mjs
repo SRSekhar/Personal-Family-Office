@@ -86,9 +86,9 @@ describe('local dashboard preview server', () => {
         expect(missing.status).toBe(404);
 
         const payload = {
-            schemaVersion: 14, currency: 'INR', exportedAt: '2026-10-28T00:00:00.000Z',
+            schemaVersion: 15, currency: 'INR', exportedAt: '2026-10-28T00:00:00.000Z',
             records: [{ id: 'api-record-1', name: 'Savings', category: 'Cash', type: 'asset', value: 1000 }],
-            goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [], investmentAccounts: [], investmentInstruments: [], investmentTransactions: [], investmentValuations: [], investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [], investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [], investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: [], familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: []
+            goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [], investmentAccounts: [], investmentInstruments: [], investmentTransactions: [], investmentValuations: [], investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [], investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [], investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: [], familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [], ledgerImportTemplates: [], ledgerPendingReviewQueue: [], ledgerReconciliationHistory: []
         };
         const save = await fetch(`${origin}/api/v1/workspace`, {
             method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ payload, expectedUpdatedAt: null })
@@ -186,7 +186,7 @@ describe('local dashboard preview server', () => {
         const origin = await startServer(root, { databasePath: join(root, '..', 'concurrency-workspace.sqlite') });
         // Two browser tabs read the same baseline snapshot and updatedAt token.
         const payload = {
-            schemaVersion: 14, currency: 'INR', exportedAt: '2026-10-28T00:00:00.000Z',
+            schemaVersion: 15, currency: 'INR', exportedAt: '2026-10-28T00:00:00.000Z',
             records: [{ id: 'api-record-1', name: 'Savings', category: 'Cash', type: 'asset', value: 1000 }],
             goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [],
             investmentAccounts: [{ id: 'account-1', name: 'Brokerage', institution: 'Example', type: 'Brokerage', currency: 'INR' }],
@@ -202,7 +202,7 @@ describe('local dashboard preview server', () => {
                 asOf: '2026-10-03T00:00:00.000Z', recordedAt: '2026-10-03T00:00:00.000Z',
                 sourceType: 'manual', sourceName: 'User-entered'
             }],
-            investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [], investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [], investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: [], familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: []
+            investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [], investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [], investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: [], familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [], ledgerImportTemplates: [], ledgerPendingReviewQueue: [], ledgerReconciliationHistory: []
         };
         const firstSave = await fetch(`${origin}/api/v1/workspace`, {
             method: 'PUT', headers: { 'Content-Type': 'application/json' },
@@ -239,9 +239,9 @@ describe('local dashboard preview server', () => {
         const root = await createRoot();
         const origin = await startServer(root, { databasePath: join(root, '..', 'protected-workspace.sqlite') });
         const payload = {
-            schemaVersion: 14, currency: 'INR', exportedAt: '2026-10-28T00:00:00.000Z',
+            schemaVersion: 15, currency: 'INR', exportedAt: '2026-10-28T00:00:00.000Z',
             records: [{ id: 'api-record-1', name: 'Savings', category: 'Cash', type: 'asset', value: 1000 }],
-            goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [], investmentAccounts: [], investmentInstruments: [], investmentTransactions: [], investmentValuations: [], investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [], investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [], investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: [], familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: []
+            goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [], investmentAccounts: [], investmentInstruments: [], investmentTransactions: [], investmentValuations: [], investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [], investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [], investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: [], familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [], ledgerImportTemplates: [], ledgerPendingReviewQueue: [], ledgerReconciliationHistory: []
         };
         const save = await fetch(`${origin}/api/v1/workspace`, {
             method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ payload, expectedUpdatedAt: null })
@@ -268,9 +268,9 @@ describe('local dashboard preview server', () => {
         const root = await createRoot();
         const origin = await startServer(root, { databasePath: join(root, '..', 'request-boundary.sqlite') });
         const payload = {
-            schemaVersion: 14, currency: 'INR', exportedAt: '2026-10-28T00:00:00.000Z',
+            schemaVersion: 15, currency: 'INR', exportedAt: '2026-10-28T00:00:00.000Z',
             records: [{ id: 'api-record-stable', name: 'Savings', category: 'Cash', type: 'asset', value: 123456 }],
-            goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [], investmentAccounts: [], investmentInstruments: [], investmentTransactions: [], investmentValuations: [], investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [], investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [], investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: [], familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: []
+            goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [], investmentAccounts: [], investmentInstruments: [], investmentTransactions: [], investmentValuations: [], investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [], investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [], investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: [], familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [], ledgerImportTemplates: [], ledgerPendingReviewQueue: [], ledgerReconciliationHistory: []
         };
         const initial = await fetch(`${origin}/api/v1/workspace`, {
             method: 'PUT', headers: { 'Content-Type': 'application/json' },
@@ -296,6 +296,214 @@ describe('local dashboard preview server', () => {
         const after = await (await fetch(`${origin}/api/v1/workspace`)).json();
         expect(after).toEqual(committed);
         expect(after.payload).toEqual(payload);
+    });
+
+    it('persists ledger templates, pending-review items and reconciliation history through the ledger API', async () => {
+        const root = await createRoot();
+        const origin = await startServer(root, { databasePath: join(root, '..', 'ledger-api.sqlite') });
+        const empty = await fetch(`${origin}/api/v1/ledger/collections`);
+        expect(empty.status).toBe(200);
+        expect(await empty.json()).toEqual({ templates: [], pendingReviewItems: [], reconciliationEntries: [], updatedAt: null });
+
+        const template = {
+            templateId: 'template-1', name: 'Zerodha statement', providerId: 'zerodha', providerName: 'Zerodha',
+            mapping: {
+                accountId: 'account-1', dateColumn: 'Date', instrumentColumn: 'Symbol',
+                externalReferenceColumn: 'Order ID', typeColumn: 'Type', typeValues: { BUY: 'Purchase', SELL: 'Sale' },
+                amountColumn: 'Amount', currency: 'INR', dateFormat: 'dd-mmm-yyyy',
+            },
+            createdBy: 'operator',
+        };
+        const created = await fetch(`${origin}/api/v1/ledger/templates`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ template, expectedUpdatedAt: null }),
+        });
+        expect(created.status).toBe(200);
+        const createdBody = await created.json();
+        expect(createdBody.template.templateId).toBe('template-1');
+        expect(createdBody.template.createdAt).toBe(createdBody.template.updatedAt);
+        const templates = await (await fetch(`${origin}/api/v1/ledger/templates`)).json();
+        expect(templates.templates).toHaveLength(1);
+        expect(templates.updatedAt).toBe(createdBody.updatedAt);
+
+        const updated = await fetch(`${origin}/api/v1/ledger/templates/template-1`, {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ changes: { name: 'Zerodha statement v2' }, expectedUpdatedAt: createdBody.updatedAt }),
+        });
+        expect(updated.status).toBe(200);
+        const updatedBody = await updated.json();
+        expect(updatedBody.template.name).toBe('Zerodha statement v2');
+
+        // Seed the ledger accounts the pending candidate references.
+        const payload = {
+            schemaVersion: 15, currency: 'INR', exportedAt: '2026-10-28T00:00:00.000Z',
+            records: [{ id: 'api-record-1', name: 'Savings', category: 'Cash', type: 'asset', value: 1000 }],
+            goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [],
+            investmentAccounts: [{ id: 'account-1', name: 'Brokerage', institution: 'Example', type: 'Brokerage', currency: 'INR' }],
+            investmentInstruments: [{ id: 'instrument-1', name: 'Example Fund', type: 'MutualFund', currency: 'INR' }],
+            investmentTransactions: [], investmentValuations: [], investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [], investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [], investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: [], familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [],
+            ledgerImportTemplates: (await (await fetch(`${origin}/api/v1/ledger/templates`)).json()).templates,
+            ledgerPendingReviewQueue: [], ledgerReconciliationHistory: [],
+        };
+        const seeded = await fetch(`${origin}/api/v1/workspace`, {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ payload, expectedUpdatedAt: updatedBody.updatedAt }),
+        });
+        expect(seeded.status).toBe(200);
+        const seededVersion = (await seeded.json()).updatedAt;
+
+        const item = {
+            itemId: 'item-1', sourceRowIndex: 0, sourceName: 'statement.csv',
+            candidate: {
+                id: 'tx-1', accountId: 'account-1', instrumentId: 'instrument-1', type: 'Purchase',
+                date: '2026-01-05T00:00:00.000Z', recordedAt: '2026-01-05T00:00:00.000Z',
+                quantity: 2, unitPricePaise: 10000, cashAmountPaise: -20000, currency: 'INR',
+            },
+            createdBy: 'operator',
+        };
+        const createdItem = await fetch(`${origin}/api/v1/ledger/pending-review`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ item, expectedUpdatedAt: seededVersion }),
+        });
+        expect(createdItem.status).toBe(200);
+        const createdItemBody = await createdItem.json();
+        expect(createdItemBody.item.status).toBe('pending');
+        expect(createdItemBody.item.history).toHaveLength(1);
+
+        const approved = await fetch(`${origin}/api/v1/ledger/pending-review/item-1/approve`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ by: 'reviewer', expectedUpdatedAt: createdItemBody.updatedAt }),
+        });
+        expect(approved.status).toBe(200);
+        const approvedBody = await approved.json();
+        expect(approvedBody.item.status).toBe('approved');
+        expect(approvedBody.item.history).toHaveLength(2);
+
+        const committed = await fetch(`${origin}/api/v1/ledger/pending-review/commit`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ committedBy: 'operator', expectedUpdatedAt: approvedBody.updatedAt }),
+        });
+        expect(committed.status).toBe(200);
+        const committedBody = await committed.json();
+        expect(committedBody.committed).toEqual([{ itemId: 'item-1', transactionId: 'tx-1' }]);
+        expect(committedBody.rejected).toEqual([]);
+        const queue = await (await fetch(`${origin}/api/v1/ledger/pending-review`)).json();
+        expect(queue.items[0].status).toBe('applied');
+        expect(queue.items[0].appliedTransactionId).toBe('tx-1');
+        expect(queue.items[0].history).toHaveLength(3);
+        const workspace = await (await fetch(`${origin}/api/v1/workspace`)).json();
+        expect(workspace.payload.investmentTransactions).toHaveLength(1);
+        expect(workspace.payload.investmentTransactions[0]).toMatchObject({
+            id: 'tx-1', cashAmount: { amount: -200, currency: 'INR' },
+        });
+
+        const reportText = 'holdings-cash reconciliation as of 2026-01-31: 1 transaction, 0 findings';
+        const { createHash } = await import('node:crypto');
+        const entry = {
+            entryId: 'entry-1', reportKind: 'holdings-cash', asOf: '2026-01-31T00:00:00.000Z',
+            sourceName: 'statement.csv', status: 'reconciled', transactionCount: 1, findingCount: 0,
+            mismatchCount: 0, unmatchedCount: 0, ambiguousCount: 0, reportText,
+        };
+        const appended = await fetch(`${origin}/api/v1/ledger/reconciliation-history`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ entry, expectedUpdatedAt: committedBody.updatedAt }),
+        });
+        expect(appended.status).toBe(200);
+        expect((await appended.json()).entry.reportDigest).toBe(
+            createHash('sha256').update(reportText, 'utf8').digest('hex'),
+        );
+        const history = await (await fetch(`${origin}/api/v1/ledger/reconciliation-history`)).json();
+        expect(history.entries).toHaveLength(1);
+        const collections = await (await fetch(`${origin}/api/v1/ledger/collections`)).json();
+        expect(collections.templates).toHaveLength(1);
+        expect(collections.pendingReviewItems).toHaveLength(1);
+        expect(collections.reconciliationEntries).toHaveLength(1);
+    });
+
+    it('rejects stale ledger writes with 409, wrong content types with 415 and unknown ids with 404', async () => {
+        const root = await createRoot();
+        const origin = await startServer(root, { databasePath: join(root, '..', 'ledger-guards.sqlite') });
+        const template = {
+            templateId: 'template-1', name: 'Zerodha statement', providerId: 'zerodha', providerName: 'Zerodha',
+            mapping: {
+                accountId: 'account-1', dateColumn: 'Date', instrumentColumn: 'Symbol',
+                externalReferenceColumn: 'Order ID', typeColumn: 'Type', typeValues: { BUY: 'Purchase' },
+                amountColumn: 'Amount', currency: 'INR', dateFormat: 'iso',
+            },
+            createdBy: 'operator',
+        };
+        const created = await fetch(`${origin}/api/v1/ledger/templates`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ template, expectedUpdatedAt: null }),
+        });
+        expect(created.status).toBe(200);
+        const version = (await created.json()).updatedAt;
+
+        const stale = await fetch(`${origin}/api/v1/ledger/templates`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                template: { ...template, templateId: 'template-2', name: 'Second', providerId: 'groww', providerName: 'Groww' },
+                expectedUpdatedAt: null,
+            }),
+        });
+        expect(stale.status).toBe(409);
+
+        const wrongType = await fetch(`${origin}/api/v1/ledger/templates`, {
+            method: 'POST', headers: { 'Content-Type': 'text/plain' },
+            body: JSON.stringify({ template, expectedUpdatedAt: version }),
+        });
+        expect(wrongType.status).toBe(415);
+
+        const unknownTemplate = await fetch(`${origin}/api/v1/ledger/templates/missing-template`, {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ changes: { name: 'Nope' }, expectedUpdatedAt: version }),
+        });
+        expect(unknownTemplate.status).toBe(404);
+
+        const unknownItem = await fetch(`${origin}/api/v1/ledger/pending-review/missing-item/approve`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ by: 'reviewer', expectedUpdatedAt: version }),
+        });
+        expect(unknownItem.status).toBe(404);
+
+        const unknownRoute = await fetch(`${origin}/api/v1/ledger/no-such-collection`);
+        expect(unknownRoute.status).toBe(404);
+    });
+
+    it('preserves server-side ledger collections when a browser snapshot carries empty arrays', async () => {
+        const root = await createRoot();
+        const origin = await startServer(root, { databasePath: join(root, '..', 'ledger-merge.sqlite') });
+        const template = {
+            templateId: 'template-1', name: 'Zerodha statement', providerId: 'zerodha', providerName: 'Zerodha',
+            mapping: {
+                accountId: 'account-1', dateColumn: 'Date', instrumentColumn: 'Symbol',
+                externalReferenceColumn: 'Order ID', typeColumn: 'Type', typeValues: { BUY: 'Purchase' },
+                amountColumn: 'Amount', currency: 'INR', dateFormat: 'iso',
+            },
+            createdBy: 'operator',
+        };
+        const created = await fetch(`${origin}/api/v1/ledger/templates`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ template, expectedUpdatedAt: null }),
+        });
+        expect(created.status).toBe(200);
+        const version = (await created.json()).updatedAt;
+
+        // A browser that never loaded the templates sends empty arrays;
+        // the server must keep its stored templates.
+        const payload = {
+            schemaVersion: 15, currency: 'INR', exportedAt: '2026-10-28T00:00:00.000Z',
+            records: [{ id: 'api-record-1', name: 'Savings', category: 'Cash', type: 'asset', value: 1000 }],
+            goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [], investmentAccounts: [], investmentInstruments: [], investmentTransactions: [], investmentValuations: [], investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [], investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [], investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: [], familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [], ledgerImportTemplates: [], ledgerPendingReviewQueue: [], ledgerReconciliationHistory: [],
+        };
+        const browserSave = await fetch(`${origin}/api/v1/workspace`, {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ payload, expectedUpdatedAt: version }),
+        });
+        expect(browserSave.status).toBe(200);
+        const stored = await (await fetch(`${origin}/api/v1/workspace`)).json();
+        expect(stored.payload.ledgerImportTemplates).toHaveLength(1);
+        expect(stored.payload.ledgerImportTemplates[0].templateId).toBe('template-1');
     });
 
     it('serves JavaScript with the correct MIME type and supports HEAD', async () => {
@@ -341,11 +549,11 @@ describe('verified online SQLite backup API', () => {
         const databasePath = join(root, '..', 'online-backup.sqlite');
         const origin = await startServer(root, { databasePath });
         const payload = {
-            schemaVersion: 14, currency: 'INR', exportedAt: '2026-10-28T00:00:00.000Z',
+            schemaVersion: 15, currency: 'INR', exportedAt: '2026-10-28T00:00:00.000Z',
             records: [{ id: 'backup-record-1', name: 'Savings', category: 'Cash', type: 'asset', value: 1250 }],
             goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [],
             investmentAccounts: [], investmentInstruments: [], investmentTransactions: [], investmentValuations: [],
-            investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [], investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [], investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: [], familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: []
+            investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [], investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [], investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: [], familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [], ledgerImportTemplates: [], ledgerPendingReviewQueue: [], ledgerReconciliationHistory: []
         };
         const save = await fetch(`${origin}/api/v1/workspace`, {
             method: 'PUT', headers: { 'Content-Type': 'application/json' },
@@ -359,7 +567,7 @@ describe('verified online SQLite backup API', () => {
         expect(backup).toMatchObject({
             filename: expect.stringMatching(/^pfo-os-sqlite-.*\.sqlite$/),
             directory: databasePath + '.backups', path: expect.stringContaining('.backups'),
-            bytes: expect.any(Number), updatedAt: before.updatedAt, schemaVersion: 14,
+            bytes: expect.any(Number), updatedAt: before.updatedAt, schemaVersion: 15,
             collectionCounts: { records: 1, goals: 0, cashFlowEntries: 0, budgets: 0, historicalSnapshots: 0, investmentExposurePolicies: 0, investmentDrawdownSnapshots: 0 }
         });
         expect(backup.bytes).toBeGreaterThan(0);
@@ -764,6 +972,34 @@ describe('dashboard simulation run API', () => {
         const response = await postRun(origin, request);
         expect(response.status).toBe(400);
         expect((await response.json()).error).toContain('must contain exactly these keys');
+    });
+
+    it('refuses a run on a restricted dataset at the HTTP boundary', async () => {
+        // The dataset is the synthetic fixture with an explicit
+        // `restricted` eligibility (the NSE bhavcopy position under
+        // D-M6-MD-1) while its legacy license status stays
+        // `reviewed`, so the refusal comes from the eligibility
+        // gate itself: the run gate must refuse it before any
+        // simulation happens, and the route must answer 400 naming
+        // the eligibility state.
+        const restricted = syntheticDataset();
+        restricted.source = { ...restricted.source, eligibility: 'restricted' };
+        const restrictedWorkspace = {
+            ...workspace,
+            loadDataset: async (id, version) => {
+                if (id === 'dataset-1' && version === 1) return restricted;
+                throw new RangeError('Backtest dataset version was not found.');
+            },
+        };
+        const origin = await startServer(await createRoot(), {
+            backtestWorkspace: restrictedWorkspace,
+            runBacktest: (input) => runSimulation(input),
+        });
+        const response = await postRun(origin, syntheticRunRequest());
+        expect(response.status).toBe(400);
+        const body = await response.json();
+        expect(body.error).toContain('not eligible for backtest execution');
+        expect(body.error).toContain("'restricted'");
     });
 });
 
@@ -1446,7 +1682,7 @@ describe('health, readiness, request logging and audit (Mission 7)', () => {
         const notReadyBody = await notReady.json();
         expect(notReadyBody.ready).toBe(false);
         expect(notReadyBody.checks.database.ok).toBe(true);
-        expect(notReadyBody.checks.database.schemaVersion).toBe(14);
+        expect(notReadyBody.checks.database.schemaVersion).toBe(15);
         expect(notReadyBody.checks.runtimeModules.ok).toBe(false);
         expect(notReadyBody.checks.runtimeModules.missing).toContain('calculators-runtime/Cagr.js');
         expect(notReadyBody.checks.backtesting).toEqual({ ok: true, enabled: false });
@@ -1532,9 +1768,9 @@ describe('health, readiness, request logging and audit (Mission 7)', () => {
             auditLogger,
         });
         const payload = {
-            schemaVersion: 14, currency: 'INR', exportedAt: '2026-10-28T00:00:00.000Z',
+            schemaVersion: 15, currency: 'INR', exportedAt: '2026-10-28T00:00:00.000Z',
             records: [{ id: 'api-record-1', name: 'Savings', category: 'Cash', type: 'asset', value: 1000 }],
-            goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [], investmentAccounts: [], investmentInstruments: [], investmentTransactions: [], investmentValuations: [], investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [], investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [], investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: [], familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: []
+            goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [], investmentAccounts: [], investmentInstruments: [], investmentTransactions: [], investmentValuations: [], investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [], investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [], investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: [], familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [], ledgerImportTemplates: [], ledgerPendingReviewQueue: [], ledgerReconciliationHistory: []
         };
         const save = await fetch(`${origin}/api/v1/workspace`, {
             method: 'PUT', headers: { 'Content-Type': 'application/json' },
@@ -1547,10 +1783,66 @@ describe('health, readiness, request logging and audit (Mission 7)', () => {
 
         expect(events.map((entry) => entry.event)).toEqual(['workspace.save', 'workspace.backup']);
         expect(events[0].detail).toEqual({ updatedAt: expect.any(String), recordCount: 1 });
-        expect(events[1].detail).toMatchObject({ schemaVersion: 14 });
+        expect(events[1].detail).toMatchObject({ schemaVersion: 15 });
         expect(typeof events[1].detail.filename).toBe('string');
         // The saved record's name and value never reach the audit trail.
         expect(JSON.stringify(events)).not.toContain('Savings');
         expect(JSON.stringify(events)).not.toContain('1000');
+    });
+});
+
+describe('operator integration status API (Mission 8)', () => {
+    it('defaults every integration to not-configured and never claims a live connection', async () => {
+        const origin = await startServer(await createRoot());
+        const response = await fetch(`${origin}/api/v1/integrations/status`);
+        expect(response.status).toBe(200);
+        const body = await response.json();
+        expect(body.accounts.status).toBe('not-configured');
+        expect(body.marketData.status).toBe('not-configured');
+        expect(body.ai.status).toBe('not-configured');
+        expect(JSON.stringify(body)).not.toContain('healthy');
+    });
+
+    it('serves an injected status verbatim', async () => {
+        const origin = await startServer(await createRoot(), {
+            integrationsStatus: {
+                accounts: { status: 'healthy', detail: 'One connection is connected.' },
+                marketData: { status: 'degraded', detail: 'One provider is rate-limited.' },
+            },
+        });
+        const body = await (await fetch(`${origin}/api/v1/integrations/status`)).json();
+        expect(body.accounts).toEqual({ status: 'healthy', detail: 'One connection is connected.' });
+        expect(body.marketData).toEqual({ status: 'degraded', detail: 'One provider is rate-limited.' });
+        expect(body.ai.status).toBe('not-configured');
+    });
+
+    it('calls an injected status function per request', async () => {
+        let calls = 0;
+        const origin = await startServer(await createRoot(), {
+            integrationsStatus: () => {
+                calls += 1;
+                return { ai: { status: 'healthy', detail: `Checked ${calls} time(s).` } };
+            },
+        });
+        const first = await (await fetch(`${origin}/api/v1/integrations/status`)).json();
+        const second = await (await fetch(`${origin}/api/v1/integrations/status`)).json();
+        expect(first.ai.detail).toBe('Checked 1 time(s).');
+        expect(second.ai.detail).toBe('Checked 2 time(s).');
+    });
+
+    it('rejects non-GET methods and cross-origin requests, and stays ungated by the operator token', async () => {
+        const token = 'operator-token-that-is-long-enough-0123456789';
+        const origin = await startServer(await createRoot(), { operatorAuth: { enabled: true, token } });
+        expect((await fetch(`${origin}/api/v1/integrations/status`, { method: 'POST' })).status).toBe(405);
+        expect((await fetch(`${origin}/api/v1/integrations/status`, { headers: { Origin: 'https://attacker.example' } })).status).toBe(403);
+        // Ungated like health: the operator can probe before any credential exists.
+        expect((await fetch(`${origin}/api/v1/integrations/status`)).status).toBe(200);
+    });
+
+    it('fails closed at startup on an invalid injected status', async () => {
+        const root = await createRoot();
+        await expect(
+            startServer(root, { integrationsStatus: { accounts: { status: 'live', detail: 'not a real status' } } }),
+        ).rejects.toThrow(/one of/);
     });
 });

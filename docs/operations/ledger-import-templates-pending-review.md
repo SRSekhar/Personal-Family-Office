@@ -197,19 +197,71 @@ settlement together.
   the investment event and once as the cash movement, and the
   summary reports both lines.
 
+## 7. Persistence (Mission 8, 2026-12-01)
+
+- **Workspace schema v15.** The three collections live in the same
+  workspace snapshot as every other collection — there is no second
+  store. Payload keys: `ledgerImportTemplates`,
+  `ledgerPendingReviewQueue`, `ledgerReconciliationHistory` (arrays;
+  each collection's own schema version is 1). `scripts/dashboard/workspace-database.mjs`
+  migrates v14 → v15 transactionally, writing a protected
+  `.pre-v15-*.json` recovery artifact first; the collections start
+  empty — nothing was ever persisted, so no old data is migrated.
+  `apps/dashboard/backup.js` accepts schema v15, requires the three
+  arrays at v15, and defaults them to empty for v14 and earlier (an
+  older backup never invents templates, a queue, or history). Backup
+  bundles v1–v3 remain restorable.
+- **Server routes** (`scripts/dashboard/serve.mjs`, loopback-only,
+  strict parse, 10 MiB body cap): `GET /api/v1/ledger/collections`
+  (all three + `updatedAt`); `GET /api/v1/ledger/templates` and
+  `POST /api/v1/ledger/templates` (`{ template, expectedUpdatedAt }`);
+  `PUT /api/v1/ledger/templates/:templateId`
+  (`{ changes, expectedUpdatedAt }`, update-by-supersede, `providerId`
+  cannot change); `GET /api/v1/ledger/pending-review` and
+  `POST /api/v1/ledger/pending-review` (`{ item, expectedUpdatedAt }`);
+  `POST /api/v1/ledger/pending-review/:itemId/approve|reject|withdraw`
+  (`{ by, note?, at?, expectedUpdatedAt }`); `POST
+  /api/v1/ledger/pending-review/commit`
+  (`{ committedBy, note?, expectedUpdatedAt }`, returns
+  `{ committed, rejected, updatedAt }`); `GET /api/v1/ledger/reconciliation-history`
+  and `POST /api/v1/ledger/reconciliation-history`
+  (`{ entry, expectedUpdatedAt }`; the server computes the SHA-256
+  digest from `reportText`). Every mutating route requires
+  `expectedUpdatedAt` (the `updatedAt` from the last read, or `null`
+  when no snapshot exists); a stale value returns **409** and no
+  write happens. Unknown ids return 404; illegal transitions and
+  domain violations return 400. A commit that cannot apply an item
+  leaves it `approved` with a reason — it never silently drops it.
+  A candidate whose account or instrument is unknown is refused at
+  creation (400) and again at commit.
+- **Browser mirrors.** The dashboard keeps the collections in
+  localStorage under `pfo-os.ledger-import-templates.v1`,
+  `pfo-os.ledger-pending-review.v1` and
+  `pfo-os.ledger-reconciliation-history.v1`, validated on read by
+  the JS mirrors `apps/dashboard/ledger-import-templates.js`,
+  `ledger-pending-review.js` and `ledger-reconciliation-history.js`
+  (the browser cannot import the TS models, so the validators are
+  duplicated in JS exactly as the ledger validators are). An
+  unreadable stored collection pauses export and database save
+  rather than being repaired. On load, when all three mirrors are
+  absent, the dashboard hydrates them from
+  `GET /api/v1/ledger/collections` (re-run on database refresh); a
+  failed hydration pauses export/save with a clear message. Older
+  backups restore without the collections and preserve the existing
+  mirrors; a `PUT /api/v1/workspace` save whose ledger arrays are
+  empty while the stored ones are non-empty keeps the stored arrays
+  (clobber protection, only when `expectedUpdatedAt` matches).
+- **Audit.** Every route writes a server audit event:
+  `LEDGER_TEMPLATE_CREATE`, `LEDGER_TEMPLATE_UPDATE`,
+  `LEDGER_PENDING_REVIEW_CREATE`, `LEDGER_PENDING_REVIEW_TRANSITION`,
+  `LEDGER_PENDING_REVIEW_COMMIT`, `LEDGER_RECONCILIATION_HISTORY_APPEND`.
+
 ## What is still not here
 
 - **Dashboard surface.** There is no dashboard UI for templates or
   the pending-review queue in this increment; that is the
   dashboard/UX workstream's area. The domain modules and their
   JSON documents are ready for it to read.
-- **Persistence of the new collections.** Templates, the pending
-  queue and the reconciliation history are domain JSON documents
-  (serialize/parse/validate, 10 MiB limit). Wiring them into the
-  persistent relational store and the backup bundle (as the import
-  outcome collection already is in bundle v3) is a coordinator
-  integration point — deliberately left open here so the store
-  workstream owns the schema.
 - **Broker presets.** None, by design (see §1).
 - **Live data.** Every fixture in the tests is synthetic and
   labelled as such. No broker, bank or market data was used.

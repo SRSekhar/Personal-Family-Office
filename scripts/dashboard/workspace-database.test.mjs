@@ -17,7 +17,7 @@ async function createDatabase() {
     return database;
 }
 function payload(overrides = {}) {
-    const schemaVersion = overrides.schemaVersion ?? 14;
+    const schemaVersion = overrides.schemaVersion ?? 15;
     return {
         schemaVersion, currency: 'INR', exportedAt: '2026-10-28T00:00:00.000Z',
         records: [
@@ -44,6 +44,7 @@ function payload(overrides = {}) {
         ...(schemaVersion >= 12 ? { investmentDrawdownCalendars: [] } : {}),
         ...(schemaVersion >= 13 ? { investmentStatementEvidence: [] } : {}),
         ...(schemaVersion >= 14 ? { familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [] } : {}),
+        ...(schemaVersion >= 15 ? { ledgerImportTemplates: [], ledgerPendingReviewQueue: [], ledgerReconciliationHistory: [] } : {}),
         ...overrides
     };
 }
@@ -52,17 +53,18 @@ afterEach(async () => {
     await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
 
-describe('SQLite workspace persistence schema v14', () => {
-    it('persists all twenty-five collections atomically and preserves IDs and valuation provenance after reopen', async () => {
+describe('SQLite workspace persistence schema v15', () => {
+    it('persists all twenty-eight collections atomically and preserves IDs and valuation provenance after reopen', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'pfo-sqlite-reopen-')); directories.push(directory);
         const path = join(directory, 'workspace.sqlite');
         const first = new WorkspaceDatabase(path); databases.push(first);
         const saved = first.saveWorkspace(payload());
-        expect(saved).toMatchObject({ database: 'SQLite', configured: true, hasWorkspace: true, schemaVersion: 14,
+        expect(saved).toMatchObject({ database: 'SQLite', configured: true, hasWorkspace: true, schemaVersion: 15,
             recordCount: 2, goalCount: 0, cashFlowTransactionCount: 1, budgetCount: 1, historicalSnapshotCount: 1,
             investmentAccountCount: 1, investmentInstrumentCount: 1, investmentTransactionCount: 1, investmentValuationCount: 1, investmentCashAccountCount: 0, investmentCashMovementCount: 0,
             investmentCashTransferCount: 0, investmentCashStatementCount: 0, investmentAllocationPolicyCount: 0, investmentConcentrationPolicyCount: 0, investmentExposureClassificationCount: 0, investmentExposurePolicyCount: 0, investmentDrawdownSnapshotCount: 0, investmentDrawdownCalendarCount: 0, investmentStatementEvidenceCount: 0,
-            familyMemberCount: 0, familyInstitutionCount: 0, familyAccountCount: 0, familyManualHoldingCount: 0, familyLiabilityCount: 0 });
+            familyMemberCount: 0, familyInstitutionCount: 0, familyAccountCount: 0, familyManualHoldingCount: 0, familyLiabilityCount: 0,
+            ledgerImportTemplateCount: 0, ledgerPendingReviewItemCount: 0, ledgerReconciliationHistoryEntryCount: 0 });
         first.close(); databases.splice(databases.indexOf(first), 1);
         const reopened = new WorkspaceDatabase(path); databases.push(reopened);
         expect(reopened.getWorkspace().payload).toEqual(payload());
@@ -103,7 +105,7 @@ describe('SQLite workspace persistence schema v14', () => {
         raw.close();
         const migrated = new WorkspaceDatabase(path); databases.push(migrated);
         const result = migrated.getWorkspace();
-        expect(migrated.getStatus()).toMatchObject({ schemaVersion: 14, updatedAt: '2026-10-28T12:00:00.000Z' });
+        expect(migrated.getStatus()).toMatchObject({ schemaVersion: 15, updatedAt: '2026-10-28T12:00:00.000Z' });
         expect(result.payload.records.map((item) => item.id)).toEqual(['record-1', 'record-2']);
         expect(result.payload.cashFlowEntries).toEqual(legacy.cashFlowEntries);
         expect(result.payload.historicalSnapshots).toEqual(legacy.historicalSnapshots);
@@ -161,9 +163,9 @@ describe('SQLite workspace persistence schema v14', () => {
         raw.close();
 
         const migrated = new WorkspaceDatabase(path); databases.push(migrated);
-        expect(migrated.getStatus()).toMatchObject({ schemaVersion: 14, updatedAt: '2026-10-28T12:00:00.000Z' });
+        expect(migrated.getStatus()).toMatchObject({ schemaVersion: 15, updatedAt: '2026-10-28T12:00:00.000Z' });
         const saved = migrated.getWorkspace().payload;
-        expect(saved.schemaVersion).toBe(14);
+        expect(saved.schemaVersion).toBe(15);
         expect(saved.investmentTransactions).toEqual(legacy.investmentTransactions);
         expect(saved.investmentValuations).toEqual(legacy.investmentValuations);
         expect(saved.investmentCashAccounts).toEqual([]);
@@ -227,9 +229,9 @@ describe('SQLite workspace persistence schema v14', () => {
         raw.prepare('INSERT INTO workspace_snapshot VALUES (1, 6, ?, ?, ?)').run('INR', JSON.stringify(legacy), '2026-10-28T12:00:00.000Z');
         raw.close();
         const migrated = new WorkspaceDatabase(path); databases.push(migrated);
-        expect(migrated.getStatus()).toMatchObject({ schemaVersion: 14, updatedAt: '2026-10-28T12:00:00.000Z' });
+        expect(migrated.getStatus()).toMatchObject({ schemaVersion: 15, updatedAt: '2026-10-28T12:00:00.000Z' });
         const saved = migrated.getWorkspace().payload;
-        expect(saved.schemaVersion).toBe(14);
+        expect(saved.schemaVersion).toBe(15);
         expect(saved.investmentAllocationPolicies).toEqual([]);
         expect(saved.allocationPoliciesMigratedFromV6).toBe(true);
         expect(saved.investmentTransactions).toEqual(legacy.investmentTransactions);
@@ -283,9 +285,9 @@ describe('SQLite workspace persistence schema v14', () => {
         raw.close();
 
         const migrated = new WorkspaceDatabase(path); databases.push(migrated);
-        expect(migrated.getStatus()).toMatchObject({ schemaVersion: 14, updatedAt: '2026-10-28T12:00:00.000Z' });
+        expect(migrated.getStatus()).toMatchObject({ schemaVersion: 15, updatedAt: '2026-10-28T12:00:00.000Z' });
         const saved = migrated.getWorkspace().payload;
-        expect(saved.schemaVersion).toBe(14);
+        expect(saved.schemaVersion).toBe(15);
         expect(saved.investmentAllocationPolicies).toEqual(legacy.investmentAllocationPolicies);
         expect(saved.investmentConcentrationPolicies).toEqual([]);
         expect(saved.concentrationPoliciesMigratedFromV7).toBe(true);
@@ -319,7 +321,7 @@ describe('SQLite workspace persistence schema v14', () => {
         expect(readdirSync(directory).filter((name) => name.includes('.pre-v8-'))).toHaveLength(0);
     });
 
-    it('migrates a v8 workspace through schema v14 while preserving the v9 recovery artifact', async () => {
+    it('migrates a v8 workspace through schema v15 while preserving the v9 recovery artifact', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'pfo-v8-migration-')); directories.push(directory);
         const path = join(directory, 'workspace.sqlite');
         const legacy = payload({ schemaVersion: 8, investmentConcentrationPolicies: [{
@@ -338,9 +340,9 @@ describe('SQLite workspace persistence schema v14', () => {
         raw.close();
 
         const migrated = new WorkspaceDatabase(path); databases.push(migrated);
-        expect(migrated.getStatus()).toMatchObject({ schemaVersion: 14, updatedAt: '2026-10-28T12:00:00.000Z' });
+        expect(migrated.getStatus()).toMatchObject({ schemaVersion: 15, updatedAt: '2026-10-28T12:00:00.000Z' });
         const saved = migrated.getWorkspace().payload;
-        expect(saved.schemaVersion).toBe(14);
+        expect(saved.schemaVersion).toBe(15);
         expect(saved.investmentConcentrationPolicies).toEqual(legacy.investmentConcentrationPolicies);
         expect(saved.investmentExposureClassifications).toEqual([]);
         expect(saved.exposureClassificationsMigratedFromV8).toBe(true);
@@ -397,9 +399,9 @@ describe('SQLite workspace persistence schema v14', () => {
         raw.close();
 
         const migrated = new WorkspaceDatabase(path); databases.push(migrated);
-        expect(migrated.getStatus()).toMatchObject({ schemaVersion: 14, updatedAt: '2026-11-01T12:00:00.000Z' });
+        expect(migrated.getStatus()).toMatchObject({ schemaVersion: 15, updatedAt: '2026-11-01T12:00:00.000Z' });
         const saved = migrated.getWorkspace().payload;
-        expect(saved.schemaVersion).toBe(14);
+        expect(saved.schemaVersion).toBe(15);
         expect(saved.investmentExposureClassifications).toEqual(legacy.investmentExposureClassifications);
         expect(saved.investmentExposurePolicies).toEqual([]);
         expect(saved.exposurePoliciesMigratedFromV9).toBe(true);
@@ -450,7 +452,7 @@ describe('SQLite workspace persistence schema v14', () => {
         expect(database.getWorkspace().payload).toEqual(payload());
         expect(database.getStatus().updatedAt).toBe(saved.updatedAt);
     });
-    it('migrates a v10 workspace through schema v14 with exact recovery artifacts at every step', async () => {
+    it('migrates a v10 workspace through schema v15 with exact recovery artifacts at every step', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'pfo-v10-migration-')); directories.push(directory);
         const path = join(directory, 'workspace.sqlite');
         const legacy = payload({ schemaVersion: 10 });
@@ -465,9 +467,9 @@ describe('SQLite workspace persistence schema v14', () => {
         raw.close();
 
         const migrated = new WorkspaceDatabase(path); databases.push(migrated);
-        expect(migrated.getStatus()).toMatchObject({ schemaVersion: 14, updatedAt: '2026-11-13T12:00:00.000Z' });
+        expect(migrated.getStatus()).toMatchObject({ schemaVersion: 15, updatedAt: '2026-11-13T12:00:00.000Z' });
         const saved = migrated.getWorkspace().payload;
-        expect(saved.schemaVersion).toBe(14);
+        expect(saved.schemaVersion).toBe(15);
         expect(saved.investmentDrawdownSnapshots).toEqual([]);
         expect(saved.investmentExposurePolicies).toEqual(legacy.investmentExposurePolicies);
         expect(saved.familyMembers).toEqual([]);
@@ -493,14 +495,24 @@ describe('SQLite workspace persistence schema v14', () => {
         expect(JSON.parse(readFileSync(join(directory, preV14[0]), 'utf8'))).toMatchObject({
             schemaVersion: 13, investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: []
         });
+        const preV15 = readdirSync(directory).filter((name) => name.includes('.pre-v15-') && name.endsWith('.json'));
+        expect(preV15).toHaveLength(1);
+        expect(JSON.parse(readFileSync(join(directory, preV15[0]), 'utf8'))).toMatchObject({
+            schemaVersion: 14, investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: [],
+            familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: []
+        });
+        expect(JSON.parse(readFileSync(join(directory, preV15[0]), 'utf8'))).not.toHaveProperty('ledgerImportTemplates');
+        expect(saved.ledgerImportTemplates).toEqual([]);
+        expect(saved.ledgerPendingReviewQueue).toEqual([]);
+        expect(saved.ledgerReconciliationHistory).toEqual([]);
         if (process.platform !== 'win32') {
-            for (const name of [preV11[0], preV12[0], preV13[0], preV14[0]]) {
+            for (const name of [preV11[0], preV12[0], preV13[0], preV14[0], preV15[0]]) {
                 expect(statSync(join(directory, name)).mode & 0o777).toBe(0o600);
             }
         }
     });
 
-    it('migrates a v11 workspace through v12 and v13 to v14 with protected recovery artifacts and empty new collections', async () => {
+    it('migrates a v11 workspace through v12 and v13 to v15 with protected recovery artifacts and empty new collections', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'pfo-v11-migration-')); directories.push(directory);
         const path = join(directory, 'workspace.sqlite');
         const legacy = payload({ schemaVersion: 11 });
@@ -514,8 +526,8 @@ describe('SQLite workspace persistence schema v14', () => {
         raw.prepare('INSERT INTO workspace_snapshot VALUES (1, 11, ?, ?, ?)').run('INR', JSON.stringify(legacy), '2026-11-14T10:00:00.000Z');
         raw.close();
         const migrated = new WorkspaceDatabase(path); databases.push(migrated);
-        expect(migrated.getStatus()).toMatchObject({ schemaVersion: 14, updatedAt: '2026-11-14T10:00:00.000Z' });
-        expect(migrated.getWorkspace().payload).toMatchObject({ schemaVersion: 14, investmentDrawdownCalendars: [], investmentDrawdownSnapshots: [], investmentStatementEvidence: [], familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [] });
+        expect(migrated.getStatus()).toMatchObject({ schemaVersion: 15, updatedAt: '2026-11-14T10:00:00.000Z' });
+        expect(migrated.getWorkspace().payload).toMatchObject({ schemaVersion: 15, investmentDrawdownCalendars: [], investmentDrawdownSnapshots: [], investmentStatementEvidence: [], familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [], ledgerImportTemplates: [], ledgerPendingReviewQueue: [], ledgerReconciliationHistory: [] });
         const preV12 = readdirSync(directory).filter((name) => name.includes('.pre-v12-') && name.endsWith('.json'));
         const preV13 = readdirSync(directory).filter((name) => name.includes('.pre-v13-') && name.endsWith('.json'));
         const preV14 = readdirSync(directory).filter((name) => name.includes('.pre-v14-') && name.endsWith('.json'));
@@ -529,13 +541,20 @@ describe('SQLite workspace persistence schema v14', () => {
         expect(JSON.parse(readFileSync(join(directory, preV14[0]), 'utf8'))).toMatchObject({
             schemaVersion: 13, investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: []
         });
+        const preV15 = readdirSync(directory).filter((name) => name.includes('.pre-v15-') && name.endsWith('.json'));
+        expect(preV15).toHaveLength(1);
+        expect(JSON.parse(readFileSync(join(directory, preV15[0]), 'utf8'))).toMatchObject({
+            schemaVersion: 14, investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: [],
+            familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: []
+        });
+        expect(JSON.parse(readFileSync(join(directory, preV15[0]), 'utf8'))).not.toHaveProperty('ledgerImportTemplates');
         if (process.platform !== 'win32') {
-            for (const name of [preV12[0], preV13[0], preV14[0]]) {
+            for (const name of [preV12[0], preV13[0], preV14[0], preV15[0]]) {
                 expect(statSync(join(directory, name)).mode & 0o777).toBe(0o600);
             }
         }
     });
-    it('migrates a v12 workspace to v14 with protected recovery artifacts and empty statement evidence and family registry', async () => {
+    it('migrates a v12 workspace to v15 with protected recovery artifacts and empty statement evidence and family registry', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'pfo-v12-migration-')); directories.push(directory);
         const path = join(directory, 'workspace.sqlite');
         const legacy = payload({ schemaVersion: 12 });
@@ -549,8 +568,8 @@ describe('SQLite workspace persistence schema v14', () => {
         raw.prepare('INSERT INTO workspace_snapshot VALUES (1, 12, ?, ?, ?)').run('INR', JSON.stringify(legacy), '2026-11-15T10:00:00.000Z');
         raw.close();
         const migrated = new WorkspaceDatabase(path); databases.push(migrated);
-        expect(migrated.getStatus()).toMatchObject({ schemaVersion: 14, updatedAt: '2026-11-15T10:00:00.000Z' });
-        expect(migrated.getWorkspace().payload).toMatchObject({ schemaVersion: 14, investmentStatementEvidence: [], familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [] });
+        expect(migrated.getStatus()).toMatchObject({ schemaVersion: 15, updatedAt: '2026-11-15T10:00:00.000Z' });
+        expect(migrated.getWorkspace().payload).toMatchObject({ schemaVersion: 15, investmentStatementEvidence: [], familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [], ledgerImportTemplates: [], ledgerPendingReviewQueue: [], ledgerReconciliationHistory: [] });
         const backups = readdirSync(directory).filter((name) => name.includes('.pre-v13-') && name.endsWith('.json'));
         expect(backups).toHaveLength(1);
         expect(JSON.parse(readFileSync(join(directory, backups[0]), 'utf8'))).toEqual(legacy);
@@ -561,8 +580,16 @@ describe('SQLite workspace persistence schema v14', () => {
             schemaVersion: 13, investmentStatementEvidence: []
         });
         if (process.platform !== 'win32') expect(statSync(join(directory, v14Backups[0])).mode & 0o777).toBe(0o600);
+        const v15Backups = readdirSync(directory).filter((name) => name.includes('.pre-v15-') && name.endsWith('.json'));
+        expect(v15Backups).toHaveLength(1);
+        expect(JSON.parse(readFileSync(join(directory, v15Backups[0]), 'utf8'))).toMatchObject({
+            schemaVersion: 14, investmentStatementEvidence: [],
+            familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: []
+        });
+        expect(JSON.parse(readFileSync(join(directory, v15Backups[0]), 'utf8'))).not.toHaveProperty('ledgerImportTemplates');
+        if (process.platform !== 'win32') expect(statSync(join(directory, v15Backups[0])).mode & 0o777).toBe(0o600);
     });
-    it('migrates a v13 workspace to v14 with a protected recovery artifact and an empty family registry', async () => {
+    it('migrates a v13 workspace to v15 with a protected recovery artifact and an empty family registry', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'pfo-v13-migration-')); directories.push(directory);
         const path = join(directory, 'workspace.sqlite');
         const legacy = payload({ schemaVersion: 13 });
@@ -577,17 +604,46 @@ describe('SQLite workspace persistence schema v14', () => {
         raw.prepare('INSERT INTO workspace_snapshot VALUES (1, 13, ?, ?, ?)').run('INR', JSON.stringify(legacy), '2026-11-16T10:00:00.000Z');
         raw.close();
         const migrated = new WorkspaceDatabase(path); databases.push(migrated);
-        expect(migrated.getStatus()).toMatchObject({ schemaVersion: 14, updatedAt: '2026-11-16T10:00:00.000Z' });
-        expect(migrated.getWorkspace().payload).toMatchObject({ schemaVersion: 14, investmentStatementEvidence: [], familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [] });
+        expect(migrated.getStatus()).toMatchObject({ schemaVersion: 15, updatedAt: '2026-11-16T10:00:00.000Z' });
+        expect(migrated.getWorkspace().payload).toMatchObject({ schemaVersion: 15, investmentStatementEvidence: [], familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [], ledgerImportTemplates: [], ledgerPendingReviewQueue: [], ledgerReconciliationHistory: [] });
         const backups = readdirSync(directory).filter((name) => name.includes('.pre-v14-') && name.endsWith('.json'));
         expect(backups).toHaveLength(1);
         expect(JSON.parse(readFileSync(join(directory, backups[0]), 'utf8'))).toEqual(legacy);
         if (process.platform !== 'win32') expect(statSync(join(directory, backups[0])).mode & 0o777).toBe(0o600);
+        const v15Backups = readdirSync(directory).filter((name) => name.includes('.pre-v15-') && name.endsWith('.json'));
+        expect(v15Backups).toHaveLength(1);
+        expect(JSON.parse(readFileSync(join(directory, v15Backups[0]), 'utf8'))).toMatchObject({
+            schemaVersion: 14, investmentStatementEvidence: [],
+            familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: []
+        });
+        expect(JSON.parse(readFileSync(join(directory, v15Backups[0]), 'utf8'))).not.toHaveProperty('ledgerImportTemplates');
+        if (process.platform !== 'win32') expect(statSync(join(directory, v15Backups[0])).mode & 0o777).toBe(0o600);
     });
-    it('starts empty and reports schema v14', async () => {
+    it('migrates a v14 workspace to v15 with a protected recovery artifact, empty ledger collections and all pre-existing collections unchanged', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'pfo-v14-migration-')); directories.push(directory);
+        const path = join(directory, 'workspace.sqlite');
+        const legacy = payload({ schemaVersion: 14, familyMembers: [{ id: 'member-1', name: 'Self' }] });
+        const raw = new DatabaseSync(path);
+        raw.exec(`CREATE TABLE workspace_snapshot (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            schema_version INTEGER NOT NULL CHECK (schema_version = 14),
+            currency TEXT NOT NULL CHECK (currency = 'INR'),
+            payload_json TEXT NOT NULL, updated_at TEXT NOT NULL)`);
+        raw.prepare('INSERT INTO workspace_snapshot VALUES (1, 14, ?, ?, ?)').run('INR', JSON.stringify(legacy), '2026-12-01T10:00:00.000Z');
+        raw.close();
+        const migrated = new WorkspaceDatabase(path); databases.push(migrated);
+        expect(migrated.getStatus()).toMatchObject({ schemaVersion: 15, updatedAt: '2026-12-01T10:00:00.000Z' });
+        expect(migrated.checkIntegrity()).toEqual({ ok: true, messages: ['ok'] });
+        expect(migrated.getWorkspace().payload).toEqual({ ...legacy, schemaVersion: 15, ledgerImportTemplates: [], ledgerPendingReviewQueue: [], ledgerReconciliationHistory: [] });
+        const backups = readdirSync(directory).filter((name) => name.includes('.pre-v15-') && name.endsWith('.json'));
+        expect(backups).toHaveLength(1);
+        expect(JSON.parse(readFileSync(join(directory, backups[0]), 'utf8'))).toEqual(legacy);
+        if (process.platform !== 'win32') expect(statSync(join(directory, backups[0])).mode & 0o777).toBe(0o600);
+    });
+    it('starts empty and reports schema v15', async () => {
         const database = await createDatabase();
         expect(database.getWorkspace()).toBeNull();
-        expect(database.getStatus()).toMatchObject({ database: 'SQLite', configured: true, hasWorkspace: false, schemaVersion: 14, currency: 'INR', updatedAt: null });
+        expect(database.getStatus()).toMatchObject({ database: 'SQLite', configured: true, hasWorkspace: false, schemaVersion: 15, currency: 'INR', updatedAt: null });
     });
     it('rejects incomplete, wrong-currency, duplicate-ID and invalid financial snapshots', async () => {
         const database = await createDatabase();
@@ -644,7 +700,7 @@ describe('SQLite workspace persistence schema v14', () => {
         expect(resolveDatabasePath({ LOCALAPPDATA: 'C:\\Users\\test\\AppData\\Local' }, 'C:\\Users\\test', 'win32'))
             .toBe(join('C:\\Users\\test\\AppData\\Local', 'PFO-OS', 'pfo-os.sqlite'));
     });
-    it('creates and restores a verified online SQLite backup across all 25 collections with stable IDs', async () => {
+    it('creates and restores a verified online SQLite backup across all 28 collections with stable IDs', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'pfo-sqlite-recovery-drill-')); directories.push(directory);
         const path = join(directory, 'workspace.sqlite');
         const original = payload({
@@ -704,11 +760,12 @@ describe('SQLite workspace persistence schema v14', () => {
         expect(backup).toMatchObject({
             filename: expect.stringMatching(/^pfo-os-sqlite-.*\.sqlite$/), directory: path + '.backups',
             path: expect.stringContaining('.backups'), bytes: expect.any(Number), updatedAt: committed.updatedAt,
-            schemaVersion: 14, collectionCounts: {
+            schemaVersion: 15, collectionCounts: {
                 records: 2, goals: 1, cashFlowEntries: 1, budgets: 1, historicalSnapshots: 1,
                 investmentAccounts: 1, investmentInstruments: 1, investmentTransactions: 1, investmentValuations: 1,
                 investmentCashAccounts: 2, investmentCashMovements: 2, investmentCashTransfers: 1, investmentCashStatements: 2, investmentAllocationPolicies: 1, investmentConcentrationPolicies: 1, investmentExposureClassifications: 0, investmentExposurePolicies: 0, investmentDrawdownSnapshots: 0, investmentDrawdownCalendars: 0, investmentStatementEvidence: 1,
-                familyMembers: 0, familyInstitutions: 0, familyAccounts: 0, familyManualHoldings: 0, familyLiabilities: 0
+                familyMembers: 0, familyInstitutions: 0, familyAccounts: 0, familyManualHoldings: 0, familyLiabilities: 0,
+                ledgerImportTemplates: 0, ledgerPendingReviewQueue: 0, ledgerReconciliationHistory: 0
             }
         });
         expect(backup.bytes).toBeGreaterThan(0);
@@ -718,7 +775,8 @@ describe('SQLite workspace persistence schema v14', () => {
             recordCount: 2, goalCount: 1, cashFlowTransactionCount: 1, budgetCount: 1, historicalSnapshotCount: 1,
             investmentAccountCount: 1, investmentInstrumentCount: 1, investmentTransactionCount: 1, investmentValuationCount: 1,
             investmentCashAccountCount: 2, investmentCashMovementCount: 2, investmentCashTransferCount: 1, investmentCashStatementCount: 2, investmentAllocationPolicyCount: 1, investmentConcentrationPolicyCount: 1, investmentExposureClassificationCount: 0, investmentExposurePolicyCount: 0, investmentDrawdownSnapshotCount: 0, investmentDrawdownCalendarCount: 0,
-            familyMemberCount: 0, familyInstitutionCount: 0, familyAccountCount: 0, familyManualHoldingCount: 0, familyLiabilityCount: 0
+            familyMemberCount: 0, familyInstitutionCount: 0, familyAccountCount: 0, familyManualHoldingCount: 0, familyLiabilityCount: 0,
+            ledgerImportTemplateCount: 0, ledgerPendingReviewItemCount: 0, ledgerReconciliationHistoryEntryCount: 0
         });
         first.close(); databases.splice(databases.indexOf(first), 1);
 
@@ -750,7 +808,10 @@ describe('SQLite workspace persistence schema v14', () => {
             familyInstitutions: recovered.payload.familyInstitutions.map((item) => item.id),
             familyAccounts: recovered.payload.familyAccounts.map((item) => item.id),
             familyManualHoldings: recovered.payload.familyManualHoldings.map((item) => item.id),
-            familyLiabilities: recovered.payload.familyLiabilities.map((item) => item.description)
+            familyLiabilities: recovered.payload.familyLiabilities.map((item) => item.description),
+            ledgerImportTemplates: recovered.payload.ledgerImportTemplates.map((item) => item.templateId),
+            ledgerPendingReviewQueue: recovered.payload.ledgerPendingReviewQueue.map((item) => item.itemId),
+            ledgerReconciliationHistory: recovered.payload.ledgerReconciliationHistory.map((item) => item.entryId)
         };
         expect(stableIds).toEqual({
             records: ['record-1', 'record-2'], goals: ['goal-recovery-1'], cashFlowEntries: ['cash-1'],
@@ -763,10 +824,83 @@ describe('SQLite workspace persistence schema v14', () => {
             investmentCashStatements: ['cash-statement-1', 'cash-statement-2'],
             investmentAllocationPolicies: ['allocation-policy-recovery-1'],
             investmentConcentrationPolicies: ['concentration-policy-recovery-1'], investmentExposureClassifications: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: ['statement-evidence-recovery-1'],
-            familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: []
+            familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [],
+            ledgerImportTemplates: [], ledgerPendingReviewQueue: [], ledgerReconciliationHistory: []
         });
         expect(recovered.payload.investmentCashTransfers[0].amount).toEqual({ amount: 100, currency: 'INR' });
         expect(recovered.payload.investmentValuations[0].sourceName).toBe('User-entered');
+    });
+    it('migrates a v14 workspace to v15 with a protected recovery artifact and empty ledger collections', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'pfo-v14-migration-')); directories.push(directory);
+        const path = join(directory, 'workspace.sqlite');
+        const legacy = payload({ schemaVersion: 14 });
+        const raw = new DatabaseSync(path);
+        raw.exec(`CREATE TABLE workspace_snapshot (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+            schema_version INTEGER NOT NULL CHECK (schema_version = 14),
+            currency TEXT NOT NULL CHECK (currency = 'INR'),
+            payload_json TEXT NOT NULL, updated_at TEXT NOT NULL)`);
+        raw.prepare('INSERT INTO workspace_snapshot VALUES (1, 14, ?, ?, ?)').run('INR', JSON.stringify(legacy), '2026-11-17T10:00:00.000Z');
+        raw.close();
+        const migrated = new WorkspaceDatabase(path); databases.push(migrated);
+        expect(migrated.getStatus()).toMatchObject({ schemaVersion: 15, updatedAt: '2026-11-17T10:00:00.000Z' });
+        const saved = migrated.getWorkspace().payload;
+        expect(saved).toMatchObject({ schemaVersion: 15, ledgerImportTemplates: [], ledgerPendingReviewQueue: [], ledgerReconciliationHistory: [] });
+        expect(saved.investmentTransactions).toEqual(legacy.investmentTransactions);
+        expect(saved.records).toEqual(legacy.records);
+        const backups = readdirSync(directory).filter((name) => name.includes('.pre-v15-') && name.endsWith('.json'));
+        expect(backups).toHaveLength(1);
+        expect(JSON.parse(readFileSync(join(directory, backups[0]), 'utf8'))).toEqual(legacy);
+        if (process.platform !== 'win32') expect(statSync(join(directory, backups[0])).mode & 0o777).toBe(0o600);
+    });
+    it('persists populated ledger collections and preserves them exactly after reopen', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'pfo-ledger-collections-')); directories.push(directory);
+        const path = join(directory, 'workspace.sqlite');
+        const populated = payload({
+            ledgerImportTemplates: [{
+                templateId: 'template-1', name: 'Synthetic Broker', providerId: 'synthetic-broker',
+                providerName: 'Synthetic Broker',
+                mapping: { accountId: 'account-1', currency: 'INR', dateColumn: 'TradeDate',
+                    dateFormat: 'dd-mmm-yyyy', instrumentColumn: 'Symbol', externalReferenceColumn: 'OrderId',
+                    sideColumn: 'Side', quantityColumn: 'Qty', unitPriceColumn: 'Price', amountColumn: 'Amount' },
+                createdAt: '2026-12-01T04:00:00.000Z', createdBy: 'operator-1',
+                updatedAt: '2026-12-01T04:00:00.000Z'
+            }],
+            ledgerPendingReviewQueue: [{
+                itemId: 'review-0001',
+                candidate: { id: 'tx-review-0001', accountId: 'account-1', instrumentId: 'instrument-1',
+                    type: 'Purchase', quantity: 10, unitPricePaise: 10000,
+                    cashAmountPaise: -100000, currency: 'INR',
+                    date: '2026-01-15T00:00:00.000Z', recordedAt: '2026-01-15T00:00:00.000Z',
+                    externalReference: 'EXT-tx-review-0001' },
+                sourceName: 'Synthetic broker statement', sourceRowIndex: 0, templateId: 'template-1',
+                importBatchId: 'batch-1', status: 'pending',
+                createdAt: '2026-12-01T04:00:00.000Z', createdBy: 'operator-1',
+                history: [{ at: '2026-12-01T04:00:00.000Z', by: 'operator-1', action: 'created' }]
+            }],
+            ledgerReconciliationHistory: [{
+                entryId: 'history-1', reportKind: 'income', asOf: '2026-01-31T00:00:00.000Z',
+                generatedAt: '2026-02-01T00:00:00.000Z', sourceName: 'Synthetic broker statement',
+                status: 'reconciled', transactionCount: 5, findingCount: 0, mismatchCount: 0,
+                unmatchedCount: 0, ambiguousCount: 0, reportDigest: '0123456789abcdef'.repeat(4)
+            }]
+        });
+        const first = new WorkspaceDatabase(path); databases.push(first);
+        const saved = first.saveWorkspace(populated);
+        expect(saved).toMatchObject({ schemaVersion: 15,
+            ledgerImportTemplateCount: 1, ledgerPendingReviewItemCount: 1, ledgerReconciliationHistoryEntryCount: 1 });
+        first.close(); databases.splice(databases.indexOf(first), 1);
+        const reopened = new WorkspaceDatabase(path); databases.push(reopened);
+        const recovered = reopened.getWorkspace().payload;
+        expect(recovered.ledgerImportTemplates).toEqual(populated.ledgerImportTemplates);
+        expect(recovered.ledgerPendingReviewQueue).toEqual(populated.ledgerPendingReviewQueue);
+        expect(recovered.ledgerReconciliationHistory).toEqual(populated.ledgerReconciliationHistory);
+        expect(reopened.checkIntegrity()).toEqual({ ok: true, messages: ['ok'] });
+    });
+    it('rejects a v14 payload on save: the store only accepts complete schema-v15 snapshots', async () => {
+        const database = await createDatabase();
+        expect(() => database.saveWorkspace(payload({ schemaVersion: 14 }))).toThrow(/schema-v15/i);
+        expect(database.getWorkspace()).toBeNull();
     });
 
 });

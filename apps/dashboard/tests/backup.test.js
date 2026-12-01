@@ -645,3 +645,93 @@ describe('version 11 investment drawdown snapshot backup validation', () => {
         expect(validated).not.toHaveProperty('investmentDrawdownSnapshots');
     });
 });
+
+describe('version 15 ledger backup collections validation', () => {
+    const version15 = {
+        schemaVersion: 15, currency: 'INR', records: validRecords, goals: [validGoal],
+        cashFlowEntries: [validCashFlowEntry], budgets: [validBudget], historicalSnapshots: [validHistoricalSnapshot],
+        investmentAccounts: [{ id: 'account-1', name: 'Brokerage', institution: 'Example', type: 'Brokerage', currency: 'INR' }],
+        investmentInstruments: [{ id: 'instrument-1', name: 'Example Fund', type: 'MutualFund', currency: 'INR' }],
+        investmentTransactions: [], investmentValuations: [], investmentCashAccounts: [],
+        investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [],
+        investmentAllocationPolicies: [], investmentConcentrationPolicies: [],
+        investmentExposureClassifications: [], investmentExposurePolicies: [],
+        investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [],
+        investmentStatementEvidence: [],
+        familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [],
+        ledgerImportTemplates: [{
+            templateId: 'template-1', name: 'Synthetic Broker', providerId: 'synthetic-broker',
+            providerName: 'Synthetic Broker',
+            mapping: { accountId: 'account-1', currency: 'INR', dateColumn: 'TradeDate',
+                dateFormat: 'dd-mmm-yyyy', instrumentColumn: 'Symbol', externalReferenceColumn: 'OrderId',
+                sideColumn: 'Side', quantityColumn: 'Qty', unitPriceColumn: 'Price', amountColumn: 'Amount' },
+            createdAt: '2026-12-01T04:00:00.000Z', createdBy: 'operator-1',
+            updatedAt: '2026-12-01T04:00:00.000Z'
+        }],
+        ledgerPendingReviewQueue: [{
+            itemId: 'review-0001',
+            candidate: { id: 'tx-review-0001', accountId: 'account-1', instrumentId: 'instrument-1',
+                type: 'Purchase', quantity: 10, unitPricePaise: 10000,
+                cashAmountPaise: -100000, currency: 'INR',
+                date: '2026-01-15T00:00:00.000Z', recordedAt: '2026-01-15T00:00:00.000Z',
+                externalReference: 'EXT-tx-review-0001' },
+            sourceName: 'Synthetic broker statement', sourceRowIndex: 0, templateId: 'template-1',
+            importBatchId: 'batch-1', status: 'pending',
+            createdAt: '2026-12-01T04:00:00.000Z', createdBy: 'operator-1',
+            history: [{ at: '2026-12-01T04:00:00.000Z', by: 'operator-1', action: 'created' }]
+        }],
+        ledgerReconciliationHistory: [{
+            entryId: 'history-1', reportKind: 'income', asOf: '2026-01-31T00:00:00.000Z',
+            generatedAt: '2026-02-01T00:00:00.000Z', sourceName: 'Synthetic broker statement',
+            status: 'reconciled', transactionCount: 5, findingCount: 0, mismatchCount: 0,
+            unmatchedCount: 0, ambiguousCount: 0, reportDigest: '0123456789abcdef'.repeat(4)
+        }]
+    };
+
+    it('validates and previews the three ledger collections in schema v15', () => {
+        const validated = validateBackupPayload(version15, 'INR');
+        expect(validated.includesLedgerImportTemplates).toBe(true);
+        expect(validated.includesLedgerPendingReviewQueue).toBe(true);
+        expect(validated.includesLedgerReconciliationHistory).toBe(true);
+        expect(validated.ledgerImportTemplates).toEqual(version15.ledgerImportTemplates);
+        expect(validated.ledgerPendingReviewQueue).toEqual(version15.ledgerPendingReviewQueue);
+        expect(validated.ledgerReconciliationHistory).toEqual(version15.ledgerReconciliationHistory);
+        expect(summarizeValidatedBackup(validated)).toMatchObject({
+            includesLedgerImportTemplates: true, ledgerImportTemplateCount: 1,
+            ledgerPendingReviewItemCount: 1, ledgerReconciliationHistoryEntryCount: 1
+        });
+    });
+
+    it('requires all three ledger collections in a v15 backup', () => {
+        for (const key of ['ledgerImportTemplates', 'ledgerPendingReviewQueue', 'ledgerReconciliationHistory']) {
+            const missing = Object.fromEntries(Object.entries(structuredClone(version15)).filter(([entryKey]) => entryKey !== key));
+            expect(() => validateBackupPayload(missing, 'INR')).toThrow('Unsupported backup format');
+        }
+    });
+
+    it('rejects a v15 backup with an invalid ledger entry instead of partially importing', () => {
+        const invalidTemplate = structuredClone(version15);
+        invalidTemplate.ledgerImportTemplates[0].mapping.amountColumn = 'Qty';
+        expect(() => validateBackupPayload(invalidTemplate, 'INR')).toThrow(/is used by both amountColumn and quantityColumn/i);
+        const invalidPending = structuredClone(version15);
+        invalidPending.ledgerPendingReviewQueue[0].candidate.cashAmountPaise = 99900;
+        expect(() => validateBackupPayload(invalidPending, 'INR')).toThrow(/must equal quantity multiplied by unitPricePaise exactly in paise/i);
+        const invalidHistory = structuredClone(version15);
+        invalidHistory.ledgerReconciliationHistory[0].findingCount = 2;
+        expect(() => validateBackupPayload(invalidHistory, 'INR')).toThrow(/must equal mismatchCount/i);
+    });
+
+    it('keeps schema-v14 backups valid without implying ledger collections were included', () => {
+        const legacy = structuredClone(version15);
+        legacy.schemaVersion = 14;
+        delete legacy.ledgerImportTemplates;
+        delete legacy.ledgerPendingReviewQueue;
+        delete legacy.ledgerReconciliationHistory;
+        const validated = validateBackupPayload(legacy, 'INR');
+        expect(validated).not.toHaveProperty('includesLedgerImportTemplates');
+        expect(validated).not.toHaveProperty('ledgerImportTemplates');
+        expect(validated).not.toHaveProperty('ledgerPendingReviewQueue');
+        expect(validated).not.toHaveProperty('ledgerReconciliationHistory');
+        expect(validated.includesFamilyRegistry).toBe(true);
+    });
+});

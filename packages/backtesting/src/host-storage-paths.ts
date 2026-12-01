@@ -58,6 +58,71 @@ export function resolveBacktestStoragePaths(
     });
 }
 
+export interface AccountIntegrationStoragePaths {
+    readonly directory: string;
+}
+
+/**
+ * Resolve the local directory for the account-integration documents
+ * (`account-connections.json`, `account-sync-runs.json`). Env override
+ * `PFO_ACCOUNT_INTEGRATION_DIRECTORY`; otherwise a sibling of the
+ * backtesting storage directories under the same application data root,
+ * never inside the repository. This function does not create the
+ * directory or initialize storage.
+ */
+export function resolveAccountIntegrationPaths(
+    options: ResolveBacktestStoragePathsOptions = {}
+): AccountIntegrationStoragePaths {
+    const platform = options.platform ?? process.platform;
+    const pathApi: PathApi = platform === 'win32' ? win32 : posix;
+    const env = options.env ?? process.env;
+    const home = options.homeDirectory ?? homedir();
+    const repositoryRootInput = options.repositoryRoot ?? resolveBacktestRepositoryRoot();
+
+    let directory: string;
+    const override = env['PFO_ACCOUNT_INTEGRATION_DIRECTORY'];
+    if (override !== undefined) {
+        if (!override) {
+            throw new RangeError('Account integration directory override must not be empty.');
+        }
+        directory = override;
+    } else {
+        let dataRoot: string;
+        if (platform === 'win32') {
+            if (env['LOCALAPPDATA'] !== undefined && !pathApi.isAbsolute(env['LOCALAPPDATA'])) {
+                throw new RangeError('LOCALAPPDATA must be an absolute path when set.');
+            }
+            dataRoot = env['LOCALAPPDATA'] || pathApi.join(home, 'AppData', 'Local');
+        } else if (env['XDG_DATA_HOME'] !== undefined) {
+            if (!pathApi.isAbsolute(env['XDG_DATA_HOME'])) {
+                throw new RangeError('XDG_DATA_HOME must be an absolute path when set.');
+            }
+            dataRoot = env['XDG_DATA_HOME'];
+        } else if (platform === 'darwin') {
+            dataRoot = pathApi.join(home, 'Library', 'Application Support');
+        } else {
+            dataRoot = pathApi.join(home, '.local', 'share');
+        }
+        directory = pathApi.join(dataRoot, 'PFO-OS', 'account-integration');
+    }
+
+    if (!pathApi.isAbsolute(directory)) {
+        throw new RangeError('Account integration directory override must be absolute.');
+    }
+    if (!pathApi.isAbsolute(repositoryRootInput)) {
+        throw new RangeError('Repository root must be an absolute path.');
+    }
+
+    directory = pathApi.resolve(directory);
+    const repositoryRoot = pathApi.resolve(repositoryRootInput);
+
+    if (isWithin(pathApi, repositoryRoot, directory)) {
+        throw new RangeError('Account integration documents must be stored outside the repository.');
+    }
+
+    return Object.freeze({ directory });
+}
+
 export interface BacktestRunStoragePaths {
     readonly catalogPath: string;
     readonly artifactDirectory: string;

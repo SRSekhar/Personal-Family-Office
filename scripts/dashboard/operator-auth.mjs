@@ -90,7 +90,17 @@ function sha256(value) {
  * off. The bearer check and the session login both use this.
  */
 export function verifyOperatorToken(presented, config) {
-    const resolved = resolveOperatorAuthConfig(config ?? {});
+    // A malformed config must fail closed as "not verified", never throw:
+    // this check runs on the request path, where an exception would turn
+    // an authentication decision into a 500. Startup fail-closed
+    // (resolveOperatorAuthConfig throwing) is unchanged and stays in
+    // the config-resolution path, not here.
+    let resolved;
+    try {
+        resolved = resolveOperatorAuthConfig(config ?? {});
+    } catch {
+        return false;
+    }
     if (!resolved.enabled) return false;
     if (typeof presented !== 'string' || presented.length === 0 || /\s/u.test(presented))
         return false;
@@ -104,7 +114,14 @@ export function verifyOperatorToken(presented, config) {
  * request is authorized — the loopback-only check still applies.
  */
 export function isOperatorAuthorized(request, config) {
-    const resolved = resolveOperatorAuthConfig(config ?? {});
+    // Same fail-closed rule as verifyOperatorToken: a malformed config
+    // denies access instead of throwing on the request path.
+    let resolved;
+    try {
+        resolved = resolveOperatorAuthConfig(config ?? {});
+    } catch {
+        return false;
+    }
     if (!resolved.enabled) return true;
     const header = request?.headers?.authorization;
     if (typeof header !== 'string' || !header.startsWith('Bearer ')) return false;

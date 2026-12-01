@@ -498,7 +498,7 @@ describe('BacktestDatasetStore', () => {
         const manifest = JSON.parse(await readFile(join(backupPath, 'manifest.json'), 'utf8')) as unknown as {
             format: string; formatVersion: number; catalogSha256: string; findingsLog: unknown; artifacts: Array<{ digest: string; byteLength: number; relativePath: string }>;
         };
-        expect(manifest).toMatchObject({ format: 'PFO-BACKTEST-BACKUP', formatVersion: 3, catalogSha256: result.catalogSha256, findingsLog: null, importOutcomeReports: null });
+        expect(manifest).toMatchObject({ format: 'PFO-BACKTEST-BACKUP', formatVersion: 4, catalogSha256: result.catalogSha256, findingsLog: null, importOutcomeReports: null, accountConnections: null, accountSyncHistory: null });
         expect(manifest.artifacts).toEqual([{
             digest: saved.rawArtifactDigest, byteLength: Buffer.byteLength(csv),
             relativePath: join('sha256', saved.rawArtifactDigest.slice(0, 2), saved.rawArtifactDigest.slice(2, 4), saved.rawArtifactDigest + '.csv')
@@ -782,7 +782,7 @@ describe('BacktestDatasetStore', () => {
             format: string; formatVersion: number; catalogSchemaVersion: number;
             findingsLog: { file: string; schemaVersion: number; sha256: string; byteLength: number; totalChecks: number; totalFindings: number } | null;
         };
-        expect(manifest).toMatchObject({ format: 'PFO-BACKTEST-BACKUP', formatVersion: 3, catalogSchemaVersion: 1 });
+        expect(manifest).toMatchObject({ format: 'PFO-BACKTEST-BACKUP', formatVersion: 4, catalogSchemaVersion: 1 });
         expect(manifest.findingsLog).toMatchObject({
             file: 'findings-log.json', schemaVersion: 1,
             sha256: createHash('sha256').update(serializeLedgerReconciliationFindingsLog(log)).digest('hex'),
@@ -1070,7 +1070,7 @@ describe('BacktestDatasetStore', () => {
             format: string; formatVersion: number; catalogSchemaVersion: number;
             importOutcomeReports: { file: string; schemaVersion: number; sha256: string; byteLength: number; reportCount: number; committedCount: number; skippedCount: number } | null;
         };
-        expect(manifest).toMatchObject({ format: 'PFO-BACKTEST-BACKUP', formatVersion: 3, catalogSchemaVersion: 1 });
+        expect(manifest).toMatchObject({ format: 'PFO-BACKTEST-BACKUP', formatVersion: 4, catalogSchemaVersion: 1 });
         expect(manifest.importOutcomeReports).toMatchObject({
             file: 'import-outcome-reports.json', schemaVersion: 1,
             reportCount: 1, committedCount: 1, skippedCount: 0,

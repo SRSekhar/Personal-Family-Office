@@ -9,6 +9,15 @@ import { dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { pathToFileURL, URL } from 'node:url';
 import process from 'node:process';
 import { WorkspaceConflictError, WorkspaceDatabase, WorkspaceValidationError, resolveDatabasePath } from './workspace-database.mjs';
+import {
+    appendReconciliationHistoryEntry,
+    commitPendingReviewItems,
+    createLedgerTemplate,
+    createPendingReviewItem,
+    getLedgerCollections,
+    transitionPendingReviewItem,
+    updateLedgerTemplate,
+} from './ledger-persistence.mjs';
 import { BACKTEST_RUN_BODY_LIMIT_BYTES, buildBacktestRunInput } from './backtesting-run.mjs';
 import {
     OPERATOR_AUTH_STATUS_PATH,
@@ -42,6 +51,7 @@ import {
 } from './paper-portfolio.mjs';
 import { REQUEST_ID_HEADER, createServerLogger, logRequest, newRequestId } from './server-log.mjs';
 import { HEALTH_PATH, READINESS_PATH, buildHealthStatus, buildReadinessStatus, verifyDatabaseStartup } from './server-health.mjs';
+import { INTEGRATIONS_STATUS_PATH, buildIntegrationsStatus } from './server-integrations.mjs';
 import { AUDIT_EVENTS, createAuditLogger, resolveAuditLogPath } from './server-audit.mjs';
 
 const dashboardRoot = realpathSync(new URL('../../apps/dashboard/', import.meta.url));
@@ -186,13 +196,13 @@ const BACKTEST_BACKUP_ID = /^backup-[0-9]{13}-[0-9a-f-]{36}$/u;
 // Managed-backup manifest versions the server lists as restore candidates.
 // This must stay in step with the library's supported range in
 // packages/backtesting/src/storage.ts (BACKUP_FORMAT_VERSION_MIN ..
-// BACKUP_FORMAT_VERSION, currently 1..3): the library writes the current
+// BACKUP_FORMAT_VERSION, currently 1..4): the library writes the current
 // version and the server must accept every version the library can restore.
 // Listing used to require formatVersion === 1, so server-created backups
 // (v2, then v3) were created successfully but never listed or restorable.
 const BACKTEST_BACKUP_FORMAT = 'PFO-BACKTEST-BACKUP';
 const BACKTEST_BACKUP_FORMAT_VERSION_MIN = 1;
-const BACKTEST_BACKUP_FORMAT_VERSION_CURRENT = 3;
+const BACKTEST_BACKUP_FORMAT_VERSION_CURRENT = 4;
 async function listManagedBackups(directory) {
     if (!directory) return [];
     let entries;
@@ -228,7 +238,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
     // Startup check: a database that fails its integrity check must
     // fail closed before the server listens, with a recovery pointer,
     // instead of serving reads from a damaged workspace. The
-    // constructor already runs the v4..v13 migrations; this verifies
+    // constructor already runs the v4..v14 migrations; this verifies
     // the resulting file, it does not re-run them.
     if (database) {
         try { verifyDatabaseStartup(database, logger); }
@@ -248,6 +258,16 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
     let backtestWorkspace = options.backtestWorkspace ?? null;
     const backtestBackupDirectory = options.backtestBackupDirectory ?? null;
     const runBacktest = options.runBacktest ?? null;
+    // Operator integration status (Mission 8, Agent F). An object is
+    // validated once at startup and served as-is; a function is called
+    // per request so a live status can be assembled from real checks.
+    // When nothing is injected, every integration reports
+    // `not-configured`: the endpoint never claims a live connection
+    // and never calls a provider itself.
+    const integrationsStatusOption = options.integrationsStatus ?? null;
+    if (integrationsStatusOption !== null && typeof integrationsStatusOption !== 'function') {
+        buildIntegrationsStatus(integrationsStatusOption);
+    }
     // Immutable run history: stores completed runs (configuration,
     // result and dataset provenance) in the dedicated run catalog.
     // There is no delete, prune or expiry operation. When no run
@@ -319,6 +339,26 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 missingRuntimeModules: findMissingRuntimeModules(root),
             });
             sendJson(response, readiness.ready ? 200 : 503, readiness);
+            return;
+        }
+        // Operator integration status (Mission 8, Agent F). Read-only
+        // and ungated like the health probes: it reveals component
+        // state, never household data, and never activates or calls
+        // any provider. Defaults to not-configured for every
+        // integration when nothing is injected.
+        if (pathname === INTEGRATIONS_STATUS_PATH) {
+            if (request.method !== 'GET') {
+                sendJson(response, 405, { error: 'Method not allowed.' });
+                return;
+            }
+            if (!isSafeLocalApiRequest(request)) {
+                sendJson(response, 403, { error: 'Integration status accepts requests only from this local dashboard origin.' });
+                return;
+            }
+            const status = typeof integrationsStatusOption === 'function'
+                ? buildIntegrationsStatus(integrationsStatusOption())
+                : buildIntegrationsStatus(integrationsStatusOption ?? {});
+            sendJson(response, 200, status);
             return;
         }
         // Browser session endpoints (D-2). They exist only while the
@@ -653,7 +693,12 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     const restored = await restoreBacktestBackup(body.backupId);
                     audit.record(AUDIT_EVENTS.BACKTEST_RESTORE, { backupId: body.backupId, verified: true }, requestId);
                     sendJson(response, 201, { restore: restored });
-                } catch { sendJson(response, 400, { error: 'Backup validation or non-overwriting restore failed. Existing datasets were not overwritten.' }); }
+                } catch (error) {
+                    // Preserve a body-size rejection (413) like every
+                    // other JSON route; a failed restore stays a 400.
+                    const status = Number.isInteger(error?.statusCode) ? error.statusCode : 400;
+                    sendJson(response, status, { error: status === 413 ? error.message : 'Backup validation or non-overwriting restore failed. Existing datasets were not overwritten.' });
+                }
                 return;
             }
             sendJson(response, 404, { error: 'Unknown local backtesting endpoint.' }); return;
@@ -725,6 +770,23 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                         sendJson(response, 400, { error: 'Request must include a complete workspace payload and its last-read database timestamp (or null when no snapshot exists).' });
                         return;
                     }
+                    // Preserve server-side ledger collections a
+                    // browser snapshot cannot see: a browser-built
+                    // payload carries empty arrays for collections it
+                    // never loaded, and saving those would wipe them.
+                    // The merge runs only when the write is not stale
+                    // (the save below still enforces the 409 check);
+                    // a non-empty incoming array always wins.
+                    try {
+                        const stored = database.getWorkspace();
+                        if (stored && body.expectedUpdatedAt === stored.updatedAt) {
+                            for (const key of ['ledgerImportTemplates', 'ledgerPendingReviewQueue', 'ledgerReconciliationHistory']) {
+                                if (Array.isArray(body.payload[key]) && body.payload[key].length === 0 && stored.payload[key].length > 0) {
+                                    body.payload[key] = stored.payload[key];
+                                }
+                            }
+                        }
+                    } catch { /* Stored snapshot unreadable: the save below validates the incoming payload on its own. */ }
                     const saved = database.saveWorkspace(body.payload, body.expectedUpdatedAt);
                     audit.record(AUDIT_EVENTS.WORKSPACE_SAVE, { updatedAt: saved.updatedAt, recordCount: saved.recordCount }, requestId);
                     sendJson(response, 200, saved);
@@ -784,6 +846,181 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                             : error instanceof Error ? error.message : 'The family-wealth request is invalid.'
                     });
                 }
+                return;
+            }
+            if (pathname.startsWith('/api/v1/ledger/')) {
+                // Ledger collections (Mission 8, P0): import templates,
+                // the pending-review queue and the reconciliation
+                // history. All writes go through the repository in
+                // `ledger-persistence.mjs` and the workspace's
+                // optimistic-concurrency contract (`expectedUpdatedAt`
+                // -> 409 on a stale write). Reads return empty
+                // collections with `updatedAt: null` before the first
+                // workspace save, so the browser can hydrate from them.
+                const ledgerError = (error, fallback) => {
+                    const status = error instanceof WorkspaceConflictError ? 409
+                        : error instanceof WorkspaceValidationError ? 400
+                            : error instanceof RangeError ? 400
+                            : Number.isInteger(error?.statusCode) ? error.statusCode : 500;
+                    sendJson(response, status, {
+                        error: status === 500 ? fallback : error instanceof Error ? error.message : 'The ledger request is invalid.',
+                    });
+                };
+                const validExpectedUpdatedAt = (body) => body && typeof body === 'object'
+                    && Object.hasOwn(body, 'expectedUpdatedAt')
+                    && (body.expectedUpdatedAt === null || (typeof body.expectedUpdatedAt === 'string' && Number.isFinite(Date.parse(body.expectedUpdatedAt))));
+                if (request.method === 'GET' && pathname === '/api/v1/ledger/collections') {
+                    try {
+                        sendJson(response, 200, getLedgerCollections(database));
+                    } catch {
+                        sendJson(response, 500, { error: 'The saved ledger collections could not be read. No database data was changed.' });
+                    }
+                    return;
+                }
+                if (request.method === 'GET' && pathname === '/api/v1/ledger/templates') {
+                    try {
+                        const { templates, updatedAt } = getLedgerCollections(database);
+                        sendJson(response, 200, { templates, updatedAt });
+                    } catch {
+                        sendJson(response, 500, { error: 'The saved ledger templates could not be read. No database data was changed.' });
+                    }
+                    return;
+                }
+                if (request.method === 'GET' && pathname === '/api/v1/ledger/pending-review') {
+                    try {
+                        const { pendingReviewItems, updatedAt } = getLedgerCollections(database);
+                        sendJson(response, 200, { items: pendingReviewItems, updatedAt });
+                    } catch {
+                        sendJson(response, 500, { error: 'The saved pending-review queue could not be read. No database data was changed.' });
+                    }
+                    return;
+                }
+                if (request.method === 'GET' && pathname === '/api/v1/ledger/reconciliation-history') {
+                    try {
+                        const { reconciliationEntries, updatedAt } = getLedgerCollections(database);
+                        sendJson(response, 200, { entries: reconciliationEntries, updatedAt });
+                    } catch {
+                        sendJson(response, 500, { error: 'The saved reconciliation history could not be read. No database data was changed.' });
+                    }
+                    return;
+                }
+                if (request.method === 'POST' && pathname === '/api/v1/ledger/templates') {
+                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                        sendJson(response, 415, { error: 'Content-Type must be application/json.' });
+                        return;
+                    }
+                    try {
+                        const body = await readJsonRequest(request);
+                        if (!validExpectedUpdatedAt(body) || !Object.hasOwn(body, 'template')) {
+                            sendJson(response, 400, { error: 'Request must include a ledger import template and its last-read database timestamp (or null when no snapshot exists).' });
+                            return;
+                        }
+                        const saved = await createLedgerTemplate(database, body.template, body.expectedUpdatedAt);
+                        audit.record(AUDIT_EVENTS.LEDGER_TEMPLATE_CREATE, { templateId: saved.template.templateId, updatedAt: saved.updatedAt }, requestId);
+                        sendJson(response, 200, saved);
+                    } catch (error) {
+                        ledgerError(error, 'The ledger import template could not be saved to SQLite. The previous database snapshot was preserved.');
+                    }
+                    return;
+                }
+                const templateUpdate = pathname.match(/^\/api\/v1\/ledger\/templates\/([^/]+)$/);
+                if (request.method === 'PUT' && templateUpdate) {
+                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                        sendJson(response, 415, { error: 'Content-Type must be application/json.' });
+                        return;
+                    }
+                    try {
+                        const body = await readJsonRequest(request);
+                        if (!validExpectedUpdatedAt(body) || !Object.hasOwn(body, 'changes')) {
+                            sendJson(response, 400, { error: 'Request must include template changes and its last-read database timestamp (or null when no snapshot exists).' });
+                            return;
+                        }
+                        const saved = await updateLedgerTemplate(database, decodeURIComponent(templateUpdate[1]), body.changes, body.expectedUpdatedAt);
+                        audit.record(AUDIT_EVENTS.LEDGER_TEMPLATE_UPDATE, { templateId: saved.template.templateId, updatedAt: saved.updatedAt }, requestId);
+                        sendJson(response, 200, saved);
+                    } catch (error) {
+                        ledgerError(error, 'The ledger import template could not be updated in SQLite. The previous database snapshot was preserved.');
+                    }
+                    return;
+                }
+                if (request.method === 'POST' && pathname === '/api/v1/ledger/pending-review') {
+                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                        sendJson(response, 415, { error: 'Content-Type must be application/json.' });
+                        return;
+                    }
+                    try {
+                        const body = await readJsonRequest(request);
+                        if (!validExpectedUpdatedAt(body) || !Object.hasOwn(body, 'item')) {
+                            sendJson(response, 400, { error: 'Request must include a pending-review item and its last-read database timestamp (or null when no snapshot exists).' });
+                            return;
+                        }
+                        const saved = await createPendingReviewItem(database, body.item, body.expectedUpdatedAt);
+                        audit.record(AUDIT_EVENTS.LEDGER_PENDING_REVIEW_CREATE, { itemId: saved.item.itemId, updatedAt: saved.updatedAt }, requestId);
+                        sendJson(response, 200, saved);
+                    } catch (error) {
+                        ledgerError(error, 'The pending-review item could not be saved to SQLite. The previous database snapshot was preserved.');
+                    }
+                    return;
+                }
+                const pendingTransition = pathname.match(/^\/api\/v1\/ledger\/pending-review\/([^/]+)\/(approve|reject|withdraw)$/);
+                if (request.method === 'POST' && pendingTransition) {
+                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                        sendJson(response, 415, { error: 'Content-Type must be application/json.' });
+                        return;
+                    }
+                    try {
+                        const body = await readJsonRequest(request);
+                        if (!validExpectedUpdatedAt(body) || typeof body.by !== 'string') {
+                            sendJson(response, 400, { error: 'Request must include the reviewer and the last-read database timestamp (or null when no snapshot exists).' });
+                            return;
+                        }
+                        const saved = await transitionPendingReviewItem(database, decodeURIComponent(pendingTransition[1]), pendingTransition[2], { by: body.by, note: body.note, at: body.at }, body.expectedUpdatedAt);
+                        audit.record(AUDIT_EVENTS.LEDGER_PENDING_REVIEW_TRANSITION, { itemId: saved.item.itemId, action: pendingTransition[2], status: saved.item.status, updatedAt: saved.updatedAt }, requestId);
+                        sendJson(response, 200, saved);
+                    } catch (error) {
+                        ledgerError(error, 'The pending-review item could not be updated in SQLite. The previous database snapshot was preserved.');
+                    }
+                    return;
+                }
+                if (request.method === 'POST' && pathname === '/api/v1/ledger/pending-review/commit') {
+                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                        sendJson(response, 415, { error: 'Content-Type must be application/json.' });
+                        return;
+                    }
+                    try {
+                        const body = await readJsonRequest(request);
+                        if (!validExpectedUpdatedAt(body) || typeof body.committedBy !== 'string') {
+                            sendJson(response, 400, { error: 'Request must include the committer and the last-read database timestamp (or null when no snapshot exists).' });
+                            return;
+                        }
+                        const saved = await commitPendingReviewItems(database, { committedBy: body.committedBy, note: body.note }, body.expectedUpdatedAt);
+                        audit.record(AUDIT_EVENTS.LEDGER_PENDING_REVIEW_COMMIT, { committedCount: saved.committed.length, rejectedCount: saved.rejected.length, updatedAt: saved.updatedAt }, requestId);
+                        sendJson(response, 200, saved);
+                    } catch (error) {
+                        ledgerError(error, 'The approved pending-review items could not be committed to SQLite. The previous database snapshot was preserved.');
+                    }
+                    return;
+                }
+                if (request.method === 'POST' && pathname === '/api/v1/ledger/reconciliation-history') {
+                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                        sendJson(response, 415, { error: 'Content-Type must be application/json.' });
+                        return;
+                    }
+                    try {
+                        const body = await readJsonRequest(request);
+                        if (!validExpectedUpdatedAt(body) || !Object.hasOwn(body, 'entry')) {
+                            sendJson(response, 400, { error: 'Request must include a reconciliation history entry and its last-read database timestamp (or null when no snapshot exists).' });
+                            return;
+                        }
+                        const saved = await appendReconciliationHistoryEntry(database, body.entry, body.expectedUpdatedAt);
+                        audit.record(AUDIT_EVENTS.LEDGER_RECONCILIATION_HISTORY_APPEND, { entryId: saved.entry.entryId, updatedAt: saved.updatedAt }, requestId);
+                        sendJson(response, 200, saved);
+                    } catch (error) {
+                        ledgerError(error, 'The reconciliation history entry could not be saved to SQLite. The previous database snapshot was preserved.');
+                    }
+                    return;
+                }
+                sendJson(response, 404, { error: 'Unknown ledger endpoint.' });
                 return;
             }
             sendJson(response, 404, { error: 'Unknown local database endpoint.' });
@@ -903,13 +1140,16 @@ export async function startDashboardServer(options = {}) {
             const generationId = randomUUID();
             const catalogPath = join(dirname(storagePaths.catalogPath), '..', 'backtesting-catalog-restores', generationId, 'catalog.sqlite');
             const artifactDirectory = join(dirname(storagePaths.artifactDirectory), 'backtesting-artifact-restores', generationId);
-            const restored = await BacktestDatasetWorkspace.restoreBackup(join(backtestBackupDirectory, backupId), { env: { ...process.env, PFO_BACKTEST_CATALOG_PATH: catalogPath, PFO_BACKTEST_ARTIFACT_DIRECTORY: artifactDirectory } });
-            try { const integrity = await restored.checkIntegrity(); if (!integrity.ok) throw new Error('Restored candidate failed its final integrity check.'); } finally { restored.close(); }
+            const accountIntegrationDirectory = join(dirname(storagePaths.artifactDirectory), 'account-integration-restores', generationId);
+            const restored = await BacktestDatasetWorkspace.restoreBackup(join(backtestBackupDirectory, backupId), { env: { ...process.env, PFO_BACKTEST_CATALOG_PATH: catalogPath, PFO_BACKTEST_ARTIFACT_DIRECTORY: artifactDirectory, PFO_ACCOUNT_INTEGRATION_DIRECTORY: accountIntegrationDirectory } });
+            let accountDocsRestored;
+            try { const integrity = await restored.checkIntegrity(); if (!integrity.ok) throw new Error('Restored candidate failed its final integrity check.'); accountDocsRestored = integrity.accountIntegration.present; } finally { restored.close(); }
             const quotePowerShell = (value) => "'" + value.replaceAll("'", "''") + "'";
             const quoteBash = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
             return { backupId, catalogPath, artifactDirectory, verified: true,
-                powershell: '$env:PFO_BACKTEST_CATALOG_PATH = ' + quotePowerShell(catalogPath) + '; $env:PFO_BACKTEST_ARTIFACT_DIRECTORY = ' + quotePowerShell(artifactDirectory) + '; $env:PFO_BACKTEST_BACKUP_DIRECTORY = ' + quotePowerShell(backtestBackupDirectory) + '; $env:PFO_BACKTESTING_ENABLED = "true"; pnpm dashboard:serve',
-                bash: 'export PFO_BACKTEST_CATALOG_PATH=' + quoteBash(catalogPath) + ' PFO_BACKTEST_ARTIFACT_DIRECTORY=' + quoteBash(artifactDirectory) + ' PFO_BACKTEST_BACKUP_DIRECTORY=' + quoteBash(backtestBackupDirectory) + ' PFO_BACKTESTING_ENABLED=true && pnpm dashboard:serve' };
+                ...(accountDocsRestored ? { accountIntegrationDirectory } : {}),
+                powershell: '$env:PFO_BACKTEST_CATALOG_PATH = ' + quotePowerShell(catalogPath) + '; $env:PFO_BACKTEST_ARTIFACT_DIRECTORY = ' + quotePowerShell(artifactDirectory) + '; ' + (accountDocsRestored ? '$env:PFO_ACCOUNT_INTEGRATION_DIRECTORY = ' + quotePowerShell(accountIntegrationDirectory) + '; ' : '') + '$env:PFO_BACKTEST_BACKUP_DIRECTORY = ' + quotePowerShell(backtestBackupDirectory) + '; $env:PFO_BACKTESTING_ENABLED = "true"; pnpm dashboard:serve',
+                bash: 'export PFO_BACKTEST_CATALOG_PATH=' + quoteBash(catalogPath) + ' PFO_BACKTEST_ARTIFACT_DIRECTORY=' + quoteBash(artifactDirectory) + (accountDocsRestored ? ' PFO_ACCOUNT_INTEGRATION_DIRECTORY=' + quoteBash(accountIntegrationDirectory) : '') + ' PFO_BACKTEST_BACKUP_DIRECTORY=' + quoteBash(backtestBackupDirectory) + ' PFO_BACKTESTING_ENABLED=true && pnpm dashboard:serve' };
         });
     }
     // Fail-closed: throws before listening when the operator-token gate

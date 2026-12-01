@@ -9,3 +9,4 @@ export * from './service.js';
 export * from './registry.js';
 export * from './price-quality.js';
 export * from './freshness.js';
+export * from './diagnostics.js';

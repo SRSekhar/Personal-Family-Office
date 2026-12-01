@@ -34,6 +34,23 @@ export interface CorporateActionsCapability {
     getCorporateActions(request: CorporateActionsRequest, signal: AbortSignal): Promise<MarketDataResult<readonly CorporateActionObservation[]>>;
 }
 
+export interface MarketDataProviderHealthStatus {
+    readonly providerId: string;
+    readonly status: MarketDataProviderHealthState;
+    /** Plain-language explanation: what was checked and what it found. Never includes credential material or a key. */
+    readonly detail: string;
+    readonly checkedAt: string;
+    readonly latencyMs?: number;
+}
+
+/** Health states a provider check can report. `not-supported` means the provider implements no health check; `not-configured` means it cannot be used until the owner configures it (for example, no API key, or a licence restriction). */
+export type MarketDataProviderHealthState =
+    | 'healthy'
+    | 'degraded'
+    | 'unavailable'
+    | 'not-configured'
+    | 'not-supported';
+
 export interface MarketDataProvider {
     readonly descriptor: MarketDataProviderDescriptor;
     readonly instrumentIdentity?: InstrumentIdentityCapability;
@@ -41,6 +58,16 @@ export interface MarketDataProvider {
     readonly historicalBars?: HistoricalBarsCapability;
     readonly fundamentals?: FundamentalsCapability;
     readonly corporateActions?: CorporateActionsCapability;
+    /**
+     * Optional health check. When implemented it must answer without
+     * a completion or a data retrieval the operator did not ask for
+     * beyond one lightweight probe, must never throw (a failure is a
+     * status, not an exception), and must report `not-configured`
+     * rather than `healthy` when the provider cannot be used. A
+     * provider without this method reports `not-supported` from the
+     * service instead.
+     */
+    readonly checkHealth?: (signal?: AbortSignal) => Promise<MarketDataProviderHealthStatus>;
 }
 
 const capabilityMethods: ReadonlyArray<{ readonly name: MarketDataCapabilityName; readonly property: keyof Omit<MarketDataProvider, 'descriptor'> }> = [

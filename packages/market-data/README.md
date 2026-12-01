@@ -22,3 +22,29 @@ Corporate-action observations are informational evidence only. They are not appl
 - `checkProviderBars()` — price-quality defects on provider output (impossible OHLC, invalid volume/window, duplicate sessions, disorder, out-of-range bars). Reporting only; nothing is repaired or filled.
 - `assessProviderBarsFreshness()` — missing/unexpected sessions against the caller's expected schedule; up-to-date is judged against the schedule, not a wall-clock guess. Nothing is synthesised.
 - The backtesting package bridges provider output into datasets: `providerBarsToBacktestDataset()` (shared content digest, raw-file digest provenance, conservative per-bar availability bounds) and `instrumentMasterEntriesFromNseEquityList()` (EQ rows → instrument-master entries with the exchange-published market lot; tick size stays missing).
+
+## Provider health and operator status
+
+- `requireEligibleForUse(source, use)` (`eligibility.ts`) — the
+  fail-closed gate for one requested use. Returns the resolved
+  eligibility when permitted; throws a `RangeError` naming the use
+  and the resolved state otherwise. Every layer uses this one gate
+  so a restricted or unknown dataset cannot enter any use.
+- `checkHealth` on the `MarketDataProvider` interface (optional) —
+  `MarketDataProviderHealthStatus` (`healthy` / `degraded` /
+  `unavailable` / `not-configured` / `not-supported`). A provider
+  without it reports `not-supported` from the service;
+  `checkProviderHealth(providerId)` on the service never throws
+  for a provider problem. Alpha Vantage implements it with one
+  operator-initiated `GLOBAL_QUOTE` probe (`RELIANCE.BSE`) —
+  rate-limit is `degraded`, invalid key is `unavailable`; the
+  probe spends one daily request and is never scheduled. NSE
+  bhavcopy implements it with no network call and reports
+  `not-configured` with the D-M6-MD-1 restriction note.
+- `buildMarketDataStatus(service, health)` / `describeProviderHealth`
+  (`diagnostics.ts`) — the operator view: one entry per registered
+  provider (descriptor, licence, terms, attribution, latest
+  health) and an overall status that is `healthy` only when every
+  provider checked healthy.
+- Onboarding a provider is a documented procedure, not an
+  activation: see `docs/operations/market-data-provider-onboarding.md`.

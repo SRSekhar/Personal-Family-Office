@@ -7,6 +7,16 @@
     <meta name="description" content="PFO OS — a private, local-first workspace for understanding your household finances.">
     <title>PFO OS — Financial workspace</title>
     <link rel="stylesheet" href="./styles.css">
+    <script type="importmap">
+        {
+            "imports": {
+                "@pfo/models": "./models-runtime/index.js",
+                "@pfo/core": "./core-runtime/index.js",
+                "@pfo/calculators": "./calculators-runtime/InvestmentPerformanceMath.js",
+                "@pfo/analytics": "./analytics-runtime/PortfolioSnapshot.js"
+            }
+        }
+    </script>
     <script type="module" src="./app.js"></script>
     <script type="module" src="./backtesting-workspace.js"></script>
     <script type="module" src="./backtesting-run.js"></script>
@@ -21,6 +31,11 @@
     <script type="module" src="./operator-auth.js"></script>
     <script type="module" src="./ledger-reconciliation-findings-log-workspace.js"></script>
     <script type="module" src="./ledger-correction-proposals-workspace.js"></script>
+    <script type="module" src="./ledger-import-templates-workspace.js"></script>
+    <script type="module" src="./ledger-pending-review-workspace.js"></script>
+    <script type="module" src="./ledger-reconciliation-history-workspace.js"></script>
+    <script type="module" src="./investment-portfolio-snapshot-workspace.js"></script>
+    <script type="module" src="./account-connections-workspace.js"></script>
     <script type="module" src="./mission6-views.js"></script>
     <script type="module" src="./ux-toolkit.js"></script>
     <script type="module" src="./family-setup.js"></script>
@@ -77,6 +92,11 @@
                 <a class="nav-item" href="#investment-statement-reconciliation"><span class="nav-icon">▤</span> Statement reconciliation</a>
                 <a class="nav-item" href="#ledger-reconciliation-findings-log"><span class="nav-icon">≣</span> Reconciliation findings log</a>
                 <a class="nav-item" href="#ledger-correction-proposals"><span class="nav-icon">✎</span> Correction proposals</a>
+                <a class="nav-item" href="#ledger-import-templates"><span class="nav-icon">▤</span> Import templates</a>
+                <a class="nav-item" href="#ledger-pending-review"><span class="nav-icon">◷</span> Pending review</a>
+                <a class="nav-item" href="#investment-portfolio-snapshot"><span class="nav-icon">▦</span> Portfolio snapshot</a>
+                <a class="nav-item" href="#ledger-reconciliation-history"><span class="nav-icon">≣</span> Reconciliation history</a>
+                <a class="nav-item" href="#account-connections"><span class="nav-icon">⊕</span> Account connections</a>
                 <a class="nav-item" href="#import-management"><span class="nav-icon">⇧</span> Import management</a>
                 <span class="nav-group" aria-hidden="true">Operations</span>
                 <a class="nav-item" href="#reports"><span class="nav-icon">≣</span> Reports</a>
@@ -1326,6 +1346,204 @@
                         <button class="button button-secondary button-small" id="ledger-correction-proposals-export-csv" type="button" disabled>Download proposals CSV</button>
                         <button class="button button-secondary button-small" id="ledger-correction-proposals-download-raw" type="button" disabled>Download stored text (as saved)</button></div>
                     <p class="form-note">Proposals are produced outside this view — run a statement-vs-ledger comparison with the PFO reports package, propose the missing transaction with the PFO models package, and paste the resulting log JSON above. Applying an approved proposal commits its candidate through the ledger import gate; the applied transaction id then appears above. Keep a backup of the log file: a stored log that fails validation cannot be repaired from this view.</p>
+                </section>
+                <section class="ledger-import-templates" id="ledger-import-templates" aria-labelledby="ledger-import-templates-heading">
+                    <div class="section-heading"><div><p class="eyebrow">INVESTMENT LEDGER · IMPORT</p><h3 id="ledger-import-templates-heading">Import templates</h3>
+                        <p class="form-note">A template maps one statement provider’s columns onto ledger fields, so the same provider’s statements import the same way every time. A template holds no statement data. Templates are superseded by editing, never deleted — an earlier import keeps referring to the template it used. Column validation runs at import time against the statement’s actual headers; what is checked here is that the mapping itself is coherent (exactly one amount source, exactly one type source, quantity and unit price together or neither, no column feeding two fields).</p></div></div>
+                    <div class="notice" id="ledger-import-templates-demo-note"><span class="notice-icon">✳</span><div><strong>Private workspace only</strong><p>Import templates are household financial configuration. They are available only in the local private workspace.</p></div></div>
+                    <p class="validation-message" id="ledger-import-templates-error" role="alert" hidden></p>
+                    <p class="form-note" id="ledger-import-templates-status" role="status" aria-live="polite"></p>
+                    <form id="ledger-import-templates-create-form" class="panel-card">
+                        <h4>Record or supersede a template</h4>
+                        <input id="ledger-import-templates-editing-id" type="hidden" value="">
+                        <label class="field-label" for="ledger-import-templates-template-id">Template id<input id="ledger-import-templates-template-id" type="text" required placeholder="e.g. broker-statement-v1"></label>
+                        <label class="field-label" for="ledger-import-templates-name">Name<input id="ledger-import-templates-name" type="text" required placeholder="e.g. Broker monthly statement"></label>
+                        <label class="field-label" for="ledger-import-templates-provider-id">Provider id<input id="ledger-import-templates-provider-id" type="text" required placeholder="e.g. broker-a"></label>
+                        <label class="field-label" for="ledger-import-templates-provider-name">Provider name<input id="ledger-import-templates-provider-name" type="text" required placeholder="e.g. Broker A"></label>
+                        <label class="field-label" for="ledger-import-templates-description">Description<input id="ledger-import-templates-description" type="text" placeholder="Optional note about this provider’s statement format"></label>
+                        <label class="field-label" for="ledger-import-templates-created-by">Created by<input id="ledger-import-templates-created-by" type="text" required placeholder="Your name, recorded on the template"></label>
+                        <h4>Column mapping</h4>
+                        <label class="field-label" for="ledger-import-templates-account-id">Account id column<input id="ledger-import-templates-account-id" type="text" required placeholder="e.g. Account"></label>
+                        <label class="field-label" for="ledger-import-templates-currency">Currency<input id="ledger-import-templates-currency" type="text" required placeholder="INR, USD, EUR, GBP, AED, SGD, JPY, AUD, CAD or CHF"></label>
+                        <label class="field-label" for="ledger-import-templates-date-format">Date format<select id="ledger-import-templates-date-format"><option value="iso">ISO-8601</option><option value="yyyy-mm-dd">yyyy-mm-dd</option><option value="dd-mmm-yyyy">dd-mmm-yyyy</option><option value="dd/mm/yyyy">dd/mm/yyyy</option><option value="dd-mm-yyyy">dd-mm-yyyy</option></select></label>
+                        <label class="field-label" for="ledger-import-templates-date-column">Date column<input id="ledger-import-templates-date-column" type="text" required placeholder="e.g. Trade Date"></label>
+                        <label class="field-label" for="ledger-import-templates-instrument-column">Instrument column<input id="ledger-import-templates-instrument-column" type="text" required placeholder="e.g. Symbol"></label>
+                        <label class="field-label" for="ledger-import-templates-external-reference-column">External reference column<input id="ledger-import-templates-external-reference-column" type="text" required placeholder="e.g. Reference"></label>
+                        <label class="field-label" for="ledger-import-templates-notes-column">Notes column (optional)<input id="ledger-import-templates-notes-column" type="text" placeholder="e.g. Notes"></label>
+                        <label class="field-label" for="ledger-import-templates-amount-source">Amount source<select id="ledger-import-templates-amount-source"><option value="amount">One amount column</option><option value="debit-credit">Debit and credit columns</option></select></label>
+                        <label class="field-label" id="ledger-import-templates-amount-column-row" for="ledger-import-templates-amount-column">Amount column<input id="ledger-import-templates-amount-column" type="text" placeholder="e.g. Amount"></label>
+                        <label class="field-label" id="ledger-import-templates-debit-column-row" for="ledger-import-templates-debit-column">Debit column<input id="ledger-import-templates-debit-column" type="text" placeholder="e.g. Debit"></label>
+                        <label class="field-label" id="ledger-import-templates-credit-column-row" for="ledger-import-templates-credit-column">Credit column<input id="ledger-import-templates-credit-column" type="text" placeholder="e.g. Credit"></label>
+                        <label class="field-label" for="ledger-import-templates-type-source">Type source<select id="ledger-import-templates-type-source"><option value="type">One type column</option><option value="side">One side column (buy/sell)</option></select></label>
+                        <label class="field-label" id="ledger-import-templates-type-column-row" for="ledger-import-templates-type-column">Type column<input id="ledger-import-templates-type-column" type="text" placeholder="e.g. Type"></label>
+                        <label class="field-label" id="ledger-import-templates-type-values-row" for="ledger-import-templates-type-values">Type values (one “VALUE=Type” per line)<textarea id="ledger-import-templates-type-values" rows="6" spellcheck="false" placeholder="BUY=Purchase&#10;SELL=Sale&#10;DIV=Dividend"></textarea></label>
+                        <label class="field-label" id="ledger-import-templates-side-column-row" for="ledger-import-templates-side-column">Side column<input id="ledger-import-templates-side-column" type="text" placeholder="e.g. Side"></label>
+                        <label class="field-label" id="ledger-import-templates-side-buy-row" for="ledger-import-templates-side-buy">Buy value (optional; defaults to BUY)<input id="ledger-import-templates-side-buy" type="text" placeholder="BUY"></label>
+                        <label class="field-label" id="ledger-import-templates-side-sell-row" for="ledger-import-templates-side-sell">Sell value (optional; defaults to SELL)<input id="ledger-import-templates-side-sell" type="text" placeholder="SELL"></label>
+                        <label class="field-label" for="ledger-import-templates-quantity-column">Quantity column (optional; needs unit price)<input id="ledger-import-templates-quantity-column" type="text" placeholder="e.g. Qty"></label>
+                        <label class="field-label" for="ledger-import-templates-unit-price-column">Unit price column (optional; needs quantity)<input id="ledger-import-templates-unit-price-column" type="text" placeholder="e.g. Price"></label>
+                        <label class="field-label" for="ledger-import-templates-ignored-columns">Ignored columns (one per line)<textarea id="ledger-import-templates-ignored-columns" rows="4" spellcheck="false" placeholder="e.g. Remarks"></textarea></label>
+                        <div class="button-row"><button class="button button-primary" type="submit">Save template</button>
+                            <button class="button button-secondary" id="ledger-import-templates-clear-form" type="button">Clear form</button></div>
+                    </form>
+                    <form id="ledger-import-templates-import-form" class="panel-card">
+                        <h4>Import a template collection</h4>
+                        <label class="field-label" for="ledger-import-templates-file">Select a template collection JSON file<input id="ledger-import-templates-file" type="file" accept=".json,application/json"></label>
+                        <label class="field-label" for="ledger-import-templates-json">Template collection JSON<textarea id="ledger-import-templates-json" rows="12" required spellcheck="false" placeholder="Paste a template collection produced by the PFO models package (schemaVersion 1)."></textarea></label>
+                        <p class="form-note">The pasted collection is validated strictly. Templates already stored are kept; only new template ids are added.</p>
+                        <div class="button-row"><button class="button button-primary" type="submit">Validate and record templates</button></div>
+                    </form>
+                    <h4>Stored templates</h4>
+                    <p id="ledger-import-templates-summary" class="form-note" aria-live="polite"></p>
+                    <div class="table-wrap"><table><thead><tr><th>Template</th><th>Name</th><th>Provider</th><th>Mapping</th><th>Created</th><th>Updated</th><th>Review</th></tr></thead><tbody id="ledger-import-templates-rows"></tbody></table></div>
+                    <div class="button-row"><button class="button button-secondary button-small" id="ledger-import-templates-export-json" type="button" disabled>Download templates JSON</button>
+                        <button class="button button-secondary button-small" id="ledger-import-templates-download-raw" type="button" disabled>Download stored text (as saved)</button></div>
+                </section>
+                <section class="ledger-pending-review" id="ledger-pending-review" aria-labelledby="ledger-pending-review-heading">
+                    <div class="section-heading"><div><p class="eyebrow">INVESTMENT LEDGER · REVIEW</p><h3 id="ledger-pending-review-heading">Pending review</h3>
+                        <p class="form-note">Ledger candidates awaiting a human decision. Approving records the review decision; it does not change any ledger record. Committing the approved items appends them to the ledger through the same duplicate checks the import gate uses: hard duplicates are always refused, suspected duplicates only with an explicit reviewer override, and items that are refused stay approved with the reason recorded — never silently dropped.</p></div></div>
+                    <div class="notice" id="ledger-pending-review-demo-note"><span class="notice-icon">✳</span><div><strong>Private workspace only</strong><p>Pending-review items are household financial history. The queue is available only in the local private workspace.</p></div></div>
+                    <p class="validation-message" id="ledger-pending-review-error" role="alert" hidden></p>
+                    <p class="form-note" id="ledger-pending-review-status" role="status" aria-live="polite"></p>
+                    <form id="ledger-pending-review-import-form" class="panel-card">
+                        <h4>Record a pending-review queue</h4>
+                        <label class="field-label" for="ledger-pending-review-file">Select a queue JSON file<input id="ledger-pending-review-file" type="file" accept=".json,application/json"></label>
+                        <label class="field-label" for="ledger-pending-review-json">Pending-review queue JSON<textarea id="ledger-pending-review-json" rows="12" required spellcheck="false" placeholder="Paste a pending-review queue produced by the PFO models package (schemaVersion 1)."></textarea></label>
+                        <p class="form-note">The pasted queue is validated strictly — every candidate is re-validated as a ledger record. Items already stored are kept; only new item ids are added. No ledger record is changed by importing.</p>
+                        <div class="button-row"><button class="button button-primary" type="submit">Validate and record items</button></div>
+                    </form>
+                    <h4>Stored items</h4>
+                    <p id="ledger-pending-review-summary" class="form-note" aria-live="polite"></p>
+                    <label class="field-label" for="ledger-pending-review-reviewer">Reviewed by<input id="ledger-pending-review-reviewer" type="text" placeholder="Your name, recorded on every review decision"></label>
+                    <label class="field-label" for="ledger-pending-review-reason">Reason (required to reject or withdraw)<input id="ledger-pending-review-reason" type="text" placeholder="Why this item is rejected or withdrawn"></label>
+                    <div class="table-wrap"><table><thead><tr><th>Item</th><th>Account</th><th>Instrument</th><th>Type</th><th>Date</th><th>Cash amount</th><th>Status</th><th>Latest note</th><th>Review</th></tr></thead><tbody id="ledger-pending-review-rows"></tbody></table></div>
+                    <form id="ledger-pending-review-commit-form" class="panel-card">
+                        <h4>Commit approved items to the ledger</h4>
+                        <label class="field-label" for="ledger-pending-review-reviewed-by">Reviewed by<input id="ledger-pending-review-reviewed-by" type="text" required placeholder="Your name, recorded on every committed item"></label>
+                        <label><input id="ledger-pending-review-allow-suspected" type="checkbox"> Allow suspected duplicates (requires the reviewer name above; hard duplicates are still refused)</label>
+                        <div class="button-row"><button class="button button-primary" id="ledger-pending-review-commit" type="submit" disabled>Commit approved items</button></div>
+                    </form>
+                    <div class="button-row"><button class="button button-secondary button-small" id="ledger-pending-review-export-json" type="button" disabled>Download queue JSON</button>
+                        <button class="button button-secondary button-small" id="ledger-pending-review-download-raw" type="button" disabled>Download stored text (as saved)</button></div>
+                </section>
+                <section class="investment-portfolio-snapshot" id="investment-portfolio-snapshot" aria-labelledby="investment-portfolio-snapshot-heading">
+                    <div class="section-heading"><div><p class="eyebrow">WEALTH · SNAPSHOT</p><h3 id="investment-portfolio-snapshot-heading">Portfolio snapshot</h3>
+                        <p class="form-note">The canonical portfolio snapshot: one per-currency view built from ledger positions, manual holdings, cash and liabilities. No price is fetched, no currency is converted, no asset class is inferred, and no value is estimated. Anything that cannot be classified or linked — a fund without an explicit asset class, a position whose ledger account has no matching family account, a manual holding whose asset class cannot be normalized — is excluded from the figures and listed below with the exact reason. Family data comes from the server family record first; when none exists, the stored family registry is used instead, and the source is stated with the result.</p></div></div>
+                    <div class="notice" id="investment-portfolio-snapshot-demo-note"><span class="notice-icon">✳</span><div><strong>Private workspace only</strong><p>The snapshot reads private ledger and family data. It is available only in the local private workspace.</p></div></div>
+                    <p class="validation-message" id="investment-portfolio-snapshot-error" role="alert" hidden></p>
+                    <p class="form-note" id="investment-portfolio-snapshot-status" role="status" aria-live="polite"></p>
+                    <div class="panel-card">
+                        <label class="field-label" for="investment-portfolio-snapshot-as-of">As-of date<input id="investment-portfolio-snapshot-as-of" type="date" required></label>
+                        <div class="button-row"><button class="button button-primary" id="investment-portfolio-snapshot-build" type="button">Build snapshot</button>
+                            <button class="button button-secondary button-small" id="investment-portfolio-snapshot-download-report" type="button" disabled>Download snapshot report (HTML)</button></div>
+                    </div>
+                    <div id="investment-portfolio-snapshot-results" hidden>
+                        <p id="investment-portfolio-snapshot-source" class="form-note" aria-live="polite"></p>
+                        <h4 id="investment-portfolio-snapshot-net-worth">—</h4>
+                        <p id="investment-portfolio-snapshot-net-worth-estimates" class="form-note"></p>
+                        <p id="investment-portfolio-snapshot-holdings-value" class="form-note"></p>
+                        <p id="investment-portfolio-snapshot-incomplete" class="form-note" hidden></p>
+                        <div id="investment-portfolio-snapshot-allocations"></div>
+                        <h4>By member</h4>
+                        <div class="table-wrap"><table><thead><tr><th>Member</th><th>Holdings (verified)</th><th>Cash</th><th>Liabilities</th><th>Net worth (verified)</th></tr></thead><tbody id="investment-portfolio-snapshot-members-rows"></tbody></table></div>
+                        <h4>Excluded from this snapshot</h4>
+                        <div class="table-wrap"><table><thead><tr><th>Kind</th><th>Item</th><th>Reason</th></tr></thead><tbody id="investment-portfolio-snapshot-excluded-rows"></tbody></table></div>
+                        <h4>Notes and limitations</h4>
+                        <ul id="investment-portfolio-snapshot-notes"></ul>
+                    </div>
+                </section>
+                <section class="ledger-reconciliation-history" id="ledger-reconciliation-history" aria-labelledby="ledger-reconciliation-history-heading">
+                    <div class="section-heading"><div><p class="eyebrow">INVESTMENT LEDGER · RECONCILIATION HISTORY</p><h3 id="ledger-reconciliation-history-heading">Reconciliation history</h3>
+                        <p class="form-note">An append-only log of reconciliation runs. Each entry records one run — its kind, as-of date, source, outcome and counts — with a SHA-256 digest of the canonical report text, so a recorded run can be matched exactly to the report it came from. Exact duplicates are refused and entries are never deleted, pruned or expired.</p></div></div>
+                    <div class="notice" id="ledger-reconciliation-history-demo-note"><span class="notice-icon">✳</span><div><strong>Private workspace only</strong><p>Reconciliation history is household financial history. The log is available only in the local private workspace.</p></div></div>
+                    <p class="validation-message" id="ledger-reconciliation-history-error" role="alert" hidden></p>
+                    <p class="form-note" id="ledger-reconciliation-history-status" role="status" aria-live="polite"></p>
+                    <div class="panel-card">
+                        <h4>Record the latest run</h4>
+                        <p id="ledger-reconciliation-history-latest-run" class="form-note" aria-live="polite">No reconciliation run has completed in this session yet. Run a statement reconciliation first, or record a run manually below.</p>
+                        <div class="button-row"><button class="button button-primary" id="ledger-reconciliation-history-record-latest-run" type="button" disabled>Record latest run</button></div>
+                    </div>
+                    <form id="ledger-reconciliation-history-record-form" class="panel-card">
+                        <h4>Record a run manually</h4>
+                        <label class="field-label" for="ledger-reconciliation-history-entry-id">Entry id<input id="ledger-reconciliation-history-entry-id" type="text" required placeholder="e.g. recon-broker-2026-11-30"></label>
+                        <label class="field-label" for="ledger-reconciliation-history-report-kind">Report kind<select id="ledger-reconciliation-history-report-kind"><option value="statement-comparison">Statement comparison</option><option value="holdings-cash">Holdings and cash</option><option value="income">Income</option></select></label>
+                        <label class="field-label" for="ledger-reconciliation-history-as-of">As-of date<input id="ledger-reconciliation-history-as-of" type="date" required></label>
+                        <label class="field-label" for="ledger-reconciliation-history-source-name">Source name<input id="ledger-reconciliation-history-source-name" type="text" required placeholder="e.g. Broker A November statement"></label>
+                        <label class="field-label" for="ledger-reconciliation-history-status-select">Outcome<select id="ledger-reconciliation-history-status-select"><option value="reconciled">Reconciled</option><option value="differences-found">Differences found</option></select></label>
+                        <label class="field-label" for="ledger-reconciliation-history-transaction-count">Rows checked<input id="ledger-reconciliation-history-transaction-count" type="number" min="0" step="1" required value="0"></label>
+                        <label class="field-label" for="ledger-reconciliation-history-mismatch-count">Mismatch findings<input id="ledger-reconciliation-history-mismatch-count" type="number" min="0" step="1" required value="0"></label>
+                        <label class="field-label" for="ledger-reconciliation-history-unmatched-count">Unmatched findings<input id="ledger-reconciliation-history-unmatched-count" type="number" min="0" step="1" required value="0"></label>
+                        <label class="field-label" for="ledger-reconciliation-history-ambiguous-count">Ambiguous findings<input id="ledger-reconciliation-history-ambiguous-count" type="number" min="0" step="1" required value="0"></label>
+                        <label class="field-label" for="ledger-reconciliation-history-report-text">Report text (the exact text the digest is computed from)<textarea id="ledger-reconciliation-history-report-text" rows="8" required spellcheck="false" placeholder="Paste the canonical report text for this run."></textarea></label>
+                        <div class="button-row"><button class="button button-primary" type="submit">Record run</button></div>
+                    </form>
+                    <h4>Recorded runs</h4>
+                    <p id="ledger-reconciliation-history-summary" class="form-note" aria-live="polite"></p>
+                    <div class="table-wrap"><table><thead><tr><th>Entry</th><th>Kind</th><th>As of</th><th>Recorded</th><th>Source</th><th>Outcome</th><th>Findings</th><th>Rows</th><th>Digest</th></tr></thead><tbody id="ledger-reconciliation-history-rows"></tbody></table></div>
+                    <div class="button-row"><button class="button button-secondary button-small" id="ledger-reconciliation-history-export-json" type="button" disabled>Download history JSON</button>
+                        <button class="button button-secondary button-small" id="ledger-reconciliation-history-download-raw" type="button" disabled>Download stored text (as saved)</button></div>
+                </section>
+                <section class="account-connections" id="account-connections" aria-labelledby="account-connections-heading">
+                    <div class="section-heading"><div><p class="eyebrow">INTEGRATIONS · ACCOUNTS</p><h3 id="account-connections-heading">Account connections</h3>
+                        <p class="form-note">Connection descriptors and their sync-run outcomes. A connection says where data comes from and how to reach it — never a balance, a holding or a transaction, and never credential material: a credential reference is an opaque handle minted by the platform credential store, and this view never reads, stores or displays the material behind it. No live provider credentials exist here and no live sync runs from this view: runs are recorded outcomes produced elsewhere. A connection whose state is “connected” here means the descriptor says so; it is not proof of a live session. Connections and sync runs are dashboard-local and are not part of the workspace backup.</p></div></div>
+                    <div class="notice" id="account-connections-demo-note"><span class="notice-icon">✳</span><div><strong>Private workspace only</strong><p>Account connections are household financial configuration. They are available only in the local private workspace.</p></div></div>
+                    <p class="validation-message" id="account-connections-error" role="alert" hidden></p>
+                    <p class="form-note" id="account-connections-status" role="status" aria-live="polite"></p>
+                    <form id="account-connections-create-form" class="panel-card">
+                        <h4>Record a connection</h4>
+                        <label class="field-label" for="account-connections-connection-id">Connection id<input id="account-connections-connection-id" type="text" required placeholder="e.g. kite-main"></label>
+                        <label class="field-label" for="account-connections-provider-id">Provider id<input id="account-connections-provider-id" type="text" required placeholder="e.g. kite"></label>
+                        <label class="field-label" for="account-connections-provider-name">Provider name<input id="account-connections-provider-name" type="text" required placeholder="e.g. Kite Connect"></label>
+                        <label class="field-label" for="account-connections-family-account-id">Family account id<input id="account-connections-family-account-id" type="text" required placeholder="The family-registry account this connection feeds"></label>
+                        <label class="field-label" for="account-connections-provider-account-id">Provider account id<input id="account-connections-provider-account-id" type="text" required placeholder="e.g. the broker client id"></label>
+                        <label class="field-label" for="account-connections-display-name">Display name<input id="account-connections-display-name" type="text" required placeholder="e.g. Main brokerage"></label>
+                        <label class="field-label" for="account-connections-kind">Account kind<select id="account-connections-kind"><option value="broker">Broker</option><option value="mutual-fund">Mutual fund</option><option value="demat">Demat</option><option value="bank">Bank</option><option value="fixed-deposit">Fixed deposit</option><option value="ppf">PPF</option><option value="nps">NPS</option><option value="insurance">Insurance</option><option value="loan">Loan</option><option value="liability">Liability</option><option value="real-estate">Real estate</option><option value="other-manual">Other (manual)</option></select></label>
+                        <label class="field-label" for="account-connections-currency">Currency<input id="account-connections-currency" type="text" required placeholder="INR"></label>
+                        <label class="field-label" for="account-connections-credential-reference-id">Credential reference id (optional; opaque handle only)<input id="account-connections-credential-reference-id" type="text" placeholder="Never paste credential material here"></label>
+                        <label class="field-label" for="account-connections-credential-kind">Credential kind<input id="account-connections-credential-kind" type="text" placeholder="e.g. api-key"></label>
+                        <label class="field-label" for="account-connections-credential-stored-at">Credential stored at<input id="account-connections-credential-stored-at" type="text" placeholder="e.g. 2026-12-01T10:00:00.000Z"></label>
+                        <label class="field-label" for="account-connections-note">Note<input id="account-connections-note" type="text" placeholder="Optional note"></label>
+                        <div class="button-row"><button class="button button-primary" type="submit">Record connection</button></div>
+                    </form>
+                    <form id="account-connections-import-form" class="panel-card">
+                        <h4>Import connections</h4>
+                        <label class="field-label" for="account-connections-file">Select a connections JSON file<input id="account-connections-file" type="file" accept=".json,application/json"></label>
+                        <label class="field-label" for="account-connections-json">Connections JSON<textarea id="account-connections-json" rows="12" required spellcheck="false" placeholder="Paste an account connection collection (schemaVersion 1)."></textarea></label>
+                        <div class="button-row"><button class="button button-primary" type="submit">Validate and record connections</button></div>
+                    </form>
+                    <h4>Stored connections</h4>
+                    <p id="account-connections-summary" class="form-note" aria-live="polite"></p>
+                    <div class="table-wrap"><table><thead><tr><th>Connection</th><th>Provider</th><th>Family account</th><th>Kind</th><th>State</th><th>Last sync</th><th>Credential</th><th>Transition</th></tr></thead><tbody id="account-connections-rows"></tbody></table></div>
+                    <div class="button-row"><button class="button button-secondary button-small" id="account-connections-export-json" type="button" disabled>Download connections JSON</button>
+                        <button class="button button-secondary button-small" id="account-connections-download-raw" type="button" disabled>Download stored text (as saved)</button></div>
+                    <form id="account-sync-history-import-form" class="panel-card">
+                        <h4>Import sync history</h4>
+                        <label class="field-label" for="account-sync-history-file">Select a sync history JSON file<input id="account-sync-history-file" type="file" accept=".json,application/json"></label>
+                        <label class="field-label" for="account-sync-history-json">Sync history JSON<textarea id="account-sync-history-json" rows="12" required spellcheck="false" placeholder="Paste an account sync history (schemaVersion 1)."></textarea></label>
+                        <p class="form-note">Sync history is append-only: importing can only add runs, never drop or rewrite one.</p>
+                        <div class="button-row"><button class="button button-primary" type="submit">Validate and record runs</button></div>
+                    </form>
+                    <form id="account-sync-run-form" class="panel-card">
+                        <h4>Record a sync run outcome</h4>
+                        <label class="field-label" for="account-sync-run-run-id">Run id<input id="account-sync-run-run-id" type="text" required placeholder="e.g. sync-2026-12-01-01"></label>
+                        <label class="field-label" for="account-sync-run-connection-id">Connection id<input id="account-sync-run-connection-id" type="text" required placeholder="A stored connection id"></label>
+                        <label class="field-label" for="account-sync-run-started-at">Started at (optional; defaults to now)<input id="account-sync-run-started-at" type="text" placeholder="2026-12-01T10:00:00.000Z"></label>
+                        <label class="field-label" for="account-sync-run-finished-at">Finished at (optional; defaults to now)<input id="account-sync-run-finished-at" type="text" placeholder="2026-12-01T10:05:00.000Z"></label>
+                        <label class="field-label" for="account-sync-run-status">Outcome<select id="account-sync-run-status"><option value="succeeded">Succeeded</option><option value="partial">Partial</option><option value="failed">Failed</option></select></label>
+                        <label class="field-label" for="account-sync-run-accounts-discovered">Accounts discovered<input id="account-sync-run-accounts-discovered" type="number" min="0" step="1" required value="0"></label>
+                        <label class="field-label" for="account-sync-run-holdings-fetched">Holdings fetched<input id="account-sync-run-holdings-fetched" type="number" min="0" step="1" required value="0"></label>
+                        <label class="field-label" for="account-sync-run-transactions-fetched">Transactions fetched<input id="account-sync-run-transactions-fetched" type="number" min="0" step="1" required value="0"></label>
+                        <label class="field-label" for="account-sync-run-transactions-imported">Transactions imported<input id="account-sync-run-transactions-imported" type="number" min="0" step="1" required value="0"></label>
+                        <label class="field-label" for="account-sync-run-transactions-rejected">Transactions rejected<input id="account-sync-run-transactions-rejected" type="number" min="0" step="1" required value="0"></label>
+                        <label class="field-label" for="account-sync-run-duplicates-skipped">Duplicates skipped<input id="account-sync-run-duplicates-skipped" type="number" min="0" step="1" required value="0"></label>
+                        <label class="field-label" for="account-sync-run-proposals-created">Proposals created<input id="account-sync-run-proposals-created" type="number" min="0" step="1" required value="0"></label>
+                        <label class="field-label" for="account-sync-run-errors">Errors (one “CODE: message” per line)<textarea id="account-sync-run-errors" rows="4" spellcheck="false" placeholder="RATE_LIMITED: provider asked to retry after 60s"></textarea></label>
+                        <div class="button-row"><button class="button button-primary" type="submit">Record sync run</button></div>
+                    </form>
+                    <h4>Sync runs</h4>
+                    <div class="table-wrap"><table><thead><tr><th>Run</th><th>Connection</th><th>Started</th><th>Finished</th><th>Outcome</th><th>Counts</th><th>Errors</th><th></th></tr></thead><tbody id="account-sync-runs-rows"></tbody></table></div>
+                    <div class="button-row"><button class="button button-secondary button-small" id="account-sync-history-export-json" type="button" disabled>Download sync history JSON</button>
+                        <button class="button button-secondary button-small" id="account-sync-history-download-raw" type="button" disabled>Download stored text (as saved)</button></div>
                 </section>
                 <section class="investment-csv-interchange" id="investment-csv-interchange" aria-labelledby="investment-csv-heading">
                     <div class="section-heading"><div><p class="eyebrow">DATA PORTABILITY</p><h3 id="investment-csv-heading">Investment CSV import &amp; export</h3>

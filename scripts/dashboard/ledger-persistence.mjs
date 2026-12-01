@@ -1,0 +1,562 @@
+/**
+ * Ledger persistence repository (Mission 8, P0).
+ *
+ * Server-side persistence for the three ledger collections that
+ * Mission 7 left in memory only: import templates, the pending-review
+ * queue, and the reconciliation history. The collections live as
+ * arrays in the v15 workspace payload (`scripts/dashboard/
+ * workspace-database.mjs`); this module is the only server writer
+ * for them, and it is a thin wrapper over the `@pfo/models` domain
+ * functions — it never re-implements a domain rule.
+ *
+ * Envelope rule: the payload stores item arrays only. The model
+ * envelopes (`schemaVersion`, `sourceName`, `createdAt`, recomputed
+ * counts) are synthesized here on every read with
+ * `sourceName: 'pfo-os-workspace'` and `createdAt` = the earliest
+ * item timestamp (now when empty).
+ *
+ * Concurrency: every write goes through `WorkspaceDatabase.
+ * saveWorkspace` with `expectedUpdatedAt`. A stale value throws the
+ * workspace conflict (HTTP 409); there is no other locking.
+ *
+ * Record shapes: the payload stores ledger transactions in the
+ * dashboard money-object form (`cashAmount: { amount, currency }`),
+ * while the model import/export gate uses the canonical paise form
+ * (`cashAmountPaise`, `unitPricePaise`, `currency`). The commit path
+ * converts between the two and lets the gate re-validate every
+ * record; a pre-existing ledger transaction that cannot round-trip
+ * to integer paise fails the commit with a clear error and no write.
+ * A queued candidate whose account or instrument does not exist in
+ * the workspace is rejected at creation, and — for a candidate whose
+ * reference disappeared after creation — left `approved` with a
+ * reason at commit time, exactly like a gate rejection.
+ */
+
+import { Identifier } from '@pfo/core';
+
+const WORKSPACE_SOURCE_NAME = 'pfo-os-workspace';
+
+export class LedgerNotFoundError extends Error {
+    constructor(message) {
+        super(message);
+        this.name = 'LedgerNotFoundError';
+        this.statusCode = 404;
+    }
+}
+
+async function loadModels() {
+    return import('../../packages/models/dist/index.js');
+}
+
+function rejectUnknownKeys(value, allowed, label) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw new RangeError(`${label} must be an object.`);
+    }
+    const unknown = Object.keys(value).filter((key) => !allowed.includes(key));
+    if (unknown.length > 0) {
+        throw new RangeError(`${label} has unknown field(s): ${unknown.sort().join(', ')}.`);
+    }
+}
+
+function requireNonEmptyString(value, label) {
+    if (typeof value !== 'string' || value.trim().length === 0) {
+        throw new RangeError(`${label} must be a non-empty string.`);
+    }
+    return value;
+}
+
+/** A complete, empty schema-v15 workspace payload. Used only when no snapshot exists yet. */
+function emptyWorkspacePayload() {
+    return {
+        schemaVersion: 15,
+        currency: 'INR',
+        records: [],
+        goals: [],
+        cashFlowEntries: [],
+        budgets: [],
+        historicalSnapshots: [],
+        investmentAccounts: [],
+        investmentInstruments: [],
+        investmentTransactions: [],
+        investmentValuations: [],
+        investmentCashAccounts: [],
+        investmentCashMovements: [],
+        investmentCashTransfers: [],
+        investmentCashStatements: [],
+        investmentAllocationPolicies: [],
+        investmentConcentrationPolicies: [],
+        investmentExposureClassifications: [],
+        investmentExposurePolicies: [],
+        investmentDrawdownSnapshots: [],
+        investmentDrawdownCalendars: [],
+        investmentStatementEvidence: [],
+        familyMembers: [],
+        familyInstitutions: [],
+        familyAccounts: [],
+        familyManualHoldings: [],
+        familyLiabilities: [],
+        ledgerImportTemplates: [],
+        ledgerPendingReviewQueue: [],
+        ledgerReconciliationHistory: [],
+    };
+}
+
+function earliestTimestamp(items, pick) {
+    if (items.length === 0) return new Date().toISOString();
+    let earliest = pick(items[0]);
+    for (const item of items) {
+        const at = pick(item);
+        if (at < earliest) earliest = at;
+    }
+    return earliest;
+}
+
+function templateCollection(templates) {
+    return {
+        schemaVersion: 1,
+        sourceName: WORKSPACE_SOURCE_NAME,
+        createdAt: earliestTimestamp(templates, (template) => template.createdAt),
+        templateCount: templates.length,
+        templates,
+    };
+}
+
+function pendingReviewQueue(items) {
+    const counts = { pending: 0, approved: 0, applied: 0, rejected: 0, withdrawn: 0 };
+    for (const item of items) counts[item.status] += 1;
+    return {
+        schemaVersion: 1,
+        sourceName: WORKSPACE_SOURCE_NAME,
+        createdAt: earliestTimestamp(items, (item) => item.createdAt),
+        itemCount: items.length,
+        pendingCount: counts.pending,
+        approvedCount: counts.approved,
+        appliedCount: counts.applied,
+        rejectedCount: counts.rejected,
+        withdrawnCount: counts.withdrawn,
+        items,
+    };
+}
+
+function reconciliationHistory(entries) {
+    let reconciledCount = 0;
+    let differencesFoundCount = 0;
+    let findingCount = 0;
+    for (const entry of entries) {
+        if (entry.status === 'reconciled') reconciledCount += 1;
+        else differencesFoundCount += 1;
+        findingCount += entry.findingCount;
+    }
+    return {
+        schemaVersion: 1,
+        sourceName: WORKSPACE_SOURCE_NAME,
+        createdAt: earliestTimestamp(entries, (entry) => entry.generatedAt),
+        entryCount: entries.length,
+        reconciledCount,
+        differencesFoundCount,
+        findingCount,
+        entries,
+    };
+}
+
+function readSnapshot(database) {
+    const snapshot = database.getWorkspace();
+    if (!snapshot) return { payload: emptyWorkspacePayload(), updatedAt: null };
+    return { payload: snapshot.payload, updatedAt: snapshot.updatedAt };
+}
+
+/** Read the three collections plus the snapshot version for optimistic concurrency. */
+export function getLedgerCollections(database) {
+    const { payload, updatedAt } = readSnapshot(database);
+    return {
+        templates: payload.ledgerImportTemplates,
+        pendingReviewItems: payload.ledgerPendingReviewQueue,
+        reconciliationEntries: payload.ledgerReconciliationHistory,
+        updatedAt,
+    };
+}
+
+function saveLedgerCollections(database, payload, expectedUpdatedAt) {
+    return database.saveWorkspace(payload, expectedUpdatedAt);
+}
+
+// ---------------------------------------------------------------- templates
+
+const TEMPLATE_BODY_KEYS = [
+    'templateId',
+    'name',
+    'description',
+    'providerId',
+    'providerName',
+    'mapping',
+    'createdBy',
+];
+const TEMPLATE_UPDATE_KEYS = ['name', 'providerName', 'description', 'mapping', 'updatedBy'];
+
+/** Create a template. `createdAt`/`updatedAt` are server time; the body must not carry them. */
+export async function createLedgerTemplate(database, body, expectedUpdatedAt) {
+    rejectUnknownKeys(body, TEMPLATE_BODY_KEYS, 'Ledger import template');
+    const models = await loadModels();
+    const { payload } = readSnapshot(database);
+    const template = models.createLedgerImportTemplate({
+        templateId: requireNonEmptyString(body.templateId, 'Ledger import template templateId'),
+        name: requireNonEmptyString(body.name, 'Ledger import template name'),
+        providerId: requireNonEmptyString(body.providerId, 'Ledger import template providerId'),
+        providerName: requireNonEmptyString(
+            body.providerName,
+            'Ledger import template providerName',
+        ),
+        ...(body.description === undefined ? {} : { description: body.description }),
+        mapping: body.mapping,
+        createdAt: new Date(),
+        createdBy: requireNonEmptyString(body.createdBy, 'Ledger import template createdBy'),
+    });
+    const next = models.appendLedgerImportTemplateToCollection(
+        templateCollection(payload.ledgerImportTemplates),
+        template,
+    );
+    const saved = saveLedgerCollections(
+        database,
+        { ...payload, ledgerImportTemplates: [...next.templates] },
+        expectedUpdatedAt,
+    );
+    return { template, updatedAt: saved.updatedAt };
+}
+
+/** Update a template by supersede. `providerId` cannot change; `updatedAt` is server time. */
+export async function updateLedgerTemplate(database, templateId, changes, expectedUpdatedAt) {
+    rejectUnknownKeys(changes, TEMPLATE_UPDATE_KEYS, 'Ledger import template update');
+    const models = await loadModels();
+    const { payload } = readSnapshot(database);
+    const collection = templateCollection(payload.ledgerImportTemplates);
+    const existing = models.findLedgerImportTemplate(collection, templateId);
+    if (!existing) {
+        throw new LedgerNotFoundError(`Ledger import template "${templateId}" does not exist.`);
+    }
+    const updated = models.updateLedgerImportTemplate(existing, {
+        ...changes,
+        updatedAt: new Date(),
+    });
+    const next = models.updateLedgerImportTemplateInCollection(collection, updated);
+    const saved = saveLedgerCollections(
+        database,
+        { ...payload, ledgerImportTemplates: [...next.templates] },
+        expectedUpdatedAt,
+    );
+    return { template: updated, updatedAt: saved.updatedAt };
+}
+
+// ------------------------------------------------------------ pending review
+
+const PENDING_ITEM_BODY_KEYS = [
+    'itemId',
+    'sourceRowIndex',
+    'sourceName',
+    'templateId',
+    'importBatchId',
+    'candidate',
+    'createdBy',
+    'note',
+];
+
+function assertCandidateReferences(payload, candidate) {
+    if (!payload.investmentAccounts.some((account) => account.id === candidate.accountId)) {
+        throw new RangeError(
+            `Ledger pending-review candidate references unknown account "${candidate.accountId}".`,
+        );
+    }
+    if (
+        !payload.investmentInstruments.some(
+            (instrument) => instrument.id === candidate.instrumentId,
+        )
+    ) {
+        throw new RangeError(
+            `Ledger pending-review candidate references unknown instrument "${candidate.instrumentId}".`,
+        );
+    }
+}
+
+/** Create a pending-review item. The candidate is a canonical export record; creation runs it through the transaction constructor, so cash signs and cash-account link rules are enforced before anything is stored. */
+export async function createPendingReviewItem(database, body, expectedUpdatedAt) {
+    rejectUnknownKeys(body, PENDING_ITEM_BODY_KEYS, 'Ledger pending-review item');
+    const models = await loadModels();
+    const { payload } = readSnapshot(database);
+    const input = models.investmentTransactionRecordToInput(body.candidate);
+    assertCandidateReferences(payload, input);
+    const item = models.createLedgerPendingReviewItem({
+        itemId: requireNonEmptyString(body.itemId, 'Ledger pending-review itemId'),
+        candidate: input,
+        sourceName: requireNonEmptyString(body.sourceName, 'Ledger pending-review sourceName'),
+        ...(body.sourceRowIndex === undefined ? {} : { sourceRowIndex: body.sourceRowIndex }),
+        ...(body.templateId === undefined ? {} : { templateId: body.templateId }),
+        ...(body.importBatchId === undefined ? {} : { importBatchId: body.importBatchId }),
+        createdAt: new Date(),
+        createdBy: requireNonEmptyString(body.createdBy, 'Ledger pending-review createdBy'),
+        ...(body.note === undefined ? {} : { note: body.note }),
+    });
+    const next = models.appendLedgerPendingReviewItemToQueue(
+        pendingReviewQueue(payload.ledgerPendingReviewQueue),
+        item,
+    );
+    const saved = saveLedgerCollections(
+        database,
+        { ...payload, ledgerPendingReviewQueue: [...next.items] },
+        expectedUpdatedAt,
+    );
+    return { item, updatedAt: saved.updatedAt };
+}
+
+const PENDING_TRANSITIONS = {
+    approve: 'approveLedgerPendingReviewItem',
+    reject: 'rejectLedgerPendingReviewItem',
+    withdraw: 'withdrawLedgerPendingReviewItem',
+};
+
+/** Approve, reject or withdraw one item. Each transition appends exactly one audit entry. */
+export async function transitionPendingReviewItem(
+    database,
+    itemId,
+    action,
+    options,
+    expectedUpdatedAt,
+) {
+    if (!Object.hasOwn(PENDING_TRANSITIONS, action)) {
+        throw new RangeError(`Ledger pending-review action "${action}" is not supported.`);
+    }
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+        throw new RangeError('Ledger pending-review transition options are required.');
+    }
+    rejectUnknownKeys(options, ['by', 'note', 'at'], 'Ledger pending-review transition');
+    const models = await loadModels();
+    const { payload } = readSnapshot(database);
+    const queue = pendingReviewQueue(payload.ledgerPendingReviewQueue);
+    const existing = queue.items.find((item) => item.itemId === itemId);
+    if (!existing) {
+        throw new LedgerNotFoundError(`Ledger pending-review item "${itemId}" does not exist.`);
+    }
+    const at = options.at === undefined ? new Date() : new Date(options.at);
+    if (!Number.isFinite(at.getTime())) {
+        throw new RangeError('Ledger pending-review transition at must be a valid timestamp.');
+    }
+    const transitioned = models[PENDING_TRANSITIONS[action]](existing, {
+        by: requireNonEmptyString(options.by, 'Ledger pending-review transition by'),
+        at,
+        ...(options.note === undefined ? {} : { note: options.note }),
+    });
+    const next = models.updateLedgerPendingReviewItemInQueue(queue, transitioned);
+    const saved = saveLedgerCollections(
+        database,
+        { ...payload, ledgerPendingReviewQueue: [...next.items] },
+        expectedUpdatedAt,
+    );
+    return { item: transitioned, updatedAt: saved.updatedAt };
+}
+
+// ------------------------------------------------------- reconciliation history
+
+const HISTORY_ENTRY_BODY_KEYS = [
+    'entryId',
+    'reportKind',
+    'asOf',
+    'sourceName',
+    'status',
+    'transactionCount',
+    'findingCount',
+    'mismatchCount',
+    'unmatchedCount',
+    'ambiguousCount',
+    'reportText',
+];
+
+/** Append one history entry. The server computes the SHA-256 digest from `reportText`. */
+export async function appendReconciliationHistoryEntry(database, body, expectedUpdatedAt) {
+    rejectUnknownKeys(body, HISTORY_ENTRY_BODY_KEYS, 'Ledger reconciliation history entry');
+    const models = await loadModels();
+    const { payload } = readSnapshot(database);
+    const asOf = new Date(body.asOf);
+    if (!Number.isFinite(asOf.getTime())) {
+        throw new RangeError('Ledger reconciliation history asOf must be a valid timestamp.');
+    }
+    const entry = models.createLedgerReconciliationHistoryEntry({
+        entryId: requireNonEmptyString(body.entryId, 'Ledger reconciliation history entryId'),
+        reportKind: body.reportKind,
+        asOf,
+        generatedAt: new Date(),
+        sourceName: requireNonEmptyString(
+            body.sourceName,
+            'Ledger reconciliation history sourceName',
+        ),
+        status: body.status,
+        transactionCount: body.transactionCount,
+        findingCount: body.findingCount,
+        mismatchCount: body.mismatchCount,
+        unmatchedCount: body.unmatchedCount,
+        ambiguousCount: body.ambiguousCount,
+        reportText: requireNonEmptyString(
+            body.reportText,
+            'Ledger reconciliation history reportText',
+        ),
+    });
+    const next = models.appendLedgerReconciliationHistoryEntry(
+        reconciliationHistory(payload.ledgerReconciliationHistory),
+        entry,
+    );
+    const saved = saveLedgerCollections(
+        database,
+        { ...payload, ledgerReconciliationHistory: [...next.entries] },
+        expectedUpdatedAt,
+    );
+    return { entry, updatedAt: saved.updatedAt };
+}
+
+// --------------------------------------------------------------------- commit
+
+function payloadTransactionToInput(models, record) {
+    let input;
+    try {
+        input = {
+            id: Identifier.create(record.id),
+            accountId: record.accountId,
+            instrumentId: record.instrumentId,
+            type: record.type,
+            cashAmount: new models.Money(
+                record.cashAmount.amount,
+                record.cashAmount.currency,
+            ),
+            date: new Date(record.date),
+            recordedAt: new Date(record.recordedAt),
+            ...(record.cashAccountId === undefined ? {} : { cashAccountId: record.cashAccountId }),
+            ...(record.cashAccountLinkedAt === undefined
+                ? {}
+                : { cashAccountLinkedAt: new Date(record.cashAccountLinkedAt) }),
+            ...(record.quantity === undefined ? {} : { quantity: record.quantity }),
+            ...(record.unitPrice === undefined
+                ? {}
+                : {
+                      unitPrice: new models.Money(
+                          record.unitPrice.amount,
+                          record.unitPrice.currency,
+                      ),
+                  }),
+            ...(record.externalReference === undefined
+                ? {}
+                : { externalReference: record.externalReference }),
+            ...(record.notes === undefined ? {} : { notes: record.notes }),
+        };
+        return new models.InvestmentTransaction(input);
+    } catch (error) {
+        throw new RangeError(
+            `Stored ledger transaction "${record.id}" cannot be loaded for commit: ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error },
+        );
+    }
+}
+
+/** Canonical paise record -> dashboard money-object record for the workspace payload. */
+function paiseRecordToPayloadRecord(record) {
+    const { unitPricePaise, cashAmountPaise, currency, ...rest } = record;
+    return {
+        ...rest,
+        ...(unitPricePaise === undefined
+            ? {}
+            : { unitPrice: { amount: unitPricePaise / 100, currency } }),
+        cashAmount: { amount: cashAmountPaise / 100, currency },
+    };
+}
+
+/**
+ * Commit every approved item through the import gate. Items the gate
+ * rejects — and items whose account or instrument reference is no
+ * longer in the workspace — stay `approved` with the reason
+ * reported. Returns `{ committed, rejected, updatedAt }`.
+ */
+export async function commitPendingReviewItems(database, options, expectedUpdatedAt) {
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+        throw new RangeError('Ledger pending-review commit options are required.');
+    }
+    rejectUnknownKeys(options, ['committedBy', 'note'], 'Ledger pending-review commit');
+    const models = await loadModels();
+    const { payload } = readSnapshot(database);
+    const items = payload.ledgerPendingReviewQueue;
+    const approved = items.filter((item) => item.status === 'approved');
+    const committedBy = requireNonEmptyString(
+        options.committedBy,
+        'Ledger pending-review committedBy',
+    );
+    if (approved.length === 0) {
+        return { committed: [], rejected: [], updatedAt: readSnapshot(database).updatedAt };
+    }
+    const accountIds = new Set(payload.investmentAccounts.map((account) => account.id));
+    const instrumentIds = new Set(
+        payload.investmentInstruments.map((instrument) => instrument.id),
+    );
+    const committable = [];
+    const unreferenced = [];
+    for (const item of approved) {
+        if (
+            accountIds.has(item.candidate.accountId) &&
+            instrumentIds.has(item.candidate.instrumentId)
+        ) {
+            committable.push(item);
+        } else {
+            unreferenced.push(item);
+        }
+    }
+    const nonApproved = items.filter((item) => item.status !== 'approved');
+    if (committable.length === 0) {
+        return {
+            committed: [],
+            rejected: unreferenced.map((item) => ({
+                itemId: item.itemId,
+                reason: `Candidate references an account or instrument that is not in the workspace ledger.`,
+                classification: 'unknown-reference',
+            })),
+            updatedAt: readSnapshot(database).updatedAt,
+        };
+    }
+    const ledger = new models.InvestmentLedger(
+        payload.investmentTransactions.map((record) =>
+            payloadTransactionToInput(models, record),
+        ),
+    );
+    const importedAt = new Date();
+    const result = models.commitApprovedPendingReviewItems(
+        pendingReviewQueue([...nonApproved, ...committable]),
+        ledger,
+        {
+            sourceName: WORKSPACE_SOURCE_NAME,
+            importedAt,
+            committedBy,
+            ...(options.note === undefined ? {} : { note: options.note }),
+        },
+    );
+    const committedById = new Map(
+        result.queue.items.map((item) => [item.itemId, item]),
+    );
+    const finalItems = items.map((item) => committedById.get(item.itemId) ?? item);
+    const exported = models.exportInvestmentLedgerToJson(result.ledger, {
+        sourceName: WORKSPACE_SOURCE_NAME,
+        exportedAt: importedAt,
+    });
+    const saved = saveLedgerCollections(
+        database,
+        {
+            ...payload,
+            investmentTransactions: exported.transactions.map(paiseRecordToPayloadRecord),
+            ledgerPendingReviewQueue: finalItems,
+        },
+        expectedUpdatedAt,
+    );
+    return {
+        committed: result.committed,
+        rejected: [
+            ...result.rejected,
+            ...unreferenced.map((item) => ({
+                itemId: item.itemId,
+                reason: `Candidate references an account or instrument that is not in the workspace ledger.`,
+                classification: 'unknown-reference',
+            })),
+        ],
+        updatedAt: saved.updatedAt,
+    };
+}
