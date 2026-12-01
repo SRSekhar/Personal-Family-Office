@@ -531,7 +531,15 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 return;
             }
             if (pathname === '/api/v1/database/status' && request.method === 'GET') {
-                sendJson(response, 200, database.getStatus());
+                try {
+                    sendJson(response, 200, database.getStatus());
+                } catch {
+                    // A damaged or externally modified database must fail
+                    // closed with a 500: an uncaught throw here rejects
+                    // the async request handler and takes the whole local
+                    // server down instead of answering this one request.
+                    sendJson(response, 500, { error: 'The database status could not be read.' });
+                }
                 return;
             }
             if (pathname === '/api/v1/database/integrity' && request.method === 'GET') {
