@@ -129,4 +129,26 @@ describe('AI client', () => {
         expect(health).toHaveLength(1);
         expect(health[0]?.status).toBe('healthy');
     });
+
+    it('isolates a throwing health check so one bad provider cannot hide the rest', async () => {
+        const throwing: AiProvider = {
+            ...stubProvider('ollama', 'llama3.2', 'ok'),
+            checkHealth: () => Promise.reject(new Error('health endpoint is down')),
+        };
+        const client = createAiClient({
+            providers: [throwing, createLocalAiProvider()],
+            enablement: ENABLED,
+        });
+        const health = await client.checkHealth();
+        expect(health).toHaveLength(2);
+        expect(health[0]).toMatchObject({
+            providerKind: 'ollama',
+            status: 'unavailable',
+        });
+        expect(health[0]?.detail).toContain('health endpoint is down');
+        expect(health[1]).toMatchObject({
+            providerKind: 'local',
+            status: 'healthy',
+        });
+    });
 });

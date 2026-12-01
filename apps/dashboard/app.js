@@ -9,6 +9,9 @@ import { validateInvestmentDrawdownSnapshots } from './investment-drawdown-snaps
 import { validateInvestmentDrawdownCalendars } from './investment-drawdown-calendars.js';
 import { validateInvestmentStatementEvidence } from './investment-statement-reconciliation.js';
 import { validateFamilyRegistryCollections } from './family-registry.js';
+import { validateLedgerImportTemplates } from './ledger-import-templates.js';
+import { validateLedgerPendingReviewQueue } from './ledger-pending-review.js';
+import { validateLedgerReconciliationHistory } from './ledger-reconciliation-history.js';
 import { initializeInvestmentDrawdownCalendarWorkspace } from './investment-drawdown-calendar-workspace.js';
 import { initializeInvestmentDrawdownSnapshotWorkspace } from './investment-drawdown-snapshot-workspace.js';
 import { initializeInvestmentDrawdownReportWorkspace } from './investment-drawdown-report-workspace.js';
@@ -73,6 +76,9 @@ const INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY = 'pfo-os.investment-drawdown-sna
 const INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY = 'pfo-os.investment-drawdown-calendars.v1';
 const INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY = 'pfo-os.investment-statement-evidence.v1';
 const FAMILY_REGISTRY_STORAGE_KEY = 'pfo-os.family-registry.v1';
+const LEDGER_IMPORT_TEMPLATES_STORAGE_KEY = 'pfo-os.ledger-import-templates.v1';
+const LEDGER_PENDING_REVIEW_STORAGE_KEY = 'pfo-os.ledger-pending-review.v1';
+const LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY = 'pfo-os.ledger-reconciliation-history.v1';
 const DATABASE_AUTO_SAVE_KEY = 'pfo-os.sqlite-auto-save.v1';
 const CURRENCY = 'INR';
 const COLORS = ['#176b4d', '#4d8b70', '#9dbb9f', '#c4a15d', '#7898b6', '#a18cb5', '#d18b70', '#7c8a82'];
@@ -120,6 +126,7 @@ let investmentDrawdownSnapshotStorageHealthy = true;
 let investmentDrawdownCalendarStorageHealthy = true;
 let investmentStatementEvidenceStorageHealthy = true;
 let familyRegistryStorageHealthy = true;
+let ledgerCollectionsStorageHealthy = true;
 let drawdownCalendarWorkspace;
 let drawdownSnapshotWorkspace;
 let drawdownReportWorkspace;
@@ -1053,11 +1060,108 @@ function persistFamilyRegistryCollections(registry) {
     return validated;
 }
 
+// Ledger collections (Mission 8, P0): import templates, the
+// pending-review queue and the reconciliation history. They mirror
+// in localStorage exactly like the family registry, so file exports,
+// restores and database saves carry them. The three collections
+// share one health flag: a failure in any of them pauses export and
+// database save until a valid backup is restored.
+function readLedgerImportTemplates() {
+    try {
+        const raw = localStorage.getItem(LEDGER_IMPORT_TEMPLATES_STORAGE_KEY);
+        const templates = raw === null ? [] : JSON.parse(raw);
+        const validated = validateLedgerImportTemplates({ ledgerImportTemplates: templates });
+        ledgerCollectionsStorageHealthy = true;
+        return validated;
+    } catch (error) {
+        ledgerCollectionsStorageHealthy = false;
+        showToast(error instanceof Error ? 'Ledger import templates could not be validated and were left untouched: ' + error.message : 'Ledger import templates could not be validated. Existing storage was left untouched.');
+        return { ledgerImportTemplates: [] };
+    }
+}
+
+function persistLedgerImportTemplates(collections) {
+    const validated = validateLedgerImportTemplates(collections);
+    if (!persistJson(localStorage, LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, validated.ledgerImportTemplates)) {
+        throw new Error('Could not save ledger import templates to browser storage.');
+    }
+    ledgerCollectionsStorageHealthy = true;
+    return validated;
+}
+
+function readLedgerPendingReviewQueue() {
+    try {
+        const raw = localStorage.getItem(LEDGER_PENDING_REVIEW_STORAGE_KEY);
+        const items = raw === null ? [] : JSON.parse(raw);
+        const validated = validateLedgerPendingReviewQueue({ ledgerPendingReviewQueue: items });
+        ledgerCollectionsStorageHealthy = true;
+        return validated;
+    } catch (error) {
+        ledgerCollectionsStorageHealthy = false;
+        showToast(error instanceof Error ? 'Ledger pending-review queue could not be validated and was left untouched: ' + error.message : 'Ledger pending-review queue could not be validated. Existing storage was left untouched.');
+        return { ledgerPendingReviewQueue: [] };
+    }
+}
+
+function persistLedgerPendingReviewQueue(collections) {
+    const validated = validateLedgerPendingReviewQueue(collections);
+    if (!persistJson(localStorage, LEDGER_PENDING_REVIEW_STORAGE_KEY, validated.ledgerPendingReviewQueue)) {
+        throw new Error('Could not save ledger pending-review queue to browser storage.');
+    }
+    ledgerCollectionsStorageHealthy = true;
+    return validated;
+}
+
+function readLedgerReconciliationHistory() {
+    try {
+        const raw = localStorage.getItem(LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY);
+        const entries = raw === null ? [] : JSON.parse(raw);
+        const validated = validateLedgerReconciliationHistory({ ledgerReconciliationHistory: entries });
+        ledgerCollectionsStorageHealthy = true;
+        return validated;
+    } catch (error) {
+        ledgerCollectionsStorageHealthy = false;
+        showToast(error instanceof Error ? 'Ledger reconciliation history could not be validated and was left untouched: ' + error.message : 'Ledger reconciliation history could not be validated. Existing storage was left untouched.');
+        return { ledgerReconciliationHistory: [] };
+    }
+}
+
+function persistLedgerReconciliationHistory(collections) {
+    const validated = validateLedgerReconciliationHistory(collections);
+    if (!persistJson(localStorage, LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, validated.ledgerReconciliationHistory)) {
+        throw new Error('Could not save ledger reconciliation history to browser storage.');
+    }
+    ledgerCollectionsStorageHealthy = true;
+    return validated;
+}
+
+/** Hydrate absent ledger mirrors from the server. Only runs when all three mirrors are absent; a failed hydration pauses export and database save. */
+async function hydrateLedgerCollectionsFromDatabase() {
+    if (workspace !== 'private' || !isPrivateWorkspaceAllowed(window.location.hostname)) return;
+    try {
+        if (localStorage.getItem(LEDGER_IMPORT_TEMPLATES_STORAGE_KEY) !== null
+            || localStorage.getItem(LEDGER_PENDING_REVIEW_STORAGE_KEY) !== null
+            || localStorage.getItem(LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY) !== null) return;
+    } catch { return; }
+    try {
+        const response = await fetch('./api/v1/ledger/collections', { headers: { Accept: 'application/json' } });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || 'Ledger collections could not be loaded from SQLite.');
+        persistLedgerImportTemplates({ ledgerImportTemplates: result.templates ?? [] });
+        persistLedgerPendingReviewQueue({ ledgerPendingReviewQueue: result.pendingReviewItems ?? [] });
+        persistLedgerReconciliationHistory({ ledgerReconciliationHistory: result.reconciliationEntries ?? [] });
+        ledgerCollectionsStorageHealthy = true;
+    } catch (error) {
+        ledgerCollectionsStorageHealthy = false;
+        showToast(error instanceof Error ? 'Ledger templates, pending review and reconciliation history could not be loaded from SQLite; export and database save are paused. ' + error.message : 'Ledger collections could not be loaded from SQLite; export and database save are paused.');
+    }
+}
+
 function switchWorkspace(nextWorkspace) {
     workspace = nextWorkspace;
     records = workspace === 'demo' ? structuredClone(demoRecords) : readPrivateRecords();
-    if (workspace === 'private') { readInvestmentLedgerCollections(); readInvestmentCashCollections(); readInvestmentAllocationPolicies(); readInvestmentConcentrationPolicies(); readInvestmentExposureClassifications(); readInvestmentExposurePolicies(); readInvestmentDrawdownSnapshots(); readInvestmentDrawdownCalendars(); readInvestmentStatementEvidence(); readFamilyRegistryCollections(); }
-    else { investmentStorageHealthy = true; investmentAllocationStorageHealthy = true; investmentConcentrationStorageHealthy = true; investmentExposureStorageHealthy = true; investmentExposurePolicyStorageHealthy = true; investmentDrawdownSnapshotStorageHealthy = true; investmentDrawdownCalendarStorageHealthy = true; investmentStatementEvidenceStorageHealthy = true; familyRegistryStorageHealthy = true; }
+    if (workspace === 'private') { readInvestmentLedgerCollections(); readInvestmentCashCollections(); readInvestmentAllocationPolicies(); readInvestmentConcentrationPolicies(); readInvestmentExposureClassifications(); readInvestmentExposurePolicies(); readInvestmentDrawdownSnapshots(); readInvestmentDrawdownCalendars(); readInvestmentStatementEvidence(); readFamilyRegistryCollections(); readLedgerImportTemplates(); readLedgerPendingReviewQueue(); readLedgerReconciliationHistory(); }
+    else { investmentStorageHealthy = true; investmentAllocationStorageHealthy = true; investmentConcentrationStorageHealthy = true; investmentExposureStorageHealthy = true; investmentExposurePolicyStorageHealthy = true; investmentDrawdownSnapshotStorageHealthy = true; investmentDrawdownCalendarStorageHealthy = true; investmentStatementEvidenceStorageHealthy = true; familyRegistryStorageHealthy = true; ledgerCollectionsStorageHealthy = true; }
     loadSavedGoals();
     $('#workspace-label').textContent = workspace === 'demo' ? 'SAMPLE WORKSPACE' : 'PRIVATE WORKSPACE';
     $('#sample-notice').hidden = workspace !== 'demo';
@@ -1835,12 +1939,12 @@ function showToast(message) {
 
 function exportData() {
     const isPrivateExport = workspace === 'private' && isPrivateWorkspaceAllowed(window.location.hostname);
-    if (isPrivateExport && (!privateStorageHealthy || !goalsStorageHealthy || !historicalStorageHealthy || !investmentStorageHealthy || !investmentCashStorageHealthy || !investmentAllocationStorageHealthy || !investmentConcentrationStorageHealthy || !investmentExposureStorageHealthy || !investmentExposurePolicyStorageHealthy || !investmentDrawdownSnapshotStorageHealthy || !investmentDrawdownCalendarStorageHealthy || !investmentStatementEvidenceStorageHealthy || !familyRegistryStorageHealthy)) {
+    if (isPrivateExport && (!privateStorageHealthy || !goalsStorageHealthy || !historicalStorageHealthy || !investmentStorageHealthy || !investmentCashStorageHealthy || !investmentAllocationStorageHealthy || !investmentConcentrationStorageHealthy || !investmentExposureStorageHealthy || !investmentExposurePolicyStorageHealthy || !investmentDrawdownSnapshotStorageHealthy || !investmentDrawdownCalendarStorageHealthy || !investmentStatementEvidenceStorageHealthy || !familyRegistryStorageHealthy || !ledgerCollectionsStorageHealthy)) {
         showToast('Export is paused because saved records or goals could not be read safely. Existing storage remains untouched; import a valid backup to recover.');
         return;
     }
     const payload = {
-        schemaVersion: isPrivateExport ? 14 : 1,
+        schemaVersion: isPrivateExport ? 15 : 1,
         currency: CURRENCY,
         exportedAt: new Date().toISOString(),
         records
@@ -1873,7 +1977,18 @@ function exportData() {
             if (!investmentDrawdownCalendarStorageHealthy) throw new Error('Investment drawdown calendar storage could not be validated.');
             Object.assign(payload, readInvestmentStatementEvidence());
             Object.assign(payload, readFamilyRegistryCollections());
+            // Ledger import templates, the pending-review queue and reconciliation
+            // history have no browser storage yet (Mission 8 Agent A owns the
+            // dashboard readers/writers); the v15 export carries them empty so
+            // the backup contract is honoured and nothing is silently dropped.
+            payload.ledgerImportTemplates = [];
+            payload.ledgerPendingReviewQueue = [];
+            payload.ledgerReconciliationHistory = [];
             if (!investmentStatementEvidenceStorageHealthy) throw new Error('Investment statement evidence storage could not be validated.');
+            Object.assign(payload, readLedgerImportTemplates());
+            Object.assign(payload, readLedgerPendingReviewQueue());
+            Object.assign(payload, readLedgerReconciliationHistory());
+            if (!ledgerCollectionsStorageHealthy) throw new Error('Ledger import templates, pending-review queue or reconciliation history storage could not be validated.');
         } catch (error) {
             showToast(error instanceof Error ? 'Full workspace export paused: ' + error.message : 'Full workspace data could not be validated; nothing was exported.');
             return;
@@ -2247,7 +2362,7 @@ function buildDatabaseWorkspacePayload() {
     if (workspace !== 'private' || !isPrivateWorkspaceAllowed(window.location.hostname)) {
         throw new Error('Switch to the local private workspace before saving to SQLite.');
     }
-    if (!privateStorageHealthy || !goalsStorageHealthy || !historicalStorageHealthy || !investmentStorageHealthy || !investmentCashStorageHealthy || !investmentAllocationStorageHealthy || !investmentConcentrationStorageHealthy || !investmentExposureStorageHealthy || !investmentExposurePolicyStorageHealthy || !investmentDrawdownSnapshotStorageHealthy || !investmentDrawdownCalendarStorageHealthy || !investmentStatementEvidenceStorageHealthy || !familyRegistryStorageHealthy) {
+    if (!privateStorageHealthy || !goalsStorageHealthy || !historicalStorageHealthy || !investmentStorageHealthy || !investmentCashStorageHealthy || !investmentAllocationStorageHealthy || !investmentConcentrationStorageHealthy || !investmentExposureStorageHealthy || !investmentExposurePolicyStorageHealthy || !investmentDrawdownSnapshotStorageHealthy || !investmentDrawdownCalendarStorageHealthy || !investmentStatementEvidenceStorageHealthy || !familyRegistryStorageHealthy || !ledgerCollectionsStorageHealthy) {
         throw new Error('Database save is paused because saved workspace data could not be validated. Recover from a verified backup first.');
     }
     const entriesRaw = localStorage.getItem('pfo-os.cash-flow.v1');
@@ -2274,8 +2389,12 @@ function buildDatabaseWorkspacePayload() {
     if (!investmentStatementEvidenceStorageHealthy) throw new Error('Investment statement evidence validation failed; database save is paused.');
     const familyRegistry = readFamilyRegistryCollections();
     if (!familyRegistryStorageHealthy) throw new Error('Family registry validation failed; database save is paused.');
+    const ledgerImportTemplates = readLedgerImportTemplates();
+    const ledgerPendingReviewQueue = readLedgerPendingReviewQueue();
+    const ledgerReconciliationHistory = readLedgerReconciliationHistory();
+    if (!ledgerCollectionsStorageHealthy) throw new Error('Ledger collections validation failed; database save is paused.');
     const payload = {
-        schemaVersion: 14,
+        schemaVersion: 15,
         currency: CURRENCY,
         exportedAt: new Date().toISOString(),
         records,
@@ -2292,7 +2411,10 @@ function buildDatabaseWorkspacePayload() {
         ...investmentDrawdownSnapshots,
         ...investmentDrawdownCalendars,
         ...investmentStatementEvidence,
-        ...familyRegistry
+        ...familyRegistry,
+        ...ledgerImportTemplates,
+        ...ledgerPendingReviewQueue,
+        ...ledgerReconciliationHistory
     };
     // Run the same backup validator used by file restore before sending anything to the server.
     validateBackupPayload(payload, CURRENCY);
@@ -2313,7 +2435,7 @@ function updateDatabaseAutoSaveButton() {
 
 // Unreadable browser values count as existing data: recovery must never assume they are disposable.
 function hasBrowserWorkspaceData() {
-    const keys = [STORAGE_KEY, GOALS_STORAGE_KEY, 'pfo-os.cash-flow.v1', 'pfo-os.cash-flow-budgets.v1', HISTORICAL_STORAGE_KEY, ...Object.values(INVESTMENT_STORAGE_KEYS), ...Object.values(INVESTMENT_CASH_STORAGE_KEYS), INVESTMENT_ALLOCATION_STORAGE_KEY, INVESTMENT_CONCENTRATION_STORAGE_KEY, INVESTMENT_EXPOSURE_STORAGE_KEY, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, FAMILY_REGISTRY_STORAGE_KEY];
+    const keys = [STORAGE_KEY, GOALS_STORAGE_KEY, 'pfo-os.cash-flow.v1', 'pfo-os.cash-flow-budgets.v1', HISTORICAL_STORAGE_KEY, ...Object.values(INVESTMENT_STORAGE_KEYS), ...Object.values(INVESTMENT_CASH_STORAGE_KEYS), INVESTMENT_ALLOCATION_STORAGE_KEY, INVESTMENT_CONCENTRATION_STORAGE_KEY, INVESTMENT_EXPOSURE_STORAGE_KEY, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, FAMILY_REGISTRY_STORAGE_KEY, LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, LEDGER_PENDING_REVIEW_STORAGE_KEY, LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY];
     try {
         return keys.some((key) => {
             const raw = localStorage.getItem(key);
@@ -2377,6 +2499,7 @@ async function refreshDatabaseStatus() {
         databaseLastKnownUpdatedAt = result.updatedAt ?? null;
         databaseRecoveryRequired = Boolean(result.hasWorkspace && !hasBrowserWorkspaceData());
         databaseStatusChecked = true;
+        await hydrateLedgerCollectionsFromDatabase();
         $('#database-restore-button').disabled = !result.hasWorkspace;
         $('#database-export-backup-button').disabled = !result.hasWorkspace;
         $('#database-online-backup-button').disabled = !result.hasWorkspace;
@@ -2744,6 +2867,36 @@ function importData(file, options = {}) {
                     throw new Error('This older backup does not include a family registry, and the existing registry could not be validated. The registry was preserved and no data was imported.', { cause: error });
                 }
             }
+            if (!backup.includesLedgerImportTemplates) {
+                const existingRaw = localStorage.getItem(LEDGER_IMPORT_TEMPLATES_STORAGE_KEY);
+                const existingTemplates = existingRaw === null ? [] : JSON.parse(existingRaw);
+                try {
+                    validateLedgerImportTemplates({ ledgerImportTemplates: existingTemplates });
+                    ledgerCollectionsStorageHealthy = true;
+                } catch (error) {
+                    throw new Error('This older backup does not include ledger import templates, and the existing templates could not be validated. The templates were preserved and no data was imported.', { cause: error });
+                }
+            }
+            if (!backup.includesLedgerPendingReviewQueue) {
+                const existingRaw = localStorage.getItem(LEDGER_PENDING_REVIEW_STORAGE_KEY);
+                const existingItems = existingRaw === null ? [] : JSON.parse(existingRaw);
+                try {
+                    validateLedgerPendingReviewQueue({ ledgerPendingReviewQueue: existingItems });
+                    ledgerCollectionsStorageHealthy = true;
+                } catch (error) {
+                    throw new Error('This older backup does not include a ledger pending-review queue, and the existing queue could not be validated. The queue was preserved and no data was imported.', { cause: error });
+                }
+            }
+            if (!backup.includesLedgerReconciliationHistory) {
+                const existingRaw = localStorage.getItem(LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY);
+                const existingEntries = existingRaw === null ? [] : JSON.parse(existingRaw);
+                try {
+                    validateLedgerReconciliationHistory({ ledgerReconciliationHistory: existingEntries });
+                    ledgerCollectionsStorageHealthy = true;
+                } catch (error) {
+                    throw new Error('This older backup does not include ledger reconciliation history, and the existing history could not be validated. The history was preserved and no data was imported.', { cause: error });
+                }
+            }
             const validatedRecords = backup.records.map((item) => ({
                 ...item,
                 id: options.preserveRecordIds && typeof item.id === 'string' && item.id.trim()
@@ -2764,6 +2917,12 @@ function importData(file, options = {}) {
             else previewLines.push('Saved goals: not included (existing goals will be preserved)');
             if (preview.includesFamilyRegistry) previewLines.push('Family members: ' + preview.familyMemberCount + '; institutions: ' + preview.familyInstitutionCount + '; accounts: ' + preview.familyAccountCount + '; manual holdings: ' + preview.familyManualHoldingCount + '; liabilities: ' + preview.familyLiabilityCount);
             else previewLines.push('Family registry: not included in this backup; existing registry is preserved.');
+            if (preview.includesLedgerImportTemplates) previewLines.push('Ledger import templates: ' + preview.ledgerImportTemplateCount);
+            else previewLines.push('Ledger import templates: not included in this backup; existing templates are preserved.');
+            if (preview.includesLedgerPendingReviewQueue) previewLines.push('Ledger pending-review items: ' + preview.ledgerPendingReviewItemCount);
+            else previewLines.push('Ledger pending-review queue: not included in this backup; existing queue is preserved.');
+            if (preview.includesLedgerReconciliationHistory) previewLines.push('Ledger reconciliation history entries: ' + preview.ledgerReconciliationHistoryEntryCount);
+            else previewLines.push('Ledger reconciliation history: not included in this backup; existing history is preserved.');
             if (preview.includesHistoricalSnapshots) previewLines.push('Historical snapshots: ' + preview.historicalSnapshotCount);
             else previewLines.push('Historical snapshots: not included (existing history will be preserved)');
             if (preview.includesCashFlow) {
@@ -2834,7 +2993,10 @@ function importData(file, options = {}) {
                     ...(backup.includesInvestmentDrawdownSnapshots ? [INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY] : []),
                     ...(backup.includesInvestmentDrawdownCalendars ? [INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY] : []),
                     ...(backup.includesInvestmentStatementEvidence ? [INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY] : []),
-                    ...(backup.includesFamilyRegistry ? [FAMILY_REGISTRY_STORAGE_KEY] : [])];
+                    ...(backup.includesFamilyRegistry ? [FAMILY_REGISTRY_STORAGE_KEY] : []),
+                    ...(backup.includesLedgerImportTemplates ? [LEDGER_IMPORT_TEMPLATES_STORAGE_KEY] : []),
+                    ...(backup.includesLedgerPendingReviewQueue ? [LEDGER_PENDING_REVIEW_STORAGE_KEY] : []),
+                    ...(backup.includesLedgerReconciliationHistory ? [LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY] : [])];
                 let previousValues;
                 try {
                     previousValues = storageKeys.map((key) => [key, localStorage.getItem(key)]);
@@ -2859,6 +3021,9 @@ function importData(file, options = {}) {
                     if (backup.includesInvestmentDrawdownCalendars) persistInvestmentDrawdownCalendars(backup.investmentDrawdownCalendars, backup);
                     if (backup.includesInvestmentStatementEvidence) persistInvestmentStatementEvidence(backup.investmentStatementEvidence, backup);
                     if (backup.includesFamilyRegistry) persistFamilyRegistryCollections(backup);
+                    if (backup.includesLedgerImportTemplates) persistLedgerImportTemplates(backup);
+                    if (backup.includesLedgerPendingReviewQueue) persistLedgerPendingReviewQueue(backup);
+                    if (backup.includesLedgerReconciliationHistory) persistLedgerReconciliationHistory(backup);
                 } catch (error) {
                     const restored = previousValues.map(([key, value]) => restoreStorageValue(key, value)).every(Boolean);
                     if (!restored) {
@@ -2875,6 +3040,7 @@ function importData(file, options = {}) {
                         investmentDrawdownCalendarStorageHealthy = false;
                         investmentStatementEvidenceStorageHealthy = false;
                         familyRegistryStorageHealthy = false;
+                        ledgerCollectionsStorageHealthy = false;
                         showToast('Workspace restore failed and rollback was incomplete. Stop editing and preserve this browser profile for recovery.');
                     } else {
                         showToast(error instanceof Error ? error.message + ' The previous workspace data was restored.' : 'Workspace restore failed; the previous data was restored.');
@@ -2897,6 +3063,9 @@ function importData(file, options = {}) {
                 if (backup.includesInvestmentDrawdownCalendars) investmentDrawdownCalendarStorageHealthy = true;
                 if (backup.includesInvestmentStatementEvidence) investmentStatementEvidenceStorageHealthy = true;
                 if (backup.includesFamilyRegistry) familyRegistryStorageHealthy = true;
+                if (backup.includesLedgerImportTemplates) ledgerCollectionsStorageHealthy = true;
+                if (backup.includesLedgerPendingReviewQueue) ledgerCollectionsStorageHealthy = true;
+                if (backup.includesLedgerReconciliationHistory) ledgerCollectionsStorageHealthy = true;
                 renderSavedGoals();
                 showGoalMessage();
                 render();

@@ -1,9 +1,10 @@
-# F4 — workflow-file push route (Mission 7, 2026-12-01)
+# F4 — workflow-file push route (Mission 7, 2026-12-01; updated Mission 8, 2026-12-01)
 
-Status: **Workflow changes ready on branch `m7/security-ops`; landing
-them still needs the owner-side route.** Nothing in this document
-claims the F4 fix is operational: no workflow file has reached
-`main` through this route yet, and no hourly run has succeeded.
+Status: **Workflow changes ready on branch `m8/workflows` (see the
+Mission 8 handoff for the exact commit SHA); landing them still
+needs the owner-side route.** Nothing in this document claims the
+F4 fix is operational: no workflow file has reached `main` through
+this route yet, and no hourly run has succeeded.
 
 ## What F4 is
 
@@ -23,6 +24,23 @@ Two separate problems share the label:
 
 ## What is ready on this branch
 
+- **Playwright E2E wiring in `ci.yml`:** two steps appended after
+  the backtesting-backup browser smoke — "Verify the product
+  journey over HTTP (no browser required)"
+  (`node scripts/dashboard/e2e-http-journey.mjs`) and "Verify the
+  product journey in a real browser"
+  (`node scripts/dashboard/e2e-product-journey.mjs`). Main's
+  `ci.yml` already contains the Playwright install and the three
+  browser-smoke steps; only the journey wiring was missing.
+- **Same `networkidle` fix in `e2e-product-journey.mjs`:** the
+  journey script used `waitUntil: 'networkidle'` on all 12
+  navigations/reloads — the exact pattern that timed out twice in
+  CI on PR #505 (runs 46614535706, 46631692102) even though every
+  request completes in milliseconds. All 12 now use `waitUntil:
+  'load'` plus the rendered-content waits the script already had
+  after each navigation, matching the fix applied to the three CI
+  browser smokes in PR #505 (commit `ff5f7890`). No app code
+  changed; no assertion weakened.
 - **Hourly-agent workflow fixes** (re-applied from Mission 6
   commit `8df884fc`, which lived only on local branch
   `mission/m6-integration` and never reached `main`):
@@ -82,6 +100,26 @@ Exactly one of these closes F4:
 - Retrying the App push without the grant cannot succeed.
 
 ## Owner-side route
+
+### Getting the branch onto the owner's machine (patch handoff)
+
+The `m8/workflows` branch exists only in the agent sandbox; the
+owner cannot fetch it directly, and the Muse GitHub App cannot
+push it (that is the F4 block itself). The branch is therefore
+delivered as a patch file (`m8-workflows.patch`, produced with
+`git format-patch`), which the owner applies on their own machine:
+
+```sh
+git fetch origin
+git checkout -b m8/workflows origin/main
+git am m8-workflows.patch
+git log --oneline -3   # confirm the commit landed on top of origin/main
+```
+
+If `git am` reports a conflict, the branch has drifted from the
+owner's `main` — stop and ask for a rebased patch instead of
+resolving workflow files by hand. Once the patch applies cleanly,
+push with the script below or the manual fallback.
 
 ### Scripted
 

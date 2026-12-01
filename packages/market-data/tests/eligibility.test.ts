@@ -6,6 +6,7 @@ import {
     applyLicenceReview,
     isDatasetEligibility,
     isEligibleForUse,
+    requireEligibleForUse,
     resolveDatasetEligibility,
 } from '../src/eligibility.js';
 
@@ -118,5 +119,34 @@ describe('dataset eligibility', () => {
         });
         expect(source.licenseStatus).toBe('unreviewed');
         expect(reviewed).not.toBe(source);
+    });
+
+    it('requireEligibleForUse grants exactly the documented uses and names the refusal', () => {
+        // Full 6 states x 3 uses matrix, driven by the documented
+        // grant table: the gate must agree with isEligibleForUse
+        // everywhere, and every refusal must name the use and the
+        // resolved state so an operator can see why it stopped.
+        for (const eligibility of DATASET_ELIGIBILITIES) {
+            for (const use of ['display', 'analysis', 'backtesting'] as const) {
+                const source = { eligibility, licenseStatus: 'reviewed' as const };
+                if (isEligibleForUse(eligibility, use)) {
+                    expect(requireEligibleForUse(source, use)).toBe(eligibility);
+                } else {
+                    expect(() => requireEligibleForUse(source, use)).toThrow(
+                        new RegExp(`not eligible for ${use}.*'${eligibility}'`),
+                    );
+                }
+            }
+        }
+        // Restricted and unknown datasets are refused for every use,
+        // including display: a dataset with no licence position is
+        // not shown either.
+        expect(() => requireEligibleForUse({ eligibility: 'restricted' }, 'display')).toThrow(
+            /restricted.*terms forbid/i,
+        );
+        expect(() => requireEligibleForUse(undefined, 'backtesting')).toThrow(
+            /'unknown'.*no licence position/i,
+        );
+        expect(() => requireEligibleForUse(null, 'analysis')).toThrow(/'unknown'/);
     });
 });

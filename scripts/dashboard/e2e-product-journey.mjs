@@ -8,16 +8,37 @@
  *   2. Family setup — members, institutions, accounts and a manual
  *      holding are created, saved, and still there after a server
  *      restart on the same database.
+ *   2B. Ledger seeding — the synthetic ledger is seeded from the
+ *      family account ids step 2 created, so the snapshot can join
+ *      ledger positions to family accounts (the old fixed ids could
+ *      not join, and the old valuations were in a shape the
+ *      dashboard validator no longer accepts).
  *   3. Asset entry — a record is added through the dialog; the
  *      overview net worth updates.
  *   4. Import — a records CSV is imported through the file input.
- *   5. Portfolio — a seeded synthetic ledger renders in the portfolio
- *      overview and in the asset-class views.
+ *   5A. Template → pending → approve → commit — an import template
+ *      is created, a pending-review candidate is imported, approved
+ *      and committed to the ledger.
+ *   5. Portfolio — the seeded synthetic ledger renders in the
+ *      portfolio overview and in the asset-class views, now with the
+ *      committed transaction (equity 15 units).
+ *   5B. Portfolio snapshot — the canonical snapshot is built for
+ *      2026-11-30 and its verified net worth is checked against the
+ *      hand-computed figure; the manual holding is excluded and
+ *      disclosed (its asset class has no canonical mapping).
+ *   5C. Account connections — a fixture connection is imported,
+ *      transitioned disconnected → connecting → connected, and a
+ *      sync run is recorded; no live credentials exist anywhere.
+ *   5D. Reconcile — statement evidence matching the committed
+ *      transaction and the post-commit holdings is imported and run;
+ *      the run is recorded in the reconciliation history.
  *   6. FIRE planner — readiness is calculated from typed assumptions.
  *   7. Reports — a standalone report downloads with no scripts.
  *   8. Audit & backup — a verified workspace backup is created, a
  *      backtesting backup is created through the real workspace,
- *      listed, and restored through the two-step UI.
+ *      listed, and restored through the two-step UI; a JSON workspace
+ *      export is then checked for the three new v15 collections and
+ *      restored through the file input, and the entries survive.
  *   9. Login/logout — with the operator-token gate enabled, a wrong
  *      token is refused, the right token signs in, and sign-out ends
  *      the session (protected API answers 401 afterwards).
@@ -61,37 +82,66 @@ const NAV_TARGETS = [
     '#growth-projection', '#cagr-calculator', '#tax-estimator', '#research',
     '#backtesting-datasets', '#backtesting-runs', '#paper-portfolio',
     '#investment-statement-reconciliation', '#ledger-reconciliation-findings-log',
-    '#ledger-correction-proposals', '#import-management', '#reports', '#audit-backup', '#settings',
+    '#ledger-correction-proposals', '#ledger-import-templates', '#ledger-pending-review',
+    '#ledger-reconciliation-history', '#investment-portfolio-snapshot', '#account-connections',
+    '#import-management', '#reports', '#audit-backup', '#settings',
 ];
 
-const LEDGER = {
-    'pfo-os.investment-accounts.v1': [
-        { id: 'e2e-account-1', name: 'Synthetic brokerage', institution: 'Synthetic broker', type: 'Brokerage', currency: 'INR' },
-        { id: 'e2e-account-2', name: 'Synthetic AMC', institution: 'Synthetic AMC', type: 'MutualFund', currency: 'INR' },
-    ],
-    'pfo-os.investment-instruments.v1': [
-        { id: 'e2e-instrument-equity', name: 'Synthetic equity', type: 'Equity', currency: 'INR' },
-        { id: 'e2e-instrument-fund', name: 'Synthetic index fund', type: 'MutualFund', currency: 'INR' },
-    ],
-    'pfo-os.investment-transactions.v1': [
-        {
-            id: 'e2e-tx-1', accountId: 'e2e-account-1', instrumentId: 'e2e-instrument-equity', type: 'Purchase',
-            cashAmount: { amount: -20000, currency: 'INR' }, quantity: 10,
-            unitPrice: { amount: 2000, currency: 'INR' }, date: '2026-10-01T00:00:00.000Z',
-            recordedAt: '2026-10-02T00:00:00.000Z',
-        },
-        {
-            id: 'e2e-tx-2', accountId: 'e2e-account-2', instrumentId: 'e2e-instrument-fund', type: 'Purchase',
-            cashAmount: { amount: -50000, currency: 'INR' }, quantity: 50,
-            unitPrice: { amount: 1000, currency: 'INR' }, date: '2026-10-01T00:00:00.000Z',
-            recordedAt: '2026-10-02T00:00:00.000Z',
-        },
-    ],
-    'pfo-os.investment-valuations.v1': [
-        { id: 'e2e-val-1', instrumentId: 'e2e-instrument-equity', price: 2200, date: '2026-11-30', recordedAt: '2026-11-30T00:00:00.000Z', currency: 'INR' },
-        { id: 'e2e-val-2', instrumentId: 'e2e-instrument-fund', price: 1100, date: '2026-11-30', recordedAt: '2026-11-30T00:00:00.000Z', currency: 'INR' },
-    ],
-};
+// Synthetic ledger fixtures, seeded in step 2B from the family
+// account ids step 2 creates (the snapshot joins ledger positions to
+// family accounts by id, so fixed ids cannot be used). Amounts are
+// integer rupees; valuations use the CURRENT ledger shape
+// { instrumentId, price: { amount, currency }, asOf, recordedAt,
+//   sourceType, sourceName } — the older { id, price: number, date }
+// shape fails the dashboard validator.
+const LEDGER_INSTRUMENTS = [
+    { id: 'e2e-instrument-equity', name: 'Synthetic equity', type: 'Equity', currency: 'INR' },
+    { id: 'e2e-instrument-fund', name: 'Synthetic index fund', type: 'MutualFund', currency: 'INR' },
+];
+const LEDGER_VALUATIONS = [
+    { instrumentId: 'e2e-instrument-equity', price: { amount: 2200, currency: 'INR' },
+        asOf: '2026-11-30T00:00:00.000Z', recordedAt: '2026-11-30T00:00:00.000Z',
+        sourceType: 'manual', sourceName: 'Synthetic test valuation' },
+    { instrumentId: 'e2e-instrument-fund', price: { amount: 1100, currency: 'INR' },
+        asOf: '2026-11-30T00:00:00.000Z', recordedAt: '2026-11-30T00:00:00.000Z',
+        sourceType: 'manual', sourceName: 'Synthetic test valuation' },
+];
+// The fund is a MutualFund: its asset class is never assumed. This
+// exposure classification pins it to equity-mutual-fund so the
+// snapshot can classify the position.
+const LEDGER_FUND_CLASSIFICATIONS = [
+    { id: 'e2e-class-fund', instrumentId: 'e2e-instrument-fund', dimensionId: 'asset-class',
+        dimensionName: 'Asset class', effectiveFrom: '2026-10-01',
+        recordedAt: '2026-10-02T00:00:00.000Z', sourceType: 'manual',
+        sourceName: 'Synthetic test classification',
+        allocations: [{ groupId: 'equity-mutual-fund', groupName: 'Equity mutual fund', weightPercent: 100 }] },
+];
+// Expected verified snapshot net worth (rupees, as of 2026-11-30):
+// holdings 15 × 2,200 + 50 × 1,100 = 88,000; cash 39,500 + 0 =
+// 39,500 (account 1: 70,000 opening − 20,000 e2e-tx-1 − 10,500
+// e2e-tx-3; account 2: 50,000 opening − 50,000 e2e-tx-2). The manual
+// holding (E2E test flat) is excluded: its asset class 'Real estate'
+// has no canonical mapping, so it is never silently included.
+const EXPECTED_SNAPSHOT_NET_WORTH = '₹1,27,500.00';
+// Statement evidence for step 5D: the transactions statement matches
+// the committed e2e-tx-3 exactly; the holdings statement matches the
+// post-commit quantities of the savings account (equity 15). Both
+// statements must reconcile cleanly.
+const EVIDENCE = (savingsId) => ([
+    { id: 'e2e-evidence-transactions', kind: 'transactions', accountId: savingsId, currency: 'INR',
+        periodStart: '2026-11-01T00:00:00.000Z', periodEnd: '2026-11-30T23:59:59.999Z',
+        statementAsOf: '2026-11-30T00:00:00.000Z', recordedAt: '2026-12-01T00:00:00.000Z',
+        sourceName: 'E2E broker statement',
+        rows: [{ sourceRowId: 'e2e-row-1', effectiveAt: '2026-11-15T00:00:00.000Z',
+            instrumentId: 'e2e-instrument-equity', type: 'Purchase',
+            cashAmount: { amount: -10500, currency: 'INR' }, quantity: 5,
+            unitPrice: { amount: 2100, currency: 'INR' }, externalReference: 'SYN-REF-3' }] },
+    { id: 'e2e-evidence-holdings', kind: 'holdings', accountId: savingsId, currency: 'INR',
+        periodStart: '2026-11-01T00:00:00.000Z', periodEnd: '2026-11-30T23:59:59.999Z',
+        statementAsOf: '2026-11-30T00:00:00.000Z', recordedAt: '2026-12-01T00:00:00.000Z',
+        sourceName: 'E2E broker statement',
+        rows: [{ sourceRowId: 'e2e-holding-1', instrumentId: 'e2e-instrument-equity', quantity: 15 }] },
+]);
 
 // Synthetic two-bar dataset in the canonical PFO backtest CSV format
 // (same shape as the serve.test.mjs round-trip fixture). No live
@@ -207,14 +257,16 @@ try {
     const context = await browser.newContext({ acceptDownloads: true });
     const page = await context.newPage();
     const pageErrors = trackPageErrors(page);
-    await context.addInitScript((collections) => {
-        for (const [key, value] of Object.entries(collections)) {
-            globalThis.localStorage.setItem(key, JSON.stringify(value));
-        }
-    }, LEDGER);
 
     // 1. Navigation: every product area renders.
-    await page.goto(baseUrl, { waitUntil: 'networkidle' });
+    // Wait for the load event and then for rendered content, not networkidle:
+    // the dashboard loads 19 module scripts plus several load-time API calls,
+    // and networkidle timed out in CI on PR #505 (runs 46614535706 and
+    // 46631692102) even though every request completes in milliseconds.
+    // Playwright likewise discourages networkidle as a readiness signal.
+    // The locator assertions below still verify the rendered content.
+    await page.goto(baseUrl, { waitUntil: 'load' });
+    await page.locator('#operator-auth-login').waitFor({ state: 'attached' });
     assert.equal(await page.locator('#operator-auth-login').isHidden(), true,
         'with the gate off there is no login form');
     for (const target of NAV_TARGETS) {
@@ -231,7 +283,7 @@ try {
     await page.waitForFunction(() => globalThis.document.querySelector('#workspace-label')?.textContent === 'PRIVATE WORKSPACE');
 
     // 2. Family setup: create, save, reload, restart.
-    await page.goto(baseUrl + '#family-setup', { waitUntil: 'networkidle' });
+    await page.goto(baseUrl + '#family-setup', { waitUntil: 'load' });
     await page.locator('#family-member-name').fill('E2E Self');
     await page.locator('#family-member-relationship').fill('self');
     await page.locator('#family-member-form button[type="submit"]').click();
@@ -245,6 +297,15 @@ try {
     await page.locator('#family-account-institution').selectOption({ index: 1 });
     await page.locator('#family-account-form button[type="submit"]').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#family-accounts-list')?.textContent.includes('E2E Savings'));
+    // A second family account: the ledger seed (step 2B) aligns the
+    // ledger account ids with these two, so the snapshot can join
+    // positions to members and institutions.
+    await page.locator('#family-account-name').fill('E2E AMC');
+    await page.locator('#family-account-type').selectOption('MutualFund');
+    await page.locator('#family-account-member').selectOption({ index: 1 });
+    await page.locator('#family-account-institution').selectOption({ index: 1 });
+    await page.locator('#family-account-form button[type="submit"]').click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#family-accounts-list')?.textContent.includes('E2E AMC'));
     await page.locator('#family-holding-member').selectOption({ index: 1 });
     await page.locator('#family-holding-class').fill('Real estate');
     await page.locator('#family-holding-description').fill('E2E test flat');
@@ -256,19 +317,82 @@ try {
     assert.match(await page.locator('#family-setup-verified').innerText(), /₹50,00,000\.00/);
     await page.locator('#family-setup-save').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#family-setup-status')?.textContent.includes('Saved to the local database'));
-    await page.reload({ waitUntil: 'networkidle' });
+    await page.reload({ waitUntil: 'load' });
     await page.waitForFunction(() => globalThis.document.querySelector('#family-members-list')?.textContent.includes('E2E Self'));
     await stopServer();
     baseUrl = await startServer(databasePath, backtestOptions);
-    await page.goto(baseUrl + '#family-setup', { waitUntil: 'networkidle' });
+    await page.goto(baseUrl + '#family-setup', { waitUntil: 'load' });
     await page.waitForFunction(() => globalThis.document.querySelector('#family-members-list')?.textContent.includes('E2E Self'),
         null, { timeout: 10000 });
     assert.match(await page.locator('#family-holdings-list').innerText(), /E2E test flat/,
         'the family record must survive a server restart on the same database');
     assertNoPageErrors(pageErrors, 'family setup');
 
+    // 2B. Seed the ledger from the family account ids step 2 created,
+    // so the snapshot can join ledger positions to family accounts.
+    // (The server restart changed the port, so this runs after it, on
+    // the current origin; the seed lives in localStorage, which the
+    // later steps share.)
+    const familyRecord = await page.evaluate(async (url) => {
+        const response = await globalThis.fetch(`${url}api/v1/family-wealth`);
+        if (!response.ok) return null;
+        return response.json();
+    }, baseUrl);
+    assert.ok(familyRecord, 'family record must be readable after setup');
+    const savingsAccount = familyRecord.accounts.find((account) => account.name === 'E2E Savings');
+    const amcAccount = familyRecord.accounts.find((account) => account.name === 'E2E AMC');
+    assert.ok(savingsAccount, 'family record must contain the E2E Savings account');
+    assert.ok(amcAccount, 'family record must contain the E2E AMC account');
+    const savingsId = savingsAccount.id;
+    const amcId = amcAccount.id;
+    await page.evaluate(({ savings, amc, instruments, valuations, fundClassifications }) => {
+        const accounts = [
+            { id: savings, name: 'E2E Savings', institution: 'Synthetic Bank', type: 'Brokerage', currency: 'INR' },
+            { id: amc, name: 'E2E AMC', institution: 'Synthetic Bank', type: 'MutualFund', currency: 'INR' },
+        ];
+        const transactions = [
+            { id: 'e2e-tx-1', accountId: savings, instrumentId: 'e2e-instrument-equity', type: 'Purchase',
+                cashAmount: { amount: -20000, currency: 'INR' }, quantity: 10,
+                unitPrice: { amount: 2000, currency: 'INR' },
+                date: '2026-10-01T00:00:00.000Z', recordedAt: '2026-10-01T00:00:00.000Z',
+                cashAccountId: 'e2e-cash-1' },
+            { id: 'e2e-tx-2', accountId: amc, instrumentId: 'e2e-instrument-fund', type: 'Purchase',
+                cashAmount: { amount: -50000, currency: 'INR' }, quantity: 50,
+                unitPrice: { amount: 1000, currency: 'INR' },
+                date: '2026-10-01T00:00:00.000Z', recordedAt: '2026-10-01T00:00:00.000Z',
+                cashAccountId: 'e2e-cash-2' },
+        ];
+        const cashAccounts = [
+            { id: 'e2e-cash-1', investmentAccountId: savings, name: 'E2E brokerage cash', currency: 'INR', createdAt: '2026-10-01T00:00:00.000Z' },
+            { id: 'e2e-cash-2', investmentAccountId: amc, name: 'E2E AMC cash', currency: 'INR', createdAt: '2026-10-01T00:00:00.000Z' },
+        ];
+        const cashMovements = [
+            { id: 'e2e-cash-open-1', cashAccountId: 'e2e-cash-1', type: 'OpeningBalance',
+                amount: { amount: 70000, currency: 'INR' }, effectiveAt: '2026-10-01T00:00:00.000Z',
+                recordedAt: '2026-10-01T00:00:00.000Z', openingBalanceSource: 'manual' },
+            { id: 'e2e-cash-open-2', cashAccountId: 'e2e-cash-2', type: 'OpeningBalance',
+                amount: { amount: 50000, currency: 'INR' }, effectiveAt: '2026-10-01T00:00:00.000Z',
+                recordedAt: '2026-10-01T00:00:00.000Z', openingBalanceSource: 'manual' },
+        ];
+        globalThis.localStorage.setItem('pfo-os.investment-accounts.v1', JSON.stringify(accounts));
+        globalThis.localStorage.setItem('pfo-os.investment-instruments.v1', JSON.stringify(instruments));
+        globalThis.localStorage.setItem('pfo-os.investment-transactions.v1', JSON.stringify(transactions));
+        globalThis.localStorage.setItem('pfo-os.investment-valuations.v1', JSON.stringify(valuations));
+        globalThis.localStorage.setItem('pfo-os.investment-cash-accounts.v1', JSON.stringify(cashAccounts));
+        globalThis.localStorage.setItem('pfo-os.investment-cash-movements.v1', JSON.stringify(cashMovements));
+        globalThis.localStorage.setItem('pfo-os.investment-cash-transfers.v1', JSON.stringify([]));
+        globalThis.localStorage.setItem('pfo-os.investment-cash-statements.v1', JSON.stringify([]));
+        globalThis.localStorage.setItem('pfo-os.investment-exposure-classifications.v1', JSON.stringify(fundClassifications));
+    }, { savings: savingsId, amc: amcId, instruments: LEDGER_INSTRUMENTS, valuations: LEDGER_VALUATIONS, fundClassifications: LEDGER_FUND_CLASSIFICATIONS });
+    // Reload so app.js re-reads the seeded collections.
+    await page.reload({ waitUntil: 'load' });
+    await page.waitForFunction(
+        () => /WORKSPACE/.test(globalThis.document.querySelector('#workspace-label')?.textContent ?? ''),
+    );
+    assertNoPageErrors(pageErrors, 'ledger seeding');
+
     // 3. Asset entry through the add-record dialog.
-    await page.goto(baseUrl, { waitUntil: 'networkidle' });
+    await page.goto(baseUrl, { waitUntil: 'load' });
     if (await page.locator('#switch-private-button').isVisible()) {
         await page.locator('#switch-private-button').click();
         await page.waitForFunction(() => globalThis.document.querySelector('#workspace-label')?.textContent === 'PRIVATE WORKSPACE');
@@ -295,25 +419,176 @@ try {
         'the imported record must replace the records and set the overview net worth');
     assertNoPageErrors(pageErrors, 'CSV import');
 
+    // 5A. Template → pending → approve → commit. The candidate is a
+    // canonical export record (integer paise, per the Mission 8 v15
+    // contract); committing converts it to a dashboard ledger record.
+    await page.goto(baseUrl + '#ledger-import-templates', { waitUntil: 'load' });
+    await page.waitForFunction(
+        () => /WORKSPACE/.test(globalThis.document.querySelector('#workspace-label')?.textContent ?? ''),
+    );
+    await page.locator('#ledger-import-templates-template-id').fill('e2e-broker-template');
+    await page.locator('#ledger-import-templates-name').fill('E2E broker statement');
+    await page.locator('#ledger-import-templates-provider-id').fill('e2e-broker');
+    await page.locator('#ledger-import-templates-provider-name').fill('E2E Broker');
+    await page.locator('#ledger-import-templates-created-by').fill('E2E');
+    await page.locator('#ledger-import-templates-account-id').fill(savingsId);
+    await page.locator('#ledger-import-templates-currency').fill('INR');
+    await page.locator('#ledger-import-templates-date-format').selectOption('yyyy-mm-dd');
+    await page.locator('#ledger-import-templates-date-column').fill('Trade Date');
+    await page.locator('#ledger-import-templates-instrument-column').fill('Symbol');
+    await page.locator('#ledger-import-templates-external-reference-column').fill('Reference');
+    await page.locator('#ledger-import-templates-amount-source').selectOption('amount');
+    await page.locator('#ledger-import-templates-amount-column').fill('Amount');
+    await page.locator('#ledger-import-templates-type-source').selectOption('type');
+    await page.locator('#ledger-import-templates-type-column').fill('Type');
+    await page.locator('#ledger-import-templates-type-values').fill('BUY=Purchase\nSELL=Sale');
+    await page.locator('#ledger-import-templates-quantity-column').fill('Qty');
+    await page.locator('#ledger-import-templates-unit-price-column').fill('Price');
+    await page.locator('#ledger-import-templates-create-form button[type="submit"]').click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#ledger-import-templates-status')?.textContent.includes('Template "e2e-broker-template" recorded.'));
+    await page.waitForFunction(() => globalThis.document.querySelector('#ledger-import-templates-rows')?.textContent.includes('e2e-broker-template'));
+    await page.goto(baseUrl + '#ledger-pending-review', { waitUntil: 'load' });
+    await page.waitForFunction(
+        () => /WORKSPACE/.test(globalThis.document.querySelector('#workspace-label')?.textContent ?? ''),
+    );
+    const pendingQueue = JSON.stringify([{
+        itemId: 'e2e-pending-1',
+        sourceName: 'E2E broker statement',
+        templateId: 'e2e-broker-template',
+        status: 'pending',
+        createdAt: '2026-11-10T00:00:00.000Z',
+        createdBy: 'E2E',
+        candidate: {
+            id: 'e2e-tx-3', accountId: savingsId, instrumentId: 'e2e-instrument-equity', type: 'Purchase',
+            cashAmountPaise: -1050000, unitPricePaise: 210000, currency: 'INR',
+            quantity: 5, date: '2026-11-15T00:00:00.000Z', recordedAt: '2026-11-15T00:00:00.000Z',
+            externalReference: 'SYN-REF-3', cashAccountId: 'e2e-cash-1',
+        },
+        history: [{ action: 'created', at: '2026-11-10T00:00:00.000Z', by: 'E2E', note: 'Synthetic pending candidate' }],
+    }]);
+    await page.locator('#ledger-pending-review-json').fill(pendingQueue);
+    await page.locator('#ledger-pending-review-import-form button[type="submit"]').click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#ledger-pending-review-status')?.textContent.includes('1 new pending-review item(s) recorded.'));
+    await page.waitForFunction(() => globalThis.document.querySelector('#ledger-pending-review-rows')?.textContent.includes('e2e-pending-1'));
+    await page.locator('#ledger-pending-review-reviewer').fill('E2E');
+    await page.locator('#ledger-pending-review-rows tr', { hasText: 'e2e-pending-1' }).locator('button', { hasText: 'Approve' }).click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#ledger-pending-review-status')?.textContent.includes('Item "e2e-pending-1" approved.'));
+    await page.locator('#ledger-pending-review-reviewed-by').fill('E2E');
+    await page.locator('#ledger-pending-review-commit').click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#ledger-pending-review-status')?.textContent.includes('1 approved item(s) committed to the ledger.'));
+    const committed = await page.evaluate(() => {
+        const transactions = JSON.parse(globalThis.localStorage.getItem('pfo-os.investment-transactions.v1') ?? '[]');
+        return transactions.find((transaction) => transaction.id === 'e2e-tx-3');
+    });
+    assert.ok(committed, 'the committed candidate must land in the ledger as e2e-tx-3');
+    assert.equal(committed.cashAmount.amount, -10500, 'the committed transaction must carry -10500 rupees');
+    assertNoPageErrors(pageErrors, 'template, pending review and commit');
+
     // 5. Portfolio overview and asset-class views from the seeded ledger.
-    await page.goto(baseUrl + '#investment-portfolio-overview', { waitUntil: 'networkidle' });
+    await page.goto(baseUrl + '#investment-portfolio-overview', { waitUntil: 'load' });
     await page.locator('#investment-portfolio-overview-as-of').fill('2026-11-30');
     await page.locator('#investment-portfolio-overview-as-of').dispatchEvent('change');
     await page.waitForFunction(() => globalThis.document.querySelectorAll('#investment-portfolio-overview-holding-rows tr').length === 2);
     assert.match(await page.locator('#investment-portfolio-overview-holding-rows').innerText(), /Synthetic equity/);
     assert.match(await page.locator('#investment-portfolio-overview-holding-rows').innerText(), /Synthetic index fund/);
-    await page.goto(baseUrl + '#asset-class-mutual-funds', { waitUntil: 'networkidle' });
+    // The committed e2e-tx-3 raised the equity holding from 10 to 15
+    // units (15 × 2,200 = 33,000).
+    const equityRow = page.locator('#investment-portfolio-overview-holding-rows tr', { hasText: 'Synthetic equity' });
+    assert.match(await equityRow.innerText(), /15/, 'the equity holding must show 15 units after the commit');
+    assert.match(await equityRow.innerText(), /33,000/, 'the equity holding must be worth 33,000 rupees');
+    await page.goto(baseUrl + '#asset-class-mutual-funds', { waitUntil: 'load' });
     await page.waitForFunction(() => globalThis.document.querySelector('#asset-class-mutual-funds-rows')?.textContent.includes('Synthetic index fund'));
-    await page.goto(baseUrl + '#asset-class-indian-equities', { waitUntil: 'networkidle' });
+    await page.goto(baseUrl + '#asset-class-indian-equities', { waitUntil: 'load' });
     await page.waitForFunction(() => globalThis.document.querySelector('#asset-class-indian-equities-rows')?.textContent.includes('Synthetic equity'));
-    await page.goto(baseUrl + '#asset-class-real-estate', { waitUntil: 'networkidle' });
+    await page.goto(baseUrl + '#asset-class-real-estate', { waitUntil: 'load' });
     await page.waitForFunction(() => globalThis.document.querySelector('#asset-class-real-estate-rows')?.textContent.includes('E2E test flat'));
     assert.match(await page.locator('#asset-class-real-estate-rows').innerText(), /verified/,
         'the manual holding must show its valuation basis');
     assertNoPageErrors(pageErrors, 'portfolio and asset-class views');
 
+    // 5B. Portfolio snapshot: the canonical snapshot for 2026-11-30.
+    // Expected verified net worth is hand-computed (see
+    // EXPECTED_SNAPSHOT_NET_WORTH); the manual holding is excluded
+    // and disclosed because its asset class has no canonical mapping.
+    await page.goto(baseUrl + '#investment-portfolio-snapshot', { waitUntil: 'load' });
+    await page.waitForFunction(
+        () => /WORKSPACE/.test(globalThis.document.querySelector('#workspace-label')?.textContent ?? ''),
+    );
+    await page.locator('#investment-portfolio-snapshot-as-of').fill('2026-11-30');
+    await page.locator('#investment-portfolio-snapshot-build').click();
+    await page.waitForFunction(
+        (expected) => globalThis.document.querySelector('#investment-portfolio-snapshot-net-worth')?.textContent.includes(expected),
+        EXPECTED_SNAPSHOT_NET_WORTH,
+    );
+    assert.match(await page.locator('#investment-portfolio-snapshot-source').innerText(), /server family record/);
+    assert.match(await page.locator('#investment-portfolio-snapshot-excluded-rows').innerText(), /E2E test flat/);
+    assertNoPageErrors(pageErrors, 'portfolio snapshot');
+
+    // 5C. Account connections: fixture data only — no live
+    // credentials exist anywhere in this journey.
+    await page.goto(baseUrl + '#account-connections', { waitUntil: 'load' });
+    await page.waitForFunction(
+        () => /WORKSPACE/.test(globalThis.document.querySelector('#workspace-label')?.textContent ?? ''),
+    );
+    const connections = JSON.stringify({
+        schemaVersion: 1,
+        createdAt: '2026-12-01T00:00:00.000Z',
+        connectionCount: 1,
+        connections: [{
+            connectionId: 'e2e-kite', providerId: 'kite', providerName: 'E2E Kite',
+            familyAccountId: savingsId, providerAccountId: 'E2E-ACC-1',
+            displayName: 'E2E Kite brokerage', kind: 'broker', currency: 'INR',
+            state: 'disconnected', note: 'Synthetic fixture connection',
+        }],
+    });
+    await page.locator('#account-connections-json').fill(connections);
+    await page.locator('#account-connections-import-form button[type="submit"]').click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#account-connections-status')?.textContent.includes('1 new account connection(s) recorded.'));
+    await page.locator('#account-connections-rows tr', { hasText: 'e2e-kite' }).locator('button', { hasText: '→ connecting' }).click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#account-connections-status')?.textContent.includes('Connection "e2e-kite" is now connecting.'));
+    await page.locator('#account-connections-rows tr', { hasText: 'e2e-kite' }).locator('button', { hasText: '→ connected' }).click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#account-connections-status')?.textContent.includes('Connection "e2e-kite" is now connected.'));
+    await page.locator('#account-sync-run-connection-id').fill('e2e-kite');
+    await page.locator('#account-sync-run-run-id').fill('e2e-run-1');
+    await page.locator('#account-sync-run-started-at').fill('2026-12-01T00:00:00.000Z');
+    await page.locator('#account-sync-run-finished-at').fill('2026-12-01T00:05:00.000Z');
+    await page.locator('#account-sync-run-status').selectOption('succeeded');
+    await page.locator('#account-sync-run-accounts-discovered').fill('1');
+    await page.locator('#account-sync-run-holdings-fetched').fill('2');
+    await page.locator('#account-sync-run-transactions-fetched').fill('3');
+    await page.locator('#account-sync-run-transactions-imported').fill('3');
+    await page.locator('#account-sync-run-transactions-rejected').fill('0');
+    await page.locator('#account-sync-run-duplicates-skipped').fill('0');
+    await page.locator('#account-sync-run-proposals-created').fill('0');
+    await page.locator('#account-sync-run-form button[type="submit"]').click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#account-connections-status')?.textContent.includes('Sync run "e2e-run-1" recorded (succeeded).'));
+    await page.waitForFunction(() => globalThis.document.querySelector('#account-sync-runs-rows')?.textContent.includes('e2e-run-1'));
+    assertNoPageErrors(pageErrors, 'account connections');
+
+    // 5D. Reconcile: import the statement evidence matching the
+    // committed transaction and the post-commit holdings, run the
+    // reconciliation, and record the run in the history.
+    await page.goto(baseUrl + '#investment-statement-reconciliation', { waitUntil: 'load' });
+    await page.waitForFunction(
+        () => /WORKSPACE/.test(globalThis.document.querySelector('#workspace-label')?.textContent ?? ''),
+    );
+    await page.locator('#investment-statement-json').fill(JSON.stringify(EVIDENCE(savingsId)));
+    await page.locator('#investment-statement-evidence-form button[type="submit"]').click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#investment-statement-status')?.textContent.includes('2 statement evidence document(s) saved.'));
+    await page.locator('#investment-statement-run').click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#investment-statement-result-summary')?.textContent === '2 statements · 2 reconciled · 0 with differences · 0 incomplete');
+    await page.goto(baseUrl + '#ledger-reconciliation-history', { waitUntil: 'load' });
+    await page.waitForFunction(
+        () => /WORKSPACE/.test(globalThis.document.querySelector('#workspace-label')?.textContent ?? ''),
+    );
+    await page.waitForFunction(() => globalThis.document.querySelector('#ledger-reconciliation-history-latest-run')?.textContent.includes('Latest run: 2 statement(s)'));
+    await page.locator('#ledger-reconciliation-history-record-latest-run').click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#ledger-reconciliation-history-status')?.textContent.includes('2 reconciliation run(s) recorded.'));
+    await page.waitForFunction(() => globalThis.document.querySelector('#ledger-reconciliation-history-summary')?.textContent.includes('2 run(s)'));
+    assertNoPageErrors(pageErrors, 'reconciliation and history');
+
     // 6. FIRE planner from typed assumptions.
-    await page.goto(baseUrl + '#fire-planner', { waitUntil: 'networkidle' });
+    await page.goto(baseUrl + '#fire-planner', { waitUntil: 'load' });
     await page.locator('#fire-current-portfolio').fill('2500000');
     await page.locator('#fire-annual-contribution').fill('300000');
     await page.locator('#fire-return').fill('7');
@@ -338,7 +613,7 @@ try {
     assertNoPageErrors(pageErrors, 'reports');
 
     // 8. Audit & backup: verified workspace backup, backtesting backup, restore.
-    await page.goto(baseUrl + '#audit-backup', { waitUntil: 'networkidle' });
+    await page.goto(baseUrl + '#audit-backup', { waitUntil: 'load' });
     await page.locator('#database-save-button').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('Complete private workspace saved'));
     await page.locator('#audit-backup-workspace-button').click();
@@ -351,6 +626,35 @@ try {
     assert.equal(await restoreButton.innerText(), 'Confirm restore', 'restore is two-step');
     await restoreButton.click();
     await page.waitForFunction(() => globalThis.document.querySelector('#audit-backup-message')?.textContent.includes('restored and verified'));
+    // JSON workspace export: the three new v15 collections must be
+    // present as arrays with the entries this journey created, and
+    // they must survive a file-input restore.
+    const [workspaceDownload] = await Promise.all([
+        page.waitForEvent('download'),
+        page.locator('#export-button').click(),
+    ]);
+    const workspaceBackupPath = join(temporaryDirectory, workspaceDownload.suggestedFilename());
+    await workspaceDownload.saveAs(workspaceBackupPath);
+    const workspaceBackup = JSON.parse(await readFile(workspaceBackupPath, 'utf8'));
+    assert.equal(workspaceBackup.schemaVersion, 15, 'the JSON workspace backup must use schema v15');
+    assert.ok(Array.isArray(workspaceBackup.ledgerImportTemplates), 'the backup must include ledgerImportTemplates');
+    assert.equal(workspaceBackup.ledgerImportTemplates.length, 1, 'the backup must include the E2E template');
+    assert.ok(Array.isArray(workspaceBackup.ledgerPendingReviewQueue), 'the backup must include ledgerPendingReviewQueue');
+    assert.equal(workspaceBackup.ledgerPendingReviewQueue.length, 1, 'the backup must include the committed queue item');
+    assert.equal(workspaceBackup.ledgerPendingReviewQueue[0].status, 'applied', 'the committed queue item must be applied in the backup');
+    assert.ok(Array.isArray(workspaceBackup.ledgerReconciliationHistory), 'the backup must include ledgerReconciliationHistory');
+    assert.equal(workspaceBackup.ledgerReconciliationHistory.length, 2, 'the backup must include both recorded reconciliation runs');
+    page.once('dialog', (dialog) => { void dialog.accept(); });
+    await page.locator('#import-file').setInputFiles(workspaceBackupPath);
+    await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('Restored full workspace'));
+    const restored = await page.evaluate(() => ({
+        templates: JSON.parse(globalThis.localStorage.getItem('pfo-os.ledger-import-templates.v1') ?? '[]'),
+        queue: JSON.parse(globalThis.localStorage.getItem('pfo-os.ledger-pending-review.v1') ?? '[]'),
+        history: JSON.parse(globalThis.localStorage.getItem('pfo-os.ledger-reconciliation-history.v1') ?? '[]'),
+    }));
+    assert.equal(restored.templates.length, 1, 'the template must survive the JSON restore');
+    assert.equal(restored.queue.length, 1, 'the queue item must survive the JSON restore');
+    assert.equal(restored.history.length, 2, 'the history entries must survive the JSON restore');
     assertNoPageErrors(pageErrors, 'audit and backup');
 
     // 9. Login/logout with the operator-token gate enabled.
@@ -359,7 +663,7 @@ try {
         ...backtestOptions,
         operatorAuth: { enabled: true, token: OPERATOR_TOKEN },
     });
-    await page.goto(baseUrl, { waitUntil: 'networkidle' });
+    await page.goto(baseUrl, { waitUntil: 'load' });
     assert.equal(await page.locator('#operator-auth-login').isVisible(), true, 'the login form shows when the gate is on');
     await page.locator('#operator-auth-token').fill('wrong-token-that-is-long-enough-1234');
     await page.locator('#operator-auth-login button[type="submit"]').click();
@@ -386,7 +690,7 @@ try {
     assert.equal(afterLogout, 401, 'sign-out must end the session');
     assertNoPageErrors(pageErrors, 'login and logout');
 
-    process.stdout.write('PASS: product journey — navigation, family setup, asset entry, import, portfolio, FIRE, reports, backup/restore, login/logout.\n');
+    process.stdout.write('PASS: product journey — navigation, family setup, ledger seeding, asset entry, import, template → pending → approve → commit, portfolio, snapshot, account connections, reconcile → history, FIRE, reports, backup/restore, login/logout.\n');
 } catch (error) {
     process.stderr.write('FAIL: product journey — ' + (error instanceof Error ? error.stack : String(error)) + '\n');
     process.exitCode = 1;

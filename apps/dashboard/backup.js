@@ -12,28 +12,32 @@ import { validateInvestmentDrawdownSnapshots } from './investment-drawdown-snaps
 import { validateInvestmentDrawdownCalendars } from './investment-drawdown-calendars.js';
 import { validateInvestmentStatementEvidence } from './investment-statement-reconciliation.js';
 import { validateFamilyRegistryCollections } from './family-registry.js';
+import { validateLedgerImportTemplates } from './ledger-import-templates.js';
+import { validateLedgerPendingReviewQueue } from './ledger-pending-review.js';
+import { validateLedgerReconciliationHistory } from './ledger-reconciliation-history.js';
 
 export function validateBackupPayload(payload, expectedCurrency) {
-    if (!payload || ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].includes(payload.schemaVersion) || !Array.isArray(payload.records)
-        || ([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].includes(payload.schemaVersion) && !Array.isArray(payload.goals))
-        || ([3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].includes(payload.schemaVersion) && (!Array.isArray(payload.cashFlowEntries) || !Array.isArray(payload.budgets)))
-        || ([4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].includes(payload.schemaVersion) && !Array.isArray(payload.historicalSnapshots))
-        || ([5, 6, 7, 8, 9, 10, 11, 12, 13, 14].includes(payload.schemaVersion) && !['investmentAccounts', 'investmentInstruments', 'investmentTransactions', 'investmentValuations'].every((key) => Array.isArray(payload[key])))
-        || ([6, 7, 8, 9, 10, 11, 12, 13, 14].includes(payload.schemaVersion) && !['investmentCashAccounts', 'investmentCashMovements', 'investmentCashTransfers', 'investmentCashStatements'].every((key) => Array.isArray(payload[key])))
-        || ([7, 8, 9, 10, 11, 12, 13, 14].includes(payload.schemaVersion) && !Array.isArray(payload.investmentAllocationPolicies))
-        || ([7, 8, 9, 10, 11, 12, 13, 14].includes(payload.schemaVersion) && payload.allocationPoliciesMigratedFromV6 !== undefined && typeof payload.allocationPoliciesMigratedFromV6 !== 'boolean')
-        || ([7, 8, 9, 10, 11, 12, 13, 14].includes(payload.schemaVersion) && payload.allocationPoliciesMigratedFromV6 === true && payload.investmentAllocationPolicies.length !== 0)
-        || ([8, 9, 10, 11, 12, 13, 14].includes(payload.schemaVersion) && !Array.isArray(payload.investmentConcentrationPolicies))
-        || ([8, 9, 10, 11, 12, 13, 14].includes(payload.schemaVersion) && payload.concentrationPoliciesMigratedFromV7 !== undefined && typeof payload.concentrationPoliciesMigratedFromV7 !== 'boolean')
-        || ([8, 9, 10, 11, 12, 13, 14].includes(payload.schemaVersion) && payload.concentrationPoliciesMigratedFromV7 === true && payload.investmentConcentrationPolicies.length !== 0)
-        || ([9, 10, 11, 12, 13, 14].includes(payload.schemaVersion) && !Array.isArray(payload.investmentExposureClassifications))
-        || ([9, 10, 11, 12, 13, 14].includes(payload.schemaVersion) && payload.exposureClassificationsMigratedFromV8 !== undefined && typeof payload.exposureClassificationsMigratedFromV8 !== 'boolean')
-        || ([9, 10, 11, 12, 13, 14].includes(payload.schemaVersion) && payload.exposureClassificationsMigratedFromV8 === true && payload.investmentExposureClassifications.length !== 0)
-        || ([10, 11, 12, 13, 14].includes(payload.schemaVersion) && !Array.isArray(payload.investmentExposurePolicies))
-        || ([10, 11, 12, 13, 14].includes(payload.schemaVersion) && payload.exposurePoliciesMigratedFromV9 !== undefined && typeof payload.exposurePoliciesMigratedFromV9 !== 'boolean')
-        || ([10, 11, 12, 13, 14].includes(payload.schemaVersion) && payload.exposurePoliciesMigratedFromV9 === true && payload.investmentExposurePolicies.length !== 0)
-        || ([13, 14].includes(payload.schemaVersion) && !Array.isArray(payload.investmentStatementEvidence))
-        || (payload.schemaVersion === 14 && !['familyMembers', 'familyInstitutions', 'familyAccounts', 'familyManualHoldings', 'familyLiabilities'].every((key) => Array.isArray(payload[key])))) {
+    if (!payload || ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].includes(payload.schemaVersion) || !Array.isArray(payload.records)
+        || ([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].includes(payload.schemaVersion) && !Array.isArray(payload.goals))
+        || ([3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].includes(payload.schemaVersion) && (!Array.isArray(payload.cashFlowEntries) || !Array.isArray(payload.budgets)))
+        || ([4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].includes(payload.schemaVersion) && !Array.isArray(payload.historicalSnapshots))
+        || ([5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].includes(payload.schemaVersion) && !['investmentAccounts', 'investmentInstruments', 'investmentTransactions', 'investmentValuations'].every((key) => Array.isArray(payload[key])))
+        || ([6, 7, 8, 9, 10, 11, 12, 13, 14, 15].includes(payload.schemaVersion) && !['investmentCashAccounts', 'investmentCashMovements', 'investmentCashTransfers', 'investmentCashStatements'].every((key) => Array.isArray(payload[key])))
+        || ([7, 8, 9, 10, 11, 12, 13, 14, 15].includes(payload.schemaVersion) && !Array.isArray(payload.investmentAllocationPolicies))
+        || ([7, 8, 9, 10, 11, 12, 13, 14, 15].includes(payload.schemaVersion) && payload.allocationPoliciesMigratedFromV6 !== undefined && typeof payload.allocationPoliciesMigratedFromV6 !== 'boolean')
+        || ([7, 8, 9, 10, 11, 12, 13, 14, 15].includes(payload.schemaVersion) && payload.allocationPoliciesMigratedFromV6 === true && payload.investmentAllocationPolicies.length !== 0)
+        || ([8, 9, 10, 11, 12, 13, 14, 15].includes(payload.schemaVersion) && !Array.isArray(payload.investmentConcentrationPolicies))
+        || ([8, 9, 10, 11, 12, 13, 14, 15].includes(payload.schemaVersion) && payload.concentrationPoliciesMigratedFromV7 !== undefined && typeof payload.concentrationPoliciesMigratedFromV7 !== 'boolean')
+        || ([8, 9, 10, 11, 12, 13, 14, 15].includes(payload.schemaVersion) && payload.concentrationPoliciesMigratedFromV7 === true && payload.investmentConcentrationPolicies.length !== 0)
+        || ([9, 10, 11, 12, 13, 14, 15].includes(payload.schemaVersion) && !Array.isArray(payload.investmentExposureClassifications))
+        || ([9, 10, 11, 12, 13, 14, 15].includes(payload.schemaVersion) && payload.exposureClassificationsMigratedFromV8 !== undefined && typeof payload.exposureClassificationsMigratedFromV8 !== 'boolean')
+        || ([9, 10, 11, 12, 13, 14, 15].includes(payload.schemaVersion) && payload.exposureClassificationsMigratedFromV8 === true && payload.investmentExposureClassifications.length !== 0)
+        || ([10, 11, 12, 13, 14, 15].includes(payload.schemaVersion) && !Array.isArray(payload.investmentExposurePolicies))
+        || ([10, 11, 12, 13, 14, 15].includes(payload.schemaVersion) && payload.exposurePoliciesMigratedFromV9 !== undefined && typeof payload.exposurePoliciesMigratedFromV9 !== 'boolean')
+        || ([10, 11, 12, 13, 14, 15].includes(payload.schemaVersion) && payload.exposurePoliciesMigratedFromV9 === true && payload.investmentExposurePolicies.length !== 0)
+        || ([13, 14, 15].includes(payload.schemaVersion) && !Array.isArray(payload.investmentStatementEvidence))
+        || ([14, 15].includes(payload.schemaVersion) && !['familyMembers', 'familyInstitutions', 'familyAccounts', 'familyManualHoldings', 'familyLiabilities'].every((key) => Array.isArray(payload[key])))
+        || (payload.schemaVersion === 15 && !['ledgerImportTemplates', 'ledgerPendingReviewQueue', 'ledgerReconciliationHistory'].every((key) => Array.isArray(payload[key])))) {
         throw new Error('Unsupported backup format.');
     }
     if (payload.currency !== expectedCurrency) throw new Error(`Backup currency must be ${expectedCurrency}; this file uses ${String(payload.currency ?? 'no currency')}. No records were imported.`);
@@ -45,7 +49,7 @@ export function validateBackupPayload(payload, expectedCurrency) {
     calculateFinancialTotals(records);
     const goals = [];
     const seenGoalIds = new Set();
-    if ([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].includes(payload.schemaVersion)) for (const goal of payload.goals) {
+    if ([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].includes(payload.schemaVersion)) for (const goal of payload.goals) {
         if (!isValidSavedGoal(goal) || seenGoalIds.has(goal.id)) throw new Error('The backup contains an invalid financial goal.');
         seenGoalIds.add(goal.id);
         goals.push({ id: goal.id, name: goal.name.trim(), targetAmount: goal.targetAmount, currentAmount: goal.currentAmount,
@@ -55,34 +59,40 @@ export function validateBackupPayload(payload, expectedCurrency) {
             ...(goal.annualContributionGrowthRate !== undefined ? { annualContributionGrowthRate: goal.annualContributionGrowthRate } : {}),
             ...(goal.ownerMemberId !== undefined ? { ownerMemberId: goal.ownerMemberId } : {}) });
     }
-    const includesCashFlow = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].includes(payload.schemaVersion);
-    const includesHistoricalSnapshots = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].includes(payload.schemaVersion);
+    const includesCashFlow = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].includes(payload.schemaVersion);
+    const includesHistoricalSnapshots = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].includes(payload.schemaVersion);
     const cashFlowEntries = includesCashFlow ? validateCashFlowEntries(payload.cashFlowEntries) : [];
     const budgets = includesCashFlow ? validateCashFlowBudgets(payload.budgets) : [];
     const historicalSnapshots = includesHistoricalSnapshots ? validateHistoricalSnapshots(payload.historicalSnapshots, expectedCurrency) : [];
-    const investmentLedger = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14].includes(payload.schemaVersion) ? validateInvestmentLedgerCollections(payload) : null;
-    const cashLedger = [6, 7, 8, 9, 10, 11, 12, 13, 14].includes(payload.schemaVersion) ? validateInvestmentCashCollections(payload) : null;
-    const allocationPolicies = [7, 8, 9, 10, 11, 12, 13, 14].includes(payload.schemaVersion) ? validateInvestmentAllocationCollections(payload) : null;
-    const concentrationPolicies = [8, 9, 10, 11, 12, 13, 14].includes(payload.schemaVersion) ? validateInvestmentConcentrationCollections(payload) : null;
-    const exposureClassifications = [9, 10, 11, 12, 13, 14].includes(payload.schemaVersion) ? { investmentExposureClassifications: validateInvestmentExposureClassifications(payload.investmentExposureClassifications, { instruments: investmentLedger.investmentInstruments }) } : null;
-    const exposurePolicies = [10, 11, 12, 13, 14].includes(payload.schemaVersion) ? validateInvestmentExposurePolicyCollections({ ...investmentLedger, ...exposureClassifications, investmentExposurePolicies: payload.investmentExposurePolicies }) : null;
-    const drawdownSnapshots = [11, 12, 13, 14].includes(payload.schemaVersion) ? validateInvestmentDrawdownSnapshots({ ...investmentLedger, ...cashLedger, investmentDrawdownSnapshots: payload.investmentDrawdownSnapshots }) : null;
-    const drawdownCalendars = [12, 13, 14].includes(payload.schemaVersion) ? validateInvestmentDrawdownCalendars({ ...investmentLedger, investmentDrawdownCalendars: payload.investmentDrawdownCalendars }) : null;
-    const statementEvidence = [13, 14].includes(payload.schemaVersion) ? validateInvestmentStatementEvidence({ ...investmentLedger, investmentStatementEvidence: payload.investmentStatementEvidence }) : null;
-    const familyRegistry = payload.schemaVersion === 14 ? validateFamilyRegistryCollections(payload) : null;
+    const investmentLedger = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].includes(payload.schemaVersion) ? validateInvestmentLedgerCollections(payload) : null;
+    const cashLedger = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15].includes(payload.schemaVersion) ? validateInvestmentCashCollections(payload) : null;
+    const allocationPolicies = [7, 8, 9, 10, 11, 12, 13, 14, 15].includes(payload.schemaVersion) ? validateInvestmentAllocationCollections(payload) : null;
+    const concentrationPolicies = [8, 9, 10, 11, 12, 13, 14, 15].includes(payload.schemaVersion) ? validateInvestmentConcentrationCollections(payload) : null;
+    const exposureClassifications = [9, 10, 11, 12, 13, 14, 15].includes(payload.schemaVersion) ? { investmentExposureClassifications: validateInvestmentExposureClassifications(payload.investmentExposureClassifications, { instruments: investmentLedger.investmentInstruments }) } : null;
+    const exposurePolicies = [10, 11, 12, 13, 14, 15].includes(payload.schemaVersion) ? validateInvestmentExposurePolicyCollections({ ...investmentLedger, ...exposureClassifications, investmentExposurePolicies: payload.investmentExposurePolicies }) : null;
+    const drawdownSnapshots = [11, 12, 13, 14, 15].includes(payload.schemaVersion) ? validateInvestmentDrawdownSnapshots({ ...investmentLedger, ...cashLedger, investmentDrawdownSnapshots: payload.investmentDrawdownSnapshots }) : null;
+    const drawdownCalendars = [12, 13, 14, 15].includes(payload.schemaVersion) ? validateInvestmentDrawdownCalendars({ ...investmentLedger, investmentDrawdownCalendars: payload.investmentDrawdownCalendars }) : null;
+    const statementEvidence = [13, 14, 15].includes(payload.schemaVersion) ? validateInvestmentStatementEvidence({ ...investmentLedger, investmentStatementEvidence: payload.investmentStatementEvidence }) : null;
+    const familyRegistry = [14, 15].includes(payload.schemaVersion) ? validateFamilyRegistryCollections(payload) : null;
+    const ledgerTemplates = payload.schemaVersion === 15 ? validateLedgerImportTemplates(payload) : null;
+    const ledgerPendingReview = payload.schemaVersion === 15 ? validateLedgerPendingReviewQueue(payload) : null;
+    const ledgerReconciliationHistory = payload.schemaVersion === 15 ? validateLedgerReconciliationHistory(payload) : null;
     return {
-        records, goals, cashFlowEntries, budgets, historicalSnapshots, ...(investmentLedger ?? {}), ...(cashLedger ?? {}), ...(allocationPolicies ?? {}), ...(concentrationPolicies ?? {}), ...(exposureClassifications ?? {}), ...(exposurePolicies ?? {}), ...(drawdownSnapshots ?? {}), ...(drawdownCalendars ?? {}), ...(statementEvidence ?? {}), ...(familyRegistry ?? {}),
-        includesGoals: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].includes(payload.schemaVersion), includesCashFlow, includesHistoricalSnapshots,
+        records, goals, cashFlowEntries, budgets, historicalSnapshots, ...(investmentLedger ?? {}), ...(cashLedger ?? {}), ...(allocationPolicies ?? {}), ...(concentrationPolicies ?? {}), ...(exposureClassifications ?? {}), ...(exposurePolicies ?? {}), ...(drawdownSnapshots ?? {}), ...(drawdownCalendars ?? {}), ...(statementEvidence ?? {}), ...(familyRegistry ?? {}), ...(ledgerTemplates ?? {}), ...(ledgerPendingReview ?? {}), ...(ledgerReconciliationHistory ?? {}),
+        includesGoals: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].includes(payload.schemaVersion), includesCashFlow, includesHistoricalSnapshots,
         ...(investmentLedger ? { includesInvestmentLedger: true } : {}),
         ...(payload.schemaVersion >= 6 ? { includesInvestmentCashLedger: true } : {}),
-        ...([7, 8, 9, 10, 11, 12, 13, 14].includes(payload.schemaVersion) && payload.allocationPoliciesMigratedFromV6 !== true ? { includesInvestmentAllocationPolicies: true } : {}),
-        ...([8, 9, 10, 11, 12, 13, 14].includes(payload.schemaVersion) && payload.concentrationPoliciesMigratedFromV7 !== true ? { includesInvestmentConcentrationPolicies: true } : {}),
-        ...([9, 10, 11, 12, 13, 14].includes(payload.schemaVersion) && payload.exposureClassificationsMigratedFromV8 !== true ? { includesInvestmentExposureClassifications: true } : {}),
-        ...([10, 11, 12, 13, 14].includes(payload.schemaVersion) && payload.exposurePoliciesMigratedFromV9 !== true ? { includesInvestmentExposurePolicies: true } : {}),
+        ...([7, 8, 9, 10, 11, 12, 13, 14, 15].includes(payload.schemaVersion) && payload.allocationPoliciesMigratedFromV6 !== true ? { includesInvestmentAllocationPolicies: true } : {}),
+        ...([8, 9, 10, 11, 12, 13, 14, 15].includes(payload.schemaVersion) && payload.concentrationPoliciesMigratedFromV7 !== true ? { includesInvestmentConcentrationPolicies: true } : {}),
+        ...([9, 10, 11, 12, 13, 14, 15].includes(payload.schemaVersion) && payload.exposureClassificationsMigratedFromV8 !== true ? { includesInvestmentExposureClassifications: true } : {}),
+        ...([10, 11, 12, 13, 14, 15].includes(payload.schemaVersion) && payload.exposurePoliciesMigratedFromV9 !== true ? { includesInvestmentExposurePolicies: true } : {}),
         ...(drawdownSnapshots ? { includesInvestmentDrawdownSnapshots: true } : {}),
         ...(drawdownCalendars ? { includesInvestmentDrawdownCalendars: true } : {}),
         ...(statementEvidence ? { includesInvestmentStatementEvidence: true } : {}),
-        ...(familyRegistry ? { includesFamilyRegistry: true } : {})
+        ...(familyRegistry ? { includesFamilyRegistry: true } : {}),
+        ...(ledgerTemplates ? { includesLedgerImportTemplates: true } : {}),
+        ...(ledgerPendingReview ? { includesLedgerPendingReviewQueue: true } : {}),
+        ...(ledgerReconciliationHistory ? { includesLedgerReconciliationHistory: true } : {})
     };
 }
 
@@ -133,6 +143,15 @@ export function summarizeValidatedBackup(backup) {
             familyAccountCount: backup.familyAccounts.length,
             familyManualHoldingCount: backup.familyManualHoldings.length,
             familyLiabilityCount: backup.familyLiabilities.length
+        } : {}),
+        ...(backup.includesLedgerImportTemplates === true ? { includesLedgerImportTemplates: true,
+            ledgerImportTemplateCount: backup.ledgerImportTemplates.length
+        } : {}),
+        ...(backup.includesLedgerPendingReviewQueue === true ? { includesLedgerPendingReviewQueue: true,
+            ledgerPendingReviewItemCount: backup.ledgerPendingReviewQueue.length
+        } : {}),
+        ...(backup.includesLedgerReconciliationHistory === true ? { includesLedgerReconciliationHistory: true,
+            ledgerReconciliationHistoryEntryCount: backup.ledgerReconciliationHistory.length
         } : {}),
         ...(backup.includesInvestmentLedger === true ? {
             includesInvestmentLedger: true, investmentAccountCount: backup.investmentAccounts.length,

@@ -24,6 +24,16 @@ import type { BacktestBarObservation, BacktestDataset } from './contracts.js';
 import { importBacktestDatasetCsv } from './csv-import.js';
 import { resolveBacktestRepositoryRoot } from './host-storage-paths.js';
 import { validateBacktestDataset } from './validation.js';
+import {
+    ACCOUNT_CONNECTIONS_FILE,
+    ACCOUNT_INTEGRATION_DOCUMENTS_MAX_BYTES,
+    ACCOUNT_SYNC_RUNS_FILE,
+    AccountIntegrationWorkspace,
+} from './account-integration-workspace.js';
+import {
+    parseAccountConnectionCollection,
+    parseAccountSyncHistory,
+} from '@pfo/accounts';
 
 export type BacktestStorageFaultPoint =
     | 'artifact-published'
@@ -38,6 +48,14 @@ export interface BacktestDatasetStorageOptions {
     readonly catalogPath: string;
     /** Absolute path to the immutable source-artifact directory, outside the repository. */
     readonly artifactDirectory: string;
+    /**
+     * Absolute path to the account-integration document directory (the
+     * `account-connections.json` / `account-sync-runs.json` workspace).
+     * Optional: when omitted, no account-integration documents are
+     * bundled or restored, and a bundle that carries them is refused
+     * rather than silently dropping them.
+     */
+    readonly accountIntegrationDirectory?: string;
     /**
      * Repository root for the outside-the-repository containment checks. Defaults to
      * the `pnpm-workspace.yaml` ancestor of this module (falling back to
@@ -92,6 +110,20 @@ export interface BacktestDatasetBackupResult {
         readonly committedCount: number;
         readonly skippedCount: number;
     } | null;
+    /**
+     * Account-integration document summary when one or both documents
+     * were bundled, or null when neither was stored at backup time.
+     * Each document is null when that document had never been saved;
+     * the documents are bundled exactly as stored, digests verified.
+     */
+    readonly accountIntegration: {
+        readonly connections: {
+            readonly connectionCount: number;
+        } | null;
+        readonly syncHistory: {
+            readonly runCount: number;
+        } | null;
+    } | null;
 }
 
 export interface BacktestStorageIntegrityReport {
@@ -127,6 +159,23 @@ export interface BacktestStorageIntegrityReport {
         readonly reportCount: number;
         readonly committedCount: number;
         readonly skippedCount: number;
+    };
+    /**
+     * Stored account-integration document state, when an
+     * account-integration directory is configured: absent (`present`
+     * false) when neither document was ever saved, or present with
+     * each document's state. A stored document that fails validation
+     * also appears in `catalogErrors` and makes `ok` false. When no
+     * directory is configured both documents are `absent` and the
+     * section is valid — there is simply nothing to check.
+     */
+    readonly accountIntegration: {
+        readonly present: boolean;
+        readonly valid: boolean;
+        readonly connections: 'absent' | 'ok' | 'corrupt';
+        readonly syncHistory: 'absent' | 'ok' | 'corrupt';
+        readonly connectionCount: number;
+        readonly runCount: number;
     };
 }
 
@@ -175,14 +224,18 @@ const SCHEMA_VERSION = 1;
  * carry no findings log. Version 2 adds the `findingsLog` manifest entry
  * (null when no log was stored). Version 3 adds the
  * `importOutcomeReports` manifest entry (null when no outcome-report
- * collection was stored). Restore still accepts version 1 and 2 bundles,
- * which restore with no stored log and no stored outcome reports. The
- * catalog schema version is unchanged: both are bundle files, not
- * catalog rows.
+ * collection was stored). Version 4 adds the `accountConnections` and
+ * `accountSyncHistory` manifest entries (each null when that document
+ * was never saved). Restore still accepts version 1, 2 and 3 bundles,
+ * which restore with no stored log, no stored outcome reports and no
+ * stored account-integration documents. The catalog schema version is
+ * unchanged: all of these are bundle files, not catalog rows.
  */
 const BACKUP_FORMAT = 'PFO-BACKTEST-BACKUP';
-const BACKUP_FORMAT_VERSION = 3;
+const BACKUP_FORMAT_VERSION = 4;
 const BACKUP_FORMAT_VERSION_MIN = 1;
+/** Format version that introduced the `importOutcomeReports` entry. */
+const IMPORT_OUTCOME_REPORTS_FORMAT_VERSION = 3;
 /** Findings-log file name inside a backup bundle and beside the catalog. */
 const BACKUP_FINDINGS_LOG_FILE = 'findings-log.json';
 /** Findings-log schema version recorded in the bundle manifest (see `@pfo/reports`). */
@@ -211,10 +264,28 @@ interface BackupImportOutcomeReportsEntry {
     readonly skippedCount: number;
 }
 
+interface BackupAccountConnectionsEntry {
+    readonly file: string;
+    readonly schemaVersion: number;
+    readonly sha256: string;
+    readonly byteLength: number;
+    readonly connectionCount: number;
+}
+
+interface BackupAccountSyncHistoryEntry {
+    readonly file: string;
+    readonly schemaVersion: number;
+    readonly sha256: string;
+    readonly byteLength: number;
+    readonly runCount: number;
+}
+
 /**
  * Strictly validate a backup manifest's `importOutcomeReports` entry.
- * Version 1 and 2 bundles must not carry one; version 3 bundles must
- * carry either null (no collection stored) or a complete entry.
+ * Version 1 and 2 bundles must not carry a non-null entry; version 3
+ * bundles must carry either null (no collection stored) or a complete
+ * entry. An explicit null on an older bundle means the same as absent:
+ * no collection was stored, so there is nothing to smuggle.
  * Unknown fields, a wrong file name, a wrong collection schema
  * version, a malformed digest or out-of-range size or counts all fail
  * closed here, before any bundle file is read.
@@ -223,8 +294,8 @@ function parseBackupImportOutcomeReportsEntry(
     value: unknown,
     formatVersion: number,
 ): BackupImportOutcomeReportsEntry | null {
-    if (formatVersion < BACKUP_FORMAT_VERSION) {
-        if (value !== undefined) {
+    if (formatVersion < IMPORT_OUTCOME_REPORTS_FORMAT_VERSION) {
+        if (value !== undefined && value !== null) {
             throw new RangeError('Backtest backup format versions 1 and 2 must not carry an import outcome reports entry.');
         }
         return null;
@@ -272,6 +343,126 @@ function parseBackupImportOutcomeReportsEntry(
     };
 }
 
+/**
+ * Strictly validate a backup manifest's `accountConnections` entry.
+ * Format versions 1–3 must not carry a non-null entry; version 4
+ * bundles must carry either null (no connection document stored) or a
+ * complete entry. An explicit null on an older bundle means the same as
+ * absent: no document was stored, so there is nothing to smuggle.
+ * Unknown fields, a wrong file name, a wrong document schema
+ * version, a malformed digest or out-of-range size or count all fail
+ * closed here, before any bundle file is read. The entry carries no
+ * credential material — the connection document itself holds only
+ * opaque credential references.
+ */
+function parseBackupAccountConnectionsEntry(
+    value: unknown,
+    formatVersion: number,
+): BackupAccountConnectionsEntry | null {
+    if (formatVersion < BACKUP_FORMAT_VERSION) {
+        if (value !== undefined && value !== null) {
+            throw new RangeError('Backtest backup format versions 1, 2 and 3 must not carry an account connections entry.');
+        }
+        return null;
+    }
+    if (value === null) { return null; }
+    if (!isRecord(value)) {
+        throw new RangeError('Backtest backup account connections entry must be an object or null.');
+    }
+    const unknownKeys = Object.keys(value).filter(
+        (key) => !['file', 'schemaVersion', 'sha256', 'byteLength', 'connectionCount'].includes(key),
+    );
+    if (unknownKeys.length > 0) {
+        throw new RangeError(
+            `Backtest backup account connections entry has unknown field(s): ${unknownKeys.sort().join(', ')}.`,
+        );
+    }
+    if (value['file'] !== ACCOUNT_CONNECTIONS_FILE) {
+        throw new RangeError('Backtest backup account connections entry file must be account-connections.json.');
+    }
+    if (value['schemaVersion'] !== 1) {
+        throw new RangeError('Backtest backup account connections entry has an unsupported schema version.');
+    }
+    if (typeof value['sha256'] !== 'string' || !DIGEST_PATTERN.test(value['sha256'])) {
+        throw new RangeError('Backtest backup account connections entry sha256 must be a SHA-256 hex digest.');
+    }
+    if (
+        !isNonNegativeSafeInteger(value['byteLength']) || value['byteLength'] < 1
+        || value['byteLength'] > ACCOUNT_INTEGRATION_DOCUMENTS_MAX_BYTES
+    ) {
+        throw new RangeError('Backtest backup account connections entry byteLength is outside the supported size limit.');
+    }
+    if (!isNonNegativeSafeInteger(value['connectionCount'])) {
+        throw new RangeError('Backtest backup account connections entry connectionCount must be a non-negative integer.');
+    }
+    return {
+        file: ACCOUNT_CONNECTIONS_FILE,
+        schemaVersion: 1,
+        sha256: value['sha256'],
+        byteLength: value['byteLength'],
+        connectionCount: value['connectionCount'],
+    };
+}
+
+/**
+ * Strictly validate a backup manifest's `accountSyncHistory` entry.
+ * Format versions 1–3 must not carry a non-null entry; version 4
+ * bundles must carry either null (no sync history stored) or a complete
+ * entry. An explicit null on an older bundle means the same as absent:
+ * no document was stored, so there is nothing to smuggle.
+ * Unknown fields, a wrong file name, a wrong document schema version,
+ * a malformed digest or out-of-range size or count all fail closed
+ * here, before any bundle file is read.
+ */
+function parseBackupAccountSyncHistoryEntry(
+    value: unknown,
+    formatVersion: number,
+): BackupAccountSyncHistoryEntry | null {
+    if (formatVersion < BACKUP_FORMAT_VERSION) {
+        if (value !== undefined && value !== null) {
+            throw new RangeError('Backtest backup format versions 1, 2 and 3 must not carry an account sync history entry.');
+        }
+        return null;
+    }
+    if (value === null) { return null; }
+    if (!isRecord(value)) {
+        throw new RangeError('Backtest backup account sync history entry must be an object or null.');
+    }
+    const unknownKeys = Object.keys(value).filter(
+        (key) => !['file', 'schemaVersion', 'sha256', 'byteLength', 'runCount'].includes(key),
+    );
+    if (unknownKeys.length > 0) {
+        throw new RangeError(
+            `Backtest backup account sync history entry has unknown field(s): ${unknownKeys.sort().join(', ')}.`,
+        );
+    }
+    if (value['file'] !== ACCOUNT_SYNC_RUNS_FILE) {
+        throw new RangeError('Backtest backup account sync history entry file must be account-sync-runs.json.');
+    }
+    if (value['schemaVersion'] !== 1) {
+        throw new RangeError('Backtest backup account sync history entry has an unsupported schema version.');
+    }
+    if (typeof value['sha256'] !== 'string' || !DIGEST_PATTERN.test(value['sha256'])) {
+        throw new RangeError('Backtest backup account sync history entry sha256 must be a SHA-256 hex digest.');
+    }
+    if (
+        !isNonNegativeSafeInteger(value['byteLength']) || value['byteLength'] < 1
+        || value['byteLength'] > ACCOUNT_INTEGRATION_DOCUMENTS_MAX_BYTES
+    ) {
+        throw new RangeError('Backtest backup account sync history entry byteLength is outside the supported size limit.');
+    }
+    if (!isNonNegativeSafeInteger(value['runCount'])) {
+        throw new RangeError('Backtest backup account sync history entry runCount must be a non-negative integer.');
+    }
+    return {
+        file: ACCOUNT_SYNC_RUNS_FILE,
+        schemaVersion: 1,
+        sha256: value['sha256'],
+        byteLength: value['byteLength'],
+        runCount: value['runCount'],
+    };
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -282,14 +473,16 @@ function isNonNegativeSafeInteger(value: unknown): value is number {
 
 /**
  * Strictly validate a backup manifest's `findingsLog` entry. Version 1
- * bundles must not carry one; version 2 bundles must carry either null
- * (no log stored) or a complete entry. Unknown fields, a wrong file name,
+ * bundles must not carry a non-null entry; version 2 bundles must carry
+ * either null (no log stored) or a complete entry. An explicit null on
+ * a version 1 bundle means the same as absent: no log was stored, so
+ * there is nothing to smuggle. Unknown fields, a wrong file name,
  * a wrong log schema version, a malformed digest or an out-of-range size
  * or count all fail closed here, before any bundle file is read.
  */
 function parseBackupFindingsLogEntry(value: unknown, formatVersion: number): BackupFindingsLogEntry | null {
     if (formatVersion === BACKUP_FORMAT_VERSION_MIN) {
-        if (value !== undefined) {
+        if (value !== undefined && value !== null) {
             throw new RangeError('Backtest backup format version 1 must not carry a findings log entry.');
         }
         return null;
@@ -483,7 +676,7 @@ function secureCatalogFilePermissions(catalogPath: string): void {
     }
 }
 
-function validatePaths(options: BacktestDatasetStorageOptions): { catalogPath: string; artifactDirectory: string; repositoryRoot: string } {
+function validatePaths(options: BacktestDatasetStorageOptions): { catalogPath: string; artifactDirectory: string; repositoryRoot: string; accountIntegrationDirectory: string | null } {
     if (!isAbsolute(options.catalogPath) || !isAbsolute(options.artifactDirectory)) {
         throw new RangeError('Backtest storage paths must be absolute.');
     }
@@ -496,7 +689,23 @@ function validatePaths(options: BacktestDatasetStorageOptions): { catalogPath: s
     if (isWithin(dirname(catalogPath), artifactDirectory) || isWithin(artifactDirectory, dirname(catalogPath))) {
         throw new RangeError('Backtest catalog and artifact directories must have separate directory trees.');
     }
-    return { catalogPath, artifactDirectory, repositoryRoot };
+    let accountIntegrationDirectory: string | null = null;
+    if (options.accountIntegrationDirectory !== undefined) {
+        if (!isAbsolute(options.accountIntegrationDirectory)) {
+            throw new RangeError('Account integration directory must be an absolute path.');
+        }
+        accountIntegrationDirectory = canonicalizePath(options.accountIntegrationDirectory);
+        if (isWithin(repositoryRoot, accountIntegrationDirectory)) {
+            throw new RangeError('Account integration documents must be stored outside the repository.');
+        }
+        if (isWithin(dirname(catalogPath), accountIntegrationDirectory)
+            || isWithin(accountIntegrationDirectory, dirname(catalogPath))
+            || isWithin(artifactDirectory, accountIntegrationDirectory)
+            || isWithin(accountIntegrationDirectory, artifactDirectory)) {
+            throw new RangeError('Account integration directory must have a separate directory tree from the catalog and artifact directories.');
+        }
+    }
+    return { catalogPath, artifactDirectory, repositoryRoot, accountIntegrationDirectory };
 }
 
 function artifactRelativePath(digest: string): string {
@@ -556,8 +765,25 @@ export class BacktestDatasetStore {
     private readonly importOutcomeReportsPath: string;
     private readonly artifactDirectory: string;
     private readonly repositoryRoot: string;
+    private readonly accountIntegrationDirectory: string | null;
     private readonly faultInjector: ((point: BacktestStorageFaultPoint) => void) | undefined;
     private closed = false;
+
+    /**
+     * The account-integration document workspace, or null when no
+     * account-integration directory is configured. Constructing the
+     * workspace creates its directory; callers that only read (the
+     * integrity check) skip construction when the directory does not
+     * exist yet, so a read never creates storage as a side effect.
+     */
+    private accountIntegrationWorkspace(create: boolean): AccountIntegrationWorkspace | null {
+        if (this.accountIntegrationDirectory === null) { return null; }
+        if (!create && !existsSync(this.accountIntegrationDirectory)) { return null; }
+        return new AccountIntegrationWorkspace({
+            directory: this.accountIntegrationDirectory,
+            repositoryRoot: this.repositoryRoot
+        });
+    }
 
     /** Restore a verified backup bundle into previously unused catalog and artifact paths. */
     static async restoreBackup(
@@ -616,6 +842,8 @@ export class BacktestDatasetStore {
             artifacts: Array<{ digest: string; byteLength: number; relativePath: string }>;
             findingsLog?: unknown;
             importOutcomeReports?: unknown;
+            accountConnections?: unknown;
+            accountSyncHistory?: unknown;
         };
         if (manifest.format !== BACKUP_FORMAT || manifest.formatVersion < BACKUP_FORMAT_VERSION_MIN
             || manifest.formatVersion > BACKUP_FORMAT_VERSION
@@ -626,6 +854,34 @@ export class BacktestDatasetStore {
         }
         const findingsLogEntry = parseBackupFindingsLogEntry(manifest.findingsLog, manifest.formatVersion);
         const importOutcomeReportsEntry = parseBackupImportOutcomeReportsEntry(manifest.importOutcomeReports, manifest.formatVersion);
+        const accountConnectionsEntry = parseBackupAccountConnectionsEntry(manifest.accountConnections, manifest.formatVersion);
+        const accountSyncHistoryEntry = parseBackupAccountSyncHistoryEntry(manifest.accountSyncHistory, manifest.formatVersion);
+        if ((accountConnectionsEntry !== null || accountSyncHistoryEntry !== null)
+            && paths.accountIntegrationDirectory === null) {
+            throw new RangeError('Backtest backup carries account-integration documents but no account-integration directory is configured; restore refuses to drop them silently.');
+        }
+        let accountConnectionsDestination: string | null = null;
+        let accountSyncHistoryDestination: string | null = null;
+        if (paths.accountIntegrationDirectory !== null) {
+            if (accountConnectionsEntry !== null) {
+                accountConnectionsDestination = join(paths.accountIntegrationDirectory, ACCOUNT_CONNECTIONS_FILE);
+                try {
+                    await stat(accountConnectionsDestination);
+                    throw new Error('Restore account-connections destination already exists; restore never overwrites existing data.');
+                } catch (error) {
+                    if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') { throw error; }
+                }
+            }
+            if (accountSyncHistoryEntry !== null) {
+                accountSyncHistoryDestination = join(paths.accountIntegrationDirectory, ACCOUNT_SYNC_RUNS_FILE);
+                try {
+                    await stat(accountSyncHistoryDestination);
+                    throw new Error('Restore account-sync-history destination already exists; restore never overwrites existing data.');
+                } catch (error) {
+                    if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') { throw error; }
+                }
+            }
+        }
         assertBackupManifestLimits(manifest);
         const backupCatalogPath = join(bundlePath, 'catalog.sqlite');
         const catalogDetails = await stat(backupCatalogPath);
@@ -675,6 +931,10 @@ export class BacktestDatasetStore {
         let findingsLogPublished = false;
         let stagedImportOutcomeReportsPath: string | null = null;
         let importOutcomeReportsPublished = false;
+        let stagedAccountConnectionsPath: string | null = null;
+        let accountConnectionsPublished = false;
+        let stagedAccountSyncHistoryPath: string | null = null;
+        let accountSyncHistoryPublished = false;
         try {
             await copyFile(backupCatalogPath, stagedCatalogPath, constants.COPYFILE_EXCL);
             secureCatalogFilePermissions(stagedCatalogPath);
@@ -765,6 +1025,68 @@ export class BacktestDatasetStore {
                 }
             }
 
+            // The bundled account-integration documents are verified
+            // before anything is published: digest against the manifest
+            // entry, then the strict document parser (a document with
+            // invented counts is refused even with a recomputed entry
+            // checksum), then the manifest counts. A version-mismatched
+            // document never reaches the staged copy. The documents
+            // hold only opaque credential references, never secrets.
+            if (accountConnectionsEntry !== null) {
+                const bundleConnectionsPath = join(bundlePath, ACCOUNT_CONNECTIONS_FILE);
+                let bundleConnectionsDetails;
+                try {
+                    bundleConnectionsDetails = await stat(bundleConnectionsPath);
+                } catch (error) {
+                    throw new RangeError('Backtest backup account connections are missing from the bundle.', { cause: error });
+                }
+                if (!bundleConnectionsDetails.isFile()
+                    || bundleConnectionsDetails.size !== accountConnectionsEntry.byteLength) {
+                    throw new RangeError('Backtest backup account connections have an unexpected byte length.');
+                }
+                const bundleConnectionsBytes = await readFile(bundleConnectionsPath);
+                if (sha256(bundleConnectionsBytes) !== accountConnectionsEntry.sha256) {
+                    throw new Error('Backtest backup account connections digest verification failed.');
+                }
+                const bundledConnections = parseAccountConnectionCollection(bundleConnectionsBytes.toString('utf8'));
+                if (bundledConnections.connectionCount !== accountConnectionsEntry.connectionCount) {
+                    throw new Error('Backtest backup account connections count does not match its manifest entry.');
+                }
+                stagedAccountConnectionsPath = join(dirname(paths.catalogPath), '.' + basename(paths.catalogPath) + '.account-connections.restore-' + restoreId);
+                await copyFile(bundleConnectionsPath, stagedAccountConnectionsPath, constants.COPYFILE_EXCL);
+                secureFilePermissions(stagedAccountConnectionsPath);
+                if ((await hashFile(stagedAccountConnectionsPath)).digest !== accountConnectionsEntry.sha256) {
+                    throw new Error('Staged restored account connections failed digest verification.');
+                }
+            }
+            if (accountSyncHistoryEntry !== null) {
+                const bundleSyncHistoryPath = join(bundlePath, ACCOUNT_SYNC_RUNS_FILE);
+                let bundleSyncHistoryDetails;
+                try {
+                    bundleSyncHistoryDetails = await stat(bundleSyncHistoryPath);
+                } catch (error) {
+                    throw new RangeError('Backtest backup account sync history is missing from the bundle.', { cause: error });
+                }
+                if (!bundleSyncHistoryDetails.isFile()
+                    || bundleSyncHistoryDetails.size !== accountSyncHistoryEntry.byteLength) {
+                    throw new RangeError('Backtest backup account sync history has an unexpected byte length.');
+                }
+                const bundleSyncHistoryBytes = await readFile(bundleSyncHistoryPath);
+                if (sha256(bundleSyncHistoryBytes) !== accountSyncHistoryEntry.sha256) {
+                    throw new Error('Backtest backup account sync history digest verification failed.');
+                }
+                const bundledSyncHistory = parseAccountSyncHistory(bundleSyncHistoryBytes.toString('utf8'));
+                if (bundledSyncHistory.runCount !== accountSyncHistoryEntry.runCount) {
+                    throw new Error('Backtest backup account sync history count does not match its manifest entry.');
+                }
+                stagedAccountSyncHistoryPath = join(dirname(paths.catalogPath), '.' + basename(paths.catalogPath) + '.account-sync-history.restore-' + restoreId);
+                await copyFile(bundleSyncHistoryPath, stagedAccountSyncHistoryPath, constants.COPYFILE_EXCL);
+                secureFilePermissions(stagedAccountSyncHistoryPath);
+                if ((await hashFile(stagedAccountSyncHistoryPath)).digest !== accountSyncHistoryEntry.sha256) {
+                    throw new Error('Staged restored account sync history failed digest verification.');
+                }
+            }
+
             const stagedDatabase = new DatabaseSync(stagedCatalogPath);
             try {
                 const integrity = stagedDatabase.prepare('PRAGMA integrity_check').all() as Array<{ integrity_check: string }>;
@@ -776,9 +1098,10 @@ export class BacktestDatasetStore {
                 stagedDatabase.close();
             }
 
-            // Publish the complete artifact tree first; the findings log
-            // and the import-outcome-report collection next; the catalog
-            // becomes visible only afterwards.
+            // Publish the complete artifact tree first; the findings log,
+            // the import-outcome-report collection and the
+            // account-integration documents next; the catalog becomes
+            // visible only afterwards.
             await rename(stagedArtifactDirectory, paths.artifactDirectory);
             artifactsPublished = true;
             options.faultInjector?.('restore-artifacts-published');
@@ -793,6 +1116,20 @@ export class BacktestDatasetStore {
                 importOutcomeReportsPublished = true;
                 stagedImportOutcomeReportsPath = null;
                 secureFilePermissions(importOutcomeReportsDestination);
+            }
+            if (stagedAccountConnectionsPath !== null && accountConnectionsDestination !== null) {
+                await mkdir(dirname(accountConnectionsDestination), { recursive: true, mode: 0o700 });
+                await rename(stagedAccountConnectionsPath, accountConnectionsDestination);
+                accountConnectionsPublished = true;
+                stagedAccountConnectionsPath = null;
+                secureFilePermissions(accountConnectionsDestination);
+            }
+            if (stagedAccountSyncHistoryPath !== null && accountSyncHistoryDestination !== null) {
+                await mkdir(dirname(accountSyncHistoryDestination), { recursive: true, mode: 0o700 });
+                await rename(stagedAccountSyncHistoryPath, accountSyncHistoryDestination);
+                accountSyncHistoryPublished = true;
+                stagedAccountSyncHistoryPath = null;
+                secureFilePermissions(accountSyncHistoryDestination);
             }
             options.faultInjector?.('before-restore-catalog-publish');
             await link(stagedCatalogPath, paths.catalogPath);
@@ -814,6 +1151,12 @@ export class BacktestDatasetStore {
             if (stagedImportOutcomeReportsPath !== null) {
                 await unlink(stagedImportOutcomeReportsPath).catch(() => undefined);
             }
+            if (stagedAccountConnectionsPath !== null) {
+                await unlink(stagedAccountConnectionsPath).catch(() => undefined);
+            }
+            if (stagedAccountSyncHistoryPath !== null) {
+                await unlink(stagedAccountSyncHistoryPath).catch(() => undefined);
+            }
             await rm(stagedArtifactDirectory, { recursive: true, force: true }).catch(() => undefined);
             if (artifactsPublished && !catalogPublished) {
                 await rm(paths.artifactDirectory, { recursive: true, force: true }).catch(() => undefined);
@@ -823,6 +1166,12 @@ export class BacktestDatasetStore {
             }
             if (importOutcomeReportsPublished && !catalogPublished) {
                 await unlink(importOutcomeReportsDestination).catch(() => undefined);
+            }
+            if (accountConnectionsPublished && !catalogPublished && accountConnectionsDestination !== null) {
+                await unlink(accountConnectionsDestination).catch(() => undefined);
+            }
+            if (accountSyncHistoryPublished && !catalogPublished && accountSyncHistoryDestination !== null) {
+                await unlink(accountSyncHistoryDestination).catch(() => undefined);
             }
             throw error;
         }
@@ -835,6 +1184,7 @@ export class BacktestDatasetStore {
         this.importOutcomeReportsPath = join(dirname(paths.catalogPath), BACKUP_IMPORT_OUTCOME_REPORTS_FILE);
         this.artifactDirectory = paths.artifactDirectory;
         this.repositoryRoot = paths.repositoryRoot;
+        this.accountIntegrationDirectory = paths.accountIntegrationDirectory;
         this.faultInjector = options.faultInjector;
         mkdirSyncPrivate(dirname(this.catalogPath));
         mkdirSyncPrivate(this.artifactDirectory);
@@ -1374,10 +1724,53 @@ export class BacktestDatasetStore {
                 `Import outcome report collection is invalid: ${error instanceof Error ? error.message : 'Unknown import-outcome-reports validation error.'}`,
             );
         }
+        let accountIntegrationPresent = false;
+        let accountIntegrationValid = true;
+        let accountConnectionsState: 'absent' | 'ok' | 'corrupt' = 'absent';
+        let accountSyncHistoryState: 'absent' | 'ok' | 'corrupt' = 'absent';
+        let accountConnectionCount = 0;
+        let accountSyncRunCount = 0;
+        const accountWorkspace = this.accountIntegrationWorkspace(false);
+        if (accountWorkspace !== null) {
+            const accountIntegrity = accountWorkspace.checkIntegrity();
+            accountConnectionsState = accountIntegrity.connections;
+            accountSyncHistoryState = accountIntegrity.syncHistory;
+            accountIntegrationPresent = accountConnectionsState !== 'absent' || accountSyncHistoryState !== 'absent';
+            accountIntegrationValid = accountIntegrity.ok;
+            if (!accountIntegrationValid) {
+                catalogErrors.push(
+                    `Account integration documents are invalid: connections ${accountConnectionsState}, sync history ${accountSyncHistoryState}.`,
+                );
+            }
+            try {
+                const connections = accountWorkspace.loadConnections();
+                if (connections !== null) { accountConnectionCount = connections.connectionCount; }
+            } catch (error) {
+                // Already reported as corrupt above; do not double-count
+                // the same tampered document in catalogErrors.
+                if (accountConnectionsState !== 'corrupt') {
+                    accountIntegrationValid = false;
+                    catalogErrors.push(
+                        `Account connection collection is invalid: ${error instanceof Error ? error.message : 'Unknown account-connections validation error.'}`,
+                    );
+                }
+            }
+            try {
+                const syncHistory = accountWorkspace.loadSyncHistory();
+                if (syncHistory !== null) { accountSyncRunCount = syncHistory.runCount; }
+            } catch (error) {
+                if (accountSyncHistoryState !== 'corrupt') {
+                    accountIntegrationValid = false;
+                    catalogErrors.push(
+                        `Account sync history is invalid: ${error instanceof Error ? error.message : 'Unknown account-sync-history validation error.'}`,
+                    );
+                }
+            }
+        }
         return {
             ok: missingArtifacts.length === 0 && corruptArtifacts.length === 0
                 && catalogErrors.length === 0 && stagingFiles.length === 0 && findingsLogValid
-                && importOutcomeReportsValid,
+                && importOutcomeReportsValid && accountIntegrationValid,
             referencedArtifacts: artifactRows.length,
             verifiedArtifacts,
             missingArtifacts,
@@ -1397,6 +1790,14 @@ export class BacktestDatasetStore {
                 reportCount: importOutcomeReportCount,
                 committedCount: importOutcomeCommittedCount,
                 skippedCount: importOutcomeSkippedCount
+            },
+            accountIntegration: {
+                present: accountIntegrationPresent,
+                valid: accountIntegrationValid,
+                connections: accountConnectionsState,
+                syncHistory: accountSyncHistoryState,
+                connectionCount: accountConnectionCount,
+                runCount: accountSyncRunCount
             }
         };
     }
@@ -1406,7 +1807,8 @@ export class BacktestDatasetStore {
      * Create a standalone backup bundle containing a consistent SQLite catalog snapshot,
      * all referenced immutable CSV artifacts, the stored ledger reconciliation
      * findings log when one exists, the stored import-outcome-report
-     * collection when one exists, and a digest manifest. The bundle is published
+     * collection when one exists, the stored account-integration documents
+     * when any exist, and a digest manifest. The bundle is published
      * only after every copied artifact, the findings log, the outcome-report
      * collection and the backup database have passed verification.
      */
@@ -1559,6 +1961,75 @@ export class BacktestDatasetStore {
                 };
             }
 
+            // The stored account-integration documents, when any exist,
+            // ride in the bundle as their own digest-listed files, next
+            // to the findings log; the catalog snapshot is untouched,
+            // so the catalog schema version does not change. Each
+            // document is read back from disk and verified against the
+            // descriptor `exportDocuments()` produced, then strictly
+            // parsed — a document that was tampered with after its
+            // descriptor was taken fails here, never in the bundle.
+            // The documents hold only opaque credential references.
+            let accountConnectionsEntry: BackupAccountConnectionsEntry | null = null;
+            let accountSyncHistoryEntry: BackupAccountSyncHistoryEntry | null = null;
+            let accountIntegrationSummary: BacktestDatasetBackupResult['accountIntegration'] = null;
+            const accountWorkspace = this.accountIntegrationWorkspace(true);
+            if (accountWorkspace !== null) {
+                const documents = accountWorkspace.exportDocuments();
+                if (documents.connections !== null) {
+                    const connectionsBytes = await readFile(join(this.accountIntegrationDirectory as string, ACCOUNT_CONNECTIONS_FILE));
+                    if (connectionsBytes.byteLength !== documents.connections.byteLength
+                        || sha256(connectionsBytes) !== documents.connections.sha256) {
+                        throw new Error('Stored account connections changed during backup; refusing to bundle a moving document.');
+                    }
+                    const connections = parseAccountConnectionCollection(connectionsBytes.toString('utf8'));
+                    const stagedConnectionsPath = join(stagingDirectory, ACCOUNT_CONNECTIONS_FILE);
+                    const connectionsHandle = await open(stagedConnectionsPath, 'wx', 0o600);
+                    try {
+                        await connectionsHandle.writeFile(connectionsBytes);
+                        await connectionsHandle.sync();
+                    } finally {
+                        await connectionsHandle.close();
+                    }
+                    accountConnectionsEntry = {
+                        file: ACCOUNT_CONNECTIONS_FILE,
+                        schemaVersion: 1,
+                        sha256: documents.connections.sha256,
+                        byteLength: documents.connections.byteLength,
+                        connectionCount: connections.connectionCount
+                    };
+                }
+                if (documents.syncHistory !== null) {
+                    const syncHistoryBytes = await readFile(join(this.accountIntegrationDirectory as string, ACCOUNT_SYNC_RUNS_FILE));
+                    if (syncHistoryBytes.byteLength !== documents.syncHistory.byteLength
+                        || sha256(syncHistoryBytes) !== documents.syncHistory.sha256) {
+                        throw new Error('Stored account sync history changed during backup; refusing to bundle a moving document.');
+                    }
+                    const syncHistory = parseAccountSyncHistory(syncHistoryBytes.toString('utf8'));
+                    const stagedSyncHistoryPath = join(stagingDirectory, ACCOUNT_SYNC_RUNS_FILE);
+                    const syncHistoryHandle = await open(stagedSyncHistoryPath, 'wx', 0o600);
+                    try {
+                        await syncHistoryHandle.writeFile(syncHistoryBytes);
+                        await syncHistoryHandle.sync();
+                    } finally {
+                        await syncHistoryHandle.close();
+                    }
+                    accountSyncHistoryEntry = {
+                        file: ACCOUNT_SYNC_RUNS_FILE,
+                        schemaVersion: 1,
+                        sha256: documents.syncHistory.sha256,
+                        byteLength: documents.syncHistory.byteLength,
+                        runCount: syncHistory.runCount
+                    };
+                }
+                if (accountConnectionsEntry !== null || accountSyncHistoryEntry !== null) {
+                    accountIntegrationSummary = {
+                        connections: accountConnectionsEntry === null ? null : { connectionCount: accountConnectionsEntry.connectionCount },
+                        syncHistory: accountSyncHistoryEntry === null ? null : { runCount: accountSyncHistoryEntry.runCount }
+                    };
+                }
+            }
+
             const manifest = {
                 format: BACKUP_FORMAT,
                 formatVersion: BACKUP_FORMAT_VERSION,
@@ -1569,7 +2040,9 @@ export class BacktestDatasetStore {
                 datasetVersions: datasetRows,
                 artifacts: manifestArtifacts,
                 findingsLog: findingsLogEntry,
-                importOutcomeReports: importOutcomeReportsEntry
+                importOutcomeReports: importOutcomeReportsEntry,
+                accountConnections: accountConnectionsEntry,
+                accountSyncHistory: accountSyncHistoryEntry
             };
             this.faultInjector?.('backup-staged');
             const manifestText = JSON.stringify(manifest, null, 2) + '\n';
@@ -1592,7 +2065,8 @@ export class BacktestDatasetStore {
                 artifactBytes,
                 catalogSha256: catalogDigest,
                 findingsLog: findingsLogSummary,
-                importOutcomeReports: importOutcomeReportsSummary
+                importOutcomeReports: importOutcomeReportsSummary,
+                accountIntegration: accountIntegrationSummary
             };
         } catch (error) {
             await rm(stagingDirectory, { recursive: true, force: true }).catch(() => undefined);

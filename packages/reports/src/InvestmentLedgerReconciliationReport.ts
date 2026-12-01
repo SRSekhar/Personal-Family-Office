@@ -1,5 +1,6 @@
 import {
     analyzeInvestmentLedger,
+    type InvestmentCorporateAction,
     type InvestmentLedgerPosition,
     type InvestmentValuationObservation,
 } from '@pfo/analytics';
@@ -28,7 +29,11 @@ import {
  *   cost basis in integer paise) against expected holdings supplied by
  *   the caller. The report does not invent an expected holding: a ledger
  *   position with no expected holding and an expected holding with no
- *   ledger position are both findings.
+ *   ledger position are both findings. Corporate actions supplied via
+ *   `corporateActions` are applied to the FIFO projection exactly as
+ *   `analyzeInvestmentLedger` applies them; omitting them leaves
+ *   positions pre-action, so a split ledger reconciles only against
+ *   pre-split expectations unless the actions are supplied.
  * - Cash: per account and currency, the projected balance (explicit
  *   opening balance plus the signed ledger cash sum in integer paise)
  *   against the expected balance supplied by the caller.
@@ -87,6 +92,8 @@ export interface LedgerReconciliationReportInput {
     readonly accounts: readonly InvestmentAccount[];
     readonly instruments: readonly InvestmentInstrument[];
     readonly valuations: readonly InvestmentValuationObservation[];
+    /** Corporate actions (splits, bonuses) applied to the FIFO projection. */
+    readonly corporateActions?: readonly InvestmentCorporateAction[];
     readonly asOf: Date;
     /** Explicit report timestamp so creation remains reproducible. */
     readonly generatedAt: Date;
@@ -493,6 +500,9 @@ export function createInvestmentLedgerReconciliationReport(
                 instruments,
                 transactions: inScope,
                 valuations,
+                ...(input.corporateActions === undefined
+                    ? {}
+                    : { corporateActions: input.corporateActions }),
                 asOfDate: asOf,
             });
         } catch (error) {

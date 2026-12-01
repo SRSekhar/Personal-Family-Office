@@ -36,19 +36,59 @@ function validTime(value, label) {
     return time;
 }
 
-/** Deterministic FIFO projection from immutable schema-v5 ledger events. No FX or market-data lookup. */
-export function analyzeInvestmentPortfolio({ accounts, instruments, transactions, valuations, asOfDate, recordedAtCutoff = asOfDate }) {
+/** Deterministic FIFO projection from immutable schema-v5 ledger events. No FX or market-data lookup.
+ * Corporate actions (optional `corporateActions`) are applied with the same
+ * semantics as `analyzeInvestmentLedger`: events sort by (date, recordedAt),
+ * transactions before actions, then input order; a split scales every open
+ * lot (quantity × ratio, unit cost ÷ ratio) so the cost basis is preserved,
+ * a bonus adds a zero-cost lot; an action dated after the as-of date, or on
+ * a position with no open quantity, is a no-op and never creates a position.
+ * No corporate-action collection is persisted yet, so `renderPortfolio`
+ * still calls this without actions; the parameter exists so the projection
+ * itself agrees with the ledger analysis when actions are supplied. */
+export function analyzeInvestmentPortfolio({ accounts, instruments, transactions, valuations, asOfDate, recordedAtCutoff = asOfDate, corporateActions = [] }) {
     if (![accounts, instruments, transactions, valuations].every(Array.isArray)) throw new TypeError('All investment ledger collections must be arrays.');
+    if (!Array.isArray(corporateActions)) throw new TypeError('Corporate actions must be an array.');
     if (!(asOfDate instanceof Date) || !Number.isFinite(asOfDate.getTime())) throw new RangeError('A valid portfolio as-of date is required.');
     if (!(recordedAtCutoff instanceof Date) || !Number.isFinite(recordedAtCutoff.getTime())) throw new RangeError('A valid portfolio recorded-at cutoff is required.');
     const accountMap = new Map(accounts.map((item) => [item.id, item]));
     const instrumentMap = new Map(instruments.map((item) => [item.id, item]));
     if (accountMap.size !== accounts.length || instrumentMap.size !== instruments.length
         || new Set(transactions.map((item) => item.id)).size !== transactions.length) throw new RangeError('Investment ledger identifiers must be unique.');
+    for (const action of corporateActions) {
+        if (!instrumentMap.has(action.instrumentId)) throw new RangeError('Corporate action references an unknown instrument.');
+        if (action.kind !== 'split' && action.kind !== 'bonus') throw new RangeError('Corporate action kind must be split or bonus.');
+        if (!Number.isFinite(action.ratio) || action.ratio <= 0) throw new RangeError('Corporate action ratio must be positive.');
+        validTime(action.date, 'Corporate action date');
+        validTime(action.recordedAt, 'Corporate action recorded-at date');
+    }
     const positions = new Map();
-    const ordered = transactions.map((transaction, index) => ({ transaction, index }))
-        .sort((a, b) => Date.parse(a.transaction.date) - Date.parse(b.transaction.date) || a.index - b.index);
-    for (const { transaction: tx } of ordered) {
+    const events = [
+        ...transactions.map((transaction, index) => ({ kind: 'transaction', transaction, index,
+            date: validTime(transaction.date, 'Investment transaction date'),
+            recordedAt: validTime(transaction.recordedAt, 'Investment transaction recorded-at date') })),
+        ...corporateActions.map((action, index) => ({ kind: 'action', action, index,
+            date: validTime(action.date, 'Corporate action date'),
+            recordedAt: validTime(action.recordedAt, 'Corporate action recorded-at date') })),
+    ].sort((a, b) => a.date - b.date || a.recordedAt - b.recordedAt
+        || (a.kind === b.kind ? 0 : a.kind === 'transaction' ? -1 : 1) || a.index - b.index);
+    for (const event of events) {
+        if (event.kind === 'action') {
+            const action = event.action;
+            if (event.date > asOfDate.getTime() || event.recordedAt > recordedAtCutoff.getTime()) continue;
+            for (const p of positions.values()) {
+                if (p.instrumentId !== action.instrumentId) continue;
+                const openQuantity = p.lots.reduce((sum, lot) => sum + lot.quantity, 0);
+                if (openQuantity <= EPSILON) continue;
+                if (action.kind === 'split') {
+                    for (const lot of p.lots) { lot.quantity *= action.ratio; lot.unitCost /= action.ratio; }
+                } else {
+                    p.lots.push({ quantity: openQuantity * action.ratio, unitCost: 0 });
+                }
+            }
+            continue;
+        }
+        const tx = event.transaction;
         const account = accountMap.get(tx.accountId), instrument = instrumentMap.get(tx.instrumentId);
         if (!account || !instrument) throw new RangeError('Investment transaction references an unknown account or instrument.');
         if (account.currency !== instrument.currency || tx.cashAmount?.currency !== instrument.currency) throw new RangeError('Investment account, instrument and transaction currencies must match; FX conversion is not performed.');

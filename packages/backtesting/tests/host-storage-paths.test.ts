@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 
 import { describe, expect, it } from 'vitest';
 
-import { resolveBacktestRepositoryRoot, resolveBacktestRunStoragePaths, resolveBacktestStoragePaths, resolveBacktestVersionedStoragePaths, resolveFamilyOfficeStoragePaths } from '../src/host-storage-paths.js';
+import { resolveAccountIntegrationPaths, resolveBacktestRepositoryRoot, resolveBacktestRunStoragePaths, resolveBacktestStoragePaths, resolveBacktestVersionedStoragePaths, resolveFamilyOfficeStoragePaths } from '../src/host-storage-paths.js';
 
 describe('resolveBacktestStoragePaths', (): void => {
     it('uses Windows LocalAppData and sibling catalog/artifact roots', (): void => {
@@ -284,5 +284,78 @@ describe('resolveFamilyOfficeStoragePaths', (): void => {
                 PFO_FAMILY_OFFICE_ARTIFACT_DIRECTORY: '/var/lib/pfo-family-artifacts'
             }
         })).toThrow(/outside the repository/i);
+    });
+});
+
+describe('resolveAccountIntegrationPaths', (): void => {
+    it('uses the user data directory when no override is set', (): void => {
+        expect(resolveAccountIntegrationPaths({
+            platform: 'linux',
+            homeDirectory: '/home/sekhar',
+            repositoryRoot: '/work/pfo',
+            env: {}
+        })).toEqual({
+            directory: '/home/sekhar/.local/share/PFO-OS/account-integration'
+        });
+    });
+
+    it('uses XDG_DATA_HOME on non-Windows hosts', (): void => {
+        expect(resolveAccountIntegrationPaths({
+            platform: 'linux',
+            homeDirectory: '/home/sekhar',
+            repositoryRoot: '/work/pfo',
+            env: { XDG_DATA_HOME: '/mnt/private-data' }
+        })).toEqual({
+            directory: '/mnt/private-data/PFO-OS/account-integration'
+        });
+    });
+
+    it('uses Windows LocalAppData', (): void => {
+        expect(resolveAccountIntegrationPaths({
+            platform: 'win32',
+            homeDirectory: 'C:\\Users\\Sekhar',
+            repositoryRoot: 'C:\\work\\pfo',
+            env: { LOCALAPPDATA: 'C:\\Users\\Sekhar\\AppData\\Local' }
+        })).toEqual({
+            directory: 'C:\\Users\\Sekhar\\AppData\\Local\\PFO-OS\\account-integration'
+        });
+    });
+
+    it('accepts an absolute override', (): void => {
+        expect(resolveAccountIntegrationPaths({
+            platform: 'linux',
+            repositoryRoot: '/work/pfo',
+            env: { PFO_ACCOUNT_INTEGRATION_DIRECTORY: '/var/lib/pfo-account-integration' }
+        })).toEqual({
+            directory: '/var/lib/pfo-account-integration'
+        });
+    });
+
+    it('refuses an empty or relative override', (): void => {
+        expect((): ReturnType<typeof resolveAccountIntegrationPaths> => resolveAccountIntegrationPaths({
+            platform: 'linux', repositoryRoot: '/work/pfo',
+            env: { PFO_ACCOUNT_INTEGRATION_DIRECTORY: '' }
+        })).toThrow(/must not be empty/i);
+        expect((): ReturnType<typeof resolveAccountIntegrationPaths> => resolveAccountIntegrationPaths({
+            platform: 'linux', repositoryRoot: '/work/pfo',
+            env: { PFO_ACCOUNT_INTEGRATION_DIRECTORY: 'relative/account-integration' }
+        })).toThrow(/must be absolute/i);
+    });
+
+    it('refuses an account-integration directory inside the repository', (): void => {
+        expect((): ReturnType<typeof resolveAccountIntegrationPaths> => resolveAccountIntegrationPaths({
+            platform: 'linux', repositoryRoot: '/work/pfo',
+            env: { PFO_ACCOUNT_INTEGRATION_DIRECTORY: '/work/pfo/account-integration' }
+        })).toThrow(/outside the repository/i);
+    });
+
+    it('never resolves onto the backtesting catalog or artifact paths', (): void => {
+        const options = {
+            platform: 'linux' as const, homeDirectory: '/home/sekhar', repositoryRoot: '/work/pfo', env: {}
+        };
+        const datasetPaths = resolveBacktestStoragePaths(options);
+        const accountPaths = resolveAccountIntegrationPaths(options);
+        expect(accountPaths.directory).not.toBe(datasetPaths.artifactDirectory);
+        expect(accountPaths.directory).not.toBe(datasetPaths.catalogPath);
     });
 });

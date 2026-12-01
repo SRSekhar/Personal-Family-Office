@@ -68,25 +68,26 @@ Every figure is traceable to a supplied record and a valuation timestamp.
   sections kept separate and labelled). The validator re-checks the
   snapshot before anything renders, so a tampered total is refused.
 
-- **Persistence** — workspace schema v14. The family registry
+- **Persistence** — workspace schema v15. The family registry
   (members, institutions, accounts, manual holdings, liabilities) is
   stored in the same workspace snapshot as every other collection —
   there is no second store. `apps/dashboard/family-registry.js`
   validates the five collections (unique ids, known references, INR,
   integer paise ≥ 0, ownership/valuation basis literals); the asset
   class is validated structurally there and by the taxonomy at analysis
-  time. `apps/dashboard/backup.js` accepts schema v14, requires the
-  five collections for v14, and defaults them to empty for v13 and
+  time. `apps/dashboard/backup.js` accepts schema v15, requires the
+  five collections for v14 and v15, and defaults them to empty for v13 and
   earlier (an older backup never invents a registry). The dashboard
   keeps the registry in localStorage under
   `pfo-os.family-registry.v1` (validated on read; an unreadable stored
   registry blocks export/save rather than being repaired), and exports
-  and SQLite saves now emit schema v14. `scripts/dashboard/workspace-database.mjs`
-  migrates v13 → v14 transactionally, writing a protected
-  `.pre-v14-*.json` recovery artifact first; the registry starts empty
-  and no family data is inferred. Backup bundles v1–v3 remain
+  and SQLite saves now emit schema v15. `scripts/dashboard/workspace-database.mjs`
+  migrates v14 → v15 transactionally, writing a protected
+  `.pre-v15-*.json` recovery artifact first; the ledger collections start empty
+  and no data is inferred. The v13 → v14 migration (family registry,
+  `.pre-v14-*.json` artifact) is retained for older databases. Backup bundles v1–v3 remain
   restorable. The online-backup status now counts collections from the
-  returned `collectionCounts` (25 at v14) instead of a hardcoded 20.
+  returned `collectionCounts` (28 at v15) instead of a hardcoded 20.
 
 ## What is not here yet
 

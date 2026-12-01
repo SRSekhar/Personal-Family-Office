@@ -120,9 +120,9 @@ try {
         if (!response.ok) throw new Error('Could not read the saved SQLite workspace.');
         return (await response.json()).payload;
     });
-    assert.equal(saved.schemaVersion, 14);
+    assert.equal(saved.schemaVersion, 15);
     assert.deepEqual(saved.investmentStatementEvidence, [statement],
-        'SQLite schema v14 should persist the exact immutable statement evidence');
+        'SQLite schema v15 should persist the exact immutable statement evidence');
     const restoreDialogPromise = page.waitForEvent('dialog');
     await page.locator('#database-restore-button').click();
     const restoreDialog = await restoreDialogPromise;
@@ -136,7 +136,7 @@ try {
         cashAmount: { amount: -200, currency: 'INR' }, quantity: 2, unitPrice: { amount: 100, currency: 'INR' },
         date: '2026-10-01T00:00:00.000Z', recordedAt: '2026-10-02T00:00:00.000Z'
     }], 'SQLite round-trip must not change existing ledger transactions');
-    process.stdout.write('PASS: SQLite schema v14 save/restore round-trips statement evidence without ledger mutation.\n');
+    process.stdout.write('PASS: SQLite schema v15 save/restore round-trips statement evidence without ledger mutation.\n');
 
     await page.locator('#switch-demo-button').click();
     assert.ok(await page.locator('#investment-statement-demo-note').isVisible());

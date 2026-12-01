@@ -698,7 +698,7 @@ describe('full workspace backup contract', () => {
             readDashboardFile('investment-drawdown-calendar-workspace.js'),
             readDashboardFile('index.html')
         ]);
-        expect(app).toContain('schemaVersion: isPrivateExport ? 14 : 1');
+        expect(app).toContain('schemaVersion: isPrivateExport ? 15 : 1');
         expect(app).toContain('payload.cashFlowEntries = entriesRaw === null ? [] : validateCashFlowEntries(JSON.parse(entriesRaw))');
         expect(app).toContain('payload.budgets = validateCashFlowBudgets(budgetsRaw === null ? [] : JSON.parse(budgetsRaw))');
         expect(app).toContain('payload.historicalSnapshots = historicalSnapshots');
@@ -718,6 +718,23 @@ describe('full workspace backup contract', () => {
         expect(app).toContain('backup.includesFamilyRegistry');
         expect(app).toContain('includesFamilyRegistry');
         expect(app).toContain('validateFamilyRegistryCollections');
+        expect(app).toContain('Object.assign(payload, readLedgerImportTemplates())');
+        expect(app).toContain('Object.assign(payload, readLedgerPendingReviewQueue())');
+        expect(app).toContain('Object.assign(payload, readLedgerReconciliationHistory())');
+        expect(app).toContain('persistLedgerImportTemplates(backup)');
+        expect(app).toContain('persistLedgerPendingReviewQueue(backup)');
+        expect(app).toContain('persistLedgerReconciliationHistory(backup)');
+        expect(app).toContain('LEDGER_IMPORT_TEMPLATES_STORAGE_KEY');
+        expect(app).toContain('LEDGER_PENDING_REVIEW_STORAGE_KEY');
+        expect(app).toContain('LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY');
+        expect(app).toContain('ledgerCollectionsStorageHealthy');
+        expect(app).toContain('backup.includesLedgerImportTemplates');
+        expect(app).toContain('backup.includesLedgerPendingReviewQueue');
+        expect(app).toContain('backup.includesLedgerReconciliationHistory');
+        expect(app).toContain('includesLedgerImportTemplates');
+        expect(app).toContain('validateLedgerImportTemplates');
+        expect(app).toContain('validateLedgerPendingReviewQueue');
+        expect(app).toContain('validateLedgerReconciliationHistory');
         expect(app).toContain('initializeInvestmentDrawdownCalendarWorkspace');
         expect(app).toContain('investmentDrawdownCalendars');
         expect(calendarWorkspace).toContain('expectedDailyCloseAt');

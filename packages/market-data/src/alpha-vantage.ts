@@ -14,8 +14,8 @@ import type {
     QuoteRequest,
     ResolveInstrumentRequest,
 } from './contracts.js';
-import { MarketDataProviderError } from './execution.js';
-import type { MarketDataProvider } from './provider.js';
+import { MarketDataProviderError, sanitizeMarketDataError } from './execution.js';
+import type { MarketDataProvider, MarketDataProviderHealthStatus } from './provider.js';
 import type { MarketDataHttpTransport } from './transport.js';
 
 /**
@@ -805,11 +805,62 @@ export function createAlphaVantageProvider(
         },
     };
 
+    /**
+     * Operator-initiated health probe only. One lightweight
+     * `GLOBAL_QUOTE` for the documented example symbol
+     * (`RELIANCE.BSE`) — this spends one of the provider's daily
+     * requests, so it is never scheduled or polled automatically.
+     * A rate-limit response is `degraded`, not `unavailable`: the
+     * provider answered, it asked us to wait. Never throws.
+     */
+    async function checkHealth(signal?: AbortSignal): Promise<MarketDataProviderHealthStatus> {
+        const checkedAt = now();
+        const startedAt = Date.now();
+        const timeout = AbortSignal.timeout(10_000);
+        const probeSignal = signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
+        try {
+            const parsed = await query({ function: 'GLOBAL_QUOTE', symbol: 'RELIANCE.BSE' }, probeSignal);
+            const quote = parsed['Global Quote'];
+            if (!isRecord(quote)) {
+                return {
+                    providerId: ALPHA_VANTAGE_PROVIDER_ID,
+                    status: 'unavailable',
+                    detail: 'The provider answered but returned no quote record for the probe symbol.',
+                    checkedAt,
+                    latencyMs: Date.now() - startedAt,
+                };
+            }
+            requirePositiveNumber(quote['05. price']);
+            return {
+                providerId: ALPHA_VANTAGE_PROVIDER_ID,
+                status: 'healthy',
+                detail: 'The provider answered the probe quote and returned a price.',
+                checkedAt,
+                latencyMs: Date.now() - startedAt,
+            };
+        } catch (error) {
+            const sanitized = sanitizeMarketDataError(error);
+            const status = sanitized.code === 'rate-limited' ? 'degraded' : 'unavailable';
+            const detail =
+                sanitized.code === 'unauthorized'
+                    ? 'The provider rejected the API key; the owner must check the key stored for this provider.'
+                    : sanitized.message;
+            return {
+                providerId: ALPHA_VANTAGE_PROVIDER_ID,
+                status,
+                detail,
+                checkedAt,
+                latencyMs: Date.now() - startedAt,
+            };
+        }
+    }
+
     return {
         descriptor: ALPHA_VANTAGE_DESCRIPTOR,
         instrumentIdentity,
         quotes,
         historicalBars,
         corporateActions,
+        checkHealth,
     };
 }

@@ -300,7 +300,25 @@ export function createAiClient(config: AiClientConfig, options: AiClientOptions 
             throw lastError ?? new AiError('provider-unavailable', 'No AI provider answered.');
         },
         async checkHealth(signal?: AbortSignal): Promise<readonly AiHealthStatus[]> {
-            return Promise.all(config.providers.map((provider) => provider.checkHealth(signal)));
+            // One provider's throwing health check must not fail the
+            // whole report: isolate it and report that provider as
+            // unavailable, so the operator still sees every other
+            // provider's status.
+            return Promise.all(
+                config.providers.map(async (provider) => {
+                    try {
+                        return await provider.checkHealth(signal);
+                    } catch (error) {
+                        return {
+                            providerKind: provider.kind,
+                            modelId: provider.modelId,
+                            status: 'unavailable',
+                            detail: `Health check failed: ${error instanceof Error ? error.message : 'provider health check failed.'}`,
+                            checkedAt: new Date().toISOString(),
+                        } satisfies AiHealthStatus;
+                    }
+                }),
+            );
         },
     };
     return client;

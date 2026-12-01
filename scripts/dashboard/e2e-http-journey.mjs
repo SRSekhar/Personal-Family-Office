@@ -6,14 +6,21 @@
  * against a loopback-only server with temporary storage:
  *
  *   1. The dashboard page serves and contains the new product areas
- *      (family setup, asset-class views, audit & backup).
+ *      (family setup, asset-class views, audit & backup, import
+ *      templates, pending review, portfolio snapshot, reconciliation
+ *      history, account connections) and the `@pfo/*` import map the
+ *      snapshot view uses.
  *   2. Family-wealth record: 404 before save, save, read-back,
  *      invalid member reference refused (400, stored record intact),
  *      stale expectedUpdatedAt refused (409), and the record survives
  *      a server restart on the same database.
- *   3. Workspace: 404 before save, schema-v13 save, read-back,
- *      stale save refused (409), database status + integrity, and a
- *      verified online backup.
+ *   3. Workspace: 404 before save, schema-v15 save (with one import
+ *      template, one pending-review item and one reconciliation-history
+ *      entry), read-back, stale save refused (409), a schema-v14
+ *      payload refused (400 — the server only accepts the current
+ *      version; v14 stored snapshots migrate to v15 on open, covered
+ *      by workspace-database.test.mjs), database status + integrity,
+ *      and a verified online backup.
  *   4. Backtesting: dataset import (201), dataset list, integrity,
  *      managed backup create + list, managed restore (201), unknown
  *      restore id refused (404).
@@ -36,6 +43,7 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 /* global fetch */
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -65,14 +73,46 @@ const FAMILY_RECORD = {
 };
 
 const WORKSPACE_PAYLOAD = {
-    schemaVersion: 13, currency: 'INR', exportedAt: '2026-11-30T00:00:00.000Z',
+    schemaVersion: 15, currency: 'INR', exportedAt: '2026-11-30T00:00:00.000Z',
     records: [{ id: 'http-record-1', name: 'HTTP savings', category: 'Cash', type: 'asset', value: 250000 }],
     goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [], investmentAccounts: [],
     investmentInstruments: [], investmentTransactions: [], investmentValuations: [], investmentCashAccounts: [],
     investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [],
     investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [],
     investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [],
-    investmentStatementEvidence: [],
+    investmentStatementEvidence: [], familyMembers: [], familyInstitutions: [], familyAccounts: [],
+    familyManualHoldings: [], familyLiabilities: [],
+    ledgerImportTemplates: [{
+        templateId: 'http-broker-template', name: 'HTTP broker statement',
+        providerId: 'http-broker', providerName: 'HTTP Broker',
+        mapping: {
+            accountId: 'http-acct-1', currency: 'INR', dateFormat: 'yyyy-mm-dd',
+            dateColumn: 'Trade Date', instrumentColumn: 'Symbol', externalReferenceColumn: 'Reference',
+            typeColumn: 'Type', typeValues: { BUY: 'Purchase', SELL: 'Sale' },
+            amountColumn: 'Amount', quantityColumn: 'Qty', unitPriceColumn: 'Price',
+        },
+        createdAt: '2026-11-10T00:00:00.000Z', updatedAt: '2026-11-10T00:00:00.000Z',
+        createdBy: 'HTTP journey',
+    }],
+    ledgerPendingReviewQueue: [{
+        itemId: 'http-pending-1', sourceName: 'HTTP broker statement',
+        templateId: 'http-broker-template', status: 'pending',
+        createdAt: '2026-11-10T00:00:00.000Z', createdBy: 'HTTP journey',
+        candidate: {
+            id: 'http-tx-1', accountId: 'http-acct-1', instrumentId: 'http-instrument-1', type: 'Purchase',
+            cashAmountPaise: -1050000, unitPricePaise: 210000, currency: 'INR',
+            quantity: 5, date: '2026-11-15T00:00:00.000Z', recordedAt: '2026-11-15T00:00:00.000Z',
+            externalReference: 'HTTP-REF-1',
+        },
+        history: [{ action: 'created', at: '2026-11-10T00:00:00.000Z', by: 'HTTP journey', note: 'Synthetic pending candidate' }],
+    }],
+    ledgerReconciliationHistory: [{
+        entryId: 'http-recon-1', reportKind: 'statement-comparison',
+        asOf: '2026-11-30T00:00:00.000Z', generatedAt: '2026-12-01T00:00:00.000Z',
+        sourceName: 'HTTP broker statement', status: 'reconciled', transactionCount: 1,
+        mismatchCount: 0, unmatchedCount: 0, ambiguousCount: 0, findingCount: 0,
+        reportDigest: createHash('sha256').update('HTTP reconciliation report\n').digest('hex'),
+    }],
 };
 
 const BACKTEST_CSV = [
@@ -181,9 +221,13 @@ try {
     const page = await call(origin, '');
     assert.equal(page.status, 200);
     for (const section of ['id="family-setup"', 'id="asset-class-mutual-funds"', 'id="asset-class-indian-equities"',
-        'id="asset-class-fixed-income-retirement"', 'id="asset-class-real-estate"', 'id="audit-backup"']) {
+        'id="asset-class-fixed-income-retirement"', 'id="asset-class-real-estate"', 'id="audit-backup"',
+        'id="ledger-import-templates"', 'id="ledger-pending-review"', 'id="investment-portfolio-snapshot"',
+        'id="ledger-reconciliation-history"', 'id="account-connections"']) {
         assert.ok(page.text.includes(section), 'dashboard page must contain ' + section);
     }
+    assert.ok(page.text.includes('"@pfo/models"'), 'dashboard page must contain the @pfo/models import map');
+    assert.ok(page.text.includes('"@pfo/analytics"'), 'dashboard page must contain the @pfo/analytics import map');
     assert.ok(!page.text.includes('<script src="e2e-'), 'dashboard page must not reference test scripts');
 
     // 2. Family-wealth record round-trip with fail-closed guards.
@@ -214,9 +258,19 @@ try {
     const workspaceRead = await call(origin, 'api/v1/workspace');
     assert.equal(workspaceRead.status, 200);
     assert.deepEqual(workspaceRead.body.payload, WORKSPACE_PAYLOAD);
+    assert.equal(workspaceRead.body.payload.ledgerImportTemplates.length, 1, 'the saved workspace must round-trip its import template');
+    assert.equal(workspaceRead.body.payload.ledgerPendingReviewQueue.length, 1, 'the saved workspace must round-trip its pending-review item');
+    assert.equal(workspaceRead.body.payload.ledgerReconciliationHistory.length, 1, 'the saved workspace must round-trip its reconciliation-history entry');
     const workspaceStale = await call(origin, 'api/v1/workspace',
         { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ payload: WORKSPACE_PAYLOAD, expectedUpdatedAt: '2020-01-01T00:00:00.000Z' }) });
     assert.equal(workspaceStale.status, 409);
+    // A schema-v14 payload is refused: the server only accepts the
+    // current version (v14 stored snapshots migrate to v15 on open,
+    // covered by workspace-database.test.mjs).
+    const workspaceV14 = await call(origin, 'api/v1/workspace',
+        { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ payload: { ...WORKSPACE_PAYLOAD, schemaVersion: 14 }, expectedUpdatedAt: workspaceRead.body.updatedAt }) });
+    assert.equal(workspaceV14.status, 400);
+    assert.equal((await call(origin, 'api/v1/workspace')).body.payload.schemaVersion, 15, 'the rejected v14 save must leave the v15 snapshot intact');
     assert.equal((await call(origin, 'api/v1/database/status')).status, 200);
     assert.equal((await call(origin, 'api/v1/database/status')).body.hasWorkspace, true);
     const integrity = await call(origin, 'api/v1/database/integrity');
@@ -295,7 +349,7 @@ try {
     assert.equal(afterRestart.status, 200);
     assert.deepEqual(afterRestart.body.record, FAMILY_RECORD);
 
-    process.stdout.write('PASS: HTTP journey — dashboard page, family-wealth, workspace, database backup, backtesting backup/restore, operator auth, restart persistence.\n');
+    process.stdout.write('PASS: HTTP journey — dashboard page, family-wealth, workspace v15 with ledger collections, database backup, backtesting backup/restore, operator auth, restart persistence.\n');
 } catch (error) {
     process.stderr.write('FAIL: HTTP journey — ' + (error instanceof Error ? error.stack : String(error)) + '\n');
     process.exitCode = 1;

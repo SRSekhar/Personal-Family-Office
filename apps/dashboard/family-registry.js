@@ -9,7 +9,7 @@
  * (`buildPortfolioSnapshot`) joins the two at analysis time.
  *
  * These collections persist in the same workspace snapshot as every
- * other collection (schema v14), so the registry is never a second
+ * other collection (schema v15), so the registry is never a second
  * source of truth: there is one snapshot payload, validated as a whole.
  * The validator is fail-closed — unknown references, duplicate ids,
  * non-integer paise, negative amounts, and unsupported basis literals

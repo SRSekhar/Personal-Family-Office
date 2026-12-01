@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { access, copyFile, mkdir } from 'node:fs/promises';
+import { access, copyFile, mkdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import process from 'node:process';
@@ -11,6 +11,10 @@ const analyticsSource = resolve(root, 'packages/analytics/dist');
 const analyticsDestination = resolve(root, 'apps/dashboard/analytics-runtime');
 const reportSource = resolve(root, 'packages/reports/dist');
 const reportDestination = resolve(root, 'apps/dashboard/reports-runtime');
+const modelsSource = resolve(root, 'packages/models/dist');
+const modelsDestination = resolve(root, 'apps/dashboard/models-runtime');
+const coreSource = resolve(root, 'packages/core/dist');
+const coreDestination = resolve(root, 'apps/dashboard/core-runtime');
 
 const copies = [
     ...[
@@ -36,6 +40,57 @@ const copies = [
         resolve(analyticsSource, 'FinancialRatios.js'),
         resolve(analyticsDestination, 'FinancialRatios.js'),
     ],
+    // Portfolio snapshot (Mission 8): the canonical snapshot
+    // computation and its family-wealth / performance analyses.
+    [
+        resolve(analyticsSource, 'PortfolioSnapshot.js'),
+        resolve(analyticsDestination, 'PortfolioSnapshot.js'),
+    ],
+    [
+        resolve(analyticsSource, 'FamilyWealthAnalysis.js'),
+        resolve(analyticsDestination, 'FamilyWealthAnalysis.js'),
+    ],
+    [
+        resolve(analyticsSource, 'InvestmentPerformanceAnalysis.js'),
+        resolve(analyticsDestination, 'InvestmentPerformanceAnalysis.js'),
+    ],
+    [
+        resolve(reportSource, 'PortfolioSnapshotReport.js'),
+        resolve(reportDestination, 'PortfolioSnapshotReport.js'),
+    ],
+    // Models and core dist files the snapshot graph needs, copied
+    // preserving directory structure so their relative imports keep
+    // working. Only the files the snapshot closure imports are
+    // copied; the dashboard never imports the TypeScript packages.
+    // The entity classes (FamilyMember, FamilyInstitution,
+    // FamilyAccount, ManualAssetHolding) are copied because the
+    // snapshot input takes model entities, not plain objects: its
+    // `requireEntityId` check needs an Identifier id object, and
+    // positions take Money instances.
+    ...[
+        'common/Currency.js',
+        'common/Money.js',
+        'common/NamedEntity.js',
+        'family-wealth/InvestmentTaxonomy.js',
+        'family-wealth/FamilyMember.js',
+        'family-wealth/FamilyInstitution.js',
+        'family-wealth/FamilyAccount.js',
+        'family-wealth/ManualAssetHolding.js',
+        'family-wealth/OwnershipBasis.js',
+        'investments/InvestmentType.js',
+        'investments/InvestmentTransactionType.js',
+        'investments/InvestmentAccountType.js',
+    ].map((name) => [resolve(modelsSource, name), resolve(modelsDestination, name)]),
+    ...[
+        'domain/ValueObject.js',
+        'domain/Entity.js',
+        'guard/Guard.js',
+        'result/Result.js',
+        'errors/DomainError.js',
+    ].map((name) => [
+        resolve(coreSource, name),
+        resolve(coreDestination, name),
+    ]),
     [
         resolve(reportSource, 'FireScenarioReport.js'),
         resolve(reportDestination, 'FireScenarioReport.js'),
@@ -43,6 +98,33 @@ const copies = [
     [
         resolve(reportSource, 'FinancialPlanningReport.js'),
         resolve(reportDestination, 'FinancialPlanningReport.js'),
+    ],
+];
+
+// Generated shims: the dashboard import map points `@pfo/models` and
+// `@pfo/core` at these, so the copied dist files' bare-specifier
+// imports resolve to exactly the symbols the snapshot closure needs
+// — nothing more. They are generated, not committed.
+const shims = [
+    [
+        resolve(modelsDestination, 'index.js'),
+        `export { Currency } from './common/Currency.js';\nexport { Money } from './common/Money.js';\nexport { InvestmentTransactionType } from './investments/InvestmentTransactionType.js';\nexport { InvestmentAccountType } from './investments/InvestmentAccountType.js';\nexport { FamilyMember } from './family-wealth/FamilyMember.js';\nexport { FamilyInstitution } from './family-wealth/FamilyInstitution.js';\nexport { FamilyAccount } from './family-wealth/FamilyAccount.js';\nexport { ManualAssetHolding } from './family-wealth/ManualAssetHolding.js';\nexport { Identifier } from '../core-runtime/index.js';\nexport {\n    assetClassForInvestmentType,\n    categoryForAssetClass,\n    normalizeManualAssetClass,\n    parseAssetClass,\n} from './family-wealth/InvestmentTaxonomy.js';\n`,
+    ],
+    [
+        resolve(coreDestination, 'index.js'),
+        `export { DomainError } from './errors/DomainError.js';\nexport { ValueObject } from './domain/ValueObject.js';\nexport { Entity } from './domain/Entity.js';\nexport { Guard } from './guard/Guard.js';\nexport { Identifier } from './domain/Identifier.js';\n`,
+    ],
+];
+
+// Browser-safe Identifier: the built `@pfo/core` Identifier imports
+// `node:crypto` for its no-argument random-UUID fallback, which cannot
+// load in a browser module graph. The dashboard always supplies an
+// explicit id, so this generated copy is the same class with the
+// fallback taken from Web Crypto instead. Generated, not committed.
+const generated = [
+    [
+        resolve(coreDestination, 'domain/Identifier.js'),
+        `/**\n * Browser-safe Identifier (Mission 8). Same behaviour as the\n * built \`@pfo/core\` Identifier, except the no-argument random-UUID\n * fallback uses Web Crypto instead of \`node:crypto\`, which cannot\n * load in a browser module graph. Generated by\n * prepare-calculators.mjs; not committed.\n */\nexport class Identifier {\n    constructor(value) {\n        this.value = value ?? globalThis.crypto?.randomUUID?.()\n            ?? (() => { throw new Error('Identifier requires an explicit value when Web Crypto is unavailable.'); })();\n    }\n    equals(other) {\n        return this.value === other.value;\n    }\n    toString() {\n        return this.value;\n    }\n    static create(value) {\n        return new Identifier(value);\n    }\n}\n`,
     ],
 ];
 
@@ -69,7 +151,17 @@ if (missing.length > 0) {
 await mkdir(destination, { recursive: true });
 await mkdir(analyticsDestination, { recursive: true });
 await mkdir(reportDestination, { recursive: true });
+await mkdir(resolve(modelsDestination, 'common'), { recursive: true });
+await mkdir(resolve(modelsDestination, 'family-wealth'), { recursive: true });
+await mkdir(resolve(modelsDestination, 'investments'), { recursive: true });
+await mkdir(resolve(coreDestination, 'domain'), { recursive: true });
+await mkdir(resolve(coreDestination, 'errors'), { recursive: true });
+await mkdir(resolve(coreDestination, 'guard'), { recursive: true });
+await mkdir(resolve(coreDestination, 'result'), { recursive: true });
 for (const [from, to] of copies) {
     await copyFile(from, to);
+}
+for (const [to, content] of [...shims, ...generated]) {
+    await writeFile(to, content, 'utf8');
 }
 process.stdout.write('Prepared local calculator, analytics, and report modules.\n');

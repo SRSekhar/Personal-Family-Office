@@ -1,5 +1,6 @@
 import {
-    reconcileInvestmentStatementEvidence, validateInvestmentStatementEvidence
+    investmentStatementReconciliationReportToCsv, reconcileInvestmentStatementEvidence,
+    validateInvestmentStatementEvidence
 } from './investment-statement-reconciliation.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 
@@ -37,20 +38,7 @@ function sourceSignature(ledger, evidence, cutoff) {
     return JSON.stringify({ ledger, evidence, cutoff });
 }
 function downloadCsv(report) {
-    const quote = (value) => '"' + String(value ?? '').replaceAll('"', '""') + '"';
-    const rows = [['statementId', 'kind', 'accountId', 'currency', 'statementAsOf', 'status', 'sourceRowId', 'transactionId', 'instrumentId', 'statementQuantity', 'ledgerQuantity', 'difference', 'rowStatus', 'reason']];
-    for (const item of report.reports) {
-        for (const row of item.rows) rows.push([
-            item.statementId, item.kind, item.accountId, item.currency, item.statementAsOf, item.status,
-            row.sourceRowId, row.transactionId, row.instrumentId, row.statementQuantity, row.ledgerQuantity,
-            row.difference, row.status, row.reason
-        ]);
-    }
-    const csv = rows.map((row) => row.map((value) => {
-        const text = String(value ?? '');
-        const safe = /^[\s]*[=+\-@]/u.test(text) ? "'" + text : text;
-        return quote(safe);
-    }).join(',')).join('\r\n') + '\r\n';
+    const csv = investmentStatementReconciliationReportToCsv(report);
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
     const anchor = document.createElement('a');
     anchor.href = url;
@@ -188,6 +176,9 @@ function initialize() {
             latestReport = report;
             latestReportSignature = sourceSignature(ledger, evidence, cutoff.value);
             renderReport(report);
+            window.dispatchEvent(new CustomEvent('pfo:reconciliation-run-completed', {
+                detail: { report },
+            }));
             $('#investment-statement-error').hidden = true;
         } catch (error) {
             latestReport = null;

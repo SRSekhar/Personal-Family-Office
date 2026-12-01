@@ -19,6 +19,7 @@ import { assessProviderBarsFreshness } from './freshness.js';
 import type { ProviderBarQualityReport } from './price-quality.js';
 import { checkProviderBars } from './price-quality.js';
 import type { MarketDataProvider } from './provider.js';
+import type { MarketDataProviderHealthStatus } from './provider.js';
 import type { MarketDataProviderRegistry } from './registry.js';
 
 /**
@@ -78,6 +79,17 @@ export interface MarketDataService {
     readonly providerId: string | undefined;
     /** Descriptors of every registered provider. */
     listProviders(): readonly MarketDataProviderDescriptor[];
+    /**
+     * Health of one registered provider. Never throws for a
+     * provider problem: a provider without a health check reports
+     * `not-supported`, and a check that itself fails reports
+     * `unavailable` with the safe error message. An unknown
+     * provider id is refused (the registry throws).
+     */
+    checkProviderHealth(
+        providerId: string,
+        signal?: AbortSignal,
+    ): Promise<MarketDataProviderHealthStatus>;
     /** A new service bound to the requested provider. Throws when the id is not registered. */
     useProvider(providerId: string): MarketDataService;
     /** The selected provider. Throws when none is selected. */
@@ -155,6 +167,31 @@ function createService(
         },
         listProviders(): readonly MarketDataProviderDescriptor[] {
             return registry.list();
+        },
+        async checkProviderHealth(
+            providerId: string,
+            signal?: AbortSignal,
+        ): Promise<MarketDataProviderHealthStatus> {
+            const provider = registry.get(providerId);
+            const checkedAt = new Date().toISOString();
+            if (provider.checkHealth === undefined) {
+                return {
+                    providerId,
+                    status: 'not-supported',
+                    detail: `Provider '${providerId}' implements no health check; its availability is unknown until a capability is called.`,
+                    checkedAt,
+                };
+            }
+            try {
+                return await provider.checkHealth(signal);
+            } catch (error) {
+                return {
+                    providerId,
+                    status: 'unavailable',
+                    detail: `Health check failed: ${sanitizeMarketDataError(error).message}`,
+                    checkedAt,
+                };
+            }
         },
         useProvider(nextProviderId: string): MarketDataService {
             if (typeof nextProviderId !== 'string' || nextProviderId.trim().length === 0) {

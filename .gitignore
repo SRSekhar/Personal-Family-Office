@@ -29,6 +29,8 @@ out/
 apps/dashboard/analytics-runtime/
 apps/dashboard/calculators-runtime/
 apps/dashboard/reports-runtime/
+apps/dashboard/models-runtime/
+apps/dashboard/core-runtime/
 
 # ============================================================================
 # TypeScript

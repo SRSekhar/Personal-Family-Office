@@ -27,11 +27,12 @@
  * - Allocations are suppressed wholesale when any contributing input
  *   is incomplete — the same fail-closed rule as the family-wealth
  *   analysis. No partial allocation is ever substituted.
- * - Money is integer paise. Position amounts arrive as `Money` values;
- *   `toMinorUnits` accepts them only when they are within 0.01 paise
- *   of an integer (the tolerance the ledger constructor already uses
- *   for trade reconciliation) and rejects anything further from an
- *   integer, rather than silently rounding it away.
+ * - Money amounts are major units (rupees). Position amounts arrive as
+ *   `Money` values; `toMinorUnits` converts them to integer paise,
+ *   accepting a value only when `amount * 100` is within 1e-6 of an
+ *   integer (the tolerance the consolidated-holdings converter already
+ *   uses) and rejecting anything further from a whole paise, rather
+ *   than silently rounding it away.
  */
 
 import { Currency, InvestmentTransactionType } from '@pfo/models';
@@ -210,17 +211,18 @@ const PORTFOLIO_SNAPSHOT_LIMITATIONS: readonly string[] = [
     'Nothing here is a forecast, a tax calculation or a recommendation.',
 ];
 
-/** Money amounts are accepted only when they are within 0.01 of integer minor units. */
-const MINOR_UNIT_TOLERANCE = 0.01;
+/** A major-unit amount is accepted only when it converts to a whole number of minor units. */
+const MINOR_UNIT_TOLERANCE = 1e-6;
 
 function toMinorUnits(amount: number, label: string): number {
     if (typeof amount !== 'number' || !Number.isFinite(amount)) {
-        throw new RangeError(`${label} must be a finite number of minor units.`);
+        throw new RangeError(`${label} must be a finite number of major units.`);
     }
-    const rounded = Math.round(amount);
-    if (Math.abs(amount - rounded) > MINOR_UNIT_TOLERANCE) {
+    const minorUnits = amount * 100;
+    const rounded = Math.round(minorUnits);
+    if (Math.abs(minorUnits - rounded) > MINOR_UNIT_TOLERANCE) {
         throw new RangeError(
-            `${label} is ${String(amount)} minor units, which is not within 0.01 of an integer number of paise; sub-paise precision is refused rather than silently rounded.`,
+            `${label} is ${String(amount)} major units (${String(minorUnits)} minor units), which is not a whole number of paise; sub-paise precision is refused rather than silently rounded.`,
         );
     }
     return rounded;
