@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { setTimeout } from 'node:timers/promises';
 
 import { afterEach, describe, expect, it } from 'vitest';
@@ -97,6 +98,31 @@ describe('local dashboard preview server', () => {
         expect(await read.json()).toMatchObject({ payload, updatedAt: expect.any(String) });
         expect((await fetch(`${origin}/api/v1/database/status`)).headers.get('content-security-policy'))
             .toContain("connect-src 'self'");
+        const integrity = await fetch(`${origin}/api/v1/database/integrity`);
+        expect(integrity.status).toBe(200);
+        expect(await integrity.json()).toEqual({ ok: true, messages: ['ok'] });
+    });
+
+    it('answers 500 instead of crashing when the database status read fails', async () => {
+        const root = await createRoot();
+        const databasePath = join(root, '..', 'damaged-status-workspace.sqlite');
+        const origin = await startServer(root, { databasePath });
+        const healthy = await fetch(`${origin}/api/v1/database/status`);
+        expect(healthy.status).toBe(200);
+        // Damage the workspace table out from under the running server,
+        // as a corrupted or externally modified database would: the
+        // status read must fail closed with a 500 instead of rejecting
+        // the request handler and taking the whole local server down.
+        const damage = new DatabaseSync(databasePath);
+        try {
+            damage.exec('DROP TABLE workspace_snapshot');
+        } finally {
+            damage.close();
+        }
+        const damaged = await fetch(`${origin}/api/v1/database/status`);
+        expect(damaged.status).toBe(500);
+        expect(await damaged.json()).toEqual({ error: 'The database status could not be read.' });
+        // The server is still alive and serving other routes afterwards.
         const integrity = await fetch(`${origin}/api/v1/database/integrity`);
         expect(integrity.status).toBe(200);
         expect(await integrity.json()).toEqual({ ok: true, messages: ['ok'] });
