@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer';
 /* global fetch */
-import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,7 +11,8 @@ import { setTimeout } from 'node:timers/promises';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { createDashboardServer, findMissingRuntimeModules, parsePort, startDashboardServer } from './serve.mjs';
-import { createPaperPortfolio, runSimulation } from '../../packages/backtesting/dist/index.js';
+import { BacktestDatasetWorkspace, createPaperPortfolio, runSimulation } from '../../packages/backtesting/dist/index.js';
+import { Currency } from '../../packages/models/dist/index.js';
 import { createPaperPortfolioStore } from './paper-portfolio.mjs';
 import {
     DEC1,
@@ -352,6 +354,39 @@ describe('explicit local backtesting dataset API', () => {
  });
 });
 
+// Synthetic two-bar dataset for the real backup round-trip test below.
+// No live market data; prices are synthetic INR values.
+const BACKUP_ROUNDTRIP_CSV = [
+    '#PFO-BACKTEST-DATASET,1,OHLCV',
+    'startAt,endAt,open,high,low,close,volume,availableAt,recordedAt,providerInstrumentId',
+    '2026-01-01T00:00:00.000Z,2026-01-01T10:00:00.000Z,100,110,95,105,1000,2026-01-01T10:05:00.000Z,2026-01-01T11:00:00.000Z,SYN-1',
+    '2026-01-02T00:00:00.000Z,2026-01-02T10:00:00.000Z,110,120,108,115,1200,2026-01-02T10:05:00.000Z,2026-01-02T11:00:00.000Z,SYN-1'
+].join('\r\n') + '\r\n';
+
+const BACKUP_ROUNDTRIP_METADATA = {
+    id: 'backup-roundtrip-fixture',
+    version: 1,
+    instrument: {
+        instrumentId: 'instrument-1', name: 'Synthetic Instrument', currency: Currency.INR,
+        symbol: 'SYN', exchange: 'NSE'
+    },
+    interval: '1d',
+    adjustmentBasis: 'unadjusted',
+    marketTimeZone: 'Asia/Kolkata',
+    source: {
+        kind: 'user-supplied', name: 'Synthetic fixture', licenseName: 'Synthetic fixture terms',
+        licenseStatus: 'reviewed', attributionText: 'Synthetic test data; not live market data.',
+        retrievedAt: '2026-01-01T00:00:00.000Z', licenseReviewedAt: '2026-01-01T00:00:00.000Z',
+        pointInTimeStatus: 'per-observation'
+    },
+    recordedAt: '2026-01-03T12:00:00.000Z',
+    coverage: {
+        startAt: '2025-12-31T00:00:00.000Z', endAt: '2026-01-02T23:59:59.000Z',
+        status: 'complete',
+        expectedBarEndAt: ['2026-01-01T10:00:00.000Z', '2026-01-02T10:00:00.000Z']
+    }
+};
+
 describe('managed historical dataset backup and restore API', () => {
     it('creates managed backups and restores only to a new verified candidate', async () => {
         const root = await createRoot();
@@ -388,8 +423,95 @@ describe('managed historical dataset backup and restore API', () => {
         expect(arbitraryPath.status).toBe(400);
     });
 
-    it('rejects restore requests without a JSON Content-Type and never invokes restore', async () => {
+    it('lists and restores a backup created through the real createBackup path', async () => {
+        // Regression test: the server listing used to require
+        // formatVersion === 1 while createBackup writes the current library
+        // format (v3), so a backup created through the real path was never
+        // listed and its restore always 404'd. This test creates the backup
+        // through the real workspace — no hand-written manifest — and drives
+        // the full create -> list -> restore path through the server.
         const root = await createRoot();
+        const storageRoot = await mkdtemp(join(tmpdir(), 'pfo-backup-roundtrip-'));
+        temporaryDirectories.push(storageRoot);
+        const backupDirectory = join(storageRoot, 'managed-backups');
+        const restoreRoot = join(storageRoot, 'restores');
+        const workspace = BacktestDatasetWorkspace.open({
+            env: {
+                PFO_BACKTEST_CATALOG_PATH: join(storageRoot, 'catalog', 'catalog.sqlite'),
+                PFO_BACKTEST_ARTIFACT_DIRECTORY: join(storageRoot, 'artifacts')
+            },
+            repositoryRoot: process.cwd()
+        });
+        let restoredWorkspace = null;
+        try {
+            await workspace.importCsv(Buffer.from(BACKUP_ROUNDTRIP_CSV, 'utf8'), BACKUP_ROUNDTRIP_METADATA);
+            // Unsupported manifests must stay invisible: a future format
+            // version and a non-integer version are never restore candidates.
+            for (const [id, formatVersion] of [
+                ['backup-1700000000000-00000000-0000-0000-0000-000000000000', 99],
+                ['backup-1700000000001-00000000-0000-0000-0000-000000000001', '3']
+            ]) {
+                const directory = join(backupDirectory, id);
+                await mkdir(directory, { recursive: true });
+                await writeFile(join(directory, 'manifest.json'), JSON.stringify({
+                    format: 'PFO-BACKTEST-BACKUP', formatVersion, createdAt: '2026-11-25T00:00:00.000Z',
+                    datasetVersions: [{ dataset_id: 'fixture', version: 1 }], artifacts: [{ digest: 'a'.repeat(64) }]
+                }));
+            }
+            const origin = await startServer(root, {
+                backtestWorkspace: workspace,
+                backtestBackupDirectory: backupDirectory,
+                restoreBacktestBackup: async (backupId) => {
+                    // Mirror the production staging path: restore into a
+                    // fresh, previously unused candidate location and verify
+                    // it before reporting success. Existing data is never
+                    // overwritten.
+                    const generation = randomUUID();
+                    const catalogPath = join(restoreRoot, generation, 'catalog', 'catalog.sqlite');
+                    const artifactDirectory = join(restoreRoot, generation, 'artifacts');
+                    const candidate = await BacktestDatasetWorkspace.restoreBackup(join(backupDirectory, backupId), {
+                        env: { PFO_BACKTEST_CATALOG_PATH: catalogPath, PFO_BACKTEST_ARTIFACT_DIRECTORY: artifactDirectory },
+                        repositoryRoot: process.cwd()
+                    });
+                    try {
+                        const integrity = await candidate.checkIntegrity();
+                        if (!integrity.ok) throw new Error('Restored candidate failed its final integrity check.');
+                    } finally { candidate.close(); }
+                    return { backupId, catalogPath, artifactDirectory, verified: true };
+                }
+            });
+            const created = await fetch(`${origin}/api/v1/backtesting/backup`, { method: 'POST' });
+            expect(created.status).toBe(201);
+            const backup = (await created.json()).backup;
+            expect(backup.id).toMatch(/^backup-[0-9]{13}-/u);
+            const manifest = JSON.parse(await readFile(join(backupDirectory, backup.id, 'manifest.json'), 'utf8'));
+            expect(manifest.format).toBe('PFO-BACKTEST-BACKUP');
+            expect(Number.isInteger(manifest.formatVersion)).toBe(true);
+            expect(manifest.formatVersion).toBeGreaterThanOrEqual(1);
+            const listed = await (await fetch(`${origin}/api/v1/backtesting/backups`)).json();
+            expect(listed.backups).toHaveLength(1);
+            expect(listed.backups[0]).toMatchObject({ id: backup.id });
+            const restored = await fetch(`${origin}/api/v1/backtesting/restore`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ backupId: backup.id })
+            });
+            expect(restored.status).toBe(201);
+            const restore = (await restored.json()).restore;
+            expect(restore).toMatchObject({ backupId: backup.id, verified: true });
+            restoredWorkspace = BacktestDatasetWorkspace.open({
+                env: {
+                    PFO_BACKTEST_CATALOG_PATH: restore.catalogPath,
+                    PFO_BACKTEST_ARTIFACT_DIRECTORY: restore.artifactDirectory
+                },
+                repositoryRoot: process.cwd()
+            });
+            expect(restoredWorkspace.listDatasets()).toMatchObject([{ id: BACKUP_ROUNDTRIP_METADATA.id, version: 1 }]);
+        } finally {
+            restoredWorkspace?.close();
+            workspace.close();
+        }
+    });
+
+    it('rejects restore requests without a JSON Content-Type and never invokes restore', async () => {        const root = await createRoot();
         let restoreCalls = 0;
         const origin = await startServer(root, {
             backtestWorkspace: { listDatasets: () => [], checkIntegrity: async () => ({ ok: true }), importCsv: async () => ({}), close: () => {} },
