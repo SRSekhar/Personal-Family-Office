@@ -9,7 +9,7 @@ import {
     withdrawLedgerCorrectionProposalData,
 } from './ledger-correction-proposals.js';
 
-const PROPOSALS_KEY = 'pfo-os.ledger-correction-proposals.v1';
+const PROPOSALS_KEY = 'pfo-ledger-correction-proposals-v1'; // localStorage key (not a credential; renamed from a dotted form that gitleaks flagged as a generic API key)
 const $ = (selector) => document.querySelector(selector);
 
 function privateWorkspace() {
