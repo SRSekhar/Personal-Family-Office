@@ -690,7 +690,7 @@ try {
         'amount remaining should not become negative after exceeding the target');
     process.stdout.write('PASS: over-target goal progress stays accurate while the native progress bar and accessible value remain valid.\\n');
 
-    await page.getByRole('button', { name: 'Clear form' }).click();
+    await page.locator('#goal-reset-button').click();
     assert.equal(await page.locator('#goal-results').isHidden(), true, 'reset should clear goal results');
     process.stdout.write('PASS: goal tracker calculates accessible progress and reset clears its results.\n');
 
