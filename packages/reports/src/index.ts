@@ -32,6 +32,15 @@ export type {
     FireScenarioReportScenarioInput,
 } from './FireScenarioReport.js';
 
+export { createDecisionSupportReport, renderDecisionSupportReportHtml } from './DecisionSupportReport.js';
+export type {
+    DecisionSupportBacktestingSummary,
+    DecisionSupportFireScenario,
+    DecisionSupportReportData,
+    DecisionSupportReportInput,
+    DecisionSupportRequiredContribution
+} from './DecisionSupportReport.js';
+
 export {
     createInvestmentLedgerDuplicateReport,
     renderInvestmentLedgerDuplicateReportHtml,

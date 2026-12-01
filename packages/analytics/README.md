@@ -120,6 +120,14 @@ This is a point-in-time progress calculation only. It does not infer contributio
 
 The underlying XIRR validation is preserved: cash flows need positive and negative values and exactly one sign change after same-date amounts are netted. Ambiguous streams are rejected rather than selecting an arbitrary IRR. The caller must supply any terminal valuation; no current market price, FX conversion, taxes, fees, or recommendations are inferred.
 
+## Implemented: benchmark comparison
+
+`compareToBenchmark` accepts caller-supplied portfolio and benchmark period returns over exactly the same dates, an explicit `periodsPerYear`, and a caller-supplied benchmark name. No benchmark is defaulted and no market data is fetched. The two series must carry identical date sequences: a missing, extra or misaligned benchmark date rejects the comparison instead of silently aligning, interpolating or dropping observations. It reports the compounded return of each series, alpha as the arithmetic difference of those compounded returns (descriptive, not a regression alpha; no beta is estimated), annualised mean active return, annualised tracking error (sample standard deviation of active returns), and the information ratio. With fewer than two observations the annualised metrics are `null` with a reason; with no observations every metric is `null`. A zero tracking error makes the information ratio `null` (undefined), never zero.
+
+## Implemented: unified portfolio performance
+
+`analyzePortfolioPerformance` composes the existing pieces into one actual-performance result: money-weighted return (XIRR) and net gain from investment cash flows, absolute and annualised (CAGR) return from caller-supplied start/end valuations, descriptive risk from the period-return series, and an optional benchmark comparison over the same dates. The two return families answer different questions and must not be conflated: XIRR reflects when cash moved in and out, while absolute/annualised return compares two valuations only and does NOT adjust for contributions or withdrawals between them — the result says so in its `assumptionsAndLimitations`, which travel with every figure. A figure that cannot be computed (no benchmark, no valuation endpoints, a zero starting valuation) is reported unavailable with a reason, never guessed. A zero ending valuation is a total loss and annualises to −100%.
+
 ## Planned responsibilities
 
 - Financial health metrics, pending explicit metric and interpretation requirements

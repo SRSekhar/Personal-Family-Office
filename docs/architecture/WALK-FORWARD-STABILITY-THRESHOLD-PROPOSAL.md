@@ -252,3 +252,40 @@ exists only to show that the forms are computable from existing aggregates.
   real walk-forward evaluations on real data (needs a reviewed data source),
   the owner's decisions D1–D7, and a separately reviewed implementation
   that records breaches without changing existing result shapes.
+
+## 8. Mechanism implemented (Mission 6, 2026-11-30) — status still Proposed
+
+The configurable mechanism for forms T-1–T-4 now exists; this section
+records what it is and does not change the proposal's status. **No
+threshold is adopted by it: D1–D7 remain open, no numeric value is
+approved, and no value in the code, tests or examples is evidence for a
+value on real data.**
+
+- `assessWalkForwardStability()` in
+  `packages/backtesting/src/walk-forward-stability.ts` judges a finished
+  evaluation against caller-supplied thresholds only: each threshold is a
+  value plus a `sourceDescription` naming where it came from, and a value
+  with no stated source is rejected. There is no default value, form or
+  minimum anywhere; the caller also supplies `minimumOutOfSampleValues`
+  (an integer of at least 2). Every form is judged independently and
+  reported with its observed statistic, threshold and source.
+- Semantics are flag-only, as §2 proposes: a breach flags a set (or, for
+  T-4, the evaluation) for owner review and selects, recommends, excludes
+  or rejects nothing. A set with fewer available out-of-sample values
+  than the caller-supplied minimum, or with an unavailable statistic, is
+  reported unjudgeable with its reason — never treated as passing.
+- Optional wiring in `runWalkForwardEvaluation()` (`stability` on the
+  evaluation input, validated up front): the assessment attaches as
+  `stabilityAssessment`, runs over already-computed aggregates only, and
+  does not enter the evaluation digest. Without the request the result is
+  unchanged. When requested, the "no stability threshold is defined"
+  limitation is replaced by a stability-aware variant stating the
+  assessment is flag-only and endorses no value.
+- Evidence tested, not calibrated: `packages/backtesting/tests/walk-forward-stability.test.ts`
+  runs the assessment against the §4 synthetic fixtures through the real
+  evaluation (params-a OOS +3%/−2%, params-b +2%/+1%) and verifies the
+  forms compute the §4 figures and flag as the forms define. Those tests
+  use illustrative threshold values labelled "illustrative test value —
+  not evidence"; they demonstrate computability only. The evidence bar in
+  D3 is still unmet: zero real evaluations exist, so no numeric value can
+  be adopted from them.
