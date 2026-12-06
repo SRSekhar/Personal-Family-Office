@@ -93,6 +93,8 @@ jobs:
 
   deploy:
     name: Publish dashboard
+    # Publish only from main: workflow_dispatch can run from any branch, and
+    # a manual run from an unapproved branch must never deploy to production.
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
