@@ -197,7 +197,24 @@ async function loadRecord() {
         expectedUpdatedAt = null;
         dirty = false;
     } else if (response.ok) {
-        const stored = await response.json();
+        // The body read can fail even after the headers arrive — a server
+        // that closes mid-body (or a navigation aborting the fetch) makes
+        // response.json() reject. That rejection must degrade to the same
+        // "unavailable" UI as a refused connection, never escape unhandled:
+        // an unhandled "Failed to fetch" is a page error and fails the
+        // browser journey's assertNoPageErrors (same class as the
+        // audit-backup refreshStatus defect, main CI run 47626602557).
+        let stored;
+        try {
+            stored = await response.json();
+        } catch {
+            setViewState({
+                loading: $('#family-setup-loading'), empty: null,
+                error: $('#family-setup-error'), content: $('#family-setup-content'), state: 'error',
+            });
+            showError('The local server could not be reached. Start the dashboard server and refresh.');
+            return;
+        }
         record = stored.record;
         expectedUpdatedAt = stored.updatedAt;
         dirty = false;
@@ -278,7 +295,19 @@ if (saveButton) {
             saveButton.disabled = false;
             return;
         }
-        const saved = await response.json();
+        // As in loadRecord above, the body read can fail after the headers
+        // arrive; degrade to the save-failed UI instead of an unhandled
+        // rejection. The record may already be saved server-side, but the
+        // UI must not claim success it did not confirm — the next save
+        // re-reads on a 409.
+        let saved;
+        try {
+            saved = await response.json();
+        } catch {
+            showError('The family record could not be saved.');
+            saveButton.disabled = false;
+            return;
+        }
         expectedUpdatedAt = saved.updatedAt;
         dirty = false;
         renderSummary();
