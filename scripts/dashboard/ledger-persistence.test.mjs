@@ -33,7 +33,7 @@ afterEach(async () => {
 
 function seedPayload() {
     return {
-        schemaVersion: 15, currency: 'INR', exportedAt: '2026-12-01T00:00:00.000Z',
+        schemaVersion: 16, currency: 'INR', exportedAt: '2026-12-01T00:00:00.000Z',
         records: [{ id: 'record-1', name: 'Savings', category: 'Cash & deposits', type: 'asset', value: 125000 }],
         goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [],
         investmentAccounts: [{ id: 'account-1', name: 'Brokerage', institution: 'Example', type: 'Brokerage', currency: 'INR' }],
@@ -44,7 +44,7 @@ function seedPayload() {
         investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [],
         investmentStatementEvidence: [],
         familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [],
-        ledgerImportTemplates: [], ledgerPendingReviewQueue: [], ledgerReconciliationHistory: [],
+        ledgerImportTemplates: [], ledgerPendingReviewQueue: [], ledgerReconciliationHistory: [], investmentCorporateActions: [], accountLinks: [], ledgerCorrectionProposals: [], ledgerReconciliationFindings: [], investmentLedgerImportOutcomes: [],
     };
 }
 

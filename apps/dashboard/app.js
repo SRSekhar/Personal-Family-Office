@@ -12,6 +12,8 @@ import { validateFamilyRegistryCollections } from './family-registry.js';
 import { validateLedgerImportTemplates } from './ledger-import-templates.js';
 import { validateLedgerPendingReviewQueue } from './ledger-pending-review.js';
 import { validateLedgerReconciliationHistory } from './ledger-reconciliation-history.js';
+import { validateLedgerCorrectionProposalLogData } from './ledger-correction-proposals.js';
+import { validateLedgerReconciliationFindingsLogData } from './ledger-reconciliation-findings-log.js';
 import { initializeInvestmentDrawdownCalendarWorkspace } from './investment-drawdown-calendar-workspace.js';
 import { initializeInvestmentDrawdownSnapshotWorkspace } from './investment-drawdown-snapshot-workspace.js';
 import { initializeInvestmentDrawdownReportWorkspace } from './investment-drawdown-report-workspace.js';
@@ -79,6 +81,17 @@ const FAMILY_REGISTRY_STORAGE_KEY = 'pfo-os.family-registry.v1';
 const LEDGER_IMPORT_TEMPLATES_STORAGE_KEY = 'pfo-os.ledger-import-templates.v1';
 const LEDGER_PENDING_REVIEW_STORAGE_KEY = 'pfo-os.ledger-pending-review.v1';
 const LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY = 'pfo-os.ledger-reconciliation-history.v1';
+// Mission 9 (S1): the five v16 collections. The two log keys use the exact
+// strings their workspaces already store under — the correction-proposal log
+// lives under 'pfo-ledger-correction-proposals-v1' (ledger-correction-proposals-workspace.js)
+// and the findings log under 'pfo-os.ledger-reconciliation-findings-log.v1'
+// (ledger-reconciliation-findings-log-workspace.js) — not the 'pfo-os.…'
+// strings the S1 decision note originally recorded.
+const INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY = 'pfo-os.investment-corporate-actions.v1';
+const ACCOUNT_LINKS_STORAGE_KEY = 'pfo-os.account-links.v1';
+const LEDGER_CORRECTION_PROPOSALS_STORAGE_KEY = 'pfo-ledger-correction-proposals-v1';
+const LEDGER_RECONCILIATION_FINDINGS_STORAGE_KEY = 'pfo-os.ledger-reconciliation-findings-log.v1';
+const INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY = 'pfo-os.investment-ledger-import-outcomes.v1';
 const DATABASE_AUTO_SAVE_KEY = 'pfo-os.sqlite-auto-save.v1';
 const CURRENCY = 'INR';
 const COLORS = ['#176b4d', '#4d8b70', '#9dbb9f', '#c4a15d', '#7898b6', '#a18cb5', '#d18b70', '#7c8a82'];
@@ -1944,7 +1957,7 @@ function exportData() {
         return;
     }
     const payload = {
-        schemaVersion: isPrivateExport ? 15 : 1,
+        schemaVersion: isPrivateExport ? 16 : 1,
         currency: CURRENCY,
         exportedAt: new Date().toISOString(),
         records
@@ -1984,6 +1997,19 @@ function exportData() {
             payload.ledgerImportTemplates = [];
             payload.ledgerPendingReviewQueue = [];
             payload.ledgerReconciliationHistory = [];
+            // Mission 9 (S1): the five v16 collections have no dashboard
+            // readers yet — C owns the corporate-action reader, D the link
+            // reader, E the correction-proposal / findings-log / outcome
+            // readers (the two logs live in localStorage as log objects, and
+            // their readers map them onto the v16 payload arrays). Until
+            // those land, the v16 export carries the five collections empty
+            // so the backup contract is honoured and nothing is silently
+            // dropped.
+            payload.investmentCorporateActions = [];
+            payload.accountLinks = [];
+            payload.ledgerCorrectionProposals = [];
+            payload.ledgerReconciliationFindings = [];
+            payload.investmentLedgerImportOutcomes = [];
             if (!investmentStatementEvidenceStorageHealthy) throw new Error('Investment statement evidence storage could not be validated.');
             Object.assign(payload, readLedgerImportTemplates());
             Object.assign(payload, readLedgerPendingReviewQueue());
@@ -2394,7 +2420,7 @@ function buildDatabaseWorkspacePayload() {
     const ledgerReconciliationHistory = readLedgerReconciliationHistory();
     if (!ledgerCollectionsStorageHealthy) throw new Error('Ledger collections validation failed; database save is paused.');
     const payload = {
-        schemaVersion: 15,
+        schemaVersion: 16,
         currency: CURRENCY,
         exportedAt: new Date().toISOString(),
         records,
@@ -2414,7 +2440,15 @@ function buildDatabaseWorkspacePayload() {
         ...familyRegistry,
         ...ledgerImportTemplates,
         ...ledgerPendingReviewQueue,
-        ...ledgerReconciliationHistory
+        ...ledgerReconciliationHistory,
+        // Mission 9 (S1): the five v16 collections have no dashboard readers
+        // yet (see exportData); the database save carries them empty until
+        // C/D/E wire their readers.
+        investmentCorporateActions: [],
+        accountLinks: [],
+        ledgerCorrectionProposals: [],
+        ledgerReconciliationFindings: [],
+        investmentLedgerImportOutcomes: []
     };
     // Run the same backup validator used by file restore before sending anything to the server.
     validateBackupPayload(payload, CURRENCY);
@@ -2435,7 +2469,7 @@ function updateDatabaseAutoSaveButton() {
 
 // Unreadable browser values count as existing data: recovery must never assume they are disposable.
 function hasBrowserWorkspaceData() {
-    const keys = [STORAGE_KEY, GOALS_STORAGE_KEY, 'pfo-os.cash-flow.v1', 'pfo-os.cash-flow-budgets.v1', HISTORICAL_STORAGE_KEY, ...Object.values(INVESTMENT_STORAGE_KEYS), ...Object.values(INVESTMENT_CASH_STORAGE_KEYS), INVESTMENT_ALLOCATION_STORAGE_KEY, INVESTMENT_CONCENTRATION_STORAGE_KEY, INVESTMENT_EXPOSURE_STORAGE_KEY, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, FAMILY_REGISTRY_STORAGE_KEY, LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, LEDGER_PENDING_REVIEW_STORAGE_KEY, LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY];
+    const keys = [STORAGE_KEY, GOALS_STORAGE_KEY, 'pfo-os.cash-flow.v1', 'pfo-os.cash-flow-budgets.v1', HISTORICAL_STORAGE_KEY, ...Object.values(INVESTMENT_STORAGE_KEYS), ...Object.values(INVESTMENT_CASH_STORAGE_KEYS), INVESTMENT_ALLOCATION_STORAGE_KEY, INVESTMENT_CONCENTRATION_STORAGE_KEY, INVESTMENT_EXPOSURE_STORAGE_KEY, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, FAMILY_REGISTRY_STORAGE_KEY, LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, LEDGER_PENDING_REVIEW_STORAGE_KEY, LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY, ACCOUNT_LINKS_STORAGE_KEY, LEDGER_CORRECTION_PROPOSALS_STORAGE_KEY, LEDGER_RECONCILIATION_FINDINGS_STORAGE_KEY, INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY];
     try {
         return keys.some((key) => {
             const raw = localStorage.getItem(key);
@@ -2897,6 +2931,52 @@ function importData(file, options = {}) {
                     throw new Error('This older backup does not include ledger reconciliation history, and the existing history could not be validated. The history was preserved and no data was imported.', { cause: error });
                 }
             }
+            // Mission 9 (S1): the five v16 collections. An older backup does
+            // not include them, so the existing browser values are validated
+            // and preserved. The two stored logs are validated as log
+            // objects (their localStorage representation); the three newer
+            // keys hold plain arrays. No values are written here — C/D/E
+            // wire the persist functions with their readers.
+            if (!backup.includesInvestmentCorporateActions) {
+                const existingRaw = localStorage.getItem(INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY);
+                const existingActions = existingRaw === null ? [] : JSON.parse(existingRaw);
+                if (!Array.isArray(existingActions)) throw new Error('This older backup does not include investment corporate actions, and the existing actions could not be validated. The actions were preserved and no data was imported.');
+                ledgerCollectionsStorageHealthy = true;
+            }
+            if (!backup.includesAccountLinks) {
+                const existingRaw = localStorage.getItem(ACCOUNT_LINKS_STORAGE_KEY);
+                const existingLinks = existingRaw === null ? [] : JSON.parse(existingRaw);
+                if (!Array.isArray(existingLinks)) throw new Error('This older backup does not include account links, and the existing links could not be validated. The links were preserved and no data was imported.');
+                ledgerCollectionsStorageHealthy = true;
+            }
+            if (!backup.includesLedgerCorrectionProposals) {
+                const existingRaw = localStorage.getItem(LEDGER_CORRECTION_PROPOSALS_STORAGE_KEY);
+                if (existingRaw !== null) {
+                    try {
+                        validateLedgerCorrectionProposalLogData(JSON.parse(existingRaw));
+                        ledgerCollectionsStorageHealthy = true;
+                    } catch (error) {
+                        throw new Error('This older backup does not include ledger correction proposals, and the existing proposals could not be validated. The proposals were preserved and no data was imported.', { cause: error });
+                    }
+                }
+            }
+            if (!backup.includesLedgerReconciliationFindings) {
+                const existingRaw = localStorage.getItem(LEDGER_RECONCILIATION_FINDINGS_STORAGE_KEY);
+                if (existingRaw !== null) {
+                    try {
+                        validateLedgerReconciliationFindingsLogData(JSON.parse(existingRaw));
+                        ledgerCollectionsStorageHealthy = true;
+                    } catch (error) {
+                        throw new Error('This older backup does not include ledger reconciliation findings, and the existing findings could not be validated. The findings were preserved and no data was imported.', { cause: error });
+                    }
+                }
+            }
+            if (!backup.includesInvestmentLedgerImportOutcomes) {
+                const existingRaw = localStorage.getItem(INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY);
+                const existingOutcomes = existingRaw === null ? [] : JSON.parse(existingRaw);
+                if (!Array.isArray(existingOutcomes)) throw new Error('This older backup does not include investment ledger import outcomes, and the existing outcomes could not be validated. The outcomes were preserved and no data was imported.');
+                ledgerCollectionsStorageHealthy = true;
+            }
             const validatedRecords = backup.records.map((item) => ({
                 ...item,
                 id: options.preserveRecordIds && typeof item.id === 'string' && item.id.trim()
@@ -2996,7 +3076,12 @@ function importData(file, options = {}) {
                     ...(backup.includesFamilyRegistry ? [FAMILY_REGISTRY_STORAGE_KEY] : []),
                     ...(backup.includesLedgerImportTemplates ? [LEDGER_IMPORT_TEMPLATES_STORAGE_KEY] : []),
                     ...(backup.includesLedgerPendingReviewQueue ? [LEDGER_PENDING_REVIEW_STORAGE_KEY] : []),
-                    ...(backup.includesLedgerReconciliationHistory ? [LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY] : [])];
+                    ...(backup.includesLedgerReconciliationHistory ? [LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY] : []),
+                    ...(backup.includesInvestmentCorporateActions ? [INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY] : []),
+                    ...(backup.includesAccountLinks ? [ACCOUNT_LINKS_STORAGE_KEY] : []),
+                    ...(backup.includesLedgerCorrectionProposals ? [LEDGER_CORRECTION_PROPOSALS_STORAGE_KEY] : []),
+                    ...(backup.includesLedgerReconciliationFindings ? [LEDGER_RECONCILIATION_FINDINGS_STORAGE_KEY] : []),
+                    ...(backup.includesInvestmentLedgerImportOutcomes ? [INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY] : [])];
                 let previousValues;
                 try {
                     previousValues = storageKeys.map((key) => [key, localStorage.getItem(key)]);

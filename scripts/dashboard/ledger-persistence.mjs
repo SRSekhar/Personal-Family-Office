@@ -73,10 +73,10 @@ function requireNonEmptyString(value, label) {
     return value;
 }
 
-/** A complete, empty schema-v15 workspace payload. Used only when no snapshot exists yet. */
+/** A complete, empty schema-v16 workspace payload. Used only when no snapshot exists yet. */
 function emptyWorkspacePayload() {
     return {
-        schemaVersion: 15,
+        schemaVersion: 16,
         currency: 'INR',
         records: [],
         goals: [],
@@ -106,6 +106,11 @@ function emptyWorkspacePayload() {
         ledgerImportTemplates: [],
         ledgerPendingReviewQueue: [],
         ledgerReconciliationHistory: [],
+        investmentCorporateActions: [],
+        accountLinks: [],
+        ledgerCorrectionProposals: [],
+        ledgerReconciliationFindings: [],
+        investmentLedgerImportOutcomes: [],
     };
 }
 

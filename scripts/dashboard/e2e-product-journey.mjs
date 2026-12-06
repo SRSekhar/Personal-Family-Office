@@ -745,7 +745,7 @@ try {
     const workspaceBackupPath = join(temporaryDirectory, workspaceDownload.suggestedFilename());
     await workspaceDownload.saveAs(workspaceBackupPath);
     const workspaceBackup = JSON.parse(await readFile(workspaceBackupPath, 'utf8'));
-    assert.equal(workspaceBackup.schemaVersion, 15, 'the JSON workspace backup must use schema v15');
+    assert.equal(workspaceBackup.schemaVersion, 16, 'the JSON workspace backup must use schema v16');
     assert.ok(Array.isArray(workspaceBackup.ledgerImportTemplates), 'the backup must include ledgerImportTemplates');
     assert.equal(workspaceBackup.ledgerImportTemplates.length, 1, 'the backup must include the E2E template');
     assert.ok(Array.isArray(workspaceBackup.ledgerPendingReviewQueue), 'the backup must include ledgerPendingReviewQueue');

@@ -199,16 +199,18 @@ settlement together.
 
 ## 7. Persistence (Mission 8, 2026-12-01)
 
-- **Workspace schema v15.** The three collections live in the same
+- **Workspace schema v16 (v15 in Mission 8).** The three collections live in the same
   workspace snapshot as every other collection — there is no second
   store. Payload keys: `ledgerImportTemplates`,
   `ledgerPendingReviewQueue`, `ledgerReconciliationHistory` (arrays;
   each collection's own schema version is 1). `scripts/dashboard/workspace-database.mjs`
   migrates v14 → v15 transactionally, writing a protected
-  `.pre-v15-*.json` recovery artifact first; the collections start
-  empty — nothing was ever persisted, so no old data is migrated.
-  `apps/dashboard/backup.js` accepts schema v15, requires the three
-  arrays at v15, and defaults them to empty for v14 and earlier (an
+  `.pre-v15-*.json` recovery artifact first (and v15 → v16 the same way,
+  with a `.pre-v16-*.json` artifact for the five Mission 9 collections);
+  the collections start empty — nothing was ever persisted, so no old data
+  is migrated. `apps/dashboard/backup.js` accepts schema v15 and v16,
+  requires the three arrays at v15 and v16, and defaults them to empty
+  for v14 and earlier (an
   older backup never invents templates, a queue, or history). Backup
   bundles v1–v3 remain restorable.
 - **Server routes** (`scripts/dashboard/serve.mjs`, loopback-only,
