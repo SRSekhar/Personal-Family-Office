@@ -8,8 +8,8 @@
  * output, not hand-written shapes.
  *
  * The two backup systems are exercised separately and together:
- * - the SQLite workspace backup (schema v15, with the three ledger
- *   collections) via `WorkspaceDatabase.createOnlineBackup`;
+ * - the SQLite workspace backup (schema v16, with the three ledger
+ *   collections and the five Mission 9 collections) via `WorkspaceDatabase.createOnlineBackup`;
  * - the managed backtesting bundle (format v4, with the
  *   account-integration documents) via `BacktestDatasetStore`.
  */
@@ -134,7 +134,7 @@ function ledgerCollections() {
 function sourcePayload() {
     const { templates, queue, history } = ledgerCollections();
     return workspacePayload({
-        schemaVersion: 15,
+        schemaVersion: 16,
         investmentTransactions: [{
             id: 'transaction-1', accountId: 'account-1', instrumentId: 'instrument-1', type: 'Purchase',
             cashAmount: { amount: -200, currency: 'INR' }, quantity: 2, unitPrice: { amount: 100, currency: 'INR' },
@@ -197,10 +197,12 @@ describe('Mission 8 backup/restore acceptance (9 steps)', () => {
         const root = await tempRoot('pfo-m8-acceptance-');
         // Steps 1–3: create records, templates/pending-review records, generate backups.
         const { payload, backup, dataset, accountWorkspace, bundlePath } = await buildSource(root);
-        expect(backup.schemaVersion).toBe(15);
+        expect(backup.schemaVersion).toBe(16);
         expect(backup.collectionCounts).toMatchObject({
             records: 2, investmentTransactions: 1,
             ledgerImportTemplates: 1, ledgerPendingReviewQueue: 1, ledgerReconciliationHistory: 1,
+            investmentCorporateActions: 0, accountLinks: 0, ledgerCorrectionProposals: 0,
+            ledgerReconciliationFindings: 0, investmentLedgerImportOutcomes: 0,
         });
         const bundleManifest = JSON.parse(await readFile(join(bundlePath, 'manifest.json'), 'utf8'));
         expect(bundleManifest.formatVersion).toBe(4);
@@ -254,11 +256,20 @@ describe('Mission 8 backup/restore acceptance (9 steps)', () => {
         const { payload, backup, store, bundlePath } = await buildSource(root);
 
         // Corrupt the SQLite backup copy: the source database must keep working.
+        // Damage the stored payload itself (not an arbitrary file offset):
+        // the payload JSON text is embedded in the file, so corrupting bytes
+        // inside a known payload key deterministically breaks the snapshot,
+        // whatever the page layout. (Corrupting the file midpoint used to
+        // work, but the v16 payload shifted the layout so the midpoint now
+        // lands in unused page space and the copy still opens — a test
+        // artefact, not a product defect.)
         const corruptedSqlite = join(root, 'corrupted.sqlite');
         await copyFile(backup.path, corruptedSqlite);
         const bytes = await readFile(corruptedSqlite);
-        const mid = Math.floor(bytes.length / 2);
-        bytes.fill(0xff, mid, mid + 64);
+        const payloadMarker = Buffer.from('"ledgerReconciliationHistory"', 'utf8');
+        const payloadAt = bytes.indexOf(payloadMarker);
+        if (payloadAt < 0) throw new Error('Corruption fixture could not find the stored workspace payload in the backup copy.');
+        bytes.fill(0xff, payloadAt, payloadAt + 64);
         await writeFile(corruptedSqlite, bytes);
         let rejected = false;
         let damaged = null;
@@ -298,12 +309,13 @@ describe('Mission 8 backup/restore acceptance (9 steps)', () => {
 
     it('step 8: older backups restore — v14 workspace and v1/v3 managed bundles', async () => {
         const root = await tempRoot('pfo-m8-legacy-');
-        // A v14 workspace file migrates to v15 on open: records survive,
-        // the three ledger collections start empty, nothing is discarded.
-        // The shared fixture is v15, so build the v14 payload explicitly
+        // A v14 workspace file migrates to v16 on open: records survive,
+        // the three ledger collections and the five Mission 9 collections
+        // start empty, nothing is discarded.
+        // The shared fixture is v16, so build the v14 payload explicitly
         // (v14 carried no ledger collections at all).
         const legacy = Object.fromEntries(Object.entries(workspacePayload()).filter(
-            ([key]) => !['ledgerImportTemplates', 'ledgerPendingReviewQueue', 'ledgerReconciliationHistory'].includes(key),
+            ([key]) => !['ledgerImportTemplates', 'ledgerPendingReviewQueue', 'ledgerReconciliationHistory', 'investmentCorporateActions', 'accountLinks', 'ledgerCorrectionProposals', 'ledgerReconciliationFindings', 'investmentLedgerImportOutcomes'].includes(key),
         ));
         legacy.schemaVersion = 14;
         expect(legacy.schemaVersion).toBe(14);
@@ -318,13 +330,18 @@ describe('Mission 8 backup/restore acceptance (9 steps)', () => {
         raw.close();
         const migrated = new WorkspaceDatabase(legacyPath);
         databases.push(migrated);
-        expect(migrated.getStatus()).toMatchObject({ schemaVersion: 15 });
+        expect(migrated.getStatus()).toMatchObject({ schemaVersion: 16 });
         const migratedPayload = migrated.getWorkspace().payload;
         expect(migratedPayload.records).toEqual(legacy.records);
         expect(migratedPayload.investmentTransactions).toEqual(legacy.investmentTransactions);
         expect(migratedPayload.ledgerImportTemplates).toEqual([]);
         expect(migratedPayload.ledgerPendingReviewQueue).toEqual([]);
         expect(migratedPayload.ledgerReconciliationHistory).toEqual([]);
+        expect(migratedPayload.investmentCorporateActions).toEqual([]);
+        expect(migratedPayload.accountLinks).toEqual([]);
+        expect(migratedPayload.ledgerCorrectionProposals).toEqual([]);
+        expect(migratedPayload.ledgerReconciliationFindings).toEqual([]);
+        expect(migratedPayload.investmentLedgerImportOutcomes).toEqual([]);
 
         // Managed bundles: rewrite a v4 manifest as v1 and as v3.
         const { bundlePath } = await buildSource(root);

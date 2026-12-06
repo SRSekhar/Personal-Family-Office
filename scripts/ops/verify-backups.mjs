@@ -45,8 +45,10 @@ const MANAGED_BACKUP_FORMAT_VERSION_MIN = 1;
 const MANAGED_BACKUP_FORMAT_VERSION_CURRENT = 4;
 // Workspace schema version verified for SQLite backups. Keep in step
 // with SCHEMA_VERSION in scripts/dashboard/workspace-database.mjs
-// (v15 added the three ledger collections: import templates, pending-review queue, reconciliation history).
-const EXPECTED_WORKSPACE_SCHEMA_VERSION = 15;
+// (v15 added the three ledger collections: import templates, pending-review queue, reconciliation history;
+//  v16 added the five Mission 9 collections: corporate actions, account links, correction proposals,
+//  reconciliation findings, ledger import outcomes).
+const EXPECTED_WORKSPACE_SCHEMA_VERSION = 16;
 const MAX_MANIFEST_BYTES = 16 * 1024 * 1024;
 
 function usageError(message) {

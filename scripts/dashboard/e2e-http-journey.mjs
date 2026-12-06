@@ -14,11 +14,11 @@
  *      invalid member reference refused (400, stored record intact),
  *      stale expectedUpdatedAt refused (409), and the record survives
  *      a server restart on the same database.
- *   3. Workspace: 404 before save, schema-v15 save (with one import
+ *   3. Workspace: 404 before save, schema-v16 save (with one import
  *      template, one pending-review item and one reconciliation-history
  *      entry), read-back, stale save refused (409), a schema-v14
  *      payload refused (400 — the server only accepts the current
- *      version; v14 stored snapshots migrate to v15 on open, covered
+ *      version; v14 stored snapshots migrate to v16 on open, covered
  *      by workspace-database.test.mjs), database status + integrity,
  *      and a verified online backup.
  *   4. Backtesting: dataset import (201), dataset list, integrity,
@@ -73,7 +73,7 @@ const FAMILY_RECORD = {
 };
 
 const WORKSPACE_PAYLOAD = {
-    schemaVersion: 15, currency: 'INR', exportedAt: '2026-11-30T00:00:00.000Z',
+    schemaVersion: 16, currency: 'INR', exportedAt: '2026-11-30T00:00:00.000Z',
     records: [{ id: 'http-record-1', name: 'HTTP savings', category: 'Cash', type: 'asset', value: 250000 }],
     goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [], investmentAccounts: [],
     investmentInstruments: [], investmentTransactions: [], investmentValuations: [], investmentCashAccounts: [],
@@ -113,6 +113,8 @@ const WORKSPACE_PAYLOAD = {
         mismatchCount: 0, unmatchedCount: 0, ambiguousCount: 0, findingCount: 0,
         reportDigest: createHash('sha256').update('HTTP reconciliation report\n').digest('hex'),
     }],
+    investmentCorporateActions: [], accountLinks: [], ledgerCorrectionProposals: [],
+    ledgerReconciliationFindings: [], investmentLedgerImportOutcomes: [],
 };
 
 const BACKTEST_CSV = [
@@ -265,12 +267,12 @@ try {
         { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ payload: WORKSPACE_PAYLOAD, expectedUpdatedAt: '2020-01-01T00:00:00.000Z' }) });
     assert.equal(workspaceStale.status, 409);
     // A schema-v14 payload is refused: the server only accepts the
-    // current version (v14 stored snapshots migrate to v15 on open,
+    // current version (v14 stored snapshots migrate to v16 on open,
     // covered by workspace-database.test.mjs).
     const workspaceV14 = await call(origin, 'api/v1/workspace',
         { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ payload: { ...WORKSPACE_PAYLOAD, schemaVersion: 14 }, expectedUpdatedAt: workspaceRead.body.updatedAt }) });
     assert.equal(workspaceV14.status, 400);
-    assert.equal((await call(origin, 'api/v1/workspace')).body.payload.schemaVersion, 15, 'the rejected v14 save must leave the v15 snapshot intact');
+    assert.equal((await call(origin, 'api/v1/workspace')).body.payload.schemaVersion, 16, 'the rejected v14 save must leave the v16 snapshot intact');
     assert.equal((await call(origin, 'api/v1/database/status')).status, 200);
     assert.equal((await call(origin, 'api/v1/database/status')).body.hasWorkspace, true);
     const integrity = await call(origin, 'api/v1/database/integrity');
@@ -349,7 +351,7 @@ try {
     assert.equal(afterRestart.status, 200);
     assert.deepEqual(afterRestart.body.record, FAMILY_RECORD);
 
-    process.stdout.write('PASS: HTTP journey — dashboard page, family-wealth, workspace v15 with ledger collections, database backup, backtesting backup/restore, operator auth, restart persistence.\n');
+    process.stdout.write('PASS: HTTP journey — dashboard page, family-wealth, workspace v16 with ledger and Mission 9 collections, database backup, backtesting backup/restore, operator auth, restart persistence.\n');
 } catch (error) {
     process.stderr.write('FAIL: HTTP journey — ' + (error instanceof Error ? error.stack : String(error)) + '\n');
     process.exitCode = 1;

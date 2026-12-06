@@ -42,7 +42,7 @@ describe('audit & backup refresh survives the server going away mid-refresh', ()
         globalThis.fetch = async (path) => {
             fetchCalls += 1;
             if (String(path).includes('/api/v1/database/status')) {
-                return { status: 200, ok: true, json: async () => ({ hasWorkspace: false, schemaVersion: 15, currency: 'INR' }) };
+                return { status: 200, ok: true, json: async () => ({ hasWorkspace: false, schemaVersion: 16, currency: 'INR' }) };
             }
             throw new TypeError('fetch failed');
         };

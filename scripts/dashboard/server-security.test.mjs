@@ -59,7 +59,7 @@ const children = [];
 
 function validWorkspacePayload() {
     return {
-        schemaVersion: 15, currency: 'INR', exportedAt: '2026-10-28T00:00:00.000Z',
+        schemaVersion: 16, currency: 'INR', exportedAt: '2026-10-28T00:00:00.000Z',
         records: [{ id: 'sec-record-1', name: 'Savings', category: 'Cash', type: 'asset', value: 1000 }],
         goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [],
         investmentAccounts: [], investmentInstruments: [], investmentTransactions: [],
@@ -70,7 +70,7 @@ function validWorkspacePayload() {
         investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [],
         investmentStatementEvidence: [], familyMembers: [], familyInstitutions: [],
         familyAccounts: [], familyManualHoldings: [], familyLiabilities: [],
-        ledgerImportTemplates: [], ledgerPendingReviewQueue: [], ledgerReconciliationHistory: []
+        ledgerImportTemplates: [], ledgerPendingReviewQueue: [], ledgerReconciliationHistory: [], investmentCorporateActions: [], accountLinks: [], ledgerCorrectionProposals: [], ledgerReconciliationFindings: [], investmentLedgerImportOutcomes: []
     };
 }
 
