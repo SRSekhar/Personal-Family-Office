@@ -113,3 +113,16 @@ jobs:
 
       - name: Verify historical dataset backup and restore in a real browser
         run: NODE_PATH=/tmp/pfo-playwright/node_modules PLAYWRIGHT_BROWSERS_PATH=/tmp/pfo-playwright-browsers node scripts/dashboard/backtesting-backup-browser-smoke.mjs
+
+      - name: Verify the product journey over HTTP (no browser required)
+        run: node scripts/dashboard/e2e-http-journey.mjs
+
+      - name: Verify the product journey in a real browser
+        run: NODE_PATH=/tmp/pfo-playwright/node_modules PLAYWRIGHT_BROWSERS_PATH=/tmp/pfo-playwright-browsers node scripts/dashboard/e2e-product-journey.mjs
+
+      - name: Upload product journey evidence on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: product-journey-evidence
+          path: /tmp/pfo-e2e-journey-*

@@ -94,7 +94,9 @@ const contentTypes = new Map([
 
 const securityHeaders = {
     'Cache-Control': 'no-store',
-    'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+    // The static import map in index.html is inline. Authorize only its exact
+    // SHA-256 content rather than weakening script-src with unsafe-inline.
+    'Content-Security-Policy': "default-src 'self'; script-src 'self' 'sha256-CVgZw6EK9/ZpRgQJlBP5qK0YKcYRn9Oo17GAyLVDIWo='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
     'Referrer-Policy': 'no-referrer',
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY'

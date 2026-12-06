@@ -173,9 +173,12 @@ const BACKTEST_METADATA = {
 
 let server;
 let browser;
+let page;
 let temporaryDirectory;
 let backtestWorkspace;
 let backtestOptions;
+let pageErrors = [];
+let pageDiagnostics = { consoleErrors: [], failedRequests: [] };
 
 /**
  * The safe managed restore, mirroring startDashboardServer: a backup
@@ -223,12 +226,30 @@ async function stopServer() {
 }
 
 function trackPageErrors(page) {
-    const pageErrors = [];
+    const errors = [];
     page.on('pageerror', (error) => {
         if (error.message.includes("document is sandboxed and lacks the 'allow-same-origin' flag")) return;
-        pageErrors.push(error.message);
+        errors.push(error.message);
     });
-    return pageErrors;
+    return errors;
+}
+
+// Browser-side diagnostics for failure evidence only: console errors and
+// failed requests are recorded, never asserted. On a journey failure the
+// catch block writes them (plus a screenshot and the DOM) into the
+// temporary directory, which CI uploads as product-journey-evidence.
+// A failed module load shows up in failedRequests; a module that
+// evaluates with an error shows up in consoleErrors or pageErrors.
+function trackPageDiagnostics(page) {
+    const consoleErrors = [];
+    const failedRequests = [];
+    page.on('console', (message) => {
+        if (message.type() === 'error') consoleErrors.push(message.text());
+    });
+    page.on('requestfailed', (request) => {
+        failedRequests.push(request.url() + ' :: ' + (request.failure()?.errorText ?? 'unknown failure'));
+    });
+    return { consoleErrors, failedRequests };
 }
 
 function assertNoPageErrors(pageErrors, step) {
@@ -254,11 +275,36 @@ try {
         restoreBacktestBackup: makeRestoreBacktestBackup(storageRoot, backupDirectory),
     };
 
+    // The server closes the workspace it was given when it stops
+    // (serve.mjs closes the injected backtestWorkspace on server
+    // close), so a restarted server must get a freshly opened workspace
+    // on the same catalog. Reusing the closed object makes every
+    // dataset call answer 500 — the background 500s from
+    // /api/v1/backtesting/datasets after the step-2 restart — and
+    // step 8's managed backup creation fails the same way. Re-opening
+    // re-attaches to the existing catalog; the imported dataset is
+    // still there (verified by a server-level reproduction).
+    function reopenBacktestWorkspace() {
+        backtestWorkspace = BacktestDatasetWorkspace.open({
+            env: {
+                PFO_BACKTEST_CATALOG_PATH: join(storageRoot, 'catalog', 'catalog.sqlite'),
+                PFO_BACKTEST_ARTIFACT_DIRECTORY: join(storageRoot, 'artifacts'),
+            },
+            repositoryRoot: process.cwd(),
+        });
+        backtestOptions = {
+            backtestWorkspace,
+            backtestBackupDirectory: backupDirectory,
+            restoreBacktestBackup: makeRestoreBacktestBackup(storageRoot, backupDirectory),
+        };
+    }
+
     let baseUrl = await startServer(databasePath, backtestOptions);
     browser = await chromium.launch({ headless: true });
     const context = await browser.newContext({ acceptDownloads: true });
-    const page = await context.newPage();
-    const pageErrors = trackPageErrors(page);
+    page = await context.newPage();
+    pageErrors = trackPageErrors(page);
+    pageDiagnostics = trackPageDiagnostics(page);
 
     // 1. Navigation: every product area renders.
     // Wait for the load event and then for rendered content, not networkidle:
@@ -322,6 +368,7 @@ try {
     await page.reload({ waitUntil: 'load' });
     await page.waitForFunction(() => globalThis.document.querySelector('#family-members-list')?.textContent.includes('E2E Self'));
     await stopServer();
+    reopenBacktestWorkspace();
     baseUrl = await startServer(databasePath, backtestOptions);
     await page.goto(baseUrl + '#family-setup', { waitUntil: 'load' });
     await page.waitForFunction(() => globalThis.document.querySelector('#family-members-list')?.textContent.includes('E2E Self'),
@@ -340,9 +387,9 @@ try {
         if (!response.ok) return null;
         return response.json();
     }, baseUrl);
-    assert.ok(familyRecord, 'family record must be readable after setup');
-    const savingsAccount = familyRecord.accounts.find((account) => account.name === 'E2E Savings');
-    const amcAccount = familyRecord.accounts.find((account) => account.name === 'E2E AMC');
+    assert.ok(familyRecord?.record, 'family record payload must be readable after setup');
+    const savingsAccount = familyRecord.record.accounts.find((account) => account.name === 'E2E Savings');
+    const amcAccount = familyRecord.record.accounts.find((account) => account.name === 'E2E AMC');
     assert.ok(savingsAccount, 'family record must contain the E2E Savings account');
     assert.ok(amcAccount, 'family record must contain the E2E AMC account');
     const savingsId = savingsAccount.id;
@@ -516,14 +563,55 @@ try {
     await page.waitForFunction(
         () => /WORKSPACE/.test(globalThis.document.querySelector('#workspace-label')?.textContent ?? ''),
     );
+    if (!(await page.locator('#workspace-label').innerText()).includes('PRIVATE')) {
+        await page.locator('#switch-private-button').click();
+        await page.waitForFunction(
+            () => globalThis.document.querySelector('#workspace-label')?.textContent.includes('PRIVATE WORKSPACE'),
+        );
+    }
+    assert.match(await page.locator('#workspace-label').innerText(), /PRIVATE WORKSPACE/,
+        'portfolio snapshot must be built in the private workspace');
     await page.locator('#investment-portfolio-snapshot-as-of').fill('2026-11-30');
-    await page.locator('#investment-portfolio-snapshot-build').click();
+    // 5B diagnostics (Mission 8.1, PR #510 step-28 failure): the snapshot
+    // wait used to time out after 30 s with no surfaced error. Log the
+    // button state before clicking so the last line identifies the hanging
+    // call, and probe that the button is enabled first: if this probe
+    // times out, the defect is the disabled button (workspace/render
+    // path); if it passes and the snapshot wait then times out, the
+    // defect is the click handler or the build start.
+    process.stderr.write('5B snapshot: label=' + JSON.stringify(await page.locator('#workspace-label').innerText()) + '\n');
+    process.stderr.write('5B snapshot: build button disabled=' + String(await page.locator('#investment-portfolio-snapshot-build').isDisabled()) + '\n');
     await page.waitForFunction(
-        (expected) => globalThis.document.querySelector('#investment-portfolio-snapshot-net-worth')?.textContent.includes(expected),
-        EXPECTED_SNAPSHOT_NET_WORTH,
+        () => !globalThis.document.querySelector('#investment-portfolio-snapshot-build').disabled,
+        null,
+        { timeout: 10000 },
+    );
+    process.stderr.write('5B snapshot: build button enabled; clicking\n');
+    await page.locator('#investment-portfolio-snapshot-build').click();
+    process.stderr.write('5B snapshot: clicked; waiting for result or error\n');
+    await page.waitForFunction(() => {
+        const result = globalThis.document.querySelector('#investment-portfolio-snapshot-net-worth');
+        const error = globalThis.document.querySelector('#investment-portfolio-snapshot-error');
+        return result?.textContent.includes('Verified net worth:')
+            || (error && !error.hidden && error.textContent.trim().length > 0);
+    });
+    process.stderr.write('5B snapshot: wait resolved\n');
+    const snapshotError = await page.locator('#investment-portfolio-snapshot-error').textContent();
+    const snapshotNetWorth = await page.locator('#investment-portfolio-snapshot-net-worth').textContent();
+    assert.ok(
+        snapshotNetWorth.includes(EXPECTED_SNAPSHOT_NET_WORTH),
+        snapshotError?.trim() || `Expected verified net worth ${EXPECTED_SNAPSHOT_NET_WORTH}, received: ${snapshotNetWorth}`,
     );
     assert.match(await page.locator('#investment-portfolio-snapshot-source').innerText(), /server family record/);
     assert.match(await page.locator('#investment-portfolio-snapshot-excluded-rows').innerText(), /E2E test flat/);
+    // Regression: allocation weights are fractions (0.3098), and
+    // formatPercent expects a fraction (and rounds to one decimal, so
+    // 0.3098 renders as 31%). The cash row must show 31%, not 3,098%
+    // (the workspace used to pass weight * 100).
+    const allocationText = await page.locator('#investment-portfolio-snapshot-allocations').innerText();
+    assert.match(allocationText, /31%/, 'the allocation table must show the cash weight as 31%');
+    assert.doesNotMatch(allocationText, /3,098%|4,313\.7%|2,588\.2%|6,902%|10,000%/,
+        'allocation weights must not render 100x too large');
     assertNoPageErrors(pageErrors, 'portfolio snapshot');
 
     // 5C. Account connections: fixture data only — no live
@@ -541,11 +629,30 @@ try {
             familyAccountId: savingsId, providerAccountId: 'E2E-ACC-1',
             displayName: 'E2E Kite brokerage', kind: 'broker', currency: 'INR',
             state: 'disconnected', note: 'Synthetic fixture connection',
+            // A connection record must carry createdAt/updatedAt: the
+            // import validator requires both (as does @pfo/accounts).
+            // Omitting them made the import throw, the status never
+            // changed, and the wait below timed out after 30 s.
+            createdAt: '2026-12-01T00:00:00.000Z',
+            updatedAt: '2026-12-01T00:00:00.000Z',
         }],
     });
     await page.locator('#account-connections-json').fill(connections);
     await page.locator('#account-connections-import-form button[type="submit"]').click();
-    await page.waitForFunction(() => globalThis.document.querySelector('#account-connections-status')?.textContent.includes('1 new account connection(s) recorded.'));
+    // Fail fast with the real import error instead of a 30 s opaque
+    // timeout: import failures are reported in #account-connections-error,
+    // not the status element (same pattern as the 5B snapshot wait).
+    await page.waitForFunction(() => {
+        const status = globalThis.document.querySelector('#account-connections-status');
+        const error = globalThis.document.querySelector('#account-connections-error');
+        return status?.textContent.includes('1 new account connection(s) recorded.')
+            || (error && !error.hidden && error.textContent.trim().length > 0);
+    });
+    const connectionsError = await page.locator('#account-connections-error').textContent();
+    assert.ok(
+        (await page.locator('#account-connections-status').textContent()).includes('1 new account connection(s) recorded.'),
+        connectionsError?.trim() || 'Expected 1 new account connection(s) recorded.',
+    );
     await page.locator('#account-connections-rows tr', { hasText: 'e2e-kite' }).locator('button', { hasText: '→ connecting' }).click();
     await page.waitForFunction(() => globalThis.document.querySelector('#account-connections-status')?.textContent.includes('Connection "e2e-kite" is now connecting.'));
     await page.locator('#account-connections-rows tr', { hasText: 'e2e-kite' }).locator('button', { hasText: '→ connected' }).click();
@@ -661,6 +768,7 @@ try {
 
     // 9. Login/logout with the operator-token gate enabled.
     await stopServer();
+    reopenBacktestWorkspace();
     baseUrl = await startServer(databasePath, {
         ...backtestOptions,
         operatorAuth: { enabled: true, token: OPERATOR_TOKEN },
@@ -695,6 +803,34 @@ try {
     process.stdout.write('PASS: product journey — navigation, family setup, ledger seeding, asset entry, import, template → pending → approve → commit, portfolio, snapshot, account connections, reconcile → history, FIRE, reports, backup/restore, login/logout.\n');
 } catch (error) {
     process.stderr.write('FAIL: product journey — ' + (error instanceof Error ? error.stack : String(error)) + '\n');
+    // Capture browser-side failure evidence into the temporary directory
+    // (uploaded by CI as product-journey-evidence): a screenshot, the
+    // DOM, and the collected page/console/request diagnostics. Each
+    // capture is best effort and must not mask the original failure.
+    if (temporaryDirectory && page) {
+        try {
+            await page.screenshot({ path: join(temporaryDirectory, 'failure.png'), fullPage: true });
+            process.stderr.write('Failure screenshot kept at ' + join(temporaryDirectory, 'failure.png') + '\n');
+        } catch (captureError) {
+            process.stderr.write('Could not capture failure screenshot: ' + captureError.message + '\n');
+        }
+        try {
+            await writeFile(join(temporaryDirectory, 'failure.html'), await page.content());
+            process.stderr.write('Failure DOM kept at ' + join(temporaryDirectory, 'failure.html') + '\n');
+        } catch (captureError) {
+            process.stderr.write('Could not capture failure DOM: ' + captureError.message + '\n');
+        }
+        try {
+            await writeFile(join(temporaryDirectory, 'failure-diagnostics.json'), JSON.stringify({
+                pageErrors,
+                consoleErrors: pageDiagnostics.consoleErrors,
+                failedRequests: pageDiagnostics.failedRequests,
+            }, null, 2));
+            process.stderr.write('Failure diagnostics kept at ' + join(temporaryDirectory, 'failure-diagnostics.json') + '\n');
+        } catch (captureError) {
+            process.stderr.write('Could not capture failure diagnostics: ' + captureError.message + '\n');
+        }
+    }
     process.exitCode = 1;
 } finally {
     try { await browser?.close(); } catch { /* already closed */ }

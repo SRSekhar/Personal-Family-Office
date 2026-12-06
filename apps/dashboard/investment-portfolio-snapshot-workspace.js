@@ -175,7 +175,7 @@ function renderAllocation(title, allocation, unavailableReason) {
         const valueCell = document.createElement('td');
         valueCell.textContent = formatInrPaise(row.valueMinorUnits);
         const weightCell = document.createElement('td');
-        weightCell.textContent = formatPercent(row.weight * 100);
+        weightCell.textContent = formatPercent(row.weight);
         tr.append(labelCell, valueCell, weightCell);
         table.append(tr);
     }

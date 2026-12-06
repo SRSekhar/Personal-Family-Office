@@ -604,6 +604,52 @@ describe('explicit local backtesting dataset API', () => {
   expect(await response.json()).toMatchObject({dataset:{id:'fixture',version:1}});
   expect(calls).toEqual([{csv:"#PFO-BACKTEST-DATASET,1,OHLCV\\nstartAt,endAt,open,high,low,close,volume,availableAt,recordedAt,providerInstrumentId\\n2026-01-01T00:00:00.000Z,2026-01-01T10:00:00.000Z,100,105,99,103,1000,,2026-01-02T00:00:00.000Z,",metadata}]);
  });
+ it('lists datasets again after a server restart only with a freshly re-opened workspace', async () => {
+  // Regression (Mission 8.1, PR #510 step 28): the server closes the
+  // injected workspace on server close, so a restarted server that
+  // reuses the same workspace object answers 500 for every dataset
+  // call — the background 500s from /api/v1/backtesting/datasets
+  // after the browser journey's step-2 restart, which also broke
+  // step 8's managed backup creation. The journey must re-open the
+  // workspace before the next start; re-opening re-attaches to the
+  // same catalog. (Fetches send Connection: close so the mid-test
+  // server closes do not wait out keep-alive sockets.)
+  const root = await createRoot();
+  const storageRoot = await mkdtemp(join(tmpdir(), 'pfo-workspace-restart-'));
+  temporaryDirectories.push(storageRoot);
+  const workspaceEnv = {
+    PFO_BACKTEST_CATALOG_PATH: join(storageRoot, 'catalog', 'catalog.sqlite'),
+    PFO_BACKTEST_ARTIFACT_DIRECTORY: join(storageRoot, 'artifacts'),
+  };
+  let workspace = BacktestDatasetWorkspace.open({
+    env: workspaceEnv,
+    repositoryRoot: process.cwd(),
+  });
+  const closeServer = (server) => new Promise((resolve, reject) => {
+    server.close((error) => (error ? reject(error) : resolve()));
+  });
+  const datasets = async (origin) => fetch(`${origin}/api/v1/backtesting/datasets`, { headers: { Connection: 'close' } });
+  try {
+    await workspace.importCsv(Buffer.from(BACKUP_ROUNDTRIP_CSV, 'utf8'), BACKUP_ROUNDTRIP_METADATA);
+    const origin = await startServer(root, { backtestWorkspace: workspace });
+    expect((await (await datasets(origin)).json()).datasets).toHaveLength(1);
+    // The stopped server closes the injected workspace: a restarted
+    // server reusing it answers 500.
+    await closeServer(servers.pop());
+    const staleOrigin = await startServer(root, { backtestWorkspace: workspace });
+    expect((await datasets(staleOrigin)).status).toBe(500);
+    await closeServer(servers.pop());
+    // A freshly re-opened workspace on the same catalog lists again.
+    workspace = BacktestDatasetWorkspace.open({
+      env: workspaceEnv,
+      repositoryRoot: process.cwd(),
+    });
+    const freshOrigin = await startServer(root, { backtestWorkspace: workspace });
+    expect((await (await datasets(freshOrigin)).json()).datasets).toHaveLength(1);
+  } finally {
+    workspace.close();
+  }
+ });
  it('rejects cross-origin and malformed base64 uploads', async () => {
   const workspace={listDatasets:()=>[],checkIntegrity:async()=>({ok:true}),importCsv:async()=>{throw new Error('must not run');},close:()=>{}};
   const origin=await startServer(await createRoot(),{backtestWorkspace:workspace});
