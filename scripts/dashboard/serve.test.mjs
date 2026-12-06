@@ -650,6 +650,76 @@ describe('explicit local backtesting dataset API', () => {
     workspace.close();
   }
  });
+ it('answers every page-load endpoint after a restart with a request in flight when the server stops', async () => {
+  // Regression (Mission 8.1, main CI run 47626602557 step 28): the browser
+  // journey's step-2 restart stops the server while the live page still
+  // has background requests in flight (the audit view refreshes on every
+  // page load). A request issued as the server stops must settle — it
+  // either completes or is refused — and the restarted server (freshly
+  // re-opened workspace, same database) must answer every endpoint the
+  // page loads with its expected status: 200 for status/integrity/
+  // backups/datasets, 404 for family-wealth with no record yet, and 503
+  // for runs, which is the configured answer when no run workspace is
+  // injected (not a readiness gap). The page-side fix (audit-backup.js)
+  // is what turns a refused request into degraded UI instead of an
+  // unhandled "Failed to fetch" page error; this test pins the server
+  // half of the restart: no hang, no crash, fully ready after restart.
+  // (Fetches send Connection: close so the mid-test server closes do not
+  // wait out keep-alive sockets.)
+  const root = await createRoot();
+  const storageRoot = await mkdtemp(join(tmpdir(), 'pfo-restart-readiness-'));
+  temporaryDirectories.push(storageRoot);
+  const workspaceEnv = {
+    PFO_BACKTEST_CATALOG_PATH: join(storageRoot, 'catalog', 'catalog.sqlite'),
+    PFO_BACKTEST_ARTIFACT_DIRECTORY: join(storageRoot, 'artifacts'),
+  };
+  let workspace = BacktestDatasetWorkspace.open({
+    env: workspaceEnv,
+    repositoryRoot: process.cwd(),
+  });
+  const closeServer = (server) => new Promise((resolve, reject) => {
+    server.close((error) => (error ? reject(error) : resolve()));
+  });
+  const call = async (origin, path) => {
+    const response = await fetch(`${origin}${path}`, { headers: { Connection: 'close' } });
+    return { status: response.status, body: await response.json().catch(() => ({})) };
+  };
+  try {
+    await workspace.importCsv(Buffer.from(BACKUP_ROUNDTRIP_CSV, 'utf8'), BACKUP_ROUNDTRIP_METADATA);
+    const databasePath = join(storageRoot, 'pfo-os.sqlite');
+    const options = {
+      databasePath,
+      backtestWorkspace: workspace,
+      backtestBackupDirectory: join(storageRoot, 'managed-backups'),
+    };
+    const origin = await startServer(root, options);
+    // A request in flight as the server stops settles instead of hanging.
+    const attempt = fetch(`${origin}/api/v1/backtesting/backups`, { headers: { Connection: 'close' } })
+        .then((response) => String(response.status))
+        .catch((error) => error.cause?.code ?? 'rejected');
+    const [settled] = await Promise.all([attempt, closeServer(servers.pop())]);
+    expect(['200', 'ECONNREFUSED']).toContain(settled);
+    // Re-open the workspace (the stopped server closed it) and restart
+    // on the same database, exactly as the journey does.
+    workspace = BacktestDatasetWorkspace.open({
+      env: workspaceEnv,
+      repositoryRoot: process.cwd(),
+    });
+    const restarted = await startServer(root, { ...options, backtestWorkspace: workspace });
+    expect((await call(restarted, '/api/v1/database/status')).status).toBe(200);
+    expect((await call(restarted, '/api/v1/database/integrity')).status).toBe(200);
+    expect((await call(restarted, '/api/v1/backtesting/backups')).status).toBe(200);
+    const datasets = await call(restarted, '/api/v1/backtesting/datasets');
+    expect(datasets.status).toBe(200);
+    expect(datasets.body.datasets).toHaveLength(1);
+    expect((await call(restarted, '/api/v1/family-wealth')).status).toBe(404);
+    const runs = await call(restarted, '/api/v1/backtesting/runs');
+    expect(runs.status).toBe(503);
+    expect(runs.body.error).toBe('Run history is not configured for this server instance.');
+  } finally {
+    workspace.close();
+  }
+ });
  it('rejects cross-origin and malformed base64 uploads', async () => {
   const workspace={listDatasets:()=>[],checkIntegrity:async()=>({ok:true}),importCsv:async()=>{throw new Error('must not run');},close:()=>{}};
   const origin=await startServer(await createRoot(),{backtestWorkspace:workspace});

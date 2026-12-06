@@ -32,6 +32,21 @@ async function fetchJson(path, options) {
     return { status: response.status, ok: response.ok, body };
 }
 
+// fetchJson that never rejects on a network failure: a background refresh
+// (or a button click) while the server is unreachable must degrade to the
+// same "unavailable" UI as an HTTP failure, never an unhandled rejection.
+// An unhandled "Failed to fetch" is a page error and fails the browser
+// journey's assertNoPageErrors — main CI run 47626602557 failed at step 2
+// (line 378) because refreshStatus() awaited the integrity/backups fetches
+// unguarded while the journey stopped the server mid-refresh.
+async function fetchJsonWithNetworkFallback(path, options) {
+    try {
+        return await fetchJson(path, options);
+    } catch {
+        return { status: 0, ok: false, body: { error: 'The local server could not be reached. Start the dashboard server and refresh.' } };
+    }
+}
+
 function countStoredArray(key) {
     try {
         const raw = localStorage.getItem(key);
@@ -68,13 +83,13 @@ async function refreshStatus() {
         ? 'Saved · schema v' + info.schemaVersion + ' · ' + info.currency
             + (info.updatedAt ? ' · updated ' + String(info.updatedAt).slice(0, 10) : '')
         : 'No workspace saved to the local database yet.');
-    const integrity = await fetchJson('/api/v1/database/integrity');
+    const integrity = await fetchJsonWithNetworkFallback('/api/v1/database/integrity');
     setText('#audit-backup-integrity', integrity.ok && integrity.body.ok
         ? 'OK — SQLite quick check passed.'
         : 'Check failed — do not restore from an unverified copy; export a workspace backup first.');
     if (status) status.textContent = info.hasWorkspace ? 'Workspace saved' : 'No workspace yet';
 
-    const backups = await fetchJson('/api/v1/backtesting/backups');
+    const backups = await fetchJsonWithNetworkFallback('/api/v1/backtesting/backups');
     const list = $('#audit-backup-list');
     const empty = $('#audit-backup-empty');
     if (list) {
@@ -106,7 +121,7 @@ async function refreshStatus() {
                     }
                     restore.disabled = true;
                     restore.textContent = 'Restoring…';
-                    const result = await fetchJson('/api/v1/backtesting/restore', {
+                    const result = await fetchJsonWithNetworkFallback('/api/v1/backtesting/restore', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ backupId: backup.id }),
@@ -137,7 +152,7 @@ const workspaceBackupButton = $('#audit-backup-workspace-button');
 if (workspaceBackupButton) {
     workspaceBackupButton.addEventListener('click', async () => {
         workspaceBackupButton.disabled = true;
-        const result = await fetchJson('/api/v1/database/backup', { method: 'POST' });
+        const result = await fetchJsonWithNetworkFallback('/api/v1/database/backup', { method: 'POST' });
         workspaceBackupButton.disabled = false;
         if (!result.ok) {
             showError(result.body.error ?? 'A verified online backup could not be created.');
@@ -152,7 +167,7 @@ const backtestingBackupButton = $('#audit-backup-backtesting-button');
 if (backtestingBackupButton) {
     backtestingBackupButton.addEventListener('click', async () => {
         backtestingBackupButton.disabled = true;
-        const result = await fetchJson('/api/v1/backtesting/backup', { method: 'POST' });
+        const result = await fetchJsonWithNetworkFallback('/api/v1/backtesting/backup', { method: 'POST' });
         backtestingBackupButton.disabled = false;
         if (!result.ok) {
             showError(result.body.error ?? 'A backtesting backup could not be created.');
