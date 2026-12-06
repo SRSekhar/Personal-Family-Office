@@ -12,6 +12,7 @@ import { validateFamilyRegistryCollections } from './family-registry.js';
 import { validateLedgerImportTemplates } from './ledger-import-templates.js';
 import { validateLedgerPendingReviewQueue } from './ledger-pending-review.js';
 import { validateLedgerReconciliationHistory } from './ledger-reconciliation-history.js';
+import { validateInvestmentCorporateActions } from './investment-corporate-actions.js';
 import { validateLedgerCorrectionProposalLogData } from './ledger-correction-proposals.js';
 import { validateLedgerReconciliationFindingsLogData } from './ledger-reconciliation-findings-log.js';
 import { initializeInvestmentDrawdownCalendarWorkspace } from './investment-drawdown-calendar-workspace.js';
@@ -1148,6 +1149,33 @@ function persistLedgerReconciliationHistory(collections) {
     return validated;
 }
 
+// Mission 9 (C1): corporate-action evidence reader/writer, mirroring
+// the pending-review queue. The workspace module owns the UI; these
+// functions wire the collection into export, database save and
+// restore, so a backup round-trip preserves the evidence exactly.
+function readInvestmentCorporateActions() {
+    try {
+        const raw = localStorage.getItem(INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY);
+        const records = raw === null ? [] : JSON.parse(raw);
+        const validated = validateInvestmentCorporateActions({ investmentCorporateActions: records });
+        ledgerCollectionsStorageHealthy = true;
+        return validated;
+    } catch (error) {
+        ledgerCollectionsStorageHealthy = false;
+        showToast(error instanceof Error ? 'Corporate-action evidence could not be validated and was left untouched: ' + error.message : 'Corporate-action evidence could not be validated. Existing storage was left untouched.');
+        return { investmentCorporateActions: [] };
+    }
+}
+
+function persistInvestmentCorporateActions(collections) {
+    const validated = validateInvestmentCorporateActions(collections);
+    if (!persistJson(localStorage, INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY, validated.investmentCorporateActions)) {
+        throw new Error('Could not save corporate-action evidence to browser storage.');
+    }
+    ledgerCollectionsStorageHealthy = true;
+    return validated;
+}
+
 /** Hydrate absent ledger mirrors from the server. Only runs when all three mirrors are absent; a failed hydration pauses export and database save. */
 async function hydrateLedgerCollectionsFromDatabase() {
     if (workspace !== 'private' || !isPrivateWorkspaceAllowed(window.location.hostname)) return;
@@ -1998,13 +2026,14 @@ function exportData() {
             payload.ledgerPendingReviewQueue = [];
             payload.ledgerReconciliationHistory = [];
             // Mission 9 (S1): the five v16 collections have no dashboard
-            // readers yet — C owns the corporate-action reader, D the link
-            // reader, E the correction-proposal / findings-log / outcome
-            // readers (the two logs live in localStorage as log objects, and
-            // their readers map them onto the v16 payload arrays). Until
-            // those land, the v16 export carries the five collections empty
-            // so the backup contract is honoured and nothing is silently
-            // dropped.
+            // readers yet — D owns the link reader, E the
+            // correction-proposal / findings-log / outcome readers (the
+            // two logs live in localStorage as log objects, and their
+            // readers map them onto the v16 payload arrays). C1 wired
+            // the corporate-action reader below. Until the remaining
+            // readers land, the v16 export carries those collections
+            // empty so the backup contract is honoured and nothing is
+            // silently dropped.
             payload.investmentCorporateActions = [];
             payload.accountLinks = [];
             payload.ledgerCorrectionProposals = [];
@@ -2014,6 +2043,7 @@ function exportData() {
             Object.assign(payload, readLedgerImportTemplates());
             Object.assign(payload, readLedgerPendingReviewQueue());
             Object.assign(payload, readLedgerReconciliationHistory());
+            Object.assign(payload, readInvestmentCorporateActions());
             if (!ledgerCollectionsStorageHealthy) throw new Error('Ledger import templates, pending-review queue or reconciliation history storage could not be validated.');
         } catch (error) {
             showToast(error instanceof Error ? 'Full workspace export paused: ' + error.message : 'Full workspace data could not be validated; nothing was exported.');
@@ -2418,6 +2448,7 @@ function buildDatabaseWorkspacePayload() {
     const ledgerImportTemplates = readLedgerImportTemplates();
     const ledgerPendingReviewQueue = readLedgerPendingReviewQueue();
     const ledgerReconciliationHistory = readLedgerReconciliationHistory();
+    const investmentCorporateActions = readInvestmentCorporateActions();
     if (!ledgerCollectionsStorageHealthy) throw new Error('Ledger collections validation failed; database save is paused.');
     const payload = {
         schemaVersion: 16,
@@ -2441,10 +2472,10 @@ function buildDatabaseWorkspacePayload() {
         ...ledgerImportTemplates,
         ...ledgerPendingReviewQueue,
         ...ledgerReconciliationHistory,
-        // Mission 9 (S1): the five v16 collections have no dashboard readers
-        // yet (see exportData); the database save carries them empty until
-        // C/D/E wire their readers.
-        investmentCorporateActions: [],
+        ...investmentCorporateActions,
+        // Mission 9 (S1): the remaining four v16 collections have no
+        // dashboard readers yet (see exportData); the database save
+        // carries them empty until D/E wire their readers.
         accountLinks: [],
         ledgerCorrectionProposals: [],
         ledgerReconciliationFindings: [],
@@ -3109,6 +3140,7 @@ function importData(file, options = {}) {
                     if (backup.includesLedgerImportTemplates) persistLedgerImportTemplates(backup);
                     if (backup.includesLedgerPendingReviewQueue) persistLedgerPendingReviewQueue(backup);
                     if (backup.includesLedgerReconciliationHistory) persistLedgerReconciliationHistory(backup);
+                    if (backup.includesInvestmentCorporateActions) persistInvestmentCorporateActions(backup);
                 } catch (error) {
                     const restored = previousValues.map(([key, value]) => restoreStorageValue(key, value)).every(Boolean);
                     if (!restored) {
@@ -3151,6 +3183,7 @@ function importData(file, options = {}) {
                 if (backup.includesLedgerImportTemplates) ledgerCollectionsStorageHealthy = true;
                 if (backup.includesLedgerPendingReviewQueue) ledgerCollectionsStorageHealthy = true;
                 if (backup.includesLedgerReconciliationHistory) ledgerCollectionsStorageHealthy = true;
+                if (backup.includesInvestmentCorporateActions) ledgerCollectionsStorageHealthy = true;
                 renderSavedGoals();
                 showGoalMessage();
                 render();

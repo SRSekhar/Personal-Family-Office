@@ -53,7 +53,16 @@ import {
 } from './investment-exposure.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 
-const PAISA_TOLERANCE = 0.01;
+/**
+ * Governing conversion tolerance, in paise (Mission 9, S5): the same
+ * 1e-6 paise the analytics package applies (`PortfolioSnapshot.ts:215`,
+ * the simulation and paper-portfolio `toMinorUnits`,
+ * `InvestmentLedger.cashTotal`, `accounts/contracts.ts`). A value
+ * further than this from a whole paise is not representable and
+ * fails closed, never rounded. (Was 0.01: a bug — the old comment
+ * claimed to match analytics and did not.)
+ */
+const PAISA_TOLERANCE = 1e-6;
 
 /**
  * @param {object} data
@@ -496,7 +505,7 @@ export function buildPortfolioSnapshotInput(data, taxonomy, models) {
 
 /**
  * Rupees (major units) → integer paise (minor units). A value more
- * than 0.01 paise from a whole paise fails rather than being silently
+ * than 1e-6 paise from a whole paise fails rather than being silently
  * rounded — the same tolerance the analytics package applies when it
  * derives money from lot prices.
  */
@@ -508,7 +517,7 @@ export function rupeesToPaise(amount, label) {
     const rounded = Math.round(paise);
     if (Math.abs(paise - rounded) > PAISA_TOLERANCE) {
         throw new RangeError(
-            `${label ?? 'Amount'} is ${String(amount)} rupees, which is not a whole number of paise within 0.01 paise.`,
+            `${label ?? 'Amount'} is ${String(amount)} rupees, which is not a whole number of paise within 1e-6 paise.`,
         );
     }
     return rounded;

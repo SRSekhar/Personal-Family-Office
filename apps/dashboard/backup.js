@@ -14,6 +14,7 @@ import { validateInvestmentStatementEvidence } from './investment-statement-reco
 import { validateFamilyRegistryCollections } from './family-registry.js';
 import { validateLedgerImportTemplates } from './ledger-import-templates.js';
 import { validateLedgerPendingReviewQueue } from './ledger-pending-review.js';
+import { validateInvestmentCorporateActions } from './investment-corporate-actions.js';
 import { validateLedgerReconciliationHistory } from './ledger-reconciliation-history.js';
 
 export function validateBackupPayload(payload, expectedCurrency) {
@@ -82,8 +83,14 @@ export function validateBackupPayload(payload, expectedCurrency) {
     // array-ness only here. The per-record validators land with the owning
     // workstream's first PR (C1 corporate actions, D1 links, E the three
     // ledger collections), each as an additive wiring reviewed by G.
+    // C1 (Mission 9): corporate-action records are validated per record
+    // below; the other four collections remain array-only until their
+    // owning workstream lands its validator.
+    const corporateActions = payload.schemaVersion === 16
+        ? validateInvestmentCorporateActions(payload)
+        : null;
     const v16Collections = payload.schemaVersion === 16 ? {
-        investmentCorporateActions: payload.investmentCorporateActions,
+        ...(corporateActions ?? {}),
         accountLinks: payload.accountLinks,
         ledgerCorrectionProposals: payload.ledgerCorrectionProposals,
         ledgerReconciliationFindings: payload.ledgerReconciliationFindings,

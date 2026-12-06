@@ -867,7 +867,7 @@ describe('investment data consistency end to end', () => {
         expect(report.findingCount).toBe(0);
     });
 
-    it('fails closed on a sub-paise cost basis from an odd-price split, and accepts the same split with no sale', () => {
+    it('fails closed at the action site on a sub-paise cost basis from an odd-price split', () => {
         const h = household();
         const actions: readonly InvestmentCorporateAction[] = [
             {
@@ -880,47 +880,39 @@ describe('investment data consistency end to end', () => {
         ];
         const buy = tx('tx-o1', 'a3', 'RELIANCE', InvestmentTransactionType.Purchase, '2026-01-05T00:00:00.000Z', -1000.5, 10, 100.05);
         const sell = tx('tx-o2', 'a3', 'RELIANCE', InvestmentTransactionType.Sale, '2026-03-01T00:00:00.000Z', 180, 3, 60);
-        const positions = analyzeInvestmentLedger({
+        // 10 @ ₹100.05 → 20 @ ₹50.025: the restated unit cost is not a
+        // whole number of paise, so the split is refused at the action
+        // site (Mission 9, S5) — naming the instrument and exposing
+        // the residual — instead of failing the whole snapshot later.
+        // The refusal does not depend on a later sale: with no sale
+        // the same split is refused the same way, because the
+        // restated lots themselves are not representable.
+        const base = {
             accounts: h.accounts,
             instruments: h.instruments,
-            transactions: [buy, sell],
             valuations: [valuation('RELIANCE', 60)],
             corporateActions: actions,
             asOfDate: AS_OF,
-        });
-        // 10 @ ₹100.05 → 20 @ ₹50.025; sell 3 @ ₹60: FIFO cost
-        // 3 × ₹50.025 = ₹150.075, realised ₹29.925; remaining 17 units cost
-        // 17 × ₹50.025 = ₹850.425 — 85,042.5 paise, not a whole paise.
-        expect(positions[0]?.quantity).toBe(17);
-        expect(positions[0]?.costBasis.amount).toBeCloseTo(850.425, 9);
-        expect(positions[0]?.realizedGain.amount).toBeCloseTo(29.925, 9);
+        };
+        expect(() => analyzeInvestmentLedger({ ...base, transactions: [buy, sell] })).toThrow(
+            /instrument "RELIANCE"/,
+        );
+        expect(() => analyzeInvestmentLedger({ ...base, transactions: [buy, sell] })).toThrow(
+            /residual of .* paise/,
+        );
+        expect(() => analyzeInvestmentLedger({ ...base, transactions: [buy] })).toThrow(
+            /residual of .* paise/,
+        );
 
-        expect(() =>
-            buildPortfolioSnapshot({
-                currency: Currency.INR,
-                asOf: AS_OF,
-                members: h.members,
-                institutions: h.institutions,
-                accounts: h.familyAccounts,
-                instruments: h.snapshotInstruments,
-                positions,
-                manualHoldings: [],
-                cash: [{ accountId: 'a3', cashMinorUnits: 0 }],
-                transactions: [buy, sell],
-            }),
-        ).toThrow(/not a whole number of paise/);
-
-        // With no sale the split preserves the total cost exactly
-        // (20 × ₹50.025 = ₹1,000.50), so the snapshot builds.
-        const noSale = analyzeInvestmentLedger({
-            accounts: h.accounts,
-            instruments: h.instruments,
-            transactions: [buy],
-            valuations: [valuation('RELIANCE', 60)],
-            corporateActions: actions,
-            asOfDate: AS_OF,
+        // A split whose restated unit cost is whole paise still
+        // applies, and the snapshot builds from the restated lots.
+        const cleanBuy = tx('tx-c1', 'a3', 'RELIANCE', InvestmentTransactionType.Purchase, '2026-01-05T00:00:00.000Z', -1000, 10, 100);
+        const cleanPositions = analyzeInvestmentLedger({
+            ...base,
+            transactions: [cleanBuy],
         });
-        expect(noSale[0]?.costBasis.amount).toBe(1000.5);
+        expect(cleanPositions[0]?.quantity).toBe(20);
+        expect(cleanPositions[0]?.costBasis.amount).toBe(1000);
         const snapshot = buildPortfolioSnapshot({
             currency: Currency.INR,
             asOf: AS_OF,
@@ -928,13 +920,13 @@ describe('investment data consistency end to end', () => {
             institutions: h.institutions,
             accounts: h.familyAccounts,
             instruments: h.snapshotInstruments,
-            positions: noSale,
+            positions: cleanPositions,
             manualHoldings: [],
             cash: [{ accountId: 'a3', cashMinorUnits: 0 }],
-            transactions: [buy],
+            transactions: [cleanBuy],
         });
         validatePortfolioSnapshot(snapshot);
-        expect(snapshot.familyWealth.performance.costBasisMinorUnits).toBe(100050);
+        expect(snapshot.familyWealth.performance.costBasisMinorUnits).toBe(100000);
         expect(snapshot.familyWealth.family.holdingsVerifiedValue.value).toBe(120000);
     });
 });

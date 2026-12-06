@@ -1,0 +1,906 @@
+/**
+ * Stored corporate-action evidence (Mission 9, workstream C).
+ *
+ * ONE stored record type, unified on the backtesting
+ * `CorporateActionEvidence` contract
+ * (`packages/backtesting/src/contracts.ts:112-178`): one record is one
+ * piece of evidence about one corporate action, never an adjustment
+ * applied to a price. The action itself is identified by `eventId`:
+ * a retroactive correction is a further record with the same
+ * `eventId` and a later `recordedAt`; the earlier record is
+ * preserved, never rewritten.
+ *
+ * The ledger adopts the backtesting rules wholesale:
+ * - `availableAt` is REQUIRED — evidence without a knowability time
+ *   cannot be placed point-in-time, so it is rejected, never
+ *   inferred. `availableAt <= recordedAt`.
+ * - Per-type numerics: a split requires `factor` (finite, positive,
+ *   not 1); a dividend requires `amountPerShareMinorUnits` (integer
+ *   paise); any other numeric field for any type is rejected.
+ *   `rights` / `merger` / `spin-off` / `delisting` carry no numeric
+ *   field and no policy may "apply" them — they fail closed
+ *   (CORP-006). `bonus` is NOT a stored type in v1: it exists only
+ *   in the ledger projection input and is unknown to backtesting, so
+ *   no stored bonus record may be created until an owner decision
+ *   adds the type.
+ * - `validationStatus` is stored, not recomputed-only. `pending` is
+ *   the initial state for an imported candidate; `valid` means the
+ *   evidence set passed validation at confirmation time;
+ *   `ambiguous` means the record participates in an ambiguous event;
+ *   `invalid` means a defect was found and the record is never
+ *   applied. Status changes are append-only audited in `history[]`.
+ * - `evidenceKind` records provenance. `verified` only when
+ *   `sourceKind` is `provider` | `exchange` | `issuer` and a
+ *   `sourceEvidenceId` is present; anything `user-supplied` |
+ *   `other`, or hand-created without external evidence, is
+ *   `caller-assumption`. A record is fully verified only when
+ *   `evidenceKind` is `verified` AND `validationStatus` is `valid`:
+ *   applying a caller-assumption record is allowed, but every output
+ *   that uses it must label it.
+ *
+ * The workspace payload stores the records as a plain array
+ * (`investmentCorporateActions`); there is no envelope object. The
+ * per-record validator wires into the dashboard backup validator
+ * (`apps/dashboard/backup.js`); the evidence-set validator reports
+ * every defect in one pass so an operator can see a malformed
+ * record, an ambiguous correction, an unknown instrument and a
+ * duplicate in one place instead of fixing them one throw at a
+ * time. Nothing here adjusts a price, a holding quantity or cash:
+ * application lives in the analytics engine
+ * (`packages/analytics/src/InvestmentLedgerAnalysis.ts`), which
+ * restates lots in the projection only — the ledger stays
+ * append-only.
+ */
+
+/** Corporate-action types that may be stored. `bonus` is deliberately absent: projection-only in v1. */
+export type StoredCorporateActionType =
+    | 'split'
+    | 'dividend'
+    | 'rights'
+    | 'merger'
+    | 'spin-off'
+    | 'delisting';
+
+export type CorporateActionValidationStatus =
+    | 'pending'
+    | 'valid'
+    | 'ambiguous'
+    | 'invalid';
+
+export type CorporateActionEvidenceKind = 'verified' | 'caller-assumption';
+
+export type CorporateActionAuditAction =
+    | 'created'
+    | 'confirmed'
+    | 'marked-ambiguous'
+    | 'marked-invalid';
+
+export interface CorporateActionAuditEntry {
+    /** Canonical ISO-8601 UTC timestamp of the action. */
+    readonly at: string;
+    /** Person or process that took the action. */
+    readonly by: string;
+    readonly action: CorporateActionAuditAction;
+    readonly note?: string;
+}
+
+/**
+ * One stored corporate-action evidence record: the backtesting
+ * `CorporateActionEvidence` fields verbatim, plus the two
+ * ledger-lifecycle fields and the append-only audit history.
+ */
+export interface StoredCorporateAction {
+    /** Unique id of this evidence record (a correction has a different id, the same `eventId`). */
+    readonly id: string;
+    /** Identity of the corporate action itself; corrections share it. */
+    readonly eventId: string;
+    readonly instrumentId: string;
+    readonly type: StoredCorporateActionType;
+    /** ISO; ex-date / effective date. */
+    readonly effectiveAt: string;
+    /** ISO; REQUIRED, never inferred. */
+    readonly availableAt: string;
+    /** ISO; availableAt <= recordedAt. */
+    readonly recordedAt: string;
+    readonly sourceKind: 'provider' | 'exchange' | 'issuer' | 'user-supplied' | 'other';
+    readonly sourceEvidenceId: string;
+    /** Split only: new shares per old share; finite, positive, != 1. */
+    readonly factor?: number;
+    /** Dividend only: evidenced dividend per share, in integer paise. */
+    readonly amountPerShareMinorUnits?: number;
+    readonly validationStatus: CorporateActionValidationStatus;
+    readonly evidenceKind: CorporateActionEvidenceKind;
+    /** Append-only audit history; first entry is always `created`. */
+    readonly history: readonly CorporateActionAuditEntry[];
+}
+
+export type CorporateActionDefectCode =
+    | 'malformed-evidence'
+    | 'duplicate-evidence-id'
+    | 'duplicate-evidence'
+    | 'ambiguous-correction'
+    | 'unknown-instrument'
+    | 'future-dated-data'
+    | 'event-outside-window';
+
+export type CorporateActionDefectSeverity = 'error' | 'warning';
+
+export interface CorporateActionDefect {
+    readonly code: CorporateActionDefectCode;
+    readonly severity: CorporateActionDefectSeverity;
+    /** Human-readable reason. No defect is ever reported without one. */
+    readonly message: string;
+    readonly eventId?: string;
+    readonly evidenceId?: string;
+    readonly instrumentId?: string;
+    readonly effectiveAt?: string;
+    readonly detail?: string;
+}
+
+export interface StoredCorporateActionSetValidationOptions {
+    /**
+     * Reference time for future-dated checks. Must be a canonical UTC
+     * ISO-8601 timestamp when supplied; defaults to now.
+     */
+    readonly asOf?: string;
+    /** Instruments the evidence is expected to refer to; other instruments are reported unknown. */
+    readonly knownInstrumentIds?: readonly string[];
+    /** Window the events are expected to fall in; events effective outside it are warnings. */
+    readonly window?: {
+        readonly startAt: string;
+        readonly endAt: string;
+    };
+}
+
+export interface StoredCorporateActionSetValidationReport {
+    /** True when the report contains no `error` defect. Warnings do not affect it. */
+    readonly valid: boolean;
+    readonly checkedAt: string;
+    readonly evidenceRecords: number;
+    readonly distinctEvents: number;
+    /** Records superseded by a later correction of the same event. */
+    readonly supersededRecords: number;
+    /** Event ids with an ambiguous correction (tied timestamps, differing content). */
+    readonly ambiguousEvents: readonly string[];
+    readonly defects: readonly CorporateActionDefect[];
+    /** One-line human summary; always states that nothing was adjusted. */
+    readonly summary: string;
+}
+
+const STORED_TYPES: ReadonlySet<string> = new Set([
+    'split',
+    'dividend',
+    'rights',
+    'merger',
+    'spin-off',
+    'delisting',
+]);
+
+/** Types that may be applied to ledger holdings in v1. The other stored types fail closed on application. */
+export const APPLICABLE_CORPORATE_ACTION_TYPES: ReadonlySet<StoredCorporateActionType> = new Set([
+    'split',
+    'dividend',
+]);
+
+const SOURCE_KINDS: ReadonlySet<string> = new Set([
+    'provider',
+    'exchange',
+    'issuer',
+    'user-supplied',
+    'other',
+]);
+
+const VALIDATION_STATUSES: ReadonlySet<string> = new Set([
+    'pending',
+    'valid',
+    'ambiguous',
+    'invalid',
+]);
+
+const EVIDENCE_KINDS: ReadonlySet<string> = new Set(['verified', 'caller-assumption']);
+
+const AUDIT_ACTIONS: ReadonlySet<string> = new Set([
+    'created',
+    'confirmed',
+    'marked-ambiguous',
+    'marked-invalid',
+]);
+
+const RECORD_KEYS = [
+    'id',
+    'eventId',
+    'instrumentId',
+    'type',
+    'effectiveAt',
+    'availableAt',
+    'recordedAt',
+    'sourceKind',
+    'sourceEvidenceId',
+    'factor',
+    'amountPerShareMinorUnits',
+    'validationStatus',
+    'evidenceKind',
+    'history',
+];
+
+const HISTORY_KEYS = ['at', 'by', 'action', 'note'];
+
+/** Status transitions. `invalid` is terminal; every other move is audited. */
+const ALLOWED_TRANSITIONS: Readonly<Record<
+    CorporateActionValidationStatus,
+    Readonly<Partial<Record<CorporateActionValidationStatus, CorporateActionAuditAction>>>
+>> = {
+    pending: {
+        valid: 'confirmed',
+        ambiguous: 'marked-ambiguous',
+        invalid: 'marked-invalid',
+    },
+    ambiguous: {
+        valid: 'confirmed',
+        invalid: 'marked-invalid',
+    },
+    valid: {
+        ambiguous: 'marked-ambiguous',
+        invalid: 'marked-invalid',
+    },
+    invalid: {},
+};
+
+/**
+ * Provenance of one record's evidence, from its source alone.
+ * `verified` here is necessary but not sufficient for a fully
+ * verified record: a record is fully verified only when this is
+ * `verified` AND `validationStatus` is `valid` (see
+ * `corporateActionEvidenceLabel`).
+ */
+export function deriveEvidenceKind(
+    sourceKind: StoredCorporateAction['sourceKind'],
+    sourceEvidenceId: string,
+): CorporateActionEvidenceKind {
+    if (
+        (sourceKind === 'provider' || sourceKind === 'exchange' || sourceKind === 'issuer')
+        && sourceEvidenceId.trim().length > 0
+    ) {
+        return 'verified';
+    }
+    return 'caller-assumption';
+}
+
+/**
+ * The label an output may carry for one record. A record is labelled
+ * `verified` only when its evidence is externally sourced AND it has
+ * passed validation; a caller-assumption record is always labelled as
+ * such when it is applied; anything not yet confirmed is labelled
+ * pending validation and is never applied.
+ */
+export function corporateActionEvidenceLabel(
+    record: StoredCorporateAction,
+): 'verified' | 'caller-assumption' | 'pending-validation' {
+    if (record.validationStatus !== 'valid') {
+        return 'pending-validation';
+    }
+    return record.evidenceKind;
+}
+
+/**
+ * Content fingerprint of one record's evidence, excluding its id and
+ * its recording timestamps: two records with the same event, the
+ * same recording time and the same fingerprint are the same evidence
+ * recorded twice; two records with the same event and the same
+ * recording time but different fingerprints are an ambiguous
+ * correction with no principled winner.
+ */
+export function corporateActionFingerprint(record: StoredCorporateAction): string {
+    return JSON.stringify([
+        record.eventId,
+        record.instrumentId,
+        record.type,
+        record.effectiveAt,
+        record.sourceKind,
+        record.sourceEvidenceId,
+        record.factor ?? null,
+        record.amountPerShareMinorUnits ?? null,
+    ]);
+}
+
+export function validateStoredCorporateAction(value: unknown): void {
+    if (!isRecord(value)) {
+        throw new RangeError('Stored corporate action must be an object.');
+    }
+    const unknownKeys = Object.keys(value).filter((key) => !RECORD_KEYS.includes(key));
+    if (unknownKeys.length > 0) {
+        throw new RangeError(
+            `Stored corporate action has unknown field(s): ${unknownKeys.sort().join(', ')}.`,
+        );
+    }
+    requireNonEmptyString(value['id'], 'Stored corporate action id');
+    requireNonEmptyString(value['eventId'], 'Stored corporate action eventId');
+    requireNonEmptyString(value['instrumentId'], 'Stored corporate action instrumentId');
+    if (typeof value['type'] !== 'string' || !STORED_TYPES.has(value['type'])) {
+        if (value['type'] === 'bonus') {
+            throw new RangeError(
+                'Stored corporate action type "bonus" is projection-only in v1: no stored bonus record may be created until an owner decision adds the type.',
+            );
+        }
+        throw new RangeError(
+            'Stored corporate action type must be one of split, dividend, rights, merger, spin-off, delisting.',
+        );
+    }
+    const type = value['type'] as StoredCorporateActionType;
+    requireCanonicalTimestampString(value['effectiveAt'], 'Stored corporate action effectiveAt');
+    requireCanonicalTimestampString(value['availableAt'], 'Stored corporate action availableAt');
+    requireCanonicalTimestampString(value['recordedAt'], 'Stored corporate action recordedAt');
+    if ((value['availableAt'] as string) > (value['recordedAt'] as string)) {
+        throw new RangeError(
+            'Stored corporate action availableAt must not be later than recordedAt: a record cannot be recorded before its evidenced availability.',
+        );
+    }
+    if (typeof value['sourceKind'] !== 'string' || !SOURCE_KINDS.has(value['sourceKind'])) {
+        throw new RangeError(
+            'Stored corporate action sourceKind must be one of provider, exchange, issuer, user-supplied, other.',
+        );
+    }
+    requireNonEmptyString(value['sourceEvidenceId'], 'Stored corporate action sourceEvidenceId');
+    if (type === 'split') {
+        if (
+            typeof value['factor'] !== 'number'
+            || !Number.isFinite(value['factor'])
+            || value['factor'] <= 0
+            || value['factor'] === 1
+        ) {
+            throw new RangeError(
+                'Stored corporate action of type split requires factor: a finite positive number, not 1.',
+            );
+        }
+        if (value['amountPerShareMinorUnits'] !== undefined) {
+            throw new RangeError(
+                'Stored corporate action of type split must not carry amountPerShareMinorUnits.',
+            );
+        }
+    } else if (type === 'dividend') {
+        if (
+            typeof value['amountPerShareMinorUnits'] !== 'number'
+            || !Number.isSafeInteger(value['amountPerShareMinorUnits'])
+            || value['amountPerShareMinorUnits'] <= 0
+        ) {
+            throw new RangeError(
+                'Stored corporate action of type dividend requires amountPerShareMinorUnits: a positive integer number of paise.',
+            );
+        }
+        if (value['factor'] !== undefined) {
+            throw new RangeError(
+                'Stored corporate action of type dividend must not carry factor.',
+            );
+        }
+    } else if (
+        value['factor'] !== undefined
+        || value['amountPerShareMinorUnits'] !== undefined
+    ) {
+        throw new RangeError(
+            `Stored corporate action of type ${type} must not carry a numeric field: its economics are not modelled, so no factor or amount may be supplied.`,
+        );
+    }
+    if (
+        typeof value['validationStatus'] !== 'string'
+        || !VALIDATION_STATUSES.has(value['validationStatus'])
+    ) {
+        throw new RangeError(
+            'Stored corporate action validationStatus must be one of pending, valid, ambiguous, invalid.',
+        );
+    }
+    if (typeof value['evidenceKind'] !== 'string' || !EVIDENCE_KINDS.has(value['evidenceKind'])) {
+        throw new RangeError(
+            'Stored corporate action evidenceKind must be verified or caller-assumption.',
+        );
+    }
+    const expectedKind = deriveEvidenceKind(
+        value['sourceKind'] as StoredCorporateAction['sourceKind'],
+        value['sourceEvidenceId'] as string,
+    );
+    if (value['evidenceKind'] !== expectedKind) {
+        throw new RangeError(
+            `Stored corporate action evidenceKind must be ${expectedKind} for its sourceKind and sourceEvidenceId.`,
+        );
+    }
+    validateCorporateActionHistory(
+        value['history'],
+        value['recordedAt'] as string,
+        value['validationStatus'] as CorporateActionValidationStatus,
+    );
+}
+
+function validateCorporateActionHistory(
+    value: unknown,
+    recordedAt: string,
+    status: CorporateActionValidationStatus,
+): void {
+    if (!Array.isArray(value) || value.length === 0) {
+        throw new RangeError(
+            'Stored corporate action history must be a non-empty array starting with created.',
+        );
+    }
+    let running: CorporateActionValidationStatus = 'pending';
+    let previousAt: string | null = null;
+    for (const [index, raw] of (value as readonly unknown[]).entries()) {
+        if (!isRecord(raw)) {
+            throw new RangeError(
+                `Stored corporate action history entry ${String(index)} must be an object.`,
+            );
+        }
+        const unknownKeys = Object.keys(raw).filter((key) => !HISTORY_KEYS.includes(key));
+        if (unknownKeys.length > 0) {
+            throw new RangeError(
+                `Stored corporate action history entry ${String(index)} has unknown field(s): ${unknownKeys.sort().join(', ')}.`,
+            );
+        }
+        requireCanonicalTimestampString(
+            raw['at'],
+            `Stored corporate action history entry ${String(index)} at`,
+        );
+        requireNonEmptyString(
+            raw['by'],
+            `Stored corporate action history entry ${String(index)} by`,
+        );
+        if (typeof raw['action'] !== 'string' || !AUDIT_ACTIONS.has(raw['action'])) {
+            throw new RangeError(
+                `Stored corporate action history entry ${String(index)} action must be one of created, confirmed, marked-ambiguous, marked-invalid.`,
+            );
+        }
+        if (raw['note'] !== undefined && typeof raw['note'] !== 'string') {
+            throw new RangeError(
+                `Stored corporate action history entry ${String(index)} note must be a string.`,
+            );
+        }
+        const at = raw['at'] as string;
+        if (previousAt !== null && at < previousAt) {
+            throw new RangeError(
+                'Stored corporate action history entries must not go backwards in time.',
+            );
+        }
+        previousAt = at;
+        if (index === 0) {
+            if (raw['action'] !== 'created' || at !== recordedAt) {
+                throw new RangeError(
+                    'Stored corporate action history must start with created at recordedAt.',
+                );
+            }
+        } else {
+            const action = raw['action'] as CorporateActionAuditAction;
+            const next = transitionForAction(running, action);
+            if (next === null) {
+                throw new RangeError(
+                    `Stored corporate action history entry ${String(index)} action ${action} is not a legal transition from ${running}.`,
+                );
+            }
+            running = next;
+        }
+    }
+    if (running !== status) {
+        throw new RangeError(
+            `Stored corporate action history ends in ${running} but validationStatus is ${status}.`,
+        );
+    }
+}
+
+function transitionForAction(
+    from: CorporateActionValidationStatus,
+    action: CorporateActionAuditAction,
+): CorporateActionValidationStatus | null {
+    if (action === 'created') {
+        return null;
+    }
+    for (const [to, mapped] of Object.entries(ALLOWED_TRANSITIONS[from])) {
+        if (mapped === action) {
+            return to as CorporateActionValidationStatus;
+        }
+    }
+    return null;
+}
+
+/**
+ * Create one stored corporate-action evidence record. Every record
+ * starts `pending`: confirmation is a separate, audited transition
+ * that runs the evidence-set validation. `recordedAt` is server
+ * time at creation; the caller supplies the evidence timestamps.
+ */
+export function createStoredCorporateAction(input: {
+    readonly id: string;
+    readonly eventId: string;
+    readonly instrumentId: string;
+    readonly type: StoredCorporateActionType;
+    readonly effectiveAt: Date;
+    readonly availableAt: Date;
+    readonly recordedAt: Date;
+    readonly sourceKind: StoredCorporateAction['sourceKind'];
+    readonly sourceEvidenceId: string;
+    readonly factor?: number;
+    readonly amountPerShareMinorUnits?: number;
+    /** Person or process creating the record; recorded in history. */
+    readonly by: string;
+}): StoredCorporateAction {
+    requireNonEmptyString(input.id, 'Stored corporate action id');
+    requireNonEmptyString(input.eventId, 'Stored corporate action eventId');
+    requireNonEmptyString(input.instrumentId, 'Stored corporate action instrumentId');
+    requireNonEmptyString(input.by, 'Stored corporate action created by');
+    for (const [key, label] of [
+        ['effectiveAt', 'effectiveAt'],
+        ['availableAt', 'availableAt'],
+        ['recordedAt', 'recordedAt'],
+    ] as const) {
+        const date = input[key];
+        if (!(date instanceof Date) || !Number.isFinite(date.getTime())) {
+            throw new RangeError(`Stored corporate action ${label} must be a valid Date.`);
+        }
+    }
+    const record: StoredCorporateAction = {
+        id: input.id,
+        eventId: input.eventId,
+        instrumentId: input.instrumentId,
+        type: input.type,
+        effectiveAt: input.effectiveAt.toISOString(),
+        availableAt: input.availableAt.toISOString(),
+        recordedAt: input.recordedAt.toISOString(),
+        sourceKind: input.sourceKind,
+        sourceEvidenceId: input.sourceEvidenceId,
+        ...(input.factor === undefined ? {} : { factor: input.factor }),
+        ...(input.amountPerShareMinorUnits === undefined
+            ? {}
+            : { amountPerShareMinorUnits: input.amountPerShareMinorUnits }),
+        validationStatus: 'pending',
+        evidenceKind: deriveEvidenceKind(input.sourceKind, input.sourceEvidenceId),
+        history: [
+            {
+                action: 'created',
+                at: input.recordedAt.toISOString(),
+                by: input.by,
+            },
+        ],
+    };
+    validateStoredCorporateAction(record);
+    return record;
+}
+
+/**
+ * Append one status transition to a record's audit history. The
+ * record itself is never rewritten: a new record object is returned
+ * with the transition appended. `invalid` is terminal.
+ */
+export function transitionStoredCorporateAction(
+    record: StoredCorporateAction,
+    options: {
+        readonly to: CorporateActionValidationStatus;
+        readonly by: string;
+        readonly at: Date;
+        readonly note?: string;
+    },
+): StoredCorporateAction {
+    validateStoredCorporateAction(record);
+    requireNonEmptyString(options.by, 'Stored corporate action transition by');
+    if (!(options.at instanceof Date) || !Number.isFinite(options.at.getTime())) {
+        throw new RangeError('Stored corporate action transition at must be a valid Date.');
+    }
+    const action = ALLOWED_TRANSITIONS[record.validationStatus][options.to];
+    if (action === undefined) {
+        throw new RangeError(
+            `Stored corporate action cannot move from ${record.validationStatus} to ${options.to}.`,
+        );
+    }
+    const at = options.at.toISOString();
+    const last = record.history[record.history.length - 1];
+    if (last !== undefined && at < last.at) {
+        throw new RangeError(
+            'Stored corporate action transition at must not be earlier than the last history entry.',
+        );
+    }
+    const next: StoredCorporateAction = {
+        ...record,
+        validationStatus: options.to,
+        history: [
+            ...record.history,
+            {
+                action,
+                at,
+                by: options.by,
+                ...(options.note === undefined ? {} : { note: options.note }),
+            },
+        ],
+    };
+    validateStoredCorporateAction(next);
+    return next;
+}
+
+/**
+ * Validate a stored corporate-action collection (the workspace
+ * payload array): every record valid, ids unique, no exact
+ * duplicate evidence. Throws on the first defect.
+ */
+export function validateStoredCorporateActionCollection(value: unknown): void {
+    if (!Array.isArray(value)) {
+        throw new RangeError('Stored corporate action collection must be an array.');
+    }
+    const seenIds = new Set<string>();
+    const seenEvidence = new Set<string>();
+    for (const [index, raw] of (value as readonly unknown[]).entries()) {
+        try {
+            validateStoredCorporateAction(raw);
+        } catch (error) {
+            throw new RangeError(
+                `Stored corporate action ${String(index)} is invalid: ${error instanceof Error ? error.message : String(error)}`,
+                { cause: error },
+            );
+        }
+        const record = raw as StoredCorporateAction;
+        if (seenIds.has(record.id)) {
+            throw new RangeError(
+                `Stored corporate action collection contains duplicate evidence id "${record.id}".`,
+            );
+        }
+        seenIds.add(record.id);
+        const evidenceKey = JSON.stringify([
+            corporateActionFingerprint(record),
+            record.recordedAt,
+            record.availableAt,
+        ]);
+        if (seenEvidence.has(evidenceKey)) {
+            throw new RangeError(
+                `Stored corporate action collection contains the same evidence twice for event "${record.eventId}" recorded at ${record.recordedAt}.`,
+            );
+        }
+        seenEvidence.add(evidenceKey);
+    }
+}
+
+/**
+ * Append one record to a collection. Duplicate ids and exact
+ * duplicate evidence are refused instead of stored twice —
+ * re-importing the same evidence must not double-count its action.
+ * Returns a new array; the input is never mutated.
+ */
+export function appendStoredCorporateAction(
+    records: readonly StoredCorporateAction[],
+    record: StoredCorporateAction,
+): StoredCorporateAction[] {
+    validateStoredCorporateAction(record);
+    validateStoredCorporateActionCollection(records);
+    const next = [...records, record];
+    validateStoredCorporateActionCollection(next);
+    return next;
+}
+
+/**
+ * Resolve one current version per event: among records sharing an
+ * `eventId` the latest `recordedAt` wins, then the latest
+ * `availableAt`. Two records tied on both timestamps with
+ * differing content are an ambiguous correction — there is no
+ * principled winner, so resolution throws fail-closed naming the
+ * event instead of guessing.
+ *
+ * With `asOf`, only records recorded at or before that time are
+ * visible (the decision-time projection: a correction recorded
+ * after `asOf` does not exist yet for a decision at `asOf`); an
+ * event with no visible version is absent from the result, not an
+ * error.
+ */
+export function resolveCorporateActionEvents(
+    records: readonly StoredCorporateAction[],
+    options: { readonly asOf?: string } = {},
+): Map<string, StoredCorporateAction> {
+    validateStoredCorporateActionCollection(records);
+    if (options.asOf !== undefined) {
+        requireCanonicalTimestampString(options.asOf, 'resolveCorporateActionEvents asOf');
+    }
+    const visible =
+        options.asOf === undefined
+            ? records
+            : records.filter((record) => record.recordedAt <= (options.asOf as string));
+    const byEvent = new Map<string, StoredCorporateAction[]>();
+    for (const record of visible) {
+        const group = byEvent.get(record.eventId) ?? [];
+        group.push(record);
+        byEvent.set(record.eventId, group);
+    }
+    const resolved = new Map<string, StoredCorporateAction>();
+    for (const [eventId, group] of byEvent) {
+        const sorted = [...group].sort(
+            (left, right) =>
+                left.recordedAt.localeCompare(right.recordedAt)
+                || left.availableAt.localeCompare(right.availableAt),
+        );
+        const latest = sorted[sorted.length - 1];
+        if (latest === undefined) {
+            continue;
+        }
+        const tied = sorted.filter(
+            (candidate) =>
+                candidate.recordedAt === latest.recordedAt
+                && candidate.availableAt === latest.availableAt,
+        );
+        const fingerprints = new Set(tied.map((candidate) => corporateActionFingerprint(candidate)));
+        if (fingerprints.size > 1) {
+            throw new RangeError(
+                `Corporate action event "${eventId}" has an ambiguous correction: ${String(tied.length)} records share recordedAt ${latest.recordedAt} and availableAt ${latest.availableAt} with differing content; no version can be chosen.`,
+            );
+        }
+        resolved.set(eventId, latest);
+    }
+    return resolved;
+}
+
+/**
+ * Non-throwing reporting counterpart to the strict validators: inspects
+ * a whole evidence set and returns a report listing every
+ * inconsistency it can evidence, so an operator can see a malformed
+ * record, an ambiguous correction, an unknown instrument and a
+ * duplicate in one pass instead of fixing them one throw at a time.
+ * It reports; it never repairs, restates or applies anything.
+ */
+export function validateStoredCorporateActionSet(
+    records: readonly unknown[],
+    options: StoredCorporateActionSetValidationOptions = {},
+): StoredCorporateActionSetValidationReport {
+    const asOf = options.asOf ?? new Date().toISOString();
+    const defects: CorporateActionDefect[] = [];
+    const validRecords: StoredCorporateAction[] = [];
+    const seenIds = new Set<string>();
+    const seenEvidence = new Set<string>();
+    for (const [index, raw] of records.entries()) {
+        try {
+            validateStoredCorporateAction(raw);
+        } catch (error) {
+            const evidenceId = isRecord(raw) && typeof raw['id'] === 'string' ? raw['id'] : undefined;
+            const eventId = isRecord(raw) && typeof raw['eventId'] === 'string' ? raw['eventId'] : undefined;
+            defects.push({
+                code: 'malformed-evidence',
+                severity: 'error',
+                message: `Record ${String(index)} is malformed: ${error instanceof Error ? error.message : String(error)}`,
+                ...(evidenceId === undefined ? {} : { evidenceId }),
+                ...(eventId === undefined ? {} : { eventId }),
+            });
+            continue;
+        }
+        const record = raw as StoredCorporateAction;
+        if (seenIds.has(record.id)) {
+            defects.push({
+                code: 'duplicate-evidence-id',
+                severity: 'error',
+                message: `Evidence id "${record.id}" is used by more than one record.`,
+                eventId: record.eventId,
+                evidenceId: record.id,
+                instrumentId: record.instrumentId,
+            });
+            continue;
+        }
+        seenIds.add(record.id);
+        const evidenceKey = JSON.stringify([
+            corporateActionFingerprint(record),
+            record.recordedAt,
+            record.availableAt,
+        ]);
+        if (seenEvidence.has(evidenceKey)) {
+            defects.push({
+                code: 'duplicate-evidence',
+                severity: 'error',
+                message: `Event "${record.eventId}" is recorded twice with identical evidence at ${record.recordedAt}; applying it twice would double-count the action.`,
+                eventId: record.eventId,
+                evidenceId: record.id,
+                instrumentId: record.instrumentId,
+                effectiveAt: record.effectiveAt,
+            });
+            continue;
+        }
+        seenEvidence.add(evidenceKey);
+        if (
+            options.knownInstrumentIds !== undefined
+            && !options.knownInstrumentIds.includes(record.instrumentId)
+        ) {
+            defects.push({
+                code: 'unknown-instrument',
+                severity: 'error',
+                message: `Event "${record.eventId}" references unknown instrument "${record.instrumentId}".`,
+                eventId: record.eventId,
+                evidenceId: record.id,
+                instrumentId: record.instrumentId,
+                effectiveAt: record.effectiveAt,
+            });
+        }
+        if (record.recordedAt > asOf) {
+            defects.push({
+                code: 'future-dated-data',
+                severity: 'error',
+                message: `Event "${record.eventId}" was recorded at ${record.recordedAt}, after the reference time ${asOf}.`,
+                eventId: record.eventId,
+                evidenceId: record.id,
+                instrumentId: record.instrumentId,
+                effectiveAt: record.effectiveAt,
+            });
+        }
+        if (options.window !== undefined) {
+            if (
+                record.effectiveAt < options.window.startAt
+                || record.effectiveAt > options.window.endAt
+            ) {
+                defects.push({
+                    code: 'event-outside-window',
+                    severity: 'warning',
+                    message: `Event "${record.eventId}" is effective at ${record.effectiveAt}, outside the window ${options.window.startAt} to ${options.window.endAt}; it cannot affect that window.`,
+                    eventId: record.eventId,
+                    evidenceId: record.id,
+                    instrumentId: record.instrumentId,
+                    effectiveAt: record.effectiveAt,
+                });
+            }
+        }
+        validRecords.push(record);
+    }
+    const byEvent = new Map<string, StoredCorporateAction[]>();
+    for (const record of validRecords) {
+        const group = byEvent.get(record.eventId) ?? [];
+        group.push(record);
+        byEvent.set(record.eventId, group);
+    }
+    let supersededRecords = 0;
+    const ambiguousEvents: string[] = [];
+    for (const [eventId, group] of byEvent) {
+        const sorted = [...group].sort(
+            (left, right) =>
+                left.recordedAt.localeCompare(right.recordedAt)
+                || left.availableAt.localeCompare(right.availableAt),
+        );
+        supersededRecords += Math.max(0, sorted.length - 1);
+        const latest = sorted[sorted.length - 1];
+        if (latest === undefined) {
+            continue;
+        }
+        const tied = sorted.filter(
+            (candidate) =>
+                candidate.recordedAt === latest.recordedAt
+                && candidate.availableAt === latest.availableAt,
+        );
+        const fingerprints = new Set(tied.map((candidate) => corporateActionFingerprint(candidate)));
+        if (fingerprints.size > 1) {
+            ambiguousEvents.push(eventId);
+            defects.push({
+                code: 'ambiguous-correction',
+                severity: 'error',
+                message: `Event "${eventId}" has an ambiguous correction: ${String(tied.length)} records share recordedAt ${latest.recordedAt} and availableAt ${latest.availableAt} with differing content; no version can be chosen.`,
+                eventId,
+                instrumentId: latest.instrumentId,
+                effectiveAt: latest.effectiveAt,
+            });
+        }
+    }
+    const valid = defects.every((defect) => defect.severity !== 'error');
+    const summary = valid
+        ? `Checked ${String(validRecords.length)} corporate-action evidence record(s) across ${String(byEvent.size)} event(s); no errors. Nothing was adjusted.`
+        : `Checked ${String(validRecords.length)} corporate-action evidence record(s) across ${String(byEvent.size)} event(s); ${String(defects.filter((defect) => defect.severity === 'error').length)} error(s) found. Nothing was adjusted.`;
+    return {
+        valid,
+        checkedAt: new Date().toISOString(),
+        evidenceRecords: validRecords.length,
+        distinctEvents: byEvent.size,
+        supersededRecords,
+        ambiguousEvents,
+        defects,
+        summary,
+    };
+}
+
+function requireNonEmptyString(value: unknown, label: string): void {
+    if (typeof value !== 'string' || value.trim().length === 0) {
+        throw new RangeError(`${label} must be a non-empty string.`);
+    }
+}
+
+function requireCanonicalTimestampString(value: unknown, label: string): void {
+    if (typeof value !== 'string') {
+        throw new RangeError(`${label} must be a canonical ISO-8601 UTC timestamp.`);
+    }
+    const date = new Date(value);
+    if (!Number.isFinite(date.getTime()) || date.toISOString() !== value) {
+        throw new RangeError(`${label} must be a canonical ISO-8601 UTC timestamp.`);
+    }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}

@@ -39,6 +39,10 @@ export const AUDIT_EVENTS = Object.freeze({
     LEDGER_PENDING_REVIEW_TRANSITION: 'ledger.pending-review.transition',
     LEDGER_PENDING_REVIEW_COMMIT: 'ledger.pending-review.commit',
     LEDGER_RECONCILIATION_HISTORY_APPEND: 'ledger.reconciliation-history.append',
+    // Mission 9, C1: corporate-action evidence (K reviews the audit
+    // surface; detail carries identifiers only, never payloads).
+    LEDGER_CORPORATE_ACTION_CREATE: 'ledger.corporate-action.create',
+    LEDGER_CORPORATE_ACTION_TRANSITION: 'ledger.corporate-action.transition',
     BACKTEST_BACKUP: 'backtest.backup',
     BACKTEST_RESTORE: 'backtest.restore',
 });
