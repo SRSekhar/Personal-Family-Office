@@ -89,8 +89,8 @@ const LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY = 'pfo-os.ledger-reconciliation-
 // strings the S1 decision note originally recorded.
 const INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY = 'pfo-os.investment-corporate-actions.v1';
 const ACCOUNT_LINKS_STORAGE_KEY = 'pfo-os.account-links.v1';
-const LEDGER_CORRECTION_PROPOSALS_STORAGE_KEY = 'pfo-ledger-correction-proposals-v1';
-const LEDGER_RECONCILIATION_FINDINGS_STORAGE_KEY = 'pfo-os.ledger-reconciliation-findings-log.v1';
+const LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE = 'pfo-ledger-correction-proposals-v1';
+const LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE = 'pfo-os.ledger-reconciliation-findings-log.v1';
 const INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY = 'pfo-os.investment-ledger-import-outcomes.v1';
 const DATABASE_AUTO_SAVE_KEY = 'pfo-os.sqlite-auto-save.v1';
 const CURRENCY = 'INR';
@@ -2469,7 +2469,7 @@ function updateDatabaseAutoSaveButton() {
 
 // Unreadable browser values count as existing data: recovery must never assume they are disposable.
 function hasBrowserWorkspaceData() {
-    const keys = [STORAGE_KEY, GOALS_STORAGE_KEY, 'pfo-os.cash-flow.v1', 'pfo-os.cash-flow-budgets.v1', HISTORICAL_STORAGE_KEY, ...Object.values(INVESTMENT_STORAGE_KEYS), ...Object.values(INVESTMENT_CASH_STORAGE_KEYS), INVESTMENT_ALLOCATION_STORAGE_KEY, INVESTMENT_CONCENTRATION_STORAGE_KEY, INVESTMENT_EXPOSURE_STORAGE_KEY, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, FAMILY_REGISTRY_STORAGE_KEY, LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, LEDGER_PENDING_REVIEW_STORAGE_KEY, LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY, ACCOUNT_LINKS_STORAGE_KEY, LEDGER_CORRECTION_PROPOSALS_STORAGE_KEY, LEDGER_RECONCILIATION_FINDINGS_STORAGE_KEY, INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY];
+    const keys = [STORAGE_KEY, GOALS_STORAGE_KEY, 'pfo-os.cash-flow.v1', 'pfo-os.cash-flow-budgets.v1', HISTORICAL_STORAGE_KEY, ...Object.values(INVESTMENT_STORAGE_KEYS), ...Object.values(INVESTMENT_CASH_STORAGE_KEYS), INVESTMENT_ALLOCATION_STORAGE_KEY, INVESTMENT_CONCENTRATION_STORAGE_KEY, INVESTMENT_EXPOSURE_STORAGE_KEY, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, FAMILY_REGISTRY_STORAGE_KEY, LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, LEDGER_PENDING_REVIEW_STORAGE_KEY, LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY, ACCOUNT_LINKS_STORAGE_KEY, LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE, LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE, INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY];
     try {
         return keys.some((key) => {
             const raw = localStorage.getItem(key);
@@ -2950,7 +2950,7 @@ function importData(file, options = {}) {
                 ledgerCollectionsStorageHealthy = true;
             }
             if (!backup.includesLedgerCorrectionProposals) {
-                const existingRaw = localStorage.getItem(LEDGER_CORRECTION_PROPOSALS_STORAGE_KEY);
+                const existingRaw = localStorage.getItem(LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE);
                 if (existingRaw !== null) {
                     try {
                         validateLedgerCorrectionProposalLogData(JSON.parse(existingRaw));
@@ -2961,7 +2961,7 @@ function importData(file, options = {}) {
                 }
             }
             if (!backup.includesLedgerReconciliationFindings) {
-                const existingRaw = localStorage.getItem(LEDGER_RECONCILIATION_FINDINGS_STORAGE_KEY);
+                const existingRaw = localStorage.getItem(LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE);
                 if (existingRaw !== null) {
                     try {
                         validateLedgerReconciliationFindingsLogData(JSON.parse(existingRaw));
@@ -3079,8 +3079,8 @@ function importData(file, options = {}) {
                     ...(backup.includesLedgerReconciliationHistory ? [LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY] : []),
                     ...(backup.includesInvestmentCorporateActions ? [INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY] : []),
                     ...(backup.includesAccountLinks ? [ACCOUNT_LINKS_STORAGE_KEY] : []),
-                    ...(backup.includesLedgerCorrectionProposals ? [LEDGER_CORRECTION_PROPOSALS_STORAGE_KEY] : []),
-                    ...(backup.includesLedgerReconciliationFindings ? [LEDGER_RECONCILIATION_FINDINGS_STORAGE_KEY] : []),
+                    ...(backup.includesLedgerCorrectionProposals ? [LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE] : []),
+                    ...(backup.includesLedgerReconciliationFindings ? [LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE] : []),
                     ...(backup.includesInvestmentLedgerImportOutcomes ? [INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY] : [])];
                 let previousValues;
                 try {
