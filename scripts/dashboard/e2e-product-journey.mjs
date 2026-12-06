@@ -173,9 +173,12 @@ const BACKTEST_METADATA = {
 
 let server;
 let browser;
+let page;
 let temporaryDirectory;
 let backtestWorkspace;
 let backtestOptions;
+let pageErrors = [];
+let pageDiagnostics = { consoleErrors: [], failedRequests: [] };
 
 /**
  * The safe managed restore, mirroring startDashboardServer: a backup
@@ -223,12 +226,30 @@ async function stopServer() {
 }
 
 function trackPageErrors(page) {
-    const pageErrors = [];
+    const errors = [];
     page.on('pageerror', (error) => {
         if (error.message.includes("document is sandboxed and lacks the 'allow-same-origin' flag")) return;
-        pageErrors.push(error.message);
+        errors.push(error.message);
     });
-    return pageErrors;
+    return errors;
+}
+
+// Browser-side diagnostics for failure evidence only: console errors and
+// failed requests are recorded, never asserted. On a journey failure the
+// catch block writes them (plus a screenshot and the DOM) into the
+// temporary directory, which CI uploads as product-journey-evidence.
+// A failed module load shows up in failedRequests; a module that
+// evaluates with an error shows up in consoleErrors or pageErrors.
+function trackPageDiagnostics(page) {
+    const consoleErrors = [];
+    const failedRequests = [];
+    page.on('console', (message) => {
+        if (message.type() === 'error') consoleErrors.push(message.text());
+    });
+    page.on('requestfailed', (request) => {
+        failedRequests.push(request.url() + ' :: ' + (request.failure()?.errorText ?? 'unknown failure'));
+    });
+    return { consoleErrors, failedRequests };
 }
 
 function assertNoPageErrors(pageErrors, step) {
@@ -257,8 +278,9 @@ try {
     let baseUrl = await startServer(databasePath, backtestOptions);
     browser = await chromium.launch({ headless: true });
     const context = await browser.newContext({ acceptDownloads: true });
-    const page = await context.newPage();
-    const pageErrors = trackPageErrors(page);
+    page = await context.newPage();
+    pageErrors = trackPageErrors(page);
+    pageDiagnostics = trackPageDiagnostics(page);
 
     // 1. Navigation: every product area renders.
     // Wait for the load event and then for rendered content, not networkidle:
@@ -525,13 +547,30 @@ try {
     assert.match(await page.locator('#workspace-label').innerText(), /PRIVATE WORKSPACE/,
         'portfolio snapshot must be built in the private workspace');
     await page.locator('#investment-portfolio-snapshot-as-of').fill('2026-11-30');
+    // 5B diagnostics (Mission 8.1, PR #510 step-28 failure): the snapshot
+    // wait used to time out after 30 s with no surfaced error. Log the
+    // button state before clicking so the last line identifies the hanging
+    // call, and probe that the button is enabled first: if this probe
+    // times out, the defect is the disabled button (workspace/render
+    // path); if it passes and the snapshot wait then times out, the
+    // defect is the click handler or the build start.
+    process.stderr.write('5B snapshot: label=' + JSON.stringify(await page.locator('#workspace-label').innerText()) + '\n');
+    process.stderr.write('5B snapshot: build button disabled=' + String(await page.locator('#investment-portfolio-snapshot-build').isDisabled()) + '\n');
+    await page.waitForFunction(
+        () => !globalThis.document.querySelector('#investment-portfolio-snapshot-build').disabled,
+        null,
+        { timeout: 10000 },
+    );
+    process.stderr.write('5B snapshot: build button enabled; clicking\n');
     await page.locator('#investment-portfolio-snapshot-build').click();
+    process.stderr.write('5B snapshot: clicked; waiting for result or error\n');
     await page.waitForFunction(() => {
         const result = globalThis.document.querySelector('#investment-portfolio-snapshot-net-worth');
         const error = globalThis.document.querySelector('#investment-portfolio-snapshot-error');
         return result?.textContent.includes('Verified net worth:')
             || (error && !error.hidden && error.textContent.trim().length > 0);
     });
+    process.stderr.write('5B snapshot: wait resolved\n');
     const snapshotError = await page.locator('#investment-portfolio-snapshot-error').textContent();
     const snapshotNetWorth = await page.locator('#investment-portfolio-snapshot-net-worth').textContent();
     assert.ok(
@@ -540,6 +579,14 @@ try {
     );
     assert.match(await page.locator('#investment-portfolio-snapshot-source').innerText(), /server family record/);
     assert.match(await page.locator('#investment-portfolio-snapshot-excluded-rows').innerText(), /E2E test flat/);
+    // Regression: allocation weights are fractions (0.3098), and
+    // formatPercent expects a fraction (and rounds to one decimal, so
+    // 0.3098 renders as 31%). The cash row must show 31%, not 3,098%
+    // (the workspace used to pass weight * 100).
+    const allocationText = await page.locator('#investment-portfolio-snapshot-allocations').innerText();
+    assert.match(allocationText, /31%/, 'the allocation table must show the cash weight as 31%');
+    assert.doesNotMatch(allocationText, /3,098%|4,313\.7%|2,588\.2%|6,902%|10,000%/,
+        'allocation weights must not render 100x too large');
     assertNoPageErrors(pageErrors, 'portfolio snapshot');
 
     // 5C. Account connections: fixture data only — no live
@@ -711,6 +758,34 @@ try {
     process.stdout.write('PASS: product journey — navigation, family setup, ledger seeding, asset entry, import, template → pending → approve → commit, portfolio, snapshot, account connections, reconcile → history, FIRE, reports, backup/restore, login/logout.\n');
 } catch (error) {
     process.stderr.write('FAIL: product journey — ' + (error instanceof Error ? error.stack : String(error)) + '\n');
+    // Capture browser-side failure evidence into the temporary directory
+    // (uploaded by CI as product-journey-evidence): a screenshot, the
+    // DOM, and the collected page/console/request diagnostics. Each
+    // capture is best effort and must not mask the original failure.
+    if (temporaryDirectory && page) {
+        try {
+            await page.screenshot({ path: join(temporaryDirectory, 'failure.png'), fullPage: true });
+            process.stderr.write('Failure screenshot kept at ' + join(temporaryDirectory, 'failure.png') + '\n');
+        } catch (captureError) {
+            process.stderr.write('Could not capture failure screenshot: ' + captureError.message + '\n');
+        }
+        try {
+            await writeFile(join(temporaryDirectory, 'failure.html'), await page.content());
+            process.stderr.write('Failure DOM kept at ' + join(temporaryDirectory, 'failure.html') + '\n');
+        } catch (captureError) {
+            process.stderr.write('Could not capture failure DOM: ' + captureError.message + '\n');
+        }
+        try {
+            await writeFile(join(temporaryDirectory, 'failure-diagnostics.json'), JSON.stringify({
+                pageErrors,
+                consoleErrors: pageDiagnostics.consoleErrors,
+                failedRequests: pageDiagnostics.failedRequests,
+            }, null, 2));
+            process.stderr.write('Failure diagnostics kept at ' + join(temporaryDirectory, 'failure-diagnostics.json') + '\n');
+        } catch (captureError) {
+            process.stderr.write('Could not capture failure diagnostics: ' + captureError.message + '\n');
+        }
+    }
     process.exitCode = 1;
 } finally {
     try { await browser?.close(); } catch { /* already closed */ }
