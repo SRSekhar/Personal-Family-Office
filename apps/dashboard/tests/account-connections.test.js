@@ -108,6 +108,47 @@ describe('account connection collections', () => {
         expect(parsed.connections.map((item) => item.connectionId)).toEqual(['conn-a', 'conn-b']);
     });
 
+    it('parses the product-journey 5C fixture collection', () => {
+        // Regression (Mission 8.1, PR #510 step 28): the 5C fixture used
+        // to omit createdAt/updatedAt on the connection, so the import
+        // threw "Connection createdAt must be a valid ISO-8601
+        // timestamp", the status never changed, and the journey waited
+        // 30 s for text that never came. The fixture must carry both.
+        const parsed = parseAccountConnectionCollection(JSON.stringify({
+            schemaVersion: 1,
+            createdAt: AT,
+            connectionCount: 1,
+            connections: [{
+                connectionId: 'e2e-kite', providerId: 'kite', providerName: 'E2E Kite',
+                familyAccountId: 'acct-1', providerAccountId: 'E2E-ACC-1',
+                displayName: 'E2E Kite brokerage', kind: 'broker', currency: 'INR',
+                state: 'disconnected', note: 'Synthetic fixture connection',
+                createdAt: AT, updatedAt: AT,
+            }],
+        }));
+        expect(parsed.connectionCount).toBe(1);
+        expect(parsed.connections[0].connectionId).toBe('e2e-kite');
+        expect(parsed.connections[0].familyAccountId).toBe('acct-1');
+        expect(parsed.connections[0].state).toBe('disconnected');
+    });
+
+    it('rejects a connection without createdAt/updatedAt', () => {
+        // The import contract requires both timestamps on every
+        // connection (as does @pfo/accounts); a pasted collection that
+        // omits them is malformed rather than silently defaulted.
+        expect(() => parseAccountConnectionCollection(JSON.stringify({
+            schemaVersion: 1,
+            createdAt: AT,
+            connectionCount: 1,
+            connections: [{
+                connectionId: 'e2e-kite', providerId: 'kite', providerName: 'E2E Kite',
+                familyAccountId: 'acct-1', providerAccountId: 'E2E-ACC-1',
+                displayName: 'E2E Kite brokerage', kind: 'broker', currency: 'INR',
+                state: 'disconnected', note: 'Synthetic fixture connection',
+            }],
+        }))).toThrow('Connection createdAt must be a valid ISO-8601 timestamp.');
+    });
+
     it('refuses a collection with duplicate connection ids', () => {
         expect(() => createAccountConnectionCollection([connection(), connection()], AT)).toThrow(
             'duplicate connection id',

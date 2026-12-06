@@ -275,6 +275,30 @@ try {
         restoreBacktestBackup: makeRestoreBacktestBackup(storageRoot, backupDirectory),
     };
 
+    // The server closes the workspace it was given when it stops
+    // (serve.mjs closes the injected backtestWorkspace on server
+    // close), so a restarted server must get a freshly opened workspace
+    // on the same catalog. Reusing the closed object makes every
+    // dataset call answer 500 — the background 500s from
+    // /api/v1/backtesting/datasets after the step-2 restart — and
+    // step 8's managed backup creation fails the same way. Re-opening
+    // re-attaches to the existing catalog; the imported dataset is
+    // still there (verified by a server-level reproduction).
+    function reopenBacktestWorkspace() {
+        backtestWorkspace = BacktestDatasetWorkspace.open({
+            env: {
+                PFO_BACKTEST_CATALOG_PATH: join(storageRoot, 'catalog', 'catalog.sqlite'),
+                PFO_BACKTEST_ARTIFACT_DIRECTORY: join(storageRoot, 'artifacts'),
+            },
+            repositoryRoot: process.cwd(),
+        });
+        backtestOptions = {
+            backtestWorkspace,
+            backtestBackupDirectory: backupDirectory,
+            restoreBacktestBackup: makeRestoreBacktestBackup(storageRoot, backupDirectory),
+        };
+    }
+
     let baseUrl = await startServer(databasePath, backtestOptions);
     browser = await chromium.launch({ headless: true });
     const context = await browser.newContext({ acceptDownloads: true });
@@ -344,6 +368,7 @@ try {
     await page.reload({ waitUntil: 'load' });
     await page.waitForFunction(() => globalThis.document.querySelector('#family-members-list')?.textContent.includes('E2E Self'));
     await stopServer();
+    reopenBacktestWorkspace();
     baseUrl = await startServer(databasePath, backtestOptions);
     await page.goto(baseUrl + '#family-setup', { waitUntil: 'load' });
     await page.waitForFunction(() => globalThis.document.querySelector('#family-members-list')?.textContent.includes('E2E Self'),
@@ -604,11 +629,30 @@ try {
             familyAccountId: savingsId, providerAccountId: 'E2E-ACC-1',
             displayName: 'E2E Kite brokerage', kind: 'broker', currency: 'INR',
             state: 'disconnected', note: 'Synthetic fixture connection',
+            // A connection record must carry createdAt/updatedAt: the
+            // import validator requires both (as does @pfo/accounts).
+            // Omitting them made the import throw, the status never
+            // changed, and the wait below timed out after 30 s.
+            createdAt: '2026-12-01T00:00:00.000Z',
+            updatedAt: '2026-12-01T00:00:00.000Z',
         }],
     });
     await page.locator('#account-connections-json').fill(connections);
     await page.locator('#account-connections-import-form button[type="submit"]').click();
-    await page.waitForFunction(() => globalThis.document.querySelector('#account-connections-status')?.textContent.includes('1 new account connection(s) recorded.'));
+    // Fail fast with the real import error instead of a 30 s opaque
+    // timeout: import failures are reported in #account-connections-error,
+    // not the status element (same pattern as the 5B snapshot wait).
+    await page.waitForFunction(() => {
+        const status = globalThis.document.querySelector('#account-connections-status');
+        const error = globalThis.document.querySelector('#account-connections-error');
+        return status?.textContent.includes('1 new account connection(s) recorded.')
+            || (error && !error.hidden && error.textContent.trim().length > 0);
+    });
+    const connectionsError = await page.locator('#account-connections-error').textContent();
+    assert.ok(
+        (await page.locator('#account-connections-status').textContent()).includes('1 new account connection(s) recorded.'),
+        connectionsError?.trim() || 'Expected 1 new account connection(s) recorded.',
+    );
     await page.locator('#account-connections-rows tr', { hasText: 'e2e-kite' }).locator('button', { hasText: '→ connecting' }).click();
     await page.waitForFunction(() => globalThis.document.querySelector('#account-connections-status')?.textContent.includes('Connection "e2e-kite" is now connecting.'));
     await page.locator('#account-connections-rows tr', { hasText: 'e2e-kite' }).locator('button', { hasText: '→ connected' }).click();
@@ -724,6 +768,7 @@ try {
 
     // 9. Login/logout with the operator-token gate enabled.
     await stopServer();
+    reopenBacktestWorkspace();
     baseUrl = await startServer(databasePath, {
         ...backtestOptions,
         operatorAuth: { enabled: true, token: OPERATOR_TOKEN },
