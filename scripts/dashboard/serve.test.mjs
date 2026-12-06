@@ -698,7 +698,10 @@ describe('explicit local backtesting dataset API', () => {
         .then((response) => String(response.status))
         .catch((error) => error.cause?.code ?? 'rejected');
     const [settled] = await Promise.all([attempt, closeServer(servers.pop())]);
-    expect(['200', 'ECONNREFUSED']).toContain(settled);
+    // UND_ERR_SOCKET: the socket was already connected and the server
+    // closed it mid-request — also a settle, not a hang. The HTTP
+    // journey observes this outcome for the same race.
+    expect(['200', 'ECONNREFUSED', 'UND_ERR_SOCKET']).toContain(settled);
     // Re-open the workspace (the stopped server closed it) and restart
     // on the same database, exactly as the journey does.
     workspace = BacktestDatasetWorkspace.open({

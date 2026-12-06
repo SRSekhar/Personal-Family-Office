@@ -28,6 +28,20 @@
  *      on (workspace 401 unauthenticated, wrong token 401, right token
  *      signs in with a session cookie, session + workspace work,
  *      logout ends the session).
+ *   6. Restart readiness: the server is stopped and restarted twice
+ *      on the same database, each time with a freshly re-opened
+ *      backtesting workspace (the server closes the injected workspace
+ *      on close, so reusing it answers 500 for dataset calls — the
+ *      latent pattern the browser journey had before PR #511). A
+ *      request in flight as the server stops settles (completes or is
+ *      refused) instead of hanging, and after the gate-off restart the
+ *      journey verifies the expected-status contract: database/status
+ *      and database/integrity 200, backtesting/backups and
+ *      backtesting/datasets 200 with the imported dataset still
+ *      present, family-wealth and workspace read back identical to
+ *      what was written before the restart, a managed backup created
+ *      and listed after the restart, and backtesting/runs 503 with
+ *      the configuration message (no run workspace is injected).
  *
  * No real household data is used: the family record, workspace
  * records and backtest dataset are synthetic fixtures (the backtest
@@ -215,6 +229,29 @@ try {
         backtestBackupDirectory: backupDirectory,
         restoreBacktestBackup: makeRestoreBacktestBackup(storageRoot, backupDirectory),
     };
+
+    // The server closes the workspace it was given when it stops
+    // (serve.mjs closes the injected backtestWorkspace on server
+    // close), so a restarted server must get a freshly opened workspace
+    // on the same catalog — the same pattern the browser journey uses
+    // (reopenBacktestWorkspace in e2e-product-journey.mjs). Reusing the
+    // closed object makes every dataset call answer 500. Re-opening
+    // re-attaches to the existing catalog; the imported dataset is
+    // still there.
+    function reopenBacktestWorkspace() {
+        backtestWorkspace = BacktestDatasetWorkspace.open({
+            env: {
+                PFO_BACKTEST_CATALOG_PATH: join(storageRoot, 'catalog', 'catalog.sqlite'),
+                PFO_BACKTEST_ARTIFACT_DIRECTORY: join(storageRoot, 'artifacts'),
+            },
+            repositoryRoot: process.cwd(),
+        });
+        backtestOptions = {
+            backtestWorkspace,
+            backtestBackupDirectory: backupDirectory,
+            restoreBacktestBackup: makeRestoreBacktestBackup(storageRoot, backupDirectory),
+        };
+    }
     let origin = await startServer(databasePath, backtestOptions);
 
     // 1. The dashboard page serves with the new product areas.
@@ -311,7 +348,23 @@ try {
 
     // 5b. Auth gate on: 401 unauthenticated, wrong token refused,
     // right token signs in, session works, logout ends it.
-    await stopServer();
+    // A request in flight as the server stops must settle — it either
+    // completes or is refused — instead of hanging or leaving an
+    // unhandled rejection (modelled on the restart-readiness test in
+    // serve.test.mjs; the fetch sends Connection: close so the server
+    // close does not wait out a keep-alive socket).
+    const inFlight = fetch(origin + 'api/v1/backtesting/backups', { headers: { Connection: 'close' } })
+        .then((response) => String(response.status))
+        .catch((error) => error.cause?.code ?? 'rejected');
+    const [settled] = await Promise.all([inFlight, stopServer()]);
+    // 200: the request completed before the close. ECONNREFUSED: the
+    // connect itself was refused. UND_ERR_SOCKET: the socket was
+    // already connected and the server closed it mid-request — also a
+    // settle, not a hang. (serve.test.mjs lists only the first two;
+    // this journey hits the third when the close lands mid-request.)
+    assert.ok(['200', 'ECONNREFUSED', 'UND_ERR_SOCKET'].includes(settled),
+        'a request in flight as the server stops must settle (got: ' + settled + ')');
+    reopenBacktestWorkspace();
     origin = await startServer(databasePath, {
         ...backtestOptions,
         operatorAuth: { enabled: true, token: OPERATOR_TOKEN },
@@ -336,20 +389,69 @@ try {
     assert.equal(session.body.authenticated, true);
     const authed = await call(origin, 'api/v1/workspace', { headers: { Cookie: sessionCookie } });
     assert.equal(authed.status, 200);
+    // The re-opened workspace serves after the restart, not just the
+    // database: the imported dataset is still listable behind the
+    // authenticated session.
+    const authedDatasets = await call(origin, 'api/v1/backtesting/datasets', { headers: { Cookie: sessionCookie } });
+    assert.equal(authedDatasets.status, 200);
+    assert.ok(authedDatasets.body.datasets.some((dataset) => dataset.id === 'http-journey-fixture'),
+        'the imported dataset must still be listable after the restart with a re-opened workspace');
     const logout = await call(origin, 'api/v1/auth/logout', { method: 'POST', headers: { Origin: origin.slice(0, -1), Cookie: sessionCookie } });
     assert.equal(logout.status, 200);
     assert.equal(logout.body.authenticated, false);
     assert.equal((await call(origin, 'api/v1/auth/session', { headers: { Cookie: sessionCookie, Origin: origin.slice(0, -1) } })).body.authenticated, false);
     assert.equal((await call(origin, 'api/v1/workspace', { headers: { Cookie: sessionCookie } })).status, 401);
 
-    // 6. The family record survives a server restart on the same database.
+    // 6. Restart readiness on the same database, gate off: the family
+    // record and the workspace survive, and the re-opened backtesting
+    // workspace serves again. This is the expected-status contract
+    // from the restart-readiness test in serve.test.mjs — 200 for
+    // status/integrity/backups/datasets, 200 for family-wealth with
+    // the record saved before the restart, and 503 for runs, which is
+    // the configured answer when no run workspace is injected (not a
+    // readiness gap) — plus a managed backup created and listed after
+    // the restart, proving the workspace is writable as well as
+    // readable.
     await stopServer();
+    reopenBacktestWorkspace();
     origin = await startServer(databasePath, backtestOptions);
-    const afterRestart = await call(origin, 'api/v1/family-wealth');
-    assert.equal(afterRestart.status, 200);
-    assert.deepEqual(afterRestart.body.record, FAMILY_RECORD);
+    const statusAfterRestart = await call(origin, 'api/v1/database/status');
+    assert.equal(statusAfterRestart.status, 200);
+    assert.equal(statusAfterRestart.body.hasWorkspace, true);
+    const integrityAfterRestart = await call(origin, 'api/v1/database/integrity');
+    assert.equal(integrityAfterRestart.status, 200);
+    assert.equal(integrityAfterRestart.body.ok, true);
+    const familyAfterRestart = await call(origin, 'api/v1/family-wealth');
+    assert.equal(familyAfterRestart.status, 200);
+    assert.deepEqual(familyAfterRestart.body.record, FAMILY_RECORD,
+        'the family record must survive a server restart on the same database');
+    const workspaceAfterRestart = await call(origin, 'api/v1/workspace');
+    assert.equal(workspaceAfterRestart.status, 200);
+    assert.deepEqual(workspaceAfterRestart.body.payload, WORKSPACE_PAYLOAD,
+        'the workspace must survive a server restart on the same database');
+    const datasetsAfterRestart = await call(origin, 'api/v1/backtesting/datasets');
+    assert.equal(datasetsAfterRestart.status, 200);
+    assert.ok(datasetsAfterRestart.body.datasets.some((dataset) => dataset.id === 'http-journey-fixture'),
+        'the imported dataset must still be present after the restart');
+    const backtestIntegrityAfterRestart = await call(origin, 'api/v1/backtesting/integrity');
+    assert.equal(backtestIntegrityAfterRestart.status, 200);
+    assert.equal(backtestIntegrityAfterRestart.body.ok, true);
+    const backupsAfterRestart = await call(origin, 'api/v1/backtesting/backups');
+    assert.equal(backupsAfterRestart.status, 200);
+    assert.ok(backupsAfterRestart.body.backups.some((backup) => backup.id === created.body.backup.id),
+        'the managed backup created before the restart must still be listed after it');
+    const backupAfterRestart = await call(origin, 'api/v1/backtesting/backup', { method: 'POST' });
+    assert.equal(backupAfterRestart.status, 201, 'backup create after restart: ' + JSON.stringify(backupAfterRestart.body));
+    assert.match(backupAfterRestart.body.backup.id, /^backup-/);
+    const listedAfterRestart = await call(origin, 'api/v1/backtesting/backups');
+    assert.equal(listedAfterRestart.status, 200);
+    assert.ok(listedAfterRestart.body.backups.some((backup) => backup.id === backupAfterRestart.body.backup.id),
+        'the managed backup created after the restart must be listed');
+    const runsAfterRestart = await call(origin, 'api/v1/backtesting/runs');
+    assert.equal(runsAfterRestart.status, 503);
+    assert.equal(runsAfterRestart.body.error, 'Run history is not configured for this server instance.');
 
-    process.stdout.write('PASS: HTTP journey — dashboard page, family-wealth, workspace v15 with ledger collections, database backup, backtesting backup/restore, operator auth, restart persistence.\n');
+    process.stdout.write('PASS: HTTP journey — dashboard page, family-wealth, workspace v15 with ledger collections, database backup, backtesting backup/restore, operator auth, restart readiness (in-flight request settles, workspace re-opened, post-restart status contract, managed backup after restart, runs 503).\n');
 } catch (error) {
     process.stderr.write('FAIL: HTTP journey — ' + (error instanceof Error ? error.stack : String(error)) + '\n');
     process.exitCode = 1;

@@ -10,7 +10,22 @@ export default tseslint.config(
             '**/build/**',
             '**/coverage/**',
             '**/*.d.ts',
-            '**/*.d.mts'
+            '**/*.d.mts',
+            // Generated dashboard runtime modules: copies of built package
+            // output plus generated shims, written by
+            // scripts/dashboard/prepare-calculators.mjs and gitignored in
+            // .gitignore. They contain no hand-written source, so lint the
+            // TypeScript sources in packages/*/src and the generator script
+            // instead. Without these, `eslint .` lints the transpiled
+            // copies (e.g. core-runtime/guard/Guard.js trips
+            // no-extraneous-class / no-useless-constructor, rules the
+            // TypeScript source is exempt from) even though CI lints
+            // before building and never sees them.
+            'apps/dashboard/analytics-runtime/**',
+            'apps/dashboard/calculators-runtime/**',
+            'apps/dashboard/core-runtime/**',
+            'apps/dashboard/models-runtime/**',
+            'apps/dashboard/reports-runtime/**'
         ]
     },
 
