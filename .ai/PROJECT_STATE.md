@@ -1,5 +1,31 @@
 # Project State
 
+## Mission 9 — 72-hour autonomous product completion (2026-12-06–09; close-out docs 2026-12-11)
+
+- **Current main: `fd955b45`** (merge of PR #514, 2026-12-06 ~20:10 IST). Mission starting main was `862ac5a7` (2026-12-06 ~14:36 IST). The 72-hour window closed 2026-12-09 ~14:36 IST. Execution resumed 2026-12-11 ~19:24 IST on the owner's order with 30 parallel agents (Phases 1–8); merges only when green, in queue order.
+- **Merged in Mission 9:**
+  - PR #513 — family-setup restart hardening. Merged 2026-12-06 ~17:25 IST, merge commit `b1127ba7`. Main CI run 47645993619 success including step 28; Secret Scan 47645993565; Deploy 47645993595.
+  - PR #514 — workspace schema v15→v16 scaffolding + shared schema decisions S1–S12 (`docs/mission9/shared-schema-decisions.md`, decided 2026-12-06, hour 3–4). Merged 2026-12-06 ~20:10 IST, merge commit `fd955b45`. Checks on final head `bccfb8c8`: main CI 47654627382 success including step 28; Secret Scan 47654627397 success. Main CI on `fd955b45`: run 47661059119 success (step 28 passed in 6s); Secret Scan 47661059077; Deploy 47661059265.
+- **Schema on main:** workspace v16, **33 required collections** (28 at v15 + 5 new: `investmentCorporateActions`, `accountLinks`, `ledgerCorrectionProposals`, `ledgerReconciliationFindings`, `investmentLedgerImportOutcomes`); newer-version guard; pre-v16 backup with mode `0600`.
+- **Full suite on main `fd955b45`: 244 files / 2660 tests passed under IST** (was 243 / 2642 at mission start `862ac5a7`).
+- **Open PRs (verified live 2026-12-11 ~19:40 IST via the GitHub connector):**
+  - PR #515 — corporate actions (C): stored evidence, split/dividend application, UI and API. Head `112a9c4d`, base `fd955b45`, mergeable_state `unstable`. Main CI run 47662915890 failed ONLY at step 28 (browser product journey, 7s, 2026-12-06 14:50:30–14:50:37Z); steps 1–27 passed; Secret Scan run 47662915850 success; Package success; Publish skipped. Unblock: owner re-run tap on the failed job in the GitHub Actions UI — no re-run tool exists here.
+  - PR #512 — baseline cleanup: generated-file lint fix (B1) + HTTP restart regression coverage (B2). Head `5a24f13a`, base `862ac5a7`, mergeable_state `dirty` (conflicts vs current main). Main CI run 47634448302 failed ONLY at step 28 (9s); Secret Scan run 47634448294 success. Rebase onto `fd955b45` completed locally 2026-12-11 as commit `de0868dd` (3 files, +128/−8) in `~/workspace/pfo-os-m9-baseline`; remote branch still at `5a24f13a` — push + CI pending at docs time.
+- **Step 28 is a confirmed flake, not a code cause** (controlled experiment, 2026-12-11): heads `1132ce81` → `33e5f38d` differ by exactly 1 file, 7 insertions / 7 deletions — pure `*_STORAGE_KEY` → `*_STORAGE_NAMESPACE` renames in `app.js`, string values unchanged, zero behavioral change — yet step 28 FAILED on `1132ce81` (6s) and PASSED on `33e5f38d` (6s). Same journey script, same workflow, behaviorally identical code, opposite outcomes. All observed runs total 6–9s, so no timeout theory fits. Record: 3 fails / 7 runs. The exact failing assertion is still undetermined: `failure-diagnostics.json` lives in the `product-journey-evidence` artifact (download needs owner sign-in; job logs are admin-only). Do not weaken `assertNoPageErrors`, raise timeouts, or suppress console errors without that evidence. C is exonerated (it did not modify `e2e-product-journey.mjs`; browser smokes and HTTP journey passed on the same head).
+- **Feature workstreams C–K — all nine complete and individually verified** by the main agent under IST (full suite + typecheck + lint + HTTP journey + gitleaks). Changes are uncommitted in their worktrees; PRs queue sequentially behind #515. Changed-path counts re-verified 2026-12-10:
+  - C corporate actions — PR #515 open (above); local 246 files / 2714 tests on the rebased head. Worktree `~/workspace/pfo-os-m9-ca`, branch `m9/corporate-actions`, clean/committed (`fabf3a4c`, same tree as PR head `112a9c4d`).
+  - D family account linking — local 245 / 2715. Worktree `~/workspace/pfo-os-m9-linking`, branch `m9/family-linking`, base `1132ce81`, 19 changed paths; needs rebase onto new main after #515 merges.
+  - E ledger completion — local 248 / 2729. Worktree `~/workspace/pfo-os-m9-ledger`, branch `m9/ledger`, base `fd955b45`, 43 changed paths.
+  - G persistence & integrity — local 244 / 2676. Worktree `~/workspace/pfo-os-m9-persist`, branch `m9/persistence`, base `fd955b45`, 13 changed paths.
+  - F family wealth & planning — local 255 / 2725. Worktree `~/workspace/pfo-os-m9-wealth`, branch `m9/family-wealth`, base `fd955b45`, 38 changed paths.
+  - H backtesting & datasets — local 250 / 2715. Worktree `~/workspace/pfo-os-m9-backtest`, branch `m9/backtesting`, base `fd955b45`, 20 changed paths.
+  - I dashboard completion — local 248 / 2690 (after the secret-scan rename fix below). Worktree `~/workspace/pfo-os-m9-dashboard`, branch `m9/dashboard`, base `fd955b45`, 19 changed paths.
+  - J reporting / CLI / AI — local 250 / 2694. Worktree `~/workspace/pfo-os-m9-reporting`, branch `m9/reporting`, base `fd955b45`, 34 changed paths.
+  - K security & quality — local 245 / 2668. Worktree `~/workspace/pfo-os-m9-security`, branch `m9/security`, base `fd955b45`, 11 changed paths.
+- **Integration precheck (2026-12-07 ~00:07 IST, scratch worktree `~/workspace/pfo-os-m9-integration`, branch `m9/integration-sim`, local only — never pushed):** all nine compose. Full suite **280 files / 3049 tests passed under IST, 0 failures**; typecheck clean; HTTP journey PASS (all new steps 3b/3c/3d/4b). Two real composition defects found and fixed in the simulation, with must-reproduce resolutions recorded for the rebase agents: (1) E×D per-account XIRR filtered by family id, so a family account aggregating two linked ledger accounts got no flows — fixed by aggregating through D's link map, with a regression test; (2) G restore fixtures used placeholder corporate-action records that C's per-record validator rejects — replaced with canonical real fixtures. One secret-scan finding caught by the verification (two new `generic-api-key` findings in I's new files, `*_STORAGE_KEY` assignment shape — the same class as #514) and fixed in the I worktree by renaming to `*_STORAGE_NAMESPACE` with values unchanged; I worktree re-run 248/2690, gitleaks clean. Lesson: secret scans on uncommitted work must run `--no-git` on the working tree; git-mode scans are blind to it.
+- **Known limitations / open owner decisions (unchanged from Mission 7):** the 12 Mission 7 owner decisions remain open (licensed market-data provider/usage; BSE/intraday scope; NSE permission or licensed vendor; GitHub App workflow permission; retention/restore activation; remaining auth decisions D-1, D-3–D-6; walk-forward stability thresholds; exchange lot/tick rules; fractional-share permissions; short-sale borrow/margin assumptions; AI provider/model/cost; broker credentials/read-only API). No genuine external integration is operational (Kite fixture-only, Alpha Vantage framework-only, AI stub/advisory only, NSE `restricted`). Sub-paise settlement policy still open (fail closed, residuals exposed); walk-forward thresholds blocked (owner decision 7); rate limiting/login lockout not implemented by recorded decision (IPM-08 out of scope; failed logins produce `LOGIN_FAILURE` audit events instead). Net-worth series is localStorage-only, not in workspace SQLite. Liabilities are not in the server family record (registry-only). Paper-portfolio persistence still needs a scope decision.
+- **Next actions (in order):** (1) owner re-run tap on failed CI job 47662915890 (#515) and, after its rebased head pushes, 47634448302 (#512); (2) merge #515 when green, verify new main SHA + main CI; (3) merge queue D → E → G → F → H → I → J → K, each via rebase onto then-current main, verified personally under IST, PR, merge green; E's rebase must wire E's three collection readers into `buildDatabasePayload` (coordinator decision 2026-12-07); rebase agents must reproduce the simulation's must-reproduce resolutions (E×D XIRR fix + regression test, G placeholder fixtures, shared-brace trap checks, dist rebuild + `prepare-calculators.mjs` after each workstream); (4) hours 68–72 final integration + release-quality verification + final handoff; (5) backlog/docs reconciliation (this PR; refresh again after the merge queue lands).
+
 ## 24h mission cycle 5 — PRs #489–#494 merged (2026-11-30)
 
 - Main head `353638cf` (merge of #494). Cycle 5 merged #489–#494 (auth session + login form D-2, versioned-store disk persistence, findings log in backup bundle v2, security fixes C5-1–C5-4, per-real-account cash splitting + paper-portfolio snapshot round-trip, dataset content-digest gate verification + walk-forward ranking groundwork). Full suite on main: **153 files / 1762 tests passed** (was 148 / 1656 at cycle-5 start; 124 / 1292 at mission start `0ef67113`). Open PRs: 0. Known open items: F4 workflow pinning blocked by the App lacking `workflows` permission; retention/licensing and restore-activation proposals still Proposed (D1–D8 open); authenticated-dashboard decisions D-1–D-6 open (D-2 implemented); walk-forward stability-threshold proposal Proposed, NOT approved (D1–D7 open); live AI provider decisions still open; FIRE-planner smoke flake has not recurred since run 46355421535.
@@ -24,6 +50,8 @@
 Status: Complete — repository bootstrap and CI are implemented and validated. Public-release safety decisions remain open.
 
 ## Current Work
+
+> Historical record as of 2026-11-29 — superseded by the Mission 9 section at the top of this file. The PR numbers, schema version, and merge states below are NOT current. Retained for traceability.
 
 - **Sprint 16 / integration complete (2026-11-15):** PRs #453–#457 have been sequentially merged into `main` in dependency order using merge commits. All PR-head CI and Secret Scan checks passed before merge; PR #455 also passed dashboard packaging.
 - **Main integration merge:** `7db56531b353baa45983e88ed0ef54517740c414`; main closeout HEAD after documentation updates: `db739ff0d38fb0da965fd063de4560c54a85a9f6`. Workspace persistence is schema v13 with 20 collections. The integrated capabilities are flow-adjusted drawdown, performance review and historical comparison, transaction/holdings statement reconciliation, provider-neutral market-data contracts, and evidence-grounded research/AI review.
@@ -72,6 +100,8 @@ These are mathematical utilities, not investment advice or guaranteed forecasts.
 
 ## Next Deliverables
 
+> Historical record as of 2026-11-29 — superseded by the Mission 9 section at the top of this file. Retained for traceability.
+
 1. Design the separate user-defined exposure-limit policy contract, including explicit thresholds, comparison operators, bitemporal history and schema/backup compatibility. No defaults or inferred risk appetite.
 2. Continue functional development using the prioritized product backlog and validate workflows with synthetic acceptance scenarios before expanding scope.
 3. Run the planned 8–10 customer interviews and seek two paid-pilot commitments; record only anonymized evidence and do not infer demand from implementation completion.
@@ -81,6 +111,8 @@ These are mathematical utilities, not investment advice or guaranteed forecasts.
 7. Evaluate SQLite online-backup/checkpoint behavior, encryption, and automated rotation only after explicit operational/security requirements are approved; these are future enhancements, not current completion gaps.
 
 ## Blockers and Risks
+
+> Historical record as of 2026-11-29 — superseded by the Mission 9 section at the top of this file. Retained for traceability.
 
 - The GitHub repository is public; do not commit real financial data or private configuration.
 - The repository does not yet have a valid open-source license.
@@ -120,6 +152,10 @@ These are mathematical utilities, not investment advice or guaranteed forecasts.
 - Public repository: synthetic data only. Local SQLite/JSON backups remain unencrypted and manual. Hosted multi-user access is not implemented.
 
 ## Last Updated
+
+2026-12-11
+
+- Mission 9 close-out docs (this PR): main `fd955b45`; #513/#514 merged; #512/#515 open; workstreams C–K complete locally, unmerged; see the Mission 9 section at the top of this file.
 
 2026-11-29
 
