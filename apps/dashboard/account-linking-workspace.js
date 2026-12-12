@@ -238,7 +238,6 @@ function renderLinks(links, familyAccounts, ledgerAccounts) {
                     const updated = unlinkAccountLink(link, { by, at: new Date().toISOString() });
                     saveStoredLinks(links.map((item) => item.id === link.id ? updated : item));
                     window.dispatchEvent(new Event('pfo:workspace-updated'));
-                    render();
                     $('#account-linking-status').textContent =
                         `Ledger account "${link.investmentAccountId}" is unlinked from family account "${link.familyAccountId}". Its positions are excluded from the snapshot until it is linked again.`;
                 } catch (error) {
@@ -257,7 +256,6 @@ function renderLinks(links, familyAccounts, ledgerAccounts) {
                     const updated = relinkAccountLink(link, { by, at: new Date().toISOString() });
                     saveStoredLinks(links.map((item) => item.id === link.id ? updated : item));
                     window.dispatchEvent(new Event('pfo:workspace-updated'));
-                    render();
                     $('#account-linking-status').textContent =
                         `Ledger account "${link.investmentAccountId}" is linked to family account "${link.familyAccountId}" again.`;
                 } catch (error) {
@@ -307,7 +305,6 @@ function renderDangling(links, familyAccounts, ledgerAccounts) {
                     });
                     saveStoredLinks(links.map((item) => item.id === link.id ? updated : item));
                     window.dispatchEvent(new Event('pfo:workspace-updated'));
-                    render();
                     $('#account-linking-status').textContent =
                         `Dangling link "${link.id}" was unlinked and kept as a tombstone.`;
                 } catch (error) {
@@ -457,7 +454,6 @@ function initialize() {
                 saveStoredLinks([...links, link]);
                 $('#account-linking-form').reset();
                 window.dispatchEvent(new Event('pfo:workspace-updated'));
-                render();
                 $('#account-linking-status').textContent =
                     `Ledger account "${ledgerAccount.name}" is now linked to family account "${familyAccount.name}". Its positions and cash are included in the portfolio snapshot.`;
             }).catch((error) => {
@@ -498,7 +494,6 @@ function initialize() {
             $('#account-linking-json').value = '';
             $('#account-linking-file').value = '';
             window.dispatchEvent(new Event('pfo:workspace-updated'));
-            render();
             $('#account-linking-status').textContent =
                 fresh.length === 0
                     ? 'Every link in the pasted collection is already stored; nothing new was recorded.'

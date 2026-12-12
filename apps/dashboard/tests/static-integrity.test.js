@@ -897,6 +897,19 @@ describe('account linking workspace integrity', () => {
         expect(workspace).toContain('NEVER matched by similar names');
     });
 
+    it('renders exactly once per link action, through the workspace-updated listener', async () => {
+        // Regression pin: handlers used to dispatch pfo:workspace-updated
+        // (whose listener renders) AND call render() directly, racing two
+        // async renders; the later fillSelect could reset the select
+        // values mid-flow and cross-link a wrong pair. Each action must
+        // render once, via the listener.
+        const workspace = await readDashboardFile('account-linking-workspace.js');
+        expect(workspace).toContain("window.addEventListener('pfo:workspace-updated', () => {");
+        expect(workspace).not.toMatch(
+            /dispatchEvent\(new Event\('pfo:workspace-updated'\)\);\s*\n\s*render\(\);/,
+        );
+    });
+
     it('wires the snapshot to read links from localStorage', async () => {
         const workspace = await readDashboardFile('investment-portfolio-snapshot-workspace.js');
         expect(workspace).toContain("from './account-linking.js'");
