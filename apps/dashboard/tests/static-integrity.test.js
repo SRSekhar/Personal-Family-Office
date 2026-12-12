@@ -860,6 +860,61 @@ describe('user-defined investment exposure policy workspace integrity', () => {
 });
 
 
+describe('account linking workspace integrity', () => {
+    it('loads the linking module and resolves every referenced dashboard control', async () => {
+        const [html, workspace, domain] = await Promise.all([
+            readDashboardFile('index.html'),
+            readDashboardFile('account-linking-workspace.js'),
+            readDashboardFile('account-linking.js')
+        ]);
+        expect(html).toContain('id="account-linking"');
+        expect(html).toContain('<script type="module" src="./account-linking-workspace.js"></script>');
+        expect(html).toContain('href="#account-linking"');
+        expect(workspace).toContain("from './account-linking.js'");
+        expect(workspace).toContain("from './investment-ledger.js'");
+        expect(workspace).toContain("from './family-registry.js'");
+        expect(domain).toContain('export function validateAccountLinkCollection');
+        expect(domain).toContain('export function createAccountLink');
+        expect(domain).toContain('export function unlinkAccountLink');
+        expect(domain).toContain('export function relinkAccountLink');
+        const ids = new Set([...html.matchAll(/\bid=["']([^"']+)["']/g)].map((match) => match[1]));
+        const referencedIds = [...new Set(
+            [...workspace.matchAll(/\$\\(['"]#([^'"]+)['"]\\)/g)].map((match) => match[1])
+        )];
+        expect(referencedIds.filter((id) => !ids.has(id)), 'account linking workspace selectors must exist in HTML').toEqual([]);
+    });
+
+    it('keeps link authoring disabled outside the private workspace', async () => {
+        const workspace = await readDashboardFile('account-linking-workspace.js');
+        expect(workspace).toContain("function privateWorkspace()");
+        expect(workspace).toContain("$('#account-linking-demo-note').hidden = enabled");
+        expect(workspace).toContain("if (!enabled)");
+        expect(workspace).toContain("panel.querySelectorAll('input, textarea, select, button'");
+        expect(workspace).toContain("localStorage.setItem(ACCOUNT_LINKS_STORAGE_KEY, serializeAccountLinkCollection(links))");
+        expect(workspace).toContain('Linked accounts must share a currency');
+        expect(workspace).toContain('NEVER matched by similar names');
+    });
+
+    it('wires the snapshot to read links from localStorage', async () => {
+        const workspace = await readDashboardFile('investment-portfolio-snapshot-workspace.js');
+        expect(workspace).toContain("from './account-linking.js'");
+        expect(workspace).toContain('links: readLinks()');
+        expect(workspace).toContain("localStorage.getItem(ACCOUNT_LINKS_STORAGE_KEY)");
+    });
+
+    it('shows the linked family account on the investment accounts table', async () => {
+        const html = await readDashboardFile('index.html');
+        expect(html).toContain('<th>Linked family account</th>');
+        const workspace = await readDashboardFile('investment-workspace.js');
+        expect(workspace).toContain('readLinkedFamilyAccountIds');
+        expect(workspace).toContain("'Not linked'");
+        const familySetup = await readDashboardFile('family-setup.js');
+        expect(familySetup).toContain('Linked ledger account: ');
+        expect(familySetup).toContain('linkedLedgerAccountNames');
+    });
+});
+
+
 describe('historical investment period comparison workspace', () => {
     it('wires a private-only comparison form, report exports, and controller modules', async () => {
         const [html, app, workspace, report] = await Promise.all([

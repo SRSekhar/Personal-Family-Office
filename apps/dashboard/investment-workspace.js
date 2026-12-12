@@ -1,6 +1,12 @@
 import { analyzeInvestmentPerformanceMath } from './calculators-runtime/InvestmentPerformanceMath.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { validateInvestmentCashCollections } from './investment-cash-ledger.js';
+import {
+    ACCOUNT_LINKS_STORAGE_KEY,
+    resolveAccountLinks,
+    validateAccountLinkCollection,
+} from './account-linking.js';
+import { validateFamilyRegistryCollections } from './family-registry.js';
 import { initializeInvestmentPortfolioView } from './investment-portfolio.js';
 import { initializeInvestmentPortfolioOverviewView } from './investment-portfolio-overview.js';
 import { initializeInvestmentCashWorkspace } from './investment-cash-workspace.js';
@@ -22,6 +28,7 @@ const accountTypes = ['Brokerage', 'MutualFund', 'Retirement', 'ProvidentFund', 
 const instrumentTypes = ['Equity', 'MutualFund', 'ETF', 'Bond', 'FixedDeposit', 'PublicProvidentFund', 'NationalPensionSystem', 'EmployeesProvidentFund', 'Gold', 'Silver', 'RealEstateInvestment', 'Cryptocurrency', 'AlternativeInvestment', 'Other'];
 const transactionTypes = ['Purchase', 'Sale', 'Dividend', 'Interest', 'Fee', 'Tax'];
 const currencies = ['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'JPY', 'AUD', 'CAD', 'CHF'];
+const FAMILY_REGISTRY_STORAGE_KEY = 'pfo-os.family-registry.v1';
 const $ = (selector) => document.querySelector(selector);
 const escape = (value) => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 const money = (value, currency) => new Intl.NumberFormat('en-IN', { style: 'currency', currency, maximumFractionDigits: 2 }).format(value);
@@ -57,6 +64,36 @@ function saveCollection(name, items) {
 function options(items, valueKey, label) {
     return items.map((item) => '<option value="' + escape(item[valueKey]) + '">' + escape(label(item)) + '</option>').join('');
 }
+// Read-only link column (Mission 9, workstream D): the linked family
+// account for each ledger account, from the localStorage link
+// collection. A link collection that fails validation is ignored here
+// (the Account linking view reports it); a missing link means
+// "Not linked". The family account name comes from the localStorage
+// registry mirror when present; otherwise the linked family account
+// id is shown — it is exact, from the link record itself.
+function readLinkedFamilyAccountIds() {
+    try {
+        const raw = localStorage.getItem(ACCOUNT_LINKS_STORAGE_KEY);
+        if (raw === null) return new Map();
+        const links = JSON.parse(raw);
+        validateAccountLinkCollection(links);
+        return resolveAccountLinks(links).familyAccountIdByLedgerAccountId;
+    } catch {
+        return new Map();
+    }
+}
+
+function readFamilyAccountName(familyAccountId) {
+    try {
+        const raw = localStorage.getItem(FAMILY_REGISTRY_STORAGE_KEY);
+        if (raw === null) return null;
+        const registry = validateFamilyRegistryCollections(JSON.parse(raw));
+        return registry.familyAccounts.find((account) => account.id === familyAccountId)?.name ?? null;
+    } catch {
+        return null;
+    }
+}
+
 function render() {
     const panel = $('#investment-ledger');
     if (!panel) return;
@@ -112,7 +149,14 @@ function render() {
     }
     $('#investment-transaction-instrument').innerHTML = options(ledger.investmentInstruments, 'id', (item) => item.name + ' · ' + item.currency);
     $('#investment-valuation-instrument').innerHTML = options(ledger.investmentInstruments, 'id', (item) => item.name + ' · ' + item.currency);
-    $('#investment-account-rows').innerHTML = ledger.investmentAccounts.map((item) => '<tr><td>' + escape(item.name) + '</td><td>' + escape(item.institution) + '</td><td>' + escape(item.type) + '</td><td>' + escape(item.currency) + '</td></tr>').join('');
+    const linkedFamilyAccountIdByLedgerAccountId = readLinkedFamilyAccountIds();
+    $('#investment-account-rows').innerHTML = ledger.investmentAccounts.map((item) => {
+        const linkedFamilyAccountId = linkedFamilyAccountIdByLedgerAccountId.get(item.id);
+        const linkedFamilyAccount = linkedFamilyAccountId === undefined
+            ? 'Not linked'
+            : readFamilyAccountName(linkedFamilyAccountId) ?? linkedFamilyAccountId;
+        return '<tr><td>' + escape(item.name) + '</td><td>' + escape(item.institution) + '</td><td>' + escape(item.type) + '</td><td>' + escape(item.currency) + '</td><td>' + escape(linkedFamilyAccount) + '</td></tr>';
+    }).join('');
     $('#investment-instrument-rows').innerHTML = ledger.investmentInstruments.map((item) => '<tr><td>' + escape(item.name) + '</td><td>' + escape(item.type) + '</td><td>' + escape(item.symbol ?? '—') + '</td><td>' + escape(item.currency) + '</td></tr>').join('');
     const instrumentById = new Map(ledger.investmentInstruments.map((item) => [item.id, item]));
     const accountById = new Map(ledger.investmentAccounts.map((item) => [item.id, item]));

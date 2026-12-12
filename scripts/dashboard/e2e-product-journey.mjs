@@ -9,10 +9,13 @@
  *      holding are created, saved, and still there after a server
  *      restart on the same database.
  *   2B. Ledger seeding — the synthetic ledger is seeded from the
- *      family account ids step 2 created, so the snapshot can join
- *      ledger positions to family accounts (the old fixed ids could
- *      not join, and the old valuations were in a shape the
- *      dashboard validator no longer accepts).
+ *      family account ids step 2 created (the ledger account ids
+ *      match the family account ids here only because the seed copies
+ *      them; the snapshot does NOT join on id equality).
+ *   2C. Account linking (Mission 9, workstream D) — the two seeded
+ *      ledger accounts are linked to their family accounts through
+ *      the Account linking UI; the snapshot joins only through an
+ *      explicit link, so step 5B depends on this step.
  *   3. Asset entry — a record is added through the dialog; the
  *      overview net worth updates.
  *   4. Import — a records CSV is imported through the file input.
@@ -96,8 +99,10 @@ const NAV_TARGETS = [
 ];
 
 // Synthetic ledger fixtures, seeded in step 2B from the family
-// account ids step 2 creates (the snapshot joins ledger positions to
-// family accounts by id, so fixed ids cannot be used). Amounts are
+// account ids step 2 creates (the ledger account ids match the family
+// account ids here only because the seed copies them; the snapshot
+// joins ONLY through an explicit account link, created in step 2C —
+// id equality is not a join). Amounts are
 // integer rupees; valuations use the CURRENT ledger shape
 // { instrumentId, price: { amount, currency }, asOf, recordedAt,
 //   sourceType, sourceName } — the older { id, price: number, date }
@@ -414,7 +419,8 @@ try {
     await page.waitForFunction(() => globalThis.document.querySelector('#family-accounts-list')?.textContent.includes('E2E Savings'));
     // A second family account: the ledger seed (step 2B) aligns the
     // ledger account ids with these two, so the snapshot can join
-    // positions to members and institutions.
+    // their positions to members and institutions once step 2C links
+    // them explicitly.
     await page.locator('#family-account-name').fill('E2E AMC');
     await page.locator('#family-account-type').selectOption('MutualFund');
     await page.locator('#family-account-member').selectOption({ index: 1 });
@@ -506,6 +512,31 @@ try {
         () => /WORKSPACE/.test(globalThis.document.querySelector('#workspace-label')?.textContent ?? ''),
     );
     assertNoPageErrors(pageErrors, 'ledger seeding');
+
+    // 2C. Account linking (Mission 9, workstream D): the snapshot
+    // joins ledger positions to family accounts ONLY through an
+    // explicit link — id equality is not a join — so link both seeded
+    // ledger accounts to their family accounts through the Account
+    // linking UI. Step 5B's snapshot depends on these links. The
+    // link form resets after each submit, so the operator name is
+    // filled again for every link.
+    await page.goto(baseUrl + '#account-linking', { waitUntil: 'load' });
+    await page.waitForFunction(
+        () => /WORKSPACE/.test(globalThis.document.querySelector('#workspace-label')?.textContent ?? ''),
+    );
+    for (const [familyId, ledgerId] of [[savingsId, savingsId], [amcId, amcId]]) {
+        await page.locator('#account-linking-family-account').selectOption(familyId);
+        await page.locator('#account-linking-ledger-account').selectOption(ledgerId);
+        await page.locator('#account-linking-linked-by').fill('E2E');
+        await page.locator('#account-linking-form button[type="submit"]').click();
+        await page.waitForFunction(
+            (ledger) => globalThis.document.querySelector('#account-linking-rows')?.textContent.includes(ledger),
+            ledgerId,
+        );
+    }
+    assert.match(await page.locator('#account-linking-summary').innerText(), /2 linked account\(s\)/,
+        'both seeded ledger accounts must be linked before the snapshot');
+    assertNoPageErrors(pageErrors, 'account linking');
 
     // 3. Asset entry through the add-record dialog.
     await page.goto(baseUrl, { waitUntil: 'load' });

@@ -25,12 +25,57 @@ import {
     summarizeFamilyWealth,
 } from './family-setup-data.js';
 import { escapeHtml, formatInrPaise, setViewState } from './ux-toolkit.js';
+import {
+    ACCOUNT_LINKS_STORAGE_KEY,
+    resolveAccountLinks,
+    validateAccountLinkCollection,
+} from './account-linking.js';
+import { validateInvestmentLedgerCollections } from './investment-ledger.js';
+
+const INVESTMENT_ACCOUNTS_STORAGE_KEY = 'pfo-os.investment-accounts.v1';
 
 const $ = (selector) => document.querySelector(selector);
 
 let record = null;
 let expectedUpdatedAt = null;
 let dirty = false;
+
+// Read-only link column (Mission 9, workstream D): the ledger accounts
+// linked to each family account, from the localStorage link
+// collection. A link collection that fails validation is ignored here
+// (the Account linking view reports it); a missing link means
+// "Not linked". Ledger account names come from the localStorage
+// ledger; an unknown id is shown as-is — it is exact, from the link
+// record itself.
+function linkedLedgerAccountNames(familyAccountId) {
+    try {
+        const raw = localStorage.getItem(ACCOUNT_LINKS_STORAGE_KEY);
+        if (raw === null) return 'Not linked';
+        const links = JSON.parse(raw);
+        validateAccountLinkCollection(links);
+        const ledgerAccountIds = resolveAccountLinks(links)
+            .ledgerAccountIdsByFamilyAccountId.get(familyAccountId) ?? [];
+        if (ledgerAccountIds.length === 0) return 'Not linked';
+        let namesById = new Map();
+        try {
+            const accountsRaw = localStorage.getItem(INVESTMENT_ACCOUNTS_STORAGE_KEY);
+            if (accountsRaw !== null) {
+                const ledger = validateInvestmentLedgerCollections({
+                    investmentAccounts: JSON.parse(accountsRaw),
+                    investmentInstruments: [],
+                    investmentTransactions: [],
+                    investmentValuations: [],
+                });
+                namesById = new Map(ledger.investmentAccounts.map((account) => [account.id, account.name]));
+            }
+        } catch {
+            namesById = new Map();
+        }
+        return ledgerAccountIds.map((id) => namesById.get(id) ?? id).join(', ');
+    } catch {
+        return 'Not linked';
+    }
+}
 
 function showError(message) {
     const error = $('#family-setup-error');
@@ -145,7 +190,8 @@ function renderAll() {
         (account) => '<div><strong>' + escapeHtml(account.name) + '</strong> <span>' + escapeHtml(account.type) + '</span>'
             + '<p>Owner: ' + escapeHtml(memberName(account.memberId)) + ' · ' + escapeHtml(institutionName(account.institutionId))
             + ' · ' + escapeHtml(account.ownershipBasis) + ' ownership'
-            + (account.fractionalSharesAllowed ? ' · fractional shares allowed' : '') + '</p></div>',
+            + (account.fractionalSharesAllowed ? ' · fractional shares allowed' : '')
+            + ' · Linked ledger account: ' + escapeHtml(linkedLedgerAccountNames(account.id)) + '</p></div>',
         (id) => removeAccount(record, id));
     renderList('#family-holdings-list', '#family-holdings-empty', record.manualHoldings,
         (holding) => '<div><strong>' + escapeHtml(holding.description) + '</strong> <span>' + escapeHtml(holding.assetClass) + '</span>'

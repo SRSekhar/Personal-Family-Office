@@ -754,7 +754,10 @@ describe('version 16 Mission 9 collections validation', () => {
         investmentExposureClassifications: [], investmentExposurePolicies: [],
         investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [],
         investmentStatementEvidence: [],
-        familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [],
+        familyMembers: [{ id: 'm1', name: 'Self', relationship: 'self' }],
+        familyInstitutions: [{ id: 'i1', name: 'Broker', kind: 'broker' }],
+        familyAccounts: [{ id: 'family-account-1', name: 'Brokerage', memberId: 'm1', institutionId: 'i1', type: 'Brokerage', currency: 'INR', ownershipBasis: 'actual', fractionalSharesAllowed: false }],
+        familyManualHoldings: [], familyLiabilities: [],
         ledgerImportTemplates: [], ledgerPendingReviewQueue: [], ledgerReconciliationHistory: [],
         investmentCorporateActions: [{
             id: 'ca-1', eventId: 'event-ca-1', instrumentId: 'instrument-1', type: 'split',
@@ -768,9 +771,9 @@ describe('version 16 Mission 9 collections validation', () => {
             ],
         }],
         accountLinks: [{
-            id: 'link-1', familyAccountId: 'family-account-1', ledgerAccountId: 'account-1',
-            currency: 'INR', status: 'active',
-            createdAt: '2026-12-06T00:00:00.000Z', updatedAt: '2026-12-06T00:00:00.000Z'
+            id: '11111111-1111-4111-8111-111111111111', familyAccountId: 'family-account-1', investmentAccountId: 'account-1',
+            linkedAt: '2026-12-06T00:00:00.000Z', linkedBy: 'Sekhar', status: 'linked',
+            history: [{ at: '2026-12-06T00:00:00.000Z', by: 'Sekhar', action: 'linked' }]
         }],
         ledgerCorrectionProposals: [{ id: 'proposal-1', scaffoldingPlaceholder: true }],
         ledgerReconciliationFindings: [{ id: 'finding-1', scaffoldingPlaceholder: true }],
