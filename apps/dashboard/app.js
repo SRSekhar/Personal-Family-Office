@@ -8,13 +8,14 @@ import { validateInvestmentExposurePolicyCollections } from './investment-exposu
 import { validateInvestmentDrawdownSnapshots } from './investment-drawdown-snapshots.js';
 import { validateInvestmentDrawdownCalendars } from './investment-drawdown-calendars.js';
 import { validateInvestmentStatementEvidence } from './investment-statement-reconciliation.js';
-import { validateFamilyRegistryCollections } from './family-registry.js';
+import { familyRegistryCollectionsFromServerRecord, validateFamilyRegistryCollections } from './family-registry.js';
 import { validateLedgerImportTemplates } from './ledger-import-templates.js';
 import { validateLedgerPendingReviewQueue } from './ledger-pending-review.js';
 import { validateLedgerReconciliationHistory } from './ledger-reconciliation-history.js';
 import { validateInvestmentCorporateActions } from './investment-corporate-actions.js';
 import { validateLedgerCorrectionProposalLogData } from './ledger-correction-proposals.js';
 import { validateLedgerReconciliationFindingsLogData } from './ledger-reconciliation-findings-log.js';
+import { validateAccountLinkCollection } from './account-linking.js';
 import { initializeInvestmentDrawdownCalendarWorkspace } from './investment-drawdown-calendar-workspace.js';
 import { initializeInvestmentDrawdownSnapshotWorkspace } from './investment-drawdown-snapshot-workspace.js';
 import { initializeInvestmentDrawdownReportWorkspace } from './investment-drawdown-report-workspace.js';
@@ -1074,6 +1075,44 @@ function persistFamilyRegistryCollections(registry) {
     return validated;
 }
 
+/**
+ * Resolve the family registry for a workspace payload from the
+ * canonical server family record, refreshing the browser mirror on
+ * the current origin. The mirror alone is not canonical: it is
+ * origin-scoped, so a mirror written before a server restart on a
+ * new port is absent afterwards, while the server record and any
+ * account links created on the new origin are present — assembling
+ * the payload from the empty mirror then fails strict
+ * dangling-reference validation for links whose family accounts
+ * plainly exist. Liabilities exist only in the mirror and are
+ * preserved. A missing server record (404) or an unreachable server
+ * falls back to the mirror; a server error or an invalid record
+ * fails closed rather than exporting a stale registry.
+ */
+async function resolveCanonicalFamilyRegistryCollections() {
+    const mirrored = readFamilyRegistryCollections();
+    if (!familyRegistryStorageHealthy) return mirrored;
+    let response;
+    try {
+        response = await fetch('./api/v1/family-wealth', { headers: { Accept: 'application/json' } });
+    } catch {
+        return mirrored;
+    }
+    if (response.status === 404) return mirrored;
+    if (!response.ok) {
+        throw new Error(`The server family record could not be read (HTTP ${response.status}); the workspace payload was not assembled from a stale registry mirror.`);
+    }
+    let stored;
+    try {
+        stored = await response.json();
+    } catch {
+        throw new Error('The server family record could not be read; the workspace payload was not assembled from a stale registry mirror.');
+    }
+    const registry = familyRegistryCollectionsFromServerRecord(stored.record, mirrored);
+    persistFamilyRegistryCollections(registry);
+    return registry;
+}
+
 // Ledger collections (Mission 8, P0): import templates, the
 // pending-review queue and the reconciliation history. They mirror
 // in localStorage exactly like the family registry, so file exports,
@@ -1147,6 +1186,36 @@ function persistLedgerReconciliationHistory(collections) {
     }
     ledgerCollectionsStorageHealthy = true;
     return validated;
+}
+
+// Account links (Mission 9, workstream D): the explicit join between
+// ledger accounts and family accounts. They mirror in localStorage
+// exactly like the other ledger collections, so file exports, restores
+// and database saves carry them. Shape is validated here; references
+// are validated by the backup validator (which has the registry and
+// ledger collections) and at link time in the Account linking view.
+function readAccountLinks() {
+    try {
+        const raw = localStorage.getItem(ACCOUNT_LINKS_STORAGE_KEY);
+        const links = raw === null ? [] : JSON.parse(raw);
+        validateAccountLinkCollection(links);
+        ledgerCollectionsStorageHealthy = true;
+        return { accountLinks: links };
+    } catch (error) {
+        ledgerCollectionsStorageHealthy = false;
+        showToast(error instanceof Error ? 'Account links could not be validated and were left untouched: ' + error.message : 'Account links could not be validated. Existing storage was left untouched.');
+        return { accountLinks: [] };
+    }
+}
+
+function persistAccountLinks(collections) {
+    const links = collections.accountLinks;
+    validateAccountLinkCollection(links);
+    if (!persistJson(localStorage, ACCOUNT_LINKS_STORAGE_KEY, links)) {
+        throw new Error('Could not save account links to browser storage.');
+    }
+    ledgerCollectionsStorageHealthy = true;
+    return { accountLinks: links };
 }
 
 // Mission 9 (C1): corporate-action evidence reader/writer, mirroring
@@ -1228,7 +1297,7 @@ async function hydrateLedgerCollectionsFromDatabase() {
 function switchWorkspace(nextWorkspace) {
     workspace = nextWorkspace;
     records = workspace === 'demo' ? structuredClone(demoRecords) : readPrivateRecords();
-    if (workspace === 'private') { readInvestmentLedgerCollections(); readInvestmentCashCollections(); readInvestmentAllocationPolicies(); readInvestmentConcentrationPolicies(); readInvestmentExposureClassifications(); readInvestmentExposurePolicies(); readInvestmentDrawdownSnapshots(); readInvestmentDrawdownCalendars(); readInvestmentStatementEvidence(); readFamilyRegistryCollections(); readLedgerImportTemplates(); readLedgerPendingReviewQueue(); readLedgerReconciliationHistory(); }
+    if (workspace === 'private') { readInvestmentLedgerCollections(); readInvestmentCashCollections(); readInvestmentAllocationPolicies(); readInvestmentConcentrationPolicies(); readInvestmentExposureClassifications(); readInvestmentExposurePolicies(); readInvestmentDrawdownSnapshots(); readInvestmentDrawdownCalendars(); readInvestmentStatementEvidence(); readFamilyRegistryCollections(); readLedgerImportTemplates(); readLedgerPendingReviewQueue(); readLedgerReconciliationHistory(); readAccountLinks(); }
     else { investmentStorageHealthy = true; investmentAllocationStorageHealthy = true; investmentConcentrationStorageHealthy = true; investmentExposureStorageHealthy = true; investmentExposurePolicyStorageHealthy = true; investmentDrawdownSnapshotStorageHealthy = true; investmentDrawdownCalendarStorageHealthy = true; investmentStatementEvidenceStorageHealthy = true; familyRegistryStorageHealthy = true; ledgerCollectionsStorageHealthy = true; }
     loadSavedGoals();
     $('#workspace-label').textContent = workspace === 'demo' ? 'SAMPLE WORKSPACE' : 'PRIVATE WORKSPACE';
@@ -2005,7 +2074,7 @@ function showToast(message) {
     toastTimer = setTimeout(() => toast.classList.remove('visible'), 2800);
 }
 
-function exportData() {
+async function exportData() {
     const isPrivateExport = workspace === 'private' && isPrivateWorkspaceAllowed(window.location.hostname);
     if (isPrivateExport && (!privateStorageHealthy || !goalsStorageHealthy || !historicalStorageHealthy || !investmentStorageHealthy || !investmentCashStorageHealthy || !investmentAllocationStorageHealthy || !investmentConcentrationStorageHealthy || !investmentExposureStorageHealthy || !investmentExposurePolicyStorageHealthy || !investmentDrawdownSnapshotStorageHealthy || !investmentDrawdownCalendarStorageHealthy || !investmentStatementEvidenceStorageHealthy || !familyRegistryStorageHealthy || !ledgerCollectionsStorageHealthy)) {
         showToast('Export is paused because saved records or goals could not be read safely. Existing storage remains untouched; import a valid backup to recover.');
@@ -2044,7 +2113,8 @@ function exportData() {
             Object.assign(payload, readInvestmentDrawdownCalendars());
             if (!investmentDrawdownCalendarStorageHealthy) throw new Error('Investment drawdown calendar storage could not be validated.');
             Object.assign(payload, readInvestmentStatementEvidence());
-            Object.assign(payload, readFamilyRegistryCollections());
+            Object.assign(payload, await resolveCanonicalFamilyRegistryCollections());
+            if (!familyRegistryStorageHealthy) throw new Error('Family registry storage could not be validated.');
             // Ledger import templates, the pending-review queue and reconciliation
             // history have no browser storage yet (Mission 8 Agent A owns the
             // dashboard readers/writers); the v15 export carries them empty so
@@ -2052,17 +2122,17 @@ function exportData() {
             payload.ledgerImportTemplates = [];
             payload.ledgerPendingReviewQueue = [];
             payload.ledgerReconciliationHistory = [];
-            // Mission 9 (S1): the five v16 collections have no dashboard
-            // readers yet — D owns the link reader, E the
-            // correction-proposal / findings-log / outcome readers (the
-            // two logs live in localStorage as log objects, and their
-            // readers map them onto the v16 payload arrays). C1 wired
-            // the corporate-action reader below. Until the remaining
-            // readers land, the v16 export carries those collections
-            // empty so the backup contract is honoured and nothing is
-            // silently dropped.
+            // Mission 9 (S1): E's three v16 collections have no dashboard
+            // readers yet — E owns the correction-proposal / findings-log /
+            // outcome readers (the two logs live in localStorage as log
+            // objects, and their readers map them onto the v16 payload
+            // arrays). Until those land, the v16 export carries those
+            // collections empty so the backup contract is honoured and
+            // nothing is silently dropped. The corporate-action reader
+            // (C1) and the link reader (workstream D) landed, so
+            // investmentCorporateActions and accountLinks are read from
+            // localStorage below.
             payload.investmentCorporateActions = [];
-            payload.accountLinks = [];
             payload.ledgerCorrectionProposals = [];
             payload.ledgerReconciliationFindings = [];
             payload.investmentLedgerImportOutcomes = [];
@@ -2071,6 +2141,7 @@ function exportData() {
             Object.assign(payload, readLedgerPendingReviewQueue());
             Object.assign(payload, readLedgerReconciliationHistory());
             Object.assign(payload, readInvestmentCorporateActions());
+            Object.assign(payload, readAccountLinks());
             if (!ledgerCollectionsStorageHealthy) throw new Error('Ledger import templates, pending-review queue or reconciliation history storage could not be validated.');
         } catch (error) {
             showToast(error instanceof Error ? 'Full workspace export paused: ' + error.message : 'Full workspace data could not be validated; nothing was exported.');
@@ -2441,7 +2512,7 @@ function restoreStorageValue(key, serializedValue) {
     }
 }
 
-function buildDatabaseWorkspacePayload() {
+async function buildDatabaseWorkspacePayload() {
     if (workspace !== 'private' || !isPrivateWorkspaceAllowed(window.location.hostname)) {
         throw new Error('Switch to the local private workspace before saving to SQLite.');
     }
@@ -2470,12 +2541,13 @@ function buildDatabaseWorkspacePayload() {
     if (!investmentDrawdownCalendarStorageHealthy) throw new Error('Investment drawdown calendar validation failed; database save is paused.');
     const investmentStatementEvidence = readInvestmentStatementEvidence();
     if (!investmentStatementEvidenceStorageHealthy) throw new Error('Investment statement evidence validation failed; database save is paused.');
-    const familyRegistry = readFamilyRegistryCollections();
+    const familyRegistry = await resolveCanonicalFamilyRegistryCollections();
     if (!familyRegistryStorageHealthy) throw new Error('Family registry validation failed; database save is paused.');
     const ledgerImportTemplates = readLedgerImportTemplates();
     const ledgerPendingReviewQueue = readLedgerPendingReviewQueue();
     const ledgerReconciliationHistory = readLedgerReconciliationHistory();
     const investmentCorporateActions = readInvestmentCorporateActions();
+    const accountLinks = readAccountLinks();
     if (!ledgerCollectionsStorageHealthy) throw new Error('Ledger collections validation failed; database save is paused.');
     const payload = {
         schemaVersion: 16,
@@ -2500,10 +2572,11 @@ function buildDatabaseWorkspacePayload() {
         ...ledgerPendingReviewQueue,
         ...ledgerReconciliationHistory,
         ...investmentCorporateActions,
-        // Mission 9 (S1): the remaining four v16 collections have no
-        // dashboard readers yet (see exportData); the database save
-        // carries them empty until D/E wire their readers.
-        accountLinks: [],
+        ...accountLinks,
+        // Mission 9 (S1): E's three v16 collections have no dashboard
+        // readers yet (see exportData); the database save carries them
+        // empty until E wires its readers. Corporate actions (C1) and
+        // account links (workstream D) are read from localStorage above.
         ledgerCorrectionProposals: [],
         ledgerReconciliationFindings: [],
         investmentLedgerImportOutcomes: []
@@ -2733,7 +2806,7 @@ function scheduleDatabaseAutoSaveRetry(retryAttempt) {
 async function saveWorkspaceToDatabase(options = {}) {
     let payload;
     try {
-        payload = buildDatabaseWorkspacePayload();
+        payload = await buildDatabaseWorkspacePayload();
     } catch (error) {
         if (!options.quiet) showToast(error instanceof Error ? error.message : 'Could not validate the current workspace for database persistence.');
         if (options.quiet) setDatabaseStatus('Automatic SQLite save paused', error instanceof Error ? error.message : 'Workspace validation failed.');
@@ -2993,8 +3066,9 @@ function importData(file, options = {}) {
             // not include them, so the existing browser values are validated
             // and preserved. The two stored logs are validated as log
             // objects (their localStorage representation); the three newer
-            // keys hold plain arrays. No values are written here — C/D/E
-            // wire the persist functions with their readers.
+            // keys hold plain arrays. No values are written here — C/E wire
+            // the persist functions with their readers; D's persistAccountLinks
+            // is wired into the restore below.
             if (!backup.includesInvestmentCorporateActions) {
                 const existingRaw = localStorage.getItem(INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY);
                 const existingActions = existingRaw === null ? [] : JSON.parse(existingRaw);
@@ -3003,9 +3077,14 @@ function importData(file, options = {}) {
             }
             if (!backup.includesAccountLinks) {
                 const existingRaw = localStorage.getItem(ACCOUNT_LINKS_STORAGE_KEY);
-                const existingLinks = existingRaw === null ? [] : JSON.parse(existingRaw);
-                if (!Array.isArray(existingLinks)) throw new Error('This older backup does not include account links, and the existing links could not be validated. The links were preserved and no data was imported.');
-                ledgerCollectionsStorageHealthy = true;
+                if (existingRaw !== null) {
+                    try {
+                        validateAccountLinkCollection(JSON.parse(existingRaw));
+                        ledgerCollectionsStorageHealthy = true;
+                    } catch (error) {
+                        throw new Error('This older backup does not include account links, and the existing links could not be validated. The links were preserved and no data was imported.', { cause: error });
+                    }
+                }
             }
             if (!backup.includesLedgerCorrectionProposals) {
                 const existingRaw = localStorage.getItem(LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE);
@@ -3168,6 +3247,7 @@ function importData(file, options = {}) {
                     if (backup.includesLedgerPendingReviewQueue) persistLedgerPendingReviewQueue(backup);
                     if (backup.includesLedgerReconciliationHistory) persistLedgerReconciliationHistory(backup);
                     if (backup.includesInvestmentCorporateActions) persistInvestmentCorporateActions(backup);
+                    if (backup.includesAccountLinks) persistAccountLinks(backup);
                 } catch (error) {
                     const restored = previousValues.map(([key, value]) => restoreStorageValue(key, value)).every(Boolean);
                     if (!restored) {

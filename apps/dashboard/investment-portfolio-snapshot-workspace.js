@@ -30,6 +30,10 @@
  */
 import { buildPortfolioSnapshotInput } from './investment-portfolio-snapshot.js';
 import { readStoredCorporateActions, resolveStoredCorporateActionsForPortfolio } from './investment-corporate-actions.js';
+import {
+    ACCOUNT_LINKS_STORAGE_KEY,
+    validateAccountLinkCollection,
+} from './account-linking.js';
 import { formatInrPaise, formatPercent } from './ux-toolkit.js';
 
 const LEDGER_KEYS = {
@@ -80,6 +84,28 @@ function readCashLedger() {
 
 function readClassifications() {
     return readJsonArray(CLASSIFICATIONS_KEY);
+}
+
+// Links always come from localStorage, even when the family data
+// came from the server record: links live only in localStorage +
+// the workspace backup, never in the server record (Mission 9,
+// workstream D). An unreadable or invalid link collection is a
+// friendly error, never a page error.
+function readLinks() {
+    const raw = localStorage.getItem(ACCOUNT_LINKS_STORAGE_KEY);
+    if (raw === null) return [];
+    let parsed;
+    try {
+        parsed = JSON.parse(raw);
+    } catch (error) {
+        throw new Error('Saved account links are not valid JSON. Fix them in Account linking or restore a backup.', { cause: error });
+    }
+    try {
+        validateAccountLinkCollection(parsed);
+    } catch (error) {
+        throw new Error(`Saved account links are invalid: ${error instanceof Error ? error.message : 'unknown error'}. Fix them in Account linking or restore a backup.`, { cause: error });
+    }
+    return parsed;
 }
 
 async function readRegistry() {
@@ -322,6 +348,7 @@ async function buildSnapshot() {
             cashLedger: readCashLedger(),
             classifications: readClassifications(),
             corporateActions,
+            links: readLinks(),
         },
         {
             assetClassForInvestmentType: models.assetClassForInvestmentType,

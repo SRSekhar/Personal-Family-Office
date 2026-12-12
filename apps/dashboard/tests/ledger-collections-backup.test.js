@@ -95,6 +95,35 @@ function v16Backup(overrides = {}) {
     };
 }
 
+// Mission 9, workstream D: a valid account link (S3 shape) and the
+// family/ledger accounts its references point at.
+function link(overrides = {}) {
+    return {
+        id: '11111111-1111-4111-8111-111111111111',
+        familyAccountId: 'fam-1',
+        investmentAccountId: 'led-1',
+        linkedAt: '2026-12-06T11:30:00.000Z',
+        linkedBy: 'Sekhar',
+        status: 'linked',
+        history: [{ at: '2026-12-06T11:30:00.000Z', by: 'Sekhar', action: 'linked' }],
+        ...overrides,
+    };
+}
+
+const LINK_ACCOUNTS = {
+    familyMembers: [{ id: 'm1', name: 'Self', relationship: 'self' }],
+    familyInstitutions: [{ id: 'i1', name: 'Broker', kind: 'broker' }],
+    familyAccounts: [{
+        id: 'fam-1', name: 'Brokerage', memberId: 'm1', institutionId: 'i1',
+        type: 'Brokerage', currency: 'INR', ownershipBasis: 'actual',
+        fractionalSharesAllowed: false,
+    }],
+    investmentAccounts: [
+        { id: 'led-1', name: 'Brokerage', institution: 'Broker', type: 'Brokerage', currency: 'INR' },
+        { id: 'led-2', name: 'Brokerage B', institution: 'Broker', type: 'Brokerage', currency: 'INR' },
+    ],
+};
+
 describe('validateBackupPayload schema v15 ledger collections', () => {
     it('accepts a v15 backup with the three collections as arrays', () => {
         const validated = validateBackupPayload(v15Backup(), 'INR');
@@ -219,8 +248,9 @@ describe('validateBackupPayload schema v16 Mission 9 collections', () => {
 
     it('accepts a v16 backup with records in the five collections', () => {
         const validated = validateBackupPayload(v16Backup({
+            ...LINK_ACCOUNTS,
             investmentCorporateActions: [corporateAction()],
-            accountLinks: [{ id: 'link-1' }],
+            accountLinks: [link()],
             ledgerCorrectionProposals: [{ id: 'proposal-1' }],
             ledgerReconciliationFindings: [{ id: 'finding-1' }],
             investmentLedgerImportOutcomes: [{ id: 'outcome-1' }],
@@ -266,8 +296,9 @@ describe('validateBackupPayload schema v16 Mission 9 collections', () => {
 describe('summarizeValidatedBackup schema v16 Mission 9 collections', () => {
     it('reports the five collection counts', () => {
         const validated = validateBackupPayload(v16Backup({
+            ...LINK_ACCOUNTS,
             investmentCorporateActions: [corporateAction()],
-            accountLinks: [{ id: 'link-1' }, { id: 'link-2' }],
+            accountLinks: [link(), link({ id: '22222222-2222-4222-8222-222222222222', investmentAccountId: 'led-2' })],
         }), 'INR');
         const summary = summarizeValidatedBackup(validated);
         expect(summary.investmentCorporateActionCount).toBe(1);
@@ -284,5 +315,85 @@ describe('summarizeValidatedBackup schema v16 Mission 9 collections', () => {
         expect(summary.ledgerCorrectionProposalCount).toBeUndefined();
         expect(summary.ledgerReconciliationFindingCount).toBeUndefined();
         expect(summary.investmentLedgerImportOutcomeCount).toBeUndefined();
+    });
+});
+
+// Mission 9, workstream D (D1): the backup validator now validates
+// account links per record, with references against the family
+// registry and investment ledger in the same backup — so a backup
+// carrying a malformed, dangling or duplicate link is rejected
+// rather than restored.
+describe('validateBackupPayload schema v16 account links', () => {
+    it('accepts a valid link and preserves it through validation', () => {
+        const validated = validateBackupPayload(v16Backup({
+            ...LINK_ACCOUNTS,
+            accountLinks: [link()],
+        }), 'INR');
+        expect(validated.accountLinks).toEqual([link()]);
+        expect(validated.includesAccountLinks).toBe(true);
+    });
+
+    it('accepts an unlinked (tombstoned) link', () => {
+        const tombstone = link({
+            status: 'unlinked',
+            history: [
+                { at: '2026-12-06T11:30:00.000Z', by: 'Sekhar', action: 'linked' },
+                { at: '2026-12-06T12:00:00.000Z', by: 'Sekhar', action: 'unlinked' },
+            ],
+        });
+        const validated = validateBackupPayload(v16Backup({
+            ...LINK_ACCOUNTS,
+            accountLinks: [tombstone],
+        }), 'INR');
+        expect(validated.accountLinks).toEqual([tombstone]);
+    });
+
+    it('refuses a link record that is not a valid link', () => {
+        const malformed = v16Backup({ ...LINK_ACCOUNTS, accountLinks: [{ id: 'link-1' }] });
+        expect(() => validateBackupPayload(malformed, 'INR')).toThrow(/Account link/);
+    });
+
+    it('refuses a link to an unknown ledger account', () => {
+        const dangling = v16Backup({
+            ...LINK_ACCOUNTS,
+            accountLinks: [link({ investmentAccountId: 'no-such-ledger' })],
+        });
+        expect(() => validateBackupPayload(dangling, 'INR')).toThrow(/unknown ledger account/);
+    });
+
+    it('refuses a link to an unknown family account', () => {
+        const dangling = v16Backup({
+            ...LINK_ACCOUNTS,
+            accountLinks: [link({ familyAccountId: 'no-such-family' })],
+        });
+        expect(() => validateBackupPayload(dangling, 'INR')).toThrow(/unknown family account/);
+    });
+
+    it('refuses two linked records for one ledger account', () => {
+        const duplicate = v16Backup({
+            ...LINK_ACCOUNTS,
+            familyAccounts: [
+                ...LINK_ACCOUNTS.familyAccounts,
+                { id: 'fam-2', name: 'Second brokerage', memberId: 'm1', institutionId: 'i1', type: 'Brokerage', currency: 'INR', ownershipBasis: 'actual', fractionalSharesAllowed: false },
+            ],
+            accountLinks: [
+                link(),
+                link({ id: '22222222-2222-4222-8222-222222222222', familyAccountId: 'fam-2' }),
+            ],
+        });
+        expect(() => validateBackupPayload(duplicate, 'INR')).toThrow(/already linked to a family account/);
+    });
+
+    it('refuses a second record for a pair whose first record is tombstoned', () => {
+        const tombstone = link({
+            status: 'unlinked',
+            history: [
+                { at: '2026-12-06T11:30:00.000Z', by: 'Sekhar', action: 'linked' },
+                { at: '2026-12-06T12:00:00.000Z', by: 'Sekhar', action: 'unlinked' },
+            ],
+        });
+        const second = link({ id: '22222222-2222-4222-8222-222222222222' });
+        const duplicated = v16Backup({ ...LINK_ACCOUNTS, accountLinks: [tombstone, second] });
+        expect(() => validateBackupPayload(duplicated, 'INR')).toThrow(/already have a link record/);
     });
 });
