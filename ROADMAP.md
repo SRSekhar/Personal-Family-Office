@@ -1,6 +1,15 @@
 # PFO OS Roadmap
 
-## Current Delivery Status — 2026-11-21
+## Current Delivery Status — 2026-12-11 (Mission 9 close-out)
+
+- Main head `fd955b45` (merge of PR #514, 2026-12-06). Mission 9 starting main was `862ac5a7` (2026-12-06); the 72-hour window closed 2026-12-09; execution resumed 2026-12-11 with 30 parallel agents (Phases 1–8).
+- Merged in Mission 9: #513 (family-setup restart hardening) and #514 (workspace schema v15→v16, 28 → 33 required collections, shared schema decisions S1–S12). Full suite on main: 244 files / 2660 tests passed under IST.
+- Open PRs: #515 (corporate actions; main CI failed only at step 28, a confirmed flake — owner re-run tap pending) and #512 (baseline cleanup; rebase onto current main completed locally as `de0868dd`, push + CI pending).
+- All nine Mission 9 workstreams (C–K) complete and locally verified; the integration precheck proved they compose (280 files / 3049 tests under IST, 0 failures). Their PRs queue behind #515 (D → E → G → F → H → I → J → K), then final integration/release verification and the final handoff.
+- No genuine external integration is operational (Kite fixture-only, Alpha Vantage framework-only, AI stub only, NSE restricted). The 12 Mission 7 owner decisions remain open.
+- Next: owner re-run tap → merge queue → final integration/release verification → final handoff. This docs close-out (branch `m9/docs-closeout`) may need a refresh after the merge queue lands.
+
+## Current Delivery Status — 2026-11-21 (historical snapshot; superseded by the 2026-12-11 status above)
 
 - Sprint 16 integration is complete: PRs #453–#457 were sequentially merged into `main`.
 - Integrated main includes SQLite/JSON schema v13 and 20 persisted collections.
@@ -111,7 +120,7 @@ Build a privacy-conscious, explainable, AI-assisted Personal Family Office platf
 
 **Status:** In Progress — core local-first dashboard and FIRE planner are implemented
 
-- Local SQLite persistence through the loopback preview server stores a complete validated schema-v13 workspace snapshot atomically across 20 collections. Explicit save/restore, opt-in serialized automatic saves after a successful initial snapshot, startup recovery guard, optimistic concurrency, request/origin validation, owner-only POSIX database/sidecar permissions, portable export of the committed snapshot, and dashboard-visible read-only integrity diagnostics are implemented. Transactional migrations v4→v5→v6→v7→v8→v9→v10→v11→v12→v13 create pre-migration recovery artifacts before each schema upgrade.
+- Local SQLite persistence through the loopback preview server stores a complete validated schema-v16 workspace snapshot atomically across 33 collections. Explicit save/restore, opt-in serialized automatic saves after a successful initial snapshot, startup recovery guard, optimistic concurrency, request/origin validation, owner-only POSIX database/sidecar permissions, portable export of the committed snapshot, and dashboard-visible read-only integrity diagnostics are implemented. Transactional migrations v4→v16 create pre-migration recovery artifacts before each schema upgrade. (Schema v16 / 33 collections since PR #514, 2026-12-06; was v13 / 20 collections.)
 - Backup/recovery assurance is complete for the current local single-user scope (PRs #406–#409 plus the investment-ledger increments): exact full-content export/restore equality across all 17 schema-v10 collections, stable IDs and nested history; rejection of truncated/wrong-schema/oversized JSON imports and malformed/oversized API bodies without replacing existing data; clean close/reopen persistence; and operator guidance in docs/operations/LOCAL_BACKUP_AND_RECOVERY.md.
 - Browser-local storage remains an immediate recovery copy. SQLite and JSON exports are not encrypted by this feature; remote backup, cloud/multi-user persistence, and automatic backup rotation are not implemented. See .ai/BACKLOG.md for deferred online-backup/checkpoint, encryption, rotation, and remote-storage evaluation.
 - Dashboard for assets, liabilities, net worth, category allocation, record CRUD, search, filtering, sorting, reset, validated CSV import/export, and versioned JSON backup/restore

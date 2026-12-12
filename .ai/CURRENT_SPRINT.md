@@ -1,4 +1,21 @@
+## Mission 9 — close-out (2026-12-11)
+
+Starting state (verified live 2026-12-11 ~19:40 IST via the GitHub connector): main head `fd955b45` (merge of PR #514, 2026-12-06 ~20:10 IST); mission starting main was `862ac5a7` (2026-12-06 ~14:36 IST). The 72-hour window closed 2026-12-09 ~14:36 IST; execution resumed 2026-12-11 ~19:24 IST on the owner's order with 30 parallel agents (Phases 1–8). Full suite on main: **244 files / 2660 tests passed under IST**. Workspace schema v16, 33 required collections.
+
+Merged in Mission 9: #513 (family-setup restart hardening, `b1127ba7`) and #514 (schema v16 scaffolding + shared schema decisions S1–S12, `fd955b45`). Open PRs: #515 (corporate actions, head `112a9c4d`; main CI run 47662915890 failed ONLY at step 28, a confirmed flake — owner re-run tap pending) and #512 (baseline cleanup, head `5a24f13a`, mergeable_state `dirty`; rebase onto current main completed locally as `de0868dd`, push + CI pending).
+
+All nine feature workstreams C–K are complete and individually verified under IST; the integration precheck proved they compose (280 files / 3049 tests, 0 failures, HTTP journey PASS). Their changes are uncommitted in their worktrees and their PRs queue sequentially behind #515: D → E → G → F → H → I → J → K, then final integration/release verification + final handoff. This docs close-out (branch `m9/docs-closeout`, from `fd955b45`) updates `.ai/PROJECT_STATE.md`, `.ai/HANDOFF.md`, `.ai/CURRENT_SPRINT.md`, `.ai/BACKLOG.md`, `CHANGELOG.md` and `ROADMAP.md` to the actual state; it may need a refresh after the merge queue lands.
+
+### Open PRs / next actions
+
+- Owner re-run tap on failed CI job 47662915890 (#515) and, after its rebased head pushes, 47634448302 (#512).
+- Merge #515 when green; verify new main SHA + main CI; then the queue D → E → G → F → H → I → J → K.
+- E's rebase must wire E's three collection readers into `buildDatabasePayload` (coordinator decision 2026-12-07).
+- Known limitations: 12 Mission 7 owner decisions still open; no genuine external integration operational; sub-paise settlement policy open; walk-forward thresholds blocked; rate limiting/login lockout not implemented by recorded decision.
+
 ## Mission 6 — Integration & Release board (2026-11-30, Agent 1)
+
+> Historical record as of 2026-11-30 — superseded by Missions 7, 8, 8.1 and 9 (see the Mission 9 section above). Its "work locally only, do not push" instruction does not apply to Mission 9 work. Retained for traceability.
 
 Starting state (verified 2026-11-30 ~22:35 IST, re-checked by the coordinator):
 main head `9ecb0d4ff56861b07d602de26c35dcaf0457d259` (merge of PR #495).
