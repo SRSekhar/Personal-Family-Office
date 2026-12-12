@@ -521,8 +521,11 @@ try {
     // link form resets after each submit, so the operator name is
     // filled again for every link.
     await page.goto(baseUrl + '#account-linking', { waitUntil: 'load' });
+    if (await page.locator('#switch-private-button').isVisible()) {
+        await page.locator('#switch-private-button').click();
+    }
     await page.waitForFunction(
-        () => /WORKSPACE/.test(globalThis.document.querySelector('#workspace-label')?.textContent ?? ''),
+        () => globalThis.document.querySelector('#workspace-label')?.textContent === 'PRIVATE WORKSPACE',
     );
     for (const [familyId, ledgerId] of [[savingsId, savingsId], [amcId, amcId]]) {
         await page.locator('#account-linking-family-account').selectOption(familyId);
