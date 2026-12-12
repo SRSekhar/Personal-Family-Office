@@ -1124,7 +1124,19 @@ try {
         ...backtestOptions,
         operatorAuth: { enabled: true, token: OPERATOR_TOKEN },
     });
+    // This page shares a browser context with the preceding server instance.
+    // Clear host-scoped cookies and wait for the asynchronous auth bootstrap
+    // to settle before asserting the gate-on login state.
+    await page.context().clearCookies();
     await page.goto(baseUrl, { waitUntil: 'load' });
+    await page.waitForFunction(() => {
+        const status = globalThis.document.querySelector('#operator-auth-status');
+        const login = globalThis.document.querySelector('#operator-auth-login');
+        const session = globalThis.document.querySelector('#operator-auth-session');
+        return status
+            && !status.textContent.includes('Checking operator authentication')
+            && (login && !login.hidden || session && !session.hidden);
+    });
     assert.equal(await page.locator('#operator-auth-login').isVisible(), true, 'the login form shows when the gate is on');
     await page.locator('#operator-auth-token').fill('wrong-token-that-is-long-enough-1234');
     await page.locator('#operator-auth-login button[type="submit"]').click();
