@@ -278,3 +278,29 @@ export function validateFamilyRegistryCollections(input) {
         familyLiabilities: liabilities,
     };
 }
+
+/**
+ * Build validated registry collections from the canonical server
+ * family record. The server record is the source of truth for
+ * members, institutions, accounts, and manual holdings; liabilities
+ * exist only in the browser registry mirror, so they are preserved
+ * from the existing mirror rather than overwritten. This matters
+ * across browser origins: localStorage is origin-scoped, so a mirror
+ * written before a server restart on a new port is absent on the new
+ * origin even though the server record (and any links created there)
+ * are present. Payload assembly must therefore resolve the registry
+ * from the server record, not from the mirror alone — while keeping
+ * dangling-reference validation exactly as strict.
+ */
+export function familyRegistryCollectionsFromServerRecord(record, existingRegistry) {
+    if (!record || typeof record !== 'object') {
+        throw new Error('The server family record is not an object.');
+    }
+    return validateFamilyRegistryCollections({
+        familyMembers: record.members ?? [],
+        familyInstitutions: record.institutions ?? [],
+        familyAccounts: record.accounts ?? [],
+        familyManualHoldings: record.manualHoldings ?? [],
+        familyLiabilities: existingRegistry?.familyLiabilities ?? [],
+    });
+}

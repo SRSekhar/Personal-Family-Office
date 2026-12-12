@@ -41,7 +41,7 @@ import {
     validateAccountLinkCollection,
 } from './account-linking.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
-import { validateFamilyRegistryCollections } from './family-registry.js';
+import { familyRegistryCollectionsFromServerRecord, validateFamilyRegistryCollections } from './family-registry.js';
 
 const LEDGER_KEYS = {
     investmentAccounts: 'pfo-os.investment-accounts.v1',
@@ -109,6 +109,18 @@ async function readFamilyAccounts() {
             if (record === null || typeof record !== 'object') {
                 throw new Error('The server family record is not an object.');
             }
+            // Refresh the registry mirror on this origin: localStorage
+            // is origin-scoped, so a mirror written before a server
+            // restart on a new port is absent here, while links
+            // created here must validate against these family
+            // accounts at workspace save/export. Best effort — payload
+            // assembly re-resolves canonically and fails closed.
+            try {
+                const existingRaw = localStorage.getItem(REGISTRY_KEY);
+                const existing = existingRaw === null ? null : JSON.parse(existingRaw);
+                const registry = familyRegistryCollectionsFromServerRecord(record, existing);
+                localStorage.setItem(REGISTRY_KEY, JSON.stringify(registry));
+            } catch { /* canonical payload assembly surfaces mirror failures */ }
             return {
                 source: 'server family record',
                 accounts: record.accounts ?? [],

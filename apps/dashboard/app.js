@@ -8,7 +8,7 @@ import { validateInvestmentExposurePolicyCollections } from './investment-exposu
 import { validateInvestmentDrawdownSnapshots } from './investment-drawdown-snapshots.js';
 import { validateInvestmentDrawdownCalendars } from './investment-drawdown-calendars.js';
 import { validateInvestmentStatementEvidence } from './investment-statement-reconciliation.js';
-import { validateFamilyRegistryCollections } from './family-registry.js';
+import { familyRegistryCollectionsFromServerRecord, validateFamilyRegistryCollections } from './family-registry.js';
 import { validateLedgerImportTemplates } from './ledger-import-templates.js';
 import { validateLedgerPendingReviewQueue } from './ledger-pending-review.js';
 import { validateLedgerReconciliationHistory } from './ledger-reconciliation-history.js';
@@ -1075,6 +1075,44 @@ function persistFamilyRegistryCollections(registry) {
     return validated;
 }
 
+/**
+ * Resolve the family registry for a workspace payload from the
+ * canonical server family record, refreshing the browser mirror on
+ * the current origin. The mirror alone is not canonical: it is
+ * origin-scoped, so a mirror written before a server restart on a
+ * new port is absent afterwards, while the server record and any
+ * account links created on the new origin are present — assembling
+ * the payload from the empty mirror then fails strict
+ * dangling-reference validation for links whose family accounts
+ * plainly exist. Liabilities exist only in the mirror and are
+ * preserved. A missing server record (404) or an unreachable server
+ * falls back to the mirror; a server error or an invalid record
+ * fails closed rather than exporting a stale registry.
+ */
+async function resolveCanonicalFamilyRegistryCollections() {
+    const mirrored = readFamilyRegistryCollections();
+    if (!familyRegistryStorageHealthy) return mirrored;
+    let response;
+    try {
+        response = await fetch('./api/v1/family-wealth', { headers: { Accept: 'application/json' } });
+    } catch {
+        return mirrored;
+    }
+    if (response.status === 404) return mirrored;
+    if (!response.ok) {
+        throw new Error(`The server family record could not be read (HTTP ${response.status}); the workspace payload was not assembled from a stale registry mirror.`);
+    }
+    let stored;
+    try {
+        stored = await response.json();
+    } catch {
+        throw new Error('The server family record could not be read; the workspace payload was not assembled from a stale registry mirror.');
+    }
+    const registry = familyRegistryCollectionsFromServerRecord(stored.record, mirrored);
+    persistFamilyRegistryCollections(registry);
+    return registry;
+}
+
 // Ledger collections (Mission 8, P0): import templates, the
 // pending-review queue and the reconciliation history. They mirror
 // in localStorage exactly like the family registry, so file exports,
@@ -2036,7 +2074,7 @@ function showToast(message) {
     toastTimer = setTimeout(() => toast.classList.remove('visible'), 2800);
 }
 
-function exportData() {
+async function exportData() {
     const isPrivateExport = workspace === 'private' && isPrivateWorkspaceAllowed(window.location.hostname);
     if (isPrivateExport && (!privateStorageHealthy || !goalsStorageHealthy || !historicalStorageHealthy || !investmentStorageHealthy || !investmentCashStorageHealthy || !investmentAllocationStorageHealthy || !investmentConcentrationStorageHealthy || !investmentExposureStorageHealthy || !investmentExposurePolicyStorageHealthy || !investmentDrawdownSnapshotStorageHealthy || !investmentDrawdownCalendarStorageHealthy || !investmentStatementEvidenceStorageHealthy || !familyRegistryStorageHealthy || !ledgerCollectionsStorageHealthy)) {
         showToast('Export is paused because saved records or goals could not be read safely. Existing storage remains untouched; import a valid backup to recover.');
@@ -2075,7 +2113,8 @@ function exportData() {
             Object.assign(payload, readInvestmentDrawdownCalendars());
             if (!investmentDrawdownCalendarStorageHealthy) throw new Error('Investment drawdown calendar storage could not be validated.');
             Object.assign(payload, readInvestmentStatementEvidence());
-            Object.assign(payload, readFamilyRegistryCollections());
+            Object.assign(payload, await resolveCanonicalFamilyRegistryCollections());
+            if (!familyRegistryStorageHealthy) throw new Error('Family registry storage could not be validated.');
             // Ledger import templates, the pending-review queue and reconciliation
             // history have no browser storage yet (Mission 8 Agent A owns the
             // dashboard readers/writers); the v15 export carries them empty so
@@ -2473,7 +2512,7 @@ function restoreStorageValue(key, serializedValue) {
     }
 }
 
-function buildDatabaseWorkspacePayload() {
+async function buildDatabaseWorkspacePayload() {
     if (workspace !== 'private' || !isPrivateWorkspaceAllowed(window.location.hostname)) {
         throw new Error('Switch to the local private workspace before saving to SQLite.');
     }
@@ -2502,7 +2541,7 @@ function buildDatabaseWorkspacePayload() {
     if (!investmentDrawdownCalendarStorageHealthy) throw new Error('Investment drawdown calendar validation failed; database save is paused.');
     const investmentStatementEvidence = readInvestmentStatementEvidence();
     if (!investmentStatementEvidenceStorageHealthy) throw new Error('Investment statement evidence validation failed; database save is paused.');
-    const familyRegistry = readFamilyRegistryCollections();
+    const familyRegistry = await resolveCanonicalFamilyRegistryCollections();
     if (!familyRegistryStorageHealthy) throw new Error('Family registry validation failed; database save is paused.');
     const ledgerImportTemplates = readLedgerImportTemplates();
     const ledgerPendingReviewQueue = readLedgerPendingReviewQueue();
@@ -2767,7 +2806,7 @@ function scheduleDatabaseAutoSaveRetry(retryAttempt) {
 async function saveWorkspaceToDatabase(options = {}) {
     let payload;
     try {
-        payload = buildDatabaseWorkspacePayload();
+        payload = await buildDatabaseWorkspacePayload();
     } catch (error) {
         if (!options.quiet) showToast(error instanceof Error ? error.message : 'Could not validate the current workspace for database persistence.');
         if (options.quiet) setDatabaseStatus('Automatic SQLite save paused', error instanceof Error ? error.message : 'Workspace validation failed.');

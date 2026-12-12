@@ -31,7 +31,7 @@ import {
     validateAccountLinkCollection,
 } from './account-linking.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
-import { validateFamilyRegistryCollections } from './family-registry.js';
+import { familyRegistryCollectionsFromServerRecord } from './family-registry.js';
 
 const INVESTMENT_ACCOUNTS_STORAGE_KEY = 'pfo-os.investment-accounts.v1';
 
@@ -366,13 +366,7 @@ if (saveButton) {
         // liabilities instead of overwriting them.
         try {
             const existing = JSON.parse(localStorage.getItem('pfo-os.family-registry.v1') ?? 'null');
-            const registry = validateFamilyRegistryCollections({
-                familyMembers: record.members,
-                familyInstitutions: record.institutions,
-                familyAccounts: record.accounts,
-                familyManualHoldings: record.manualHoldings,
-                familyLiabilities: existing?.familyLiabilities ?? [],
-            });
+            const registry = familyRegistryCollectionsFromServerRecord(record, existing);
             localStorage.setItem('pfo-os.family-registry.v1', JSON.stringify(registry));
         } catch {
             showError('The family record was saved to the local database, but the browser registry mirror could not be updated. Saving the workspace to SQLite may fail until Family setup is saved again.');

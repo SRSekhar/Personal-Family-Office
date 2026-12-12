@@ -711,7 +711,9 @@ describe('full workspace backup contract', () => {
         expect(app).toContain('Object.assign(payload, readInvestmentDrawdownSnapshots())');
         expect(app).toContain('persistInvestmentDrawdownSnapshots(backup.investmentDrawdownSnapshots, backup)');
         expect(app).toContain('persistInvestmentDrawdownCalendars(backup.investmentDrawdownCalendars, backup)');
-        expect(app).toContain('Object.assign(payload, readFamilyRegistryCollections())');
+        expect(app).toContain('Object.assign(payload, await resolveCanonicalFamilyRegistryCollections())');
+        expect(app).toContain('const familyRegistry = await resolveCanonicalFamilyRegistryCollections()');
+        expect(app).toContain("fetch('./api/v1/family-wealth'");
         expect(app).toContain('persistFamilyRegistryCollections(backup)');
         expect(app).toContain('FAMILY_REGISTRY_STORAGE_KEY');
         expect(app).toContain('familyRegistryStorageHealthy');
