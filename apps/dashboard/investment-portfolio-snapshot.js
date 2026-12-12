@@ -53,13 +53,28 @@ import {
 } from './investment-exposure.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 
-const PAISA_TOLERANCE = 0.01;
+/**
+ * Governing conversion tolerance, in paise (Mission 9, S5): the same
+ * 1e-6 paise the analytics package applies (`PortfolioSnapshot.ts:215`,
+ * the simulation and paper-portfolio `toMinorUnits`,
+ * `InvestmentLedger.cashTotal`, `accounts/contracts.ts`). A value
+ * further than this from a whole paise is not representable and
+ * fails closed, never rounded. (Was 0.01: a bug — the old comment
+ * claimed to match analytics and did not.)
+ */
+const PAISA_TOLERANCE = 1e-6;
 
 /**
  * @param {object} data
  * @param {string} data.currency - snapshot currency (INR).
  * @param {Date} data.asOf - snapshot as-of instant (end of the as-of day, UTC).
  * @param {object} data.ledger - investment ledger collections.
+ * @param {Array} [data.corporateActions] - resolved corporate-action
+ *   projection inputs (valid split/dividend only, from
+ *   `resolveStoredCorporateActionsForPortfolio`); they are applied by
+ *   the same mirror the portfolio view uses, so the snapshot agrees
+ *   with the canonical engine. A refused action fails the build
+ *   closed instead of being applied. Defaults to none.
  * @param {object} data.registry - family registry collections.
  * @param {object} data.cashLedger - investment cash ledger collections.
  * @param {Array} data.classifications - exposure classification documents.
@@ -121,6 +136,17 @@ export function buildPortfolioSnapshotInput(data, taxonomy, models) {
         data.classifications ?? [],
         { instruments: ledger.investmentInstruments },
     );
+    // Resolved corporate-action projection inputs (valid split/dividend
+    // only, from `resolveStoredCorporateActionsForPortfolio`); they are
+    // applied by the same mirror the portfolio view uses, so the
+    // snapshot agrees with the canonical engine. A refused action fails
+    // the build closed instead of being applied. Defaults to none.
+    // The caller resolves the stored evidence — the adapter stays pure
+    // (it also runs in Node, where there is no browser storage).
+    const corporateActions = data.corporateActions ?? [];
+    if (!Array.isArray(corporateActions)) {
+        throw new RangeError('Portfolio snapshot corporate actions must be an array.');
+    }
     const asOfDay = asOf.toISOString().slice(0, 10);
 
     const excluded = [];
@@ -232,12 +258,17 @@ export function buildPortfolioSnapshotInput(data, taxonomy, models) {
     // *MinorUnits fields (cash, manual holdings) take paise directly.
     // Fees and taxes are already positive expense totals in the
     // dashboard analysis, matching the snapshot contract.
+    // Corporate actions are applied by the mirror with the same
+    // two-phase representability checks as the canonical engine, so
+    // snapshot positions agree with the portfolio view and the
+    // server preview; a refused action fails the build closed.
     const analysis = analyzeInvestmentPortfolio({
         accounts: ledger.investmentAccounts,
         instruments: ledger.investmentInstruments,
         transactions: ledger.investmentTransactions,
         valuations: ledger.investmentValuations,
         asOfDate: asOf,
+        corporateActions,
     });
     const instrumentById = new Map(
         ledger.investmentInstruments.map((instrument) => [instrument.id, instrument]),
@@ -496,7 +527,7 @@ export function buildPortfolioSnapshotInput(data, taxonomy, models) {
 
 /**
  * Rupees (major units) → integer paise (minor units). A value more
- * than 0.01 paise from a whole paise fails rather than being silently
+ * than 1e-6 paise from a whole paise fails rather than being silently
  * rounded — the same tolerance the analytics package applies when it
  * derives money from lot prices.
  */
@@ -508,7 +539,7 @@ export function rupeesToPaise(amount, label) {
     const rounded = Math.round(paise);
     if (Math.abs(paise - rounded) > PAISA_TOLERANCE) {
         throw new RangeError(
-            `${label ?? 'Amount'} is ${String(amount)} rupees, which is not a whole number of paise within 0.01 paise.`,
+            `${label ?? 'Amount'} is ${String(amount)} rupees, which is not a whole number of paise within 1e-6 paise.`,
         );
     }
     return rounded;

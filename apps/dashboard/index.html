@@ -33,6 +33,7 @@
     <script type="module" src="./ledger-correction-proposals-workspace.js"></script>
     <script type="module" src="./ledger-import-templates-workspace.js"></script>
     <script type="module" src="./ledger-pending-review-workspace.js"></script>
+    <script type="module" src="./investment-corporate-actions-workspace.js"></script>
     <script type="module" src="./ledger-reconciliation-history-workspace.js"></script>
     <script type="module" src="./investment-portfolio-snapshot-workspace.js"></script>
     <script type="module" src="./account-connections-workspace.js"></script>
@@ -94,6 +95,7 @@
                 <a class="nav-item" href="#ledger-correction-proposals"><span class="nav-icon">✎</span> Correction proposals</a>
                 <a class="nav-item" href="#ledger-import-templates"><span class="nav-icon">▤</span> Import templates</a>
                 <a class="nav-item" href="#ledger-pending-review"><span class="nav-icon">◷</span> Pending review</a>
+                <a class="nav-item" href="#investment-corporate-actions"><span class="nav-icon">✂</span> Corporate actions</a>
                 <a class="nav-item" href="#investment-portfolio-snapshot"><span class="nav-icon">▦</span> Portfolio snapshot</a>
                 <a class="nav-item" href="#ledger-reconciliation-history"><span class="nav-icon">≣</span> Reconciliation history</a>
                 <a class="nav-item" href="#account-connections"><span class="nav-icon">⊕</span> Account connections</a>
@@ -1425,6 +1427,49 @@
                     </form>
                     <div class="button-row"><button class="button button-secondary button-small" id="ledger-pending-review-export-json" type="button" disabled>Download queue JSON</button>
                         <button class="button button-secondary button-small" id="ledger-pending-review-download-raw" type="button" disabled>Download stored text (as saved)</button></div>
+                </section>
+                <section class="investment-corporate-actions" id="investment-corporate-actions" aria-labelledby="investment-corporate-actions-heading">
+                    <div class="section-heading"><div><p class="eyebrow">INVESTMENT LEDGER · CORPORATE ACTIONS</p><h3 id="investment-corporate-actions-heading">Corporate actions</h3>
+                        <p class="form-note">Stored evidence for splits and dividends, with the source that backs each record. Evidence starts pending and is confirmed by a named reviewer; a correction is a new record with the same event id and a later recorded date — earlier records are never rewritten. Rights, mergers, spin-offs and delistings can be stored as evidence but their economics are not modelled, so they are never applied. Applying evidence never rewrites the ledger: the preview shows the before/after positions the resolved, valid actions would produce, and refuses an action whose restated quantity or unit cost is not representable in whole shares or whole paise. Bonus is projection-only and is not a stored type.</p></div></div>
+                    <div class="notice" id="investment-corporate-actions-demo-note"><span class="notice-icon">✳</span><div><strong>Private workspace only</strong><p>Corporate-action evidence is household financial history. It is available only in the local private workspace.</p></div></div>
+                    <p class="validation-message" id="investment-corporate-actions-error" role="alert" hidden></p>
+                    <p class="form-note" id="investment-corporate-actions-status" role="status" aria-live="polite"></p>
+                    <form id="investment-corporate-actions-add-form" class="panel-card">
+                        <h4>Record evidence</h4>
+                        <label class="field-label" for="investment-corporate-actions-instrument">Instrument<select id="investment-corporate-actions-instrument" required></select></label>
+                        <label class="field-label" for="investment-corporate-actions-type">Type<select id="investment-corporate-actions-type"><option value="split">Split</option><option value="dividend">Dividend</option><option value="rights">Rights</option><option value="merger">Merger</option><option value="spin-off">Spin-off</option><option value="delisting">Delisting</option></select></label>
+                        <label class="field-label" for="investment-corporate-actions-effective">Effective date<input id="investment-corporate-actions-effective" type="date" required></label>
+                        <label class="field-label" for="investment-corporate-actions-available">Available date<input id="investment-corporate-actions-available" type="date" required></label>
+                        <label class="field-label" for="investment-corporate-actions-factor">Split factor (splits only; new shares per 1 held)<input id="investment-corporate-actions-factor" type="number" min="0" step="any" placeholder="e.g. 2 for a 2-for-1 split"></label>
+                        <label class="field-label" for="investment-corporate-actions-amount">Dividend per share, paise (dividends only)<input id="investment-corporate-actions-amount" type="number" min="1" step="1" placeholder="e.g. 500 for ₹5 per share"></label>
+                        <label class="field-label" for="investment-corporate-actions-source-kind">Source kind<select id="investment-corporate-actions-source-kind"><option value="exchange">Exchange</option><option value="provider">Provider</option><option value="issuer">Issuer</option><option value="user-supplied">User-supplied</option><option value="other">Other</option></select></label>
+                        <label class="field-label" for="investment-corporate-actions-source-evidence">Source evidence id<input id="investment-corporate-actions-source-evidence" type="text" required placeholder="e.g. exchange circular or provider feed reference"></label>
+                        <label class="field-label" for="investment-corporate-actions-event">Event id (leave blank to generate; reuse an event id to record a correction)<input id="investment-corporate-actions-event" type="text" placeholder="e.g. event-split-infy-2026-02-01"></label>
+                        <label class="field-label" for="investment-corporate-actions-id">Evidence id (leave blank to generate)<input id="investment-corporate-actions-id" type="text" placeholder="e.g. evidence-split-infy-1"></label>
+                        <label class="field-label" for="investment-corporate-actions-created-by">Recorded by<input id="investment-corporate-actions-created-by" type="text" required placeholder="Your name, recorded on every evidence record"></label>
+                        <p class="form-note">The record starts pending. Confirm it below after review; only valid evidence is ever applied. Available date must not be later than today: a record cannot be recorded before its evidenced availability.</p>
+                        <div class="button-row"><button class="button button-primary" type="submit">Record evidence</button></div>
+                    </form>
+                    <form id="investment-corporate-actions-import-form" class="panel-card">
+                        <h4>Import evidence JSON</h4>
+                        <label class="field-label" for="investment-corporate-actions-file">Select an evidence JSON file<input id="investment-corporate-actions-file" type="file" accept=".json,application/json"></label>
+                        <label class="field-label" for="investment-corporate-actions-json">Corporate-action evidence JSON<textarea id="investment-corporate-actions-json" rows="12" required spellcheck="false" placeholder="Paste corporate-action evidence records (schemaVersion 1)."></textarea></label>
+                        <p class="form-note">The pasted evidence is validated strictly — every record is re-validated, including its audit history. Records already stored are kept; only new evidence ids are added. Identical evidence re-imported under a new id is refused. No ledger record is changed by importing.</p>
+                        <div class="button-row"><button class="button button-primary" type="submit">Validate and record evidence</button></div>
+                    </form>
+                    <h4>Stored evidence</h4>
+                    <p id="investment-corporate-actions-summary" class="form-note" aria-live="polite"></p>
+                    <label class="field-label" for="investment-corporate-actions-reviewer">Reviewed by<input id="investment-corporate-actions-reviewer" type="text" placeholder="Your name, recorded on every review decision"></label>
+                    <label class="field-label" for="investment-corporate-actions-reason">Reason (required to mark ambiguous or invalid)<input id="investment-corporate-actions-reason" type="text" placeholder="Why this record is ambiguous or invalid"></label>
+                    <div class="table-wrap"><table><thead><tr><th>Event</th><th>Instrument</th><th>Type</th><th>Effective</th><th>Detail</th><th>Status</th><th>Evidence</th><th>Latest note</th><th>Review</th></tr></thead><tbody id="investment-corporate-actions-rows"></tbody></table></div>
+                    <div class="panel-card">
+                        <h4>Validation preview</h4>
+                        <label class="field-label" for="investment-corporate-actions-preview-as-of">As-of date<input id="investment-corporate-actions-preview-as-of" type="date" required></label>
+                        <div class="button-row"><button class="button button-primary" id="investment-corporate-actions-preview" type="button">Preview before / after</button></div>
+                        <div id="investment-corporate-actions-preview-results" aria-live="polite"></div>
+                    </div>
+                    <div class="button-row"><button class="button button-secondary button-small" id="investment-corporate-actions-export-json" type="button" disabled>Download evidence JSON</button>
+                        <button class="button button-secondary button-small" id="investment-corporate-actions-download-raw" type="button" disabled>Download stored text (as saved)</button></div>
                 </section>
                 <section class="investment-portfolio-snapshot" id="investment-portfolio-snapshot" aria-labelledby="investment-portfolio-snapshot-heading">
                     <div class="section-heading"><div><p class="eyebrow">WEALTH · SNAPSHOT</p><h3 id="investment-portfolio-snapshot-heading">Portfolio snapshot</h3>

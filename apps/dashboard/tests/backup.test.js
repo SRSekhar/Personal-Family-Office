@@ -735,3 +735,97 @@ describe('version 15 ledger backup collections validation', () => {
         expect(validated.includesFamilyRegistry).toBe(true);
     });
 });
+
+// Mission 9 v16 scaffolding (S1): the five new collections were validated
+// for array-ness only here. Per-record validators land with the owning
+// workstream's first PR — C1 wired the corporate-action validator, so the
+// fixture below is a real S2 record; D1 (links) and E (the three ledger
+// collections) follow the same pattern, each as an additive wiring
+// reviewed by G.
+describe('version 16 Mission 9 collections validation', () => {
+    const version16 = {
+        schemaVersion: 16, currency: 'INR', records: validRecords, goals: [validGoal],
+        cashFlowEntries: [validCashFlowEntry], budgets: [validBudget], historicalSnapshots: [validHistoricalSnapshot],
+        investmentAccounts: [{ id: 'account-1', name: 'Brokerage', institution: 'Example', type: 'Brokerage', currency: 'INR' }],
+        investmentInstruments: [{ id: 'instrument-1', name: 'Example Fund', type: 'MutualFund', currency: 'INR' }],
+        investmentTransactions: [], investmentValuations: [], investmentCashAccounts: [],
+        investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [],
+        investmentAllocationPolicies: [], investmentConcentrationPolicies: [],
+        investmentExposureClassifications: [], investmentExposurePolicies: [],
+        investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [],
+        investmentStatementEvidence: [],
+        familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [],
+        ledgerImportTemplates: [], ledgerPendingReviewQueue: [], ledgerReconciliationHistory: [],
+        investmentCorporateActions: [{
+            id: 'ca-1', eventId: 'event-ca-1', instrumentId: 'instrument-1', type: 'split',
+            effectiveAt: '2026-01-10T00:00:00.000Z', availableAt: '2026-01-09T00:00:00.000Z',
+            recordedAt: '2026-01-09T00:00:00.000Z', sourceKind: 'user-supplied',
+            sourceEvidenceId: 'scaffolding-fixture-split', factor: 2,
+            validationStatus: 'valid', evidenceKind: 'caller-assumption',
+            history: [
+                { action: 'created', at: '2026-01-09T00:00:00.000Z', by: 'scaffolding-fixture' },
+                { action: 'confirmed', at: '2026-01-09T00:00:00.000Z', by: 'scaffolding-fixture' },
+            ],
+        }],
+        accountLinks: [{
+            id: 'link-1', familyAccountId: 'family-account-1', ledgerAccountId: 'account-1',
+            currency: 'INR', status: 'active',
+            createdAt: '2026-12-06T00:00:00.000Z', updatedAt: '2026-12-06T00:00:00.000Z'
+        }],
+        ledgerCorrectionProposals: [{ id: 'proposal-1', scaffoldingPlaceholder: true }],
+        ledgerReconciliationFindings: [{ id: 'finding-1', scaffoldingPlaceholder: true }],
+        investmentLedgerImportOutcomes: [{ id: 'outcome-1', scaffoldingPlaceholder: true }]
+    };
+
+    it('validates and previews the five Mission 9 collections in schema v16', () => {
+        const validated = validateBackupPayload(version16, 'INR');
+        expect(validated.includesInvestmentCorporateActions).toBe(true);
+        expect(validated.includesAccountLinks).toBe(true);
+        expect(validated.includesLedgerCorrectionProposals).toBe(true);
+        expect(validated.includesLedgerReconciliationFindings).toBe(true);
+        expect(validated.includesInvestmentLedgerImportOutcomes).toBe(true);
+        expect(validated.investmentCorporateActions).toEqual(version16.investmentCorporateActions);
+        expect(validated.accountLinks).toEqual(version16.accountLinks);
+        expect(validated.ledgerCorrectionProposals).toEqual(version16.ledgerCorrectionProposals);
+        expect(validated.ledgerReconciliationFindings).toEqual(version16.ledgerReconciliationFindings);
+        expect(validated.investmentLedgerImportOutcomes).toEqual(version16.investmentLedgerImportOutcomes);
+        expect(summarizeValidatedBackup(validated)).toMatchObject({
+            includesInvestmentCorporateActions: true, investmentCorporateActionCount: 1,
+            includesAccountLinks: true, accountLinkCount: 1,
+            includesLedgerCorrectionProposals: true, ledgerCorrectionProposalCount: 1,
+            includesLedgerReconciliationFindings: true, ledgerReconciliationFindingCount: 1,
+            includesInvestmentLedgerImportOutcomes: true, investmentLedgerImportOutcomeCount: 1
+        });
+    });
+
+    it('requires all five Mission 9 collections in a v16 backup', () => {
+        for (const key of ['investmentCorporateActions', 'accountLinks', 'ledgerCorrectionProposals', 'ledgerReconciliationFindings', 'investmentLedgerImportOutcomes']) {
+            const missing = Object.fromEntries(Object.entries(structuredClone(version16)).filter(([entryKey]) => entryKey !== key));
+            expect(() => validateBackupPayload(missing, 'INR')).toThrow('Unsupported backup format');
+        }
+    });
+
+    it('rejects a v16 backup whose Mission 9 collections are not arrays', () => {
+        const documented = structuredClone(version16);
+        documented.accountLinks = { schemaVersion: 1, links: [] };
+        expect(() => validateBackupPayload(documented, 'INR')).toThrow('Unsupported backup format');
+    });
+
+    it('keeps schema-v15 backups valid without implying Mission 9 collections were included', () => {
+        const legacy = structuredClone(version16);
+        legacy.schemaVersion = 15;
+        delete legacy.investmentCorporateActions;
+        delete legacy.accountLinks;
+        delete legacy.ledgerCorrectionProposals;
+        delete legacy.ledgerReconciliationFindings;
+        delete legacy.investmentLedgerImportOutcomes;
+        const validated = validateBackupPayload(legacy, 'INR');
+        expect(validated).not.toHaveProperty('includesInvestmentCorporateActions');
+        expect(validated).not.toHaveProperty('investmentCorporateActions');
+        expect(validated).not.toHaveProperty('accountLinks');
+        expect(validated).not.toHaveProperty('ledgerCorrectionProposals');
+        expect(validated).not.toHaveProperty('ledgerReconciliationFindings');
+        expect(validated).not.toHaveProperty('investmentLedgerImportOutcomes');
+        expect(validated.includesLedgerImportTemplates).toBe(true);
+    });
+});

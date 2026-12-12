@@ -277,3 +277,102 @@ describe('investment portfolio money-weighted performance', () => {
         expect(result.cashByAccount).toBeUndefined();
     });
 });
+
+describe('investment portfolio mirror corporate actions (Mission 9 C1, S5)', () => {
+    // The corporate-action acceptance fixture, hand-computed and
+    // shared with the analytics engine: buy 10 @ ₹100, 2-for-1 split,
+    // sell 5 @ ₹70, dividend ₹5/share on 15 held, valued at ₹60 ->
+    // 15 shares, cost ₹750, realised ₹100, dividend ₹75, market
+    // ₹900, unrealised ₹150; net gain ₹325.
+    function acceptanceFixture() {
+        return {
+            accounts: [{ id: 'a1', name: 'Brokerage', institution: 'Example broker', type: 'Brokerage', currency: 'INR' }],
+            instruments: [{ id: 'i1', name: 'Example equity', type: 'Equity', currency: 'INR' }],
+            transactions: [
+                { id: 't1', accountId: 'a1', instrumentId: 'i1', type: 'Purchase', cashAmount: { amount: -1000, currency: 'INR' }, quantity: 10, unitPrice: { amount: 100, currency: 'INR' }, date: '2026-01-01T00:00:00.000Z', recordedAt: '2026-01-01T00:00:00.000Z' },
+                { id: 't2', accountId: 'a1', instrumentId: 'i1', type: 'Sale', cashAmount: { amount: 350, currency: 'INR' }, quantity: 5, unitPrice: { amount: 70, currency: 'INR' }, date: '2026-02-15T00:00:00.000Z', recordedAt: '2026-02-15T00:00:00.000Z' },
+            ],
+            valuations: [{ instrumentId: 'i1', price: { amount: 60, currency: 'INR' }, asOf: '2026-03-31T00:00:00.000Z', recordedAt: '2026-03-31T00:00:00.000Z', sourceType: 'manual', sourceName: 'User-entered' }],
+        };
+    }
+    const split = { instrumentId: 'i1', kind: 'split', ratio: 2, date: '2026-02-01T00:00:00.000Z', recordedAt: '2026-02-01T00:00:00.000Z' };
+    const dividend = { instrumentId: 'i1', kind: 'dividend', amountPerShareMinorUnits: 500, date: '2026-03-01T00:00:00.000Z', recordedAt: '2026-03-01T00:00:00.000Z' };
+
+    it('matches the analytics engine on the acceptance fixture (mirror parity)', () => {
+        expect(analyzeInvestmentPortfolio({ ...acceptanceFixture(), asOfDate, corporateActions: [split, dividend] })[0])
+            .toMatchObject({ quantity: 15, openLotCount: 1, costBasis: 750, realizedGain: 100, dividendIncome: 75, marketValue: 900, unrealizedGain: 150, netGain: 325 });
+    });
+
+    it('restates a split in whole shares and whole paise, preserving the cost basis', () => {
+        // The split restates 10 @ ₹100 to 20 @ ₹50 (cost ₹1,000
+        // preserved); the later sale of 5 removes 5 @ ₹50, leaving
+        // 15 shares at a ₹750 cost basis with ₹100 realised.
+        expect(analyzeInvestmentPortfolio({ ...acceptanceFixture(), asOfDate, corporateActions: [split] })[0])
+            .toMatchObject({ quantity: 15, costBasis: 750, realizedGain: 100 });
+    });
+
+    it('credits a whole-paise dividend to dividend income', () => {
+        // The shared fixture: 8 shares open, ₹5 per share = ₹40,
+        // plus the fixture's own ₹25 dividend transaction = ₹65.
+        const positions = analyzeInvestmentPortfolio({
+            ...fixture(), asOfDate,
+            corporateActions: [{ instrumentId: 'i1', kind: 'dividend', amountPerShareMinorUnits: 500, date: '2026-03-10T00:00:00.000Z', recordedAt: '2026-03-10T00:00:00.000Z' }]
+        });
+        expect(positions[0]).toMatchObject({ quantity: 8, dividendIncome: 65 });
+    });
+
+    it('refuses a dividend whose credit is not a whole number of paise', () => {
+        // 8.5 shares open (10 bought, 1.5 sold) at 1 paise per share
+        // credits 8.5 paise — not whole — so the dividend must fail
+        // closed instead of rounding the credit.
+        const input = fixture();
+        input.transactions = [
+            { id: 't1', accountId: 'a1', instrumentId: 'i1', type: 'Purchase', cashAmount: { amount: -1000, currency: 'INR' }, quantity: 10, unitPrice: { amount: 100, currency: 'INR' }, date: '2026-01-01T00:00:00.000Z', recordedAt: '2026-01-01T00:00:00.000Z' },
+            { id: 't3', accountId: 'a1', instrumentId: 'i1', type: 'Sale', cashAmount: { amount: 225, currency: 'INR' }, quantity: 1.5, unitPrice: { amount: 150, currency: 'INR' }, date: '2026-03-01T00:00:00.000Z', recordedAt: '2026-03-01T00:00:00.000Z' }
+        ];
+        expect(() => analyzeInvestmentPortfolio({
+            ...input, asOfDate,
+            corporateActions: [{ instrumentId: 'i1', kind: 'dividend', amountPerShareMinorUnits: 1, date: '2026-03-10T00:00:00.000Z', recordedAt: '2026-03-10T00:00:00.000Z' }]
+        })).toThrow(/dividend credit for .* leaving a residual of .* paise/i);
+    });
+
+    it('refuses a dividend whose per-share amount is not a whole number of paise', () => {
+        expect(() => analyzeInvestmentPortfolio({
+            ...fixture(), asOfDate,
+            corporateActions: [{ instrumentId: 'i1', kind: 'dividend', amountPerShareMinorUnits: 2.5, date: '2026-03-10T00:00:00.000Z', recordedAt: '2026-03-10T00:00:00.000Z' }]
+        })).toThrow(/amountPerShareMinorUnits must be a positive integer number of paise/i);
+    });
+
+    it('refuses a split whose restated quantity is not a whole number of shares', () => {
+        // 8 shares with a 4-for-3 split restate to 10.666..., which
+        // must fail closed rather than rounding a holding.
+        expect(() => analyzeInvestmentPortfolio({
+            ...fixture(), asOfDate,
+            corporateActions: [{ instrumentId: 'i1', kind: 'split', ratio: 4 / 3, date: '2026-03-10T00:00:00.000Z', recordedAt: '2026-03-10T00:00:00.000Z' }]
+        })).toThrow(/cannot be applied: restated quantity .* leaves a residual of .* shares/i);
+    });
+
+    it('refuses a split whose restated unit cost is not a whole number of paise', () => {
+        // 8 shares @ ₹120 (the surviving lot) split 7-for-4: the
+        // quantity restates to 14 whole shares, but the unit cost
+        // restates to ₹120 / 1.75 = ₹68.5714..., not whole paise.
+        expect(() => analyzeInvestmentPortfolio({
+            ...fixture(), asOfDate,
+            corporateActions: [{ instrumentId: 'i1', kind: 'split', ratio: 7 / 4, date: '2026-03-10T00:00:00.000Z', recordedAt: '2026-03-10T00:00:00.000Z' }]
+        })).toThrow(/cannot be applied: restated unit cost .* leaves a residual of .* paise/i);
+    });
+
+    it('refuses duplicate corporate action arguments', () => {
+        const action = { instrumentId: 'i1', kind: 'dividend', amountPerShareMinorUnits: 500, date: '2026-03-10T00:00:00.000Z', recordedAt: '2026-03-10T00:00:00.000Z' };
+        expect(() => analyzeInvestmentPortfolio({
+            ...fixture(), asOfDate, corporateActions: [action, { ...action }]
+        })).toThrow(/duplicates an earlier .* action/i);
+    });
+
+    it('names the residual in a split refusal so the operator sees what would be lost', () => {
+        expect(() => analyzeInvestmentPortfolio({
+            ...fixture(), asOfDate,
+            corporateActions: [{ instrumentId: 'i1', kind: 'split', ratio: 4 / 3, date: '2026-03-10T00:00:00.000Z', recordedAt: '2026-03-10T00:00:00.000Z' }]
+        })).toThrow(/residual of .* shares/i);
+    });
+});

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Identifier } from '@pfo/core';
 import {
+    createStoredCorporateAction,
     Currency,
     InvestmentAccount,
     InvestmentAccountType,
@@ -8,10 +9,18 @@ import {
     InvestmentTransaction,
     InvestmentTransactionType,
     InvestmentType,
-    Money
+    Money,
+    transitionStoredCorporateAction,
+    type StoredCorporateAction
 } from '@pfo/models';
 
-import { analyzeInvestmentLedger, type InvestmentCorporateAction, type InvestmentValuationObservation } from '../src/InvestmentLedgerAnalysis.js';
+import {
+    analyzeInvestmentLedger,
+    resolveStoredCorporateActionsForAnalysis,
+    storedCorporateActionToLedgerAction,
+    type InvestmentCorporateAction,
+    type InvestmentValuationObservation
+} from '../src/InvestmentLedgerAnalysis.js';
 
 function setup(): { account: InvestmentAccount; instrument: InvestmentInstrument; accountId: string; instrumentId: string } {
     const accountId = Identifier.create();
@@ -443,5 +452,368 @@ describe('analyzeInvestmentLedger corporate actions', () => {
                 corporateActions: [splitAction(ids, '2026-02-01T00:00:00.000Z', 0)],
             }),
         ).toThrow(/positive finite number/);
+    });
+});
+
+describe('analyzeInvestmentLedger stored corporate actions (Mission 9, S2/S5)', () => {
+    // Hand-computed acceptance fixture (recomputed from the fixture,
+    // not copied from any sketch): buy 10 @ ₹100 = cost ₹1,000.
+    // 2-for-1 split -> 20 @ ₹50, cost still ₹1,000. Sell 5 @ ₹70:
+    // proceeds ₹350, cost 5 x ₹50 = ₹250, realised gain ₹100;
+    // remaining 15 @ ₹50, cost ₹750. Dividend ₹5/share on 15 held:
+    // 15 x 500 paise = ₹75 dividend income. Valuation ₹60: market
+    // value 15 x ₹60 = ₹900, unrealised ₹150. Net gain
+    // ₹100 + ₹150 + ₹75 = ₹325.
+    function acceptanceSetup(): {
+        ids: ReturnType<typeof setup>;
+        buy: InvestmentTransaction;
+        sell: InvestmentTransaction;
+    } {
+        const ids = setup();
+        const buy = transaction(
+            ids,
+            InvestmentTransactionType.Purchase,
+            '2026-01-05T00:00:00.000Z',
+            -1000,
+            10,
+            100,
+        );
+        const sell = transaction(
+            ids,
+            InvestmentTransactionType.Sale,
+            '2026-02-15T00:00:00.000Z',
+            350,
+            5,
+            70,
+        );
+        return { ids, buy, sell };
+    }
+    function storedSplit(
+        ids: ReturnType<typeof setup>,
+        overrides: Record<string, unknown> = {},
+    ): StoredCorporateAction {
+        const created = createStoredCorporateAction({
+            id: 'evidence-split-acceptance',
+            eventId: 'event-split-acceptance',
+            instrumentId: ids.instrumentId,
+            type: 'split',
+            effectiveAt: new Date('2026-02-01T00:00:00.000Z'),
+            availableAt: new Date('2026-01-15T00:00:00.000Z'),
+            recordedAt: new Date('2026-01-16T00:00:00.000Z'),
+            sourceKind: 'exchange',
+            sourceEvidenceId: 'nse-circular-2026-0115',
+            factor: 2,
+            by: 'test-operator',
+            ...overrides,
+        });
+        return transitionStoredCorporateAction(created, {
+            to: 'valid',
+            by: 'test-operator',
+            at: new Date('2026-01-17T00:00:00.000Z'),
+        });
+    }
+    function storedDividend(
+        ids: ReturnType<typeof setup>,
+        overrides: Record<string, unknown> = {},
+    ): StoredCorporateAction {
+        const created = createStoredCorporateAction({
+            id: 'evidence-dividend-acceptance',
+            eventId: 'event-dividend-acceptance',
+            instrumentId: ids.instrumentId,
+            type: 'dividend',
+            effectiveAt: new Date('2026-03-01T00:00:00.000Z'),
+            availableAt: new Date('2026-02-20T00:00:00.000Z'),
+            recordedAt: new Date('2026-02-21T00:00:00.000Z'),
+            sourceKind: 'provider',
+            sourceEvidenceId: 'provider-feed-2026-0220',
+            amountPerShareMinorUnits: 500,
+            by: 'test-operator',
+            ...overrides,
+        });
+        return transitionStoredCorporateAction(created, {
+            to: 'valid',
+            by: 'test-operator',
+            at: new Date('2026-02-22T00:00:00.000Z'),
+        });
+    }
+    function dividendAction(
+        ids: ReturnType<typeof setup>,
+        date: string,
+        amountPerShareMinorUnits: number,
+    ): InvestmentCorporateAction {
+        return {
+            instrumentId: ids.instrumentId,
+            kind: 'dividend' as const,
+            amountPerShareMinorUnits,
+            date: new Date(date),
+            recordedAt: new Date(date),
+        };
+    }
+
+    it('reconciles the acceptance portfolio through stored split and dividend evidence', () => {
+        const { ids, buy, sell } = acceptanceSetup();
+        const actions = resolveStoredCorporateActionsForAnalysis(
+            [storedSplit(ids), storedDividend(ids)],
+            new Date('2026-11-30T00:00:00.000Z'),
+        );
+        const positions = analyzeInvestmentLedger({
+            accounts: [ids.account],
+            instruments: [ids.instrument],
+            transactions: [buy, sell],
+            valuations: [valuation(ids.instrumentId, 60, '2026-11-30T00:00:00.000Z')],
+            corporateActions: actions,
+            asOfDate: new Date('2026-11-30T00:00:00.000Z'),
+        });
+        expect(positions).toHaveLength(1);
+        expect(positions[0]?.quantity).toBe(15);
+        expect(positions[0]?.costBasis.amount).toBe(750);
+        expect(positions[0]?.realizedGain.amount).toBe(100);
+        expect(positions[0]?.dividendIncome.amount).toBe(75);
+        expect(positions[0]?.marketValue?.amount).toBe(900);
+        expect(positions[0]?.unrealizedGain?.amount).toBe(150);
+        const netGain =
+            (positions[0]?.realizedGain.amount ?? 0)
+            + (positions[0]?.unrealizedGain?.amount ?? 0)
+            + (positions[0]?.dividendIncome.amount ?? 0);
+        expect(netGain).toBe(325);
+    });
+
+    it('credits a dividend on holdings at its effective date', () => {
+        const ids = setup();
+        const buy = transaction(
+            ids,
+            InvestmentTransactionType.Purchase,
+            '2026-01-05T00:00:00.000Z',
+            -1000,
+            10,
+            100,
+        );
+        const positions = analyzeInvestmentLedger({
+            accounts: [ids.account],
+            instruments: [ids.instrument],
+            transactions: [buy],
+            valuations: [valuation(ids.instrumentId, 60, '2026-11-30T00:00:00.000Z')],
+            corporateActions: [dividendAction(ids, '2026-03-01T00:00:00.000Z', 500)],
+            asOfDate: new Date('2026-11-30T00:00:00.000Z'),
+        });
+        // 10 shares x ₹5 = ₹50 dividend income; the ledger is untouched.
+        expect(positions[0]?.dividendIncome.amount).toBe(50);
+        expect(positions[0]?.quantity).toBe(10);
+    });
+
+    it('refuses a split whose restated unit cost is not whole paise, naming the event', () => {
+        const ids = setup();
+        const buy = transaction(
+            ids,
+            InvestmentTransactionType.Purchase,
+            '2026-01-05T00:00:00.000Z',
+            -1000,
+            10,
+            100,
+        );
+        expect(() =>
+            analyzeInvestmentLedger({
+                accounts: [ids.account],
+                instruments: [ids.instrument],
+                transactions: [buy],
+                valuations: [valuation(ids.instrumentId, 60, '2026-11-30T00:00:00.000Z')],
+                corporateActions: [
+                    {
+                        instrumentId: ids.instrumentId,
+                        kind: 'split' as const,
+                        ratio: 3,
+                        date: new Date('2026-02-01T00:00:00.000Z'),
+                        recordedAt: new Date('2026-02-01T00:00:00.000Z'),
+                        eventId: 'event-split-third',
+                        evidenceId: 'evidence-split-third',
+                    },
+                ],
+                asOfDate: new Date('2026-11-30T00:00:00.000Z'),
+            }),
+        ).toThrow(/event-split-third/);
+        expect(() =>
+            analyzeInvestmentLedger({
+                accounts: [ids.account],
+                instruments: [ids.instrument],
+                transactions: [buy],
+                valuations: [valuation(ids.instrumentId, 60, '2026-11-30T00:00:00.000Z')],
+                corporateActions: [
+                    {
+                        instrumentId: ids.instrumentId,
+                        kind: 'split' as const,
+                        ratio: 3,
+                        date: new Date('2026-02-01T00:00:00.000Z'),
+                        recordedAt: new Date('2026-02-01T00:00:00.000Z'),
+                        eventId: 'event-split-third',
+                        evidenceId: 'evidence-split-third',
+                    },
+                ],
+                asOfDate: new Date('2026-11-30T00:00:00.000Z'),
+            }),
+        ).toThrow(/residual of .* paise/);
+    });
+
+    it('refuses a split that would leave fractional shares', () => {
+        const ids = setup();
+        const buy = transaction(
+            ids,
+            InvestmentTransactionType.Purchase,
+            '2026-01-05T00:00:00.000Z',
+            -1000,
+            10,
+            100,
+        );
+        expect(() =>
+            analyzeInvestmentLedger({
+                accounts: [ids.account],
+                instruments: [ids.instrument],
+                transactions: [buy],
+                valuations: [valuation(ids.instrumentId, 60, '2026-11-30T00:00:00.000Z')],
+                corporateActions: [
+                    {
+                        instrumentId: ids.instrumentId,
+                        kind: 'split' as const,
+                        // 1-for-3 reverse split: 10 shares -> 3.333... shares.
+                        ratio: 1 / 3,
+                        date: new Date('2026-02-01T00:00:00.000Z'),
+                        recordedAt: new Date('2026-02-01T00:00:00.000Z'),
+                        eventId: 'event-reverse-split',
+                    },
+                ],
+                asOfDate: new Date('2026-11-30T00:00:00.000Z'),
+            }),
+        ).toThrow(/residual of .* shares/);
+    });
+
+    it('refuses a dividend credit that is not a whole number of paise', () => {
+        const ids = setup();
+        const buy = transaction(
+            ids,
+            InvestmentTransactionType.Purchase,
+            '2026-01-05T00:00:00.000Z',
+            -50,
+            0.5,
+            100,
+        );
+        expect(() =>
+            analyzeInvestmentLedger({
+                accounts: [ids.account],
+                instruments: [ids.instrument],
+                transactions: [buy],
+                valuations: [valuation(ids.instrumentId, 60, '2026-11-30T00:00:00.000Z')],
+                corporateActions: [dividendAction(ids, '2026-03-01T00:00:00.000Z', 101)],
+                asOfDate: new Date('2026-11-30T00:00:00.000Z'),
+            }),
+        ).toThrow(/residual of .* paise/);
+    });
+
+    it('refuses identical split arguments applied twice', () => {
+        const ids = setup();
+        const buy = transaction(
+            ids,
+            InvestmentTransactionType.Purchase,
+            '2026-01-05T00:00:00.000Z',
+            -1000,
+            10,
+            100,
+        );
+        const action = {
+            instrumentId: ids.instrumentId,
+            kind: 'split' as const,
+            ratio: 2,
+            date: new Date('2026-02-01T00:00:00.000Z'),
+            recordedAt: new Date('2026-02-01T00:00:00.000Z'),
+        };
+        expect(() =>
+            analyzeInvestmentLedger({
+                accounts: [ids.account],
+                instruments: [ids.instrument],
+                transactions: [buy],
+                valuations: [valuation(ids.instrumentId, 60, '2026-11-30T00:00:00.000Z')],
+                corporateActions: [action, { ...action }],
+                asOfDate: new Date('2026-11-30T00:00:00.000Z'),
+            }),
+        ).toThrow(/duplicates an earlier split action/);
+    });
+
+    it('maps stored split and dividend records to projection inputs', () => {
+        const ids = setup();
+        const split = storedCorporateActionToLedgerAction(storedSplit(ids));
+        expect(split.kind).toBe('split');
+        expect(split.ratio).toBe(2);
+        expect(split.eventId).toBe('event-split-acceptance');
+        expect(split.evidenceId).toBe('evidence-split-acceptance');
+        const dividend = storedCorporateActionToLedgerAction(storedDividend(ids));
+        expect(dividend.kind).toBe('dividend');
+        expect(dividend.amountPerShareMinorUnits).toBe(500);
+    });
+
+    it('refuses to adapt a pending record or an unmodelled type', () => {
+        const ids = setup();
+        const pending = createStoredCorporateAction({
+            id: 'evidence-split-pending',
+            eventId: 'event-split-pending',
+            instrumentId: ids.instrumentId,
+            type: 'split',
+            effectiveAt: new Date('2026-02-01T00:00:00.000Z'),
+            availableAt: new Date('2026-01-15T00:00:00.000Z'),
+            recordedAt: new Date('2026-01-16T00:00:00.000Z'),
+            sourceKind: 'exchange',
+            sourceEvidenceId: 'nse-circular-2026-0115',
+            factor: 2,
+            by: 'test-operator',
+        });
+        expect(() => storedCorporateActionToLedgerAction(pending)).toThrow(
+            /while its validation status is pending/,
+        );
+        const rights = transitionStoredCorporateAction(
+            createStoredCorporateAction({
+                id: 'evidence-rights-1',
+                eventId: 'event-rights-1',
+                instrumentId: ids.instrumentId,
+                type: 'rights',
+                effectiveAt: new Date('2026-02-01T00:00:00.000Z'),
+                availableAt: new Date('2026-01-15T00:00:00.000Z'),
+                recordedAt: new Date('2026-01-16T00:00:00.000Z'),
+                sourceKind: 'issuer',
+                sourceEvidenceId: 'issuer-notice-1',
+                by: 'test-operator',
+            }),
+            { to: 'valid', by: 'test-operator', at: new Date('2026-01-17T00:00:00.000Z') },
+        );
+        expect(() => storedCorporateActionToLedgerAction(rights)).toThrow(/CORP-006/);
+    });
+
+    it('resolves corrections point-in-time: a later correction is invisible before it is recorded', () => {
+        const ids = setup();
+        const original = storedSplit(ids);
+        const correction = transitionStoredCorporateAction(
+            createStoredCorporateAction({
+                id: 'evidence-split-2',
+                eventId: 'event-split-acceptance',
+                instrumentId: ids.instrumentId,
+                type: 'split',
+                effectiveAt: new Date('2026-02-01T00:00:00.000Z'),
+                availableAt: new Date('2026-01-15T00:00:00.000Z'),
+                recordedAt: new Date('2026-06-01T00:00:00.000Z'),
+                sourceKind: 'exchange',
+                sourceEvidenceId: 'nse-circular-2026-0601',
+                factor: 4,
+                by: 'test-operator',
+            }),
+            { to: 'valid', by: 'test-operator', at: new Date('2026-06-02T00:00:00.000Z') },
+        );
+        const before = resolveStoredCorporateActionsForAnalysis(
+            [original, correction],
+            new Date('2026-03-01T00:00:00.000Z'),
+        );
+        expect(before).toHaveLength(1);
+        expect(before[0]?.ratio).toBe(2);
+        const after = resolveStoredCorporateActionsForAnalysis(
+            [original, correction],
+            new Date('2026-11-30T00:00:00.000Z'),
+        );
+        expect(after).toHaveLength(1);
+        expect(after[0]?.ratio).toBe(4);
     });
 });

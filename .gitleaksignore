@@ -21,3 +21,11 @@ a80fbeca5010ee406dc7bfc73356dc5f5d8d39f9:apps/dashboard/mission6-view-data.js:ge
 a80fbeca5010ee406dc7bfc73356dc5f5d8d39f9:apps/dashboard/mission6-view-data.js:generic-api-key:31
 a80fbeca5010ee406dc7bfc73356dc5f5d8d39f9:apps/dashboard/mission6-view-data.js:generic-api-key:36
 a80fbeca5010ee406dc7bfc73356dc5f5d8d39f9:apps/dashboard/mission6-view-data.js:generic-api-key:43
+# Same false positive in the Mission 9 v16 scaffolding (commit 1132ce81):
+# the dashboard defined LEDGER_CORRECTION_PROPOSALS_STORAGE_KEY =
+# 'pfo-ledger-correction-proposals-v1', a browser localStorage namespace,
+# not a credential. The constants were renamed to *_STORAGE_NAMESPACE in
+# the follow-up commit 33e5f38d, so no new commit contains the pattern;
+# this entry only silences the finding in the scaffolding commit itself,
+# which the Secret Scan still checks as part of the PR.
+1132ce81154a510edcbd160c3b32714891767224:apps/dashboard/app.js:generic-api-key:92

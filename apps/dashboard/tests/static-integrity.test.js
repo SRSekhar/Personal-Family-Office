@@ -698,7 +698,7 @@ describe('full workspace backup contract', () => {
             readDashboardFile('investment-drawdown-calendar-workspace.js'),
             readDashboardFile('index.html')
         ]);
-        expect(app).toContain('schemaVersion: isPrivateExport ? 15 : 1');
+        expect(app).toContain('schemaVersion: isPrivateExport ? 16 : 1');
         expect(app).toContain('payload.cashFlowEntries = entriesRaw === null ? [] : validateCashFlowEntries(JSON.parse(entriesRaw))');
         expect(app).toContain('payload.budgets = validateCashFlowBudgets(budgetsRaw === null ? [] : JSON.parse(budgetsRaw))');
         expect(app).toContain('payload.historicalSnapshots = historicalSnapshots');
@@ -724,6 +724,8 @@ describe('full workspace backup contract', () => {
         expect(app).toContain('persistLedgerImportTemplates(backup)');
         expect(app).toContain('persistLedgerPendingReviewQueue(backup)');
         expect(app).toContain('persistLedgerReconciliationHistory(backup)');
+        expect(app).toContain('corporateActions: localStorage.getItem(INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY) === null');
+        expect(app).toContain('result.investmentCorporateActions ?? []');
         expect(app).toContain('LEDGER_IMPORT_TEMPLATES_STORAGE_KEY');
         expect(app).toContain('LEDGER_PENDING_REVIEW_STORAGE_KEY');
         expect(app).toContain('LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY');

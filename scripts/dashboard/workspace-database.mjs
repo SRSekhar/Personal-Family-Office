@@ -7,7 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { validateBackupPayload } from '../../apps/dashboard/backup.js';
 
-const SCHEMA_VERSION = 15;
+const SCHEMA_VERSION = 16;
 const CURRENCY = 'INR';
 export class WorkspaceValidationError extends Error { constructor(message) { super(message); this.name = 'WorkspaceValidationError'; } }
 export class WorkspaceConflictError extends Error {
@@ -27,9 +27,10 @@ function validateWorkspacePayload(payload) {
     try {
         const required = ['records', 'goals', 'cashFlowEntries', 'budgets', 'historicalSnapshots', 'investmentAccounts',
             'investmentInstruments', 'investmentTransactions', 'investmentValuations', 'investmentCashAccounts',
-            'investmentCashMovements', 'investmentCashTransfers', 'investmentCashStatements', 'investmentAllocationPolicies', 'investmentConcentrationPolicies', 'investmentExposureClassifications', 'investmentExposurePolicies', 'investmentDrawdownSnapshots', 'investmentDrawdownCalendars', 'investmentStatementEvidence', 'familyMembers', 'familyInstitutions', 'familyAccounts', 'familyManualHoldings', 'familyLiabilities', 'ledgerImportTemplates', 'ledgerPendingReviewQueue', 'ledgerReconciliationHistory'];
+            'investmentCashMovements', 'investmentCashTransfers', 'investmentCashStatements', 'investmentAllocationPolicies', 'investmentConcentrationPolicies', 'investmentExposureClassifications', 'investmentExposurePolicies', 'investmentDrawdownSnapshots', 'investmentDrawdownCalendars', 'investmentStatementEvidence', 'familyMembers', 'familyInstitutions', 'familyAccounts', 'familyManualHoldings', 'familyLiabilities', 'ledgerImportTemplates', 'ledgerPendingReviewQueue', 'ledgerReconciliationHistory',
+            'investmentCorporateActions', 'accountLinks', 'ledgerCorrectionProposals', 'ledgerReconciliationFindings', 'investmentLedgerImportOutcomes'];
         if (!payload || payload.schemaVersion !== SCHEMA_VERSION || required.some((key) => !Array.isArray(payload[key]))) {
-            throw new Error('SQLite workspace persistence requires a complete schema-v15 workspace backup.');
+            throw new Error('SQLite workspace persistence requires a complete schema-v16 workspace backup.');
         }
         if (payload.currency !== CURRENCY) throw new Error(`Workspace currency must be ${CURRENCY}; this snapshot uses ${String(payload.currency ?? 'no currency')}.`);
         const ids = new Set();
@@ -61,6 +62,11 @@ function validateWorkspacePayload(payload) {
             ledgerImportTemplates: validated.ledgerImportTemplates,
             ledgerPendingReviewQueue: validated.ledgerPendingReviewQueue,
             ledgerReconciliationHistory: validated.ledgerReconciliationHistory,
+            investmentCorporateActions: validated.investmentCorporateActions,
+            accountLinks: validated.accountLinks,
+            ledgerCorrectionProposals: validated.ledgerCorrectionProposals,
+            ledgerReconciliationFindings: validated.ledgerReconciliationFindings,
+            investmentLedgerImportOutcomes: validated.investmentLedgerImportOutcomes,
             ...(payload.allocationPoliciesMigratedFromV6 === true ? { allocationPoliciesMigratedFromV6: true } : {}),
             ...(payload.concentrationPoliciesMigratedFromV7 === true ? { concentrationPoliciesMigratedFromV7: true } : {}),
             ...(payload.exposureClassificationsMigratedFromV8 === true ? { exposureClassificationsMigratedFromV8: true } : {}),
@@ -710,6 +716,68 @@ function migrateSchemaV14(database, databasePath) {
     } catch (error) { database.exec('ROLLBACK'); throw error; }
 }
 
+/** Persist an exact schema-v15 recovery artifact before adding the Mission 9 collections. */
+function writePreV16MigrationBackup(databasePath, payload) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const basePath = databasePath + '.pre-v16-' + stamp;
+    let backupPath; let descriptor;
+    for (let suffix = 0; ; suffix += 1) {
+        backupPath = basePath + (suffix ? '-' + suffix : '') + '.json';
+        try { descriptor = openSync(backupPath, 'wx', 0o600); break; }
+        catch (error) { if (error?.code !== 'EEXIST') throw error; }
+    }
+    try { writeFileSync(descriptor, JSON.stringify(payload, null, 2) + '\n', 'utf8'); fsyncSync(descriptor); }
+    catch (error) {
+        try { closeSync(descriptor); } catch { /* preserve original error */ }
+        try { unlinkSync(backupPath); } catch { /* incomplete recovery artifact remains visible */ }
+        throw new Error('The required pre-migration v15 backup could not be completed; the database migration was cancelled.', { cause: error });
+    }
+    closeSync(descriptor);
+    if (process.platform !== 'win32') chmodSync(backupPath, 0o600);
+    return backupPath;
+}
+
+/** Transactional v15 -> v16 migration. Mission 9 collections start empty; nothing was ever persisted. */
+function migrateSchemaV15(database, databasePath) {
+    const table = database.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'workspace_snapshot'").get();
+    if (!table || !/schema_version\s*=\s*15/i.test(table.sql ?? '')) return;
+    database.exec('BEGIN IMMEDIATE');
+    try {
+        const row = database.prepare('SELECT schema_version, currency, payload_json, updated_at FROM workspace_snapshot WHERE singleton = 1').get();
+        let migrated = null;
+        if (row) {
+            if (row.schema_version !== 15 || row.currency !== CURRENCY) throw new Error('The existing SQLite workspace has an unsupported schema or currency; migration was not applied.');
+            const oldPayload = JSON.parse(row.payload_json);
+            if (oldPayload.schemaVersion !== 15) throw new Error('The saved SQLite payload does not match its v15 database schema; migration was not applied.');
+            validateBackupPayload(oldPayload, CURRENCY);
+            writePreV16MigrationBackup(databasePath, oldPayload);
+            migrated = {
+                ...oldPayload, schemaVersion: 16,
+                investmentCorporateActions: [], accountLinks: [],
+                ledgerCorrectionProposals: [], ledgerReconciliationFindings: [],
+                investmentLedgerImportOutcomes: [],
+            };
+        }
+        database.exec('ALTER TABLE workspace_snapshot RENAME TO workspace_snapshot_v15_migration');
+        createSnapshotTable(database, 16);
+        if (migrated) database.prepare('INSERT INTO workspace_snapshot (singleton, schema_version, currency, payload_json, updated_at) VALUES (1, 16, ?, ?, ?)')
+            .run(CURRENCY, JSON.stringify(migrated), row.updated_at);
+        database.exec('DROP TABLE workspace_snapshot_v15_migration');
+        database.exec('COMMIT');
+    } catch (error) { database.exec('ROLLBACK'); throw error; }
+}
+
+/** Mission 9 (S1/S10): fail closed on a database newer than this build, or older than the migration chain supports. Without this guard a v17 file would fall through every migration silently and fail later with a misleading validation error. */
+function assertSupportedSchemaVersion(database) {
+    const table = database.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'workspace_snapshot'").get();
+    if (!table) return; // Fresh database; migrateSchemaV4 creates the table.
+    const match = /schema_version\s*=\s*(\d+)/i.exec(table.sql ?? '');
+    const version = match ? Number(match[1]) : null;
+    if (version === null) throw new Error('The SQLite workspace has an unsupported schema; the database was not modified.');
+    if (version > SCHEMA_VERSION) throw new Error(`The SQLite workspace uses schema version ${version}, which is newer than this build (schema version ${SCHEMA_VERSION}). Upgrade the app to open it; do not open it with this build.`);
+    if (version < 4) throw new Error(`The SQLite workspace uses schema version ${version}, which is older than this build supports (schema version 4 and later). The database was not modified.`);
+}
+
 /** SQLite persistence stores a complete validated workspace snapshot atomically. */
 export class WorkspaceDatabase {
     #database; #databasePath;
@@ -721,6 +789,7 @@ export class WorkspaceDatabase {
         try {
             this.#secureFilePermissions();
             this.#database.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;');
+            assertSupportedSchemaVersion(this.#database);
             migrateSchemaV4(this.#database, this.#databasePath);
             migrateSchemaV5(this.#database, this.#databasePath);
             migrateSchemaV6(this.#database, this.#databasePath);
@@ -732,6 +801,7 @@ export class WorkspaceDatabase {
             migrateSchemaV12(this.#database, this.#databasePath);
             migrateSchemaV13(this.#database, this.#databasePath);
             migrateSchemaV14(this.#database, this.#databasePath);
+            migrateSchemaV15(this.#database, this.#databasePath);
             // Family-wealth registry (Mission 7): a separate singleton
             // table so the registry survives restart without touching the
             // schema-v13 workspace payload or its migrations. The record
@@ -804,7 +874,12 @@ export class WorkspaceDatabase {
             familyLiabilityCount: validated.familyLiabilities.length,
             ledgerImportTemplateCount: validated.ledgerImportTemplates.length,
             ledgerPendingReviewItemCount: validated.ledgerPendingReviewQueue.length,
-            ledgerReconciliationHistoryEntryCount: validated.ledgerReconciliationHistory.length };
+            ledgerReconciliationHistoryEntryCount: validated.ledgerReconciliationHistory.length,
+            investmentCorporateActionCount: validated.investmentCorporateActions.length,
+            accountLinkCount: validated.accountLinks.length,
+            ledgerCorrectionProposalCount: validated.ledgerCorrectionProposals.length,
+            ledgerReconciliationFindingCount: validated.ledgerReconciliationFindings.length,
+            investmentLedgerImportOutcomeCount: validated.investmentLedgerImportOutcomes.length };
     }
     getFamilyWealth() {
         const row = this.#database.prepare('SELECT payload_json, updated_at FROM family_wealth_record WHERE singleton = 1').get();
@@ -856,7 +931,7 @@ export class WorkspaceDatabase {
             const messages = verificationDatabase.prepare('PRAGMA quick_check').all().map((row) => String(row.quick_check));
             if (messages.length !== 1 || messages[0] !== 'ok') throw new Error('SQLite backup integrity verification failed.');
             const row = verificationDatabase.prepare('SELECT schema_version, currency, payload_json, updated_at FROM workspace_snapshot WHERE singleton = 1').get();
-            if (!row || row.schema_version !== SCHEMA_VERSION || row.currency !== CURRENCY) throw new Error('SQLite backup does not contain a schema-v15 workspace.');
+            if (!row || row.schema_version !== SCHEMA_VERSION || row.currency !== CURRENCY) throw new Error('SQLite backup does not contain a schema-v16 workspace.');
             const payload = validateWorkspacePayload(JSON.parse(row.payload_json));
             // The backup is a copy of the whole database file, so the
             // family-wealth record travels with it: verify it too, when
@@ -914,7 +989,12 @@ export class WorkspaceDatabase {
                     familyLiabilities: payload.familyLiabilities.length,
                     ledgerImportTemplates: payload.ledgerImportTemplates.length,
                     ledgerPendingReviewQueue: payload.ledgerPendingReviewQueue.length,
-                    ledgerReconciliationHistory: payload.ledgerReconciliationHistory.length
+                    ledgerReconciliationHistory: payload.ledgerReconciliationHistory.length,
+                    investmentCorporateActions: payload.investmentCorporateActions.length,
+                    accountLinks: payload.accountLinks.length,
+                    ledgerCorrectionProposals: payload.ledgerCorrectionProposals.length,
+                    ledgerReconciliationFindings: payload.ledgerReconciliationFindings.length,
+                    investmentLedgerImportOutcomes: payload.investmentLedgerImportOutcomes.length
                 }
             };
         } catch (error) {

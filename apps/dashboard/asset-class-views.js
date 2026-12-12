@@ -14,6 +14,7 @@
 
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { analyzeInvestmentPortfolio } from './investment-portfolio.js';
+import { readStoredCorporateActions, resolveStoredCorporateActionsForPortfolio } from './investment-corporate-actions.js';
 import {
     ASSET_CLASSES,
     filterAndSortAssetClassRows,
@@ -160,6 +161,7 @@ async function loadAll() {
         positions = analyzeInvestmentPortfolio({
             accounts: ledger.investmentAccounts, instruments: ledger.investmentInstruments,
             transactions: ledger.investmentTransactions, valuations: ledger.investmentValuations, asOfDate,
+            corporateActions: resolveStoredCorporateActionsForPortfolio(readStoredCorporateActions(), asOfDate),
         });
     } catch (error) {
         for (const assetClass of ASSET_CLASSES) {

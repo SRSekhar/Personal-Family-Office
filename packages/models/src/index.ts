@@ -38,6 +38,7 @@ export * from './investments/LedgerSpreadsheetImport.js';
 export * from './investments/LedgerPendingReview.js';
 export * from './investments/LedgerReconciliationHistory.js';
 export * from './investments/LedgerUnifiedTransaction.js';
+export * from './investments/CorporateActionCollection.js';
 
 export * from './properties/Property.js';
 export * from './properties/PropertyType.js';
