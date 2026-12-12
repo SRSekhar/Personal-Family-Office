@@ -1,15 +1,28 @@
 import { describe, expect, it } from 'vitest';
 import { analyzeInvestmentPortfolio } from '../investment-portfolio.js';
+import { buildPortfolioSnapshotInput } from '../investment-portfolio-snapshot.js';
+import {
+    createStoredCorporateAction,
+    resolveStoredCorporateActionsForPortfolio,
+    transitionStoredCorporateAction,
+} from '../investment-corporate-actions.js';
 import { analyzeInvestmentLedger } from '@pfo/analytics';
 import {
+    assetClassForInvestmentType,
     Currency,
+    FamilyAccount,
+    FamilyInstitution,
+    FamilyMember,
     InvestmentAccount,
     InvestmentAccountType,
     InvestmentInstrument,
     InvestmentTransaction,
     InvestmentTransactionType,
     InvestmentType,
+    ManualAssetHolding,
     Money,
+    normalizeManualAssetClass,
+    parseAssetClass,
 } from '@pfo/models';
 import { Identifier } from '@pfo/core';
 
@@ -20,14 +33,16 @@ import { Identifier } from '@pfo/core';
  * analysis consumes model instances, so the two engines are fed the same
  * economics in their own shapes and must agree exactly — quantity, cost
  * basis, realised/unrealised gains, income, fees and taxes — including
- * after splits and bonuses, and including same-day transactions ordered
- * by recordedAt. Amounts are rupees (major units) on both sides.
+ * after splits, bonuses and dividends, and including same-day
+ * transactions ordered by recordedAt. Amounts are rupees (major units)
+ * on both sides.
  *
- * Known, documented difference (not a test failure): the dashboard
- * projection reports raw amounts and never converts to paise; the
- * fail-closed whole-paise check lives in the portfolio snapshot and the
- * consolidated server route, which reject a sub-paise cost basis rather
- * than rounding it. See InvestmentDataConsistency.test.ts.
+ * Both engines enforce the same fail-closed corporate-action rules
+ * (Mission 9, S5): two-phase check-then-apply, whole shares and whole
+ * paise for splits, whole-paise dividend credits, exact-duplicate
+ * refusal, and field exclusivity by kind. A refused action throws in
+ * both engines with the residual named; nothing is rounded, dropped
+ * or partially applied. See InvestmentDataConsistency.test.ts.
  */
 
 const AS_OF = new Date('2026-11-30T00:00:00.000Z');
@@ -293,7 +308,7 @@ describe('dashboard FIFO vs ledger-analysis FIFO', () => {
                     { instrumentId: 'INFY', kind: 'split', ratio: 0, date: '2026-02-01T00:00:00.000Z', recordedAt: '2026-02-01T00:00:00.000Z' },
                 ],
             }),
-        ).toThrow(/ratio must be positive/i);
+        ).toThrow(/ratio must be a positive finite number/i);
         expect(() =>
             analyzeInvestmentPortfolio({
                 ...toDashboardInput(input),
@@ -301,7 +316,7 @@ describe('dashboard FIFO vs ledger-analysis FIFO', () => {
                     { instrumentId: 'INFY', kind: 'rights', ratio: 1, date: '2026-02-01T00:00:00.000Z', recordedAt: '2026-02-01T00:00:00.000Z' },
                 ],
             }),
-        ).toThrow(/kind must be split or bonus/i);
+        ).toThrow(/kind must be 'split', 'bonus' or 'dividend'/i);
     });
 
     it('orders same-day transactions by recordedAt in both engines, not by input order', () => {
@@ -319,5 +334,206 @@ describe('dashboard FIFO vs ledger-analysis FIFO', () => {
         expect(dashboard[0]).toMatchObject({
             quantity: 10, costBasis: 1000, realizedGain: 300, marketValue: 1600, unrealizedGain: 600,
         });
+    });
+
+    it('agrees exactly on the acceptance fixture: split, sale and dividend (Mission 9, C1)', () => {
+        const input = spec();
+        input.transactions = [
+            { id: 'tx-a1', accountId: 'a3', instrumentId: 'RELIANCE', type: 'Purchase', cash: -1000, quantity: 10, unitPrice: 100, date: '2026-01-05T00:00:00.000Z' },
+            { id: 'tx-a2', accountId: 'a3', instrumentId: 'RELIANCE', type: 'Sale', cash: 350, quantity: 5, unitPrice: 70, date: '2026-02-15T00:00:00.000Z' },
+        ];
+        input.valuations = [{ instrumentId: 'RELIANCE', price: 60 }];
+        const actions = [
+            { instrumentId: 'RELIANCE', kind: 'split', ratio: 2, date: '2026-02-01T00:00:00.000Z', recordedAt: '2026-02-01T00:00:00.000Z' },
+            { instrumentId: 'RELIANCE', kind: 'dividend', amountPerShareMinorUnits: 500, date: '2026-03-01T00:00:00.000Z', recordedAt: '2026-03-01T00:00:00.000Z' },
+        ];
+        const { dashboard } = compareEngines(input, actions);
+        // Hand-computed, recomputed from the fixture: 10 @ ₹100 → 20 @ ₹50;
+        // sell 5 @ ₹70: realised ₹100; 15 left @ ₹50, cost ₹750; dividend
+        // 15 × ₹5 = ₹75; value 15 × ₹60 = ₹900, unrealised ₹150; net
+        // ₹100 + ₹150 + ₹75 = ₹325.
+        expect(dashboard[0]).toMatchObject({
+            quantity: 15, openLotCount: 1, costBasis: 750, realizedGain: 100,
+            dividendIncome: 75, marketValue: 900, unrealizedGain: 150, netGain: 325,
+        });
+    });
+
+    it('refuses a non-representable split in both engines, naming the residual', () => {
+        // 1 share, 3-for-2 split: the restated quantity is 1.5 shares.
+        const quantityInput = spec();
+        quantityInput.transactions = [
+            { id: 'tx-q1', accountId: 'a3', instrumentId: 'RELIANCE', type: 'Purchase', cash: -100, quantity: 1, unitPrice: 100, date: '2026-01-05T00:00:00.000Z' },
+        ];
+        quantityInput.valuations = [{ instrumentId: 'RELIANCE', price: 60 }];
+        expectRefusalInBothEngines(quantityInput, [
+            { instrumentId: 'RELIANCE', kind: 'split', ratio: 1.5, date: '2026-02-01T00:00:00.000Z', recordedAt: '2026-02-01T00:00:00.000Z' },
+        ], /restated quantity 1.5 shares leaves a residual of -0.5 shares/);
+        // 1 share @ ₹10, 3-for-1 split: the restated unit cost is
+        // 333.33… paise, not a whole number of paise.
+        const paiseInput = spec();
+        paiseInput.transactions = [
+            { id: 'tx-p1', accountId: 'a3', instrumentId: 'RELIANCE', type: 'Purchase', cash: -10, quantity: 1, unitPrice: 10, date: '2026-01-05T00:00:00.000Z' },
+        ];
+        paiseInput.valuations = [{ instrumentId: 'RELIANCE', price: 60 }];
+        expectRefusalInBothEngines(paiseInput, [
+            { instrumentId: 'RELIANCE', kind: 'split', ratio: 3, date: '2026-02-01T00:00:00.000Z', recordedAt: '2026-02-01T00:00:00.000Z' },
+        ], /restated unit cost ₹3.33 leaves a residual of .* paise/);
+    });
+
+    it('refuses a fractional-paise dividend credit in both engines', () => {
+        // 0.5 shares × 101 paise per share = 50.5 paise.
+        const input = spec();
+        input.transactions = [
+            { id: 'tx-f1', accountId: 'a3', instrumentId: 'RELIANCE', type: 'Purchase', cash: -50, quantity: 0.5, unitPrice: 100, date: '2026-01-05T00:00:00.000Z' },
+        ];
+        input.valuations = [{ instrumentId: 'RELIANCE', price: 60 }];
+        expectRefusalInBothEngines(input, [
+            { instrumentId: 'RELIANCE', kind: 'dividend', amountPerShareMinorUnits: 101, date: '2026-03-01T00:00:00.000Z', recordedAt: '2026-03-01T00:00:00.000Z' },
+        ], /dividend credit for 0.5 shares at 101 paise per share is 50.5 paise, leaving a residual of -0.5 paise/);
+    });
+
+    it('refuses an exact-duplicate corporate action in both engines', () => {
+        const input = spec();
+        input.transactions = [
+            { id: 'tx-u1', accountId: 'a3', instrumentId: 'RELIANCE', type: 'Purchase', cash: -1000, quantity: 10, unitPrice: 100, date: '2026-01-05T00:00:00.000Z' },
+        ];
+        input.valuations = [{ instrumentId: 'RELIANCE', price: 60 }];
+        const action = { instrumentId: 'RELIANCE', kind: 'split', ratio: 2, date: '2026-02-01T00:00:00.000Z', recordedAt: '2026-02-01T00:00:00.000Z' };
+        expectRefusalInBothEngines(input, [action, { ...action }], /duplicates an earlier split action/);
+    });
+
+    it('rejects mis-shaped corporate actions in both engines', () => {
+        const input = spec();
+        input.transactions = [
+            { id: 'tx-v1', accountId: 'a3', instrumentId: 'RELIANCE', type: 'Purchase', cash: -1000, quantity: 10, unitPrice: 100, date: '2026-01-05T00:00:00.000Z' },
+        ];
+        input.valuations = [{ instrumentId: 'RELIANCE', price: 60 }];
+        expectRefusalInBothEngines(input, [
+            { instrumentId: 'RELIANCE', kind: 'dividend', ratio: 2, amountPerShareMinorUnits: 500, date: '2026-03-01T00:00:00.000Z', recordedAt: '2026-03-01T00:00:00.000Z' },
+        ], /of kind dividend must not carry ratio/);
+        expectRefusalInBothEngines(input, [
+            { instrumentId: 'RELIANCE', kind: 'split', ratio: 2, amountPerShareMinorUnits: 500, date: '2026-02-01T00:00:00.000Z', recordedAt: '2026-02-01T00:00:00.000Z' },
+        ], /of kind split must not carry amountPerShareMinorUnits/);
+        expectRefusalInBothEngines(input, [
+            { instrumentId: 'RELIANCE', kind: 'dividend', amountPerShareMinorUnits: 50.5, date: '2026-03-01T00:00:00.000Z', recordedAt: '2026-03-01T00:00:00.000Z' },
+        ], /amountPerShareMinorUnits must be a positive integer number of paise/);
+    });
+
+    it('feeds resolved stored evidence into the mirror unchanged (Mission 9, C1)', () => {
+        // The full dashboard path: stored records → resolver → mirror.
+        // The resolver must emit the canonical ISO-string dates the
+        // mirror validates; Date instances are refused as invalid, so
+        // a resolver that returned Dates would break every wired view.
+        const split = transitionStoredCorporateAction(createStoredCorporateAction({
+            id: 'evidence-split-acceptance', eventId: 'event-split-acceptance', instrumentId: 'RELIANCE', type: 'split',
+            effectiveAt: '2026-02-01T00:00:00.000Z', availableAt: '2026-01-15T00:00:00.000Z', recordedAt: '2026-01-16T00:00:00.000Z',
+            sourceKind: 'exchange', sourceEvidenceId: 'nse-circular-2026-0115', factor: 2, by: 'test-operator',
+        }), { to: 'valid', by: 'test-operator', at: '2026-01-17T00:00:00.000Z' });
+        const dividend = transitionStoredCorporateAction(createStoredCorporateAction({
+            id: 'evidence-dividend-acceptance', eventId: 'event-dividend-acceptance', instrumentId: 'RELIANCE', type: 'dividend',
+            effectiveAt: '2026-03-01T00:00:00.000Z', availableAt: '2026-02-20T00:00:00.000Z', recordedAt: '2026-02-21T00:00:00.000Z',
+            sourceKind: 'provider', sourceEvidenceId: 'provider-feed-2026-0220', amountPerShareMinorUnits: 500, by: 'test-operator',
+        }), { to: 'valid', by: 'test-operator', at: '2026-02-22T00:00:00.000Z' });
+        const actions = resolveStoredCorporateActionsForPortfolio([split, dividend], '2026-11-30T00:00:00.000Z');
+        expect(actions).toHaveLength(2);
+        expect(typeof actions[0].date).toBe('string');
+        expect(typeof actions[0].recordedAt).toBe('string');
+        const input = spec();
+        input.transactions = [
+            { id: 'tx-a1', accountId: 'a3', instrumentId: 'RELIANCE', type: 'Purchase', cash: -1000, quantity: 10, unitPrice: 100, date: '2026-01-05T00:00:00.000Z' },
+            { id: 'tx-a2', accountId: 'a3', instrumentId: 'RELIANCE', type: 'Sale', cash: 350, quantity: 5, unitPrice: 70, date: '2026-02-15T00:00:00.000Z' },
+        ];
+        input.valuations = [{ instrumentId: 'RELIANCE', price: 60 }];
+        const { dashboard } = compareEngines(input, actions);
+        expect(dashboard[0]).toMatchObject({
+            quantity: 15, openLotCount: 1, costBasis: 750, realizedGain: 100,
+            dividendIncome: 75, marketValue: 900, unrealizedGain: 150, netGain: 325,
+        });
+        expect(() =>
+            analyzeInvestmentPortfolio({
+                ...toDashboardInput(input),
+                corporateActions: [{ ...actions[0], date: new Date(actions[0].date) }],
+            }),
+        ).toThrow(/must be valid/);
+    });
+});
+
+/**
+ * Runs one analysis in each engine and expects both to refuse with the
+ * same residual or validation message. The dashboard runs first so a
+ * mirror-only acceptance is caught before the canonical engine runs.
+ */
+function expectRefusalInBothEngines(input, corporateActions, pattern) {
+    expect(() =>
+        analyzeInvestmentPortfolio({ ...toDashboardInput(input), corporateActions }),
+    ).toThrow(pattern);
+    const analyticsActions = corporateActions.map((action) => ({
+        ...action,
+        date: new Date(action.date),
+        recordedAt: new Date(action.recordedAt),
+    }));
+    expect(() =>
+        analyzeInvestmentLedger({ ...toAnalyticsInput(input), corporateActions: analyticsActions }),
+    ).toThrow(pattern);
+}
+
+describe('portfolio snapshot agrees with the canonical engine on corporate actions (Mission 9, C1)', () => {
+    const taxonomy = { assetClassForInvestmentType, parseAssetClass, normalizeManualAssetClass };
+    const models = { Identifier, Money, Currency, FamilyMember, FamilyInstitution, FamilyAccount, ManualAssetHolding, InvestmentAccountType };
+
+    function snapshotData(corporateActions) {
+        return {
+            currency: 'INR',
+            asOf: new Date('2026-11-30T00:00:00.000Z'),
+            ledger: {
+                investmentAccounts: [{ id: 'a3', name: 'Brokerage', type: 'Brokerage', currency: 'INR', institution: 'Example Broker' }],
+                investmentInstruments: [{ id: 'RELIANCE', name: 'Reliance Industries', type: 'Equity', currency: 'INR' }],
+                investmentTransactions: [
+                    { id: 'tx-a1', accountId: 'a3', instrumentId: 'RELIANCE', type: 'Purchase', date: '2026-01-05T00:00:00.000Z', recordedAt: '2026-01-05T00:00:00.000Z', cashAmount: { amount: -1000, currency: 'INR' }, quantity: 10, unitPrice: { amount: 100, currency: 'INR' } },
+                    { id: 'tx-a2', accountId: 'a3', instrumentId: 'RELIANCE', type: 'Sale', date: '2026-02-15T00:00:00.000Z', recordedAt: '2026-02-15T00:00:00.000Z', cashAmount: { amount: 350, currency: 'INR' }, quantity: 5, unitPrice: { amount: 70, currency: 'INR' } },
+                ],
+                investmentValuations: [{ instrumentId: 'RELIANCE', price: { amount: 60, currency: 'INR' }, asOf: '2026-11-30T00:00:00.000Z', recordedAt: '2026-11-30T00:00:00.000Z', sourceType: 'manual', sourceName: 'User-entered valuation' }],
+            },
+            registry: {
+                familyMembers: [{ id: 'm1', name: 'Self', relationship: 'self' }],
+                familyInstitutions: [{ id: 'i1', name: 'Example Broker', kind: 'broker' }],
+                familyAccounts: [{ id: 'a3', name: 'Brokerage', memberId: 'm1', institutionId: 'i1', type: 'Brokerage', currency: 'INR', ownershipBasis: 'actual', fractionalSharesAllowed: false }],
+                familyManualHoldings: [],
+                familyLiabilities: [],
+            },
+            cashLedger: { investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [] },
+            classifications: [],
+            ...(corporateActions === undefined ? {} : { corporateActions }),
+        };
+    }
+
+    const acceptanceActions = [
+        { instrumentId: 'RELIANCE', kind: 'split', ratio: 2, date: '2026-02-01T00:00:00.000Z', recordedAt: '2026-02-01T00:00:00.000Z' },
+        { instrumentId: 'RELIANCE', kind: 'dividend', amountPerShareMinorUnits: 500, date: '2026-03-01T00:00:00.000Z', recordedAt: '2026-03-01T00:00:00.000Z' },
+    ];
+
+    it('applies resolved split and dividend actions to snapshot positions', () => {
+        const { input, excluded } = buildPortfolioSnapshotInput(snapshotData(acceptanceActions), taxonomy, models);
+        expect(excluded).toEqual([]);
+        expect(input.positions).toHaveLength(1);
+        expect(input.positions[0].quantity).toBe(15);
+        expect(input.positions[0].costBasis.amount).toBe(750);
+        expect(input.positions[0].dividendIncome.amount).toBe(75);
+    });
+
+    it('leaves positions unadjusted when no corporate actions resolve', () => {
+        const { input } = buildPortfolioSnapshotInput(snapshotData(), taxonomy, models);
+        expect(input.positions).toHaveLength(1);
+        expect(input.positions[0].quantity).toBe(5);
+        expect(input.positions[0].costBasis.amount).toBe(500);
+        expect(input.positions[0].dividendIncome.amount).toBe(0);
+    });
+
+    it('fails the build closed on a refused action instead of applying it', () => {
+        expect(() =>
+            buildPortfolioSnapshotInput(snapshotData([
+                { instrumentId: 'RELIANCE', kind: 'split', ratio: 3, date: '2026-02-01T00:00:00.000Z', recordedAt: '2026-02-01T00:00:00.000Z' },
+            ]), taxonomy, models),
+        ).toThrow(/leaves a residual of .* paise/);
     });
 });

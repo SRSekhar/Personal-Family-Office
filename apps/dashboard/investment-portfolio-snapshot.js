@@ -69,6 +69,12 @@ const PAISA_TOLERANCE = 1e-6;
  * @param {string} data.currency - snapshot currency (INR).
  * @param {Date} data.asOf - snapshot as-of instant (end of the as-of day, UTC).
  * @param {object} data.ledger - investment ledger collections.
+ * @param {Array} [data.corporateActions] - resolved corporate-action
+ *   projection inputs (valid split/dividend only, from
+ *   `resolveStoredCorporateActionsForPortfolio`); they are applied by
+ *   the same mirror the portfolio view uses, so the snapshot agrees
+ *   with the canonical engine. A refused action fails the build
+ *   closed instead of being applied. Defaults to none.
  * @param {object} data.registry - family registry collections.
  * @param {object} data.cashLedger - investment cash ledger collections.
  * @param {Array} data.classifications - exposure classification documents.
@@ -130,6 +136,17 @@ export function buildPortfolioSnapshotInput(data, taxonomy, models) {
         data.classifications ?? [],
         { instruments: ledger.investmentInstruments },
     );
+    // Resolved corporate-action projection inputs (valid split/dividend
+    // only, from `resolveStoredCorporateActionsForPortfolio`); they are
+    // applied by the same mirror the portfolio view uses, so the
+    // snapshot agrees with the canonical engine. A refused action fails
+    // the build closed instead of being applied. Defaults to none.
+    // The caller resolves the stored evidence — the adapter stays pure
+    // (it also runs in Node, where there is no browser storage).
+    const corporateActions = data.corporateActions ?? [];
+    if (!Array.isArray(corporateActions)) {
+        throw new RangeError('Portfolio snapshot corporate actions must be an array.');
+    }
     const asOfDay = asOf.toISOString().slice(0, 10);
 
     const excluded = [];
@@ -241,12 +258,17 @@ export function buildPortfolioSnapshotInput(data, taxonomy, models) {
     // *MinorUnits fields (cash, manual holdings) take paise directly.
     // Fees and taxes are already positive expense totals in the
     // dashboard analysis, matching the snapshot contract.
+    // Corporate actions are applied by the mirror with the same
+    // two-phase representability checks as the canonical engine, so
+    // snapshot positions agree with the portfolio view and the
+    // server preview; a refused action fails the build closed.
     const analysis = analyzeInvestmentPortfolio({
         accounts: ledger.investmentAccounts,
         instruments: ledger.investmentInstruments,
         transactions: ledger.investmentTransactions,
         valuations: ledger.investmentValuations,
         asOfDate: asOf,
+        corporateActions,
     });
     const instrumentById = new Map(
         ledger.investmentInstruments.map((instrument) => [instrument.id, instrument]),

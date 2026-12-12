@@ -303,7 +303,7 @@ describe('local dashboard preview server', () => {
         const origin = await startServer(root, { databasePath: join(root, '..', 'ledger-api.sqlite') });
         const empty = await fetch(`${origin}/api/v1/ledger/collections`);
         expect(empty.status).toBe(200);
-        expect(await empty.json()).toEqual({ templates: [], pendingReviewItems: [], reconciliationEntries: [], updatedAt: null });
+        expect(await empty.json()).toEqual({ templates: [], pendingReviewItems: [], reconciliationEntries: [], investmentCorporateActions: [], updatedAt: null });
 
         const template = {
             templateId: 'template-1', name: 'Zerodha statement', providerId: 'zerodha', providerName: 'Zerodha',

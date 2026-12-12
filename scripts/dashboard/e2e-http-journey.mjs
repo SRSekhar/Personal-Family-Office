@@ -27,7 +27,13 @@
  *      (pending), confirmed, and the preview reconciles the
  *      hand-computed before/after positions (15 shares, cost ₹750,
  *      realised ₹100, dividend ₹75, market ₹900, unrealised ₹150);
- *      the evidence survives a workspace read-back.
+ *      the evidence survives a workspace read-back. The collections
+ *      endpoint — the source the dashboard hydrates absent mirrors
+ *      from — carries the evidence alongside the other collections;
+ *      a dividend correction (new record, same eventId, ₹6/share)
+ *      leaves the original untouched and the corrected preview
+ *      reports ₹90 of dividend income, everything else unchanged;
+ *      the full payload round-trips through the workspace save path.
  *   4. Backtesting: dataset import (201), dataset list, integrity,
  *      managed backup create + list, managed restore (201), unknown
  *      restore id refused (404).
@@ -355,6 +361,74 @@ try {
     const workspaceAfterActions = await call(origin, 'api/v1/workspace');
     assert.equal(workspaceAfterActions.body.payload.investmentCorporateActions.length, 2);
 
+    // The collections endpoint is the source the dashboard hydrates
+    // absent mirrors from; it must carry the evidence alongside the
+    // other collections, with the same snapshot version.
+    const collections = await call(origin, 'api/v1/ledger/collections');
+    assert.equal(collections.status, 200);
+    assert.equal(collections.body.investmentCorporateActions.length, 2);
+    assert.deepEqual(collections.body.investmentCorporateActions.map((record) => record.id), ['http-evidence-split-1', 'http-evidence-dividend-1']);
+    assert.ok(collections.body.investmentCorporateActions.every((record) => record.validationStatus === 'valid'));
+    assert.equal(collections.body.templates.length, 1);
+    assert.equal(collections.body.pendingReviewItems.length, 1);
+    assert.equal(collections.body.reconciliationEntries.length, 1);
+    assert.equal(collections.body.updatedAt, actionVersion);
+
+    // A correction is a new record with the same eventId and a later
+    // recordedAt; the original is never rewritten. The corrected
+    // dividend is ₹6/share, so the resolved preview reports ₹90 of
+    // dividend income on 15 held shares and nothing else changes.
+    const correctedDividend = await call(origin, 'api/v1/ledger/corporate-actions', jsonBody({
+        record: {
+            id: 'http-evidence-dividend-2', eventId: 'http-event-dividend-1', instrumentId: 'http-instrument-1', type: 'dividend',
+            effectiveAt: '2026-03-01T00:00:00.000Z', availableAt: '2026-02-20T00:00:00.000Z',
+            sourceKind: 'provider', sourceEvidenceId: 'http-provider-feed-1', amountPerShareMinorUnits: 600, createdBy: 'HTTP journey',
+        },
+        expectedUpdatedAt: actionVersion,
+    }));
+    assert.equal(correctedDividend.status, 200);
+    assert.equal(correctedDividend.body.record.validationStatus, 'pending');
+    actionVersion = correctedDividend.body.updatedAt;
+    const confirmedCorrection = await call(origin, 'api/v1/ledger/corporate-actions/http-evidence-dividend-2/confirm',
+        jsonBody({ by: 'HTTP journey', expectedUpdatedAt: actionVersion }));
+    assert.equal(confirmedCorrection.status, 200);
+    assert.equal(confirmedCorrection.body.record.validationStatus, 'valid');
+    actionVersion = confirmedCorrection.body.updatedAt;
+    const collectionsAfterCorrection = await call(origin, 'api/v1/ledger/collections');
+    assert.equal(collectionsAfterCorrection.status, 200);
+    assert.equal(collectionsAfterCorrection.body.investmentCorporateActions.length, 3);
+    const originalDividend = collectionsAfterCorrection.body.investmentCorporateActions.find((record) => record.id === 'http-evidence-dividend-1');
+    assert.equal(originalDividend.amountPerShareMinorUnits, 500);
+    assert.equal(originalDividend.validationStatus, 'valid');
+    assert.equal(originalDividend.history.length, 2);
+    const correctedPreview = await call(origin, `api/v1/ledger/corporate-actions/preview?asOf=${asOfToday}`);
+    assert.equal(correctedPreview.status, 200);
+    assert.equal(correctedPreview.body.setReport.valid, true);
+    assert.equal(correctedPreview.body.resolvedActions.length, 2);
+    assert.equal(correctedPreview.body.refusal, null);
+    assert.equal(correctedPreview.body.after[0].quantity, 15);
+    assert.equal(correctedPreview.body.after[0].costBasis.amount, 750);
+    assert.equal(correctedPreview.body.after[0].realizedGain.amount, 100);
+    assert.equal(correctedPreview.body.after[0].dividendIncome.amount, 90);
+    assert.equal(correctedPreview.body.after[0].marketValue.amount, 900);
+    assert.equal(correctedPreview.body.after[0].unrealizedGain.amount, 150);
+
+    // The full payload — evidence included — round-trips through the
+    // workspace save path the dashboard's database save uses: export,
+    // save back unchanged, read again. Nothing is lost or rewritten.
+    const exported = await call(origin, 'api/v1/workspace');
+    assert.equal(exported.status, 200);
+    assert.equal(exported.body.payload.investmentCorporateActions.length, 3);
+    const savedBack = await call(origin, 'api/v1/workspace',
+        { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ payload: exported.body.payload, expectedUpdatedAt: exported.body.updatedAt }) });
+    assert.equal(savedBack.status, 200);
+    const reread = await call(origin, 'api/v1/workspace');
+    assert.equal(reread.body.payload.investmentCorporateActions.length, 3);
+    const rereadOriginal = reread.body.payload.investmentCorporateActions.find((record) => record.id === 'http-evidence-dividend-1');
+    assert.equal(rereadOriginal.amountPerShareMinorUnits, 500);
+    assert.equal(rereadOriginal.history.length, 2);
+    actionVersion = reread.body.updatedAt;
+
     // 4. Backtesting: import, list, integrity, backup, restore.
     const imported = await call(origin, 'api/v1/backtesting/import',
         jsonBody({ csvBase64: Buffer.from(BACKTEST_CSV, 'utf8').toString('base64'), metadata: BACKTEST_METADATA }));
@@ -423,8 +497,14 @@ try {
     const afterRestart = await call(origin, 'api/v1/family-wealth');
     assert.equal(afterRestart.status, 200);
     assert.deepEqual(afterRestart.body.record, FAMILY_RECORD);
+    const workspaceAfterRestart = await call(origin, 'api/v1/workspace');
+    assert.equal(workspaceAfterRestart.status, 200);
+    assert.equal(workspaceAfterRestart.body.payload.investmentCorporateActions.length, 3);
+    const collectionsAfterRestart = await call(origin, 'api/v1/ledger/collections');
+    assert.equal(collectionsAfterRestart.status, 200);
+    assert.equal(collectionsAfterRestart.body.investmentCorporateActions.length, 3);
 
-    process.stdout.write('PASS: HTTP journey — dashboard page, family-wealth, workspace v16 with ledger and Mission 9 collections, corporate actions, database backup, backtesting backup/restore, operator auth, restart persistence.\n');
+    process.stdout.write('PASS: HTTP journey — dashboard page, family-wealth, workspace v16 with ledger and Mission 9 collections, corporate actions (collections hydration, corrections), database backup, backtesting backup/restore, operator auth, restart persistence.\n');
 } catch (error) {
     process.stderr.write('FAIL: HTTP journey — ' + (error instanceof Error ? error.stack : String(error)) + '\n');
     process.exitCode = 1;

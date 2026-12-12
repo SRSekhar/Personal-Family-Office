@@ -1,4 +1,5 @@
 import { analyzeInvestmentPortfolio } from './investment-portfolio.js';
+import { readStoredCorporateActions, resolveStoredCorporateActionsForPortfolio } from './investment-corporate-actions.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 const CURRENCIES = new Set(['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'JPY', 'AUD', 'CAD', 'CHF']);
 const TRANSACTION_TYPES = new Set(['Purchase', 'Sale', 'Dividend', 'Interest', 'Fee', 'Tax']);
@@ -207,7 +208,8 @@ export function reconcileInvestmentStatement({ statement, investmentAccounts, in
 
     const positions = analyzeInvestmentPortfolio({
         accounts: ledger.investmentAccounts, instruments: ledger.investmentInstruments, transactions: ledger.investmentTransactions,
-        valuations: ledger.investmentValuations, asOfDate: new Date(validated.statementAsOf), recordedAtCutoff: new Date(recordedAtCutoff)
+        valuations: ledger.investmentValuations, asOfDate: new Date(validated.statementAsOf), recordedAtCutoff: new Date(recordedAtCutoff),
+        corporateActions: resolveStoredCorporateActionsForPortfolio(readStoredCorporateActions(), new Date(validated.statementAsOf))
     }).filter((item) => item.accountId === validated.accountId && item.quantity > EPSILON);
     const positionByInstrument = new Map(positions.map((item) => [item.instrumentId, item]));
     const rows = [];

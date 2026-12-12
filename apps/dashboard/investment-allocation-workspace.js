@@ -1,5 +1,6 @@
 import { analyzeInvestmentAllocation, selectInvestmentAllocationPolicy, validateInvestmentAllocationPolicies } from './investment-allocation.js';
 import { analyzeInvestmentPortfolio } from './investment-portfolio.js';
+import { readStoredCorporateActions, resolveStoredCorporateActionsForPortfolio } from './investment-corporate-actions.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 
 const POLICY_KEY = 'pfo-os.investment-allocation-policies.v1';
@@ -160,7 +161,8 @@ function renderAnalysis(ledger, policies) {
         const positions = analyzeInvestmentPortfolio({
             accounts: ledger.investmentAccounts, instruments: ledger.investmentInstruments,
             transactions: ledger.investmentTransactions, valuations: ledger.investmentValuations,
-            asOfDate, recordedAtCutoff
+            asOfDate, recordedAtCutoff,
+            corporateActions: resolveStoredCorporateActionsForPortfolio(readStoredCorporateActions(), asOfDate)
         });
         const result = analyzeInvestmentAllocation({
             positions, instruments: ledger.investmentInstruments, accounts: ledger.investmentAccounts,

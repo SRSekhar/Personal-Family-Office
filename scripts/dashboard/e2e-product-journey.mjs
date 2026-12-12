@@ -32,6 +32,12 @@
  *   5D. Reconcile — statement evidence matching the committed
  *      transaction and the post-commit holdings is imported and run;
  *      the run is recorded in the reconciliation history.
+ *   5E. Corporate actions (Mission 9, C1) — history view, add form,
+ *      JSON import, review transitions, validation preview with
+ *      before/after and refusals, export; a 2-for-1 split, a dividend
+ *      and its correction, a refused 3-for-1 split, and an unmodelled
+ *      rights event are exercised against the seeded ledger, and the
+ *      ledger is verified unchanged afterwards.
  *   6. FIRE planner — readiness is calculated from typed assumptions.
  *   7. Reports — a standalone report downloads with no scripts.
  *   8. Audit & backup — a verified workspace backup is created, a
@@ -85,7 +91,7 @@ const NAV_TARGETS = [
     '#backtesting-datasets', '#backtesting-runs', '#paper-portfolio',
     '#investment-statement-reconciliation', '#ledger-reconciliation-findings-log',
     '#ledger-correction-proposals', '#ledger-import-templates', '#ledger-pending-review',
-    '#ledger-reconciliation-history', '#investment-portfolio-snapshot', '#account-connections',
+    '#ledger-reconciliation-history', '#investment-corporate-actions', '#investment-portfolio-snapshot', '#account-connections',
     '#import-management', '#reports', '#audit-backup', '#settings',
 ];
 
@@ -171,6 +177,50 @@ const BACKTEST_METADATA = {
     },
 };
 
+// Corporate-action evidence for step 5E (Mission 9, C1): full stored
+// records, exactly as the UI import validates them — canonical ISO
+// timestamps, history starting with `created` at recordedAt, and
+// evidenceKind derived from the source (exchange + evidence id =
+// verified). availableAt must not be later than recordedAt. The
+// seeded ledger behind the preview is equity 15 units (10 @ ₹2,000
+// + 5 @ ₹2,100, cost basis ₹30,500): a 2-for-1 split restates it to
+// 30 shares at the same cost basis, a ₹5/share dividend credits
+// ₹75.00, and a 3-for-1 split is refused (₹2,000 / 3 is not whole
+// paise).
+const CA_IMPORT_BATCH = [
+    { id: 'e2e-evidence-div-1', eventId: 'e2e-event-div-equity', instrumentId: 'e2e-instrument-equity',
+        type: 'dividend', effectiveAt: '2026-11-25T00:00:00.000Z', availableAt: '2026-11-25T00:00:00.000Z',
+        recordedAt: '2026-11-25T00:00:00.000Z', sourceKind: 'exchange', sourceEvidenceId: 'E2E-EXCH-DIV-1',
+        amountPerShareMinorUnits: 500, validationStatus: 'pending', evidenceKind: 'verified',
+        history: [{ action: 'created', at: '2026-11-25T00:00:00.000Z', by: 'E2E' }] },
+    { id: 'e2e-evidence-rights-1', eventId: 'e2e-event-rights-equity', instrumentId: 'e2e-instrument-equity',
+        type: 'rights', effectiveAt: '2026-11-25T00:00:00.000Z', availableAt: '2026-11-25T00:00:00.000Z',
+        recordedAt: '2026-11-25T00:00:00.000Z', sourceKind: 'exchange', sourceEvidenceId: 'E2E-EXCH-RIGHTS-1',
+        validationStatus: 'pending', evidenceKind: 'verified',
+        history: [{ action: 'created', at: '2026-11-25T00:00:00.000Z', by: 'E2E' }] },
+    { id: 'e2e-evidence-split3-1', eventId: 'e2e-event-split3-equity', instrumentId: 'e2e-instrument-equity',
+        type: 'split', factor: 3, effectiveAt: '2026-11-26T00:00:00.000Z', availableAt: '2026-11-26T00:00:00.000Z',
+        recordedAt: '2026-11-26T00:00:00.000Z', sourceKind: 'exchange', sourceEvidenceId: 'E2E-EXCH-SPLIT3-1',
+        validationStatus: 'pending', evidenceKind: 'verified',
+        history: [{ action: 'created', at: '2026-11-26T00:00:00.000Z', by: 'E2E' }] },
+];
+// The dividend correction: same event, later recorded date, ₹6/share.
+const CA_DIVIDEND_CORRECTION = {
+    id: 'e2e-evidence-div-2', eventId: 'e2e-event-div-equity', instrumentId: 'e2e-instrument-equity',
+    type: 'dividend', effectiveAt: '2026-11-25T00:00:00.000Z', availableAt: '2026-11-26T00:00:00.000Z',
+    recordedAt: '2026-11-26T00:00:00.000Z', sourceKind: 'exchange', sourceEvidenceId: 'E2E-EXCH-DIV-1',
+    amountPerShareMinorUnits: 600, validationStatus: 'pending', evidenceKind: 'verified',
+    history: [{ action: 'created', at: '2026-11-26T00:00:00.000Z', by: 'E2E' }],
+};
+// A bonus record: projection-only in v1, so the import must refuse it.
+const CA_BONUS_RECORD = {
+    id: 'e2e-evidence-bonus-1', eventId: 'e2e-event-bonus-equity', instrumentId: 'e2e-instrument-equity',
+    type: 'bonus', effectiveAt: '2026-11-25T00:00:00.000Z', availableAt: '2026-11-25T00:00:00.000Z',
+    recordedAt: '2026-11-25T00:00:00.000Z', sourceKind: 'exchange', sourceEvidenceId: 'E2E-EXCH-BONUS-1',
+    validationStatus: 'pending', evidenceKind: 'verified',
+    history: [{ action: 'created', at: '2026-11-25T00:00:00.000Z', by: 'E2E' }],
+};
+
 let server;
 let browser;
 let page;
@@ -254,6 +304,23 @@ function trackPageDiagnostics(page) {
 
 function assertNoPageErrors(pageErrors, step) {
     assert.deepEqual(pageErrors, [], 'no page errors during ' + step + ' (got: ' + pageErrors.join(' | ') + ')');
+}
+
+// Read one corporate-action history row's cells by event id (and
+// detail text when several records share the event, e.g. a
+// correction). Returns null when no such row exists; the columns are
+// Event, Instrument, Type, Effective, Detail, Status, Evidence,
+// Latest note, Review.
+async function corporateActionRow(eventId, detail) {
+    return page.evaluate(({ eventId, detail }) => {
+        const rows = [...globalThis.document.querySelectorAll('#investment-corporate-actions-rows tr')];
+        const row = rows.find((candidate) => candidate.textContent.includes(eventId)
+            && (detail === undefined || candidate.textContent.includes(detail)));
+        if (!row) return null;
+        const cells = [...row.querySelectorAll('td')].map((cell) => cell.textContent);
+        return { event: cells[0], instrument: cells[1], type: cells[2], effective: cells[3],
+            detail: cells[4], status: cells[5], evidence: cells[6], note: cells[7], review: cells[8] };
+    }, { eventId, detail });
 }
 
 try {
@@ -696,6 +763,256 @@ try {
     await page.waitForFunction(() => globalThis.document.querySelector('#ledger-reconciliation-history-summary')?.textContent.includes('2 run(s)'));
     assertNoPageErrors(pageErrors, 'reconciliation and history');
 
+    // 5E. Corporate actions (Mission 9, C1): history view, add form,
+    // JSON import, review transitions, validation preview with
+    // before/after and refusals, export. The portfolio views do not
+    // consume stored evidence on this base (renderPortfolio passes no
+    // actions), so this step asserts the preview — the fail-closed
+    // surface — and ledger immutability, not portfolio-view quantities.
+    await page.goto(baseUrl + '#investment-corporate-actions', { waitUntil: 'load' });
+    await page.waitForFunction(
+        () => /WORKSPACE/.test(globalThis.document.querySelector('#workspace-label')?.textContent ?? ''),
+    );
+    if (!(await page.locator('#workspace-label').innerText()).includes('PRIVATE')) {
+        await page.locator('#switch-private-button').click();
+        await page.waitForFunction(
+            () => globalThis.document.querySelector('#workspace-label')?.textContent.includes('PRIVATE WORKSPACE'),
+        );
+    }
+    await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-summary')?.textContent.includes('No corporate-action evidence is stored'));
+    assert.match(await page.locator('#investment-corporate-actions-rows').innerText(), /No corporate-action evidence has been recorded yet\./);
+    assert.equal(await page.locator('#investment-corporate-actions-export-json').isDisabled(), true, 'export is disabled with no evidence stored');
+    assert.equal(await page.locator('#investment-corporate-actions-download-raw').isDisabled(), true, 'raw download is disabled with no evidence stored');
+
+    // Preview with no evidence: the set validates clean and nothing
+    // is applicable.
+    await page.locator('#investment-corporate-actions-preview-as-of').fill('2026-11-30');
+    await page.locator('#investment-corporate-actions-preview').click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-preview-results')?.textContent.includes('Checked 0 corporate-action evidence record(s)'));
+    assert.match(await page.locator('#investment-corporate-actions-preview-results').innerText(), /Checked 0 corporate-action evidence record\(s\) across 0 event\(s\); no errors\. Nothing was adjusted\./);
+    assert.match(await page.locator('#investment-corporate-actions-preview-results').innerText(), /No valid, applicable evidence resolves at this as-of date/);
+
+    // The add form fails closed on a 1-for-1 split factor (a factor
+    // of 1 is not a split). The factor input passes native validation
+    // (min 0, step any), so this reaches the model and is refused.
+    await page.locator('#investment-corporate-actions-instrument').selectOption('e2e-instrument-equity');
+    await page.locator('#investment-corporate-actions-type').selectOption('split');
+    await page.locator('#investment-corporate-actions-effective').fill('2026-11-25');
+    await page.locator('#investment-corporate-actions-available').fill('2026-11-25');
+    await page.locator('#investment-corporate-actions-factor').fill('1');
+    await page.locator('#investment-corporate-actions-source-kind').selectOption('exchange');
+    await page.locator('#investment-corporate-actions-source-evidence').fill('E2E-EXCH-SPLIT-0');
+    await page.locator('#investment-corporate-actions-created-by').fill('E2E');
+    await page.locator('#investment-corporate-actions-add-form button[type="submit"]').click();
+    await page.waitForFunction(() => !globalThis.document.querySelector('#investment-corporate-actions-error')?.hidden);
+    assert.match(await page.locator('#investment-corporate-actions-error').innerText(), /not 1/);
+    assert.match(await page.locator('#investment-corporate-actions-summary').innerText(), /No corporate-action evidence is stored/);
+
+    // Record a 2-for-1 split through the add form.
+    await page.locator('#investment-corporate-actions-effective').fill('2026-11-20');
+    await page.locator('#investment-corporate-actions-available').fill('2026-11-20');
+    await page.locator('#investment-corporate-actions-factor').fill('2');
+    await page.locator('#investment-corporate-actions-source-evidence').fill('E2E-EXCH-SPLIT-1');
+    await page.locator('#investment-corporate-actions-event').fill('e2e-event-split-equity');
+    await page.locator('#investment-corporate-actions-id').fill('e2e-evidence-split-1');
+    await page.locator('#investment-corporate-actions-add-form button[type="submit"]').click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-status')?.textContent.includes('Evidence "e2e-evidence-split-1" recorded for event "e2e-event-split-equity" and awaiting review.'));
+    const splitRow = await corporateActionRow('e2e-event-split-equity', '× 2');
+    assert.ok(splitRow, 'the recorded split must appear in history');
+    assert.equal(splitRow.status, 'pending');
+    assert.equal(splitRow.evidence, 'pending-validation');
+    assert.equal(splitRow.effective, '2026-11-20');
+    assert.match(await page.locator('#investment-corporate-actions-summary').innerText(), /1 evidence record\(s\): 1 pending · 0 valid · 0 ambiguous · 0 invalid/);
+
+    // Confirming without a reviewer fails closed.
+    await page.locator('#investment-corporate-actions-rows tr', { hasText: 'e2e-event-split-equity' }).locator('button', { hasText: 'Confirm' }).click();
+    await page.waitForFunction(() => !globalThis.document.querySelector('#investment-corporate-actions-error')?.hidden);
+    assert.match(await page.locator('#investment-corporate-actions-error').innerText(), /Enter your name in “Reviewed by”/);
+    assert.equal((await corporateActionRow('e2e-event-split-equity', '× 2')).status, 'pending', 'a refused review must not change the status');
+
+    // Confirm the split; externally sourced evidence is now verified.
+    await page.locator('#investment-corporate-actions-reviewer').fill('E2E');
+    await page.locator('#investment-corporate-actions-rows tr', { hasText: 'e2e-event-split-equity' }).locator('button', { hasText: 'Confirm' }).click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-status')?.textContent.includes('Evidence "e2e-evidence-split-1" is now valid.'));
+    const confirmedSplitRow = await corporateActionRow('e2e-event-split-equity', '× 2');
+    assert.ok(confirmedSplitRow, 'the confirmed split must still appear in history');
+    assert.equal(confirmedSplitRow.status, 'valid');
+    assert.equal(confirmedSplitRow.evidence, 'verified');
+    assert.match(await page.locator('#investment-corporate-actions-summary').innerText(), /1 evidence record\(s\): 0 pending · 1 valid · 0 ambiguous · 0 invalid/);
+
+    // Preview the confirmed split at today's date (the form records
+    // recordedAt as now, so a fixed 2026-11-30 as-of would not see
+    // it): 15 shares at ₹30,500.00 become 30 shares at ₹30,500.00.
+    const todayIso = new Date().toISOString().slice(0, 10);
+    await page.locator('#investment-corporate-actions-preview-as-of').fill(todayIso);
+    await page.locator('#investment-corporate-actions-preview').click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-preview-results')?.textContent.includes('Checked 1 corporate-action evidence record(s)'));
+    const previewToday = await page.locator('#investment-corporate-actions-preview-results').innerText();
+    assert.match(previewToday, /Checked 1 corporate-action evidence record\(s\) across 1 event\(s\); no errors\. Nothing was adjusted\./);
+    assert.match(previewToday, /Split e2e-event-split-equity — e2e-instrument-equity/);
+    assert.match(previewToday, /E2E Savings: 15 shares, cost basis ₹30,500\.00 → 30 shares, cost basis ₹30,500\.00\. Cost basis is preserved exactly; no ledger transaction was changed\./);
+
+    // JSON import fails closed on a bonus record (projection-only).
+    await page.locator('#investment-corporate-actions-json').fill(JSON.stringify([CA_BONUS_RECORD]));
+    await page.locator('#investment-corporate-actions-import-form button[type="submit"]').click();
+    await page.waitForFunction(() => !globalThis.document.querySelector('#investment-corporate-actions-error')?.hidden);
+    assert.match(await page.locator('#investment-corporate-actions-error').innerText(), /projection-only/);
+    assert.match(await page.locator('#investment-corporate-actions-summary').innerText(), /1 evidence record\(s\): 0 pending · 1 valid/);
+
+    // Import a dividend, an unmodelled rights event and a
+    // non-representable 3-for-1 split in one batch.
+    await page.locator('#investment-corporate-actions-json').fill(JSON.stringify(CA_IMPORT_BATCH));
+    await page.locator('#investment-corporate-actions-import-form button[type="submit"]').click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-status')?.textContent.includes('3 new corporate-action evidence record(s) recorded.'));
+    assert.match(await page.locator('#investment-corporate-actions-summary').innerText(), /4 evidence record\(s\): 3 pending · 1 valid · 0 ambiguous · 0 invalid/);
+    assert.ok(await corporateActionRow('e2e-event-div-equity', '₹5.00 / share'), 'the imported dividend must appear in history');
+    assert.ok(await corporateActionRow('e2e-event-rights-equity'), 'the imported rights event must appear in history');
+    assert.ok(await corporateActionRow('e2e-event-split3-equity', '× 3'), 'the imported 3-for-1 split must appear in history');
+
+    // Re-importing the same evidence adds nothing.
+    await page.locator('#investment-corporate-actions-json').fill(JSON.stringify(CA_IMPORT_BATCH));
+    await page.locator('#investment-corporate-actions-import-form button[type="submit"]').click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-status')?.textContent.includes('Every record in the pasted evidence is already stored; nothing new was recorded.'));
+    assert.match(await page.locator('#investment-corporate-actions-summary').innerText(), /4 evidence record\(s\): 3 pending · 1 valid/);
+
+    // Confirm the three imported records.
+    await page.locator('#investment-corporate-actions-rows tr', { hasText: 'e2e-event-div-equity' }).locator('button', { hasText: 'Confirm' }).click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-status')?.textContent.includes('Evidence "e2e-evidence-div-1" is now valid.'));
+    await page.locator('#investment-corporate-actions-rows tr', { hasText: 'e2e-event-split3-equity' }).locator('button', { hasText: 'Confirm' }).click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-status')?.textContent.includes('Evidence "e2e-evidence-split3-1" is now valid.'));
+    await page.locator('#investment-corporate-actions-rows tr', { hasText: 'e2e-event-rights-equity' }).locator('button', { hasText: 'Confirm' }).click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-status')?.textContent.includes('Evidence "e2e-evidence-rights-1" is now valid.'));
+    assert.match(await page.locator('#investment-corporate-actions-summary').innerText(), /4 evidence record\(s\): 0 pending · 4 valid · 0 ambiguous · 0 invalid/);
+    assert.equal((await corporateActionRow('e2e-event-div-equity', '₹5.00 / share')).evidence, 'verified');
+
+    // An unmodelled event can be held ambiguous and confirmed again;
+    // the round trip is audited, not silent.
+    await page.locator('#investment-corporate-actions-reason').fill('E2E: economics not modelled; hold for review');
+    await page.locator('#investment-corporate-actions-rows tr', { hasText: 'e2e-event-rights-equity' }).locator('button', { hasText: 'Mark ambiguous' }).click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-status')?.textContent.includes('Evidence "e2e-evidence-rights-1" is now ambiguous.'));
+    assert.equal((await corporateActionRow('e2e-event-rights-equity')).status, 'ambiguous');
+    await page.locator('#investment-corporate-actions-rows tr', { hasText: 'e2e-event-rights-equity' }).locator('button', { hasText: 'Confirm' }).click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-status')?.textContent.includes('Evidence "e2e-evidence-rights-1" is now valid.'));
+    assert.equal((await corporateActionRow('e2e-event-rights-equity')).status, 'valid');
+
+    // Preview at 2026-11-30: the dividend credits ₹75.00, the
+    // 3-for-1 split is refused with its residual, and the rights
+    // event is never applied. The form-recorded split is
+    // future-dated at this as-of date, so the set report flags it.
+    await page.locator('#investment-corporate-actions-preview-as-of').fill('2026-11-30');
+    await page.locator('#investment-corporate-actions-preview').click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-preview-results')?.textContent.includes('Checked 4 corporate-action evidence record(s)'));
+    const previewNov30 = await page.locator('#investment-corporate-actions-preview-results').innerText();
+    assert.match(previewNov30, /Checked 4 corporate-action evidence record\(s\) across 4 event\(s\); 1 error\(s\) found\. Nothing was adjusted\./);
+    assert.match(previewNov30, /\[error\] future-dated-data: Event "e2e-event-split-equity" was recorded at .* after the reference time 2026-11-30T23:59:59\.999Z\./);
+    assert.match(previewNov30, /Dividend e2e-event-div-equity — e2e-instrument-equity/);
+    assert.match(previewNov30, /E2E Savings: 15 shares → dividend income ₹75\.00 \(was ₹0\.00\)\. No ledger transaction was changed\./);
+    assert.match(previewNov30, /Split e2e-event-split3-equity — e2e-instrument-equity/);
+    assert.match(previewNov30, /Refused: restated unit cost ₹666\.67 leaves a residual of -0\.3333333333430346 paise\. The split is not applied; the residual settlement policy is undecided, so the action fails closed\./);
+    assert.doesNotMatch(previewNov30, /Rights e2e-event-rights-equity/, 'an unmodelled event must never be applied');
+
+    // A correction is a new record with the same event id and a later
+    // recorded date; the earlier record is preserved, and the preview
+    // resolves to the correction: ₹6/share credits ₹90.00, not ₹75.00.
+    await page.locator('#investment-corporate-actions-json').fill(JSON.stringify([CA_DIVIDEND_CORRECTION]));
+    await page.locator('#investment-corporate-actions-import-form button[type="submit"]').click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-status')?.textContent.includes('1 new corporate-action evidence record(s) recorded.'));
+    assert.match(await page.locator('#investment-corporate-actions-summary').innerText(), /5 evidence record\(s\): 1 pending · 4 valid · 0 ambiguous · 0 invalid/);
+    assert.ok(await corporateActionRow('e2e-event-div-equity', '₹5.00 / share'), 'the superseded dividend record must be preserved');
+    assert.ok(await corporateActionRow('e2e-event-div-equity', '₹6.00 / share'), 'the correction must be recorded alongside the original');
+    await page.locator('#investment-corporate-actions-rows tr', { hasText: '₹6.00 / share' }).locator('button', { hasText: 'Confirm' }).click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-status')?.textContent.includes('Evidence "e2e-evidence-div-2" is now valid.'));
+    await page.locator('#investment-corporate-actions-preview').click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-preview-results')?.textContent.includes('Checked 5 corporate-action evidence record(s)'));
+    const previewCorrected = await page.locator('#investment-corporate-actions-preview-results').innerText();
+    assert.match(previewCorrected, /Checked 5 corporate-action evidence record\(s\) across 4 event\(s\); 1 error\(s\) found\. Nothing was adjusted\./);
+    assert.match(previewCorrected, /E2E Savings: 15 shares → dividend income ₹90\.00 \(was ₹0\.00\)\. No ledger transaction was changed\./);
+    assert.doesNotMatch(previewCorrected, /₹75\.00/, 'the superseded ₹5 dividend must not be credited after the correction');
+    assert.match(previewCorrected, /Refused: restated unit cost ₹666\.67 leaves a residual of -0\.3333333333430346 paise/);
+
+    // Ambiguous evidence is never applied: mark the correction
+    // ambiguous and the dividend disappears from the preview; confirm
+    // it again and the ₹90.00 credit returns.
+    await page.locator('#investment-corporate-actions-reason').fill('E2E: hold for review');
+    await page.locator('#investment-corporate-actions-rows tr', { hasText: '₹6.00 / share' }).locator('button', { hasText: 'Mark ambiguous' }).click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-status')?.textContent.includes('Evidence "e2e-evidence-div-2" is now ambiguous.'));
+    assert.equal((await corporateActionRow('e2e-event-div-equity', '₹6.00 / share')).status, 'ambiguous');
+    await page.locator('#investment-corporate-actions-preview').click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-preview-results')?.textContent.includes('Checked 5 corporate-action evidence record(s)'));
+    const previewAmbiguous = await page.locator('#investment-corporate-actions-preview-results').innerText();
+    assert.doesNotMatch(previewAmbiguous, /Dividend e2e-event-div-equity/, 'ambiguous evidence must never be applied');
+    assert.match(previewAmbiguous, /Refused: restated unit cost ₹666\.67 leaves a residual of -0\.3333333333430346 paise/);
+    await page.locator('#investment-corporate-actions-rows tr', { hasText: '₹6.00 / share' }).locator('button', { hasText: 'Confirm' }).click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-status')?.textContent.includes('Evidence "e2e-evidence-div-2" is now valid.'));
+    await page.locator('#investment-corporate-actions-preview').click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-preview-results')?.textContent.includes('dividend income ₹90.00'));
+    assert.match(await page.locator('#investment-corporate-actions-preview-results').innerText(), /E2E Savings: 15 shares → dividend income ₹90\.00 \(was ₹0\.00\)/);
+
+    // Invalid is terminal and never applied: mark the refused split
+    // invalid and it disappears from the preview entirely.
+    await page.locator('#investment-corporate-actions-reason').fill('E2E: restatement not representable in whole paise');
+    await page.locator('#investment-corporate-actions-rows tr', { hasText: 'e2e-event-split3-equity' }).locator('button', { hasText: 'Mark invalid' }).click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-status')?.textContent.includes('Evidence "e2e-evidence-split3-1" is now invalid.'));
+    assert.equal((await corporateActionRow('e2e-event-split3-equity', '× 3')).status, 'invalid');
+    assert.equal((await corporateActionRow('e2e-event-split3-equity', '× 3')).review, '—', 'invalid is terminal: no review action remains');
+    await page.locator('#investment-corporate-actions-preview').click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-preview-results')?.textContent.includes('dividend income ₹90.00'));
+    const previewInvalid = await page.locator('#investment-corporate-actions-preview-results').innerText();
+    assert.doesNotMatch(previewInvalid, /Split e2e-event-split3-equity/, 'invalid evidence must never be applied');
+    assert.doesNotMatch(previewInvalid, /Refused:/, 'no refused action may appear once its evidence is invalid');
+    assert.match(previewInvalid, /E2E Savings: 15 shares → dividend income ₹90\.00 \(was ₹0\.00\)/);
+
+    // Export carries every record with its provenance and audit
+    // history; the raw download carries the stored text as saved.
+    assert.equal(await page.locator('#investment-corporate-actions-export-json').isDisabled(), false, 'export is enabled once evidence is stored');
+    const [evidenceDownload] = await Promise.all([
+        page.waitForEvent('download'),
+        page.locator('#investment-corporate-actions-export-json').click(),
+    ]);
+    assert.equal(evidenceDownload.suggestedFilename(), 'pfo-investment-corporate-actions.json');
+    const evidencePath = join(temporaryDirectory, evidenceDownload.suggestedFilename());
+    await evidenceDownload.saveAs(evidencePath);
+    const exported = JSON.parse(await readFile(evidencePath, 'utf8'));
+    assert.equal(exported.length, 5, 'the export must carry all five evidence records');
+    const exportedById = new Map(exported.map((record) => [record.id, record]));
+    assert.equal(exportedById.get('e2e-evidence-div-2').amountPerShareMinorUnits, 600, 'the export must carry the correction, not the superseded amount');
+    assert.equal(exportedById.get('e2e-evidence-div-2').validationStatus, 'valid');
+    assert.equal(exportedById.get('e2e-evidence-split3-1').validationStatus, 'invalid');
+    assert.equal(exportedById.get('e2e-evidence-split-1').sourceEvidenceId, 'E2E-EXCH-SPLIT-1', 'provenance must survive export');
+    assert.equal(exportedById.get('e2e-evidence-split-1').evidenceKind, 'verified');
+    assert.equal(exportedById.get('e2e-evidence-div-2').history.length, 4, 'the correction audit history must record created, confirmed, ambiguous and confirmed again');
+    assert.equal(exportedById.get('e2e-evidence-div-2').history[0].action, 'created');
+    const [rawDownload] = await Promise.all([
+        page.waitForEvent('download'),
+        page.locator('#investment-corporate-actions-download-raw').click(),
+    ]);
+    assert.equal(rawDownload.suggestedFilename(), 'pfo-investment-corporate-actions.raw.json');
+    const rawPath = join(temporaryDirectory, rawDownload.suggestedFilename());
+    await rawDownload.saveAs(rawPath);
+    assert.equal(JSON.parse(await readFile(rawPath, 'utf8')).length, 5, 'the raw download must carry the stored evidence');
+
+    // Recording evidence never rewrites the ledger.
+    const ledgerAfter = await page.evaluate(() => ({
+        transactions: JSON.parse(globalThis.localStorage.getItem('pfo-os.investment-transactions.v1') ?? '[]'),
+    }));
+    assert.deepEqual(ledgerAfter.transactions.map((transaction) => transaction.id), ['e2e-tx-1', 'e2e-tx-2', 'e2e-tx-3'], 'no corporate action may add, remove or rewrite a ledger transaction');
+
+    // The evidence survives a reload.
+    await page.reload({ waitUntil: 'load' });
+    await page.goto(baseUrl + '#investment-corporate-actions', { waitUntil: 'load' });
+    await page.waitForFunction(
+        () => /WORKSPACE/.test(globalThis.document.querySelector('#workspace-label')?.textContent ?? ''),
+    );
+    if (!(await page.locator('#workspace-label').innerText()).includes('PRIVATE')) {
+        await page.locator('#switch-private-button').click();
+        await page.waitForFunction(
+            () => globalThis.document.querySelector('#workspace-label')?.textContent.includes('PRIVATE WORKSPACE'),
+        );
+    }
+    await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-summary')?.textContent.includes('5 evidence record(s)'));
+    assert.match(await page.locator('#investment-corporate-actions-summary').innerText(), /5 evidence record\(s\): 0 pending · 4 valid · 0 ambiguous · 1 invalid/);
+    assertNoPageErrors(pageErrors, 'corporate actions');
+
     // 6. FIRE planner from typed assumptions.
     await page.goto(baseUrl + '#fire-planner', { waitUntil: 'load' });
     await page.locator('#fire-current-portfolio').fill('2500000');
@@ -800,7 +1117,7 @@ try {
     assert.equal(afterLogout, 401, 'sign-out must end the session');
     assertNoPageErrors(pageErrors, 'login and logout');
 
-    process.stdout.write('PASS: product journey — navigation, family setup, ledger seeding, asset entry, import, template → pending → approve → commit, portfolio, snapshot, account connections, reconcile → history, FIRE, reports, backup/restore, login/logout.\n');
+    process.stdout.write('PASS: product journey — navigation, family setup, ledger seeding, asset entry, import, template → pending → approve → commit, portfolio, snapshot, account connections, reconcile → history, corporate actions, FIRE, reports, backup/restore, login/logout.\n');
 } catch (error) {
     process.stderr.write('FAIL: product journey — ' + (error instanceof Error ? error.stack : String(error)) + '\n');
     // Capture browser-side failure evidence into the temporary directory

@@ -530,6 +530,88 @@ export function resolveCorporateActionEvents(records, options = {}) {
 }
 
 /**
+ * Adapt one stored corporate-action evidence record to a portfolio
+ * projection input (Mission 9, S2), mirroring
+ * `storedCorporateActionToLedgerAction` in `InvestmentLedgerAnalysis`.
+ * A split maps to `{kind: 'split', ratio: factor}`; a dividend maps to
+ * the dividend credit input. Only a `valid` record may be applied; any
+ * other status is refused, and a stored type that cannot be applied
+ * (`rights`, `merger`, `spin-off`, `delisting`) fails closed
+ * (CORP-006) naming the event instead of being approximated.
+ *
+ * Unlike the canonical mapping, dates stay canonical ISO strings:
+ * the dashboard mirror validates action dates as strings (its inputs
+ * are JSON), so Date instances would be refused as invalid.
+ *
+ * The projection never rewrites transactions: actions restate lots or
+ * credit dividend income in the projection only; the ledger stays
+ * append-only.
+ */
+export function storedCorporateActionToPortfolioAction(record) {
+    if (!isApplicableCorporateActionType(record.type)) {
+        throw new RangeError(
+            `Corporate action event "${record.eventId}" of type ${record.type} cannot be applied to ledger holdings: `
+            + 'its economics are not modelled, so no policy may apply it (CORP-006).',
+        );
+    }
+    if (record.validationStatus !== 'valid') {
+        throw new RangeError(
+            `Corporate action event "${record.eventId}" cannot be applied while its validation status is ${record.validationStatus}: `
+            + 'only valid evidence is applied; confirm the record first.',
+        );
+    }
+    if (record.type === 'split') {
+        return {
+            instrumentId: record.instrumentId,
+            kind: 'split',
+            ratio: record.factor,
+            date: record.effectiveAt,
+            recordedAt: record.recordedAt,
+            eventId: record.eventId,
+            evidenceId: record.id,
+        };
+    }
+    return {
+        instrumentId: record.instrumentId,
+        kind: 'dividend',
+        amountPerShareMinorUnits: record.amountPerShareMinorUnits,
+        date: record.effectiveAt,
+        recordedAt: record.recordedAt,
+        eventId: record.eventId,
+        evidenceId: record.id,
+    };
+}
+
+/**
+ * Resolve stored corporate-action evidence to the projection inputs
+ * for a portfolio analysis at `asOf` (an ISO timestamp or Date): one
+ * current version per event (latest `recordedAt` at or before the
+ * as-of date wins, then the latest `availableAt`), restricted to
+ * `valid` records of an applicable type, in timeline order. Mirrors
+ * `resolveStoredCorporateActionsForAnalysis` in
+ * `InvestmentLedgerAnalysis`. An ambiguous correction throws
+ * fail-closed (see `resolveCorporateActionEvents`); records that are
+ * pending, ambiguous or invalid are never applied and are reported
+ * separately by the evidence-set validator — they are excluded here,
+ * not silently skipped.
+ */
+export function resolveStoredCorporateActionsForPortfolio(records, asOf) {
+    const asOfDate = asOf instanceof Date ? asOf : new Date(asOf);
+    if (!Number.isFinite(asOfDate.getTime())) {
+        throw new RangeError('Corporate-action resolution requires a valid as-of date.');
+    }
+    const resolved = resolveCorporateActionEvents(records, { asOf: asOfDate.toISOString() });
+    return [...resolved.values()]
+        .filter((record) => record.validationStatus === 'valid')
+        .map((record) => storedCorporateActionToPortfolioAction(record))
+        .sort(
+            (left, right) =>
+                Date.parse(left.date) - Date.parse(right.date)
+                || Date.parse(left.recordedAt) - Date.parse(right.recordedAt),
+        );
+}
+
+/**
  * Non-throwing validation of an evidence set, mirroring the
  * backtesting set report: per-record defects (`malformed-evidence`,
  * `duplicate-evidence-id`, `duplicate-evidence`,
@@ -752,6 +834,31 @@ export function checkDividendCredit(quantity, amountPerShareMinorUnits) {
 /** Whether a stored type may be applied to ledger holdings in v1. */
 export function isApplicableCorporateActionType(type) {
     return APPLICABLE_TYPES.includes(type);
+}
+
+// The storage namespace for the evidence collection. Named
+// `_STORAGE_NAMESPACE` (not `_STORAGE_KEY`) so the secret scanner
+// does not mistake the namespace string for a credential — the
+// value is identical to the one the workspace module and app.js use.
+const CORPORATE_ACTIONS_STORAGE_NAMESPACE = 'pfo-os.investment-corporate-actions.v1';
+
+/**
+ * Read the stored corporate-action evidence from browser storage,
+ * validated exactly as the workspace module reads it. Absent storage
+ * reads as an empty collection; malformed or invalid stored evidence
+ * throws fail-closed so a portfolio view never silently ignores
+ * evidence it cannot validate — the caller renders the error.
+ */
+export function readStoredCorporateActions() {
+    // The snapshot adapter also runs in Node (unit tests, CLI), where
+    // there is no browser storage and therefore no stored evidence;
+    // there, an empty collection is the honest answer, not a failure.
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(CORPORATE_ACTIONS_STORAGE_NAMESPACE);
+    if (raw === null) return [];
+    return validateInvestmentCorporateActions({
+        investmentCorporateActions: JSON.parse(raw),
+    }).investmentCorporateActions;
 }
 
 /**

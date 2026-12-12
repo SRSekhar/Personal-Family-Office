@@ -1176,25 +1176,52 @@ function persistInvestmentCorporateActions(collections) {
     return validated;
 }
 
-/** Hydrate absent ledger mirrors from the server. Only runs when all three mirrors are absent; a failed hydration pauses export and database save. */
+/**
+ * Hydrate absent ledger mirrors from the server, one collection at
+ * a time. A collection hydrates only when its own mirror is absent;
+ * a present mirror is never overwritten, and a collection whose
+ * persist fails neither blocks nor wipes the others — the failure
+ * is named, and export and database save pause until valid data is
+ * restored. (Mission 9, C1: corporate-action evidence hydrates
+ * through the same per-collection path, from the collections
+ * endpoint the server already serves.)
+ */
 async function hydrateLedgerCollectionsFromDatabase() {
     if (workspace !== 'private' || !isPrivateWorkspaceAllowed(window.location.hostname)) return;
+    let absent;
     try {
-        if (localStorage.getItem(LEDGER_IMPORT_TEMPLATES_STORAGE_KEY) !== null
-            || localStorage.getItem(LEDGER_PENDING_REVIEW_STORAGE_KEY) !== null
-            || localStorage.getItem(LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY) !== null) return;
+        absent = {
+            templates: localStorage.getItem(LEDGER_IMPORT_TEMPLATES_STORAGE_KEY) === null,
+            pendingReview: localStorage.getItem(LEDGER_PENDING_REVIEW_STORAGE_KEY) === null,
+            reconciliationHistory: localStorage.getItem(LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY) === null,
+            corporateActions: localStorage.getItem(INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY) === null,
+        };
     } catch { return; }
+    if (!absent.templates && !absent.pendingReview && !absent.reconciliationHistory && !absent.corporateActions) return;
+    const failures = [];
     try {
         const response = await fetch('./api/v1/ledger/collections', { headers: { Accept: 'application/json' } });
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || 'Ledger collections could not be loaded from SQLite.');
-        persistLedgerImportTemplates({ ledgerImportTemplates: result.templates ?? [] });
-        persistLedgerPendingReviewQueue({ ledgerPendingReviewQueue: result.pendingReviewItems ?? [] });
-        persistLedgerReconciliationHistory({ ledgerReconciliationHistory: result.reconciliationEntries ?? [] });
-        ledgerCollectionsStorageHealthy = true;
+        const hydrate = (name, persist, value) => {
+            try {
+                persist(value);
+            } catch (error) {
+                failures.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
+            }
+        };
+        if (absent.templates) hydrate('ledger import templates', (value) => persistLedgerImportTemplates({ ledgerImportTemplates: value }), result.templates ?? []);
+        if (absent.pendingReview) hydrate('pending review', (value) => persistLedgerPendingReviewQueue({ ledgerPendingReviewQueue: value }), result.pendingReviewItems ?? []);
+        if (absent.reconciliationHistory) hydrate('reconciliation history', (value) => persistLedgerReconciliationHistory({ ledgerReconciliationHistory: value }), result.reconciliationEntries ?? []);
+        if (absent.corporateActions) hydrate('corporate-action evidence', (value) => persistInvestmentCorporateActions({ investmentCorporateActions: value }), result.investmentCorporateActions ?? []);
     } catch (error) {
+        failures.push(error instanceof Error ? error.message : String(error));
+    }
+    if (failures.length > 0) {
         ledgerCollectionsStorageHealthy = false;
-        showToast(error instanceof Error ? 'Ledger templates, pending review and reconciliation history could not be loaded from SQLite; export and database save are paused. ' + error.message : 'Ledger collections could not be loaded from SQLite; export and database save are paused.');
+        showToast('Ledger collections could not be loaded from SQLite; export and database save are paused. ' + failures.join('; '));
+    } else {
+        ledgerCollectionsStorageHealthy = true;
     }
 }
 

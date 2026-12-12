@@ -178,13 +178,14 @@ function readSnapshot(database) {
     return { payload: snapshot.payload, updatedAt: snapshot.updatedAt };
 }
 
-/** Read the three collections plus the snapshot version for optimistic concurrency. */
+/** Read the ledger collections plus the corporate-action evidence collection and the snapshot version for optimistic concurrency. */
 export function getLedgerCollections(database) {
     const { payload, updatedAt } = readSnapshot(database);
     return {
         templates: payload.ledgerImportTemplates,
         pendingReviewItems: payload.ledgerPendingReviewQueue,
         reconciliationEntries: payload.ledgerReconciliationHistory,
+        investmentCorporateActions: payload.investmentCorporateActions,
         updatedAt,
     };
 }

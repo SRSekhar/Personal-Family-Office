@@ -1,4 +1,5 @@
 import { analyzeInvestmentPortfolio } from './investment-portfolio.js';
+import { readStoredCorporateActions, resolveStoredCorporateActionsForPortfolio } from './investment-corporate-actions.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import {
     analyzeInvestmentExposurePositions,
@@ -136,7 +137,8 @@ function renderAnalysis(ledger, classifications) {
         const positions = analyzeInvestmentPortfolio({
             accounts: ledger.investmentAccounts, instruments: ledger.investmentInstruments,
             transactions: ledger.investmentTransactions, valuations: ledger.investmentValuations,
-            asOfDate, recordedAtCutoff
+            asOfDate, recordedAtCutoff,
+            corporateActions: resolveStoredCorporateActionsForPortfolio(readStoredCorporateActions(), asOfDate)
         });
         const result = analyzeInvestmentExposurePositions({
             positions, instruments: ledger.investmentInstruments, accounts: ledger.investmentAccounts,

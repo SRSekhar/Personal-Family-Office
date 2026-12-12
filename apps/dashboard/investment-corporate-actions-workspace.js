@@ -300,8 +300,10 @@ function renderPreview() {
                         instrumentId: record.instrumentId,
                         kind: 'split',
                         ratio: record.factor,
-                        date: new Date(record.effectiveAt),
-                        recordedAt: new Date(record.recordedAt),
+                        // The mirror validates action dates as canonical
+                        // ISO strings; Date instances are refused.
+                        date: record.effectiveAt,
+                        recordedAt: record.recordedAt,
                     }],
                 });
                 for (const position of positions) {
@@ -340,7 +342,7 @@ function renderPreview() {
         const note = document.createElement('p');
         note.className = 'form-note';
         note.textContent =
-            'Note: the portfolio mirror applies splits without this guard — the guard above is what makes the preview fail closed. E owns adding the same check to the mirror; until then, treat a preview refusal as authoritative over the portfolio view.';
+            'Note: the portfolio mirror enforces the same representability guards, so a preview refusal is authoritative over the portfolio view and the snapshot — a refused action is never applied there either.';
         results.append(note);
     } catch (error) {
         showError(error instanceof Error ? error.message : 'The preview failed.');

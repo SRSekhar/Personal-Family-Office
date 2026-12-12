@@ -8,7 +8,10 @@ import {
     createStoredCorporateAction,
     deriveEvidenceKind,
     openLotsForInstrument,
+    readStoredCorporateActions,
     resolveCorporateActionEvents,
+    resolveStoredCorporateActionsForPortfolio,
+    storedCorporateActionToPortfolioAction,
     transitionStoredCorporateAction,
     validateInvestmentCorporateActions,
     validateStoredCorporateAction,
@@ -440,5 +443,126 @@ describe('investment-corporate-actions backup round-trip (Mission 9, C1)', () =>
                 'INR',
             ),
         ).toThrow(/duplicate evidence id/);
+    });
+});
+
+describe('stored corporate actions resolve to portfolio projection inputs (Mission 9, C1/S2)', () => {
+    function validDividend(overrides = {}) {
+        return transitionStoredCorporateAction(createStoredCorporateAction(dividendInput(overrides)), {
+            to: 'valid',
+            by: 'test-operator',
+            at: '2026-02-22T00:00:00.000Z',
+        });
+    }
+
+    function rightsInput(overrides = {}) {
+        return {
+            id: 'evidence-rights-1',
+            eventId: 'event-rights-1',
+            instrumentId: 'INFY',
+            type: 'rights',
+            effectiveAt: '2026-02-01T00:00:00.000Z',
+            availableAt: '2026-01-15T00:00:00.000Z',
+            recordedAt: '2026-01-16T00:00:00.000Z',
+            sourceKind: 'exchange',
+            sourceEvidenceId: 'nse-circular-2026-0115',
+            by: 'test-operator',
+            ...overrides,
+        };
+    }
+
+    it('maps a valid split and a valid dividend to mirror actions', () => {
+        expect(storedCorporateActionToPortfolioAction(validSplit())).toEqual({
+            instrumentId: 'INFY',
+            kind: 'split',
+            ratio: 2,
+            date: '2026-02-01T00:00:00.000Z',
+            recordedAt: '2026-01-16T00:00:00.000Z',
+            eventId: 'event-split-1',
+            evidenceId: 'evidence-split-1',
+        });
+        expect(storedCorporateActionToPortfolioAction(validDividend())).toEqual({
+            instrumentId: 'INFY',
+            kind: 'dividend',
+            amountPerShareMinorUnits: 500,
+            date: '2026-03-01T00:00:00.000Z',
+            recordedAt: '2026-02-21T00:00:00.000Z',
+            eventId: 'event-dividend-1',
+            evidenceId: 'evidence-dividend-1',
+        });
+    });
+
+    it('refuses a pending record and an unmodelled type instead of applying them', () => {
+        expect(() =>
+            storedCorporateActionToPortfolioAction(createStoredCorporateAction(splitInput())),
+        ).toThrow(/only valid evidence is applied/);
+        const rights = transitionStoredCorporateAction(createStoredCorporateAction(rightsInput()), {
+            to: 'valid',
+            by: 'test-operator',
+            at: '2026-01-17T00:00:00.000Z',
+        });
+        expect(() => storedCorporateActionToPortfolioAction(rights)).toThrow(/CORP-006/);
+    });
+
+    it('resolves valid split and dividend records in timeline order, excluding pending ones', () => {
+        const pending = createStoredCorporateAction(splitInput({ id: 'evidence-split-2', eventId: 'event-split-2' }));
+        const resolved = resolveStoredCorporateActionsForPortfolio(
+            [validDividend(), pending, validSplit()],
+            '2026-11-30T00:00:00.000Z',
+        );
+        expect(resolved).toHaveLength(2);
+        expect(resolved[0].kind).toBe('split');
+        expect(resolved[0].date).toBe('2026-02-01T00:00:00.000Z');
+        expect(resolved[1].kind).toBe('dividend');
+        expect(resolved[1].date).toBe('2026-03-01T00:00:00.000Z');
+    });
+
+    it('fails closed on an ambiguous correction and on a resolved unmodelled type', () => {
+        const tiedA = createStoredCorporateAction(splitInput({ factor: 2 }));
+        const tiedB = createStoredCorporateAction(splitInput({ id: 'evidence-split-3', factor: 3 }));
+        expect(() =>
+            resolveStoredCorporateActionsForPortfolio([tiedA, tiedB], '2026-11-30T00:00:00.000Z'),
+        ).toThrow(/ambiguous correction/);
+        const rights = transitionStoredCorporateAction(createStoredCorporateAction(rightsInput()), {
+            to: 'valid',
+            by: 'test-operator',
+            at: '2026-01-17T00:00:00.000Z',
+        });
+        expect(() =>
+            resolveStoredCorporateActionsForPortfolio([rights], '2026-11-30T00:00:00.000Z'),
+        ).toThrow(/CORP-006/);
+    });
+
+    it('rejects an invalid as-of date', () => {
+        expect(() => resolveStoredCorporateActionsForPortfolio([validSplit()], 'not-a-date')).toThrow(
+            /valid as-of date/,
+        );
+    });
+
+    it('resolves the latest correction for an event and never applies the superseded version', () => {
+        const corrected = transitionStoredCorporateAction(
+            createStoredCorporateAction(splitInput({ id: 'evidence-split-2', factor: 3, recordedAt: '2026-01-20T00:00:00.000Z' })),
+            { to: 'valid', by: 'test-operator', at: '2026-01-21T00:00:00.000Z' },
+        );
+        const resolved = resolveStoredCorporateActionsForPortfolio(
+            [validSplit(), corrected],
+            '2026-11-30T00:00:00.000Z',
+        );
+        expect(resolved).toHaveLength(1);
+        expect(resolved[0]).toMatchObject({ kind: 'split', ratio: 3, evidenceId: 'evidence-split-2' });
+    });
+
+    it('excludes records recorded after the as-of date', () => {
+        expect(resolveStoredCorporateActionsForPortfolio(
+            [validSplit()],
+            '2026-01-15T23:59:59.999Z',
+        )).toEqual([]);
+    });
+
+    it('reads an empty collection where there is no browser storage', () => {
+        // The suite runs in Node: no localStorage exists, so there is
+        // no stored evidence to read. The browser path is covered by
+        // the product journey, which seeds evidence through the UI.
+        expect(readStoredCorporateActions()).toEqual([]);
     });
 });

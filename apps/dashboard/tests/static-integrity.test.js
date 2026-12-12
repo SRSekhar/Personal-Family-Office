@@ -724,6 +724,8 @@ describe('full workspace backup contract', () => {
         expect(app).toContain('persistLedgerImportTemplates(backup)');
         expect(app).toContain('persistLedgerPendingReviewQueue(backup)');
         expect(app).toContain('persistLedgerReconciliationHistory(backup)');
+        expect(app).toContain('corporateActions: localStorage.getItem(INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY) === null');
+        expect(app).toContain('result.investmentCorporateActions ?? []');
         expect(app).toContain('LEDGER_IMPORT_TEMPLATES_STORAGE_KEY');
         expect(app).toContain('LEDGER_PENDING_REVIEW_STORAGE_KEY');
         expect(app).toContain('LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY');

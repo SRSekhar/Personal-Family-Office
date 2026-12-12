@@ -29,6 +29,7 @@
  * ledger data); the as-of date and the rendered result are local.
  */
 import { buildPortfolioSnapshotInput } from './investment-portfolio-snapshot.js';
+import { readStoredCorporateActions, resolveStoredCorporateActionsForPortfolio } from './investment-corporate-actions.js';
 import { formatInrPaise, formatPercent } from './ux-toolkit.js';
 
 const LEDGER_KEYS = {
@@ -307,6 +308,11 @@ async function buildSnapshot() {
         import('./models-runtime/index.js'),
     ]);
     const { registry, source } = await readRegistry();
+    // Stored corporate-action evidence resolves to the same valid,
+    // applicable actions the canonical engine applies, so snapshot
+    // positions agree with the portfolio view and the server preview;
+    // a refused action fails the build closed instead of being applied.
+    const corporateActions = resolveStoredCorporateActionsForPortfolio(readStoredCorporateActions(), asOf);
     const { input, excluded, notes } = buildPortfolioSnapshotInput(
         {
             currency: 'INR',
@@ -315,6 +321,7 @@ async function buildSnapshot() {
             registry,
             cashLedger: readCashLedger(),
             classifications: readClassifications(),
+            corporateActions,
         },
         {
             assetClassForInvestmentType: models.assetClassForInvestmentType,
