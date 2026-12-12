@@ -801,6 +801,24 @@ describe('version 16 Mission 9 collections validation', () => {
         });
     });
 
+    it('rejects account links when the mirrored family registry is empty, and accepts them once mirrored', () => {
+        // The workspace payload validates link references against the
+        // mirrored family accounts. Links with an empty registry (the
+        // state before Family setup mirrors its server record) must
+        // fail closed; the same links pass once the registry carries
+        // the referenced family account.
+        const unmirrored = structuredClone(version16);
+        unmirrored.familyMembers = [];
+        unmirrored.familyInstitutions = [];
+        unmirrored.familyAccounts = [];
+        unmirrored.familyManualHoldings = [];
+        unmirrored.familyLiabilities = [];
+        expect(() => validateBackupPayload(unmirrored, 'INR'))
+            .toThrow('references unknown family account "family-account-1"');
+        const mirrored = structuredClone(version16);
+        expect(validateBackupPayload(mirrored, 'INR').accountLinks).toEqual(version16.accountLinks);
+    });
+
     it('requires all five Mission 9 collections in a v16 backup', () => {
         for (const key of ['investmentCorporateActions', 'accountLinks', 'ledgerCorrectionProposals', 'ledgerReconciliationFindings', 'investmentLedgerImportOutcomes']) {
             const missing = Object.fromEntries(Object.entries(structuredClone(version16)).filter(([entryKey]) => entryKey !== key));

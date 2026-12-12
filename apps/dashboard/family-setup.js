@@ -31,6 +31,7 @@ import {
     validateAccountLinkCollection,
 } from './account-linking.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
+import { validateFamilyRegistryCollections } from './family-registry.js';
 
 const INVESTMENT_ACCOUNTS_STORAGE_KEY = 'pfo-os.investment-accounts.v1';
 
@@ -356,6 +357,26 @@ if (saveButton) {
         }
         expectedUpdatedAt = saved.updatedAt;
         dirty = false;
+        // Mirror the registry collections into browser storage: the
+        // workspace backup payload is assembled from localStorage mirrors
+        // and validates account-link references against the mirrored
+        // family accounts, so the mirror must carry the accounts the
+        // server record holds. Liabilities exist only in the mirror
+        // (the server record carries none), so preserve any mirrored
+        // liabilities instead of overwriting them.
+        try {
+            const existing = JSON.parse(localStorage.getItem('pfo-os.family-registry.v1') ?? 'null');
+            const registry = validateFamilyRegistryCollections({
+                familyMembers: record.members,
+                familyInstitutions: record.institutions,
+                familyAccounts: record.accounts,
+                familyManualHoldings: record.manualHoldings,
+                familyLiabilities: existing?.familyLiabilities ?? [],
+            });
+            localStorage.setItem('pfo-os.family-registry.v1', JSON.stringify(registry));
+        } catch {
+            showError('The family record was saved to the local database, but the browser registry mirror could not be updated. Saving the workspace to SQLite may fail until Family setup is saved again.');
+        }
         renderSummary();
         showMessage('Saved to the local database.');
     });
