@@ -1,5 +1,14 @@
 Set-StrictMode -Version Latest
 
+function Test-IsWindows {
+    [CmdletBinding()]
+    param()
+    # $IsWindows exists only in PowerShell 6+. Windows PowerShell 5.1 reports
+    # PSEdition "Desktop" and runs only on Windows; the short-circuit -or
+    # keeps the $IsWindows reference unevaluated under StrictMode on 5.1.
+    return ($PSVersionTable.PSEdition -eq "Desktop") -or $IsWindows
+}
+
 function Test-NullOrWhiteSpace {
     [CmdletBinding()]
     param([AllowNull()][string]$Value)

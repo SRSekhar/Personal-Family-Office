@@ -75,7 +75,7 @@ function Test-RepositoryStructureConfiguration {
     foreach ($path in $configuredPaths) {
         $null = Resolve-RepositoryConfiguredPath -RepositoryRoot $RepositoryRoot -RelativePath $path
         $normalized = $path.Replace('\', '/')
-        $comparison = if ($IsWindows) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
+        $comparison = if (Test-IsWindows) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
         foreach ($existing in $allPaths) {
             if ($existing.Equals($normalized, $comparison)) { throw "Duplicate repository structure path: $path" }
         }

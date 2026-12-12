@@ -1,7 +1,7 @@
 Set-StrictMode -Version Latest
 
 function Get-RepositoryPathComparison {
-    if ($IsWindows) { return [System.StringComparison]::OrdinalIgnoreCase }
+    if (Test-IsWindows) { return [System.StringComparison]::OrdinalIgnoreCase }
     return [System.StringComparison]::Ordinal
 }
 

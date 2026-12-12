@@ -1,3 +1,14 @@
+<#
+.SYNOPSIS
+Legacy root-level wrapper for the PFO OS repository bootstrap.
+
+.DESCRIPTION
+Delegates to scripts/build/Initialize-PFO.ps1, which is the supported
+entry point used by CI and the package.json bootstrap scripts. This
+wrapper is kept for convenience and forwards -Validate, -Doctor,
+-RepositoryRoot, -WhatIf, and -Confirm unchanged. See
+docs/governance/BOOTSTRAP.md.
+#>
 [CmdletBinding()]
 param(
     [switch]$Validate,
@@ -25,3 +36,9 @@ if ($WhatIf) { $forwardedArguments["WhatIf"] = $true }
 if ($Confirm) { $forwardedArguments["Confirm"] = $true }
 
 & $entryPoint @forwardedArguments
+
+# The entry point signals failure with its process exit code, but a script
+# invoked with the call operator does not terminate the calling process on
+# exit: without this line the wrapper would report success (exit 0) even
+# when validation, doctor, or initialization failed.
+exit $LASTEXITCODE
