@@ -1,8 +1,15 @@
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { reconcileInvestmentCashAccount, validateInvestmentCashCollections } from './investment-cash-ledger.js';
 import { renderInvestmentPortfolioReportHtml, investmentPortfolioReportToCsv } from './investment-portfolio-report.js';
+import { readStoredCorporateActions, resolveStoredCorporateActionsForPortfolio } from './investment-corporate-actions.js';
 
 const EPSILON = 1e-10;
+// Mission 9 S5: the representability tolerance shared with the
+// analytics engine — a restated quantity must be whole shares and a
+// restated unit cost / dividend credit whole paise, each within
+// 1e-6 of the respective unit. Anything further out is refused,
+// never rounded.
+const MINOR_UNIT_TOLERANCE_PAISE = 1e-6;
 const tradeTypes = new Set(['Purchase', 'Sale']);
 const cashTypes = new Set(['Dividend', 'Interest', 'Fee', 'Tax']);
 const $ = (selector) => document.querySelector(selector);
@@ -36,16 +43,130 @@ function validTime(value, label) {
     return time;
 }
 
+/**
+ * Applies one corporate action to every open position in the instrument,
+ * with the same two-phase semantics as `applyCorporateAction` in
+ * `InvestmentLedgerAnalysis`: phase 1 checks every affected lot or
+ * position before mutating any of them, and phase 2 applies only when
+ * every check passes. A split is refused when any affected lot's
+ * restated quantity is not a whole number of shares or its restated
+ * unit cost is not a whole number of paise (both within 1e-6); a
+ * dividend is refused when any affected position's credit is not a
+ * whole number of paise (within 1e-6 paise). A refusal names the
+ * action and exposes the residual; nothing is rounded, dropped or
+ * partially applied. A bonus adds a zero-cost lot for the additional
+ * quantity. An action on a position with no open quantity is a no-op
+ * and never creates a position. What happens to a residual — who
+ * absorbs it — is an open owner decision (sub-paise settlement
+ * policy); the product fails closed until it is decided.
+ */
+function applyCorporateAction(action, positions) {
+    const label = action.eventId === undefined
+        ? `instrument "${action.instrumentId}"`
+        : `event "${action.eventId}" for instrument "${action.instrumentId}"`;
+    if (action.kind === 'split') {
+        // Phase 1: check every affected lot before mutating any of them.
+        const refusals = [];
+        for (const p of positions.values()) {
+            if (p.instrumentId !== action.instrumentId) continue;
+            const openQuantity = p.lots.reduce((sum, lot) => sum + lot.quantity, 0);
+            if (openQuantity <= EPSILON) continue;
+            for (const lot of p.lots) {
+                if (lot.quantity <= EPSILON) continue;
+                const restatedQuantity = lot.quantity * action.ratio;
+                const quantityResidual = restatedQuantity - Math.round(restatedQuantity);
+                if (Math.abs(quantityResidual) > 1e-6) {
+                    refusals.push(
+                        `restated quantity ${String(restatedQuantity)} shares leaves a residual of ${String(quantityResidual)} shares`,
+                    );
+                }
+                const restatedUnitCostPaise = (lot.unitCost / action.ratio) * 100;
+                const paiseResidual = restatedUnitCostPaise - Math.round(restatedUnitCostPaise);
+                if (Math.abs(paiseResidual) > MINOR_UNIT_TOLERANCE_PAISE) {
+                    refusals.push(
+                        `restated unit cost ₹${(lot.unitCost / action.ratio).toFixed(2)} leaves a residual of ${String(paiseResidual)} paise`,
+                    );
+                }
+            }
+        }
+        if (refusals.length > 0) {
+            throw new RangeError(
+                `Corporate action ${label} cannot be applied: ${refusals.join('; ')}. `
+                + 'The action is refused rather than rounding a holding or a cost basis to fit the split.',
+            );
+        }
+        // Phase 2: all lots representable; restate them.
+        for (const p of positions.values()) {
+            if (p.instrumentId !== action.instrumentId) continue;
+            const openQuantity = p.lots.reduce((sum, lot) => sum + lot.quantity, 0);
+            if (openQuantity <= EPSILON) continue;
+            for (const lot of p.lots) { lot.quantity *= action.ratio; lot.unitCost /= action.ratio; }
+        }
+        return;
+    }
+    if (action.kind === 'dividend') {
+        // Phase 1: check every affected position's credit before crediting any of them.
+        const credits = [];
+        const refusals = [];
+        for (const p of positions.values()) {
+            if (p.instrumentId !== action.instrumentId) continue;
+            const openQuantity = p.lots.reduce((sum, lot) => sum + lot.quantity, 0);
+            if (openQuantity <= EPSILON) continue;
+            const creditPaise = openQuantity * action.amountPerShareMinorUnits;
+            const paiseResidual = creditPaise - Math.round(creditPaise);
+            if (Math.abs(paiseResidual) > MINOR_UNIT_TOLERANCE_PAISE) {
+                refusals.push(
+                    `dividend credit for ${String(openQuantity)} shares at ${String(action.amountPerShareMinorUnits)} paise per share `
+                    + `is ${String(creditPaise)} paise, leaving a residual of ${String(paiseResidual)} paise`,
+                );
+            } else {
+                credits.push({ position: p, creditPaise: Math.round(creditPaise) });
+            }
+        }
+        if (refusals.length > 0) {
+            throw new RangeError(
+                `Corporate action ${label} cannot be applied: ${refusals.join('; ')}. `
+                + 'The action is refused rather than rounding the dividend credit to fit whole paise.',
+            );
+        }
+        // Phase 2: credit each position in whole paise.
+        for (const { position, creditPaise } of credits) {
+            position.dividendIncome += creditPaise / 100;
+        }
+        return;
+    }
+    for (const p of positions.values()) {
+        if (p.instrumentId !== action.instrumentId) continue;
+        const openQuantity = p.lots.reduce((sum, lot) => sum + lot.quantity, 0);
+        if (openQuantity <= EPSILON) continue;
+        p.lots.push({ quantity: openQuantity * action.ratio, unitCost: 0 });
+    }
+}
+
 /** Deterministic FIFO projection from immutable schema-v5 ledger events. No FX or market-data lookup.
  * Corporate actions (optional `corporateActions`) are applied with the same
  * semantics as `analyzeInvestmentLedger`: events sort by (date, recordedAt),
  * transactions before actions, then input order; a split scales every open
  * lot (quantity × ratio, unit cost ÷ ratio) so the cost basis is preserved,
- * a bonus adds a zero-cost lot; an action dated after the as-of date, or on
- * a position with no open quantity, is a no-op and never creates a position.
- * No corporate-action collection is persisted yet, so `renderPortfolio`
- * still calls this without actions; the parameter exists so the projection
- * itself agrees with the ledger analysis when actions are supplied. */
+ * a bonus adds a zero-cost lot, and a dividend credits dividend income on
+ * the open quantity at the action date. The ledger is never rewritten.
+ * Every action is checked before anything is mutated (two-phase
+ * check-then-apply): a split is refused when any affected lot's restated
+ * quantity is not a whole number of shares or its restated unit cost is
+ * not a whole number of paise, and a dividend is refused when any
+ * affected position's credit is not a whole number of paise; refusals
+ * name the action and expose the residual, and nothing is rounded,
+ * dropped or partially applied. An action dated after the as-of date,
+ * or on a position with no open quantity, is a no-op and never creates
+ * a position. Corporate-action evidence is applied through
+ * `resolveStoredCorporateActionsForPortfolio` (investment-corporate-actions.js),
+ * the dashboard mirror of the analytics resolver: only valid, applicable
+ * records resolve, so a preview-refused action is never applied here.
+ * This mirror is kept in lock-step with `analyzeInvestmentLedger` by
+ * construction (same event order, same lot rules, same refusals) and pinned
+ * by shared acceptance values in the analytics and dashboard test suites;
+ * the dashboard cannot import the TypeScript packages, so the duplication
+ * is deliberate — see the module note in `investment-ledger.js`. */
 export function analyzeInvestmentPortfolio({ accounts, instruments, transactions, valuations, asOfDate, recordedAtCutoff = asOfDate, corporateActions = [] }) {
     if (![accounts, instruments, transactions, valuations].every(Array.isArray)) throw new TypeError('All investment ledger collections must be arrays.');
     if (!Array.isArray(corporateActions)) throw new TypeError('Corporate actions must be an array.');
@@ -55,12 +176,35 @@ export function analyzeInvestmentPortfolio({ accounts, instruments, transactions
     const instrumentMap = new Map(instruments.map((item) => [item.id, item]));
     if (accountMap.size !== accounts.length || instrumentMap.size !== instruments.length
         || new Set(transactions.map((item) => item.id)).size !== transactions.length) throw new RangeError('Investment ledger identifiers must be unique.');
-    for (const action of corporateActions) {
-        if (!instrumentMap.has(action.instrumentId)) throw new RangeError('Corporate action references an unknown instrument.');
-        if (action.kind !== 'split' && action.kind !== 'bonus') throw new RangeError('Corporate action kind must be split or bonus.');
-        if (!Number.isFinite(action.ratio) || action.ratio <= 0) throw new RangeError('Corporate action ratio must be positive.');
+    // Validation mirrors `analyzeInvestmentLedger`: field exclusivity by
+    // kind, positive integer paise for dividends, positive finite ratio
+    // for splits/bonuses, non-empty identifiers when present, and an
+    // exact-duplicate refusal so one action is never applied twice.
+    const seenCorporateActions = new Set();
+    for (const [index, action] of corporateActions.entries()) {
+        if (!instrumentMap.has(action.instrumentId)) throw new RangeError(`Corporate action ${String(index)} references unknown instrument "${action.instrumentId}".`);
+        if (action.kind !== 'split' && action.kind !== 'bonus' && action.kind !== 'dividend') throw new RangeError(`Corporate action ${String(index)} kind must be 'split', 'bonus' or 'dividend'.`);
+        if (action.kind === 'dividend') {
+            if (action.ratio !== undefined) throw new RangeError(`Corporate action ${String(index)} of kind dividend must not carry ratio.`);
+            if (typeof action.amountPerShareMinorUnits !== 'number' || !Number.isSafeInteger(action.amountPerShareMinorUnits) || action.amountPerShareMinorUnits <= 0) throw new RangeError(`Corporate action ${String(index)} amountPerShareMinorUnits must be a positive integer number of paise.`);
+        } else {
+            if (typeof action.ratio !== 'number' || !Number.isFinite(action.ratio) || action.ratio <= 0) throw new RangeError(`Corporate action ${String(index)} ratio must be a positive finite number.`);
+            if (action.amountPerShareMinorUnits !== undefined) throw new RangeError(`Corporate action ${String(index)} of kind ${action.kind} must not carry amountPerShareMinorUnits.`);
+        }
         validTime(action.date, 'Corporate action date');
         validTime(action.recordedAt, 'Corporate action recorded-at date');
+        if (action.eventId !== undefined && (typeof action.eventId !== 'string' || !action.eventId.trim())) throw new RangeError(`Corporate action ${String(index)} eventId must be a non-empty string.`);
+        if (action.evidenceId !== undefined && (typeof action.evidenceId !== 'string' || !action.evidenceId.trim())) throw new RangeError(`Corporate action ${String(index)} evidenceId must be a non-empty string.`);
+        const duplicateKey = JSON.stringify([
+            action.instrumentId,
+            action.kind,
+            validTime(action.date, 'Corporate action date'),
+            validTime(action.recordedAt, 'Corporate action recorded-at date'),
+            action.ratio ?? null,
+            action.amountPerShareMinorUnits ?? null,
+        ]);
+        if (seenCorporateActions.has(duplicateKey)) throw new RangeError(`Corporate action ${String(index)} duplicates an earlier ${action.kind} action for instrument "${action.instrumentId}" on the same date; identical corporate-action arguments must not be applied twice.`);
+        seenCorporateActions.add(duplicateKey);
     }
     const positions = new Map();
     const events = [
@@ -76,16 +220,7 @@ export function analyzeInvestmentPortfolio({ accounts, instruments, transactions
         if (event.kind === 'action') {
             const action = event.action;
             if (event.date > asOfDate.getTime() || event.recordedAt > recordedAtCutoff.getTime()) continue;
-            for (const p of positions.values()) {
-                if (p.instrumentId !== action.instrumentId) continue;
-                const openQuantity = p.lots.reduce((sum, lot) => sum + lot.quantity, 0);
-                if (openQuantity <= EPSILON) continue;
-                if (action.kind === 'split') {
-                    for (const lot of p.lots) { lot.quantity *= action.ratio; lot.unitCost /= action.ratio; }
-                } else {
-                    p.lots.push({ quantity: openQuantity * action.ratio, unitCost: 0 });
-                }
-            }
+            applyCorporateAction(action, positions);
             continue;
         }
         const tx = event.transaction;
@@ -194,8 +329,15 @@ function renderPortfolio(performanceCalculator) {
         const [year, month, day] = date.split('-').map(Number), asOfDate = new Date(Date.UTC(year, month - 1, day, 23, 59, 59, 999));
         if (asOfDate.getUTCFullYear() !== year || asOfDate.getUTCMonth() !== month - 1 || asOfDate.getUTCDate() !== day) throw new Error('Select a valid calendar date.');
         const ledger = readLedger();
+        // Stored corporate-action evidence applies to this view through
+        // the shared resolver: only valid, applicable records resolve,
+        // so a preview-refused action is never applied here. A record
+        // that cannot be applied (ambiguous correction, unmodelled
+        // type) fails the whole view closed with the refusal, exactly
+        // as the canonical engine fails.
+        const corporateActions = resolveStoredCorporateActionsForPortfolio(readStoredCorporateActions(), asOfDate);
         const positions = analyzeInvestmentPortfolio({ accounts: ledger.investmentAccounts, instruments: ledger.investmentInstruments,
-            transactions: ledger.investmentTransactions, valuations: ledger.investmentValuations, asOfDate });
+            transactions: ledger.investmentTransactions, valuations: ledger.investmentValuations, asOfDate, corporateActions });
         let performanceResults = [];
         let performanceError = null;
         try {
@@ -214,7 +356,7 @@ function renderPortfolio(performanceCalculator) {
             performanceResults = analyzeInvestmentPortfolioPerformance({
                 accounts: ledger.investmentAccounts, instruments: ledger.investmentInstruments,
                 transactions: ledger.investmentTransactions, valuations: ledger.investmentValuations,
-                ...cashCollections, asOfDate, recordedAt: new Date(), performanceCalculator
+                ...cashCollections, asOfDate, recordedAt: new Date(), performanceCalculator, corporateActions
             });
             if (!performanceResults.length) {
                 const note = document.createElement('p'); note.className = 'form-note';
@@ -324,7 +466,7 @@ export function initializeInvestmentPortfolioView(performanceCalculator) {
 export function analyzeInvestmentPortfolioPerformance({
     accounts, instruments, transactions, valuations,
     investmentCashAccounts, investmentCashMovements, investmentCashTransfers, investmentCashStatements,
-    asOfDate, recordedAt, performanceCalculator
+    asOfDate, recordedAt, performanceCalculator, corporateActions = []
 }) {
     if (typeof performanceCalculator !== 'function') throw new TypeError('A supported investment performance calculator is required.');
     if (!(asOfDate instanceof Date) || !Number.isFinite(asOfDate.getTime())
@@ -346,7 +488,7 @@ export function analyzeInvestmentPortfolioPerformance({
         Date.parse(item.date) <= asOfDate.getTime() && Date.parse(item.recordedAt) <= recordedCutoff.getTime());
     const accountById = new Map(ledger.investmentAccounts.map((item) => [item.id, item]));
     const positions = analyzeInvestmentPortfolio({ accounts: ledger.investmentAccounts, instruments: ledger.investmentInstruments,
-        transactions: ledger.investmentTransactions, valuations: ledger.investmentValuations, asOfDate, recordedAtCutoff: recordedCutoff });
+        transactions: ledger.investmentTransactions, valuations: ledger.investmentValuations, asOfDate, recordedAtCutoff: recordedCutoff, corporateActions });
     const currencies = [...new Set([
         ...cash.investmentCashAccounts.map((item) => item.currency),
         ...positions.map((item) => item.currency)

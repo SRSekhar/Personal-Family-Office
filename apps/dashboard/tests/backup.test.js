@@ -736,10 +736,12 @@ describe('version 15 ledger backup collections validation', () => {
     });
 });
 
-// Mission 9 v16 scaffolding (S1): the five new collections are validated
+// Mission 9 v16 scaffolding (S1): the five new collections were validated
 // for array-ness only here. Per-record validators land with the owning
-// workstream's first PR (C1 corporate actions, D1 links, E the three ledger
-// collections), each as an additive wiring reviewed by G.
+// workstream's first PR — C1 wired the corporate-action validator, so the
+// fixture below is a real S2 record; D1 (links) and E (the three ledger
+// collections) follow the same pattern, each as an additive wiring
+// reviewed by G.
 describe('version 16 Mission 9 collections validation', () => {
     const version16 = {
         schemaVersion: 16, currency: 'INR', records: validRecords, goals: [validGoal],
@@ -755,10 +757,15 @@ describe('version 16 Mission 9 collections validation', () => {
         familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [],
         ledgerImportTemplates: [], ledgerPendingReviewQueue: [], ledgerReconciliationHistory: [],
         investmentCorporateActions: [{
-            id: 'ca-1', instrumentId: 'instrument-1', kind: 'split', factor: 2,
-            exDate: '2026-01-10', recordDate: '2026-01-11',
-            evidenceKind: 'caller-assumption', evidenceDetail: 'Scaffolding fixture: split factor 2, no market source.',
-            validationStatus: 'valid', status: 'applied', history: []
+            id: 'ca-1', eventId: 'event-ca-1', instrumentId: 'instrument-1', type: 'split',
+            effectiveAt: '2026-01-10T00:00:00.000Z', availableAt: '2026-01-09T00:00:00.000Z',
+            recordedAt: '2026-01-09T00:00:00.000Z', sourceKind: 'user-supplied',
+            sourceEvidenceId: 'scaffolding-fixture-split', factor: 2,
+            validationStatus: 'valid', evidenceKind: 'caller-assumption',
+            history: [
+                { action: 'created', at: '2026-01-09T00:00:00.000Z', by: 'scaffolding-fixture' },
+                { action: 'confirmed', at: '2026-01-09T00:00:00.000Z', by: 'scaffolding-fixture' },
+            ],
         }],
         accountLinks: [{
             id: 'link-1', familyAccountId: 'family-account-1', ledgerAccountId: 'account-1',

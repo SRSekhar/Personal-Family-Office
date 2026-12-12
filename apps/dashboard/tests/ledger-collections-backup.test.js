@@ -49,6 +49,21 @@ function historyEntry(overrides = {}) {
     };
 }
 
+function corporateAction(overrides = {}) {
+    return {
+        id: 'ca-1', eventId: 'event-ca-1', instrumentId: 'inst-1', type: 'split',
+        effectiveAt: '2026-01-10T00:00:00.000Z', availableAt: '2026-01-09T00:00:00.000Z',
+        recordedAt: '2026-01-09T00:00:00.000Z', sourceKind: 'user-supplied',
+        sourceEvidenceId: 'scaffolding-fixture-split', factor: 2,
+        validationStatus: 'valid', evidenceKind: 'caller-assumption',
+        history: [
+            { action: 'created', at: '2026-01-09T00:00:00.000Z', by: 'scaffolding-fixture' },
+            { action: 'confirmed', at: '2026-01-09T00:00:00.000Z', by: 'scaffolding-fixture' },
+        ],
+        ...overrides,
+    };
+}
+
 function v15Backup(overrides = {}) {
     return {
         schemaVersion: 15, currency: 'INR', records: validRecords,
@@ -204,7 +219,7 @@ describe('validateBackupPayload schema v16 Mission 9 collections', () => {
 
     it('accepts a v16 backup with records in the five collections', () => {
         const validated = validateBackupPayload(v16Backup({
-            investmentCorporateActions: [{ id: 'ca-1' }],
+            investmentCorporateActions: [corporateAction()],
             accountLinks: [{ id: 'link-1' }],
             ledgerCorrectionProposals: [{ id: 'proposal-1' }],
             ledgerReconciliationFindings: [{ id: 'finding-1' }],
@@ -251,7 +266,7 @@ describe('validateBackupPayload schema v16 Mission 9 collections', () => {
 describe('summarizeValidatedBackup schema v16 Mission 9 collections', () => {
     it('reports the five collection counts', () => {
         const validated = validateBackupPayload(v16Backup({
-            investmentCorporateActions: [{ id: 'ca-1' }],
+            investmentCorporateActions: [corporateAction()],
             accountLinks: [{ id: 'link-1' }, { id: 'link-2' }],
         }), 'INR');
         const summary = summarizeValidatedBackup(validated);

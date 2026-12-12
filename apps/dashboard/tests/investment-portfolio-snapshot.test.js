@@ -91,9 +91,21 @@ describe('rupeesToPaise', () => {
         expect(rupeesToPaise(-10500, 'cash')).toBe(-1050000);
     });
 
-    it('rounds within the 0.01-paise tolerance and throws beyond it', () => {
-        expect(rupeesToPaise(100.00005, 'value')).toBe(10000);
+    it('fails closed beyond the 1e-6 paise tolerance (Mission 9, S5)', () => {
+        // 100.00005 rupees is 10000.005 paise: 0.005 paise from a whole
+        // paise. The old 0.01-paise tolerance silently rounded it to
+        // 10000 paise, losing the residual; the analytics tolerance
+        // is 1e-6 paise, so this must now throw instead of rounding.
+        expect(() => rupeesToPaise(100.00005, 'value')).toThrow(
+            'is not a whole number of paise within 1e-6 paise',
+        );
         expect(() => rupeesToPaise(100.001, 'value')).toThrow('is not a whole number of paise');
+    });
+
+    it('still tolerates float noise below 1e-6 paise', () => {
+        // 19.99 rupees is 1998.9999999999998 paise in float arithmetic:
+        // ~2e-13 paise from whole, inside the tolerance.
+        expect(rupeesToPaise(19.99, 'value')).toBe(1999);
     });
 });
 

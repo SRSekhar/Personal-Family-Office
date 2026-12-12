@@ -1031,17 +1031,24 @@ describe('SQLite workspace persistence schema v16', () => {
                 unmatchedCount: 0, ambiguousCount: 0, reportDigest: '0123456789abcdef'.repeat(4)
             }],
             // Mission 9 v16 scaffolding placeholders. The corporate-action
-            // record follows the S2 shape (split, factor 2, caller-assumption
-            // evidence); the link follows the S3 shape (one family account to
-            // one ledger account, INR). The three E-collection records are
-            // plain placeholders — E replaces them with real fixtures when it
-            // wires the per-record validators (a real findings entry needs a
-            // recomputed checksum, which must not be hand-constructed here).
+            // record is a real S2 stored record (split, factor 2,
+            // caller-assumption evidence, confirmed) now that C1 wired
+            // the per-record validator; the link follows the S3 shape
+            // (one family account to one ledger account, INR). The three
+            // E-collection records are plain placeholders — E replaces
+            // them with real fixtures when it wires the per-record
+            // validators (a real findings entry needs a recomputed
+            // checksum, which must not be hand-constructed here).
             investmentCorporateActions: [{
-                id: 'ca-1', instrumentId: 'instrument-1', kind: 'split', factor: 2,
-                exDate: '2026-01-10', recordDate: '2026-01-11',
-                evidenceKind: 'caller-assumption', evidenceDetail: 'Scaffolding fixture: split factor 2, no market source.',
-                validationStatus: 'valid', status: 'applied', history: []
+                id: 'ca-1', eventId: 'event-ca-1', instrumentId: 'instrument-1', type: 'split',
+                effectiveAt: '2026-01-10T00:00:00.000Z', availableAt: '2026-01-09T00:00:00.000Z',
+                recordedAt: '2026-01-09T00:00:00.000Z', sourceKind: 'user-supplied',
+                sourceEvidenceId: 'scaffolding-fixture-split', factor: 2,
+                validationStatus: 'valid', evidenceKind: 'caller-assumption',
+                history: [
+                    { action: 'created', at: '2026-01-09T00:00:00.000Z', by: 'scaffolding-fixture' },
+                    { action: 'confirmed', at: '2026-01-09T00:00:00.000Z', by: 'scaffolding-fixture' },
+                ],
             }],
             accountLinks: [{
                 id: 'link-1', familyAccountId: 'family-account-1', ledgerAccountId: 'account-1',

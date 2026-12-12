@@ -303,7 +303,7 @@ describe('local dashboard preview server', () => {
         const origin = await startServer(root, { databasePath: join(root, '..', 'ledger-api.sqlite') });
         const empty = await fetch(`${origin}/api/v1/ledger/collections`);
         expect(empty.status).toBe(200);
-        expect(await empty.json()).toEqual({ templates: [], pendingReviewItems: [], reconciliationEntries: [], updatedAt: null });
+        expect(await empty.json()).toEqual({ templates: [], pendingReviewItems: [], reconciliationEntries: [], investmentCorporateActions: [], updatedAt: null });
 
         const template = {
             templateId: 'template-1', name: 'Zerodha statement', providerId: 'zerodha', providerName: 'Zerodha',
@@ -418,6 +418,170 @@ describe('local dashboard preview server', () => {
         expect(collections.templates).toHaveLength(1);
         expect(collections.pendingReviewItems).toHaveLength(1);
         expect(collections.reconciliationEntries).toHaveLength(1);
+    });
+
+    it('persists corporate-action evidence and previews its before/after reconciliation through the ledger API (Mission 9, C1)', async () => {
+        const root = await createRoot();
+        const origin = await startServer(root, { databasePath: join(root, '..', 'corporate-actions-api.sqlite') });
+        const empty = await fetch(`${origin}/api/v1/ledger/corporate-actions`);
+        expect(empty.status).toBe(200);
+        expect(await empty.json()).toEqual({ records: [], updatedAt: null });
+
+        // Seed the acceptance ledger: buy 10 @ ₹100, sell 5 @ ₹70, valued at ₹60.
+        const payload = {
+            schemaVersion: 16, currency: 'INR', exportedAt: '2026-10-28T00:00:00.000Z',
+            records: [{ id: 'api-record-1', name: 'Savings', category: 'Cash', type: 'asset', value: 1000 }],
+            goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [],
+            investmentAccounts: [{ id: 'account-1', name: 'Brokerage', institution: 'Example', type: 'Brokerage', currency: 'INR' }],
+            investmentInstruments: [{ id: 'instrument-1', name: 'Example Equity', type: 'Equity', currency: 'INR', symbol: 'EXAMPLE', exchange: 'NSE' }],
+            investmentTransactions: [
+                { id: 'tx-buy', accountId: 'account-1', instrumentId: 'instrument-1', type: 'Purchase', date: '2026-01-05T00:00:00.000Z', recordedAt: '2026-01-05T00:00:00.000Z', cashAmount: { amount: -1000, currency: 'INR' }, quantity: 10, unitPrice: { amount: 100, currency: 'INR' } },
+                { id: 'tx-sell', accountId: 'account-1', instrumentId: 'instrument-1', type: 'Sale', date: '2026-02-15T00:00:00.000Z', recordedAt: '2026-02-15T00:00:00.000Z', cashAmount: { amount: 350, currency: 'INR' }, quantity: 5, unitPrice: { amount: 70, currency: 'INR' } },
+            ],
+            investmentValuations: [{ instrumentId: 'instrument-1', price: { amount: 60, currency: 'INR' }, asOf: '2026-11-30T00:00:00.000Z', recordedAt: '2026-11-30T00:00:00.000Z', sourceType: 'manual', sourceName: 'User-entered valuation' }],
+            investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [], investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [], investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: [], familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [],
+            ledgerImportTemplates: [], ledgerPendingReviewQueue: [], ledgerReconciliationHistory: [], investmentCorporateActions: [], accountLinks: [], ledgerCorrectionProposals: [], ledgerReconciliationFindings: [], investmentLedgerImportOutcomes: [],
+        };
+        const seeded = await fetch(`${origin}/api/v1/workspace`, {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ payload, expectedUpdatedAt: null }),
+        });
+        expect(seeded.status).toBe(200);
+        let version = (await seeded.json()).updatedAt;
+
+        const split = {
+            id: 'evidence-split-1', eventId: 'event-split-1', instrumentId: 'instrument-1', type: 'split',
+            effectiveAt: '2026-02-01T00:00:00.000Z', availableAt: '2026-01-15T00:00:00.000Z',
+            sourceKind: 'exchange', sourceEvidenceId: 'nse-circular-2026-0115', factor: 2, createdBy: 'operator',
+        };
+        const createdSplit = await fetch(`${origin}/api/v1/ledger/corporate-actions`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ record: split, expectedUpdatedAt: version }),
+        });
+        expect(createdSplit.status).toBe(200);
+        const createdSplitBody = await createdSplit.json();
+        expect(createdSplitBody.record.validationStatus).toBe('pending');
+        expect(createdSplitBody.record.evidenceKind).toBe('verified');
+        expect(createdSplitBody.record.history).toHaveLength(1);
+        version = createdSplitBody.updatedAt;
+
+        const dividend = {
+            id: 'evidence-dividend-1', eventId: 'event-dividend-1', instrumentId: 'instrument-1', type: 'dividend',
+            effectiveAt: '2026-03-01T00:00:00.000Z', availableAt: '2026-02-20T00:00:00.000Z',
+            sourceKind: 'provider', sourceEvidenceId: 'provider-feed-2026-0220', amountPerShareMinorUnits: 500, createdBy: 'operator',
+        };
+        const createdDividend = await fetch(`${origin}/api/v1/ledger/corporate-actions`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ record: dividend, expectedUpdatedAt: version }),
+        });
+        expect(createdDividend.status).toBe(200);
+        version = (await createdDividend.json()).updatedAt;
+
+        // A pending record is never applied: the preview shows the
+        // unadjusted positions and no resolved actions.
+        const pendingPreview = await (await fetch(`${origin}/api/v1/ledger/corporate-actions/preview?asOf=2026-12-31T00:00:00.000Z`)).json();
+        expect(pendingPreview.setReport.valid).toBe(true);
+        expect(pendingPreview.resolvedActions).toEqual([]);
+        expect(pendingPreview.before).toHaveLength(1);
+        expect(pendingPreview.before[0]).toMatchObject({
+            quantity: 5, costBasis: { amount: 500, currency: 'INR' },
+            realizedGain: { amount: -150, currency: 'INR' },
+        });
+        expect(pendingPreview.after).toEqual(pendingPreview.before);
+        expect(pendingPreview.refusal).toBeNull();
+
+        // Duplicate ids, unknown instruments and stale writes fail closed.
+        const duplicate = await fetch(`${origin}/api/v1/ledger/corporate-actions`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ record: split, expectedUpdatedAt: version }),
+        });
+        expect(duplicate.status).toBe(400);
+        const unknownInstrument = await fetch(`${origin}/api/v1/ledger/corporate-actions`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                record: { ...split, id: 'evidence-split-9', eventId: 'event-split-9', instrumentId: 'missing-instrument' },
+                expectedUpdatedAt: version,
+            }),
+        });
+        expect(unknownInstrument.status).toBe(400);
+        const stale = await fetch(`${origin}/api/v1/ledger/corporate-actions`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                record: { ...split, id: 'evidence-split-10', eventId: 'event-split-10' },
+                expectedUpdatedAt: null,
+            }),
+        });
+        expect(stale.status).toBe(409);
+        const unknownRecord = await fetch(`${origin}/api/v1/ledger/corporate-actions/missing-record/confirm`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ by: 'reviewer', expectedUpdatedAt: version }),
+        });
+        expect(unknownRecord.status).toBe(404);
+
+        // Confirm both records, then preview at 2026-12-31 (after the
+        // server recording time, so the decision-time projection sees
+        // them): the hand-computed acceptance values must reconcile.
+        for (const recordId of ['evidence-split-1', 'evidence-dividend-1']) {
+            const confirmed = await fetch(`${origin}/api/v1/ledger/corporate-actions/${recordId}/confirm`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ by: 'reviewer', expectedUpdatedAt: version }),
+            });
+            expect(confirmed.status).toBe(200);
+            const confirmedBody = await confirmed.json();
+            expect(confirmedBody.record.validationStatus).toBe('valid');
+            expect(confirmedBody.record.history).toHaveLength(2);
+            version = confirmedBody.updatedAt;
+        }
+        const preview = await (await fetch(`${origin}/api/v1/ledger/corporate-actions/preview?asOf=2026-12-31T00:00:00.000Z`)).json();
+        expect(preview.setReport.valid).toBe(true);
+        expect(preview.resolvedActions).toHaveLength(2);
+        expect(preview.refusal).toBeNull();
+        expect(preview.before[0]).toMatchObject({
+            quantity: 5, costBasis: { amount: 500, currency: 'INR' },
+            realizedGain: { amount: -150, currency: 'INR' },
+            dividendIncome: { amount: 0, currency: 'INR' },
+        });
+        // 2-for-1 split on 5 held at ₹100 cost, then the sale is
+        // restated: 15 @ ₹50, cost ₹750, realised ₹100; dividend
+        // 15 x ₹5 = ₹75; market 15 x ₹60 = ₹900, unrealised ₹150.
+        expect(preview.after[0]).toMatchObject({
+            quantity: 15, costBasis: { amount: 750, currency: 'INR' },
+            realizedGain: { amount: 100, currency: 'INR' },
+            dividendIncome: { amount: 75, currency: 'INR' },
+            marketValue: { amount: 900, currency: 'INR' },
+            unrealizedGain: { amount: 150, currency: 'INR' },
+        });
+
+        // A 3-for-1 split on a ₹100 unit cost is not representable in
+        // whole paise: the preview refuses it with the residual
+        // instead of rounding, and reports no after state.
+        const thirdSplit = {
+            id: 'evidence-split-3', eventId: 'event-split-3', instrumentId: 'instrument-1', type: 'split',
+            effectiveAt: '2026-02-01T00:00:00.000Z', availableAt: '2026-01-15T00:00:00.000Z',
+            sourceKind: 'exchange', sourceEvidenceId: 'nse-circular-2026-0115', factor: 3, createdBy: 'operator',
+        };
+        const createdThird = await fetch(`${origin}/api/v1/ledger/corporate-actions`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ record: thirdSplit, expectedUpdatedAt: version }),
+        });
+        expect(createdThird.status).toBe(200);
+        version = (await createdThird.json()).updatedAt;
+        const confirmedThird = await fetch(`${origin}/api/v1/ledger/corporate-actions/evidence-split-3/confirm`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ by: 'reviewer', expectedUpdatedAt: version }),
+        });
+        expect(confirmedThird.status).toBe(200);
+        const refused = await (await fetch(`${origin}/api/v1/ledger/corporate-actions/preview?asOf=2026-12-31T00:00:00.000Z`)).json();
+        expect(refused.after).toBeNull();
+        expect(refused.refusal).toMatch(/event-split-3/);
+        expect(refused.refusal).toMatch(/residual of .* paise/);
+        expect(refused.before[0]).toMatchObject({ quantity: 5 });
+
+        // The evidence survives a workspace round-trip unchanged.
+        const stored = await (await fetch(`${origin}/api/v1/ledger/corporate-actions`)).json();
+        expect(stored.records).toHaveLength(3);
+        const workspace = await (await fetch(`${origin}/api/v1/workspace`)).json();
+        expect(workspace.payload.investmentCorporateActions).toHaveLength(3);
     });
 
     it('rejects stale ledger writes with 409, wrong content types with 415 and unknown ids with 404', async () => {
@@ -1907,7 +2071,7 @@ describe('health, readiness, request logging and audit (Mission 7)', () => {
     });
 
     it('audits every ledger operation with identifiers only', async () => {
-        // Regression: the six ledger audit events are emitted by the ledger
+        // Regression: the ledger audit events are emitted by the ledger
         // routes, but no test previously proved they reach the audit sink —
         // a wiring regression (e.g. a dropped audit.record call) would have
         // been silent. This test drives the full ledger flow and asserts the
@@ -1998,6 +2162,26 @@ describe('health, readiness, request logging and audit (Mission 7)', () => {
             createHash('sha256').update(reportText, 'utf8').digest('hex'),
         );
 
+        // Mission 9, C1: corporate-action evidence is audited with
+        // identifiers only, like the other ledger operations.
+        const appendedBody = await (await fetch(`${origin}/api/v1/ledger/reconciliation-history`)).json();
+        const evidence = {
+            id: 'evidence-split-1', eventId: 'event-split-1', instrumentId: 'instrument-1', type: 'split',
+            effectiveAt: '2026-02-01T00:00:00.000Z', availableAt: '2026-01-15T00:00:00.000Z',
+            sourceKind: 'exchange', sourceEvidenceId: 'nse-circular-2026-0115', factor: 2, createdBy: 'operator',
+        };
+        const createdEvidence = await fetch(`${origin}/api/v1/ledger/corporate-actions`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ record: evidence, expectedUpdatedAt: appendedBody.updatedAt }),
+        });
+        expect(createdEvidence.status).toBe(200);
+        const createdEvidenceBody = await createdEvidence.json();
+        const confirmedEvidence = await fetch(`${origin}/api/v1/ledger/corporate-actions/evidence-split-1/confirm`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ by: 'reviewer', expectedUpdatedAt: createdEvidenceBody.updatedAt }),
+        });
+        expect(confirmedEvidence.status).toBe(200);
+
         expect(events.map((entry) => entry.event)).toEqual([
             'ledger.template.create',
             'ledger.template.update',
@@ -2006,6 +2190,8 @@ describe('health, readiness, request logging and audit (Mission 7)', () => {
             'ledger.pending-review.transition',
             'ledger.pending-review.commit',
             'ledger.reconciliation-history.append',
+            'ledger.corporate-action.create',
+            'ledger.corporate-action.transition',
         ]);
         expect(events[0].detail).toEqual({ templateId: 'template-1', updatedAt: expect.any(String) });
         expect(events[1].detail).toEqual({ templateId: 'template-1', updatedAt: expect.any(String) });
@@ -2013,6 +2199,8 @@ describe('health, readiness, request logging and audit (Mission 7)', () => {
         expect(events[4].detail).toEqual({ itemId: 'item-1', action: 'approve', status: 'approved', updatedAt: expect.any(String) });
         expect(events[5].detail).toEqual({ committedCount: 1, rejectedCount: 0, updatedAt: expect.any(String) });
         expect(events[6].detail).toEqual({ entryId: 'entry-1', updatedAt: expect.any(String) });
+        expect(events[7].detail).toEqual({ recordId: 'evidence-split-1', eventId: 'event-split-1', updatedAt: expect.any(String) });
+        expect(events[8].detail).toEqual({ recordId: 'evidence-split-1', action: 'confirm', status: 'valid', updatedAt: expect.any(String) });
         // No candidate payload, amount, or template mapping ever reaches the audit trail.
         expect(JSON.stringify(events)).not.toContain('tx-1');
         expect(JSON.stringify(events)).not.toContain('20000');

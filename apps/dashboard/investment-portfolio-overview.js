@@ -1,6 +1,7 @@
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { validateInvestmentCashCollections } from './investment-cash-ledger.js';
 import { analyzeInvestmentPortfolio, analyzeInvestmentPortfolioPerformance } from './investment-portfolio.js';
+import { readStoredCorporateActions, resolveStoredCorporateActionsForPortfolio } from './investment-corporate-actions.js';
 import { buildConsolidatedFamilyRequest, validateConsolidatedFamilyReport } from './consolidated-holdings.js';
 
 const EPSILON = 1e-10;
@@ -690,16 +691,21 @@ function renderOverview(performanceCalculator) {
         }
         const ledger = readLedgerCollections();
         const cash = readCashCollections(ledger);
+        // Stored corporate-action evidence applies through the shared
+        // resolver (valid, applicable records only), so this view agrees
+        // with the canonical engine and a preview-refused action is
+        // never applied here.
+        const corporateActions = resolveStoredCorporateActionsForPortfolio(readStoredCorporateActions(), asOfDate);
         const positions = analyzeInvestmentPortfolio({ accounts: ledger.investmentAccounts,
             instruments: ledger.investmentInstruments, transactions: ledger.investmentTransactions,
-            valuations: ledger.investmentValuations, asOfDate });
+            valuations: ledger.investmentValuations, asOfDate, corporateActions });
         let performance = [];
         let performanceError = null;
         try {
             performance = analyzeInvestmentPortfolioPerformance({
                 accounts: ledger.investmentAccounts, instruments: ledger.investmentInstruments,
                 transactions: ledger.investmentTransactions, valuations: ledger.investmentValuations,
-                ...cash, asOfDate, recordedAt: new Date(), performanceCalculator
+                ...cash, asOfDate, recordedAt: new Date(), performanceCalculator, corporateActions
             });
         } catch (performanceFailure) {
             performanceError = performanceFailure instanceof Error ? performanceFailure.message : 'Portfolio XIRR could not be calculated.';

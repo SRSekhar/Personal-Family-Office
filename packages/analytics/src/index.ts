@@ -9,7 +9,7 @@
  */
 
 export {};
-export { analyzeInvestmentLedger } from './InvestmentLedgerAnalysis.js';
+export { analyzeInvestmentLedger, resolveStoredCorporateActionsForAnalysis, storedCorporateActionToLedgerAction } from './InvestmentLedgerAnalysis.js';
 export type {
     InvestmentCorporateAction,
     InvestmentLedgerAnalysisInput,

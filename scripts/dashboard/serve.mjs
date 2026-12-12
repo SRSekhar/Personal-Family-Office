@@ -12,9 +12,13 @@ import { WorkspaceConflictError, WorkspaceDatabase, WorkspaceValidationError, re
 import {
     appendReconciliationHistoryEntry,
     commitPendingReviewItems,
+    createCorporateAction,
     createLedgerTemplate,
     createPendingReviewItem,
+    getCorporateActions,
     getLedgerCollections,
+    previewCorporateActions,
+    transitionCorporateAction,
     transitionPendingReviewItem,
     updateLedgerTemplate,
 } from './ledger-persistence.mjs';
@@ -1000,6 +1004,64 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                         sendJson(response, 200, saved);
                     } catch (error) {
                         ledgerError(error, 'The approved pending-review items could not be committed to SQLite. The previous database snapshot was preserved.');
+                    }
+                    return;
+                }
+                if (request.method === 'GET' && pathname === '/api/v1/ledger/corporate-actions') {
+                    try {
+                        const { records, updatedAt } = getCorporateActions(database);
+                        sendJson(response, 200, { records, updatedAt });
+                    } catch {
+                        sendJson(response, 500, { error: 'The saved corporate-action evidence could not be read. No database data was changed.' });
+                    }
+                    return;
+                }
+                if (request.method === 'GET' && pathname === '/api/v1/ledger/corporate-actions/preview') {
+                    try {
+                        const asOf = new URL(request.url ?? '/', 'http://127.0.0.1').searchParams.get('asOf') ?? undefined;
+                        const preview = await previewCorporateActions(database, asOf);
+                        sendJson(response, 200, preview);
+                    } catch (error) {
+                        ledgerError(error, 'The corporate-action preview could not be computed. No database data was changed.');
+                    }
+                    return;
+                }
+                if (request.method === 'POST' && pathname === '/api/v1/ledger/corporate-actions') {
+                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                        sendJson(response, 415, { error: 'Content-Type must be application/json.' });
+                        return;
+                    }
+                    try {
+                        const body = await readJsonRequest(request);
+                        if (!validExpectedUpdatedAt(body) || !Object.hasOwn(body, 'record')) {
+                            sendJson(response, 400, { error: 'Request must include a corporate-action evidence record and its last-read database timestamp (or null when no snapshot exists).' });
+                            return;
+                        }
+                        const saved = await createCorporateAction(database, body.record, body.expectedUpdatedAt);
+                        audit.record(AUDIT_EVENTS.LEDGER_CORPORATE_ACTION_CREATE, { recordId: saved.record.id, eventId: saved.record.eventId, updatedAt: saved.updatedAt }, requestId);
+                        sendJson(response, 200, saved);
+                    } catch (error) {
+                        ledgerError(error, 'The corporate-action evidence could not be saved to SQLite. The previous database snapshot was preserved.');
+                    }
+                    return;
+                }
+                const corporateActionTransition = pathname.match(/^\/api\/v1\/ledger\/corporate-actions\/([^/]+)\/(confirm|mark-ambiguous|mark-invalid)$/);
+                if (request.method === 'POST' && corporateActionTransition) {
+                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                        sendJson(response, 415, { error: 'Content-Type must be application/json.' });
+                        return;
+                    }
+                    try {
+                        const body = await readJsonRequest(request);
+                        if (!validExpectedUpdatedAt(body) || typeof body.by !== 'string') {
+                            sendJson(response, 400, { error: 'Request must include the reviewer and the last-read database timestamp (or null when no snapshot exists).' });
+                            return;
+                        }
+                        const saved = await transitionCorporateAction(database, decodeURIComponent(corporateActionTransition[1]), corporateActionTransition[2], { by: body.by, note: body.note, at: body.at }, body.expectedUpdatedAt);
+                        audit.record(AUDIT_EVENTS.LEDGER_CORPORATE_ACTION_TRANSITION, { recordId: saved.record.id, action: corporateActionTransition[2], status: saved.record.validationStatus, updatedAt: saved.updatedAt }, requestId);
+                        sendJson(response, 200, saved);
+                    } catch (error) {
+                        ledgerError(error, 'The corporate-action evidence could not be updated in SQLite. The previous database snapshot was preserved.');
                     }
                     return;
                 }

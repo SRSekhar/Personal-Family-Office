@@ -9,9 +9,12 @@ import {
     LedgerNotFoundError,
     appendReconciliationHistoryEntry,
     commitPendingReviewItems,
+    createCorporateAction,
     createLedgerTemplate,
     createPendingReviewItem,
+    getCorporateActions,
     getLedgerCollections,
+    transitionCorporateAction,
     transitionPendingReviewItem,
     updateLedgerTemplate,
 } from './ledger-persistence.mjs';
@@ -114,6 +117,22 @@ function historyEntryBody(overrides = {}) {
     };
 }
 
+function corporateActionBody(overrides = {}) {
+    return {
+        id: 'ca-split-1',
+        eventId: 'event-split-1',
+        instrumentId: 'instrument-1',
+        type: 'split',
+        effectiveAt: '2026-02-01T00:00:00.000Z',
+        availableAt: '2026-01-15T00:00:00.000Z',
+        sourceKind: 'exchange',
+        sourceEvidenceId: 'nse-circular-1',
+        factor: 2,
+        createdBy: 'tester',
+        ...overrides,
+    };
+}
+
 function digestOf(text) {
     return createHash('sha256').update(text, 'utf8').digest('hex');
 }
@@ -135,7 +154,75 @@ describe('ledger persistence repository', () => {
         expect(collections.templates).toHaveLength(1);
         expect(collections.pendingReviewItems).toEqual([]);
         expect(collections.reconciliationEntries).toEqual([]);
+        expect(collections.investmentCorporateActions).toEqual([]);
         expect(collections.updatedAt).toBe(saved.updatedAt);
+    });
+
+    it('returns corporate-action evidence from getLedgerCollections and preserves corrections across reopen', async () => {
+        const { database, path, updatedAt } = await seedDatabase();
+        const split = await createCorporateAction(database, corporateActionBody(), updatedAt);
+        expect(split.record.validationStatus).toBe('pending');
+        expect(split.record.evidenceKind).toBe('verified');
+        expect(split.record.history).toHaveLength(1);
+        const dividend = await createCorporateAction(
+            database,
+            corporateActionBody({
+                id: 'ca-dividend-1',
+                eventId: 'event-dividend-1',
+                type: 'dividend',
+                effectiveAt: '2026-03-01T00:00:00.000Z',
+                availableAt: '2026-02-20T00:00:00.000Z',
+                sourceKind: 'provider',
+                sourceEvidenceId: 'provider-feed-1',
+                factor: undefined,
+                amountPerShareMinorUnits: 500,
+            }),
+            split.updatedAt,
+        );
+        expect(dividend.record.validationStatus).toBe('pending');
+        const confirmedSplit = await transitionCorporateAction(database, 'ca-split-1', 'confirm', { by: 'tester' }, dividend.updatedAt);
+        expect(confirmedSplit.record.validationStatus).toBe('valid');
+        expect(confirmedSplit.record.history).toHaveLength(2);
+        const confirmedDividend = await transitionCorporateAction(database, 'ca-dividend-1', 'confirm', { by: 'tester' }, confirmedSplit.updatedAt);
+        expect(confirmedDividend.record.validationStatus).toBe('valid');
+        const collections = getLedgerCollections(database);
+        expect(collections.investmentCorporateActions).toHaveLength(2);
+        expect(collections.investmentCorporateActions.map((record) => record.id)).toEqual(['ca-split-1', 'ca-dividend-1']);
+        expect(collections.updatedAt).toBe(confirmedDividend.updatedAt);
+        expect(getCorporateActions(database).records).toEqual(collections.investmentCorporateActions);
+
+        // A correction is a new record with the same eventId and a
+        // later recordedAt; the original is never rewritten.
+        const correction = await createCorporateAction(
+            database,
+            corporateActionBody({
+                id: 'ca-split-2',
+                factor: 3,
+                sourceEvidenceId: 'nse-circular-1-revised',
+            }),
+            confirmedDividend.updatedAt,
+        );
+        expect(correction.record.validationStatus).toBe('pending');
+        expect(new Date(correction.record.recordedAt).getTime()).toBeGreaterThan(
+            new Date(split.record.recordedAt).getTime(),
+        );
+        const confirmedCorrection = await transitionCorporateAction(database, 'ca-split-2', 'confirm', { by: 'tester' }, correction.updatedAt);
+        expect(confirmedCorrection.record.validationStatus).toBe('valid');
+        const afterCorrection = getLedgerCollections(database);
+        expect(afterCorrection.investmentCorporateActions).toHaveLength(3);
+        const original = afterCorrection.investmentCorporateActions.find((record) => record.id === 'ca-split-1');
+        expect(original.factor).toBe(2);
+        expect(original.validationStatus).toBe('valid');
+        expect(original.history).toEqual(confirmedSplit.record.history);
+
+        // The evidence survives a close and reopen on the same file.
+        const before = getLedgerCollections(database);
+        database.close();
+        databases.splice(databases.indexOf(database), 1);
+        const reopened = new WorkspaceDatabase(path);
+        databases.push(reopened);
+        expect(getLedgerCollections(reopened)).toEqual(before);
+        expect(getCorporateActions(reopened).records).toEqual(before.investmentCorporateActions);
     });
 
     it('updates a template by supersede and refuses duplicates and unknown ids', async () => {
@@ -428,6 +515,7 @@ describe('ledger persistence repository', () => {
             templates: before.templates,
             pendingReviewItems: before.pendingReviewItems,
             reconciliationEntries: before.reconciliationEntries,
+            investmentCorporateActions: before.investmentCorporateActions,
             updatedAt: entry.updatedAt,
         });
     });

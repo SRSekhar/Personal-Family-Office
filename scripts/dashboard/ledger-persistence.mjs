@@ -178,13 +178,14 @@ function readSnapshot(database) {
     return { payload: snapshot.payload, updatedAt: snapshot.updatedAt };
 }
 
-/** Read the three collections plus the snapshot version for optimistic concurrency. */
+/** Read the ledger collections plus the corporate-action evidence collection and the snapshot version for optimistic concurrency. */
 export function getLedgerCollections(database) {
     const { payload, updatedAt } = readSnapshot(database);
     return {
         templates: payload.ledgerImportTemplates,
         pendingReviewItems: payload.ledgerPendingReviewQueue,
         reconciliationEntries: payload.ledgerReconciliationHistory,
+        investmentCorporateActions: payload.investmentCorporateActions,
         updatedAt,
     };
 }
@@ -572,4 +573,278 @@ export async function commitPendingReviewItems(database, options, expectedUpdate
         ],
         updatedAt: saved.updatedAt,
     };
+}
+
+// ------------------------------------------------------- corporate actions (Mission 9, C1)
+
+const CORPORATE_ACTION_BODY_KEYS = [
+    'id',
+    'eventId',
+    'instrumentId',
+    'type',
+    'effectiveAt',
+    'availableAt',
+    'sourceKind',
+    'sourceEvidenceId',
+    'factor',
+    'amountPerShareMinorUnits',
+    'createdBy',
+];
+const CORPORATE_ACTION_TRANSITIONS = {
+    confirm: 'valid',
+    'mark-ambiguous': 'ambiguous',
+    'mark-invalid': 'invalid',
+};
+
+async function loadAnalytics() {
+    return import('../../packages/analytics/dist/index.js');
+}
+
+/** Read the corporate-action evidence collection plus the snapshot version for optimistic concurrency. */
+export function getCorporateActions(database) {
+    const { payload, updatedAt } = readSnapshot(database);
+    return { records: payload.investmentCorporateActions, updatedAt };
+}
+
+function assertCorporateActionInstrument(payload, instrumentId) {
+    if (
+        !payload.investmentInstruments.some(
+            (instrument) => instrument.id === instrumentId,
+        )
+    ) {
+        throw new RangeError(
+            `Corporate action references unknown instrument "${instrumentId}".`,
+        );
+    }
+}
+
+/**
+ * Create one stored evidence record. `recordedAt` is server time;
+ * the body must not carry it. The instrument must already exist in
+ * the workspace ledger; the record starts `pending` and is confirmed
+ * through the transition endpoint. The model validates the record
+ * (type rules, timestamps, evidence derivation, history) before
+ * anything is stored.
+ */
+export async function createCorporateAction(database, body, expectedUpdatedAt) {
+    rejectUnknownKeys(body, CORPORATE_ACTION_BODY_KEYS, 'Corporate action');
+    const models = await loadModels();
+    const { payload } = readSnapshot(database);
+    assertCorporateActionInstrument(payload, body.instrumentId);
+    const record = models.createStoredCorporateAction({
+        id: requireNonEmptyString(body.id, 'Corporate action id'),
+        eventId: requireNonEmptyString(body.eventId, 'Corporate action eventId'),
+        instrumentId: requireNonEmptyString(body.instrumentId, 'Corporate action instrumentId'),
+        type: body.type,
+        effectiveAt: new Date(body.effectiveAt),
+        availableAt: new Date(body.availableAt),
+        recordedAt: new Date(),
+        sourceKind: body.sourceKind,
+        sourceEvidenceId: requireNonEmptyString(
+            body.sourceEvidenceId,
+            'Corporate action sourceEvidenceId',
+        ),
+        ...(body.factor === undefined ? {} : { factor: body.factor }),
+        ...(body.amountPerShareMinorUnits === undefined
+            ? {}
+            : { amountPerShareMinorUnits: body.amountPerShareMinorUnits }),
+        by: requireNonEmptyString(body.createdBy, 'Corporate action createdBy'),
+    });
+    const next = models.appendStoredCorporateAction(
+        payload.investmentCorporateActions,
+        record,
+    );
+    const saved = saveLedgerCollections(
+        database,
+        { ...payload, investmentCorporateActions: [...next] },
+        expectedUpdatedAt,
+    );
+    return { record, updatedAt: saved.updatedAt };
+}
+
+/** Confirm, mark ambiguous or mark invalid one record. Each transition appends exactly one audit entry. */
+export async function transitionCorporateAction(
+    database,
+    recordId,
+    action,
+    options,
+    expectedUpdatedAt,
+) {
+    if (!Object.hasOwn(CORPORATE_ACTION_TRANSITIONS, action)) {
+        throw new RangeError(`Corporate action transition "${action}" is not supported.`);
+    }
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+        throw new RangeError('Corporate action transition options are required.');
+    }
+    rejectUnknownKeys(options, ['by', 'note', 'at'], 'Corporate action transition');
+    const models = await loadModels();
+    const { payload } = readSnapshot(database);
+    const existing = payload.investmentCorporateActions.find((record) => record.id === recordId);
+    if (!existing) {
+        throw new LedgerNotFoundError(`Corporate action "${recordId}" does not exist.`);
+    }
+    const at = options.at === undefined ? new Date() : new Date(options.at);
+    if (!Number.isFinite(at.getTime())) {
+        throw new RangeError('Corporate action transition at must be a valid timestamp.');
+    }
+    const transitioned = models.transitionStoredCorporateAction(existing, {
+        to: CORPORATE_ACTION_TRANSITIONS[action],
+        by: requireNonEmptyString(options.by, 'Corporate action transition by'),
+        at,
+        ...(options.note === undefined ? {} : { note: options.note }),
+    });
+    const next = payload.investmentCorporateActions.map((record) =>
+        (record.id === recordId ? transitioned : record),
+    );
+    models.validateStoredCorporateActionCollection(next);
+    const saved = saveLedgerCollections(
+        database,
+        { ...payload, investmentCorporateActions: next },
+        expectedUpdatedAt,
+    );
+    return { record: transitioned, updatedAt: saved.updatedAt };
+}
+
+/**
+ * Preview what the stored evidence does to the ledger at `asOf`:
+ * the evidence-set validation report, the resolved current versions
+ * (one per event, point-in-time), and the before/after position
+ * reconciliation — the same analysis with and without the resolved
+ * actions applied. The preview never writes and never rewrites a
+ * transaction; a split or dividend that cannot be represented in
+ * whole shares or whole paise is reported as a refusal with its
+ * residual, not rounded. A stored record that cannot be loaded as a
+ * ledger transaction fails the preview with a clear error and no
+ * write, exactly like the commit path.
+ */
+export async function previewCorporateActions(database, asOfInput) {
+    const models = await loadModels();
+    const analytics = await loadAnalytics();
+    const { payload } = readSnapshot(database);
+    const asOf = asOfInput === undefined ? new Date() : new Date(asOfInput);
+    if (!Number.isFinite(asOf.getTime())) {
+        throw new RangeError('Corporate-action preview asOf must be a valid timestamp.');
+    }
+    const setReport = models.validateStoredCorporateActionSet(
+        payload.investmentCorporateActions,
+        {
+            knownInstrumentIds: payload.investmentInstruments.map((instrument) => instrument.id),
+            asOf: asOf.toISOString(),
+        },
+    );
+    const records = payload.investmentCorporateActions;
+    // Throws on a malformed record, a duplicate id or exact
+    // duplicate evidence; the set report above already lists the
+    // per-record defects, so this is the collection-level gate.
+    models.validateStoredCorporateActionCollection(records);
+    let resolved;
+    let resolutionRefusal = null;
+    try {
+        resolved = analytics.resolveStoredCorporateActionsForAnalysis(records, asOf);
+    } catch (error) {
+        // An ambiguous correction fails closed: the preview still
+        // returns the set report and the before positions so the
+        // review surface can show what is wrong, with no after state.
+        resolutionRefusal = error instanceof Error ? error.message : String(error);
+        resolved = [];
+    }
+    const accounts = payload.investmentAccounts.map((account) =>
+        new models.InvestmentAccount(
+            Identifier.create(account.id),
+            account.name,
+            account.type,
+            account.currency,
+            account.institution,
+            account.description,
+        ),
+    );
+    const instruments = payload.investmentInstruments.map((instrument) =>
+        new models.InvestmentInstrument(
+            Identifier.create(instrument.id),
+            instrument.name,
+            instrument.type,
+            instrument.currency,
+            {
+                ...(instrument.symbol === undefined ? {} : { symbol: instrument.symbol }),
+                ...(instrument.exchange === undefined ? {} : { exchange: instrument.exchange }),
+                ...(instrument.isin === undefined ? {} : { isin: instrument.isin }),
+            },
+            instrument.description,
+        ),
+    );
+    const transactions = payload.investmentTransactions.map((record) =>
+        payloadTransactionToInput(models, record),
+    );
+    const valuations = payload.investmentValuations.map((valuation) => ({
+        instrumentId: valuation.instrumentId,
+        price: new models.Money(valuation.price.amount, valuation.price.currency),
+        asOf: new Date(valuation.asOf),
+        recordedAt: new Date(valuation.recordedAt),
+        sourceType: valuation.sourceType,
+        sourceName: valuation.sourceName,
+    }));
+    const baseInput = {
+        accounts,
+        instruments,
+        transactions,
+        valuations,
+        asOfDate: asOf,
+    };
+    const before = analytics.analyzeInvestmentLedger(baseInput);
+    let after = null;
+    let refusal = resolutionRefusal;
+    if (refusal === null) {
+        try {
+            after = analytics.analyzeInvestmentLedger({
+                ...baseInput,
+                corporateActions: resolved,
+            });
+        } catch (error) {
+            refusal = error instanceof Error ? error.message : String(error);
+        }
+    }
+    return {
+        asOf: asOf.toISOString(),
+        setReport,
+        resolvedActions: resolved.map((action) => ({
+            instrumentId: action.instrumentId,
+            kind: action.kind,
+            ...(action.ratio === undefined ? {} : { ratio: action.ratio }),
+            ...(action.amountPerShareMinorUnits === undefined
+                ? {}
+                : { amountPerShareMinorUnits: action.amountPerShareMinorUnits }),
+            date: action.date.toISOString(),
+            recordedAt: action.recordedAt.toISOString(),
+            ...(action.eventId === undefined ? {} : { eventId: action.eventId }),
+            ...(action.evidenceId === undefined ? {} : { evidenceId: action.evidenceId }),
+        })),
+        before: serializePositions(before),
+        after: after === null ? null : serializePositions(after),
+        refusal,
+    };
+}
+
+function serializeMoney(money) {
+    return { amount: money.amount, currency: money.currency };
+}
+
+function serializePositions(positions) {
+    return positions.map((position) => ({
+        accountId: position.accountId,
+        instrumentId: position.instrumentId,
+        quantity: position.quantity,
+        costBasis: serializeMoney(position.costBasis),
+        realizedGain: serializeMoney(position.realizedGain),
+        dividendIncome: serializeMoney(position.dividendIncome),
+        interestIncome: serializeMoney(position.interestIncome),
+        fees: serializeMoney(position.fees),
+        taxes: serializeMoney(position.taxes),
+        ...(position.marketValue === undefined ? {} : { marketValue: serializeMoney(position.marketValue) }),
+        ...(position.unrealizedGain === undefined
+            ? {}
+            : { unrealizedGain: serializeMoney(position.unrealizedGain) }),
+        openLotCount: position.openLotCount,
+        valuationSourceType: position.valuationSourceType,
+        valuationSource: position.valuationSource,
+    }));
 }
