@@ -30,7 +30,10 @@ Creates missing directories and files defined in scripts/config/repository.struc
 pwsh ./scripts/build/Initialize-PFO.ps1 -Validate
 ```
 
-Checks required repository markers and configured paths. Returns a non-zero process exit code when validation fails.
+Checks required repository markers and configured paths. Tool
+prerequisites are reported, but unmet prerequisites only warn in this
+mode. Returns a non-zero process exit code when structure validation
+fails.
 
 ### Doctor
 
@@ -38,7 +41,9 @@ Checks required repository markers and configured paths. Returns a non-zero proc
 pwsh ./scripts/build/Initialize-PFO.ps1 -Doctor
 ```
 
-Reports missing configured paths without creating them. Returns a non-zero process exit code when missing paths are detected.
+Reports missing configured paths and unmet tool prerequisites without
+creating anything. Returns a non-zero process exit code when missing
+paths or unmet prerequisites are detected.
 
 ### Preview changes
 
@@ -56,6 +61,23 @@ pwsh ./scripts/build/Initialize-PFO.ps1 -Validate -RepositoryRoot "C:\work\Perso
 
 The target must already contain the PFO repository marker files. The script and its internal modules must be present in the invoking checkout.
 
+## Prerequisites
+
+Every operation reports the tool prerequisites declared by the
+repository: the running PowerShell version, the Node.js version against
+the `engines.node` range in `package.json`, and the pnpm version against
+the `packageManager` pin in `package.json`. `package.json` is the source
+of truth; the bootstrap does not duplicate version numbers.
+
+- A missing Node.js or pnpm, or a Node.js version outside the declared
+  range, is an unmet prerequisite. `-Doctor` fails (non-zero exit code);
+  initialization and `-Validate` warn and continue, because their
+  contract is repository structure.
+- A pnpm version that differs from the pin only warns, because Corepack
+  downloads the pinned release when enabled (`corepack enable`).
+- When `package.json` or the relevant metadata is absent, the affected
+  checks are skipped with a warning.
+
 ## Configuration
 
 Repository structure is defined in scripts/config/repository.structure.json. Do not duplicate the list of paths inside the entry point.
@@ -68,6 +90,7 @@ Repository structure is defined in scripts/config/repository.structure.json. Do 
 - Repository.ps1 — repository root and metadata helpers.
 - Structure.ps1 — safe creation of configured directories and files.
 - Validation.ps1 — repository structure checks and doctor output.
+- Prerequisites.ps1 — Node.js, pnpm, and PowerShell prerequisite checks.
 - Banner.ps1 — console presentation.
 
 ## Safety
@@ -79,4 +102,7 @@ Repository structure is defined in scripts/config/repository.structure.json. Do 
 
 ## Current limitations
 
-The bootstrap framework validates repository structure only. It does not validate dependencies, build TypeScript packages, run tests, scan secrets, or certify security. Those checks belong in CI and dedicated security tooling.
+The bootstrap framework validates repository structure and declared tool
+prerequisites. It does not install dependencies, build TypeScript
+packages, run tests, scan secrets, or certify security. Those checks
+belong in CI and dedicated security tooling.

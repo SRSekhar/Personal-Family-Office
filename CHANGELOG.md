@@ -1,3 +1,11 @@
+## 2026-12-12 — Sprint 1: bootstrap prerequisite validation and wrapper exit-code fix
+
+- `scripts/build/Initialize-PFO.ps1` already existed as the bootstrap entry point (root `bootstrap.ps1` is the legacy delegating wrapper); this change hardens it rather than replacing it. New `scripts/internal/Prerequisites.ps1` validates the tool prerequisites declared in `package.json` — Node.js against the `engines.node` range and pnpm against the `packageManager` pin — and reports the running PowerShell version in every mode. `-Doctor` fails (non-zero exit) on unmet prerequisites; initialization and `-Validate` warn and continue, preserving their structure-only contract. A pnpm version mismatch only warns because Corepack downloads the pinned release.
+- Root `bootstrap.ps1` now propagates the entry point's exit code (`exit $LASTEXITCODE`); previously the wrapper reported success (exit 0) even when validation, doctor, or initialization failed.
+- Platform detection no longer references `$IsWindows` directly (undefined in Windows PowerShell 5.1 under StrictMode); a `Test-IsWindows` helper in `scripts/internal/Common.ps1` is 5.1-safe.
+- `scripts/tests/Test-BootstrapSafety.ps1` gains regression coverage: wrapper exit-code propagation (healthy and failing), repository-root discovery from nested/file/non-repository paths, and prerequisite enforcement via version shims (Doctor passes in-range, fails above/below the Node.js range and on missing tools, warns on pnpm mismatch; Validate/initialization warn only).
+- Comment-based help added to the entry point and wrapper; `docs/governance/BOOTSTRAP.md` documents prerequisites and mode semantics. No structure configuration, validation strictness, or no-overwrite behaviour changed.
+
 ## 2026-12-01 — Mission 8.1 merged: CI stabilisation — FIRE smoke stale collection count fixed, all three browser smokes green (PR #508, main `5499134a` → `ee2e6a74`)
 
 - **PR #508 merged 2026-12-01 ~21:02 IST.** Merge commit `ee2e6a74` (two-parent merge). Final PR head `5f273aed` (4 workstream merges on `integration/m8.1-batch`, 7 files +420/−42). Per-workstream entries below describe each agent's work; this entry records only the merge and the integration-level evidence.
