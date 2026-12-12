@@ -16,6 +16,18 @@ import { validateLedgerImportTemplates } from './ledger-import-templates.js';
 import { validateLedgerPendingReviewQueue } from './ledger-pending-review.js';
 import { validateInvestmentCorporateActions } from './investment-corporate-actions.js';
 import { validateLedgerReconciliationHistory } from './ledger-reconciliation-history.js';
+import { validateAccountLinkCollection } from './account-linking.js';
+
+// Mission 9, workstream D: validate account links against the
+// family registry and investment ledger, and return the validated
+// collection for the backup payload.
+function validateAccountLinkCollectionWithReferences(accountLinks, familyRegistry, investmentLedger) {
+    validateAccountLinkCollection(accountLinks, {
+        familyAccountIds: new Set(familyRegistry.familyAccounts.map((account) => account.id)),
+        investmentAccountIds: new Set(investmentLedger.investmentAccounts.map((account) => account.id)),
+    });
+    return accountLinks;
+}
 
 export function validateBackupPayload(payload, expectedCurrency) {
     if (!payload || ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].includes(payload.schemaVersion) || !Array.isArray(payload.records)
@@ -84,14 +96,18 @@ export function validateBackupPayload(payload, expectedCurrency) {
     // workstream's first PR (C1 corporate actions, D1 links, E the three
     // ledger collections), each as an additive wiring reviewed by G.
     // C1 (Mission 9): corporate-action records are validated per record
-    // below; the other four collections remain array-only until their
-    // owning workstream lands its validator.
+    // below. D1 (Mission 9, workstream D): account links are validated
+    // per record, with references against the family registry and
+    // investment ledger validated above, so a backup carrying a
+    // dangling or duplicate link is rejected rather than restored.
+    // The other three v16 collections keep array-ness validation
+    // until E lands its validators.
     const corporateActions = payload.schemaVersion === 16
         ? validateInvestmentCorporateActions(payload)
         : null;
     const v16Collections = payload.schemaVersion === 16 ? {
         ...(corporateActions ?? {}),
-        accountLinks: payload.accountLinks,
+        accountLinks: validateAccountLinkCollectionWithReferences(payload.accountLinks, familyRegistry, investmentLedger),
         ledgerCorrectionProposals: payload.ledgerCorrectionProposals,
         ledgerReconciliationFindings: payload.ledgerReconciliationFindings,
         investmentLedgerImportOutcomes: payload.investmentLedgerImportOutcomes

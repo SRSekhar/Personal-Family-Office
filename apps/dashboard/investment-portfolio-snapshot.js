@@ -16,17 +16,18 @@
  *   it is resolved from an exposure classification whose
  *   `dimensionId` is `'asset-class'` with a single 100% allocation to
  *   a canonical asset class; without one the position is excluded.
- * - A position whose ledger account id has no matching family-registry
- *   account. The ledger and the registry are joined on that id; the
- *   adapter never invents the link. (Product gap: the family-setup
- *   form generates account ids, so a real user has no UI today to
- *   align a ledger account id with a family account id — a future
- *   increment should add an explicit link field.)
+ * - A position whose ledger account is not linked to a family
+ *   account (Mission 9, workstream D). The ledger and the registry
+ *   are joined only through an explicit `accountLinks` record, which
+ *   the user confirms in the Account linking view; id equality
+ *   between a ledger account and a family account is not a join.
+ *   A link whose account no longer exists fails the build rather
+ *   than being silently dropped or applied.
  * - A manual holding whose free-text asset class cannot be normalized
  *   to a canonical class.
  * - A cash account with no opening-balance event, a negative computed
  *   balance, a currency other than the snapshot currency, or an
- *   investment account that is not a family account.
+ *   investment account that is not linked to a family account.
  * - Any account, manual holding, liability or cash entry whose
  *   currency differs from the snapshot currency (no FX conversion).
  *
@@ -51,6 +52,10 @@ import {
     selectInvestmentExposureClassification,
     validateInvestmentExposureClassifications,
 } from './investment-exposure.js';
+import {
+    resolveAccountLinks,
+    validateAccountLinkCollection,
+} from './account-linking.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 
 /**
@@ -78,6 +83,10 @@ const PAISA_TOLERANCE = 1e-6;
  * @param {object} data.registry - family registry collections.
  * @param {object} data.cashLedger - investment cash ledger collections.
  * @param {Array} data.classifications - exposure classification documents.
+ * @param {Array} data.links - account-link records joining ledger
+ *   accounts to family accounts (`accountLinks`); a ledger account's
+ *   positions and cash enter the snapshot only through a `linked`
+ *   link. Omit or pass `[]` when no accounts are linked.
  * @param {object} taxonomy - injected taxonomy functions, so this module
  *   stays dependency-free and unit-testable:
  *   `assetClassForInvestmentType`, `parseAssetClass`,
@@ -148,6 +157,23 @@ export function buildPortfolioSnapshotInput(data, taxonomy, models) {
         throw new RangeError('Portfolio snapshot corporate actions must be an array.');
     }
     const asOfDay = asOf.toISOString().slice(0, 10);
+
+    // Account links: the explicit join between ledger accounts and
+    // family accounts (Mission 9, workstream D). A ledger account's
+    // positions and cash flow into the snapshot only through a
+    // `linked` link. Id equality between a ledger account and a family
+    // account is NOT a join: the two UIs generate ids independently,
+    // so a coincidence must not join them. Links are validated against
+    // the ledger and registry collections, so a link whose account no
+    // longer exists fails the build with a clear reason instead of
+    // being silently dropped or applied; the operator resolves it in
+    // the Account linking view.
+    const links = data.links ?? [];
+    validateAccountLinkCollection(links, {
+        familyAccountIds: new Set(registry.familyAccounts.map((account) => account.id)),
+        investmentAccountIds: new Set(ledger.investmentAccounts.map((account) => account.id)),
+    });
+    const { familyAccountIdByLedgerAccountId } = resolveAccountLinks(links);
 
     const excluded = [];
     const notes = [];
@@ -285,18 +311,37 @@ export function buildPortfolioSnapshotInput(data, taxonomy, models) {
             });
             continue;
         }
-        if (!includedAccountIds.has(position.accountId)) {
+        // The join: a ledger account's positions enter the snapshot
+        // only through a `linked` account link, and under the FAMILY
+        // account id — never the ledger account id. A ledger account
+        // whose id coincidentally equals a family account id but has
+        // no link is excluded: id equality is not a join.
+        const familyAccountId = familyAccountIdByLedgerAccountId.get(position.accountId);
+        if (familyAccountId === undefined) {
             excluded.push({
                 kind: 'position',
                 id: position.instrumentId,
                 label: position.instrumentName,
-                reason: `Ledger account ${position.accountId} has no matching family-registry account; the position cannot be classified by member or institution.`,
+                reason: `Ledger account ${position.accountId} is not linked to a family account; link it in Account linking to include its positions in the snapshot.`,
+            });
+            continue;
+        }
+        if (!includedAccountIds.has(familyAccountId)) {
+            excluded.push({
+                kind: 'position',
+                id: position.instrumentId,
+                label: position.instrumentName,
+                reason: `Ledger account ${position.accountId} is linked to family account ${familyAccountId}, which is not included in this snapshot (currency mismatch or unknown member); the position cannot be classified by member or institution.`,
             });
             continue;
         }
         includedInstrumentIds.add(position.instrumentId);
-        positions.push({
-            accountId: position.accountId,
+        // Two ledger accounts may link to one family account; their
+        // positions in the same instrument merge into one snapshot
+        // position, so the analytics build never sees a duplicate
+        // (accountId, instrumentId) pair and nothing is counted twice.
+        mergeSnapshotPosition(positions, {
+            accountId: familyAccountId,
             instrumentId: position.instrumentId,
             instrumentName: position.instrumentName,
             currency: snapshotCurrency,
@@ -350,7 +395,7 @@ export function buildPortfolioSnapshotInput(data, taxonomy, models) {
             valuationAsOf: position.valuationAsOf,
             valuationSource: position.valuationSource,
             valuationSourceType: position.valuationSourceType,
-        });
+        }, models);
     }
     const instruments = ledger.investmentInstruments
         .filter((instrument) => includedInstrumentIds.has(instrument.id))
@@ -451,9 +496,18 @@ export function buildPortfolioSnapshotInput(data, taxonomy, models) {
             );
             continue;
         }
-        if (!includedAccountIds.has(cashAccount.investmentAccountId)) {
+        // The join, as for positions: cash enters the snapshot only
+        // through a `linked` account link, under the FAMILY account id.
+        const familyAccountId = familyAccountIdByLedgerAccountId.get(cashAccount.investmentAccountId);
+        if (familyAccountId === undefined) {
             notes.push(
-                `Cash account ${cashAccount.name} is linked to investment account ${cashAccount.investmentAccountId}, which has no matching family-registry account, so it is not included in this snapshot.`,
+                `Cash account ${cashAccount.name} is linked to investment account ${cashAccount.investmentAccountId}, which is not linked to a family account; link it in Account linking to include its cash in the snapshot.`,
+            );
+            continue;
+        }
+        if (!includedAccountIds.has(familyAccountId)) {
+            notes.push(
+                `Cash account ${cashAccount.name} is linked to investment account ${cashAccount.investmentAccountId}, whose linked family account ${familyAccountId} is not included in this snapshot (currency mismatch or unknown member), so it is not included in this snapshot.`,
             );
             continue;
         }
@@ -464,7 +518,7 @@ export function buildPortfolioSnapshotInput(data, taxonomy, models) {
         );
         const hasOpening = movements.some((item) => item.type === 'OpeningBalance');
         if (!hasOpening) {
-            cash.push({ accountId: cashAccount.investmentAccountId, cashMinorUnits: null });
+            mergeSnapshotCash(cash, { accountId: familyAccountId, cashMinorUnits: null });
             notes.push(
                 `Cash account ${cashAccount.name} has no opening-balance event, so its balance is unavailable rather than estimated.`,
             );
@@ -489,14 +543,14 @@ export function buildPortfolioSnapshotInput(data, taxonomy, models) {
             balance += transaction.cashAmount.amount;
         }
         if (balance < 0) {
-            cash.push({ accountId: cashAccount.investmentAccountId, cashMinorUnits: null });
+            mergeSnapshotCash(cash, { accountId: familyAccountId, cashMinorUnits: null });
             notes.push(
                 `Cash account ${cashAccount.name} has a negative computed balance (₹${balance.toFixed(2)}), so its balance is unavailable rather than reported.`,
             );
             continue;
         }
-        cash.push({
-            accountId: cashAccount.investmentAccountId,
+        mergeSnapshotCash(cash, {
+            accountId: familyAccountId,
             cashMinorUnits: rupeesToPaise(balance, `cash balance of ${cashAccount.name}`),
         });
     }
@@ -517,12 +571,115 @@ export function buildPortfolioSnapshotInput(data, taxonomy, models) {
         cash,
         liabilities,
     };
+    // Manual-holding overlap: there is no deterministic key linking
+    // a manual holding to a ledger position (manual holdings carry no
+    // instrumentId), so the product cannot prove by key that the same
+    // economic holding is not recorded in both places. Manual holdings
+    // stay as entered (labelled user-entered), and the snapshot
+    // discloses every family account that has BOTH linked ledger
+    // positions AND manual holdings, so the operator verifies there
+    // is no duplication. Nothing is silently excluded.
+    const accountsWithManualHoldings = new Set(
+        manualHoldings
+            .map((holding) => holding.accountId)
+            .filter((accountId) => accountId !== undefined),
+    );
+    const overlapAccountIds = [...new Set(positions.map((position) => position.accountId))]
+        .filter((accountId) => accountsWithManualHoldings.has(accountId));
+    if (overlapAccountIds.length > 0) {
+        const overlapNames = overlapAccountIds.map((accountId) => {
+            const account = registry.familyAccounts.find((item) => item.id === accountId);
+            return account === undefined ? accountId : account.name;
+        });
+        notes.push(
+            `Family account(s) ${overlapNames.join(', ')} have both linked ledger positions and manual holdings; verify the same economic holding is not recorded in both places, because a manual holding cannot be matched to a ledger position by key.`,
+        );
+    }
     if (excluded.length > 0) {
         notes.push(
             'This snapshot covers only the included items listed above; excluded items are not part of any figure shown.',
         );
     }
     return { input, excluded, notes };
+}
+
+/**
+ * Merge a ledger position into the snapshot's positions. Two ledger
+ * accounts may link to one family account, so two positions in the
+ * same instrument under the same family account must become one:
+ * the analytics build rejects a duplicate (accountId, instrumentId)
+ * pair, and summing is what "nothing is counted twice" means — one
+ * position carrying the combined quantity, cost basis, gains, income,
+ * fees and taxes. Money amounts are major units (rupees) on both
+ * sides; the analytics build re-checks whole paise, so the sums are
+ * exact. A market value (or unrealized gain) is known only when
+ * every contributing position is valued: one unvalued side makes the
+ * merged value unknown rather than a partial sum. The market price
+ * comes from the most recently valued side; a null price never
+ * replaces a known one.
+ */
+export function mergeSnapshotPosition(positions, candidate, models) {
+    const existing = positions.find(
+        (position) => position.accountId === candidate.accountId
+            && position.instrumentId === candidate.instrumentId,
+    );
+    if (existing === undefined) {
+        positions.push(candidate);
+        return;
+    }
+    const sumMoney = (first, second) => new models.Money(first.amount + second.amount, first.currency);
+    existing.quantity += candidate.quantity;
+    existing.openLotCount += candidate.openLotCount;
+    existing.costBasis = sumMoney(existing.costBasis, candidate.costBasis);
+    existing.realizedGain = sumMoney(existing.realizedGain, candidate.realizedGain);
+    existing.dividendIncome = sumMoney(existing.dividendIncome, candidate.dividendIncome);
+    existing.interestIncome = sumMoney(existing.interestIncome, candidate.interestIncome);
+    existing.fees = sumMoney(existing.fees, candidate.fees);
+    existing.taxes = sumMoney(existing.taxes, candidate.taxes);
+    existing.marketValue = existing.marketValue === null || candidate.marketValue === null
+        ? null
+        : sumMoney(existing.marketValue, candidate.marketValue);
+    existing.unrealizedGain = existing.unrealizedGain === null || candidate.unrealizedGain === null
+        ? null
+        : sumMoney(existing.unrealizedGain, candidate.unrealizedGain);
+    const existingAsOf = existing.valuationAsOf === null || existing.valuationAsOf === undefined
+        ? null
+        : new Date(existing.valuationAsOf).getTime();
+    const candidateAsOf = candidate.valuationAsOf === null || candidate.valuationAsOf === undefined
+        ? null
+        : new Date(candidate.valuationAsOf).getTime();
+    const candidateNewer = candidateAsOf !== null
+        && (existingAsOf === null || candidateAsOf >= existingAsOf);
+    if (candidate.marketPrice !== null && (existing.marketPrice === null || candidateNewer)) {
+        existing.marketPrice = candidate.marketPrice;
+        existing.valuationAsOf = candidate.valuationAsOf;
+        existing.valuationSource = candidate.valuationSource;
+        existing.valuationSourceType = candidate.valuationSourceType;
+    } else if (existing.valuationAsOf === null && candidate.valuationAsOf !== null) {
+        existing.valuationAsOf = candidate.valuationAsOf;
+        existing.valuationSource = candidate.valuationSource;
+        existing.valuationSourceType = candidate.valuationSourceType;
+    }
+}
+
+/**
+ * Merge a cash entry into the snapshot's cash list. Two cash accounts
+ * may map to one family account; the analytics build rejects a
+ * duplicate cash entry per account, so their balances sum. A cash
+ * balance is unknown when any contributing cash account has no usable
+ * balance: a partial sum would understate cash.
+ */
+export function mergeSnapshotCash(cash, candidate) {
+    const existing = cash.find((entry) => entry.accountId === candidate.accountId);
+    if (existing === undefined) {
+        cash.push(candidate);
+        return;
+    }
+    if (existing.cashMinorUnits === null || candidate.cashMinorUnits === null) {
+        existing.cashMinorUnits = null;
+        return;
+    }
+    existing.cashMinorUnits += candidate.cashMinorUnits;
 }
 
 /**

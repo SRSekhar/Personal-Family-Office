@@ -754,7 +754,10 @@ describe('version 16 Mission 9 collections validation', () => {
         investmentExposureClassifications: [], investmentExposurePolicies: [],
         investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [],
         investmentStatementEvidence: [],
-        familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [],
+        familyMembers: [{ id: 'm1', name: 'Self', relationship: 'self' }],
+        familyInstitutions: [{ id: 'i1', name: 'Broker', kind: 'broker' }],
+        familyAccounts: [{ id: 'family-account-1', name: 'Brokerage', memberId: 'm1', institutionId: 'i1', type: 'Brokerage', currency: 'INR', ownershipBasis: 'actual', fractionalSharesAllowed: false }],
+        familyManualHoldings: [], familyLiabilities: [],
         ledgerImportTemplates: [], ledgerPendingReviewQueue: [], ledgerReconciliationHistory: [],
         investmentCorporateActions: [{
             id: 'ca-1', eventId: 'event-ca-1', instrumentId: 'instrument-1', type: 'split',
@@ -768,9 +771,9 @@ describe('version 16 Mission 9 collections validation', () => {
             ],
         }],
         accountLinks: [{
-            id: 'link-1', familyAccountId: 'family-account-1', ledgerAccountId: 'account-1',
-            currency: 'INR', status: 'active',
-            createdAt: '2026-12-06T00:00:00.000Z', updatedAt: '2026-12-06T00:00:00.000Z'
+            id: '11111111-1111-4111-8111-111111111111', familyAccountId: 'family-account-1', investmentAccountId: 'account-1',
+            linkedAt: '2026-12-06T00:00:00.000Z', linkedBy: 'Sekhar', status: 'linked',
+            history: [{ at: '2026-12-06T00:00:00.000Z', by: 'Sekhar', action: 'linked' }]
         }],
         ledgerCorrectionProposals: [{ id: 'proposal-1', scaffoldingPlaceholder: true }],
         ledgerReconciliationFindings: [{ id: 'finding-1', scaffoldingPlaceholder: true }],
@@ -796,6 +799,24 @@ describe('version 16 Mission 9 collections validation', () => {
             includesLedgerReconciliationFindings: true, ledgerReconciliationFindingCount: 1,
             includesInvestmentLedgerImportOutcomes: true, investmentLedgerImportOutcomeCount: 1
         });
+    });
+
+    it('rejects account links when the mirrored family registry is empty, and accepts them once mirrored', () => {
+        // The workspace payload validates link references against the
+        // mirrored family accounts. Links with an empty registry (the
+        // state before Family setup mirrors its server record) must
+        // fail closed; the same links pass once the registry carries
+        // the referenced family account.
+        const unmirrored = structuredClone(version16);
+        unmirrored.familyMembers = [];
+        unmirrored.familyInstitutions = [];
+        unmirrored.familyAccounts = [];
+        unmirrored.familyManualHoldings = [];
+        unmirrored.familyLiabilities = [];
+        expect(() => validateBackupPayload(unmirrored, 'INR'))
+            .toThrow('references unknown family account "family-account-1"');
+        const mirrored = structuredClone(version16);
+        expect(validateBackupPayload(mirrored, 'INR').accountLinks).toEqual(version16.accountLinks);
     });
 
     it('requires all five Mission 9 collections in a v16 backup', () => {

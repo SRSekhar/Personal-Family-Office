@@ -1033,12 +1033,15 @@ describe('SQLite workspace persistence schema v16', () => {
             // Mission 9 v16 scaffolding placeholders. The corporate-action
             // record is a real S2 stored record (split, factor 2,
             // caller-assumption evidence, confirmed) now that C1 wired
-            // the per-record validator; the link follows the S3 shape
-            // (one family account to one ledger account, INR). The three
-            // E-collection records are plain placeholders — E replaces
-            // them with real fixtures when it wires the per-record
-            // validators (a real findings entry needs a recomputed
-            // checksum, which must not be hand-constructed here).
+            // the per-record validator. The link is a real S3 record
+            // (D1 wired the per-record validator into the backup
+            // validator, so the placeholder shape — ledgerAccountId /
+            // status 'active' / createdAt+updatedAt — is rejected).
+            // The three E-collection records are plain placeholders — E
+            // replaces them with real fixtures when it wires the
+            // per-record validators (a real findings entry needs a
+            // recomputed checksum, which must not be hand-constructed
+            // here).
             investmentCorporateActions: [{
                 id: 'ca-1', eventId: 'event-ca-1', instrumentId: 'instrument-1', type: 'split',
                 effectiveAt: '2026-01-10T00:00:00.000Z', availableAt: '2026-01-09T00:00:00.000Z',
@@ -1051,9 +1054,9 @@ describe('SQLite workspace persistence schema v16', () => {
                 ],
             }],
             accountLinks: [{
-                id: 'link-1', familyAccountId: 'family-account-1', ledgerAccountId: 'account-1',
-                currency: 'INR', status: 'active',
-                createdAt: '2026-12-06T00:00:00.000Z', updatedAt: '2026-12-06T00:00:00.000Z'
+                id: '11111111-1111-4111-8111-111111111111', familyAccountId: 'family-account-1', investmentAccountId: 'account-1',
+                linkedAt: '2026-12-06T00:00:00.000Z', linkedBy: 'operator-1', status: 'linked',
+                history: [{ at: '2026-12-06T00:00:00.000Z', by: 'operator-1', action: 'linked' }]
             }],
             ledgerCorrectionProposals: [{ id: 'proposal-1', scaffoldingPlaceholder: true }],
             ledgerReconciliationFindings: [{ id: 'finding-1', scaffoldingPlaceholder: true }],

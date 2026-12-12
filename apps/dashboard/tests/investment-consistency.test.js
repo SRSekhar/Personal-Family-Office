@@ -503,6 +503,19 @@ describe('portfolio snapshot agrees with the canonical engine on corporate actio
             },
             cashLedger: { investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [] },
             classifications: [],
+            // Mission 9 (workstream D): the snapshot joins ledger accounts
+            // to family accounts only through an explicit link, never by
+            // id equality, so the fixture links ledger account a3 to the
+            // family account explicitly.
+            links: [{
+                id: '11111111-1111-4111-8111-111111111111',
+                familyAccountId: 'a3',
+                investmentAccountId: 'a3',
+                linkedAt: '2026-12-06T11:30:00.000Z',
+                linkedBy: 'Sekhar',
+                status: 'linked',
+                history: [{ at: '2026-12-06T11:30:00.000Z', by: 'Sekhar', action: 'linked' }],
+            }],
             ...(corporateActions === undefined ? {} : { corporateActions }),
         };
     }
