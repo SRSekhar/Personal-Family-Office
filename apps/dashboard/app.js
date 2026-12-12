@@ -16,6 +16,7 @@ import { validateInvestmentCorporateActions } from './investment-corporate-actio
 import { validateLedgerCorrectionProposalLogData } from './ledger-correction-proposals.js';
 import { validateLedgerReconciliationFindingsLogData } from './ledger-reconciliation-findings-log.js';
 import { validateAccountLinkCollection } from './account-linking.js';
+import { persistLedgerWorkspaceCollections, readLedgerWorkspaceCollections } from './ledger-workspace-collections.js';
 import { initializeInvestmentDrawdownCalendarWorkspace } from './investment-drawdown-calendar-workspace.js';
 import { initializeInvestmentDrawdownSnapshotWorkspace } from './investment-drawdown-snapshot-workspace.js';
 import { initializeInvestmentDrawdownReportWorkspace } from './investment-drawdown-report-workspace.js';
@@ -2122,20 +2123,10 @@ async function exportData() {
             payload.ledgerImportTemplates = [];
             payload.ledgerPendingReviewQueue = [];
             payload.ledgerReconciliationHistory = [];
-            // Mission 9 (S1): E's three v16 collections have no dashboard
-            // readers yet — E owns the correction-proposal / findings-log /
-            // outcome readers (the two logs live in localStorage as log
-            // objects, and their readers map them onto the v16 payload
-            // arrays). Until those land, the v16 export carries those
-            // collections empty so the backup contract is honoured and
-            // nothing is silently dropped. The corporate-action reader
-            // (C1) and the link reader (workstream D) landed, so
-            // investmentCorporateActions and accountLinks are read from
-            // localStorage below.
-            payload.investmentCorporateActions = [];
-            payload.ledgerCorrectionProposals = [];
-            payload.ledgerReconciliationFindings = [];
-            payload.investmentLedgerImportOutcomes = [];
+            // Mission 9, workstream E: preserve the two validated append-only
+            // log documents and every validated partial-import outcome in
+            // the v16 backup instead of silently exporting empty arrays.
+            Object.assign(payload, readLedgerWorkspaceCollections(localStorage));
             if (!investmentStatementEvidenceStorageHealthy) throw new Error('Investment statement evidence storage could not be validated.');
             Object.assign(payload, readLedgerImportTemplates());
             Object.assign(payload, readLedgerPendingReviewQueue());
@@ -2573,13 +2564,9 @@ async function buildDatabaseWorkspacePayload() {
         ...ledgerReconciliationHistory,
         ...investmentCorporateActions,
         ...accountLinks,
-        // Mission 9 (S1): E's three v16 collections have no dashboard
-        // readers yet (see exportData); the database save carries them
-        // empty until E wires its readers. Corporate actions (C1) and
-        // account links (workstream D) are read from localStorage above.
-        ledgerCorrectionProposals: [],
-        ledgerReconciliationFindings: [],
-        investmentLedgerImportOutcomes: []
+        // Mission 9, workstream E: persist the same validated log and
+        // import-outcome collections as JSON backup/restore.
+        ...readLedgerWorkspaceCollections(localStorage)
     };
     // Run the same backup validator used by file restore before sending anything to the server.
     validateBackupPayload(payload, CURRENCY);
@@ -3248,6 +3235,7 @@ function importData(file, options = {}) {
                     if (backup.includesLedgerReconciliationHistory) persistLedgerReconciliationHistory(backup);
                     if (backup.includesInvestmentCorporateActions) persistInvestmentCorporateActions(backup);
                     if (backup.includesAccountLinks) persistAccountLinks(backup);
+                    if (backup.schemaVersion === 16) persistLedgerWorkspaceCollections(localStorage, backup);
                 } catch (error) {
                     const restored = previousValues.map(([key, value]) => restoreStorageValue(key, value)).every(Boolean);
                     if (!restored) {
