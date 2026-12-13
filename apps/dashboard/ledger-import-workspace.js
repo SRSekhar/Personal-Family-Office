@@ -89,7 +89,14 @@ async function api(path, options = {}) {
     if (!response.ok) {
         throw new Error(result.error || `Ledger import request failed (HTTP ${response.status}).`);
     }
-    if (result.updatedAt !== undefined) lastKnownUpdatedAt = result.updatedAt;
+    if (result.updatedAt !== undefined) {
+        lastKnownUpdatedAt = result.updatedAt;
+        // Preview/commit/resume advance the SQLite workspace
+        // version; keep app.js's save concurrency token in sync.
+        window.dispatchEvent(new CustomEvent('pfo:database-updated', {
+            detail: { updatedAt: result.updatedAt },
+        }));
+    }
     return result;
 }
 

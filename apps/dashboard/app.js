@@ -3570,6 +3570,15 @@ function syncActiveNavigation() {
 document.querySelectorAll('.nav-item').forEach((item) => item.addEventListener('click', syncActiveNavigation));
 window.addEventListener('hashchange', syncActiveNavigation);
 window.addEventListener('pfo:cashflow-updated', () => { renderFinancialHealth(); scheduleDatabaseAutoSave(); });
+// Server-backed workspaces (ledger import sessions) advance the
+// SQLite workspace version outside saveWorkspaceToDatabase. They
+// announce the new version so the next workspace save does not
+// fail its optimistic-concurrency check against a stale timestamp.
+window.addEventListener('pfo:database-updated', (event) => {
+    if (typeof event.detail?.updatedAt === 'string') {
+        databaseLastKnownUpdatedAt = event.detail.updatedAt;
+    }
+});
 window.addEventListener('pfo:workspace-updated', () => {
     drawdownCalendarWorkspace?.render();
     drawdownSnapshotWorkspace?.render();
