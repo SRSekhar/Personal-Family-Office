@@ -123,17 +123,26 @@ export function readLedgerWorkspaceCollections(storage) {
     };
 }
 
-export function persistLedgerWorkspaceCollections(storage, backup) {
-    const correctionProposals = persistSingleLog(
-        storage,
-        LEDGER_CORRECTION_PROPOSALS_STORAGE_KEY,
+function validateSingleLogCollection(collection, label, validate) {
+    if (!Array.isArray(collection) || collection.length > 1) {
+        throw new Error(label + ' backup must contain zero or one append-only log document.');
+    }
+    if (collection.length === 1) validate(collection[0]);
+    return collection;
+}
+
+/**
+ * Validates the three v16 ledger workspace collections carried by a backup
+ * payload, per record, reusing the same validators as storage read/persist.
+ * Returns the validated collections for the backup payload.
+ */
+export function validateLedgerWorkspaceCollections(backup) {
+    const correctionProposals = validateSingleLogCollection(
         backup.ledgerCorrectionProposals,
         'Ledger correction proposals',
         validateLedgerCorrectionProposalLogData,
     );
-    const reconciliationFindings = persistSingleLog(
-        storage,
-        LEDGER_RECONCILIATION_FINDINGS_STORAGE_KEY,
+    const reconciliationFindings = validateSingleLogCollection(
         backup.ledgerReconciliationFindings,
         'Ledger reconciliation findings',
         validateLedgerReconciliationFindingsLogData,
@@ -141,6 +150,32 @@ export function persistLedgerWorkspaceCollections(storage, backup) {
     const importOutcomes = backup.investmentLedgerImportOutcomes;
     if (!Array.isArray(importOutcomes)) throw new Error('Investment ledger import outcomes backup must be an array.');
     importOutcomes.forEach(validateOutcomeReport);
+    return {
+        ledgerCorrectionProposals: correctionProposals,
+        ledgerReconciliationFindings: reconciliationFindings,
+        investmentLedgerImportOutcomes: importOutcomes,
+    };
+}
+
+export function persistLedgerWorkspaceCollections(storage, backup) {
+    // Validate every collection before writing any of them, so a malformed
+    // backup cannot partially replace the stored logs.
+    const validated = validateLedgerWorkspaceCollections(backup);
+    const correctionProposals = persistSingleLog(
+        storage,
+        LEDGER_CORRECTION_PROPOSALS_STORAGE_KEY,
+        validated.ledgerCorrectionProposals,
+        'Ledger correction proposals',
+        validateLedgerCorrectionProposalLogData,
+    );
+    const reconciliationFindings = persistSingleLog(
+        storage,
+        LEDGER_RECONCILIATION_FINDINGS_STORAGE_KEY,
+        validated.ledgerReconciliationFindings,
+        'Ledger reconciliation findings',
+        validateLedgerReconciliationFindingsLogData,
+    );
+    const importOutcomes = validated.investmentLedgerImportOutcomes;
     storage.setItem(INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY, JSON.stringify(importOutcomes));
     return {
         ledgerCorrectionProposals: correctionProposals,

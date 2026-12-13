@@ -954,3 +954,25 @@ describe('historical investment period comparison workspace', () => {
         expect(report).not.toMatch(/<script\b/i);
     });
 });
+
+describe('v16 ledger workspace collections restore wiring', () => {
+    it('persists the three ledger collections on restore gated on the validated includes flags', async () => {
+        // Regression (#526 restore defect): validateBackupPayload returns
+        // includes* flags, never schemaVersion, so gating restore on
+        // backup.schemaVersion silently skipped persisting these three
+        // collections while reporting success.
+        const app = await readDashboardFile('app.js');
+        expect(app).not.toContain('backup.schemaVersion === 16');
+        expect(app).toContain('backup.includesLedgerCorrectionProposals');
+        expect(app).toContain('persistLedgerWorkspaceCollections(localStorage, backup)');
+    });
+
+    it('shows the v16 collection counts in the restore preview', async () => {
+        const app = await readDashboardFile('app.js');
+        expect(app).toContain('preview.investmentCorporateActionCount');
+        expect(app).toContain('preview.accountLinkCount');
+        expect(app).toContain('preview.ledgerCorrectionProposalCount');
+        expect(app).toContain('preview.ledgerReconciliationFindingCount');
+        expect(app).toContain('preview.investmentLedgerImportOutcomeCount');
+    });
+});

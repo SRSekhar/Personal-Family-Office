@@ -1030,18 +1030,13 @@ describe('SQLite workspace persistence schema v16', () => {
                 status: 'reconciled', transactionCount: 5, findingCount: 0, mismatchCount: 0,
                 unmatchedCount: 0, ambiguousCount: 0, reportDigest: '0123456789abcdef'.repeat(4)
             }],
-            // Mission 9 v16 scaffolding placeholders. The corporate-action
-            // record is a real S2 stored record (split, factor 2,
-            // caller-assumption evidence, confirmed) now that C1 wired
-            // the per-record validator. The link is a real S3 record
-            // (D1 wired the per-record validator into the backup
-            // validator, so the placeholder shape — ledgerAccountId /
-            // status 'active' / createdAt+updatedAt — is rejected).
-            // The three E-collection records are plain placeholders — E
-            // replaces them with real fixtures when it wires the
-            // per-record validators (a real findings entry needs a
-            // recomputed checksum, which must not be hand-constructed
-            // here).
+            // Mission 9 v16 records. The corporate-action record is a
+            // real S2 stored record (split, factor 2, caller-assumption
+            // evidence, confirmed); the link is a real S3 record; the
+            // three ledger collections carry real append-only log /
+            // outcome-report records — all five are validated per record
+            // by validateBackupPayload, so placeholder shapes are
+            // rejected on the SQLite save path too.
             investmentCorporateActions: [{
                 id: 'ca-1', eventId: 'event-ca-1', instrumentId: 'instrument-1', type: 'split',
                 effectiveAt: '2026-01-10T00:00:00.000Z', availableAt: '2026-01-09T00:00:00.000Z',
@@ -1058,9 +1053,25 @@ describe('SQLite workspace persistence schema v16', () => {
                 linkedAt: '2026-12-06T00:00:00.000Z', linkedBy: 'operator-1', status: 'linked',
                 history: [{ at: '2026-12-06T00:00:00.000Z', by: 'operator-1', action: 'linked' }]
             }],
-            ledgerCorrectionProposals: [{ id: 'proposal-1', scaffoldingPlaceholder: true }],
-            ledgerReconciliationFindings: [{ id: 'finding-1', scaffoldingPlaceholder: true }],
-            investmentLedgerImportOutcomes: [{ id: 'outcome-1', scaffoldingPlaceholder: true }]
+            ledgerCorrectionProposals: [{
+                schemaVersion: 1, sourceName: 'PFO correction proposals',
+                createdAt: '2026-12-12T00:00:00.000Z', proposalCount: 0, proposedCount: 0,
+                approvedCount: 0, appliedCount: 0, rejectedCount: 0, withdrawnCount: 0,
+                proposals: []
+            }],
+            ledgerReconciliationFindings: [{
+                schemaVersion: 1, sourceName: 'PFO reconciliation findings',
+                createdAt: '2026-12-12T00:00:00.000Z', totalChecks: 0, reconciledChecks: 0,
+                checksWithFindings: 0, totalFindings: 0, totalMismatches: 0,
+                totalUnmatched: 0, totalAmbiguous: 0, entries: []
+            }],
+            investmentLedgerImportOutcomes: [{
+                schemaVersion: 1, format: 'json', sourceName: 'broker-statement.json',
+                parsedAt: '2026-12-12T00:00:00.000Z', committedAt: '2026-12-12T00:01:00.000Z',
+                candidateCount: 0, rows: [], committedCount: 0, committedWithReviewCount: 0,
+                skippedInvalidCount: 0, skippedDuplicateCount: 0, skippedSuspectedCount: 0,
+                alreadyCommittedCount: 0, sessionChecksum: 'a1b2c3d4'
+            }]
         });
         const expectedCounts = {
             records: 2, goals: 1, cashFlowEntries: 1, budgets: 1, historicalSnapshots: 1,

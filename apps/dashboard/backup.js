@@ -17,6 +17,7 @@ import { validateLedgerPendingReviewQueue } from './ledger-pending-review.js';
 import { validateInvestmentCorporateActions } from './investment-corporate-actions.js';
 import { validateLedgerReconciliationHistory } from './ledger-reconciliation-history.js';
 import { validateAccountLinkCollection } from './account-linking.js';
+import { validateLedgerWorkspaceCollections } from './ledger-workspace-collections.js';
 
 // Mission 9, workstream D: validate account links against the
 // family registry and investment ledger, and return the validated
@@ -91,26 +92,25 @@ export function validateBackupPayload(payload, expectedCurrency) {
     const ledgerTemplates = [15, 16].includes(payload.schemaVersion) ? validateLedgerImportTemplates(payload) : null;
     const ledgerPendingReview = [15, 16].includes(payload.schemaVersion) ? validateLedgerPendingReviewQueue(payload) : null;
     const ledgerReconciliationHistory = [15, 16].includes(payload.schemaVersion) ? validateLedgerReconciliationHistory(payload) : null;
-    // Mission 9 scaffolding (S1): the five v16 collections are validated for
-    // array-ness only here. The per-record validators land with the owning
-    // workstream's first PR (C1 corporate actions, D1 links, E the three
-    // ledger collections), each as an additive wiring reviewed by G.
-    // C1 (Mission 9): corporate-action records are validated per record
-    // below. D1 (Mission 9, workstream D): account links are validated
-    // per record, with references against the family registry and
-    // investment ledger validated above, so a backup carrying a
-    // dangling or duplicate link is rejected rather than restored.
-    // The other three v16 collections keep array-ness validation
-    // until E lands its validators.
+    // Mission 9 scaffolding (S1): the five v16 collections are validated
+    // per record below. C1 (Mission 9): corporate-action records are
+    // validated per record. D1 (Mission 9, workstream D): account links
+    // are validated per record, with references against the family
+    // registry and investment ledger validated above, so a backup
+    // carrying a dangling or duplicate link is rejected rather than
+    // restored. The three ledger collections are validated per record
+    // through the ledger-workspace-collections adapters (the same
+    // validators storage read/persist use), so malformed correction
+    // proposals, reconciliation findings, or import outcome reports are
+    // rejected on every path that validates a backup payload, including
+    // the SQLite workspace save.
     const corporateActions = payload.schemaVersion === 16
         ? validateInvestmentCorporateActions(payload)
         : null;
     const v16Collections = payload.schemaVersion === 16 ? {
         ...(corporateActions ?? {}),
         accountLinks: validateAccountLinkCollectionWithReferences(payload.accountLinks, familyRegistry, investmentLedger),
-        ledgerCorrectionProposals: payload.ledgerCorrectionProposals,
-        ledgerReconciliationFindings: payload.ledgerReconciliationFindings,
-        investmentLedgerImportOutcomes: payload.investmentLedgerImportOutcomes
+        ...validateLedgerWorkspaceCollections(payload)
     } : null;
     return {
         records, goals, cashFlowEntries, budgets, historicalSnapshots, ...(investmentLedger ?? {}), ...(cashLedger ?? {}), ...(allocationPolicies ?? {}), ...(concentrationPolicies ?? {}), ...(exposureClassifications ?? {}), ...(exposurePolicies ?? {}), ...(drawdownSnapshots ?? {}), ...(drawdownCalendars ?? {}), ...(statementEvidence ?? {}), ...(familyRegistry ?? {}), ...(ledgerTemplates ?? {}), ...(ledgerPendingReview ?? {}), ...(ledgerReconciliationHistory ?? {}), ...(v16Collections ?? {}),

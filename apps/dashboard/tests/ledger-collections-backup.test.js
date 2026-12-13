@@ -227,10 +227,10 @@ describe('summarizeValidatedBackup schema v15 ledger collections', () => {
     });
 });
 
-// Mission 9 v16 scaffolding (S1): the five new collections are validated
-// for array-ness only here. Per-record validators land with the owning
-// workstream's first PR (C1 corporate actions, D1 links, E the three ledger
-// collections), each as an additive wiring reviewed by G.
+// Mission 9 v16 collections (S1): all five are validated per record by
+// validateBackupPayload — corporate actions (C1), account links with
+// references (D1), and the three ledger collections through the
+// ledger-workspace-collections adapters.
 describe('validateBackupPayload schema v16 Mission 9 collections', () => {
     it('accepts a v16 backup with the five collections as arrays', () => {
         const validated = validateBackupPayload(v16Backup(), 'INR');
@@ -251,9 +251,25 @@ describe('validateBackupPayload schema v16 Mission 9 collections', () => {
             ...LINK_ACCOUNTS,
             investmentCorporateActions: [corporateAction()],
             accountLinks: [link()],
-            ledgerCorrectionProposals: [{ id: 'proposal-1' }],
-            ledgerReconciliationFindings: [{ id: 'finding-1' }],
-            investmentLedgerImportOutcomes: [{ id: 'outcome-1' }],
+            ledgerCorrectionProposals: [{
+                schemaVersion: 1, sourceName: 'PFO correction proposals',
+                createdAt: '2026-12-12T00:00:00.000Z', proposalCount: 0, proposedCount: 0,
+                approvedCount: 0, appliedCount: 0, rejectedCount: 0, withdrawnCount: 0,
+                proposals: []
+            }],
+            ledgerReconciliationFindings: [{
+                schemaVersion: 1, sourceName: 'PFO reconciliation findings',
+                createdAt: '2026-12-12T00:00:00.000Z', totalChecks: 0, reconciledChecks: 0,
+                checksWithFindings: 0, totalFindings: 0, totalMismatches: 0,
+                totalUnmatched: 0, totalAmbiguous: 0, entries: []
+            }],
+            investmentLedgerImportOutcomes: [{
+                schemaVersion: 1, format: 'json', sourceName: 'broker-statement.json',
+                parsedAt: '2026-12-12T00:00:00.000Z', committedAt: '2026-12-12T00:01:00.000Z',
+                candidateCount: 0, rows: [], committedCount: 0, committedWithReviewCount: 0,
+                skippedInvalidCount: 0, skippedDuplicateCount: 0, skippedSuspectedCount: 0,
+                alreadyCommittedCount: 0, sessionChecksum: 'a1b2c3d4'
+            }],
         }), 'INR');
         expect(validated.investmentCorporateActions).toHaveLength(1);
         expect(validated.accountLinks).toHaveLength(1);

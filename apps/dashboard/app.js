@@ -3127,6 +3127,16 @@ function importData(file, options = {}) {
             else previewLines.push('Ledger pending-review queue: not included in this backup; existing queue is preserved.');
             if (preview.includesLedgerReconciliationHistory) previewLines.push('Ledger reconciliation history entries: ' + preview.ledgerReconciliationHistoryEntryCount);
             else previewLines.push('Ledger reconciliation history: not included in this backup; existing history is preserved.');
+            if (preview.includesInvestmentCorporateActions) previewLines.push('Investment corporate actions: ' + preview.investmentCorporateActionCount);
+            else previewLines.push('Investment corporate actions: not included in this backup; existing actions are preserved.');
+            if (preview.includesAccountLinks) previewLines.push('Account links: ' + preview.accountLinkCount);
+            else previewLines.push('Account links: not included in this backup; existing links are preserved.');
+            if (preview.includesLedgerCorrectionProposals) previewLines.push('Ledger correction proposal logs: ' + preview.ledgerCorrectionProposalCount);
+            else previewLines.push('Ledger correction proposals: not included in this backup; existing proposals are preserved.');
+            if (preview.includesLedgerReconciliationFindings) previewLines.push('Ledger reconciliation findings logs: ' + preview.ledgerReconciliationFindingCount);
+            else previewLines.push('Ledger reconciliation findings: not included in this backup; existing findings are preserved.');
+            if (preview.includesInvestmentLedgerImportOutcomes) previewLines.push('Investment ledger import outcome reports: ' + preview.investmentLedgerImportOutcomeCount);
+            else previewLines.push('Investment ledger import outcomes: not included in this backup; existing outcomes are preserved.');
             if (preview.includesHistoricalSnapshots) previewLines.push('Historical snapshots: ' + preview.historicalSnapshotCount);
             else previewLines.push('Historical snapshots: not included (existing history will be preserved)');
             if (preview.includesCashFlow) {
@@ -3235,7 +3245,7 @@ function importData(file, options = {}) {
                     if (backup.includesLedgerReconciliationHistory) persistLedgerReconciliationHistory(backup);
                     if (backup.includesInvestmentCorporateActions) persistInvestmentCorporateActions(backup);
                     if (backup.includesAccountLinks) persistAccountLinks(backup);
-                    if (backup.schemaVersion === 16) persistLedgerWorkspaceCollections(localStorage, backup);
+                    if (backup.includesLedgerCorrectionProposals && backup.includesLedgerReconciliationFindings && backup.includesInvestmentLedgerImportOutcomes) persistLedgerWorkspaceCollections(localStorage, backup);
                 } catch (error) {
                     const restored = previousValues.map(([key, value]) => restoreStorageValue(key, value)).every(Boolean);
                     if (!restored) {

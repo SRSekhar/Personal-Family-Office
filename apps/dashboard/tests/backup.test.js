@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { summarizeValidatedBackup, validateBackupPayload } from '../backup.js';
+import { persistLedgerWorkspaceCollections, readLedgerWorkspaceCollections } from '../ledger-workspace-collections.js';
 
 const validRecords = [
     { name: 'Savings', category: 'Cash & deposits', type: 'asset', value: 1250 },
@@ -738,10 +739,10 @@ describe('version 15 ledger backup collections validation', () => {
 
 // Mission 9 v16 scaffolding (S1): the five new collections were validated
 // for array-ness only here. Per-record validators land with the owning
-// workstream's first PR — C1 wired the corporate-action validator, so the
-// fixture below is a real S2 record; D1 (links) and E (the three ledger
-// collections) follow the same pattern, each as an additive wiring
-// reviewed by G.
+// workstream's first PR — C1 wired the corporate-action validator, D1
+// (links) followed, and the three ledger collections are validated per
+// record through the ledger-workspace-collections adapters, so the
+// fixture below carries real log/report records for all five.
 describe('version 16 Mission 9 collections validation', () => {
     const version16 = {
         schemaVersion: 16, currency: 'INR', records: validRecords, goals: [validGoal],
@@ -775,9 +776,25 @@ describe('version 16 Mission 9 collections validation', () => {
             linkedAt: '2026-12-06T00:00:00.000Z', linkedBy: 'Sekhar', status: 'linked',
             history: [{ at: '2026-12-06T00:00:00.000Z', by: 'Sekhar', action: 'linked' }]
         }],
-        ledgerCorrectionProposals: [{ id: 'proposal-1', scaffoldingPlaceholder: true }],
-        ledgerReconciliationFindings: [{ id: 'finding-1', scaffoldingPlaceholder: true }],
-        investmentLedgerImportOutcomes: [{ id: 'outcome-1', scaffoldingPlaceholder: true }]
+        ledgerCorrectionProposals: [{
+            schemaVersion: 1, sourceName: 'PFO correction proposals',
+            createdAt: '2026-12-12T00:00:00.000Z', proposalCount: 0, proposedCount: 0,
+            approvedCount: 0, appliedCount: 0, rejectedCount: 0, withdrawnCount: 0,
+            proposals: []
+        }],
+        ledgerReconciliationFindings: [{
+            schemaVersion: 1, sourceName: 'PFO reconciliation findings',
+            createdAt: '2026-12-12T00:00:00.000Z', totalChecks: 0, reconciledChecks: 0,
+            checksWithFindings: 0, totalFindings: 0, totalMismatches: 0,
+            totalUnmatched: 0, totalAmbiguous: 0, entries: []
+        }],
+        investmentLedgerImportOutcomes: [{
+            schemaVersion: 1, format: 'json', sourceName: 'broker-statement.json',
+            parsedAt: '2026-12-12T00:00:00.000Z', committedAt: '2026-12-12T00:01:00.000Z',
+            candidateCount: 0, rows: [], committedCount: 0, committedWithReviewCount: 0,
+            skippedInvalidCount: 0, skippedDuplicateCount: 0, skippedSuspectedCount: 0,
+            alreadyCommittedCount: 0, sessionChecksum: 'a1b2c3d4'
+        }]
     };
 
     it('validates and previews the five Mission 9 collections in schema v16', () => {
@@ -848,5 +865,51 @@ describe('version 16 Mission 9 collections validation', () => {
         expect(validated).not.toHaveProperty('ledgerReconciliationFindings');
         expect(validated).not.toHaveProperty('investmentLedgerImportOutcomes');
         expect(validated.includesLedgerImportTemplates).toBe(true);
+    });
+
+    it('round-trips the three ledger collections from a validated backup into storage on restore', () => {
+        // Regression (#526 restore defect): the validated backup must carry
+        // the three collections in a form the restore persister accepts, so
+        // export -> validate -> restore preserves every record.
+        const validated = validateBackupPayload(structuredClone(version16), 'INR');
+        const values = new Map();
+        const storage = {
+            getItem(key) { return values.has(key) ? values.get(key) : null; },
+            setItem(key, value) { values.set(key, String(value)); },
+            removeItem(key) { values.delete(key); }
+        };
+        persistLedgerWorkspaceCollections(storage, validated);
+        expect(readLedgerWorkspaceCollections(storage)).toEqual({
+            ledgerCorrectionProposals: version16.ledgerCorrectionProposals,
+            ledgerReconciliationFindings: version16.ledgerReconciliationFindings,
+            investmentLedgerImportOutcomes: version16.investmentLedgerImportOutcomes
+        });
+    });
+
+    it('rejects malformed records in the three ledger collections instead of passing them through', () => {
+        const malformedProposals = structuredClone(version16);
+        malformedProposals.ledgerCorrectionProposals = [{ id: 'proposal-1', scaffoldingPlaceholder: true }];
+        expect(() => validateBackupPayload(malformedProposals, 'INR')).toThrow();
+
+        const malformedFindings = structuredClone(version16);
+        malformedFindings.ledgerReconciliationFindings = [{ id: 'finding-1', scaffoldingPlaceholder: true }];
+        expect(() => validateBackupPayload(malformedFindings, 'INR')).toThrow();
+
+        const malformedOutcomes = structuredClone(version16);
+        malformedOutcomes.investmentLedgerImportOutcomes = [{ id: 'outcome-1', scaffoldingPlaceholder: true }];
+        expect(() => validateBackupPayload(malformedOutcomes, 'INR')).toThrow();
+
+        const badChecksum = structuredClone(version16);
+        badChecksum.investmentLedgerImportOutcomes[0].sessionChecksum = 'BAD';
+        expect(() => validateBackupPayload(badChecksum, 'INR')).toThrow(/sessionChecksum/);
+    });
+
+    it('rejects multiple append-only log documents in the ledger collections', () => {
+        const duplicated = structuredClone(version16);
+        duplicated.ledgerCorrectionProposals = [
+            version16.ledgerCorrectionProposals[0],
+            version16.ledgerCorrectionProposals[0]
+        ];
+        expect(() => validateBackupPayload(duplicated, 'INR')).toThrow(/zero or one/);
     });
 });
