@@ -41,6 +41,13 @@
  *      and its correction, a refused 3-for-1 split, and an unmodelled
  *      rights event are exercised against the seeded ledger, and the
  *      ledger is verified unchanged afterwards.
+ *   5F. Ledger import (Mission 9, sequence 2b) — a canonical CSV
+ *      with two valid rows, an invalid row and a duplicate of a
+ *      committed transaction is previewed as a persisted session,
+ *      one valid row is approved and partially committed, the page
+ *      reloads, the session is found resumable in import history,
+ *      and resume commits the remaining row without duplicating
+ *      the first.
  *   6. FIRE planner — readiness is calculated from typed assumptions.
  *   7. Reports — a standalone report downloads with no scripts.
  *   8. Audit & backup — a verified workspace backup is created, a
@@ -93,9 +100,9 @@ const NAV_TARGETS = [
     '#growth-projection', '#cagr-calculator', '#tax-estimator', '#research',
     '#backtesting-datasets', '#backtesting-runs', '#paper-portfolio',
     '#investment-statement-reconciliation', '#ledger-reconciliation-findings-log',
-    '#ledger-correction-proposals', '#ledger-import-templates', '#ledger-pending-review',
+    '#ledger-correction-proposals', '#ledger-import-templates', '#ledger-import', '#ledger-pending-review',
     '#ledger-reconciliation-history', '#investment-corporate-actions', '#investment-portfolio-snapshot', '#account-connections',
-    '#import-management', '#reports', '#audit-backup', '#settings',
+    '#account-linking', '#import-management', '#reports', '#audit-backup', '#settings',
 ];
 
 // Synthetic ledger fixtures, seeded in step 2B from the family
@@ -1046,6 +1053,89 @@ try {
     await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-summary')?.textContent.includes('5 evidence record(s)'));
     assert.match(await page.locator('#investment-corporate-actions-summary').innerText(), /5 evidence record\(s\): 0 pending · 4 valid · 0 ambiguous · 1 invalid/);
     assertNoPageErrors(pageErrors, 'corporate actions');
+
+    // 5F. Ledger import workspace (Mission 9, sequence 2b): preview
+    // a canonical CSV as a persisted session, partially commit one
+    // approved row, reload, find the session resumable in history,
+    // and resume the remaining row without duplicating the first.
+    // The invalid row and the duplicate of committed e2e-tx-3 are
+    // never committable. Workspace mode resets on reload, so the
+    // private-workspace guard runs again (step 2C pattern).
+    // The import server classifies duplicates against the saved
+    // SQLite ledger, so the seeded mirror ledger must be saved
+    // first — previewing against an unsaved ledger fails closed.
+    await page.locator('#database-save-button').click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('Complete private workspace saved'));
+    await page.goto(baseUrl + '#ledger-import', { waitUntil: 'load' });
+    if (await page.locator('#switch-private-button').isVisible()) {
+        await page.locator('#switch-private-button').click();
+        await page.waitForFunction(
+            () => globalThis.document.querySelector('#workspace-label')?.textContent === 'PRIVATE WORKSPACE',
+        );
+    }
+    const importCsv = [
+        'id,accountId,instrumentId,type,date,recordedAt,cashAccountId,cashAccountLinkedAt,quantity,unitPricePaise,cashAmountPaise,currency,externalReference,notes',
+        `e2e-import-tx-1,${savingsId},e2e-instrument-equity,Purchase,2026-11-20T00:00:00.000Z,2026-11-20T00:00:00.000Z,,,1,210000,-210000,INR,SYN-IMPORT-1,Synthetic import row`,
+        `e2e-import-tx-2,${savingsId},e2e-instrument-equity,Purchase,2026-11-21T00:00:00.000Z,2026-11-21T00:00:00.000Z,,,2,210000,-420000,INR,SYN-IMPORT-2,Synthetic import row`,
+        `e2e-import-tx-bad,${savingsId},e2e-instrument-equity,Purchase,2026-11-22T00:00:00.000Z,2026-11-22T00:00:00.000Z,,,not-a-quantity,210000,-210000,INR,SYN-IMPORT-BAD,Synthetic invalid row`,
+        `e2e-tx-3,${savingsId},e2e-instrument-equity,Purchase,2026-11-15T00:00:00.000Z,2026-11-15T00:00:00.000Z,,,5,210000,-1050000,INR,SYN-REF-3,Duplicate of committed transaction`,
+    ].join('\n') + '\n';
+    await page.locator('#ledger-import-operator').fill('E2E Operator');
+    await page.locator('#ledger-import-file').setInputFiles({
+        name: 'e2e-ledger-import.csv',
+        mimeType: 'text/csv',
+        buffer: Buffer.from(importCsv, 'utf8'),
+    });
+    await page.waitForFunction(
+        () => globalThis.document.querySelector('#ledger-import-status')?.textContent.includes('identified as csv'),
+    );
+    await page.locator('#ledger-import-preview-form button[type="submit"]').click();
+    await page.waitForFunction(
+        () => globalThis.document.querySelector('#ledger-import-detail-summary')?.textContent.includes('e2e-ledger-import.csv'),
+    );
+    const importSummary = await page.locator('#ledger-import-detail-summary').innerText();
+    assert.match(importSummary, /4 row\(s\): 2 valid · 1 invalid · 1 duplicate/,
+        'preview must classify valid, invalid and duplicate rows: ' + importSummary);
+    const importRowsText = await page.locator('#ledger-import-rows').innerText();
+    assert.match(importRowsText, /Duplicate already in ledger/,
+        'the duplicate of a committed transaction must be named as such');
+    assert.match(importRowsText, /Invalid/, 'the invalid row must be inspectable with its state');
+    // Approve only the first valid row; the second stays for resume.
+    await page.locator('.ledger-import-approve[data-row-index="1"]').uncheck();
+    await page.locator('#ledger-import-commit').click();
+    await page.waitForFunction(
+        () => globalThis.document.querySelector('#ledger-import-status')?.textContent.includes('1 committed'),
+    );
+    assert.match(await page.locator('#ledger-import-outcome-lines').innerText(), /Committed: 1/);
+    assert.match(await page.locator('#ledger-import-outcome-lines').innerText(), /Skipped not approved: 1/);
+    // Reload: the session must be found resumable in import history.
+    await page.reload({ waitUntil: 'load' });
+    await page.goto(baseUrl + '#ledger-import', { waitUntil: 'load' });
+    if (await page.locator('#switch-private-button').isVisible()) {
+        await page.locator('#switch-private-button').click();
+        await page.waitForFunction(
+            () => globalThis.document.querySelector('#workspace-label')?.textContent === 'PRIVATE WORKSPACE',
+        );
+    }
+    await page.waitForFunction(
+        () => globalThis.document.querySelector('#ledger-import-history-rows')?.textContent.includes('e2e-ledger-import.csv'),
+    );
+    assert.match(await page.locator('#ledger-import-history-rows').innerText(), /partially-committed/);
+    assert.match(await page.locator('#ledger-import-history-rows').innerText(), /Yes — 1 row\(s\) remaining/);
+    await page.locator('[data-ledger-import-inspect]').first().click();
+    await page.waitForFunction(
+        () => globalThis.document.querySelector('#ledger-import-detail-summary')?.textContent.includes('partially-committed'),
+    );
+    await page.locator('#ledger-import-operator').fill('E2E Operator');
+    await page.locator('#ledger-import-resume').click();
+    await page.waitForFunction(
+        () => globalThis.document.querySelector('#ledger-import-status')?.textContent.includes('Resume complete'),
+    );
+    const resumeOutcome = await page.locator('#ledger-import-outcome-lines').innerText();
+    assert.match(resumeOutcome, /Committed: 1/, 'resume commits the remaining row');
+    assert.match(resumeOutcome, /Already committed: 1/, 'resume never duplicates the first row');
+    assert.match(await page.locator('#ledger-import-detail-summary').innerText(), /completed/);
+    assertNoPageErrors(pageErrors, 'ledger import');
 
     // 6. FIRE planner from typed assumptions.
     await page.goto(baseUrl + '#fire-planner', { waitUntil: 'load' });
