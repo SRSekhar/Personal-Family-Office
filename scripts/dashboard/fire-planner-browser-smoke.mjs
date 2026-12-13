@@ -3532,11 +3532,9 @@ try {
     // collection totals come from its collectionCounts object
     // (scripts/dashboard/workspace-database.mjs, createOnlineBackup), so the
     // expectation follows the server instead of a hardcoded number. The
-    // literal 34 below is the tripwire: it must match the collection list
-    // in validateWorkspacePayload (33 required collections plus the
-    // optional investmentLedgerImportSessions collection, which the
-    // dashboard payload always carries), so adding or dropping a
-    // schema-v16 collection fails loudly here instead of drifting silently.
+    // literal 28 below is the tripwire: it must match the collection list
+    // in validateWorkspacePayload, so adding or dropping a schema-v16
+    // collection fails loudly here instead of drifting silently.
     const onlineBackupResponsePromise = page.waitForResponse((response) => response.url().includes('/api/v1/database/backup') && response.request().method() === 'POST');
     await page.locator('#database-online-backup-button').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#database-integrity-result')?.textContent.includes('Verified SQLite backup created'));
@@ -3549,8 +3547,8 @@ try {
         'the dashboard should report the verified online SQLite backup filename');
     assert.match(onlineBackupStatus, new RegExp(`${expectedBackupRecordCount} records across ${expectedBackupCollectionCount} collections`, 'i'),
         'the online backup UI should report the record and collection totals from the verified backup response');
-    assert.equal(expectedBackupCollectionCount, 34,
-        'the verified online backup must cover all 34 schema-v16 workspace collections (33 required plus optional investmentLedgerImportSessions; see collectionCounts in scripts/dashboard/workspace-database.mjs and the required list in validateWorkspacePayload)');
+    assert.equal(expectedBackupCollectionCount, 35,
+        'the verified online backup must cover all 35 schema-v16 workspace collections (33 required plus optional investmentLedgerImportSessions and ledgerReconciliationRuns; see collectionCounts in scripts/dashboard/workspace-database.mjs and the required list in validateWorkspacePayload)');
     assert.match(onlineBackupStatus, /\.backups/i,
         'the online backup UI should report the private backup directory');
     process.stdout.write('PASS: dashboard creates and verifies a native online SQLite backup file.\\n');

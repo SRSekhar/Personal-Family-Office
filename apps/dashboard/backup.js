@@ -132,7 +132,8 @@ export function validateBackupPayload(payload, expectedCurrency) {
         // Import sessions joined the v16 payload after the first v16
         // backups: the flag reflects presence in the payload, so an
         // older backup preserves existing sessions instead of wiping them.
-        ...(v16Collections && v16Collections.investmentLedgerImportSessions !== undefined ? { includesInvestmentLedgerImportSessions: true } : {})
+        ...(v16Collections && v16Collections.investmentLedgerImportSessions !== undefined ? { includesInvestmentLedgerImportSessions: true } : {}),
+        ...(v16Collections && v16Collections.ledgerReconciliationRuns !== undefined ? { includesLedgerReconciliationRuns: true } : {})
     };
 }
 
@@ -210,6 +211,9 @@ export function summarizeValidatedBackup(backup) {
         } : {}),
         ...(backup.includesInvestmentLedgerImportSessions === true ? { includesInvestmentLedgerImportSessions: true,
             investmentLedgerImportSessionCount: backup.investmentLedgerImportSessions.length
+        } : {}),
+        ...(backup.includesLedgerReconciliationRuns === true ? { includesLedgerReconciliationRuns: true,
+            ledgerReconciliationRunCount: backup.ledgerReconciliationRuns.length
         } : {}),
         ...(backup.includesInvestmentLedger === true ? {
             includesInvestmentLedger: true, investmentAccountCount: backup.investmentAccounts.length,

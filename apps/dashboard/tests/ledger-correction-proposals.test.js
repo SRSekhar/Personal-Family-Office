@@ -295,3 +295,37 @@ describe('ledgerCorrectionProposalsToCsv', () => {
         expect(() => validateLedgerCorrectionProposalLogData(empty)).not.toThrow();
     });
 });
+
+describe('provider-sync source and basis binding (Mission 9, sequence 3)', () => {
+    it('accepts a provider-sync-reconciliation proposal like the canonical model', () => {
+        const data = log([
+            proposal({
+                sourceKind: 'provider-sync-reconciliation',
+                sourceReference: 'missing-from-ledger:stmt:account-1:DIV-1@provider-1',
+            }),
+        ]);
+        expect(() => validateLedgerCorrectionProposalLogData(data)).not.toThrow();
+        expect(
+            parseLedgerCorrectionProposalLogJson(serializeLedgerCorrectionProposalLogData(data)),
+        ).toEqual(data);
+    });
+
+    it('validates basis fields as a pair and refuses basis rewrites on extend', () => {
+        const flagged = proposal({
+            action: 'flag-for-review',
+            candidate: undefined,
+            basisTransactionId: 'tx-1',
+            basisFingerprint: 'fingerprint-1',
+        });
+        delete flagged.candidate;
+        expect(() => validateLedgerCorrectionProposalData(flagged)).not.toThrow();
+        expect(() =>
+            validateLedgerCorrectionProposalData({ ...flagged, basisFingerprint: undefined }),
+        ).toThrow('must be provided together');
+        const stored = log([flagged]);
+        const rewritten = log([{ ...flagged, basisFingerprint: 'fingerprint-2' }]);
+        expect(() => extendLedgerCorrectionProposalLog(stored, rewritten)).toThrow(
+            'rewrites stored proposal "proposal-1" field "basisFingerprint"',
+        );
+    });
+});

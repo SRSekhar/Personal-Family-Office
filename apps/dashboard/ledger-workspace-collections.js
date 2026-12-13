@@ -5,6 +5,7 @@ export const LEDGER_CORRECTION_PROPOSALS_STORAGE_KEY = 'pfo-ledger-' + 'correcti
 export const LEDGER_RECONCILIATION_FINDINGS_STORAGE_KEY = 'pfo-os.ledger-reconciliation-findings-log.v1';
 export const INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY = 'pfo-os.investment-ledger-import-outcomes.v1';
 export const INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY = 'pfo-os.investment-ledger-import-sessions.v1';
+export const LEDGER_RECONCILIATION_RUNS_STORAGE_KEY = 'pfo-os.ledger-reconciliation-runs.v1';
 
 const ROW_OUTCOMES = [
     'committed',
@@ -228,6 +229,124 @@ function validateImportSessionCollection(collection) {
     return collection;
 }
 
+const RECONCILIATION_RUN_ROW_STATUSES = [
+    'matched', 'unmatched-statement', 'unmatched-ledger', 'mismatch',
+    'quantity-mismatch', 'ambiguous', 'duplicate-statement',
+];
+const RECONCILIATION_RUN_KEYS = [
+    'schemaVersion', 'runId', 'statementId', 'kind', 'accountId', 'currency',
+    'sourceName', 'statementReference', 'periodStart', 'periodEnd',
+    'statementAsOf', 'recordedAtCutoff', 'generatedAt', 'checkedBy',
+    'status', 'counts', 'rows', 'reportDigest',
+];
+const RECONCILIATION_RUN_ROW_KEYS = [
+    'sourceRowId', 'transactionId', 'instrumentId', 'status', 'reason',
+    'differences', 'candidateTransactionIds', 'expectedPaise', 'actualPaise',
+    'expectedQuantity', 'actualQuantity', 'expectedUnitPricePaise',
+    'actualUnitPricePaise', 'statementQuantity', 'ledgerQuantity', 'difference',
+];
+
+function validateReconciliationRun(value) {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+        throw new Error('Ledger reconciliation run must be an object.');
+    }
+    for (const key of Object.keys(value)) {
+        if (!RECONCILIATION_RUN_KEYS.includes(key)) {
+            throw new Error('Ledger reconciliation run has unknown field "' + key + '".');
+        }
+    }
+    if (value.schemaVersion !== 1) throw new Error('Unsupported ledger reconciliation run schema version.');
+    for (const key of ['runId', 'statementId', 'accountId', 'currency', 'sourceName', 'checkedBy']) {
+        if (typeof value[key] !== 'string' || value[key].trim() === '') {
+            throw new Error('Ledger reconciliation run requires a non-empty ' + key + '.');
+        }
+    }
+    if (!['transactions', 'holdings'].includes(value.kind)) {
+        throw new Error('Ledger reconciliation run kind must be transactions or holdings.');
+    }
+    const canonicalTimestamp = (timestamp, label) => {
+        if (typeof timestamp !== 'string' || !Number.isFinite(Date.parse(timestamp)) || new Date(timestamp).toISOString() !== timestamp) {
+            throw new Error(label + ' must be a canonical ISO-8601 UTC timestamp.');
+        }
+    };
+    for (const key of ['statementAsOf', 'recordedAtCutoff', 'generatedAt']) {
+        canonicalTimestamp(value[key], 'Ledger reconciliation run ' + key);
+    }
+    for (const key of ['periodStart', 'periodEnd']) {
+        if (value[key] !== undefined) canonicalTimestamp(value[key], 'Ledger reconciliation run ' + key);
+    }
+    if (value.statementReference !== undefined
+        && (typeof value.statementReference !== 'string' || value.statementReference.trim() === '')) {
+        throw new Error('Ledger reconciliation run statementReference must be non-empty when present.');
+    }
+    if (typeof value.reportDigest !== 'string' || !/^[0-9a-f]{64}$/.test(value.reportDigest)) {
+        throw new Error('Ledger reconciliation run reportDigest must be a lowercase 64-hex SHA-256 hash.');
+    }
+    if (!Array.isArray(value.rows)) throw new Error('Ledger reconciliation run rows must be an array.');
+    const counts = { matched: 0, unmatchedStatement: 0, unmatchedLedger: 0, mismatched: 0, ambiguous: 0, duplicates: 0 };
+    for (const row of value.rows) {
+        if (row === null || typeof row !== 'object' || Array.isArray(row)) {
+            throw new Error('Ledger reconciliation run row must be an object.');
+        }
+        for (const key of Object.keys(row)) {
+            if (!RECONCILIATION_RUN_ROW_KEYS.includes(key)) {
+                throw new Error('Ledger reconciliation run row has unknown field "' + key + '".');
+            }
+        }
+        if (!RECONCILIATION_RUN_ROW_STATUSES.includes(row.status)) {
+            throw new Error('Ledger reconciliation run row status is unsupported.');
+        }
+        for (const key of ['expectedPaise', 'actualPaise', 'expectedUnitPricePaise', 'actualUnitPricePaise']) {
+            if (row[key] !== undefined && row[key] !== null && !Number.isSafeInteger(row[key])) {
+                throw new Error('Ledger reconciliation run row ' + key + ' must be integer paise or null.');
+            }
+        }
+        if (row.differences !== undefined
+            && (!Array.isArray(row.differences) || row.differences.some((item) => typeof item !== 'string'))) {
+            throw new Error('Ledger reconciliation run row differences must be an array of strings.');
+        }
+        if (row.candidateTransactionIds !== undefined
+            && (!Array.isArray(row.candidateTransactionIds)
+                || row.candidateTransactionIds.some((item) => typeof item !== 'string' || item.trim() === ''))) {
+            throw new Error('Ledger reconciliation run row candidateTransactionIds must be non-empty strings.');
+        }
+        if (row.status === 'matched') counts.matched += 1;
+        else if (row.status === 'unmatched-statement') counts.unmatchedStatement += 1;
+        else if (row.status === 'unmatched-ledger') counts.unmatchedLedger += 1;
+        else if (row.status === 'mismatch' || row.status === 'quantity-mismatch') counts.mismatched += 1;
+        else if (row.status === 'ambiguous') counts.ambiguous += 1;
+        else counts.duplicates += 1;
+    }
+    if (value.counts === null || typeof value.counts !== 'object' || Array.isArray(value.counts)) {
+        throw new Error('Ledger reconciliation run counts must be an object.');
+    }
+    for (const [key, expected] of Object.entries(counts)) {
+        if (value.counts[key] !== expected) {
+            throw new Error('Ledger reconciliation run counts.' + key + ' does not match its rows.');
+        }
+    }
+    const expectedStatus = value.rows.every((row) => row.status === 'matched') ? 'reconciled'
+        : value.rows.some((row) => row.status === 'mismatch' || row.status === 'quantity-mismatch') ? 'difference'
+        : 'incomplete';
+    if (value.status !== expectedStatus) {
+        throw new Error('Ledger reconciliation run status does not match its rows.');
+    }
+    return value;
+}
+
+function validateReconciliationRunCollection(collection) {
+    if (!Array.isArray(collection)) throw new Error('Ledger reconciliation runs backup must be an array.');
+    const seen = new Set();
+    for (const run of collection) {
+        validateReconciliationRun(run);
+        if (seen.has(run.runId)) {
+            throw new Error('Ledger reconciliation run collection contains duplicate run "' + run.runId + '".');
+        }
+        seen.add(run.runId);
+    }
+    return collection;
+}
+
 function readSingleLog(storage, key, label, validate) {
     const log = parseStoredJson(storage, key, label);
     if (log === null) return [];
@@ -267,11 +386,14 @@ export function readLedgerWorkspaceCollections(storage) {
     importOutcomes.forEach(validateOutcomeReport);
     const rawSessions = parseStoredJson(storage, INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY, 'Investment ledger import sessions');
     const importSessions = rawSessions === null ? [] : validateImportSessionCollection(rawSessions);
+    const rawRuns = parseStoredJson(storage, LEDGER_RECONCILIATION_RUNS_STORAGE_KEY, 'Ledger reconciliation runs');
+    const reconciliationRuns = rawRuns === null ? [] : validateReconciliationRunCollection(rawRuns);
     return {
         ledgerCorrectionProposals: correctionProposals,
         ledgerReconciliationFindings: reconciliationFindings,
         investmentLedgerImportOutcomes: importOutcomes,
         investmentLedgerImportSessions: importSessions,
+        ledgerReconciliationRuns: reconciliationRuns,
     };
 }
 
@@ -308,11 +430,17 @@ export function validateLedgerWorkspaceCollections(backup) {
     const importSessions = backup.investmentLedgerImportSessions === undefined
         ? undefined
         : validateImportSessionCollection(backup.investmentLedgerImportSessions);
+    // Reconciliation runs joined the v16 payload the same way: absent
+    // in older backups (preserved on restore), validated when present.
+    const reconciliationRuns = backup.ledgerReconciliationRuns === undefined
+        ? undefined
+        : validateReconciliationRunCollection(backup.ledgerReconciliationRuns);
     return {
         ledgerCorrectionProposals: correctionProposals,
         ledgerReconciliationFindings: reconciliationFindings,
         investmentLedgerImportOutcomes: importOutcomes,
         ...(importSessions === undefined ? {} : { investmentLedgerImportSessions: importSessions }),
+        ...(reconciliationRuns === undefined ? {} : { ledgerReconciliationRuns: reconciliationRuns }),
     };
 }
 
@@ -340,10 +468,15 @@ export function persistLedgerWorkspaceCollections(storage, backup) {
     if (importSessions !== undefined) {
         storage.setItem(INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY, JSON.stringify(importSessions));
     }
+    const reconciliationRuns = validated.ledgerReconciliationRuns;
+    if (reconciliationRuns !== undefined) {
+        storage.setItem(LEDGER_RECONCILIATION_RUNS_STORAGE_KEY, JSON.stringify(reconciliationRuns));
+    }
     return {
         ledgerCorrectionProposals: correctionProposals,
         ledgerReconciliationFindings: reconciliationFindings,
         investmentLedgerImportOutcomes: importOutcomes,
         ...(importSessions === undefined ? {} : { investmentLedgerImportSessions: importSessions }),
+        ...(reconciliationRuns === undefined ? {} : { ledgerReconciliationRuns: reconciliationRuns }),
     };
 }

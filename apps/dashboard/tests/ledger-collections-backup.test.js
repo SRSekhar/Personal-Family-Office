@@ -516,3 +516,58 @@ describe('validateBackupPayload import sessions (optional v16 collection)', () =
         }), 'INR')).toThrow();
     });
 });
+
+describe('validateBackupPayload reconciliation runs (optional v16 collection)', () => {
+    function reconciliationRun(overrides = {}) {
+        return {
+            schemaVersion: 1,
+            runId: 'recon-run-1',
+            statementId: 'statement-1',
+            kind: 'transactions',
+            accountId: 'account-1',
+            currency: 'INR',
+            sourceName: 'Synthetic broker statement',
+            statementAsOf: '2026-01-31T00:00:00.000Z',
+            recordedAtCutoff: '2026-02-01T00:00:00.000Z',
+            generatedAt: '2026-02-01T01:00:00.000Z',
+            checkedBy: 'operator',
+            status: 'reconciled',
+            counts: {
+                matched: 1, unmatchedStatement: 0, unmatchedLedger: 0,
+                mismatched: 0, ambiguous: 0, duplicates: 0,
+            },
+            rows: [{
+                sourceRowId: 'row-1', transactionId: 'tx-1', status: 'matched',
+                expectedPaise: -20000, actualPaise: -20000,
+            }],
+            reportDigest: 'b'.repeat(64),
+            ...overrides,
+        };
+    }
+
+    it('round-trips runs and reports the count', () => {
+        const validated = validateBackupPayload(v16Backup({
+            ledgerReconciliationRuns: [reconciliationRun()],
+        }), 'INR');
+        expect(validated.includesLedgerReconciliationRuns).toBe(true);
+        expect(validated.ledgerReconciliationRuns).toHaveLength(1);
+        const summary = summarizeValidatedBackup(validated);
+        expect(summary.includesLedgerReconciliationRuns).toBe(true);
+        expect(summary.ledgerReconciliationRunCount).toBe(1);
+    });
+
+    it('keeps older v16 backups without runs valid and unflagged', () => {
+        const validated = validateBackupPayload(v16Backup(), 'INR');
+        expect(validated.includesLedgerReconciliationRuns).toBeUndefined();
+        expect(validated.ledgerReconciliationRuns).toBeUndefined();
+    });
+
+    it('refuses malformed runs instead of dropping them', () => {
+        expect(() => validateBackupPayload(v16Backup({
+            ledgerReconciliationRuns: [reconciliationRun({ status: 'incomplete' })],
+        }), 'INR')).toThrow();
+        expect(() => validateBackupPayload(v16Backup({
+            ledgerReconciliationRuns: [reconciliationRun(), reconciliationRun()],
+        }), 'INR')).toThrow();
+    });
+});

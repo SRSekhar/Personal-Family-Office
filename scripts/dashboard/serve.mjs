@@ -26,6 +26,13 @@ import {
     resumeImportSession,
     transitionPendingReviewItem,
     updateLedgerTemplate,
+    applyCorrectionProposal,
+    generateCorrectionProposal,
+    getReconciliationState,
+    importCorrectionProposalLog,
+    listCorrectionProposals,
+    runStatementReconciliation,
+    transitionCorrectionProposal,
 } from './ledger-persistence.mjs';
 import { BACKTEST_RUN_BODY_LIMIT_BYTES, buildBacktestRunInput } from './backtesting-run.mjs';
 import {
@@ -791,7 +798,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     try {
                         const stored = database.getWorkspace();
                         if (stored && body.expectedUpdatedAt === stored.updatedAt) {
-                            for (const key of ['ledgerImportTemplates', 'ledgerPendingReviewQueue', 'ledgerReconciliationHistory', 'investmentLedgerImportSessions']) {
+                            for (const key of ['ledgerImportTemplates', 'ledgerPendingReviewQueue', 'ledgerReconciliationHistory', 'investmentLedgerImportSessions', 'ledgerCorrectionProposals', 'ledgerReconciliationFindings', 'ledgerReconciliationRuns']) {
                                 if ((body.payload[key] === undefined || (Array.isArray(body.payload[key]) && body.payload[key].length === 0))
                                     && Array.isArray(stored.payload[key]) && stored.payload[key].length > 0) {
                                     body.payload[key] = stored.payload[key];
@@ -1154,6 +1161,127 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                         sendJson(response, 200, saved);
                     } catch (error) {
                         ledgerError(error, 'The ledger import session could not be committed to SQLite. The previous database snapshot was preserved.');
+                    }
+                    return;
+                }
+
+                if (request.method === 'GET' && pathname === '/api/v1/ledger/reconciliation') {
+                    try {
+                        sendJson(response, 200, await getReconciliationState(database));
+                    } catch (error) {
+                        ledgerError(error, 'The saved reconciliation runs and correction proposals could not be read. No database data was changed.');
+                    }
+                    return;
+                }
+                if (request.method === 'POST' && pathname === '/api/v1/ledger/reconciliation/run') {
+                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                        sendJson(response, 415, { error: 'Content-Type must be application/json.' });
+                        return;
+                    }
+                    try {
+                        const body = await readJsonRequest(request);
+                        if (!validExpectedUpdatedAt(body) || typeof body.statementId !== 'string' || typeof body.checkedBy !== 'string') {
+                            sendJson(response, 400, { error: 'Request must include the statement id, who checked it, and the last-read database timestamp (or null when no snapshot exists).' });
+                            return;
+                        }
+                        const { expectedUpdatedAt, ...runBody } = body;
+                        const saved = await runStatementReconciliation(database, runBody, expectedUpdatedAt);
+                        audit.record(AUDIT_EVENTS.LEDGER_RECONCILIATION_RUN, { runId: saved.run.runId, statementId: saved.run.statementId, status: saved.run.status, created: saved.created, matchedCount: saved.run.counts.matched, findingCount: saved.run.rows.length - saved.run.counts.matched, updatedAt: saved.updatedAt }, requestId);
+                        sendJson(response, 200, saved);
+                    } catch (error) {
+                        ledgerError(error, 'The statement reconciliation could not be saved to SQLite. The previous database snapshot was preserved.');
+                    }
+                    return;
+                }
+                const reconciliationProposal = pathname.match(/^\/api\/v1\/ledger\/reconciliation\/runs\/([^/]+)\/proposals$/);
+                if (request.method === 'POST' && reconciliationProposal) {
+                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                        sendJson(response, 415, { error: 'Content-Type must be application/json.' });
+                        return;
+                    }
+                    try {
+                        const body = await readJsonRequest(request);
+                        if (!validExpectedUpdatedAt(body) || typeof body.createdBy !== 'string') {
+                            sendJson(response, 400, { error: 'Request must include who generated the proposal, the finding row identity, and the last-read database timestamp (or null when no snapshot exists).' });
+                            return;
+                        }
+                        const { expectedUpdatedAt, ...proposalBody } = body;
+                        const runId = decodeURIComponent(reconciliationProposal[1]);
+                        const saved = await generateCorrectionProposal(database, runId, proposalBody, expectedUpdatedAt);
+                        audit.record(AUDIT_EVENTS.LEDGER_CORRECTION_PROPOSAL_GENERATE, { runId, proposalId: saved.proposal.proposalId, action: saved.proposal.action, status: saved.proposal.status, created: saved.created, updatedAt: saved.updatedAt }, requestId);
+                        sendJson(response, 200, saved);
+                    } catch (error) {
+                        ledgerError(error, 'The correction proposal could not be saved to SQLite. The previous database snapshot was preserved.');
+                    }
+                    return;
+                }
+                if (request.method === 'GET' && pathname === '/api/v1/ledger/correction-proposals') {
+                    try {
+                        sendJson(response, 200, await listCorrectionProposals(database));
+                    } catch (error) {
+                        ledgerError(error, 'The saved correction proposals could not be read. No database data was changed.');
+                    }
+                    return;
+                }
+                if (request.method === 'POST' && pathname === '/api/v1/ledger/correction-proposals/import') {
+                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                        sendJson(response, 415, { error: 'Content-Type must be application/json.' });
+                        return;
+                    }
+                    try {
+                        const body = await readJsonRequest(request);
+                        if (!validExpectedUpdatedAt(body) || !Object.hasOwn(body, 'log')) {
+                            sendJson(response, 400, { error: 'Request must include a correction proposal log and the last-read database timestamp (or null when no snapshot exists).' });
+                            return;
+                        }
+                        const saved = await importCorrectionProposalLog(database, { log: body.log }, body.expectedUpdatedAt);
+                        audit.record(AUDIT_EVENTS.LEDGER_CORRECTION_PROPOSAL_IMPORT, { addedCount: saved.added, proposalCount: saved.proposals.length, updatedAt: saved.updatedAt }, requestId);
+                        sendJson(response, 200, saved);
+                    } catch (error) {
+                        ledgerError(error, 'The correction proposal log could not be saved to SQLite. The previous database snapshot was preserved.');
+                    }
+                    return;
+                }
+                const correctionProposalTransition = pathname.match(/^\/api\/v1\/ledger\/correction-proposals\/([^/]+)\/(approve|reject|withdraw)$/);
+                if (request.method === 'POST' && correctionProposalTransition) {
+                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                        sendJson(response, 415, { error: 'Content-Type must be application/json.' });
+                        return;
+                    }
+                    try {
+                        const body = await readJsonRequest(request);
+                        if (!validExpectedUpdatedAt(body) || typeof body.by !== 'string') {
+                            sendJson(response, 400, { error: 'Request must include the reviewer and the last-read database timestamp (or null when no snapshot exists).' });
+                            return;
+                        }
+                        const proposalId = decodeURIComponent(correctionProposalTransition[1]);
+                        const saved = await transitionCorrectionProposal(database, proposalId, correctionProposalTransition[2], { by: body.by, note: body.note }, body.expectedUpdatedAt);
+                        audit.record(AUDIT_EVENTS.LEDGER_CORRECTION_PROPOSAL_TRANSITION, { proposalId, action: correctionProposalTransition[2], status: saved.proposal.status, updatedAt: saved.updatedAt }, requestId);
+                        sendJson(response, 200, saved);
+                    } catch (error) {
+                        ledgerError(error, 'The correction proposal could not be updated in SQLite. The previous database snapshot was preserved.');
+                    }
+                    return;
+                }
+                const correctionProposalApply = pathname.match(/^\/api\/v1\/ledger\/correction-proposals\/([^/]+)\/apply$/);
+                if (request.method === 'POST' && correctionProposalApply) {
+                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                        sendJson(response, 415, { error: 'Content-Type must be application/json.' });
+                        return;
+                    }
+                    try {
+                        const body = await readJsonRequest(request);
+                        if (!validExpectedUpdatedAt(body) || typeof body.appliedBy !== 'string') {
+                            sendJson(response, 400, { error: 'Request must include who applied the proposal and the last-read database timestamp (or null when no snapshot exists).' });
+                            return;
+                        }
+                        const { expectedUpdatedAt, ...options } = body;
+                        const proposalId = decodeURIComponent(correctionProposalApply[1]);
+                        const saved = await applyCorrectionProposal(database, proposalId, options, expectedUpdatedAt);
+                        audit.record(AUDIT_EVENTS.LEDGER_CORRECTION_PROPOSAL_APPLY, { proposalId, appliedTransactionId: saved.appliedTransactionId, status: saved.proposal.status, updatedAt: saved.updatedAt }, requestId);
+                        sendJson(response, 200, saved);
+                    } catch (error) {
+                        ledgerError(error, 'The correction proposal could not be applied to SQLite. The previous database snapshot was preserved.');
                     }
                     return;
                 }

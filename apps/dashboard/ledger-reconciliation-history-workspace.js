@@ -42,6 +42,7 @@ const HISTORY_KEY = 'pfo-os.ledger-reconciliation-history.v1';
 const EVIDENCE_KEY = 'pfo-os.investment-statement-evidence.v1';
 const $ = (selector) => document.querySelector(selector);
 let latestRun = null;
+let latestRunIds = [];
 
 function privateWorkspace() {
     return $('#workspace-label')?.textContent.includes('PRIVATE') === true;
@@ -158,7 +159,7 @@ function renderLatestRun() {
     const statementCount = latestRun.reports.length;
     panel.textContent =
         `Latest run: ${statementCount} statement(s) · ${latestRun.summary.reconciled} reconciled · ${latestRun.summary.differences} with differences · ${latestRun.summary.incomplete} incomplete · cutoff ${latestRun.recordedAtCutoff.slice(0, 10)}. ` +
-        'Recording it adds one entry per statement; a statement already recorded is refused as a duplicate.';
+        'Server-persisted runs are already recorded in this history; recording again adds nothing for them. A statement already recorded is refused as a duplicate.';
     button.disabled = !privateWorkspace();
 }
 
@@ -168,7 +169,13 @@ async function recordLatestRun() {
     const entries = readStoredEntries();
     let recorded = 0;
     let skipped = 0;
-    for (const statement of latestRun.reports) {
+    for (const [index, statement] of latestRun.reports.entries()) {
+        // Sequence 3: the server already appended a history entry
+        // (entryId = runId) for each persisted run; never duplicate it.
+        if (latestRunIds[index] && entries.some((existing) => existing.entryId === latestRunIds[index])) {
+            skipped += 1;
+            continue;
+        }
         const single = {
             recordedAtCutoff: latestRun.recordedAtCutoff,
             reports: [statement],
@@ -263,6 +270,7 @@ function initialize() {
     if (!panel) return;
     window.addEventListener('pfo:reconciliation-run-completed', (event) => {
         latestRun = event.detail?.report ?? null;
+        latestRunIds = Array.isArray(event.detail?.runIds) ? event.detail.runIds : [];
         renderLatestRun();
     });
     $('#ledger-reconciliation-history-record-latest-run').addEventListener(

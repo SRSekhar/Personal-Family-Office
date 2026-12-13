@@ -87,6 +87,7 @@ describe('v16 ledger workspace collection adapters', () => {
             ledgerReconciliationFindings: [findings],
             investmentLedgerImportOutcomes: outcomes,
             investmentLedgerImportSessions: [],
+            ledgerReconciliationRuns: [],
         });
     });
 
@@ -112,6 +113,7 @@ describe('v16 ledger workspace collection adapters', () => {
             ledgerReconciliationFindings: [findings],
             investmentLedgerImportOutcomes: outcomes,
             investmentLedgerImportSessions: [],
+            ledgerReconciliationRuns: [],
         });
     });
 
@@ -159,5 +161,82 @@ describe('v16 ledger workspace collection adapters', () => {
             ledgerReconciliationFindings: [],
             investmentLedgerImportOutcomes: [],
         })).toThrow(/zero or one/);
+    });
+});
+
+describe('ledger reconciliation runs collection (Mission 9, sequence 3)', () => {
+    function reconciliationRun(overrides = {}) {
+        return {
+            schemaVersion: 1,
+            runId: 'recon-run-1',
+            statementId: 'statement-1',
+            kind: 'transactions',
+            accountId: 'account-1',
+            currency: 'INR',
+            sourceName: 'Synthetic broker statement',
+            periodStart: '2026-01-01T00:00:00.000Z',
+            periodEnd: '2026-01-31T00:00:00.000Z',
+            statementAsOf: '2026-01-31T00:00:00.000Z',
+            recordedAtCutoff: '2026-02-01T00:00:00.000Z',
+            generatedAt: '2026-02-01T01:00:00.000Z',
+            checkedBy: 'operator',
+            status: 'incomplete',
+            counts: {
+                matched: 1, unmatchedStatement: 1, unmatchedLedger: 0,
+                mismatched: 0, ambiguous: 0, duplicates: 0,
+            },
+            rows: [
+                {
+                    sourceRowId: 'row-1', transactionId: 'tx-1', status: 'matched',
+                    expectedPaise: -20000, actualPaise: -20000,
+                },
+                {
+                    sourceRowId: 'row-2', status: 'unmatched-statement',
+                    expectedPaise: 25000, reason: 'No ledger transaction matches.',
+                },
+            ],
+            reportDigest: 'a'.repeat(64),
+            ...overrides,
+        };
+    }
+
+    it('round-trips persisted runs through backup restore', () => {
+        const backup = {
+            schemaVersion: 16,
+            ledgerCorrectionProposals: [],
+            ledgerReconciliationFindings: [],
+            investmentLedgerImportOutcomes: [],
+            ledgerReconciliationRuns: [reconciliationRun()],
+        };
+        const restored = memoryStorage();
+        persistLedgerWorkspaceCollections(restored, backup);
+        expect(readLedgerWorkspaceCollections(restored).ledgerReconciliationRuns)
+            .toEqual([reconciliationRun()]);
+    });
+
+    it('refuses malformed runs instead of dropping them', () => {
+        const base = {
+            schemaVersion: 16,
+            ledgerCorrectionProposals: [],
+            ledgerReconciliationFindings: [],
+            investmentLedgerImportOutcomes: [],
+        };
+        expect(() => persistLedgerWorkspaceCollections(memoryStorage(), {
+            ...base,
+            ledgerReconciliationRuns: [reconciliationRun({
+                counts: {
+                    matched: 99, unmatchedStatement: 1, unmatchedLedger: 0,
+                    mismatched: 0, ambiguous: 0, duplicates: 0,
+                },
+            })],
+        })).toThrow(/counts\.matched/);
+        expect(() => persistLedgerWorkspaceCollections(memoryStorage(), {
+            ...base,
+            ledgerReconciliationRuns: [reconciliationRun(), reconciliationRun()],
+        })).toThrow(/duplicate run/);
+        expect(() => persistLedgerWorkspaceCollections(memoryStorage(), {
+            ...base,
+            ledgerReconciliationRuns: 'not-an-array',
+        })).toThrow();
     });
 });

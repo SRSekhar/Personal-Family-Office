@@ -30,7 +30,7 @@
  * A log that drops a stored proposal or rewrites one is refused.
  */
 
-const SOURCE_KINDS = ['reconciliation-finding', 'statement-comparison', 'import-outcome'];
+const SOURCE_KINDS = ['reconciliation-finding', 'statement-comparison', 'import-outcome', 'provider-sync-reconciliation'];
 const ACTIONS = ['add-transaction', 'flag-for-review'];
 const STATUSES = ['proposed', 'approved', 'rejected', 'applied', 'withdrawn'];
 const AUDIT_ACTIONS = ['created', 'approved', 'rejected', 'applied', 'withdrawn'];
@@ -58,6 +58,8 @@ const PROPOSAL_KEYS = [
     'status',
     'reason',
     'candidate',
+    'basisTransactionId',
+    'basisFingerprint',
     'appliedTransactionId',
     'appliedAt',
     'history',
@@ -296,6 +298,15 @@ export function validateLedgerCorrectionProposalData(value) {
         throw new Error('Correction proposal status is not supported.');
     }
     requireNonEmptyString(value.reason, 'Correction proposal reason');
+    if ((value.basisTransactionId === undefined) !== (value.basisFingerprint === undefined)) {
+        throw new Error(
+            'Correction proposal basisTransactionId and basisFingerprint must be provided together.',
+        );
+    }
+    if (value.basisTransactionId !== undefined) {
+        requireNonEmptyString(value.basisTransactionId, 'Correction proposal basisTransactionId');
+        requireNonEmptyString(value.basisFingerprint, 'Correction proposal basisFingerprint');
+    }
     if (value.action === 'add-transaction') {
         if (value.candidate === undefined) {
             throw new Error(
@@ -463,6 +474,8 @@ export function extendLedgerCorrectionProposalLog(stored, next) {
             'sourceReference',
             'action',
             'reason',
+            'basisTransactionId',
+            'basisFingerprint',
         ]) {
             if (imported[key] !== storedProposal[key]) {
                 throw new Error(

@@ -4,7 +4,12 @@ import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 const CURRENCIES = new Set(['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'JPY', 'AUD', 'CAD', 'CHF']);
 const TRANSACTION_TYPES = new Set(['Purchase', 'Sale', 'Dividend', 'Interest', 'Fee', 'Tax']);
 const EPSILON = 1e-8;
-const MONEY_TOLERANCE = 0.01;
+// Money is integer minor units (paise for INR): statement amounts
+// must be exact to the paise, never sub-paise float approximations.
+function minorUnits(amount) { return Math.round(amount * 100); }
+function isWholeMinorUnits(amount) {
+    return Number.isFinite(amount) && Math.abs(amount * 100 - minorUnits(amount)) <= 1e-6;
+}
 
 function text(value, label) {
     if (typeof value !== 'string' || value.trim() === '') throw new Error(label + ' must be a non-empty string.');
@@ -28,6 +33,9 @@ function money(value, label) {
     if (!value || typeof value !== 'object' || !Number.isFinite(value.amount)
         || typeof value.currency !== 'string' || !CURRENCIES.has(value.currency)) {
         throw new Error(label + ' must contain a finite amount and supported currency.');
+    }
+    if (!isWholeMinorUnits(value.amount)) {
+        throw new Error(label + ' must be exact to the minor unit (integer paise); sub-paise amounts are refused.');
     }
     return { amount: value.amount, currency: value.currency };
 }
@@ -54,7 +62,8 @@ function normalizeTransactionRow(row, statement, instrumentById, index) {
         unitPrice = money(row.unitPrice, label + ' unitPrice');
         if (unitPrice.currency !== statement.currency || unitPrice.amount <= 0
             || !Number.isFinite(quantity * unitPrice.amount)
-            || Math.abs(Math.abs(cashAmount.amount) - quantity * unitPrice.amount) > MONEY_TOLERANCE) {
+            || Math.abs(minorUnits(cashAmount.amount)) !== Math.round(quantity * minorUnits(unitPrice.amount))
+            || Math.abs(quantity * minorUnits(unitPrice.amount) - Math.round(quantity * minorUnits(unitPrice.amount))) > 1e-6) {
             throw new Error(label + ' trade cash amount must reconcile to quantity multiplied by unit price.');
         }
         if ((row.type === 'Purchase' && cashAmount.amount >= 0) || (row.type === 'Sale' && cashAmount.amount <= 0)) {
@@ -132,14 +141,16 @@ function transactionDetailsMatch(row, transaction) {
     const typeMatches = row.type === transaction.type;
     const dateMatches = row.effectiveAt === transaction.date;
     const amountMatches = row.cashAmount.currency === transaction.cashAmount.currency
-        && Math.abs(row.cashAmount.amount - transaction.cashAmount.amount) <= MONEY_TOLERANCE;
+        && isWholeMinorUnits(transaction.cashAmount.amount)
+        && minorUnits(row.cashAmount.amount) === minorUnits(transaction.cashAmount.amount);
     const quantityMatches = row.quantity === undefined
         ? transaction.quantity === undefined
         : Number.isFinite(transaction.quantity) && Math.abs(row.quantity - transaction.quantity) <= EPSILON;
     const unitPriceMatches = row.unitPrice === undefined
         ? transaction.unitPrice === undefined
         : Number.isFinite(transaction.unitPrice?.amount) && row.unitPrice.currency === transaction.unitPrice.currency
-            && Math.abs(row.unitPrice.amount - transaction.unitPrice.amount) <= MONEY_TOLERANCE;
+            && isWholeMinorUnits(transaction.unitPrice.amount)
+            && minorUnits(row.unitPrice.amount) === minorUnits(transaction.unitPrice.amount);
     return { instrumentMatches, typeMatches, dateMatches, amountMatches, quantityMatches, unitPriceMatches,
         matches: instrumentMatches && typeMatches && dateMatches && amountMatches && quantityMatches && unitPriceMatches };
 }
@@ -155,7 +166,7 @@ function transactionCandidates(row, statement, transactions, recordedAtCutoff) {
 
 /** Reconcile one evidence document without changing, creating or deleting ledger transactions. */
 export function reconcileInvestmentStatement({ statement, investmentAccounts, investmentInstruments, investmentTransactions,
-    investmentValuations, recordedAtCutoff = new Date().toISOString() }) {
+    investmentValuations, corporateActions, recordedAtCutoff = new Date().toISOString() }) {
     timestamp(recordedAtCutoff, 'Reconciliation recorded-at cutoff');
     const ledger = validateInvestmentLedgerCollections({ investmentAccounts, investmentInstruments, investmentTransactions, investmentValuations });
     const validated = validateInvestmentStatementEvidence({
@@ -167,31 +178,51 @@ export function reconcileInvestmentStatement({ statement, investmentAccounts, in
     }
     if (validated.kind === 'transactions') {
         const matchedLedgerIds = new Set();
+        const ambiguousLedgerIds = new Set();
         const seenReferences = new Set();
         const rows = validated.rows.map((row) => {
+            const expected = { expectedPaise: minorUnits(row.cashAmount.amount),
+                ...(row.quantity === undefined ? {} : { expectedQuantity: row.quantity }),
+                ...(row.unitPrice === undefined ? {} : { expectedUnitPricePaise: minorUnits(row.unitPrice.amount) }) };
             if (row.externalReference && seenReferences.has(row.externalReference)) {
-                return { sourceRowId: row.sourceRowId, status: 'duplicate-statement', reason: 'The statement repeats an external reference.' };
+                return { sourceRowId: row.sourceRowId, status: 'duplicate-statement', ...expected, reason: 'The statement repeats an external reference.' };
             }
             if (row.externalReference) seenReferences.add(row.externalReference);
-            const candidates = transactionCandidates(row, validated, ledger.investmentTransactions, recordedAtCutoff);
-            if (candidates.length === 0) return { sourceRowId: row.sourceRowId, status: 'unmatched-statement', reason: 'No ledger transaction matches the statement reference or exact account, instrument, type and timestamp.' };
+            // One ledger transaction reconciles at most one statement
+            // row: rows are processed in statement order and a claimed
+            // transaction is never a candidate again (deterministic).
+            const allCandidates = transactionCandidates(row, validated, ledger.investmentTransactions, recordedAtCutoff);
+            const candidates = allCandidates.filter((item) => !matchedLedgerIds.has(item.id) && !ambiguousLedgerIds.has(item.id));
+            if (candidates.length === 0) return { sourceRowId: row.sourceRowId, status: 'unmatched-statement', ...expected,
+                ...(allCandidates.length === 0 ? {} : { candidateTransactionIds: allCandidates.map((item) => item.id) }),
+                reason: allCandidates.length === 0
+                    ? 'No ledger transaction matches the statement reference or exact account, instrument, type and timestamp.'
+                    : 'Every matching ledger transaction is already reconciled to an earlier statement row.' };
             let candidate = candidates[0];
             if (candidates.length > 1) {
                 const exact = candidates.filter((item) => transactionDetailsMatch(row, item).matches);
                 if (exact.length === 1) candidate = exact[0];
-                else return { sourceRowId: row.sourceRowId, status: 'ambiguous', candidateTransactionIds: candidates.map((item) => item.id),
-                    reason: 'More than one ledger transaction could match this statement row.' };
+                else {
+                    for (const item of candidates) ambiguousLedgerIds.add(item.id);
+                    return { sourceRowId: row.sourceRowId, status: 'ambiguous', candidateTransactionIds: candidates.map((item) => item.id), ...expected,
+                        reason: 'More than one ledger transaction could match this statement row.' };
+                }
             }
             matchedLedgerIds.add(candidate.id);
             const details = transactionDetailsMatch(row, candidate);
+            const actual = { actualPaise: isWholeMinorUnits(candidate.cashAmount.amount) ? minorUnits(candidate.cashAmount.amount) : null,
+                ...(candidate.quantity === undefined ? {} : { actualQuantity: candidate.quantity }),
+                ...(candidate.unitPrice === undefined ? {} : { actualUnitPricePaise: isWholeMinorUnits(candidate.unitPrice.amount) ? minorUnits(candidate.unitPrice.amount) : null }) };
             if (!details.matches) return { sourceRowId: row.sourceRowId, transactionId: candidate.id, status: 'mismatch',
                 differences: Object.entries(details).filter(([key, value]) => key !== 'matches' && !value).map(([key]) => key),
+                ...expected, ...actual,
                 reason: 'A reference/date candidate exists, but amount, quantity or unit price differs.' };
-            return { sourceRowId: row.sourceRowId, transactionId: candidate.id, status: 'matched' };
+            return { sourceRowId: row.sourceRowId, transactionId: candidate.id, status: 'matched', ...expected, ...actual };
         });
         const ledgerRows = ledger.investmentTransactions.filter((item) => item.accountId === validated.accountId
             && item.date >= validated.periodStart && item.date <= validated.periodEnd && item.recordedAt <= recordedAtCutoff
-            && !matchedLedgerIds.has(item.id)).map((item) => ({ transactionId: item.id, status: 'unmatched-ledger',
+            && !matchedLedgerIds.has(item.id) && !ambiguousLedgerIds.has(item.id)).map((item) => ({ transactionId: item.id, status: 'unmatched-ledger',
+                actualPaise: isWholeMinorUnits(item.cashAmount.amount) ? minorUnits(item.cashAmount.amount) : null,
                 reason: 'No statement row reconciles to this ledger transaction.' }));
         const allRows = [...rows, ...ledgerRows];
         const status = allRows.every((item) => item.status === 'matched') ? 'reconciled'
@@ -209,7 +240,7 @@ export function reconcileInvestmentStatement({ statement, investmentAccounts, in
     const positions = analyzeInvestmentPortfolio({
         accounts: ledger.investmentAccounts, instruments: ledger.investmentInstruments, transactions: ledger.investmentTransactions,
         valuations: ledger.investmentValuations, asOfDate: new Date(validated.statementAsOf), recordedAtCutoff: new Date(recordedAtCutoff),
-        corporateActions: resolveStoredCorporateActionsForPortfolio(readStoredCorporateActions(), new Date(validated.statementAsOf))
+        corporateActions: corporateActions ?? resolveStoredCorporateActionsForPortfolio(readStoredCorporateActions(), new Date(validated.statementAsOf))
     }).filter((item) => item.accountId === validated.accountId && item.quantity > EPSILON);
     const positionByInstrument = new Map(positions.map((item) => [item.instrumentId, item]));
     const rows = [];

@@ -47,6 +47,12 @@ export const AUDIT_EVENTS = Object.freeze({
     LEDGER_IMPORT_SESSION_CREATE: 'ledger.import-session.create',
     LEDGER_IMPORT_SESSION_COMMIT: 'ledger.import-session.commit',
     LEDGER_IMPORT_SESSION_RESUME: 'ledger.import-session.resume',
+    // Mission 9, sequence 3: reconciliation loop (identifiers/counts only).
+    LEDGER_RECONCILIATION_RUN: 'ledger.reconciliation.run',
+    LEDGER_CORRECTION_PROPOSAL_GENERATE: 'ledger.correction-proposal.generate',
+    LEDGER_CORRECTION_PROPOSAL_TRANSITION: 'ledger.correction-proposal.transition',
+    LEDGER_CORRECTION_PROPOSAL_APPLY: 'ledger.correction-proposal.apply',
+    LEDGER_CORRECTION_PROPOSAL_IMPORT: 'ledger.correction-proposal.import',
     BACKTEST_BACKUP: 'backtest.backup',
     BACKTEST_RESTORE: 'backtest.restore',
 });

@@ -22,6 +22,13 @@ import {
     transitionCorporateAction,
     transitionPendingReviewItem,
     updateLedgerTemplate,
+    applyCorrectionProposal,
+    generateCorrectionProposal,
+    getReconciliationState,
+    importCorrectionProposalLog,
+    listCorrectionProposals,
+    runStatementReconciliation,
+    transitionCorrectionProposal,
 } from './ledger-persistence.mjs';
 
 const directories = [];
@@ -521,6 +528,9 @@ describe('ledger persistence repository', () => {
             pendingReviewItems: before.pendingReviewItems,
             reconciliationEntries: before.reconciliationEntries,
             investmentCorporateActions: before.investmentCorporateActions,
+            ledgerCorrectionProposals: before.ledgerCorrectionProposals,
+            ledgerReconciliationFindings: before.ledgerReconciliationFindings,
+            ledgerReconciliationRuns: before.ledgerReconciliationRuns,
             updatedAt: entry.updatedAt,
         });
     });
@@ -770,5 +780,346 @@ describe('ledger import sessions', () => {
         await expect(commitImportSession(database, 'session-1', {}, created.updatedAt))
             .rejects.toThrow();
         expect(database.getWorkspace().payload.investmentTransactions).toEqual([]);
+    });
+});
+
+describe('reconciliation and correction lifecycle (Mission 9, sequence 3)', () => {
+    function ledgerTransaction(overrides = {}) {
+        return {
+            id: 'tx-1', accountId: 'account-1', instrumentId: 'instrument-1',
+            type: 'Purchase', date: '2026-01-05T00:00:00.000Z',
+            recordedAt: '2026-01-05T00:00:00.000Z', quantity: 2,
+            unitPrice: { amount: 100, currency: 'INR' },
+            cashAmount: { amount: -200, currency: 'INR' },
+            externalReference: 'REF-1', ...overrides,
+        };
+    }
+    function statementEvidence(rows, overrides = {}) {
+        return {
+            id: 'statement-1', kind: 'transactions', accountId: 'account-1',
+            currency: 'INR', periodStart: '2026-01-01T00:00:00.000Z',
+            periodEnd: '2026-01-31T00:00:00.000Z',
+            statementAsOf: '2026-01-31T00:00:00.000Z',
+            recordedAt: '2026-02-01T00:00:00.000Z',
+            sourceName: 'Synthetic broker statement',
+            statementReference: 'SYN-STMT-1', rows, ...overrides,
+        };
+    }
+    async function reconDatabase() {
+        const { database, path } = await createDatabase();
+        const payload = seedPayload();
+        payload.investmentTransactions = [
+            ledgerTransaction(),
+            ledgerTransaction({
+                id: 'tx-2', date: '2026-01-06T00:00:00.000Z',
+                recordedAt: '2026-01-06T00:00:00.000Z', quantity: 1,
+                unitPrice: { amount: 90, currency: 'INR' },
+                cashAmount: { amount: -90, currency: 'INR' },
+                externalReference: 'REF-2',
+            }),
+            ledgerTransaction({
+                id: 'tx-3', type: 'Fee', date: '2026-01-07T00:00:00.000Z',
+                recordedAt: '2026-01-07T00:00:00.000Z', quantity: undefined,
+                unitPrice: undefined,
+                cashAmount: { amount: -10, currency: 'INR' },
+                externalReference: 'FEE-1',
+            }),
+        ];
+        delete payload.investmentTransactions[2].quantity;
+        delete payload.investmentTransactions[2].unitPrice;
+        payload.investmentStatementEvidence = [statementEvidence([
+            {
+                sourceRowId: 'row-match', effectiveAt: '2026-01-05T00:00:00.000Z',
+                instrumentId: 'instrument-1', type: 'Purchase', quantity: 2,
+                unitPrice: { amount: 100, currency: 'INR' },
+                cashAmount: { amount: -200, currency: 'INR' },
+                externalReference: 'REF-1',
+            },
+            {
+                sourceRowId: 'row-missing', effectiveAt: '2026-01-10T00:00:00.000Z',
+                instrumentId: 'instrument-1', type: 'Dividend',
+                cashAmount: { amount: 250, currency: 'INR' },
+                externalReference: 'DIV-1',
+            },
+            {
+                sourceRowId: 'row-mismatch', effectiveAt: '2026-01-06T00:00:00.000Z',
+                instrumentId: 'instrument-1', type: 'Purchase', quantity: 1,
+                unitPrice: { amount: 100, currency: 'INR' },
+                cashAmount: { amount: -100, currency: 'INR' },
+                externalReference: 'REF-2',
+            },
+        ])];
+        const saved = database.saveWorkspace(payload, null);
+        return { database, path, updatedAt: saved.updatedAt };
+    }
+
+    it('traces a discrepancy from statement evidence to a resolved re-run', async () => {
+        const { database, path, updatedAt } = await reconDatabase();
+        const first = await runStatementReconciliation(
+            database, { statementId: 'statement-1', checkedBy: 'operator' }, updatedAt,
+        );
+        expect(first.created).toBe(true);
+        expect(first.run.status).toBe('difference');
+        expect(first.run.counts).toEqual({
+            matched: 1, unmatchedStatement: 1, unmatchedLedger: 1,
+            mismatched: 1, ambiguous: 0, duplicates: 0,
+        });
+        const missing = first.run.rows.find((row) => row.sourceRowId === 'row-missing');
+        expect(missing).toMatchObject({ status: 'unmatched-statement', expectedPaise: 25000 });
+        const mismatch = first.run.rows.find((row) => row.sourceRowId === 'row-mismatch');
+        expect(mismatch).toMatchObject({
+            status: 'mismatch', transactionId: 'tx-2',
+            expectedPaise: -10000, actualPaise: -9000,
+        });
+        let payload = database.getWorkspace().payload;
+        expect(payload.ledgerReconciliationRuns).toHaveLength(1);
+        expect(payload.ledgerReconciliationHistory).toHaveLength(1);
+        expect(payload.ledgerReconciliationHistory[0].entryId).toBe(first.run.runId);
+        expect(payload.ledgerReconciliationHistory[0].reportDigest).toBe(first.run.reportDigest);
+        expect(payload.investmentTransactions).toHaveLength(3);
+
+        // Idempotent re-processing: identical result returns the
+        // existing run and history entry, writing nothing new.
+        const again = await runStatementReconciliation(
+            database, { statementId: 'statement-1', checkedBy: 'someone-else' }, first.updatedAt,
+        );
+        expect(again.created).toBe(false);
+        expect(again.run.runId).toBe(first.run.runId);
+        expect(database.getWorkspace().payload.ledgerReconciliationHistory).toHaveLength(1);
+
+        const generated = await generateCorrectionProposal(
+            database, first.run.runId,
+            { createdBy: 'operator', sourceRowId: 'row-missing' }, again.updatedAt,
+        );
+        expect(generated.created).toBe(true);
+        expect(generated.proposal.action).toBe('add-transaction');
+        expect(generated.proposal.candidate.cashAmountPaise).toBe(25000);
+        expect(generated.proposal.candidate.externalReference).toBe('DIV-1');
+        expect(generated.proposal.reason).toContain('row-missing');
+        const regenerated = await generateCorrectionProposal(
+            database, first.run.runId,
+            { createdBy: 'operator', sourceRowId: 'row-missing' }, generated.updatedAt,
+        );
+        expect(regenerated.created).toBe(false);
+        expect(regenerated.proposal.proposalId).toBe(generated.proposal.proposalId);
+        expect(database.getWorkspace().payload.investmentTransactions).toHaveLength(3);
+
+        const approved = await transitionCorrectionProposal(
+            database, generated.proposal.proposalId, 'approve',
+            { by: 'reviewer' }, regenerated.updatedAt,
+        );
+        expect(approved.proposal.status).toBe('approved');
+        expect(database.getWorkspace().payload.investmentTransactions).toHaveLength(3);
+
+        const applied = await applyCorrectionProposal(
+            database, generated.proposal.proposalId,
+            { appliedBy: 'reviewer' }, approved.updatedAt,
+        );
+        expect(applied.proposal.status).toBe('applied');
+        expect(applied.proposal.history.map((entry) => entry.action))
+            .toEqual(['created', 'approved', 'applied']);
+        expect(applied.proposal.history.map((entry) => entry.by))
+            .toEqual(['operator', 'reviewer', 'reviewer']);
+        payload = database.getWorkspace().payload;
+        expect(payload.investmentTransactions).toHaveLength(4);
+        expect(payload.investmentTransactions.map((item) => item.id))
+            .toContain(applied.appliedTransactionId);
+        expect(payload.investmentTransactions.find((item) => item.id === 'tx-1'))
+            .toMatchObject({ cashAmount: { amount: -200, currency: 'INR' } });
+
+        await expect(applyCorrectionProposal(
+            database, generated.proposal.proposalId,
+            { appliedBy: 'reviewer' }, applied.updatedAt,
+        )).rejects.toThrow('only an approved proposal can be applied');
+        expect(database.getWorkspace().payload.investmentTransactions).toHaveLength(4);
+
+        const rerun = await runStatementReconciliation(
+            database, { statementId: 'statement-1', checkedBy: 'operator' }, applied.updatedAt,
+        );
+        expect(rerun.created).toBe(true);
+        expect(rerun.run.runId).not.toBe(first.run.runId);
+        expect(rerun.run.counts.matched).toBe(2);
+        expect(rerun.run.rows.find((row) => row.sourceRowId === 'row-missing'))
+            .toMatchObject({ status: 'matched', transactionId: applied.appliedTransactionId });
+
+        // Runs and proposals survive a database reopen (restart).
+        database.close();
+        databases.splice(databases.indexOf(database), 1);
+        const reopened = new WorkspaceDatabase(path);
+        databases.push(reopened);
+        const state = await getReconciliationState(reopened);
+        expect(state.runs).toHaveLength(2);
+        expect(state.proposals).toHaveLength(1);
+        expect(state.proposals[0].status).toBe('applied');
+    });
+
+    it('rejects a flag proposal without changing the ledger', async () => {
+        const { database, updatedAt } = await reconDatabase();
+        const run = await runStatementReconciliation(
+            database, { statementId: 'statement-1', checkedBy: 'operator' }, updatedAt,
+        );
+        const generated = await generateCorrectionProposal(
+            database, run.run.runId,
+            { createdBy: 'operator', sourceRowId: 'row-mismatch' }, run.updatedAt,
+        );
+        expect(generated.proposal.action).toBe('flag-for-review');
+        expect(generated.proposal.basisTransactionId).toBe('tx-2');
+        expect(generated.proposal.basisFingerprint).toBeTruthy();
+        const rejected = await transitionCorrectionProposal(
+            database, generated.proposal.proposalId, 'reject',
+            { by: 'reviewer', note: 'Ledger amount is correct.' }, generated.updatedAt,
+        );
+        expect(rejected.proposal.status).toBe('rejected');
+        expect(rejected.proposal.history.at(-1)).toMatchObject({
+            action: 'rejected', by: 'reviewer', note: 'Ledger amount is correct.',
+        });
+        await expect(applyCorrectionProposal(
+            database, generated.proposal.proposalId,
+            { appliedBy: 'reviewer' }, rejected.updatedAt,
+        )).rejects.toThrow('only an approved proposal can be applied');
+        expect(database.getWorkspace().payload.investmentTransactions).toHaveLength(3);
+    });
+
+    it('refuses a stale proposal when its basis transaction changed', async () => {
+        const { database, updatedAt } = await reconDatabase();
+        const run = await runStatementReconciliation(
+            database, { statementId: 'statement-1', checkedBy: 'operator' }, updatedAt,
+        );
+        const generated = await generateCorrectionProposal(
+            database, run.run.runId,
+            { createdBy: 'operator', transactionId: 'tx-3' }, run.updatedAt,
+        );
+        expect(generated.proposal.basisTransactionId).toBe('tx-3');
+        const approved = await transitionCorrectionProposal(
+            database, generated.proposal.proposalId, 'approve',
+            { by: 'reviewer' }, generated.updatedAt,
+        );
+        const payload = database.getWorkspace().payload;
+        payload.investmentTransactions = payload.investmentTransactions.map((item) =>
+            item.id === 'tx-3'
+                ? { ...item, cashAmount: { amount: -11, currency: 'INR' } }
+                : item);
+        const changed = database.saveWorkspace(payload, approved.updatedAt);
+        await expect(applyCorrectionProposal(
+            database, generated.proposal.proposalId,
+            { appliedBy: 'reviewer' }, changed.updatedAt,
+        )).rejects.toThrow('is stale: basis transaction "tx-3" changed');
+        const listed = await listCorrectionProposals(database);
+        expect(listed.proposals[0].status).toBe('approved');
+        expect(database.getWorkspace().payload.investmentTransactions).toHaveLength(3);
+    });
+
+    it('refuses to apply when the statement row was satisfied by another path', async () => {
+        const { database, updatedAt } = await reconDatabase();
+        const run = await runStatementReconciliation(
+            database, { statementId: 'statement-1', checkedBy: 'operator' }, updatedAt,
+        );
+        const generated = await generateCorrectionProposal(
+            database, run.run.runId,
+            { createdBy: 'operator', sourceRowId: 'row-missing' }, run.updatedAt,
+        );
+        const approved = await transitionCorrectionProposal(
+            database, generated.proposal.proposalId, 'approve',
+            { by: 'reviewer' }, generated.updatedAt,
+        );
+        const payload = database.getWorkspace().payload;
+        payload.investmentTransactions = [...payload.investmentTransactions, {
+            id: 'tx-imported-elsewhere', accountId: 'account-1',
+            instrumentId: 'instrument-1', type: 'Dividend',
+            date: '2026-01-10T00:00:00.000Z', recordedAt: '2026-02-02T00:00:00.000Z',
+            cashAmount: { amount: 250, currency: 'INR' }, externalReference: 'DIV-1',
+        }];
+        const changed = database.saveWorkspace(payload, approved.updatedAt);
+        await expect(applyCorrectionProposal(
+            database, generated.proposal.proposalId,
+            { appliedBy: 'reviewer' }, changed.updatedAt,
+        )).rejects.toThrow('is stale: external reference "DIV-1" already exists');
+        expect(database.getWorkspace().payload.investmentTransactions).toHaveLength(4);
+    });
+
+    it('never matches one ledger transaction to two statement rows', async () => {
+        const { database } = await createDatabase();
+        const payload = seedPayload();
+        payload.investmentTransactions = [{
+            id: 'tx-div', accountId: 'account-1', instrumentId: 'instrument-1',
+            type: 'Dividend', date: '2026-01-10T00:00:00.000Z',
+            recordedAt: '2026-01-10T00:00:00.000Z',
+            cashAmount: { amount: 250, currency: 'INR' },
+        }];
+        const row = {
+            effectiveAt: '2026-01-10T00:00:00.000Z', instrumentId: 'instrument-1',
+            type: 'Dividend', cashAmount: { amount: 250, currency: 'INR' },
+        };
+        payload.investmentStatementEvidence = [statementEvidence([
+            { sourceRowId: 'row-a', ...row },
+            { sourceRowId: 'row-b', ...row },
+        ])];
+        const saved = database.saveWorkspace(payload, null);
+        const run = await runStatementReconciliation(
+            database, { statementId: 'statement-1', checkedBy: 'operator' }, saved.updatedAt,
+        );
+        expect(run.run.counts.matched).toBe(1);
+        expect(run.run.counts.unmatchedStatement).toBe(1);
+        expect(run.run.rows.find((item) => item.sourceRowId === 'row-a').status).toBe('matched');
+        expect(run.run.rows.find((item) => item.sourceRowId === 'row-b'))
+            .toMatchObject({ status: 'unmatched-statement', candidateTransactionIds: ['tx-div'] });
+    });
+
+    it('round-trips runs and proposals through a workspace payload and refuses malformed records', async () => {
+        const { database, updatedAt } = await reconDatabase();
+        const run = await runStatementReconciliation(
+            database, { statementId: 'statement-1', checkedBy: 'operator' }, updatedAt,
+        );
+        await generateCorrectionProposal(
+            database, run.run.runId,
+            { createdBy: 'operator', sourceRowId: 'row-missing' }, run.updatedAt,
+        );
+        const payload = database.getWorkspace().payload;
+        const { database: restored } = await createDatabase();
+        restored.saveWorkspace(JSON.parse(JSON.stringify(payload)), null);
+        const state = await getReconciliationState(restored);
+        expect(state.runs).toEqual(payload.ledgerReconciliationRuns);
+        expect(state.proposals).toEqual(payload.ledgerCorrectionProposals[0].proposals);
+
+        const malformedRun = JSON.parse(JSON.stringify(payload));
+        malformedRun.ledgerReconciliationRuns[0].counts.matched = 99;
+        const { database: badRun } = await createDatabase();
+        expect(() => badRun.saveWorkspace(malformedRun, null)).toThrow(/counts\.matched/);
+
+        const malformedProposal = JSON.parse(JSON.stringify(payload));
+        malformedProposal.ledgerCorrectionProposals[0].proposals[0].status = 'edited';
+        const { database: badProposal } = await createDatabase();
+        expect(() => badProposal.saveWorkspace(malformedProposal, null)).toThrow();
+    });
+
+    it('imports a provider-sync proposal log idempotently', async () => {
+        const { database, updatedAt } = await seedDatabase();
+        const log = {
+            schemaVersion: 1, sourceName: 'Synthetic provider sync',
+            createdAt: '2026-03-01T09:00:00.000Z', proposalCount: 1,
+            proposedCount: 1, approvedCount: 0, appliedCount: 0,
+            rejectedCount: 0, withdrawnCount: 0,
+            proposals: [{
+                proposalId: 'proposal-sync-1', createdAt: '2026-03-01T09:00:00.000Z',
+                createdBy: 'provider-sync', sourceKind: 'provider-sync-reconciliation',
+                sourceReference: 'missing-from-ledger:tx-sync-1@provider-1',
+                action: 'add-transaction', status: 'proposed',
+                reason: 'Provider trade is missing from the ledger.',
+                candidate: {
+                    id: 'tx-sync-1', accountId: 'account-1', instrumentId: 'instrument-1',
+                    type: 'Dividend', date: '2026-02-01T00:00:00.000Z',
+                    recordedAt: '2026-02-01T00:00:00.000Z', cashAmountPaise: 25000,
+                    currency: 'INR', externalReference: 'DIV-1',
+                },
+                history: [{ at: '2026-03-01T09:00:00.000Z', by: 'provider-sync', action: 'created' }],
+            }],
+        };
+        const imported = await importCorrectionProposalLog(database, { log }, updatedAt);
+        expect(imported.added).toBe(1);
+        const again = await importCorrectionProposalLog(
+            database, { log }, imported.updatedAt,
+        );
+        expect(again.added).toBe(0);
+        expect((await listCorrectionProposals(database)).proposals).toHaveLength(1);
     });
 });

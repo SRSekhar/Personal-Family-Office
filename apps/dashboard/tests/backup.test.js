@@ -883,7 +883,8 @@ describe('version 16 Mission 9 collections validation', () => {
             ledgerCorrectionProposals: version16.ledgerCorrectionProposals,
             ledgerReconciliationFindings: version16.ledgerReconciliationFindings,
             investmentLedgerImportOutcomes: version16.investmentLedgerImportOutcomes,
-            investmentLedgerImportSessions: []
+            investmentLedgerImportSessions: [],
+            ledgerReconciliationRuns: []
         });
     });
 

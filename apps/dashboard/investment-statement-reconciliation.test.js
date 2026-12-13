@@ -53,7 +53,7 @@ describe('investment transaction statement reconciliation', () => {
     it('matches by external reference and exact transaction details', () => {
         const result = reconcileInvestmentStatement({ ...base, statement: statement() });
         expect(result.status).toBe('reconciled');
-        expect(result.rows).toEqual([{ sourceRowId: 'line-1', transactionId: 'transaction-1', status: 'matched' }]);
+        expect(result.rows).toEqual([{ sourceRowId: 'line-1', transactionId: 'transaction-1', status: 'matched', expectedPaise: -100000, expectedQuantity: 10, expectedUnitPricePaise: 10000, actualPaise: -100000, actualQuantity: 10, actualUnitPricePaise: 10000 }]);
     });
     it('reports amount and quantity differences without mutating the ledger', () => {
         const before = structuredClone(base.investmentTransactions);
@@ -61,7 +61,7 @@ describe('investment transaction statement reconciliation', () => {
             rows: [{ ...statement().rows[0], cashAmount: { amount: -1100, currency: 'INR' }, quantity: 11, unitPrice: { amount: 100, currency: 'INR' } }]
         }) });
         expect(result.status).toBe('difference');
-        expect(result.rows[0]).toMatchObject({ status: 'mismatch', differences: ['amountMatches', 'quantityMatches'] });
+        expect(result.rows[0]).toMatchObject({ status: 'mismatch', differences: ['amountMatches', 'quantityMatches'], expectedPaise: -110000, actualPaise: -100000, expectedQuantity: 11, actualQuantity: 10 });
         expect(base.investmentTransactions).toEqual(before);
     });
     it('reports unmatched statement and unmatched ledger rows', () => {
@@ -114,5 +114,30 @@ describe('investment holdings statement reconciliation', () => {
     it('keeps transaction and holdings statement results distinct in a batch', () => {
         const result = reconcileInvestmentStatementEvidence({ ...base, investmentStatementEvidence: [statement(), holdingStatement] });
         expect(result.summary).toEqual({ statementCount: 2, reconciled: 2, differences: 0, incomplete: 0 });
+    });
+});
+
+describe('double-match and integer-paise guards', () => {
+    it('never matches two statement rows to the same ledger transaction', () => {
+        const row = { ...statement().rows[0], externalReference: undefined };
+        const result = reconcileInvestmentStatement({ ...base,
+            investmentTransactions: [{ ...transaction, externalReference: undefined }],
+            statement: statement({ rows: [row, { ...row, sourceRowId: 'line-2' }] }) });
+        expect(result.rows[0].status).toBe('matched');
+        expect(result.rows[1].status).toBe('unmatched-statement');
+        expect(result.rows[1].candidateTransactionIds).toEqual(['transaction-1']);
+        expect(result.counts).toMatchObject({ matched: 1, unmatchedStatement: 1, unmatchedLedger: 0 });
+        expect(result.status).toBe('incomplete');
+    });
+    it('refuses sub-paise statement amounts', () => {
+        expect(() => validateInvestmentStatementEvidence({ ...base, investmentStatementEvidence: [statement({
+            rows: [{ ...statement().rows[0], cashAmount: { amount: -1000.001, currency: 'INR' } }]
+        })] })).toThrow(/integer paise/i);
+    });
+    it('does not match amounts differing by one paise', () => {
+        const result = reconcileInvestmentStatement({ ...base, statement: statement({
+            rows: [{ ...statement().rows[0], cashAmount: { amount: -1001, currency: 'INR' }, quantity: 10, unitPrice: { amount: 100.1, currency: 'INR' } }]
+        }) });
+        expect(result.rows[0].status).toBe('mismatch');
     });
 });

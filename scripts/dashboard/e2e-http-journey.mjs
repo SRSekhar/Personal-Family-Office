@@ -34,6 +34,11 @@
  *      leaves the original untouched and the corrected preview
  *      reports ₹90 of dividend income, everything else unchanged;
  *      the full payload round-trips through the workspace save path.
+ *   3d. Reconciliation loop (Mission 9, sequence 3): statement
+ *      evidence with a missing dividend is reconciled on the
+ *      server, the finding generates a correction proposal, the
+ *      proposal is approved and applied, and a re-run shows the
+ *      row matched; an identical re-run duplicates nothing.
  *   4. Backtesting: dataset import (201), dataset list, integrity,
  *      managed backup create + list, managed restore (201), unknown
  *      restore id refused (404).
@@ -508,6 +513,77 @@ try {
     assert.equal(workspaceAfterImport.body.payload.investmentLedgerImportOutcomes.length, 3);
     actionVersion = sessionRepeated.body.updatedAt;
 
+    // 3d. Reconciliation loop (Mission 9, sequence 3).
+    const workspaceBeforeRecon = await call(origin, 'api/v1/workspace');
+    assert.equal(workspaceBeforeRecon.status, 200);
+    const reconPayload = {
+        ...workspaceBeforeRecon.body.payload,
+        investmentStatementEvidence: [{
+            id: 'http-statement-1', kind: 'transactions', accountId: 'http-acct-1',
+            currency: 'INR', periodStart: '2026-01-01T00:00:00.000Z',
+            periodEnd: '2026-03-31T00:00:00.000Z',
+            statementAsOf: '2026-03-31T00:00:00.000Z',
+            recordedAt: '2026-04-01T00:00:00.000Z',
+            sourceName: 'HTTP broker statement',
+            rows: [
+                { sourceRowId: 'http-row-buy', effectiveAt: '2026-01-05T00:00:00.000Z',
+                    instrumentId: 'http-instrument-1', type: 'Purchase', quantity: 10,
+                    unitPrice: { amount: 100, currency: 'INR' },
+                    cashAmount: { amount: -1000, currency: 'INR' } },
+                { sourceRowId: 'http-row-dividend', effectiveAt: '2026-03-10T00:00:00.000Z',
+                    instrumentId: 'http-instrument-1', type: 'Dividend',
+                    cashAmount: { amount: 250, currency: 'INR' },
+                    externalReference: 'HTTP-DIV-1' },
+            ],
+        }],
+    };
+    const reconSaved = await call(origin, 'api/v1/workspace',
+        { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ payload: reconPayload, expectedUpdatedAt: actionVersion }) });
+    assert.equal(reconSaved.status, 200, 'recon workspace save: ' + JSON.stringify(reconSaved.body));
+    const reconRun = await call(origin, 'api/v1/ledger/reconciliation/run',
+        jsonBody({ statementId: 'http-statement-1', checkedBy: 'HTTP journey', expectedUpdatedAt: reconSaved.body.updatedAt }));
+    assert.equal(reconRun.status, 200, 'recon run: ' + JSON.stringify(reconRun.body));
+    assert.equal(reconRun.body.created, true);
+    assert.equal(reconRun.body.run.rows.find((row) => row.sourceRowId === 'http-row-buy').status, 'matched');
+    const dividendRow = reconRun.body.run.rows.find((row) => row.sourceRowId === 'http-row-dividend');
+    assert.equal(dividendRow.status, 'unmatched-statement');
+    assert.equal(dividendRow.expectedPaise, 25000);
+    const reconAgain = await call(origin, 'api/v1/ledger/reconciliation/run',
+        jsonBody({ statementId: 'http-statement-1', checkedBy: 'HTTP journey', expectedUpdatedAt: reconRun.body.updatedAt }));
+    assert.equal(reconAgain.status, 200);
+    assert.equal(reconAgain.body.created, false, 'identical re-run must not duplicate the run');
+    assert.equal(reconAgain.body.run.runId, reconRun.body.run.runId);
+    const generated = await call(origin, `api/v1/ledger/reconciliation/runs/${reconRun.body.run.runId}/proposals`,
+        jsonBody({ createdBy: 'HTTP journey', sourceRowId: 'http-row-dividend', expectedUpdatedAt: reconAgain.body.updatedAt }));
+    assert.equal(generated.status, 200, 'proposal generate: ' + JSON.stringify(generated.body));
+    assert.equal(generated.body.proposal.action, 'add-transaction');
+    assert.equal(generated.body.proposal.candidate.cashAmountPaise, 25000);
+    const proposalId = generated.body.proposal.proposalId;
+    const approved = await call(origin, `api/v1/ledger/correction-proposals/${proposalId}/approve`,
+        jsonBody({ by: 'HTTP reviewer', expectedUpdatedAt: generated.body.updatedAt }));
+    assert.equal(approved.status, 200);
+    assert.equal(approved.body.proposal.status, 'approved');
+    const applied = await call(origin, `api/v1/ledger/correction-proposals/${proposalId}/apply`,
+        jsonBody({ appliedBy: 'HTTP reviewer', expectedUpdatedAt: approved.body.updatedAt }));
+    assert.equal(applied.status, 200, 'proposal apply: ' + JSON.stringify(applied.body));
+    assert.equal(applied.body.proposal.status, 'applied');
+    const rerun = await call(origin, 'api/v1/ledger/reconciliation/run',
+        jsonBody({ statementId: 'http-statement-1', checkedBy: 'HTTP journey', expectedUpdatedAt: applied.body.updatedAt }));
+    assert.equal(rerun.status, 200);
+    assert.equal(rerun.body.created, true);
+    assert.equal(rerun.body.run.rows.find((row) => row.sourceRowId === 'http-row-dividend').status, 'matched',
+        'the applied dividend must reconcile on re-run');
+    const reconState = await call(origin, 'api/v1/ledger/reconciliation');
+    assert.equal(reconState.status, 200);
+    assert.equal(reconState.body.runs.length, 2);
+    assert.equal(reconState.body.proposals.length, 1);
+    assert.equal(reconState.body.proposals[0].status, 'applied');
+    actionVersion = rerun.body.updatedAt;
+    const workspaceAfterRecon = await call(origin, 'api/v1/workspace');
+    assert.equal(workspaceAfterRecon.status, 200);
+    assert.equal(workspaceAfterRecon.body.payload.ledgerReconciliationRuns.length, 2);
+    assert.equal(workspaceAfterRecon.body.payload.ledgerCorrectionProposals.length, 1);
+
     // 4. Backtesting: import, list, integrity, backup, restore.
     const imported = await call(origin, 'api/v1/backtesting/import',
         jsonBody({ csvBase64: Buffer.from(BACKTEST_CSV, 'utf8').toString('base64'), metadata: BACKTEST_METADATA }));
@@ -622,8 +698,8 @@ try {
         'the corporate-action records must survive a server restart on the same database');
     assert.deepEqual(
         workspaceAfterRestart.body.payload,
-        workspaceAfterImport.body.payload,
-        'the workspace — import session and outcome reports included — must survive a server restart on the same database');
+        workspaceAfterRecon.body.payload,
+        'the workspace — import session, outcome reports, reconciliation runs and correction proposals included — must survive a server restart on the same database');
     const collectionsAfterRestart = await call(origin, 'api/v1/ledger/collections');
     assert.equal(collectionsAfterRestart.status, 200);
     assert.equal(collectionsAfterRestart.body.investmentCorporateActions.length, 3);
@@ -649,7 +725,7 @@ try {
     assert.equal(runsAfterRestart.status, 503);
     assert.equal(runsAfterRestart.body.error, 'Run history is not configured for this server instance.');
 
-    process.stdout.write('PASS: HTTP journey — dashboard page, family-wealth, workspace v16 with ledger and Mission 9 collections, corporate actions (collections hydration, corrections), database backup, backtesting backup/restore, operator auth, restart persistence (in-flight request settles, workspace re-opened, post-restart status contract, managed backup after restart, runs 503).\n');
+    process.stdout.write('PASS: HTTP journey — dashboard page, family-wealth, workspace v16 with ledger and Mission 9 collections, corporate actions (collections hydration, corrections), reconciliation loop (run, proposal, approve, apply, re-run), database backup, backtesting backup/restore, operator auth, restart persistence (in-flight request settles, workspace re-opened, post-restart status contract, managed backup after restart, runs 503).\n');
 } catch (error) {
     process.stderr.write('FAIL: HTTP journey — ' + (error instanceof Error ? error.stack : String(error)) + '\n');
     process.exitCode = 1;

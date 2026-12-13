@@ -33,8 +33,10 @@
  *      transitioned disconnected → connecting → connected, and a
  *      sync run is recorded; no live credentials exist anywhere.
  *   5D. Reconcile — statement evidence matching the committed
- *      transaction and the post-commit holdings is imported and run;
- *      the run is recorded in the reconciliation history.
+ *      transaction and the post-commit holdings is imported, the
+ *      workspace is saved to SQLite, and the server runs and
+ *      persists both reconciliations (history included, no
+ *      duplicate recording).
  *   5E. Corporate actions (Mission 9, C1) — history view, add form,
  *      JSON import, review transitions, validation preview with
  *      before/after and refusals, export; a 2-for-1 split, a dividend
@@ -48,6 +50,11 @@
  *      reloads, the session is found resumable in import history,
  *      and resume commits the remaining row without duplicating
  *      the first.
+ *   5G. Reconciliation loop (Mission 9, sequence 3) — a missing
+ *      dividend statement row is reconciled on the server, a
+ *      correction proposal is generated from the finding, approved
+ *      and applied in Correction proposals, and a re-run shows the
+ *      row matched (resolved).
  *   6. FIRE planner — readiness is calculated from typed assumptions.
  *   7. Reports — a standalone report downloads with no scripts.
  *   8. Audit & backup — a verified workspace backup is created, a
@@ -789,18 +796,33 @@ try {
     await page.waitForFunction(
         () => /WORKSPACE/.test(globalThis.document.querySelector('#workspace-label')?.textContent ?? ''),
     );
+    if (await page.locator('#switch-private-button').isVisible()) {
+        await page.locator('#switch-private-button').click();
+        await page.waitForFunction(
+            () => globalThis.document.querySelector('#workspace-label')?.textContent === 'PRIVATE WORKSPACE',
+        );
+    }
     await page.locator('#investment-statement-json').fill(JSON.stringify(EVIDENCE(savingsId)));
     await page.locator('#investment-statement-evidence-form button[type="submit"]').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#investment-statement-status')?.textContent.includes('2 statement evidence document(s) saved.'));
+    // The server is the reconciliation authority, so the workspace
+    // (evidence + ledger) must be in SQLite before the run.
+    await page.goto(baseUrl + '#audit-backup', { waitUntil: 'load' });
+    await page.locator('#database-save-button').click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('Complete private workspace saved'));
+    await page.goto(baseUrl + '#investment-statement-reconciliation', { waitUntil: 'load' });
+    await page.locator('#investment-statement-checked-by').fill('E2E Operator');
+    await page.locator('#investment-statement-cutoff').fill(new Date().toISOString());
     await page.locator('#investment-statement-run').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#investment-statement-result-summary')?.textContent === '2 statements · 2 reconciled · 0 with differences · 0 incomplete');
+    await page.waitForFunction(() => globalThis.document.querySelector('#investment-statement-runs-summary')?.textContent.includes('2 persisted run(s)'));
     await page.goto(baseUrl + '#ledger-reconciliation-history', { waitUntil: 'load' });
     await page.waitForFunction(
         () => /WORKSPACE/.test(globalThis.document.querySelector('#workspace-label')?.textContent ?? ''),
     );
     await page.waitForFunction(() => globalThis.document.querySelector('#ledger-reconciliation-history-latest-run')?.textContent.includes('Latest run: 2 statement(s)'));
     await page.locator('#ledger-reconciliation-history-record-latest-run').click();
-    await page.waitForFunction(() => globalThis.document.querySelector('#ledger-reconciliation-history-status')?.textContent.includes('2 reconciliation run(s) recorded.'));
+    await page.waitForFunction(() => globalThis.document.querySelector('#ledger-reconciliation-history-status')?.textContent.includes('already recorded; nothing new was added'));
     await page.waitForFunction(() => globalThis.document.querySelector('#ledger-reconciliation-history-summary')?.textContent.includes('2 run(s)'));
     assertNoPageErrors(pageErrors, 'reconciliation and history');
 
@@ -1137,6 +1159,69 @@ try {
     assert.match(await page.locator('#ledger-import-detail-summary').innerText(), /completed/);
     assertNoPageErrors(pageErrors, 'ledger import');
 
+    // 5G. Reconciliation loop (Mission 9, sequence 3): a dividend
+    // the statement evidences but the ledger lacks traces from
+    // finding -> proposal -> approve -> apply -> re-run matched.
+    // Reload first so the app re-reads the SQLite snapshot version
+    // the server endpoints advanced; mirrors survive in localStorage.
+    await page.reload({ waitUntil: 'load' });
+    await page.goto(baseUrl + '#investment-statement-reconciliation', { waitUntil: 'load' });
+    await page.locator('#operator-auth-login').waitFor({ state: 'attached' });
+    assert.equal(await page.locator('#operator-auth-login').isHidden(), true,
+        'with the gate off there is no login form');
+    if (await page.locator('#switch-private-button').isVisible()) {
+        await page.locator('#switch-private-button').click();
+        await page.waitForFunction(
+            () => globalThis.document.querySelector('#workspace-label')?.textContent === 'PRIVATE WORKSPACE',
+        );
+    }
+    const discrepancyEvidence = [{
+        id: 'e2e-evidence-discrepancy', kind: 'transactions', accountId: savingsId, currency: 'INR',
+        periodStart: '2026-11-01T00:00:00.000Z', periodEnd: '2026-11-30T23:59:59.999Z',
+        statementAsOf: '2026-11-30T00:00:00.000Z', recordedAt: '2026-12-01T00:00:00.000Z',
+        sourceName: 'E2E broker statement',
+        rows: [{ sourceRowId: 'e2e-row-dividend', effectiveAt: '2026-11-20T00:00:00.000Z',
+            instrumentId: 'e2e-instrument-equity', type: 'Dividend',
+            cashAmount: { amount: 250, currency: 'INR' }, externalReference: 'SYN-DIV-1' }],
+    }];
+    await page.locator('#investment-statement-json').fill(JSON.stringify(discrepancyEvidence));
+    await page.locator('#investment-statement-evidence-form button[type="submit"]').click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#investment-statement-status')?.textContent.includes('1 statement evidence document(s) saved.'));
+    await page.goto(baseUrl + '#audit-backup', { waitUntil: 'load' });
+    await page.locator('#database-save-button').click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('Complete private workspace saved'));
+    await page.goto(baseUrl + '#investment-statement-reconciliation', { waitUntil: 'load' });
+    await page.locator('#investment-statement-checked-by').fill('E2E Operator');
+    await page.locator('#investment-statement-cutoff').fill(new Date().toISOString());
+    await page.locator('#investment-statement-run').click();
+    await page.waitForFunction(() => {
+        const rows = [...globalThis.document.querySelectorAll('#investment-statement-result-rows tr')];
+        const row = rows.find((item) => item.textContent.includes('e2e-row-dividend'));
+        return row?.textContent.includes('unmatched-statement') && row?.textContent.includes('25000 paise');
+    });
+    await page.locator('#investment-statement-result-rows tr', { hasText: 'e2e-row-dividend' })
+        .locator('button', { hasText: 'Generate proposal' }).click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#investment-statement-status')?.textContent.includes('generated (add-transaction, proposed)'));
+    await page.goto(baseUrl + '#ledger-correction-proposals', { waitUntil: 'load' });
+    await page.waitForFunction(() => globalThis.document.querySelector('#ledger-correction-proposals-rows')?.textContent.includes('SYN-DIV-1'));
+    await page.locator('#ledger-correction-proposals-reviewer').fill('E2E Reviewer');
+    await page.locator('#ledger-correction-proposals-rows tr', { hasText: 'SYN-DIV-1' })
+        .locator('button', { hasText: 'Approve' }).click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#ledger-correction-proposals-status')?.textContent.includes('approved by E2E Reviewer'));
+    await page.locator('#ledger-correction-proposals-rows tr', { hasText: 'SYN-DIV-1' })
+        .locator('button', { hasText: 'Apply' }).click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#ledger-correction-proposals-status')?.textContent.includes('applied by E2E Reviewer'));
+    await page.goto(baseUrl + '#investment-statement-reconciliation', { waitUntil: 'load' });
+    await page.locator('#investment-statement-checked-by').fill('E2E Operator');
+    await page.locator('#investment-statement-cutoff').fill(new Date().toISOString());
+    await page.locator('#investment-statement-run').click();
+    await page.waitForFunction(() => {
+        const rows = [...globalThis.document.querySelectorAll('#investment-statement-result-rows tr')];
+        const row = rows.find((item) => item.textContent.includes('e2e-row-dividend'));
+        return row?.textContent.includes('matched') && !row?.textContent.includes('unmatched-statement');
+    });
+    assertNoPageErrors(pageErrors, 'reconciliation loop');
+
     // 6. FIRE planner from typed assumptions.
     await page.goto(baseUrl + '#fire-planner', { waitUntil: 'load' });
     await page.locator('#fire-current-portfolio').fill('2500000');
@@ -1163,6 +1248,13 @@ try {
     assertNoPageErrors(pageErrors, 'reports');
 
     // 8. Audit & backup: verified workspace backup, backtesting backup, restore.
+    await page.reload({ waitUntil: 'load' });
+    if (await page.locator('#switch-private-button').isVisible()) {
+        await page.locator('#switch-private-button').click();
+        await page.waitForFunction(
+            () => globalThis.document.querySelector('#workspace-label')?.textContent === 'PRIVATE WORKSPACE',
+        );
+    }
     await page.goto(baseUrl + '#audit-backup', { waitUntil: 'load' });
     await page.locator('#database-save-button').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('Complete private workspace saved'));
@@ -1193,7 +1285,11 @@ try {
     assert.equal(workspaceBackup.ledgerPendingReviewQueue.length, 1, 'the backup must include the committed queue item');
     assert.equal(workspaceBackup.ledgerPendingReviewQueue[0].status, 'applied', 'the committed queue item must be applied in the backup');
     assert.ok(Array.isArray(workspaceBackup.ledgerReconciliationHistory), 'the backup must include ledgerReconciliationHistory');
-    assert.equal(workspaceBackup.ledgerReconciliationHistory.length, 2, 'the backup must include both recorded reconciliation runs');
+    assert.ok(workspaceBackup.ledgerReconciliationHistory.length >= 4, 'the backup must include the server-recorded reconciliation runs');
+    assert.ok(Array.isArray(workspaceBackup.ledgerReconciliationRuns), 'the backup must include ledgerReconciliationRuns');
+    assert.ok(workspaceBackup.ledgerReconciliationRuns.length >= 4, 'the backup must include the persisted reconciliation runs');
+    assert.equal(workspaceBackup.ledgerCorrectionProposals.length, 1, 'the backup must include the correction proposal log');
+    assert.equal(workspaceBackup.ledgerCorrectionProposals[0].proposals[0].status, 'applied', 'the backup must include the applied correction proposal');
     page.once('dialog', (dialog) => { void dialog.accept(); });
     await page.locator('#import-file').setInputFiles(workspaceBackupPath);
     await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('Restored full workspace'));
@@ -1201,10 +1297,12 @@ try {
         templates: JSON.parse(globalThis.localStorage.getItem('pfo-os.ledger-import-templates.v1') ?? '[]'),
         queue: JSON.parse(globalThis.localStorage.getItem('pfo-os.ledger-pending-review.v1') ?? '[]'),
         history: JSON.parse(globalThis.localStorage.getItem('pfo-os.ledger-reconciliation-history.v1') ?? '[]'),
+        runs: JSON.parse(globalThis.localStorage.getItem('pfo-os.ledger-reconciliation-runs.v1') ?? '[]'),
     }));
     assert.equal(restored.templates.length, 1, 'the template must survive the JSON restore');
     assert.equal(restored.queue.length, 1, 'the queue item must survive the JSON restore');
-    assert.equal(restored.history.length, 2, 'the history entries must survive the JSON restore');
+    assert.equal(restored.history.length, workspaceBackup.ledgerReconciliationHistory.length, 'the history entries must survive the JSON restore');
+    assert.equal(restored.runs.length, workspaceBackup.ledgerReconciliationRuns.length, 'the persisted runs must survive the JSON restore');
     assertNoPageErrors(pageErrors, 'audit and backup');
 
     // 9. Login/logout with the operator-token gate enabled.
