@@ -12,7 +12,13 @@ import {
     investmentTransactionFingerprint,
     investmentTransactionNormalizedFingerprint,
 } from './InvestmentLedger.js';
-import { InvestmentTransaction, type InvestmentTransactionInput } from './InvestmentTransaction.js';
+import {
+    InvestmentTransaction,
+    validateInvestmentTransactionProvenance,
+    type InvestmentTransactionInput,
+    type InvestmentTransactionProvenance,
+    type InvestmentTransactionProvenanceSource,
+} from './InvestmentTransaction.js';
 import { InvestmentTransactionType } from './InvestmentTransactionType.js';
 
 /**
@@ -57,7 +63,18 @@ import { InvestmentTransactionType } from './InvestmentTransactionType.js';
  */
 
 export const INVESTMENT_LEDGER_EXPORT_FORMAT = 'PFO-INVESTMENT-LEDGER';
-export const INVESTMENT_LEDGER_EXPORT_FORMAT_VERSION = 1;
+/**
+ * Canonical ledger format version. v2 (Mission 9, S7 + sequence
+ * 6/7) appends the `destinationAccountId` column for Transfer
+ * transactions and the `provenanceSource` / `provenanceSourceId`
+ * columns recording how each transaction entered the ledger.
+ * Imports
+ * still accept v1 (records without the field, and the 14-column CSV
+ * header) so ledgers exported before Mission 9 remain importable;
+ * exports are always v2.
+ */
+export const INVESTMENT_LEDGER_EXPORT_FORMAT_VERSION = 2;
+export const INVESTMENT_LEDGER_EXPORT_FORMAT_VERSION_V1 = 1;
 export const INVESTMENT_LEDGER_IMPORT_MAX_BYTES = 10 * 1024 * 1024;
 export const INVESTMENT_LEDGER_IMPORT_MAX_ROWS = 100_000;
 
@@ -76,7 +93,28 @@ export const INVESTMENT_LEDGER_CSV_COLUMNS = [
     'currency',
     'externalReference',
     'notes',
+    'destinationAccountId',
+    'provenanceSource',
+    'provenanceSourceId',
 ] as const;
+
+/** The v1 header (14 columns, no destinationAccountId), still accepted on import. */
+export const INVESTMENT_LEDGER_CSV_COLUMNS_V1 = INVESTMENT_LEDGER_CSV_COLUMNS.slice(0, 14) as unknown as readonly [
+    'id',
+    'accountId',
+    'instrumentId',
+    'type',
+    'date',
+    'recordedAt',
+    'cashAccountId',
+    'cashAccountLinkedAt',
+    'quantity',
+    'unitPricePaise',
+    'cashAmountPaise',
+    'currency',
+    'externalReference',
+    'notes',
+];
 
 export interface InvestmentLedgerTransactionRecord {
     readonly id: string;
@@ -93,6 +131,12 @@ export interface InvestmentLedgerTransactionRecord {
     readonly currency: Currency;
     readonly externalReference?: string;
     readonly notes?: string;
+    /** Destination investment account for a Transfer; absent for every other type. */
+    readonly destinationAccountId?: string;
+    /** How the transaction entered the ledger; absent on legacy records. */
+    readonly provenanceSource?: InvestmentTransactionProvenanceSource;
+    /** Originating record id for provenance; see InvestmentTransactionProvenance. */
+    readonly provenanceSourceId?: string;
 }
 
 export interface InvestmentLedgerExportData {
@@ -220,6 +264,9 @@ export function exportInvestmentLedgerToCsv(
             csvTextCell(record.currency),
             csvTextCell(record.externalReference ?? ''),
             csvTextCell(record.notes ?? ''),
+            csvTextCell(record.destinationAccountId ?? ''),
+            csvTextCell(record.provenanceSource ?? ''),
+            csvTextCell(record.provenanceSourceId ?? ''),
         ];
         lines.push(cells.join(','));
     }
@@ -275,8 +322,11 @@ export function previewInvestmentLedgerJsonImport(
             `Ledger JSON import format must be "${INVESTMENT_LEDGER_EXPORT_FORMAT}".`,
         );
     }
-    if (parsed['formatVersion'] !== INVESTMENT_LEDGER_EXPORT_FORMAT_VERSION) {
-        throw new RangeError('Ledger JSON import formatVersion must be 1.');
+    if (
+        parsed['formatVersion'] !== INVESTMENT_LEDGER_EXPORT_FORMAT_VERSION &&
+        parsed['formatVersion'] !== INVESTMENT_LEDGER_EXPORT_FORMAT_VERSION_V1
+    ) {
+        throw new RangeError('Ledger JSON import formatVersion must be 1 or 2.');
     }
     const exportedSource = parsed['sourceName'];
     if (typeof exportedSource !== 'string' || exportedSource.trim().length === 0) {
@@ -318,12 +368,15 @@ export function previewInvestmentLedgerCsvImport(
         throw new RangeError('Ledger CSV import is empty.');
     }
     const header = rows[0] as readonly string[];
-    if (
-        header.length !== INVESTMENT_LEDGER_CSV_COLUMNS.length ||
-        !INVESTMENT_LEDGER_CSV_COLUMNS.every((column, index) => header[index] === column)
-    ) {
+    const isV2Header =
+        header.length === INVESTMENT_LEDGER_CSV_COLUMNS.length &&
+        INVESTMENT_LEDGER_CSV_COLUMNS.every((column, index) => header[index] === column);
+    const isV1Header =
+        header.length === INVESTMENT_LEDGER_CSV_COLUMNS_V1.length &&
+        INVESTMENT_LEDGER_CSV_COLUMNS_V1.every((column, index) => header[index] === column);
+    if (!isV2Header && !isV1Header) {
         throw new RangeError(
-            `Ledger CSV import header must be exactly: ${INVESTMENT_LEDGER_CSV_COLUMNS.join(',')}.`,
+            `Ledger CSV import header must be exactly: ${INVESTMENT_LEDGER_CSV_COLUMNS.join(',')} (v1 without the destinationAccountId column is also accepted).`,
         );
     }
     const dataRows = rows.slice(1);
@@ -332,7 +385,14 @@ export function previewInvestmentLedgerCsvImport(
             `Ledger CSV import exceeds the ${INVESTMENT_LEDGER_IMPORT_MAX_ROWS.toLocaleString('en-IN')} row limit.`,
         );
     }
-    return buildPreview('csv', sourceName, parsedAt, dataRows, options.existingLedger, parseCsvRow);
+    return buildPreview(
+        'csv',
+        sourceName,
+        parsedAt,
+        dataRows,
+        options.existingLedger,
+        (row, index) => parseCsvRow(row, index, isV2Header),
+    );
 }
 
 /**
@@ -500,7 +560,7 @@ export function validateInvestmentLedgerExportData(value: unknown): void {
         );
     }
     if (value['formatVersion'] !== INVESTMENT_LEDGER_EXPORT_FORMAT_VERSION) {
-        throw new RangeError('Ledger export data formatVersion must be 1.');
+        throw new RangeError('Ledger export data formatVersion must be 2.');
     }
     const sourceName = value['sourceName'];
     if (typeof sourceName !== 'string' || sourceName.trim().length === 0) {
@@ -578,6 +638,17 @@ function transactionToRecord(
             ? {}
             : { externalReference: transaction.externalReference }),
         ...(transaction.notes === undefined ? {} : { notes: transaction.notes }),
+        ...(transaction.destinationAccountId === undefined
+            ? {}
+            : { destinationAccountId: transaction.destinationAccountId }),
+        ...(transaction.provenance === undefined
+            ? {}
+            : {
+                  provenanceSource: transaction.provenance.source,
+                  ...(transaction.provenance.sourceId === undefined
+                      ? {}
+                      : { provenanceSourceId: transaction.provenance.sourceId }),
+              }),
     };
     return record;
 }
@@ -792,7 +863,7 @@ function collectPreviewDuplicates(
             }
             pushGroup(
                 'suspected-identical-fields',
-                'Candidate shares identical account, instrument, type, date, amount, quantity, unit price and external reference with a transaction already in the ledger but has a different id.',
+                'Candidate shares identical account, instrument, type, date, amount, quantity, unit price, destination account and external reference with a transaction already in the ledger but has a different id.',
                 fingerprint,
                 [existing, ...unassigned],
             );
@@ -809,7 +880,7 @@ function collectPreviewDuplicates(
             }
             pushGroup(
                 'suspected-near-duplicate',
-                'Candidate shares identical account, instrument, type, date, amount, quantity and unit price with a transaction already in the ledger, but its external reference differs only by case or surrounding whitespace.',
+                'Candidate shares identical account, instrument, type, date, amount, quantity, unit price and destination account with a transaction already in the ledger, but its external reference differs only by case or surrounding whitespace.',
                 fingerprint,
                 [existing, ...unassigned],
             );
@@ -848,6 +919,9 @@ function parseJsonRow(row: unknown, index: number): InvestmentTransactionInput {
         'currency',
         'externalReference',
         'notes',
+        'destinationAccountId',
+        'provenanceSource',
+        'provenanceSourceId',
     ];
     const unknownKeys = Object.keys(row).filter((key) => !allowed.includes(key));
     if (unknownKeys.length > 0) {
@@ -871,6 +945,9 @@ function parseJsonRow(row: unknown, index: number): InvestmentTransactionInput {
             currency: row['currency'],
             externalReference: row['externalReference'],
             notes: row['notes'],
+            destinationAccountId: row['destinationAccountId'],
+            provenanceSource: row['provenanceSource'],
+            provenanceSourceId: row['provenanceSourceId'],
         },
         index,
     );
@@ -880,13 +957,16 @@ function isStringArray(value: unknown): value is readonly string[] {
     return Array.isArray(value) && value.every((cell) => typeof cell === 'string');
 }
 
-function parseCsvRow(row: unknown, index: number): InvestmentTransactionInput {
+function parseCsvRow(row: unknown, index: number, isV2: boolean): InvestmentTransactionInput {
     if (!isStringArray(row)) {
         throw new RangeError(`Row ${String(index)}: CSV row must be an array of text fields.`);
     }
-    if (row.length !== INVESTMENT_LEDGER_CSV_COLUMNS.length) {
+    const expectedColumns = isV2
+        ? INVESTMENT_LEDGER_CSV_COLUMNS.length
+        : INVESTMENT_LEDGER_CSV_COLUMNS_V1.length;
+    if (row.length !== expectedColumns) {
         throw new RangeError(
-            `Row ${String(index)}: expected ${String(INVESTMENT_LEDGER_CSV_COLUMNS.length)} fields, found ${String(row.length)}.`,
+            `Row ${String(index)}: expected ${String(expectedColumns)} fields, found ${String(row.length)}.`,
         );
     }
     // The length check above guarantees every column exists; `field`
@@ -918,6 +998,9 @@ function parseCsvRow(row: unknown, index: number): InvestmentTransactionInput {
     const currency = field(11);
     const externalReference = field(12);
     const notes = field(13);
+    const destinationAccountId = isV2 ? field(14) : '';
+    const provenanceSource = isV2 ? field(15) : '';
+    const provenanceSourceId = isV2 ? field(16) : '';
     const optionalText = (value: string): string | undefined => (value === '' ? undefined : value);
     const parseIntegerPaise = (value: string, label: string): number | undefined => {
         if (value === '') {
@@ -962,6 +1045,9 @@ function parseCsvRow(row: unknown, index: number): InvestmentTransactionInput {
             currency,
             externalReference: optionalText(externalReference),
             notes: optionalText(notes),
+            destinationAccountId: optionalText(destinationAccountId),
+            provenanceSource: optionalText(provenanceSource),
+            provenanceSourceId: optionalText(provenanceSourceId),
         },
         index,
     );
@@ -982,6 +1068,9 @@ interface RawRecordFields {
     readonly currency: unknown;
     readonly externalReference: unknown;
     readonly notes: unknown;
+    readonly destinationAccountId: unknown;
+    readonly provenanceSource: unknown;
+    readonly provenanceSourceId: unknown;
 }
 
 function isInvestmentTransactionType(value: unknown): value is InvestmentTransactionType {
@@ -1001,7 +1090,6 @@ function recordFieldsToInput(fields: RawRecordFields, index: number): Investment
     const prefix = `Row ${String(index)}: `;
     const id = requireNonEmptyString(fields.id, `${prefix}id`);
     const accountId = requireNonEmptyString(fields.accountId, `${prefix}accountId`);
-    const instrumentId = requireNonEmptyString(fields.instrumentId, `${prefix}instrumentId`);
     const type = fields.type;
     if (!isInvestmentTransactionType(type)) {
         throw new RangeError(
@@ -1009,6 +1097,18 @@ function recordFieldsToInput(fields: RawRecordFields, index: number): Investment
         );
     }
     const transactionType = type;
+    const isDepositOrWithdrawal =
+        transactionType === InvestmentTransactionType.Deposit ||
+        transactionType === InvestmentTransactionType.Withdrawal;
+    const isTransfer = transactionType === InvestmentTransactionType.Transfer;
+    // Deposit/Withdrawal are cash-only: the instrument cell is empty
+    // (or absent in JSON) and normalizes to ''. Every other type
+    // requires a non-empty instrument id.
+    const instrumentId = isDepositOrWithdrawal
+        ? fields.instrumentId === undefined || fields.instrumentId === ''
+            ? ''
+            : requireNonEmptyString(fields.instrumentId, `${prefix}instrumentId`)
+        : requireNonEmptyString(fields.instrumentId, `${prefix}instrumentId`);
     const date = requireCanonicalDate(fields.date, `${prefix}date`);
     const recordedAt = requireCanonicalDate(fields.recordedAt, `${prefix}recordedAt`);
     const cashAccountId =
@@ -1036,7 +1136,11 @@ function recordFieldsToInput(fields: RawRecordFields, index: number): Investment
     if (typeof cashAmountPaise !== 'number' || !Number.isInteger(cashAmountPaise)) {
         throw new RangeError(`${prefix}cashAmountPaise must be an integer number of paise.`);
     }
-    if (cashAmountPaise === 0) {
+    if (isTransfer) {
+        if (cashAmountPaise !== 0) {
+            throw new RangeError(`${prefix}transfer cashAmountPaise must be exactly zero.`);
+        }
+    } else if (cashAmountPaise === 0) {
         throw new RangeError(`${prefix}cashAmountPaise must be non-zero.`);
     }
     const currency = fields.currency;
@@ -1053,6 +1157,50 @@ function recordFieldsToInput(fields: RawRecordFields, index: number): Investment
         fields.notes === undefined
             ? undefined
             : requireNonEmptyString(fields.notes, `${prefix}notes`);
+    const destinationAccountId =
+        fields.destinationAccountId === undefined
+            ? undefined
+            : requireNonEmptyString(
+                fields.destinationAccountId,
+                `${prefix}destinationAccountId`,
+            );
+    // Provenance is all-or-nothing: a sourceId without a source is
+    // contradictory data. The source vocabulary and the
+    // sourceId-required rules are enforced by the transaction
+    // constructor's provenance validator.
+    let provenance: InvestmentTransactionProvenance | undefined;
+    if (fields.provenanceSource === undefined) {
+        if (fields.provenanceSourceId !== undefined) {
+            throw new RangeError(
+                `${prefix}provenanceSourceId requires a provenanceSource.`,
+            );
+        }
+    } else {
+        const provenanceSource = requireNonEmptyString(
+            fields.provenanceSource,
+            `${prefix}provenanceSource`,
+        );
+        const provenanceSourceId =
+            fields.provenanceSourceId === undefined
+                ? undefined
+                : requireNonEmptyString(
+                      fields.provenanceSourceId,
+                      `${prefix}provenanceSourceId`,
+                  );
+        try {
+            provenance = validateInvestmentTransactionProvenance({
+                source: provenanceSource,
+                ...(provenanceSourceId === undefined
+                    ? {}
+                    : { sourceId: provenanceSourceId }),
+            });
+        } catch (error) {
+            throw new RangeError(
+                `${prefix}${error instanceof Error ? error.message : 'provenance is invalid.'}`,
+                { cause: error },
+            );
+        }
+    }
 
     const isTrade =
         transactionType === InvestmentTransactionType.Purchase ||
@@ -1079,6 +1227,22 @@ function recordFieldsToInput(fields: RawRecordFields, index: number): Investment
                 `${prefix}cashAmountPaise must equal quantity multiplied by unitPricePaise exactly in paise; record fees and taxes as separate events.`,
             );
         }
+    } else if (isTransfer) {
+        if (quantity === undefined || quantity <= 0) {
+            throw new RangeError(
+                `${prefix}transfer transactions require a positive quantity.`,
+            );
+        }
+        if (unitPricePaise !== undefined) {
+            throw new RangeError(
+                `${prefix}transfer transactions cannot specify unitPricePaise: lots move at their existing unit costs.`,
+            );
+        }
+        if (destinationAccountId === undefined) {
+            throw new RangeError(
+                `${prefix}transfer transactions require a destinationAccountId.`,
+            );
+        }
     } else if (quantity !== undefined || unitPricePaise !== undefined) {
         throw new RangeError(
             `${prefix}non-trade transactions cannot specify quantity or unitPricePaise.`,
@@ -1101,6 +1265,8 @@ function recordFieldsToInput(fields: RawRecordFields, index: number): Investment
             : { unitPrice: new Money(unitPricePaise / 100, currency) }),
         ...(externalReference === undefined ? {} : { externalReference }),
         ...(notes === undefined ? {} : { notes }),
+        ...(destinationAccountId === undefined ? {} : { destinationAccountId }),
+        ...(provenance === undefined ? {} : { provenance }),
     };
 }
 

@@ -1,5 +1,5 @@
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
-import { reconcileInvestmentCashAccount, validateInvestmentCashCollections } from './investment-cash-ledger.js';
+import { buildInvestmentCashAccountTrace, reconcileInvestmentCashAccount, validateInvestmentCashCollections } from './investment-cash-ledger.js';
 
 const ledgerKeys = {
     investmentAccounts: 'pfo-os.investment-accounts.v1',
@@ -117,7 +117,7 @@ function render() {
         for (const id of ['investment-cash-account-count', 'investment-cash-movement-count', 'investment-cash-transfer-count', 'investment-cash-statement-count']) {
             $('#' + id).textContent = '0';
         }
-        for (const id of ['investment-cash-account-rows', 'investment-cash-unlinked-transaction-rows', 'investment-cash-movement-rows', 'investment-cash-transfer-rows', 'investment-cash-statement-rows']) {
+        for (const id of ['investment-cash-account-rows', 'investment-cash-trace', 'investment-cash-unlinked-transaction-rows', 'investment-cash-movement-rows', 'investment-cash-transfer-rows', 'investment-cash-statement-rows']) {
             $('#' + id).replaceChildren();
         }
         return;
@@ -171,7 +171,8 @@ function render() {
             + '</td><td>' + escape(result.status) + '</td><td>' + escape(detail ?? 'Unavailable') + '</td></tr>';
     }).join('');
     $('#investment-cash-account-rows').innerHTML = statusRows;
-    const unlinkedRows = ledger.investmentTransactions.filter((item) => item.cashAccountId === undefined);
+    renderCashTrace(cash, ledger);
+    const unlinkedRows = ledger.investmentTransactions.filter((item) => item.type !== 'Transfer' && item.cashAccountId === undefined);
     const unlinkedBody = $('#investment-cash-unlinked-transaction-rows');
     unlinkedBody.replaceChildren();
     if (!unlinkedRows.length) {
@@ -247,6 +248,71 @@ function updateMovementFields() {
     $('#investment-cash-correction-reason').required = type === 'Correction';
     $('#investment-cash-correction-target').required = type === 'Correction';
 }
+
+function renderCashTrace(cash, ledger) {
+    const container = $('#investment-cash-trace');
+    container.replaceChildren();
+    if (cash.investmentCashAccounts.length === 0) {
+        const note = document.createElement('p');
+        note.className = 'form-note';
+        note.textContent = 'No cash accounts yet — the cash trace is unavailable, not zero.';
+        container.append(note);
+        return;
+    }
+    for (const account of cash.investmentCashAccounts) {
+        const heading = document.createElement('h5');
+        heading.textContent = account.name + ' · ' + account.currency;
+        container.append(heading);
+        let trace;
+        try {
+            trace = buildInvestmentCashAccountTrace({
+                cashAccountId: account.id, ...cash,
+                investmentTransactions: ledger.investmentTransactions,
+            });
+        } catch (error) {
+            const warning = document.createElement('p');
+            warning.className = 'investment-reconciliation-error';
+            warning.textContent = 'Cash trace unavailable: '
+                + (error instanceof Error ? error.message : 'trace could not be built.');
+            container.append(warning);
+            continue;
+        }
+        const summary = document.createElement('p');
+        summary.className = 'form-note';
+        summary.textContent = trace.entries.length + ' traced entr(ies) · derived balance '
+            + money(trace.derivedBalancePaise / 100, trace.currency)
+            + ' · ' + trace.unlinked.length + ' unlinked cash-moving transaction(s) excluded'
+            + ' · ' + trace.transferTransactionCount + ' transfer transaction(s) carry no cash.';
+        container.append(summary);
+        const tableWrap = document.createElement('div');
+        tableWrap.className = 'table-wrap';
+        const rows = trace.entries.map((entry) =>
+            '<tr><td>' + escape(entry.date.slice(0, 10)) + '</td><td>' + escape(entry.label)
+            + '</td><td class="align-right">' + money(entry.amountPaise / 100, trace.currency)
+            + '</td><td class="align-right">' + money(entry.runningBalancePaise / 100, trace.currency)
+            + '</td></tr>').join('');
+        const checkpointRows = trace.checkpoints.map((checkpoint) =>
+            '<tr><td>' + escape(checkpoint.statementAsOf.slice(0, 10)) + '</td><td>Statement checkpoint — '
+            + escape(checkpoint.status) + '</td><td class="align-right">'
+            + money(checkpoint.differencePaise / 100, trace.currency)
+            + '</td><td class="align-right">' + money(checkpoint.derivedBalancePaise / 100, trace.currency)
+            + ' derived vs ' + money(checkpoint.statementBalancePaise / 100, trace.currency)
+            + ' statement</td></tr>').join('');
+        tableWrap.innerHTML = '<table><thead><tr><th>Date</th><th>Entry</th>'
+            + '<th class="align-right">Cash movement</th><th class="align-right">Running balance</th></tr></thead>'
+            + '<tbody>' + rows + checkpointRows + '</tbody></table>';
+        container.append(tableWrap);
+        if (trace.unlinked.length > 0) {
+            const unlinked = document.createElement('p');
+            unlinked.className = 'investment-reconciliation-warning';
+            unlinked.textContent = 'Unlinked (excluded from running balance): '
+                + trace.unlinked.map((entry) => entry.type + ' ' + entry.date.slice(0, 10)
+                    + ' ' + money(entry.amountPaise / 100, trace.currency)).join('; ');
+            container.append(unlinked);
+        }
+    }
+}
+
 export function initializeInvestmentCashWorkspace() {
     $('#investment-cash-movement-type').innerHTML = movementTypes.map((type) => '<option value="' + type + '">' + type + '</option>').join('');
     $('#investment-cash-movement-type').addEventListener('change', updateMovementFields);

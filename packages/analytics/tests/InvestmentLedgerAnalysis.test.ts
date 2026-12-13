@@ -1105,3 +1105,176 @@ describe('unmodelled corporate actions and dividend double-count guard (Mission 
         })).toThrow(/never parked as unapplied/);
     });
 });
+
+describe('Transfer, Deposit and Withdrawal (Mission 9, S7)', () => {
+    function twoAccounts(): ReturnType<typeof setup> & {
+        destination: InvestmentAccount;
+        destinationId: string;
+    } {
+        const ids = setup();
+        const destinationId = Identifier.create();
+        const destination = new InvestmentAccount(
+            destinationId,
+            'Demat B',
+            InvestmentAccountType.Brokerage,
+            Currency.INR,
+            'Example Broker',
+        );
+        return { ...ids, destination, destinationId: destinationId.toString() };
+    }
+
+    it('moves lots oldest-first at existing unit costs with no realised gain', () => {
+        const ids = twoAccounts();
+        const buyA = transaction(ids, InvestmentTransactionType.Purchase, '2026-01-05T00:00:00.000Z', -1200, 10, 120);
+        const buyB = transaction(ids, InvestmentTransactionType.Purchase, '2026-01-06T00:00:00.000Z', -1000, 10, 100);
+        const transfer = new InvestmentTransaction({
+            id: Identifier.create(),
+            accountId: ids.accountId,
+            instrumentId: ids.instrumentId,
+            type: InvestmentTransactionType.Transfer,
+            date: new Date('2026-02-01T00:00:00.000Z'),
+            recordedAt: new Date('2026-02-01T00:00:00.000Z'),
+            cashAmount: new Money(0, Currency.INR),
+            quantity: 12,
+            destinationAccountId: ids.destinationId,
+        });
+        const sellInB = new InvestmentTransaction({
+            id: Identifier.create(),
+            accountId: ids.destinationId,
+            instrumentId: ids.instrumentId,
+            type: InvestmentTransactionType.Sale,
+            date: new Date('2026-03-01T00:00:00.000Z'),
+            recordedAt: new Date('2026-03-01T00:00:00.000Z'),
+            cashAmount: new Money(1500, Currency.INR),
+            quantity: 10,
+            unitPrice: new Money(150, Currency.INR),
+        });
+        const result = analyzeInvestmentLedger({
+            accounts: [ids.account, ids.destination],
+            instruments: [ids.instrument],
+            transactions: [buyA, buyB, transfer, sellInB],
+            valuations: [valuation(ids.instrumentId, 150, '2026-03-02T00:00:00.000Z')],
+            asOfDate: new Date('2026-03-02T00:00:00.000Z'),
+        });
+        const source = result.find((position) => position.accountId === ids.accountId);
+        const dest = result.find((position) => position.accountId === ids.destinationId);
+        // Source keeps the newest 8 shares at ₹100; no gain booked.
+        expect(source?.quantity).toBe(8);
+        expect(source?.costBasis.amount).toBe(800);
+        expect(source?.realizedGain.amount).toBe(0);
+        // Destination received 10@₹120 + 2@₹100, sold 10@₹150:
+        // realised 1500 - 1200 = ₹300, remaining 2@₹100.
+        expect(dest?.quantity).toBe(2);
+        expect(dest?.costBasis.amount).toBe(200);
+        expect(dest?.realizedGain.amount).toBe(300);
+    });
+
+    it('refuses a transfer exceeding the available position or to an unknown account', () => {
+        const ids = twoAccounts();
+        const buy = transaction(ids, InvestmentTransactionType.Purchase, '2026-01-05T00:00:00.000Z', -1200, 10, 120);
+        const tooMuch = new InvestmentTransaction({
+            id: Identifier.create(),
+            accountId: ids.accountId,
+            instrumentId: ids.instrumentId,
+            type: InvestmentTransactionType.Transfer,
+            date: new Date('2026-02-01T00:00:00.000Z'),
+            recordedAt: new Date('2026-02-01T00:00:00.000Z'),
+            cashAmount: new Money(0, Currency.INR),
+            quantity: 11,
+            destinationAccountId: ids.destinationId,
+        });
+        expect(() => analyzeInvestmentLedger({
+            accounts: [ids.account, ids.destination],
+            instruments: [ids.instrument],
+            transactions: [buy, tooMuch],
+            valuations: [],
+            asOfDate: new Date('2026-03-01T00:00:00.000Z'),
+        })).toThrow(/transfer quantity exceeds/);
+        const unknownDest = new InvestmentTransaction({
+            id: Identifier.create(),
+            accountId: ids.accountId,
+            instrumentId: ids.instrumentId,
+            type: InvestmentTransactionType.Transfer,
+            date: new Date('2026-02-01T00:00:00.000Z'),
+            recordedAt: new Date('2026-02-01T00:00:00.000Z'),
+            cashAmount: new Money(0, Currency.INR),
+            quantity: 1,
+            destinationAccountId: 'no-such-account',
+        });
+        expect(() => analyzeInvestmentLedger({
+            accounts: [ids.account, ids.destination],
+            instruments: [ids.instrument],
+            transactions: [buy, unknownDest],
+            valuations: [],
+            asOfDate: new Date('2026-03-01T00:00:00.000Z'),
+        })).toThrow(/unknown destination account/);
+    });
+
+    it('treats Deposit and Withdrawal as cash-only: no position, no income', () => {
+        const ids = setup();
+        const deposit = new InvestmentTransaction({
+            id: Identifier.create(),
+            accountId: ids.accountId,
+            instrumentId: '',
+            type: InvestmentTransactionType.Deposit,
+            date: new Date('2026-01-01T00:00:00.000Z'),
+            recordedAt: new Date('2026-01-01T00:00:00.000Z'),
+            cashAmount: new Money(100000, Currency.INR),
+        });
+        const buy = transaction(ids, InvestmentTransactionType.Purchase, '2026-01-05T00:00:00.000Z', -1200, 10, 120);
+        const withdrawal = new InvestmentTransaction({
+            id: Identifier.create(),
+            accountId: ids.accountId,
+            instrumentId: '',
+            type: InvestmentTransactionType.Withdrawal,
+            date: new Date('2026-02-01T00:00:00.000Z'),
+            recordedAt: new Date('2026-02-01T00:00:00.000Z'),
+            cashAmount: new Money(-5000, Currency.INR),
+        });
+        const result = analyzeInvestmentLedger({
+            accounts: [ids.account],
+            instruments: [ids.instrument],
+            transactions: [deposit, buy, withdrawal],
+            valuations: [],
+            asOfDate: new Date('2026-03-01T00:00:00.000Z'),
+        });
+        expect(result).toHaveLength(1);
+        expect(result[0]?.quantity).toBe(10);
+        expect(result[0]?.dividendIncome.amount).toBe(0);
+        expect(result[0]?.interestIncome.amount).toBe(0);
+        expect(result[0]?.realizedGain.amount).toBe(0);
+    });
+
+    it('honours a recordedAtCutoff earlier than the as-of date', () => {
+        const ids = setup();
+        const buy = transaction(ids, InvestmentTransactionType.Purchase, '2026-01-05T00:00:00.000Z', -1200, 10, 120);
+        const backfilled = new InvestmentTransaction({
+            id: Identifier.create(),
+            accountId: ids.accountId,
+            instrumentId: ids.instrumentId,
+            type: InvestmentTransactionType.Purchase,
+            date: new Date('2026-01-06T00:00:00.000Z'),
+            recordedAt: new Date('2026-06-01T00:00:00.000Z'),
+            cashAmount: new Money(-600, Currency.INR),
+            quantity: 5,
+            unitPrice: new Money(120, Currency.INR),
+        });
+        const historical = analyzeInvestmentLedger({
+            accounts: [ids.account],
+            instruments: [ids.instrument],
+            transactions: [buy, backfilled],
+            valuations: [],
+            asOfDate: new Date('2026-12-31T00:00:00.000Z'),
+            recordedAtCutoff: new Date('2026-02-01T00:00:00.000Z'),
+        });
+        expect(historical[0]?.quantity).toBe(10);
+        const current = analyzeInvestmentLedger({
+            accounts: [ids.account],
+            instruments: [ids.instrument],
+            transactions: [buy, backfilled],
+            valuations: [],
+            asOfDate: new Date('2026-12-31T00:00:00.000Z'),
+        });
+        expect(current[0]?.quantity).toBe(15);
+    });
+});

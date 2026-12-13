@@ -1,8 +1,6 @@
 import type { Currency } from '@pfo/models';
 
 import type {
-    InvestmentAccount,
-    InvestmentInstrument,
     InvestmentTransaction,
     StoredCorporateAction,
 } from '@pfo/models';
@@ -26,12 +24,41 @@ export interface InvestmentValuationObservation {
     readonly sourceName: string;
 }
 
+/**
+ * Structural account/instrument references (Mission 9, sequence
+ * 6/7): the projection reads only identity, name and currency, so
+ * callers may pass model entities or plain records with those
+ * fields. Requiring full entities forced the dashboard adapter to
+ * invent fields the projection never reads (institution, account
+ * type); the structural contract keeps one engine for both.
+ */
+export interface InvestmentLedgerAccountRef {
+    readonly id: { toString(): string };
+    readonly currency: Currency;
+}
+
+export interface InvestmentLedgerInstrumentRef {
+    readonly id: { toString(): string };
+    readonly name: string;
+    readonly currency: Currency;
+}
+
 export interface InvestmentLedgerAnalysisInput {
-    readonly accounts: readonly InvestmentAccount[];
-    readonly instruments: readonly InvestmentInstrument[];
+    readonly accounts: readonly InvestmentLedgerAccountRef[];
+    readonly instruments: readonly InvestmentLedgerInstrumentRef[];
     readonly transactions: readonly InvestmentTransaction[];
     readonly valuations: readonly InvestmentValuationObservation[];
     readonly asOfDate: Date;
+    /**
+     * Bitemporal recorded-at cutoff (Mission 9, sequence 6/7):
+     * events, actions and valuations recorded after this instant
+     * are invisible even when their effective date is on or before
+     * `asOfDate`. Defaults to `asOfDate`, preserving the original
+     * single-cutoff behaviour for existing callers. The dashboard
+     * portfolio view passes its own cutoff so it can delegate to
+     * this engine instead of mirroring it.
+     */
+    readonly recordedAtCutoff?: Date;
     /** Splits and bonuses applied to open lots, in timeline order. */
     readonly corporateActions?: readonly InvestmentCorporateAction[];
     /**
@@ -174,8 +201,8 @@ interface CostLot {
 }
 
 interface MutablePosition {
-    readonly account: InvestmentAccount;
-    readonly instrument: InvestmentInstrument;
+    readonly account: InvestmentLedgerAccountRef;
+    readonly instrument: InvestmentLedgerInstrumentRef;
     readonly lots: CostLot[];
     realizedGain: number;
     dividendIncome: number;
@@ -215,11 +242,15 @@ export function analyzeInvestmentLedger({
     transactions,
     valuations,
     asOfDate,
+    recordedAtCutoff = asOfDate,
     corporateActions = [],
     unappliedCorporateActions = []
 }: InvestmentLedgerAnalysisInput): InvestmentLedgerPosition[] {
     if (!(asOfDate instanceof Date) || !Number.isFinite(asOfDate.getTime())) {
         throw new RangeError('Investment ledger analysis requires a valid as-of date.');
+    }
+    if (!(recordedAtCutoff instanceof Date) || !Number.isFinite(recordedAtCutoff.getTime())) {
+        throw new RangeError('Investment ledger analysis requires a valid recorded-at cutoff.');
     }
     assertUnique(accounts.map((item) => item.id.toString()), 'account');
     assertUnique(instruments.map((item) => item.id.toString()), 'instrument');
@@ -349,7 +380,7 @@ export function analyzeInvestmentLedger({
 
     for (const event of events) {
         if (event.kind === 'action') {
-            applyCorporateAction(event.action, positions, asOfDate);
+            applyCorporateAction(event.action, positions, asOfDate, recordedAtCutoff);
             continue;
         }
         const { transaction } = event;
@@ -358,10 +389,29 @@ export function analyzeInvestmentLedger({
             throw new RangeError('Investment transaction dates must be valid.');
         }
         const account = accountById.get(transaction.accountId);
-        const instrument = instrumentById.get(transaction.instrumentId);
         if (account === undefined) {
             throw new RangeError(`Investment transaction references unknown account "${transaction.accountId}".`);
         }
+        // Mission 9 S7: Deposit/Withdrawal are cash-only funding
+        // events. They have no instrument and no position, so they
+        // are validated (known account, matching currency, as-of
+        // cutoff) and skipped before any instrument lookup. Their
+        // cash effect is visible through the cash reconciliation,
+        // not through a position.
+        if (
+            transaction.type === InvestmentTransactionType.Deposit ||
+            transaction.type === InvestmentTransactionType.Withdrawal
+        ) {
+            if (transaction.currency !== account.currency) {
+                throw new RangeError('Investment account and transaction currencies must match; FX conversion is not performed.');
+            }
+            if (transaction.date.getTime() > asOfDate.getTime()
+                || transaction.recordedAt.getTime() > recordedAtCutoff.getTime()) {
+                continue;
+            }
+            continue;
+        }
+        const instrument = instrumentById.get(transaction.instrumentId);
         if (instrument === undefined) {
             throw new RangeError(`Investment transaction references unknown instrument "${transaction.instrumentId}".`);
         }
@@ -369,7 +419,7 @@ export function analyzeInvestmentLedger({
             throw new RangeError('Investment account, instrument and transaction currencies must match; FX conversion is not performed.');
         }
         if (transaction.date.getTime() > asOfDate.getTime()
-            || transaction.recordedAt.getTime() > asOfDate.getTime()) {
+            || transaction.recordedAt.getTime() > recordedAtCutoff.getTime()) {
             continue;
         }
 
@@ -426,6 +476,48 @@ export function analyzeInvestmentLedger({
             case InvestmentTransactionType.Tax:
                 position.taxes += -transaction.cashAmount.amount;
                 break;
+            case InvestmentTransactionType.Transfer: {
+                // Mission 9 S7: a transfer relocates lots between two
+                // accounts of the same currency at their existing unit
+                // costs. It books NO realised gain in either account:
+                // the destination inherits the moved lots, and the
+                // source keeps only what was not moved. Lots move
+                // oldest-first from the source. Moved lots are
+                // appended after the destination's existing lots, so
+                // FIFO in the destination consumes its own purchases
+                // first: a lot's FIFO order is its entry into that
+                // account, and the moved lots enter the destination
+                // at the transfer date.
+                const quantity = requiredQuantity(transaction);
+                const destinationAccountId = transaction.destinationAccountId as string;
+                const destinationAccount = accountById.get(destinationAccountId);
+                if (destinationAccount === undefined) {
+                    throw new RangeError(`Investment transfer references unknown destination account "${destinationAccountId}".`);
+                }
+                if (destinationAccount.currency !== transaction.currency) {
+                    throw new RangeError('Investment transfer source and destination accounts must share a currency; FX conversion is not performed.');
+                }
+                const destinationKey = positionKey(destinationAccountId, transaction.instrumentId);
+                let destination = positions.get(destinationKey);
+                if (destination === undefined) {
+                    destination = {
+                        account: destinationAccount,
+                        instrument,
+                        lots: [],
+                        realizedGain: 0,
+                        dividendIncome: 0,
+                        interestIncome: 0,
+                        fees: 0,
+                        taxes: 0,
+                        dividendCredits: [],
+                        ledgerDividends: []
+                    };
+                    positions.set(destinationKey, destination);
+                }
+                const moved = moveFifoLots(position.lots, quantity);
+                destination.lots.push(...moved);
+                break;
+            }
             default: {
                 const exhaustiveType: never = transaction.type;
                 throw new RangeError(`Unsupported investment transaction type: ${String(exhaustiveType)}`);
@@ -433,7 +525,7 @@ export function analyzeInvestmentLedger({
         }
     }
 
-    const latestValuation = selectLatestValuations(valuations, instrumentById, asOfDate);
+    const latestValuation = selectLatestValuations(valuations, instrumentById, asOfDate, recordedAtCutoff);
     return [...positions.values()]
         .map((position) => toPositionResult(
             position,
@@ -467,10 +559,11 @@ export function analyzeInvestmentLedger({
 function applyCorporateAction(
     action: InvestmentCorporateAction,
     positions: ReadonlyMap<string, MutablePosition>,
-    asOfDate: Date
+    asOfDate: Date,
+    recordedAtCutoff: Date
 ): void {
     if (action.date.getTime() > asOfDate.getTime()
-        || action.recordedAt.getTime() > asOfDate.getTime()) {
+        || action.recordedAt.getTime() > recordedAtCutoff.getTime()) {
         return;
     }
     const label = action.eventId === undefined
@@ -615,8 +708,9 @@ function formatRupees(amount: number): string {
 
 function selectLatestValuations(
     valuations: readonly InvestmentValuationObservation[],
-    instruments: ReadonlyMap<string, InvestmentInstrument>,
-    asOfDate: Date
+    instruments: ReadonlyMap<string, InvestmentLedgerInstrumentRef>,
+    asOfDate: Date,
+    recordedAtCutoff: Date
 ): Map<string, InvestmentValuationObservation> {
     const selected = new Map<string, InvestmentValuationObservation>();
     for (const valuation of valuations) {
@@ -624,8 +718,15 @@ function selectLatestValuations(
         if (instrument === undefined) {
             throw new RangeError(`Valuation references unknown instrument "${valuation.instrumentId}".`);
         }
-        if (!(valuation.price instanceof Money) || !Number.isFinite(valuation.price.amount)
-            || valuation.price.amount < 0) {
+        // Structural Money check, not instanceof: the bundled
+        // dashboard runtime carries its own copy of the Money
+        // class, so class identity differs across module graphs
+        // while the value contract (finite non-negative amount,
+        // matching currency) is what must hold.
+        const price: unknown = valuation.price;
+        if (price === null || typeof price !== 'object'
+            || !Number.isFinite((price as { amount?: unknown }).amount)
+            || (price as { amount: number }).amount < 0) {
             throw new RangeError('Investment valuation price must be a non-negative finite Money value.');
         }
         if (valuation.price.currency !== instrument.currency) {
@@ -645,7 +746,7 @@ function selectLatestValuations(
         // Both the valuation's effective date and the date it entered the
         // system must be visible at the requested point in time.
         if (valuation.asOf.getTime() > asOfDate.getTime()
-            || valuation.recordedAt.getTime() > asOfDate.getTime()) {
+            || valuation.recordedAt.getTime() > recordedAtCutoff.getTime()) {
             continue;
         }
 
@@ -751,6 +852,34 @@ function consumeFifoLots(lots: CostLot[], quantity: number): number {
         remaining -= consumed;
     }
     return costBasis;
+}
+
+/**
+ * Moves lots oldest-first from `lots` to the caller, returning fresh
+ * lot objects for the moved quantities at their existing unit costs.
+ * A fully consumed source lot is left at zero remaining in place; a
+ * partially consumed lot keeps its remainder. The moved lots carry no
+ * realised gain: the caller (a transfer destination) inherits them at
+ * cost. Throws when the quantity exceeds the available position.
+ */
+function moveFifoLots(lots: CostLot[], quantity: number): CostLot[] {
+    const available = lots.reduce((total, lot) => total + lot.remainingQuantity, 0);
+    if (quantity - available > QUANTITY_TOLERANCE) {
+        throw new RangeError('Investment transfer quantity exceeds the available FIFO position.');
+    }
+
+    let remaining = quantity;
+    const moved: CostLot[] = [];
+    for (const lot of lots) {
+        if (remaining <= QUANTITY_TOLERANCE) {
+            break;
+        }
+        const taken = Math.min(lot.remainingQuantity, remaining);
+        moved.push({ remainingQuantity: taken, unitCost: lot.unitCost });
+        lot.remainingQuantity -= taken;
+        remaining -= taken;
+    }
+    return moved;
 }
 
 function requiredQuantity(transaction: InvestmentTransaction): number {

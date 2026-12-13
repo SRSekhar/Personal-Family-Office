@@ -671,6 +671,65 @@ try {
     assert.equal(workspaceAfterRecon.body.payload.ledgerReconciliationRuns.length, 2);
     assert.equal(workspaceAfterRecon.body.payload.ledgerCorrectionProposals.length, 1);
 
+    // 3e. Transaction lifecycle (Mission 9, sequence 6/7): a v2
+    // import session carrying Deposit, Withdrawal and Transfer rows
+    // commits with import-session provenance stamped by the server;
+    // the correction-applied dividend carries reconciliation
+    // provenance. A second account is added first so the Transfer
+    // destination is a known account.
+    const workspaceBeforeLifecycle = await call(origin, 'api/v1/workspace');
+    assert.equal(workspaceBeforeLifecycle.status, 200);
+    const correctedDividendTx = workspaceBeforeLifecycle.body.payload.investmentTransactions
+        .find((item) => item.externalReference === 'HTTP-DIV-1');
+    assert.deepEqual(correctedDividendTx.provenance,
+        { source: 'reconciliation-proposal', sourceId: proposalId },
+        'correction-applied transactions must carry reconciliation provenance');
+    const lifecyclePayload = {
+        ...workspaceBeforeLifecycle.body.payload,
+        investmentAccounts: [
+            ...workspaceBeforeLifecycle.body.payload.investmentAccounts,
+            { id: 'http-acct-2', name: 'HTTP Demat B', institution: 'HTTP Broker', type: 'Brokerage', currency: 'INR' },
+        ],
+    };
+    const lifecycleSaved = await call(origin, 'api/v1/workspace',
+        { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ payload: lifecyclePayload, expectedUpdatedAt: actionVersion }) });
+    assert.equal(lifecycleSaved.status, 200, 'lifecycle workspace save: ' + JSON.stringify(lifecycleSaved.body));
+    const lifecycleContent = JSON.stringify({
+        format: 'PFO-INVESTMENT-LEDGER', formatVersion: 2,
+        sourceName: 'http-lifecycle-export.json', exportedAt: '2026-12-01T00:00:00.000Z',
+        transactionCount: 3,
+        transactions: [
+            { id: 'http-lifecycle-deposit', accountId: 'http-acct-1', instrumentId: '', type: 'Deposit', date: '2026-04-01T00:00:00.000Z', recordedAt: '2026-04-01T00:00:00.000Z', cashAmountPaise: 500000, currency: 'INR', externalReference: 'HTTP-DEP-1' },
+            { id: 'http-lifecycle-transfer', accountId: 'http-acct-1', instrumentId: 'http-instrument-1', type: 'Transfer', date: '2026-04-02T00:00:00.000Z', recordedAt: '2026-04-02T00:00:00.000Z', quantity: 2, cashAmountPaise: 0, currency: 'INR', destinationAccountId: 'http-acct-2', externalReference: 'HTTP-TR-1' },
+            { id: 'http-lifecycle-withdrawal', accountId: 'http-acct-1', instrumentId: '', type: 'Withdrawal', date: '2026-04-03T00:00:00.000Z', recordedAt: '2026-04-03T00:00:00.000Z', cashAmountPaise: -100000, currency: 'INR', externalReference: 'HTTP-WDL-1' },
+        ],
+    });
+    const lifecycleCreated = await call(origin, 'api/v1/ledger/import-sessions/preview',
+        jsonBody({ expectedUpdatedAt: lifecycleSaved.body.updatedAt, sessionId: 'http-session-lifecycle', sourceName: 'http-lifecycle-export.json', format: 'json', content: lifecycleContent }));
+    assert.equal(lifecycleCreated.status, 200, 'lifecycle session preview: ' + JSON.stringify(lifecycleCreated.body));
+    const lifecycleCommitted = await call(origin, 'api/v1/ledger/import-sessions/http-session-lifecycle/commit',
+        jsonBody({ expectedUpdatedAt: lifecycleCreated.body.updatedAt }));
+    assert.equal(lifecycleCommitted.status, 200, 'lifecycle session commit: ' + JSON.stringify(lifecycleCommitted.body));
+    assert.deepEqual(lifecycleCommitted.body.report.rows.map((row) => row.outcome),
+        ['committed', 'committed', 'committed']);
+    const workspaceAfterLifecycle = await call(origin, 'api/v1/workspace');
+    assert.equal(workspaceAfterLifecycle.status, 200);
+    const lifecycleTxs = workspaceAfterLifecycle.body.payload.investmentTransactions
+        .filter((item) => item.id.startsWith('http-lifecycle-'));
+    assert.equal(lifecycleTxs.length, 3);
+    for (const item of lifecycleTxs) {
+        assert.deepEqual(item.provenance,
+            { source: 'import-session', sourceId: 'http-session-lifecycle' },
+            'import-committed transactions must carry import-session provenance');
+    }
+    const lifecycleTransfer = lifecycleTxs.find((item) => item.type === 'Transfer');
+    assert.equal(lifecycleTransfer.destinationAccountId, 'http-acct-2');
+    assert.equal(lifecycleTransfer.cashAmount.amount, 0);
+    assert.equal(lifecycleTransfer.quantity, 2);
+    assert.equal(lifecycleTxs.find((item) => item.type === 'Deposit').instrumentId, '');
+    assert.equal(lifecycleTxs.find((item) => item.type === 'Withdrawal').cashAmount.amount, -1000);
+    actionVersion = lifecycleCommitted.body.updatedAt;
+
     // 4. Backtesting: import, list, integrity, backup, restore.
     const imported = await call(origin, 'api/v1/backtesting/import',
         jsonBody({ csvBase64: Buffer.from(BACKTEST_CSV, 'utf8').toString('base64'), metadata: BACKTEST_METADATA }));
@@ -792,8 +851,8 @@ try {
         'the corporate-action records must survive a server restart on the same database');
     assert.deepEqual(
         workspaceAfterRestart.body.payload,
-        workspaceAfterRecon.body.payload,
-        'the workspace — import session, outcome reports, reconciliation runs and correction proposals included — must survive a server restart on the same database');
+        workspaceAfterLifecycle.body.payload,
+        'the workspace — import sessions, outcome reports, reconciliation runs, correction proposals and lifecycle transactions included — must survive a server restart on the same database');
     const collectionsAfterRestart = await call(origin, 'api/v1/ledger/collections');
     assert.equal(collectionsAfterRestart.status, 200);
     assert.equal(collectionsAfterRestart.body.investmentCorporateActions.length, 5);

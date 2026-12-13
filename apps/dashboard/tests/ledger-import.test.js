@@ -11,6 +11,8 @@ import {
     ledgerImportRowCandidate,
     ledgerImportRowEligible,
     ledgerImportRowNeedsReview,
+    ledgerImportStatusReport,
+    ledgerImportStatusReportLines,
 } from '../ledger-import.js';
 
 const COUNTS = {
@@ -202,5 +204,55 @@ describe('ledgerImportMirrorAheadOfServer', () => {
         )).toBe(0);
         expect(ledgerImportMirrorAheadOfServer(mirror, undefined)
             .investmentTransactions).toEqual(['tx-1', 'tx-2']);
+    });
+});
+
+describe('import-status report (Mission 9, sequence 6/7)', () => {
+    const summary = (overrides) => ({
+        sessionId: 's', sourceName: 'Synthetic', format: 'ledger-csv',
+        status: 'completed', createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        counts: { ...COUNTS }, resumable: false, outcomeReportCount: 1,
+        ...overrides,
+    });
+
+    it('summarizes sessions by status and format with outcome totals', () => {
+        const report = ledgerImportStatusReport([
+            summary({
+                sessionId: 's1',
+                counts: { ...COUNTS, committedCount: 3, remainingEligibleCount: 0 },
+            }),
+            summary({
+                sessionId: 's2', status: 'partially-committed', format: 'statement-csv',
+                counts: { ...COUNTS, committedCount: 1, remainingEligibleCount: 2 },
+                resumable: true,
+            }),
+            summary({
+                sessionId: 's3', status: 'previewed', format: 'ledger-json',
+                counts: { ...COUNTS, committedCount: 0, remainingEligibleCount: 4 },
+                resumable: true, outcomeReportCount: 0,
+            }),
+        ]);
+        expect(report.hasSessions).toBe(true);
+        expect(report.sessionCount).toBe(3);
+        expect(report.byStatus).toEqual({
+            completed: 1, 'partially-committed': 1, previewed: 1,
+        });
+        expect(report.byFormat).toEqual({
+            'ledger-csv': 1, 'statement-csv': 1, 'ledger-json': 1,
+        });
+        expect(report.committedRows).toBe(4);
+        expect(report.remainingEligibleRows).toBe(6);
+        expect(report.resumableSessions).toBe(2);
+        expect(report.outcomeReports).toBe(2);
+        const lines = ledgerImportStatusReportLines(report);
+        expect(lines[0]).toMatch(/3 session\(s\)/);
+        expect(lines.some((line) => line.includes('2 resumable session'))).toBe(true);
+    });
+
+    it('reports an empty history as unavailable, never as zero activity', () => {
+        const report = ledgerImportStatusReport([]);
+        expect(report.hasSessions).toBe(false);
+        expect(ledgerImportStatusReportLines(report)[0]).toMatch(/unavailable, not zero/);
     });
 });

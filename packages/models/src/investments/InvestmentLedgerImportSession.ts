@@ -751,6 +751,17 @@ function transactionToRecord(
             ? {}
             : { externalReference: transaction.externalReference }),
         ...(transaction.notes === undefined ? {} : { notes: transaction.notes }),
+        ...(transaction.destinationAccountId === undefined
+            ? {}
+            : { destinationAccountId: transaction.destinationAccountId }),
+        ...(transaction.provenance === undefined
+            ? {}
+            : {
+                  provenanceSource: transaction.provenance.source,
+                  ...(transaction.provenance.sourceId === undefined
+                      ? {}
+                      : { provenanceSourceId: transaction.provenance.sourceId }),
+              }),
     };
 }
 
@@ -779,6 +790,19 @@ function recordToInput(record: InvestmentLedgerTransactionRecord): InvestmentTra
             ? {}
             : { externalReference: record.externalReference }),
         ...(record.notes === undefined ? {} : { notes: record.notes }),
+        ...(record.destinationAccountId === undefined
+            ? {}
+            : { destinationAccountId: record.destinationAccountId }),
+        ...(record.provenanceSource === undefined
+            ? {}
+            : {
+                  provenance: {
+                      source: record.provenanceSource,
+                      ...(record.provenanceSourceId === undefined
+                          ? {}
+                          : { sourceId: record.provenanceSourceId }),
+                  },
+              }),
     };
 }
 

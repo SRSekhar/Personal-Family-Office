@@ -313,3 +313,102 @@ describe('validateLedgerImportTemplates', () => {
         expect(result.ledgerImportTemplates).toHaveLength(2);
     });
 });
+
+describe('Mission 9 S7 template mapping rules', () => {
+    const withMapping = (mapping) => () =>
+        validateLedgerImportTemplates({ ledgerImportTemplates: [validTemplate({ mapping })] });
+
+    it('accepts typeValues mapping to each new type', () => {
+        const mapping = validMapping({
+            typeValues: { DEP: 'Deposit', WDL: 'Withdrawal', TRF: 'Transfer' },
+            destinationAccountColumn: 'Destination',
+            quantityColumn: 'Qty',
+            unitPriceColumn: 'Price',
+        });
+        const result = validateLedgerImportTemplates({
+            ledgerImportTemplates: [validTemplate({ mapping })],
+        });
+        expect(result.ledgerImportTemplates[0].mapping).toEqual(mapping);
+    });
+
+    it('refuses typeValues mapping to Other', () => {
+        expect(withMapping(validMapping({ typeValues: { MISC: 'Other' } }))).toThrow(
+            'typeValues values must be one of',
+        );
+    });
+
+    it('accepts a cash-only mapping without instrumentColumn', () => {
+        const mapping = validMapping({ typeValues: { DEP: 'Deposit', WDL: 'Withdrawal' } });
+        delete mapping.instrumentColumn;
+        const result = validateLedgerImportTemplates({
+            ledgerImportTemplates: [validTemplate({ mapping })],
+        });
+        expect(result.ledgerImportTemplates[0].mapping).not.toHaveProperty('instrumentColumn');
+    });
+
+    it('refuses a missing instrumentColumn when any mapped type needs an instrument', () => {
+        for (const typeValues of [
+            { BUY: 'Purchase' },
+            { DEP: 'Deposit', DIV: 'Dividend' },
+            { TRF: 'Transfer' },
+        ]) {
+            const mapping = validMapping({
+                typeValues,
+                destinationAccountColumn: 'Destination',
+                quantityColumn: 'Qty',
+                unitPriceColumn: 'Price',
+            });
+            delete mapping.instrumentColumn;
+            expect(withMapping(mapping)).toThrow(
+                'instrumentColumn is required unless typeValues maps only Deposit and Withdrawal rows',
+            );
+        }
+    });
+
+    it('refuses a missing instrumentColumn on a side-column mapping', () => {
+        const mapping = validMapping({ sideColumn: 'Side' });
+        delete mapping.typeColumn;
+        delete mapping.typeValues;
+        delete mapping.instrumentColumn;
+        expect(withMapping(mapping)).toThrow('instrumentColumn is required');
+    });
+
+    it('requires destinationAccountColumn and quantityColumn when Transfer is mapped', () => {
+        expect(
+            withMapping(
+                validMapping({
+                    typeValues: { TRF: 'Transfer' },
+                    quantityColumn: 'Qty',
+                    unitPriceColumn: 'Price',
+                }),
+            ),
+        ).toThrow('includes Transfer but no destinationAccountColumn is supplied');
+        expect(
+            withMapping(
+                validMapping({
+                    typeValues: { TRF: 'Transfer' },
+                    destinationAccountColumn: 'Destination',
+                }),
+            ),
+        ).toThrow('includes Transfer but no quantityColumn is supplied');
+    });
+
+    it('claims destinationAccountColumn like every other column', () => {
+        expect(
+            withMapping(
+                validMapping({
+                    typeValues: { TRF: 'Transfer' },
+                    destinationAccountColumn: 'Date',
+                    quantityColumn: 'Qty',
+                    unitPriceColumn: 'Price',
+                }),
+            ),
+        ).toThrow('is used by both');
+        expect(
+            withMapping(validMapping({ destinationAccountColumn: '  ' })),
+        ).toThrow('destinationAccountColumn must be a non-empty string');
+        expect(
+            withMapping(validMapping({ ignoredColumns: ['Destination'], destinationAccountColumn: 'Destination' })),
+        ).toThrow('is also mapped');
+    });
+});

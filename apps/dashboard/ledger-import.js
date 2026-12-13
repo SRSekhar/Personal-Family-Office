@@ -184,3 +184,68 @@ export function ledgerImportMirrorAheadOfServer(mirror, payload) {
 export function ledgerImportMirrorAheadCount(missing) {
     return Object.values(missing).reduce((total, ids) => total + ids.length, 0);
 }
+
+/**
+ * Import-status report aggregation (Mission 9, sequence 6/7):
+ * totals across every recorded import session, derived only from
+ * the server session summaries — no figure is invented, and an
+ * empty history reports explicit zeroes with `hasSessions: false`
+ * so the view can say "no sessions yet" instead of showing a
+ * misleading all-zero report as if imports had run.
+ */
+export function ledgerImportStatusReport(summaries) {
+    const byStatus = {};
+    const byFormat = {};
+    let totalRows = 0;
+    let committedRows = 0;
+    let rejectedRows = 0;
+    let duplicateRows = 0;
+    let remainingEligibleRows = 0;
+    let resumableSessions = 0;
+    let outcomeReports = 0;
+    for (const summary of summaries) {
+        const row = ledgerImportHistoryRow(summary);
+        byStatus[row.status] = (byStatus[row.status] ?? 0) + 1;
+        byFormat[row.format] = (byFormat[row.format] ?? 0) + 1;
+        totalRows += row.totalRows;
+        committedRows += row.committedRows;
+        rejectedRows += row.rejectedRows;
+        duplicateRows += row.duplicateRows;
+        remainingEligibleRows += row.remainingEligibleCount;
+        if (row.resumable) resumableSessions += 1;
+        outcomeReports += row.outcomeReportCount;
+    }
+    return {
+        hasSessions: summaries.length > 0,
+        sessionCount: summaries.length,
+        byStatus,
+        byFormat,
+        totalRows,
+        committedRows,
+        rejectedRows,
+        duplicateRows,
+        remainingEligibleRows,
+        resumableSessions,
+        outcomeReports,
+    };
+}
+
+/** Operator-language lines for the import-status report. */
+export function ledgerImportStatusReportLines(report) {
+    if (!report.hasSessions) {
+        return ['No import sessions recorded yet — import status is unavailable, not zero.'];
+    }
+    const breakdown = (counts) => Object.entries(counts)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, count]) => `${key}: ${count}`)
+        .join(' · ');
+    return [
+        `${report.sessionCount} session(s) · by status — ${breakdown(report.byStatus)}`,
+        `By format — ${breakdown(report.byFormat)}`,
+        `${report.totalRows} row(s) submitted · ${report.committedRows} committed · `
+            + `${report.rejectedRows} rejected · ${report.duplicateRows} duplicate`,
+        `${report.resumableSessions} resumable session(s) · `
+            + `${report.remainingEligibleRows} row(s) still eligible to resume · `
+            + `${report.outcomeReports} outcome report(s) recorded`,
+    ];
+}

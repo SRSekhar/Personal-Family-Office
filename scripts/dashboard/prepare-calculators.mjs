@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import { access, copyFile, mkdir, writeFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { access, copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import process from 'node:process';
 
@@ -54,6 +54,13 @@ const copies = [
         resolve(analyticsSource, 'InvestmentPerformanceAnalysis.js'),
         resolve(analyticsDestination, 'InvestmentPerformanceAnalysis.js'),
     ],
+    // Ledger FIFO/CA projection (Mission 9, sequence 6/7): the
+    // dashboard portfolio view delegates to the canonical analytics
+    // engine instead of mirroring it in dashboard JS.
+    [
+        resolve(analyticsSource, 'InvestmentLedgerAnalysis.js'),
+        resolve(analyticsDestination, 'InvestmentLedgerAnalysis.js'),
+    ],
     [
         resolve(reportSource, 'PortfolioSnapshotReport.js'),
         resolve(reportDestination, 'PortfolioSnapshotReport.js'),
@@ -80,6 +87,10 @@ const copies = [
         'investments/InvestmentType.js',
         'investments/InvestmentTransactionType.js',
         'investments/InvestmentAccountType.js',
+        // Transaction entity + corporate-action evidence helpers
+        // the ledger analysis closure needs (Mission 9, seq 6/7).
+        'investments/InvestmentTransaction.js',
+        'investments/CorporateActionCollection.js',
     ].map((name) => [resolve(modelsSource, name), resolve(modelsDestination, name)]),
     ...[
         'domain/ValueObject.js',
@@ -108,7 +119,14 @@ const copies = [
 const shims = [
     [
         resolve(modelsDestination, 'index.js'),
-        `export { Currency } from './common/Currency.js';\nexport { Money } from './common/Money.js';\nexport { InvestmentTransactionType } from './investments/InvestmentTransactionType.js';\nexport { InvestmentAccountType } from './investments/InvestmentAccountType.js';\nexport { FamilyMember } from './family-wealth/FamilyMember.js';\nexport { FamilyInstitution } from './family-wealth/FamilyInstitution.js';\nexport { FamilyAccount } from './family-wealth/FamilyAccount.js';\nexport { ManualAssetHolding } from './family-wealth/ManualAssetHolding.js';\nexport { Identifier } from '../core-runtime/index.js';\nexport {\n    assetClassForInvestmentType,\n    categoryForAssetClass,\n    normalizeManualAssetClass,\n    parseAssetClass,\n} from './family-wealth/InvestmentTaxonomy.js';\n`,
+        `export { Currency } from './common/Currency.js';\nexport { Money } from './common/Money.js';\nexport { InvestmentTransactionType } from './investments/InvestmentTransactionType.js';\nexport { InvestmentAccountType } from './investments/InvestmentAccountType.js';\nexport { InvestmentTransaction, validateInvestmentTransactionProvenance } from './investments/InvestmentTransaction.js';
+export {
+    APPLICABLE_CORPORATE_ACTION_TYPES,
+    corporateActionApplicationState,
+    resolveCorporateActionEvents,
+    unappliedCorporateActionReason,
+} from './investments/CorporateActionCollection.js';
+export { FamilyMember } from './family-wealth/FamilyMember.js';\nexport { FamilyInstitution } from './family-wealth/FamilyInstitution.js';\nexport { FamilyAccount } from './family-wealth/FamilyAccount.js';\nexport { ManualAssetHolding } from './family-wealth/ManualAssetHolding.js';\nexport { Identifier } from '../core-runtime/index.js';\nexport {\n    assetClassForInvestmentType,\n    categoryForAssetClass,\n    normalizeManualAssetClass,\n    parseAssetClass,\n} from './family-wealth/InvestmentTaxonomy.js';\n`,
     ],
     [
         resolve(coreDestination, 'index.js'),
@@ -158,8 +176,37 @@ await mkdir(resolve(coreDestination, 'domain'), { recursive: true });
 await mkdir(resolve(coreDestination, 'errors'), { recursive: true });
 await mkdir(resolve(coreDestination, 'guard'), { recursive: true });
 await mkdir(resolve(coreDestination, 'result'), { recursive: true });
+// Copied dist files import workspace packages by bare specifier
+// (`@pfo/models`, `@pfo/core`, ...). The browser resolves those via
+// the dashboard import map, but Node cannot: nothing declares the
+// `@pfo/*` packages for apps/dashboard, so pnpm creates no
+// node_modules links and any Node-side import of the runtime graph
+// (tests, server tooling) fails with ERR_MODULE_NOT_FOUND on a fresh
+// checkout. Rewrite bare specifiers to the relative generated-shim
+// paths (the same targets the import map names) so the runtime is
+// self-contained in both environments.
+const bareSpecifierTargets = new Map([
+    ['@pfo/models', resolve(modelsDestination, 'index.js')],
+    ['@pfo/core', resolve(coreDestination, 'index.js')],
+    ['@pfo/calculators', resolve(destination, 'InvestmentPerformanceMath.js')],
+    ['@pfo/analytics', resolve(analyticsDestination, 'PortfolioSnapshot.js')],
+]);
 for (const [from, to] of copies) {
     await copyFile(from, to);
+    const original = await readFile(to, 'utf8');
+    let rewritten = original;
+    for (const [specifier, target] of bareSpecifierTargets) {
+        const relativeTarget = relative(dirname(to), target).split(sep).join('/');
+        const importPath = relativeTarget.startsWith('.')
+            ? relativeTarget
+            : `./${relativeTarget}`;
+        rewritten = rewritten
+            .split(`from '${specifier}'`).join(`from '${importPath}'`)
+            .split(`from "${specifier}"`).join(`from "${importPath}"`);
+    }
+    if (rewritten !== original) {
+        await writeFile(to, rewritten, 'utf8');
+    }
 }
 for (const [to, content] of [...shims, ...generated]) {
     await writeFile(to, content, 'utf8');

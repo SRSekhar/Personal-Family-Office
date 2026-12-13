@@ -170,3 +170,74 @@ describe('validateLedgerUnifiedTransaction', () => {
         }).toThrow('must not carry an instrumentId');
     });
 });
+
+describe('Transfer, Deposit and Withdrawal unified projection (Mission 9, S7)', () => {
+    function event(overrides: Record<string, unknown>): InvestmentTransaction {
+        return new InvestmentTransaction({
+            id: Identifier.create(),
+            accountId: 'account-1',
+            instrumentId: 'instrument-1',
+            type: InvestmentTransactionType.Transfer,
+            quantity: 4,
+            destinationAccountId: 'account-2',
+            cashAmount: new Money(0, Currency.INR),
+            date: new Date('2026-03-01T00:00:00.000Z'),
+            recordedAt: new Date('2026-03-01T00:00:00.000Z'),
+            provenance: { source: 'manual' },
+            ...overrides,
+        } as never);
+    }
+
+    it('projects a Transfer with destination, quantity, zero cash and provenance', () => {
+        const view = unifiedTransactionFromInvestmentTransaction(event({}));
+        expect(view).toMatchObject({
+            kind: 'Transfer', instrumentId: 'instrument-1',
+            destinationAccountId: 'account-2', quantity: 4,
+            cashAmountPaise: 0, provenance: { source: 'manual' },
+        });
+        expect(() => { validateLedgerUnifiedTransaction(view); }).not.toThrow();
+    });
+
+    it('projects Deposit and Withdrawal as cash-only with no instrument', () => {
+        const deposit = unifiedTransactionFromInvestmentTransaction(event({
+            type: InvestmentTransactionType.Deposit, instrumentId: '',
+            quantity: undefined, destinationAccountId: undefined,
+            cashAmount: new Money(5000, Currency.INR),
+            provenance: { source: 'import-session', sourceId: 'session-1' },
+        }));
+        expect(deposit.instrumentId).toBeUndefined();
+        expect(deposit.cashAmountPaise).toBe(500000);
+        expect(() => { validateLedgerUnifiedTransaction(deposit); }).not.toThrow();
+        const withdrawal = unifiedTransactionFromInvestmentTransaction(event({
+            type: InvestmentTransactionType.Withdrawal, instrumentId: '',
+            quantity: undefined, destinationAccountId: undefined,
+            cashAmount: new Money(-2000, Currency.INR),
+        }));
+        expect(withdrawal.cashAmountPaise).toBe(-200000);
+        expect(() => { validateLedgerUnifiedTransaction(withdrawal); }).not.toThrow();
+        const summaries = summarizeLedgerUnifiedTransactions([deposit, withdrawal]);
+        expect(summaries[0]).toMatchObject({
+            transactionCount: 2, inPaise: 500000, outPaise: 200000, netPaise: 300000,
+        });
+    });
+
+    it('refuses zero cash outside Transfer and destination on other kinds', () => {
+        const deposit = unifiedTransactionFromInvestmentTransaction(event({
+            type: InvestmentTransactionType.Deposit, instrumentId: '',
+            quantity: undefined, destinationAccountId: undefined,
+            cashAmount: new Money(5000, Currency.INR),
+        }));
+        expect(() => { validateLedgerUnifiedTransaction({ ...deposit, cashAmountPaise: 0 }); })
+            .toThrow(/non-zero except for a Transfer/);
+        expect(() => {
+            validateLedgerUnifiedTransaction({
+                ...deposit, destinationAccountId: 'account-2',
+            });
+        }).toThrow(/Only Transfer/);
+        expect(() => {
+            validateLedgerUnifiedTransaction({
+                ...deposit, instrumentId: 'instrument-1',
+            });
+        }).toThrow(/cash-only/);
+    });
+});

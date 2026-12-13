@@ -10,7 +10,14 @@
  * consistency exactly as the import gate parses it, plus the cash
  * sign and cash-account link rules the transaction constructor
  * enforces when an item is created — a candidate that fails any of
- * them cannot be stored); the audit history must start with `created`
+ * them cannot be stored). Mission 9 S7: Transfer, Deposit and
+ * Withdrawal are first-class candidate types with their shape rules
+ * (Transfer carries a destination account, a positive quantity, no
+ * unit price and exactly zero cash; Deposit/Withdrawal are cash-only
+ * with an empty instrumentId), and a candidate may carry provenance
+ * naming how it entered the ledger. Older candidates without
+ * `destinationAccountId`/`provenance` validate unchanged and no
+ * fields are added to them. The audit history must start with `created`
  * matching `createdAt`/`createdBy`, follow the lifecycle exactly, and
  * end in the item's status. History entries are never removed,
  * reordered or edited, and an applied item carries its applied
@@ -51,11 +58,33 @@ const CANDIDATE_KEYS = [
     'currency',
     'externalReference',
     'notes',
+    'destinationAccountId',
+    'provenance',
 ];
 const HISTORY_KEYS = ['at', 'by', 'action', 'note'];
 const STATUSES = ['pending', 'approved', 'rejected', 'applied', 'withdrawn'];
 const AUDIT_ACTIONS = ['created', 'approved', 'rejected', 'applied', 'withdrawn'];
-const TRANSACTION_TYPES = ['Purchase', 'Sale', 'Dividend', 'Interest', 'Fee', 'Tax'];
+const TRANSACTION_TYPES = [
+    'Purchase',
+    'Sale',
+    'Dividend',
+    'Interest',
+    'Fee',
+    'Tax',
+    'Transfer',
+    'Deposit',
+    'Withdrawal',
+];
+const PROVENANCE_SOURCES = [
+    'manual',
+    'import-session',
+    'reconciliation-proposal',
+    'provider-sync',
+    'pending-review',
+];
+// Sources that name an originating record, so the record's id is
+// required; manual/provider-sync may name the operator/provider.
+const PROVENANCE_SOURCES_REQUIRING_ID = ['import-session', 'reconciliation-proposal', 'pending-review'];
 const CURRENCIES = new Set([
     'INR',
     'USD',
@@ -123,6 +152,39 @@ function actionToStatus(action) {
 }
 
 /**
+ * Validate optional candidate provenance fail-closed and return a
+ * normalized copy (trimmed sourceId, absent when not supplied).
+ * Absent provenance is a legacy candidate and stays absent.
+ */
+function validateProvenance(value) {
+    if (value === undefined) {
+        return undefined;
+    }
+    if (!isRecord(value)) {
+        throw new Error('Ledger pending-review candidate provenance must be an object.');
+    }
+    rejectUnknownKeys(value, ['source', 'sourceId'], 'Ledger pending-review candidate provenance');
+    if (!PROVENANCE_SOURCES.includes(value.source)) {
+        throw new Error(
+            `Ledger pending-review candidate provenance source must be one of: ${PROVENANCE_SOURCES.join(', ')}.`,
+        );
+    }
+    const sourceId = optionalNonEmptyString(
+        value.sourceId,
+        'Ledger pending-review candidate provenance sourceId',
+    );
+    if (sourceId === undefined && PROVENANCE_SOURCES_REQUIRING_ID.includes(value.source)) {
+        throw new Error(
+            `Ledger pending-review candidate provenance source "${value.source}" requires a sourceId naming the originating record.`,
+        );
+    }
+    return {
+        source: value.source,
+        ...(sourceId === undefined ? {} : { sourceId: sourceId.trim() }),
+    };
+}
+
+/**
  * Validate a pending-review candidate exactly as the import gate
  * parses a canonical export record and as the transaction
  * constructor enforces it at item creation: integer paise, canonical
@@ -139,15 +201,51 @@ function validateCandidateRecord(value) {
         value.accountId,
         'Ledger pending-review candidate accountId',
     );
-    const instrumentId = requireNonEmptyString(
-        value.instrumentId,
-        'Ledger pending-review candidate instrumentId',
-    );
     if (!TRANSACTION_TYPES.includes(value.type)) {
         throw new Error(
             `Ledger pending-review candidate type must be one of: ${TRANSACTION_TYPES.join(', ')}.`,
         );
     }
+    const isTransfer = value.type === 'Transfer';
+    const isDepositOrWithdrawal = value.type === 'Deposit' || value.type === 'Withdrawal';
+    // Deposit/Withdrawal are cash-only: the serialized instrumentId is
+    // exactly the empty string, never an instrument and never absent.
+    const instrumentId = isDepositOrWithdrawal
+        ? (() => {
+              if (value.instrumentId !== '') {
+                  throw new Error(
+                      'Ledger pending-review candidate deposit and withdrawal transactions are cash-only and must have an empty instrumentId.',
+                  );
+              }
+              return '';
+          })()
+        : requireNonEmptyString(
+              value.instrumentId,
+              'Ledger pending-review candidate instrumentId',
+          );
+    // Destination account: required for Transfer (and different from
+    // the source account), forbidden for every other type.
+    const destinationAccountId = isTransfer
+        ? (() => {
+              const destination = requireNonEmptyString(
+                  value.destinationAccountId,
+                  'Ledger pending-review candidate destinationAccountId',
+              );
+              if (destination.trim() === accountId.trim()) {
+                  throw new Error(
+                      'Ledger pending-review candidate transfer destinationAccountId must differ from accountId.',
+                  );
+              }
+              return destination;
+          })()
+        : (() => {
+              if (value.destinationAccountId !== undefined) {
+                  throw new Error(
+                      'Ledger pending-review candidate only transfer transactions may specify destinationAccountId.',
+                  );
+              }
+              return undefined;
+          })();
     const date = requireCanonicalTimestampString(value.date, 'Ledger pending-review candidate date');
     const recordedAt = requireCanonicalTimestampString(
         value.recordedAt,
@@ -191,7 +289,13 @@ function validateCandidateRecord(value) {
             'Ledger pending-review candidate cashAmountPaise must be an integer number of paise.',
         );
     }
-    if (value.cashAmountPaise === 0) {
+    if (isTransfer) {
+        if (value.cashAmountPaise !== 0) {
+            throw new Error(
+                'Ledger pending-review candidate transfer cashAmountPaise must be exactly zero: holdings move, no cash changes hands.',
+            );
+        }
+    } else if (value.cashAmountPaise === 0) {
         throw new Error('Ledger pending-review candidate cashAmountPaise must be non-zero.');
     }
     if (!CURRENCIES.has(value.currency)) {
@@ -202,6 +306,7 @@ function validateCandidateRecord(value) {
         'Ledger pending-review candidate externalReference',
     );
     const notes = optionalNonEmptyString(value.notes, 'Ledger pending-review candidate notes');
+    const provenance = validateProvenance(value.provenance);
     const isTrade = value.type === 'Purchase' || value.type === 'Sale';
     if (isTrade) {
         if (quantity === undefined || quantity <= 0) {
@@ -225,6 +330,17 @@ function validateCandidateRecord(value) {
                 'Ledger pending-review candidate cashAmountPaise must equal quantity multiplied by unitPricePaise exactly in paise.',
             );
         }
+    } else if (isTransfer) {
+        if (quantity === undefined || quantity <= 0) {
+            throw new Error(
+                'Ledger pending-review candidate transfer transactions require a positive quantity.',
+            );
+        }
+        if (unitPricePaise !== undefined) {
+            throw new Error(
+                'Ledger pending-review candidate transfer transactions cannot specify unitPricePaise: lots move at their existing unit costs.',
+            );
+        }
     } else if (quantity !== undefined || unitPricePaise !== undefined) {
         throw new Error(
             'Ledger pending-review candidate non-trade transactions cannot specify quantity or unitPricePaise.',
@@ -245,6 +361,12 @@ function validateCandidateRecord(value) {
         throw new Error(
             'Ledger pending-review candidate dividend and interest cash amounts must be positive.',
         );
+    }
+    if (value.type === 'Deposit' && value.cashAmountPaise <= 0) {
+        throw new Error('Ledger pending-review candidate deposit cash amount must be positive.');
+    }
+    if (value.type === 'Withdrawal' && value.cashAmountPaise >= 0) {
+        throw new Error('Ledger pending-review candidate withdrawal cash amount must be negative.');
     }
     if (value.cashAccountLinkedAt !== undefined && value.cashAccountId === undefined) {
         throw new Error(
@@ -274,6 +396,8 @@ function validateCandidateRecord(value) {
         currency: value.currency,
         ...(externalReference === undefined ? {} : { externalReference }),
         ...(notes === undefined ? {} : { notes }),
+        ...(destinationAccountId === undefined ? {} : { destinationAccountId }),
+        ...(provenance === undefined ? {} : { provenance }),
     };
 }
 

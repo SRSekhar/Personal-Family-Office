@@ -994,3 +994,26 @@ describe('v16 ledger workspace collections restore wiring', () => {
         expect(app).toContain('preview.investmentLedgerImportOutcomeCount');
     });
 });
+
+describe('dashboard FIFO delegation contract (Mission 9, sequence 6/7)', () => {
+    it('delegates the projection to the canonical analytics engine with no JS mirror', async () => {
+        const portfolio = await readDashboardFile('investment-portfolio.js');
+        expect(portfolio).toContain(
+            "import { analyzeInvestmentLedger } from './analytics-runtime/InvestmentLedgerAnalysis.js';",
+        );
+        expect(portfolio).toContain('analyzeInvestmentLedger({');
+        // The deleted mirror's entry points must not return: a second
+        // FIFO/corporate-action implementation in dashboard JS is the
+        // drift risk sequence 6/7 removed.
+        expect(portfolio).not.toContain('function applyCorporateAction');
+        expect(portfolio).not.toContain('function possibleDividendDoubleCounts');
+        expect(portfolio).not.toMatch(/lots\.push\(/);
+        expect(portfolio).not.toMatch(/openLots/);
+        const preparation = await readFile(
+            new URL('../../../scripts/dashboard/prepare-calculators.mjs', import.meta.url),
+            'utf8',
+        );
+        expect(preparation).toContain('InvestmentLedgerAnalysis.js');
+        expect(preparation).toContain('InvestmentTransaction.js');
+    });
+});

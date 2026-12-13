@@ -190,8 +190,11 @@ export function reconcileInvestmentCashAccount({ cashAccountId, investmentCashAc
     const missingOpening = opening.length === 0;
     const linkedTransactions = investmentTransactions.filter((item) => item.accountId === cashAccount.investmentAccountId
         && item.date <= statement.statementAsOf && item.recordedAt <= recordedAt);
-    const unmatchedTransactions = linkedTransactions.filter((item) => item.cashAccountId === undefined
-        || (item.cashAccountLinkedAt ?? item.recordedAt) > recordedAt);
+    // A Transfer carries no cash: linkage is meaningless for it and
+    // it never makes reconciliation incomplete.
+    const unmatchedTransactions = linkedTransactions.filter((item) => item.type !== 'Transfer'
+        && (item.cashAccountId === undefined
+        || (item.cashAccountLinkedAt ?? item.recordedAt) > recordedAt));
     const transfers = byRecordedAndEffectiveDate(investmentCashTransfers.filter((item) =>
         item.sourceCashAccountId === cashAccountId || item.destinationCashAccountId === cashAccountId),
     'effectiveAt', statement.statementAsOf, recordedAt);
@@ -213,11 +216,128 @@ export function reconcileInvestmentCashAccount({ cashAccountId, investmentCashAc
         unmatchedCount: 0, coverageStart: statement.periodStart, coverageEnd: statement.statementAsOf };
 }
 
-/** External investor flows only. Transfers and instrument transactions are intentionally excluded. */
-export function buildInvestmentExternalCashFlows({ cashAccountId, investmentCashMovements, recordedAt }) {
+/**
+ * External investor flows only: cash-ledger funding movements and
+ * Deposit/Withdrawal ledger events linked to this cash account
+ * (Mission 9, S7). Cash transfers between own accounts and
+ * instrument transactions (buys, sells, income, fees, taxes) are
+ * intentionally excluded — they move money inside the portfolio,
+ * not between the investor and the portfolio.
+ */
+export function buildInvestmentExternalCashFlows({ cashAccountId, investmentCashMovements, investmentTransactions = [], recordedAt }) {
     timestamp(recordedAt, 'Cash-flow recordedAt');
-    return investmentCashMovements.filter((item) => item.cashAccountId === cashAccountId && item.amount.amount !== 0 && item.recordedAt <= recordedAt
+    const movementFlows = investmentCashMovements.filter((item) => item.cashAccountId === cashAccountId && item.amount.amount !== 0 && item.recordedAt <= recordedAt
         && (item.type === 'OpeningBalance' || item.type === 'ExternalContribution' || item.type === 'ExternalWithdrawal' || item.type === 'Correction'))
-        .map((item) => ({ date: new Date(item.effectiveAt), amount: -item.amount.amount, currency: item.amount.currency, sourceId: item.id }))
+        .map((item) => ({ date: new Date(item.effectiveAt), amount: -item.amount.amount, currency: item.amount.currency, sourceId: item.id }));
+    const fundingFlows = investmentTransactions.filter((item) => (item.type === 'Deposit' || item.type === 'Withdrawal')
+        && item.cashAccountId === cashAccountId
+        && item.recordedAt <= recordedAt
+        && (item.cashAccountLinkedAt ?? item.recordedAt) <= recordedAt)
+        .map((item) => ({ date: new Date(item.date), amount: -item.cashAmount.amount, currency: item.cashAmount.currency, sourceId: item.id }));
+    return [...movementFlows, ...fundingFlows]
         .sort((a, b) => a.date.getTime() - b.date.getTime() || a.sourceId.localeCompare(b.sourceId));
+}
+
+function toPaiseExact(amount, label) {
+    const paise = amount * 100;
+    const rounded = Math.round(paise);
+    if (!Number.isSafeInteger(rounded) || Math.abs(paise - rounded) > 1e-6) {
+        throw new Error(label + ' is not a whole number of paise and cannot be traced exactly.');
+    }
+    return rounded;
+}
+
+/**
+ * Per-cash-account movement trace (Mission 9, sequence 6/7): every
+ * event that changes this account's cash, in chronological order,
+ * with a running balance in integer paise and a checkpoint at each
+ * statement comparing the derived balance to the statement closing
+ * balance. Aggregate reconciliation alone lets two offsetting
+ * errors cancel; the trace exposes each entry and each checkpoint
+ * difference individually, so an offsetting pair is visible at the
+ * checkpoint between them even when the final balance reconciles.
+ *
+ * Entries: opening balance and other cash movements, cash
+ * transfers in/out, and linked ledger transactions (deposits,
+ * withdrawals, buys, sells, dividends, interest, fees, taxes).
+ * Transfer transactions carry no cash and are counted separately,
+ * never entered. Cash-moving transactions of the owning investment
+ * account that are not linked to this cash account are listed as
+ * unlinked and excluded from the running balance — explicit, never
+ * silently zero. Amounts that are not whole paise refuse the trace
+ * instead of being rounded.
+ */
+export function buildInvestmentCashAccountTrace({ cashAccountId, investmentCashAccounts, investmentCashMovements,
+    investmentCashTransfers, investmentCashStatements, investmentTransactions, recordedAt = new Date().toISOString() }) {
+    const cashAccount = investmentCashAccounts.find((item) => item.id === cashAccountId);
+    if (!cashAccount) throw new Error('A known investment cash account is required for the cash trace.');
+    timestamp(recordedAt, 'Cash trace recordedAt');
+    const entries = [];
+    for (const movement of investmentCashMovements) {
+        if (movement.cashAccountId !== cashAccountId || movement.recordedAt > recordedAt) continue;
+        entries.push({
+            id: movement.id, kind: 'movement', type: movement.type,
+            date: movement.effectiveAt, recordedAt: movement.recordedAt,
+            amountPaise: toPaiseExact(movement.amount.amount, 'Cash movement amount'),
+            label: movement.type,
+        });
+    }
+    for (const transfer of investmentCashTransfers) {
+        if (transfer.recordedAt > recordedAt) continue;
+        const inbound = transfer.destinationCashAccountId === cashAccountId;
+        if (!inbound && transfer.sourceCashAccountId !== cashAccountId) continue;
+        const amountPaise = toPaiseExact(transfer.amount.amount, 'Cash transfer amount');
+        entries.push({
+            id: transfer.id, kind: 'cash-transfer', type: inbound ? 'TransferIn' : 'TransferOut',
+            date: transfer.effectiveAt, recordedAt: transfer.recordedAt,
+            amountPaise: inbound ? amountPaise : -amountPaise,
+            label: inbound ? 'Cash transfer in' : 'Cash transfer out',
+        });
+    }
+    const unlinked = [];
+    let transferTransactionCount = 0;
+    for (const transaction of investmentTransactions) {
+        if (transaction.accountId !== cashAccount.investmentAccountId || transaction.recordedAt > recordedAt) continue;
+        if (transaction.type === 'Transfer') { transferTransactionCount += 1; continue; }
+        const linked = transaction.cashAccountId === cashAccountId
+            && (transaction.cashAccountLinkedAt ?? transaction.recordedAt) <= recordedAt;
+        const entry = {
+            id: transaction.id, kind: 'transaction', type: transaction.type,
+            date: transaction.date, recordedAt: transaction.recordedAt,
+            amountPaise: toPaiseExact(transaction.cashAmount.amount, 'Investment transaction cash amount'),
+            label: transaction.type,
+            ...(transaction.instrumentId ? { instrumentId: transaction.instrumentId } : {}),
+            ...(transaction.provenance === undefined ? {} : { provenance: transaction.provenance }),
+        };
+        if (linked) entries.push(entry);
+        else if (transaction.cashAccountId === undefined
+            || (transaction.cashAccountLinkedAt ?? transaction.recordedAt) > recordedAt) unlinked.push(entry);
+    }
+    entries.sort((a, b) => a.date.localeCompare(b.date) || a.recordedAt.localeCompare(b.recordedAt) || a.id.localeCompare(b.id));
+    unlinked.sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+    let runningPaise = 0;
+    const traced = entries.map((entry) => {
+        runningPaise += entry.amountPaise;
+        return { ...entry, runningBalancePaise: runningPaise };
+    });
+    const checkpoints = investmentCashStatements
+        .filter((item) => item.cashAccountId === cashAccountId && item.recordedAt <= recordedAt)
+        .sort((a, b) => a.statementAsOf.localeCompare(b.statementAsOf) || a.recordedAt.localeCompare(b.recordedAt))
+        .map((statement) => {
+            const derivedPaise = traced
+                .filter((entry) => entry.date <= statement.statementAsOf)
+                .reduce((sum, entry) => sum + entry.amountPaise, 0);
+            const statementPaise = toPaiseExact(statement.closingBalance.amount, 'Statement closing balance');
+            return {
+                statementId: statement.id, statementAsOf: statement.statementAsOf,
+                derivedBalancePaise: derivedPaise, statementBalancePaise: statementPaise,
+                differencePaise: derivedPaise - statementPaise,
+                status: derivedPaise === statementPaise ? 'reconciled' : 'difference',
+            };
+        });
+    return {
+        cashAccountId, currency: cashAccount.currency,
+        entries: traced, unlinked, transferTransactionCount,
+        derivedBalancePaise: runningPaise, checkpoints,
+    };
 }

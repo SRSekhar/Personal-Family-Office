@@ -136,17 +136,18 @@ export function renderPortfolioSnapshotReportHtml(report: PortfolioSnapshotRepor
               ? '<p class="empty-state">No ledger transactions fall on or before the as-of date.</p>'
               : `<table>
             <caption>Chronological ledger transactions on or before the as-of date.</caption>
-            <thead><tr><th scope="col">Date</th><th scope="col">Account</th><th scope="col">Instrument</th><th scope="col">Type</th><th scope="col" class="numeric">Quantity</th><th scope="col" class="numeric">Cash amount</th></tr></thead>
+            <thead><tr><th scope="col">Date</th><th scope="col">Account</th><th scope="col">Instrument</th><th scope="col">Type</th><th scope="col" class="numeric">Quantity</th><th scope="col" class="numeric">Cash amount</th><th scope="col">Source</th></tr></thead>
             <tbody>
                 ${snapshot.transactionHistory
                     .map(
                         (row) => `<tr>
                     <td>${escapeHtml(formatDate(row.date))}</td>
-                    <td>${escapeHtml(row.accountName)}</td>
-                    <td>${escapeHtml(row.instrumentName)}</td>
+                    <td>${escapeHtml(row.destinationAccountName === null ? row.accountName : `${row.accountName} → ${row.destinationAccountName}`)}</td>
+                    <td>${escapeHtml(row.instrumentName ?? '— (cash only)')}</td>
                     <td>${escapeHtml(row.type)}</td>
                     <td class="numeric">${row.quantity === null ? '—' : escapeHtml(String(row.quantity))}</td>
                     <td class="numeric">${escapeHtml(formatMoney(row.cashAmountMinorUnits, currency))}</td>
+                    <td>${escapeHtml(row.provenanceSource === null ? 'Not recorded' : row.provenanceSourceId === null ? row.provenanceSource : `${row.provenanceSource} (${row.provenanceSourceId})`)}</td>
                 </tr>`,
                     )
                     .join('')}

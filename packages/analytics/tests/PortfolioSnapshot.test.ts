@@ -649,3 +649,90 @@ describe('buildPortfolioSnapshot', () => {
         expect(account1?.xirr.value).toBeCloseTo(0.224, 2);
     });
 });
+
+describe('Transfer, Deposit and Withdrawal in snapshot history (Mission 9, S7)', () => {
+    it('shows destination and cash-only rows with provenance, never as income', () => {
+        const input = fixture();
+        const extra = [
+            new InvestmentTransaction({
+                id: Identifier.create('tx-deposit'),
+                accountId: 'a1',
+                instrumentId: '',
+                type: InvestmentTransactionType.Deposit,
+                date: new Date('2026-01-02T00:00:00.000Z'),
+                recordedAt: new Date('2026-01-02T00:00:00.000Z'),
+                cashAmount: new Money(5000, Currency.INR),
+                provenance: { source: 'manual' },
+            }),
+            new InvestmentTransaction({
+                id: Identifier.create('tx-transfer'),
+                accountId: 'a1',
+                instrumentId: 'INFY',
+                type: InvestmentTransactionType.Transfer,
+                date: new Date('2026-05-01T00:00:00.000Z'),
+                recordedAt: new Date('2026-05-01T00:00:00.000Z'),
+                cashAmount: new Money(0, Currency.INR),
+                quantity: 4,
+                destinationAccountId: 'a2',
+                provenance: { source: 'import-session', sourceId: 'session-7' },
+            }),
+            new InvestmentTransaction({
+                id: Identifier.create('tx-withdrawal'),
+                accountId: 'a1',
+                instrumentId: '',
+                type: InvestmentTransactionType.Withdrawal,
+                date: new Date('2026-11-01T00:00:00.000Z'),
+                recordedAt: new Date('2026-11-01T00:00:00.000Z'),
+                cashAmount: new Money(-1000, Currency.INR),
+            }),
+        ];
+        const snapshot = buildPortfolioSnapshot({
+            ...input,
+            transactions: [...(input.transactions ?? []), ...extra],
+        });
+        validatePortfolioSnapshot(snapshot);
+        const rows = snapshot.transactionHistory ?? [];
+        expect(rows).toHaveLength(12);
+        const deposit = rows.find((row) => row.type === 'Deposit');
+        expect(deposit).toMatchObject({
+            instrumentId: null, instrumentName: null,
+            destinationAccountId: null, cashAmountMinorUnits: 500000,
+            provenanceSource: 'manual', provenanceSourceId: null,
+        });
+        const transfer = rows.find((row) => row.type === 'Transfer');
+        expect(transfer).toMatchObject({
+            instrumentName: 'Infosys', destinationAccountId: 'a2',
+            destinationAccountName: 'Mutual Fund', quantity: 4,
+            cashAmountMinorUnits: 0,
+            provenanceSource: 'import-session', provenanceSourceId: 'session-7',
+        });
+        const withdrawal = rows.find((row) => row.type === 'Withdrawal');
+        expect(withdrawal).toMatchObject({
+            instrumentId: null, cashAmountMinorUnits: -100000,
+            provenanceSource: null,
+        });
+        // Funding movements are not income: totals unchanged.
+        expect(
+            (snapshot.incomeHistory ?? []).reduce((sum, row) => sum + row.totalMinorUnits, 0),
+        ).toBe(8000);
+    });
+
+    it('fails closed on a Transfer to an unknown destination account', () => {
+        const input = fixture();
+        const bad = new InvestmentTransaction({
+            id: Identifier.create('tx-bad-transfer'),
+            accountId: 'a1',
+            instrumentId: 'INFY',
+            type: InvestmentTransactionType.Transfer,
+            date: new Date('2026-05-01T00:00:00.000Z'),
+            recordedAt: new Date('2026-05-01T00:00:00.000Z'),
+            cashAmount: new Money(0, Currency.INR),
+            quantity: 1,
+            destinationAccountId: 'a-ghost',
+        });
+        expect(() => buildPortfolioSnapshot({
+            ...input,
+            transactions: [...(input.transactions ?? []), bad],
+        })).toThrow(/unknown destination account/);
+    });
+});

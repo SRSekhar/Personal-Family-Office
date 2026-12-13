@@ -7,8 +7,16 @@
  * same rules: unknown fields are rejected at the log, proposal,
  * candidate-record and history levels; statuses and actions must be
  * known; the candidate is a canonical export record (integer paise,
- * canonical timestamps, trade quantity/price/cash consistency); and
- * the audit history must start with `created` and follow the
+ * canonical timestamps, trade quantity/price/cash consistency).
+ * Mission 9 S7: an add-transaction candidate may be any of the nine
+ * transaction types — Transfer carries a destination account, a
+ * positive quantity, no unit price and exactly zero cash;
+ * Deposit/Withdrawal are cash-only with an empty instrumentId — and
+ * may carry provenance naming how it entered the ledger. Older
+ * candidates without `destinationAccountId`/`provenance` validate
+ * unchanged; candidates are passed through, never rewritten, so
+ * both fields survive serialize/parse and log extension exactly.
+ * The audit history must start with `created` and follow the
  * lifecycle exactly — history entries are never removed, reordered
  * or edited.
  *
@@ -34,7 +42,27 @@ const SOURCE_KINDS = ['reconciliation-finding', 'statement-comparison', 'import-
 const ACTIONS = ['add-transaction', 'flag-for-review'];
 const STATUSES = ['proposed', 'approved', 'rejected', 'applied', 'withdrawn'];
 const AUDIT_ACTIONS = ['created', 'approved', 'rejected', 'applied', 'withdrawn'];
-const TRANSACTION_TYPES = ['Purchase', 'Sale', 'Dividend', 'Interest', 'Fee', 'Tax'];
+const TRANSACTION_TYPES = [
+    'Purchase',
+    'Sale',
+    'Dividend',
+    'Interest',
+    'Fee',
+    'Tax',
+    'Transfer',
+    'Deposit',
+    'Withdrawal',
+];
+const PROVENANCE_SOURCES = [
+    'manual',
+    'import-session',
+    'reconciliation-proposal',
+    'provider-sync',
+    'pending-review',
+];
+// Sources that name an originating record, so the record's id is
+// required; manual/provider-sync may name the operator/provider.
+const PROVENANCE_SOURCES_REQUIRING_ID = ['import-session', 'reconciliation-proposal', 'pending-review'];
 const CURRENCIES = new Set(['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'JPY', 'AUD', 'CAD', 'CHF']);
 const LOG_KEYS = [
     'schemaVersion',
@@ -79,6 +107,8 @@ const CANDIDATE_KEYS = [
     'currency',
     'externalReference',
     'notes',
+    'destinationAccountId',
+    'provenance',
 ];
 const HISTORY_KEYS = ['at', 'by', 'action', 'note'];
 
@@ -122,6 +152,34 @@ function actionToStatus(action) {
     return 'proposed';
 }
 
+/**
+ * Validate optional candidate provenance fail-closed. Absent
+ * provenance is a legacy candidate. The candidate object itself is
+ * passed through unchanged, so a valid provenance is preserved
+ * exactly as supplied.
+ */
+function validateProvenance(value) {
+    if (value === undefined) {
+        return;
+    }
+    if (!isRecord(value)) {
+        throw new Error('Correction proposal candidate provenance must be an object.');
+    }
+    rejectUnknownKeys(value, ['source', 'sourceId'], 'Correction proposal candidate provenance');
+    if (!PROVENANCE_SOURCES.includes(value.source)) {
+        throw new Error(
+            `Correction proposal candidate provenance source must be one of: ${PROVENANCE_SOURCES.join(', ')}.`,
+        );
+    }
+    if (value.sourceId !== undefined) {
+        requireNonEmptyString(value.sourceId, 'Correction proposal candidate provenance sourceId');
+    } else if (PROVENANCE_SOURCES_REQUIRING_ID.includes(value.source)) {
+        throw new Error(
+            `Correction proposal candidate provenance source "${value.source}" requires a sourceId naming the originating record.`,
+        );
+    }
+}
+
 function validateCandidateRecord(value) {
     if (!isRecord(value)) {
         throw new Error('Correction proposal candidate must be an object.');
@@ -129,12 +187,42 @@ function validateCandidateRecord(value) {
     rejectUnknownKeys(value, CANDIDATE_KEYS, 'Correction proposal candidate');
     requireNonEmptyString(value.id, 'Correction proposal candidate id');
     requireNonEmptyString(value.accountId, 'Correction proposal candidate accountId');
-    requireNonEmptyString(value.instrumentId, 'Correction proposal candidate instrumentId');
     if (!TRANSACTION_TYPES.includes(value.type)) {
         throw new Error(
             `Correction proposal candidate type must be one of: ${TRANSACTION_TYPES.join(', ')}.`,
         );
     }
+    const isTransfer = value.type === 'Transfer';
+    const isDepositOrWithdrawal = value.type === 'Deposit' || value.type === 'Withdrawal';
+    // Deposit/Withdrawal are cash-only: the serialized instrumentId is
+    // exactly the empty string, never an instrument and never absent.
+    if (isDepositOrWithdrawal) {
+        if (value.instrumentId !== '') {
+            throw new Error(
+                'Correction proposal candidate deposit and withdrawal transactions are cash-only and must have an empty instrumentId.',
+            );
+        }
+    } else {
+        requireNonEmptyString(value.instrumentId, 'Correction proposal candidate instrumentId');
+    }
+    // Destination account: required for Transfer (and different from
+    // the source account), forbidden for every other type.
+    if (isTransfer) {
+        requireNonEmptyString(
+            value.destinationAccountId,
+            'Correction proposal candidate destinationAccountId',
+        );
+        if (value.destinationAccountId.trim() === value.accountId.trim()) {
+            throw new Error(
+                'Correction proposal candidate transfer destinationAccountId must differ from accountId.',
+            );
+        }
+    } else if (value.destinationAccountId !== undefined) {
+        throw new Error(
+            'Correction proposal candidate only transfer transactions may specify destinationAccountId.',
+        );
+    }
+    validateProvenance(value.provenance);
     requireCanonicalTimestampString(value.date, 'Correction proposal candidate date');
     requireCanonicalTimestampString(value.recordedAt, 'Correction proposal candidate recordedAt');
     if (value.cashAccountLinkedAt !== undefined) {
@@ -145,9 +233,19 @@ function validateCandidateRecord(value) {
     }
     if (
         typeof value.cashAmountPaise !== 'number' ||
-        !Number.isSafeInteger(value.cashAmountPaise) ||
-        value.cashAmountPaise === 0
+        !Number.isSafeInteger(value.cashAmountPaise)
     ) {
+        throw new Error(
+            'Correction proposal candidate cashAmountPaise must be an integer number of paise.',
+        );
+    }
+    if (isTransfer) {
+        if (value.cashAmountPaise !== 0) {
+            throw new Error(
+                'Correction proposal candidate transfer cashAmountPaise must be exactly zero: holdings move, no cash changes hands.',
+            );
+        }
+    } else if (value.cashAmountPaise === 0) {
         throw new Error(
             'Correction proposal candidate cashAmountPaise must be a non-zero integer number of paise.',
         );
@@ -195,6 +293,21 @@ function validateCandidateRecord(value) {
         if (value.type === 'Sale' && value.cashAmountPaise <= 0) {
             throw new Error('Correction proposal candidate sale cash amount must be positive.');
         }
+    } else if (isTransfer) {
+        if (
+            typeof value.quantity !== 'number' ||
+            !Number.isFinite(value.quantity) ||
+            value.quantity <= 0
+        ) {
+            throw new Error(
+                'Correction proposal candidate transfer transactions require a positive quantity.',
+            );
+        }
+        if (value.unitPricePaise !== undefined) {
+            throw new Error(
+                'Correction proposal candidate transfer transactions cannot specify unitPricePaise: lots move at their existing unit costs.',
+            );
+        }
     } else if (value.quantity !== undefined || value.unitPricePaise !== undefined) {
         throw new Error(
             'Correction proposal candidate non-trade transactions cannot specify quantity or unitPricePaise.',
@@ -207,6 +320,12 @@ function validateCandidateRecord(value) {
         throw new Error(
             'Correction proposal candidate dividend and interest cash amounts must be positive.',
         );
+    }
+    if (value.type === 'Deposit' && value.cashAmountPaise <= 0) {
+        throw new Error('Correction proposal candidate deposit cash amount must be positive.');
+    }
+    if (value.type === 'Withdrawal' && value.cashAmountPaise >= 0) {
+        throw new Error('Correction proposal candidate withdrawal cash amount must be negative.');
     }
 }
 
@@ -584,6 +703,12 @@ export function ledgerCorrectionProposalCandidateSummary(proposal) {
     }
     const candidate = proposal.candidate;
     const quantity = candidate.quantity === undefined ? '' : ` × ${candidate.quantity}`;
+    if (candidate.type === 'Transfer') {
+        return `${candidate.type} ${candidate.instrumentId}${quantity} → ${candidate.destinationAccountId} — ${formatPaise(candidate.cashAmountPaise)} (${candidate.currency})`;
+    }
+    if (candidate.type === 'Deposit' || candidate.type === 'Withdrawal') {
+        return `${candidate.type} — ${formatPaise(candidate.cashAmountPaise)} (${candidate.currency})`;
+    }
     return `${candidate.type} ${candidate.instrumentId}${quantity} — ${formatPaise(candidate.cashAmountPaise)} (${candidate.currency})`;
 }
 

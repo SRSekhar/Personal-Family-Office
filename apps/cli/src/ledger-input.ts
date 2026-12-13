@@ -1,5 +1,11 @@
 import { Identifier } from '@pfo/core';
-import { Currency, InvestmentTransaction, InvestmentTransactionType, Money } from '@pfo/models';
+import {
+    Currency,
+    InvestmentTransaction,
+    InvestmentTransactionType,
+    Money,
+    validateInvestmentTransactionProvenance,
+} from '@pfo/models';
 
 import { parseCanonicalUtcTimestamp } from './portfolio-input.js';
 
@@ -19,7 +25,10 @@ export interface ParsedInvestmentTransactionImportInput {
  * Envelope (schemaVersion 1):
  * { sourceName, transactions: [{ id, accountId, instrumentId, type,
  *   cashAmount: { amount, currency }, date, recordedAt, cashAccountId?,
- *   cashAccountLinkedAt?, quantity?, unitPrice?, externalReference?, notes? }] }
+ *   cashAccountLinkedAt?, quantity?, unitPrice?, externalReference?, notes?,
+ *   destinationAccountId?, provenance? }] }
+ * Transfer requires destinationAccountId and zero cash; Deposit and
+ * Withdrawal are cash-only with instrumentId '' (Mission 9, S7).
  * Dates are canonical ISO-8601 UTC timestamps. Amounts are signed from the
  * investor perspective, exactly as InvestmentTransaction requires.
  */
@@ -57,6 +66,8 @@ function parseTransaction(value: unknown, path: string): InvestmentTransaction {
             'unitPrice',
             'externalReference',
             'notes',
+            'destinationAccountId',
+            'provenance',
         ],
         path,
     );
@@ -75,17 +86,24 @@ function parseTransaction(value: unknown, path: string): InvestmentTransaction {
         'unitPrice' in record ? parseMoney(record['unitPrice'], `${path}.unitPrice`) : undefined;
     const externalReference = optionalNonEmptyString(record, 'externalReference', path);
     const notes = optionalString(record, 'notes', path);
+    const destinationAccountId = optionalNonEmptyString(record, 'destinationAccountId', path);
+    const type = parseEnum(
+        record['type'],
+        Object.values(InvestmentTransactionType),
+        `${path}.type`,
+    );
+    // Deposit/Withdrawal are cash-only: instrumentId must be ''.
+    const instrumentId = type === InvestmentTransactionType.Deposit
+        || type === InvestmentTransactionType.Withdrawal
+        ? requireCashOnlyInstrumentId(record['instrumentId'], `${path}.instrumentId`)
+        : requireString(record['instrumentId'], `${path}.instrumentId`);
 
     try {
         return new InvestmentTransaction({
             id: Identifier.create(requireString(record['id'], `${path}.id`)),
             accountId: requireString(record['accountId'], `${path}.accountId`),
-            instrumentId: requireString(record['instrumentId'], `${path}.instrumentId`),
-            type: parseEnum(
-                record['type'],
-                Object.values(InvestmentTransactionType),
-                `${path}.type`,
-            ),
+            instrumentId,
+            type,
             cashAmount: parseMoney(record['cashAmount'], `${path}.cashAmount`),
             date: parseCanonicalUtcTimestamp(record['date'], `${path}.date`),
             recordedAt: parseCanonicalUtcTimestamp(record['recordedAt'], `${path}.recordedAt`),
@@ -95,6 +113,10 @@ function parseTransaction(value: unknown, path: string): InvestmentTransaction {
             ...(unitPrice === undefined ? {} : { unitPrice }),
             ...(externalReference === undefined ? {} : { externalReference }),
             ...(notes === undefined ? {} : { notes }),
+            ...(destinationAccountId === undefined ? {} : { destinationAccountId }),
+            ...('provenance' in record
+                ? { provenance: validateInvestmentTransactionProvenance(record['provenance']) }
+                : {}),
         });
     } catch (error) {
         if (error instanceof Error) {
@@ -148,6 +170,13 @@ function requireString(value: unknown, path: string): string {
         throw new Error(`${path} must be a non-empty string.`);
     }
     return value.trim();
+}
+
+function requireCashOnlyInstrumentId(value: unknown, path: string): string {
+    if (value !== '') {
+        throw new Error(`${path} must be '' for cash-only Deposit and Withdrawal transactions.`);
+    }
+    return '';
 }
 
 function optionalString(

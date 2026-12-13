@@ -1,7 +1,26 @@
 const CURRENCIES = new Set(['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'JPY', 'AUD', 'CAD', 'CHF']);
 const ACCOUNT_TYPES = new Set(['Brokerage', 'MutualFund', 'Retirement', 'ProvidentFund', 'FixedDeposit', 'Other']);
 const INSTRUMENT_TYPES = new Set(['Equity', 'MutualFund', 'ETF', 'Bond', 'FixedDeposit', 'PublicProvidentFund', 'NationalPensionSystem', 'EmployeesProvidentFund', 'Gold', 'Silver', 'RealEstateInvestment', 'Cryptocurrency', 'AlternativeInvestment', 'Other']);
-const TRANSACTION_TYPES = new Set(['Purchase', 'Sale', 'Dividend', 'Interest', 'Fee', 'Tax']);
+// Mission 9 S7: nine types, no Other. Transfer moves lots between
+// accounts at existing unit costs with zero cash; Deposit/Withdrawal
+// are cash-only funding events with instrumentId ''.
+const TRANSACTION_TYPES = new Set(['Purchase', 'Sale', 'Dividend', 'Interest', 'Fee', 'Tax', 'Transfer', 'Deposit', 'Withdrawal']);
+const PROVENANCE_SOURCES = new Set(['manual', 'import-session', 'reconciliation-proposal', 'provider-sync', 'pending-review']);
+const PROVENANCE_SOURCES_REQUIRING_ID = new Set(['import-session', 'reconciliation-proposal', 'pending-review']);
+
+/** Validate optional transaction provenance fail-closed; absent = legacy record. */
+function validateProvenance(value) {
+    if (value === undefined) return undefined;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Investment transaction provenance must be an object.');
+    const unknownKeys = Object.keys(value).filter((key) => key !== 'source' && key !== 'sourceId');
+    if (unknownKeys.length > 0) throw new Error('Investment transaction provenance has unknown field(s): ' + unknownKeys.sort().join(', ') + '.');
+    if (!PROVENANCE_SOURCES.has(value.source)) throw new Error('Investment transaction provenance source is unsupported.');
+    const sourceId = value.sourceId === undefined ? undefined : requireText(value.sourceId, 'Investment transaction provenance sourceId');
+    if (sourceId === undefined && PROVENANCE_SOURCES_REQUIRING_ID.has(value.source)) {
+        throw new Error('Investment transaction provenance source "' + value.source + '" requires a sourceId naming the originating record.');
+    }
+    return { source: value.source, ...(sourceId === undefined ? {} : { sourceId }) };
+}
 const SOURCE_TYPES = new Set(['manual', 'provider']);
 
 function requireText(value, label) {
@@ -72,13 +91,34 @@ export function validateInvestmentLedgerCollections(input) {
     const transactions = investmentTransactions.map((item) => {
         const id = requireText(item?.id, 'Investment transaction ID');
         const accountId = requireText(item.accountId, 'Investment transaction account ID');
-        const instrumentId = requireText(item.instrumentId, 'Investment transaction instrument ID');
-        const account = accountById.get(accountId);
-        const instrument = instrumentById.get(instrumentId);
-        if (!account || !instrument) throw new Error('Investment transaction references an unknown account or instrument.');
         if (!TRANSACTION_TYPES.has(item.type)) throw new Error('Investment transaction type is unsupported.');
+        const account = accountById.get(accountId);
+        if (!account) throw new Error('Investment transaction references an unknown account.');
+        const cashOnly = item.type === 'Deposit' || item.type === 'Withdrawal';
+        // Deposit/Withdrawal are cash-only: instrumentId is exactly
+        // '' and there is no instrument to resolve. Every other type
+        // requires a known instrument.
+        let instrumentId; let instrument;
+        if (cashOnly) {
+            if (item.instrumentId !== '') throw new Error('Deposit and withdrawal transactions are cash-only and must have an empty instrument ID.');
+            instrumentId = '';
+        } else {
+            instrumentId = requireText(item.instrumentId, 'Investment transaction instrument ID');
+            instrument = instrumentById.get(instrumentId);
+            if (!instrument) throw new Error('Investment transaction references an unknown instrument.');
+        }
         const cashAmount = requireMoney(item.cashAmount, 'Investment transaction cash amount');
-        if (cashAmount.currency !== account.currency || cashAmount.currency !== instrument.currency) throw new Error('Investment transaction currencies must match its account and instrument.');
+        if (cashAmount.currency !== account.currency || (instrument && cashAmount.currency !== instrument.currency)) throw new Error('Investment transaction currencies must match its account and instrument.');
+        let destinationAccountId;
+        if (item.type === 'Transfer') {
+            destinationAccountId = requireText(item.destinationAccountId, 'Investment transfer destination account ID');
+            if (destinationAccountId === accountId) throw new Error('Investment transfer destination account must differ from the source account.');
+            const destination = accountById.get(destinationAccountId);
+            if (!destination) throw new Error('Investment transfer references an unknown destination account.');
+            if (destination.currency !== cashAmount.currency) throw new Error('Investment transfer source and destination accounts must share a currency.');
+        } else if (item.destinationAccountId !== undefined) {
+            throw new Error('Only Transfer transactions may specify a destination account.');
+        }
         const date = requireDate(item.date, 'Investment transaction date');
         const recordedAt = requireDate(item.recordedAt, 'Investment transaction recordedAt');
         const cashAccountId = optionalText(item.cashAccountId, 'Investment transaction cash account ID');
@@ -92,6 +132,14 @@ export function validateInvestmentLedgerCollections(input) {
         }
         const trade = item.type === 'Purchase' || item.type === 'Sale';
         let quantity; let unitPrice;
+        if (item.type === 'Transfer') {
+            if (!Number.isFinite(item.quantity) || item.quantity <= 0) throw new Error('Transfer quantity must be positive and finite.');
+            quantity = item.quantity;
+            if (item.unitPrice !== undefined) throw new Error('Transfer transactions cannot include a unit price: lots move at their existing unit costs.');
+            if (cashAmount.amount !== 0) throw new Error('Transfer cash amount must be exactly zero: holdings move, no cash changes hands.');
+        } else if (cashAmount.amount === 0) {
+            throw new Error('Investment transaction cash amount must be non-zero.');
+        }
         if (trade) {
             if (!Number.isFinite(item.quantity) || item.quantity <= 0) throw new Error('Trade quantity must be positive and finite.');
             quantity = item.quantity;
@@ -104,18 +152,23 @@ export function validateInvestmentLedgerCollections(input) {
             if ((item.type === 'Purchase' && cashAmount.amount >= 0) || (item.type === 'Sale' && cashAmount.amount <= 0)) {
                 throw new Error('Purchase cash must be negative and sale cash must be positive.');
             }
-        } else if (item.quantity !== undefined || item.unitPrice !== undefined) {
+        } else if (item.type !== 'Transfer' && (item.quantity !== undefined || item.unitPrice !== undefined)) {
             throw new Error('Non-trade transactions cannot include quantity or unit price.');
         }
         if ((item.type === 'Fee' || item.type === 'Tax') && cashAmount.amount >= 0) throw new Error('Fee and tax cash amounts must be negative.');
         if ((item.type === 'Dividend' || item.type === 'Interest') && cashAmount.amount <= 0) throw new Error('Dividend and interest cash amounts must be positive.');
+        if (item.type === 'Deposit' && cashAmount.amount <= 0) throw new Error('Deposit cash amount must be positive.');
+        if (item.type === 'Withdrawal' && cashAmount.amount >= 0) throw new Error('Withdrawal cash amount must be negative.');
+        const provenance = validateProvenance(item.provenance);
         const externalReference = optionalText(item.externalReference, 'External reference');
         if (item.notes !== undefined && typeof item.notes !== 'string') throw new Error('Investment transaction notes must be text.');
         return { id, accountId, instrumentId, type: item.type, cashAmount, date, recordedAt,
             ...(cashAccountId === undefined ? {} : { cashAccountId, cashAccountLinkedAt }),
             ...(quantity === undefined ? {} : { quantity }), ...(unitPrice === undefined ? {} : { unitPrice }),
             ...(externalReference === undefined ? {} : { externalReference }),
-            ...(item.notes === undefined ? {} : { notes: item.notes }) };
+            ...(item.notes === undefined ? {} : { notes: item.notes }),
+            ...(destinationAccountId === undefined ? {} : { destinationAccountId }),
+            ...(provenance === undefined ? {} : { provenance }) };
     });
     unique(transactions, 'Investment transaction');
 

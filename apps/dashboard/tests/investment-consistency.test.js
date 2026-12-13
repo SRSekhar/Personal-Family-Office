@@ -419,11 +419,11 @@ describe('dashboard FIFO vs ledger-analysis FIFO', () => {
         ], /amountPerShareMinorUnits must be a positive integer number of paise/);
     });
 
-    it('feeds resolved stored evidence into the mirror unchanged (Mission 9, C1)', () => {
-        // The full dashboard path: stored records → resolver → mirror.
-        // The resolver must emit the canonical ISO-string dates the
-        // mirror validates; Date instances are refused as invalid, so
-        // a resolver that returned Dates would break every wired view.
+    it('feeds resolved stored evidence into the delegated engine unchanged (Mission 9, C1)', () => {
+        // The full dashboard path: stored records → resolver →
+        // delegated analytics engine. The resolver emits canonical
+        // ISO-string dates; the adapter also accepts Date instances
+        // (sequence 6/7 delegation), but an invalid date is refused.
         const split = transitionStoredCorporateAction(createStoredCorporateAction({
             id: 'evidence-split-acceptance', eventId: 'event-split-acceptance', instrumentId: 'RELIANCE', type: 'split',
             effectiveAt: '2026-02-01T00:00:00.000Z', availableAt: '2026-01-15T00:00:00.000Z', recordedAt: '2026-01-16T00:00:00.000Z',
@@ -449,10 +449,14 @@ describe('dashboard FIFO vs ledger-analysis FIFO', () => {
             quantity: 15, openLotCount: 1, costBasis: 750, realizedGain: 100,
             dividendIncome: 75, marketValue: 900, unrealizedGain: 150, netGain: 325,
         });
+        expect(analyzeInvestmentPortfolio({
+            ...toDashboardInput(input),
+            corporateActions: [{ ...actions[0], date: new Date(actions[0].date) }],
+        })[0]).toMatchObject({ quantity: 15, costBasis: 750 });
         expect(() =>
             analyzeInvestmentPortfolio({
                 ...toDashboardInput(input),
-                corporateActions: [{ ...actions[0], date: new Date(actions[0].date) }],
+                corporateActions: [{ ...actions[0], date: 'not-a-date' }],
             }),
         ).toThrow(/must be valid/);
     });

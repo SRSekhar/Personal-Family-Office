@@ -38,6 +38,8 @@ import {
     ledgerImportRowCandidate,
     ledgerImportRowEligible,
     ledgerImportRowNeedsReview,
+    ledgerImportStatusReport,
+    ledgerImportStatusReportLines,
 } from './ledger-import.js';
 import { validateLedgerImportTemplates } from './ledger-import-templates.js';
 
@@ -227,6 +229,13 @@ function renderHistory(summaries) {
     $('#ledger-import-summary').textContent = summaries.length === 0
         ? 'No ledger import sessions yet. Upload a CSV, JSON or statement file above to preview it; nothing is committed until you approve rows.'
         : `${summaries.length} import session(s) recorded · ${resumable} resumable. Completed sessions are retained as history.`;
+    const statusReport = $('#ledger-import-status-report-lines');
+    statusReport.replaceChildren();
+    for (const line of ledgerImportStatusReportLines(ledgerImportStatusReport(summaries))) {
+        const item = document.createElement('li');
+        item.textContent = line;
+        statusReport.append(item);
+    }
 }
 
 function renderSessionDetail() {

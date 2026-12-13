@@ -94,6 +94,7 @@ const MAPPING_FIELDS = [
     'dateFormat',
     'instrumentColumn',
     'externalReferenceColumn',
+    'destinationAccountColumn',
     'typeColumn',
     'typeValues',
     'sideColumn',
@@ -211,7 +212,6 @@ export function validateLedgerImportTemplateMapping(mapping: unknown): Statement
     }
     const required: ReadonlyArray<readonly [string, unknown]> = [
         ['dateColumn', mapping['dateColumn']],
-        ['instrumentColumn', mapping['instrumentColumn']],
         ['externalReferenceColumn', mapping['externalReferenceColumn']],
     ];
     for (const [label, column] of required) {
@@ -258,6 +258,34 @@ export function validateLedgerImportTemplateMapping(mapping: unknown): Statement
             throw new RangeError(
                 'Statement import mapping typeValues keys must be distinct after case-insensitive trimming.',
             );
+        }
+        // Cross-field rules for the new S7 types (mirrored in
+        // validateStatementFieldMapping, which additionally checks
+        // header presence).
+        const mappedTypes = new Set(Object.values(typeValues));
+        if (mapping['instrumentColumn'] === undefined) {
+            const nonCash = [...mappedTypes].filter(
+                (value) =>
+                    value !== InvestmentTransactionType.Deposit &&
+                    value !== InvestmentTransactionType.Withdrawal,
+            );
+            if (nonCash.length > 0) {
+                throw new RangeError(
+                    'Statement import mapping without an instrumentColumn can only map Deposit and Withdrawal rows.',
+                );
+            }
+        }
+        if (mappedTypes.has(InvestmentTransactionType.Transfer)) {
+            if (mapping['destinationAccountColumn'] === undefined) {
+                throw new RangeError(
+                    'Statement import mapping typeValues includes Transfer but no destinationAccountColumn is supplied.',
+                );
+            }
+            if (mapping['quantityColumn'] === undefined) {
+                throw new RangeError(
+                    'Statement import mapping typeValues includes Transfer but no quantityColumn is supplied.',
+                );
+            }
         }
     }
     if (hasSideColumn) {
@@ -343,6 +371,7 @@ export function validateLedgerImportTemplateMapping(mapping: unknown): Statement
         'dateColumn',
         'instrumentColumn',
         'externalReferenceColumn',
+        'destinationAccountColumn',
         'typeColumn',
         'sideColumn',
         'amountColumn',

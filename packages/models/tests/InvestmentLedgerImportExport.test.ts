@@ -73,7 +73,7 @@ describe('exportInvestmentLedgerToJson', () => {
         const data = exportInvestmentLedgerToJson(ledgerWithTwo(), { sourceName, exportedAt });
 
         expect(data.format).toBe('PFO-INVESTMENT-LEDGER');
-        expect(data.formatVersion).toBe(1);
+        expect(data.formatVersion).toBe(2);
         expect(data.sourceName).toBe(sourceName);
         expect(data.exportedAt).toBe('2026-11-30T04:00:00.000Z');
         expect(data.transactionCount).toBe(2);
@@ -352,7 +352,7 @@ describe('CSV round-trip', () => {
             { sourceName, parsedAt },
         );
         expect(extraFieldPreview.errorCount).toBe(1);
-        expect(extraFieldPreview.errors[0]?.reason).toMatch(/expected 14 fields, found 15/);
+        expect(extraFieldPreview.errors[0]?.reason).toMatch(/expected 17 fields, found 18/);
         expect(() =>
             previewInvestmentLedgerCsvImport('"unterminated', { sourceName, parsedAt }),
         ).toThrow(/unterminated quoted field/);
@@ -360,7 +360,7 @@ describe('CSV round-trip', () => {
         const shortRow = `${INVESTMENT_LEDGER_CSV_COLUMNS.join(',')}\r\n"tx-1","account-1"\r\n`;
         const preview = previewInvestmentLedgerCsvImport(shortRow, { sourceName, parsedAt });
         expect(preview.errorCount).toBe(1);
-        expect(preview.errors[0]?.reason).toMatch(/expected 14 fields, found 2/);
+        expect(preview.errors[0]?.reason).toMatch(/expected 17 fields, found 2/);
     });
 
     it('rejects non-integer paise text in CSV rows', () => {

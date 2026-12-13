@@ -86,10 +86,22 @@ export interface StatementFieldMapping {
     /** Statement column holding the transaction date. */
     readonly dateColumn: string;
     readonly dateFormat: StatementDateFormat;
-    /** Statement column holding the instrument id. */
-    readonly instrumentColumn: string;
+    /**
+     * Statement column holding the instrument id. Optional: a
+     * cash-only statement (Deposit/Withdrawal rows only) has no
+     * instrument column. When present, Deposit/Withdrawal rows must
+     * leave the cell empty and every other type must fill it.
+     */
+    readonly instrumentColumn?: string;
     /** Statement column holding the external reference (order/trade id). Required. */
     readonly externalReferenceColumn: string;
+    /**
+     * Statement column holding the destination investment account id
+     * for Transfer rows. Required when any mapped row is a Transfer
+     * (checked at mapping validation when typeValues names Transfer,
+     * and per row otherwise); ignored for other types.
+     */
+    readonly destinationAccountColumn?: string;
     /**
      * Statement column holding the transaction type text, resolved
      * through `typeValues`. Exactly one of `typeColumn` and
@@ -197,7 +209,6 @@ export function validateStatementFieldMapping(
     }
     const required: ReadonlyArray<readonly [string, string | undefined]> = [
         ['dateColumn', mapping.dateColumn],
-        ['instrumentColumn', mapping.instrumentColumn],
         ['externalReferenceColumn', mapping.externalReferenceColumn],
     ];
     for (const [label, column] of required) {
@@ -244,6 +255,33 @@ export function validateStatementFieldMapping(
             throw new RangeError(
                 'Statement import mapping typeValues keys must be distinct after case-insensitive trimming.',
             );
+        }
+        // Cross-field rules for the new S7 types, checked at mapping
+        // time so a statement cannot be half-mapped before failing.
+        const mappedTypes = new Set(Object.values(typeValues));
+        if (mapping.instrumentColumn === undefined) {
+            const nonCash = [...mappedTypes].filter(
+                (value) =>
+                    value !== InvestmentTransactionType.Deposit &&
+                    value !== InvestmentTransactionType.Withdrawal,
+            );
+            if (nonCash.length > 0) {
+                throw new RangeError(
+                    'Statement import mapping without an instrumentColumn can only map Deposit and Withdrawal rows.',
+                );
+            }
+        }
+        if (mappedTypes.has(InvestmentTransactionType.Transfer)) {
+            if (mapping.destinationAccountColumn === undefined) {
+                throw new RangeError(
+                    'Statement import mapping typeValues includes Transfer but no destinationAccountColumn is supplied.',
+                );
+            }
+            if (mapping.quantityColumn === undefined) {
+                throw new RangeError(
+                    'Statement import mapping typeValues includes Transfer but no quantityColumn is supplied.',
+                );
+            }
         }
     }
     if (hasSideColumn) {
@@ -302,6 +340,8 @@ export function validateStatementFieldMapping(
         );
     }
     const optionalColumns: ReadonlyArray<readonly [string, string | undefined]> = [
+        ['instrumentColumn', mapping.instrumentColumn],
+        ['destinationAccountColumn', mapping.destinationAccountColumn],
         ['quantityColumn', mapping.quantityColumn],
         ['unitPriceColumn', mapping.unitPriceColumn],
         ['notesColumn', mapping.notesColumn],
@@ -331,6 +371,7 @@ export function validateStatementFieldMapping(
     claim('dateColumn', mapping.dateColumn);
     claim('instrumentColumn', mapping.instrumentColumn);
     claim('externalReferenceColumn', mapping.externalReferenceColumn);
+    claim('destinationAccountColumn', mapping.destinationAccountColumn);
     claim('typeColumn', mapping.typeColumn);
     claim('sideColumn', mapping.sideColumn);
     claim('amountColumn', mapping.amountColumn);
@@ -491,18 +532,73 @@ function mapStatementRow(
     };
     const dateText = requireCell(mapping.dateColumn, 'date');
     const date = parseStatementDate(dateText, mapping.dateFormat, prefix);
-    const instrumentId = requireCell(mapping.instrumentColumn, 'instrument');
     const externalReference = requireCell(mapping.externalReferenceColumn, 'external reference');
     const type = resolveStatementType(row, mapping, cell, prefix);
     const isTrade =
         type === InvestmentTransactionType.Purchase || type === InvestmentTransactionType.Sale;
+    const isTransfer = type === InvestmentTransactionType.Transfer;
+    const isDepositOrWithdrawal =
+        type === InvestmentTransactionType.Deposit ||
+        type === InvestmentTransactionType.Withdrawal;
+    // Instrument: Deposit/Withdrawal are cash-only, so the cell must
+    // be empty (or the mapping has no instrument column); every other
+    // type requires a non-empty instrument.
+    const instrumentText = cell(row, mapping.instrumentColumn)?.trim() ?? '';
+    let instrumentId: string;
+    if (isDepositOrWithdrawal) {
+        if (instrumentText !== '') {
+            throw new RangeError(
+                `${prefix}deposit and withdrawal rows cannot specify an instrument.`,
+            );
+        }
+        instrumentId = '';
+    } else {
+        if (instrumentText === '') {
+            throw new RangeError(`${prefix}instrument is required and must be non-empty.`);
+        }
+        instrumentId = instrumentText;
+    }
+    // Destination: required for Transfer, and a non-empty destination
+    // on any other row is contradictory data, not a hint.
+    const destinationText = cell(row, mapping.destinationAccountColumn)?.trim() ?? '';
+    let destinationAccountId: string | undefined;
+    if (isTransfer) {
+        if (destinationText === '') {
+            throw new RangeError(
+                `${prefix}transfer rows require a destination account.`,
+            );
+        }
+        destinationAccountId = destinationText;
+    } else if (destinationText !== '') {
+        throw new RangeError(
+            `${prefix}only transfer rows may specify a destination account.`,
+        );
+    }
 
     let quantity: number | undefined;
     let unitPricePaise: number | undefined;
     if (mapping.quantityColumn !== undefined) {
         const quantityText = cell(row, mapping.quantityColumn)?.trim() ?? '';
         const unitPriceText = cell(row, mapping.unitPriceColumn)?.trim() ?? '';
-        if (quantityText !== '' || unitPriceText !== '') {
+        if (isTransfer) {
+            // A transfer carries a quantity but no price: lots move at
+            // their existing unit costs. The pair rule below is for
+            // trades, so it must not run here — a transfer row with a
+            // quantity and an empty price cell is the normal case, not
+            // a half-filled trade.
+            if (quantityText === '') {
+                throw new RangeError(`${prefix}transfer rows require a quantity.`);
+            }
+            if (unitPriceText !== '') {
+                throw new RangeError(
+                    `${prefix}transfer rows cannot specify a unit price: lots move at their existing unit costs.`,
+                );
+            }
+            quantity = parseStatementDecimal(quantityText, 'quantity', prefix, false);
+            if (quantity <= 0) {
+                throw new RangeError(`${prefix}quantity must be positive when present.`);
+            }
+        } else if (quantityText !== '' || unitPriceText !== '') {
             if (quantityText === '' || unitPriceText === '') {
                 throw new RangeError(
                     `${prefix}quantity and unit price must both be present or both be absent.`,
@@ -523,12 +619,44 @@ function mapStatementRow(
             `${prefix}purchase and sale rows require quantity and unit price columns with values.`,
         );
     }
-    if (!isTrade && (quantity !== undefined || unitPricePaise !== undefined)) {
+    if (isTransfer) {
+        if (quantity === undefined) {
+            throw new RangeError(`${prefix}transfer rows require a quantity.`);
+        }
+        if (unitPricePaise !== undefined) {
+            throw new RangeError(
+                `${prefix}transfer rows cannot specify a unit price: lots move at their existing unit costs.`,
+            );
+        }
+    }
+    if (!isTrade && !isTransfer && (quantity !== undefined || unitPricePaise !== undefined)) {
         throw new RangeError(`${prefix}non-trade rows cannot specify quantity or unit price.`);
     }
 
     let cashAmountPaise: number;
-    if (mapping.amountColumn !== undefined) {
+    if (isTransfer) {
+        // A transfer moves holdings, no cash: every amount source
+        // must agree the amount is zero, and a file with no amount
+        // source still maps the transfer at zero.
+        if (mapping.amountColumn !== undefined) {
+            const amountText = requireCell(mapping.amountColumn, 'amount');
+            const amountPaise = parseStatementPaise(amountText, 'amount', prefix);
+            if (amountPaise !== 0) {
+                throw new RangeError(`${prefix}transfer rows must have a zero amount.`);
+            }
+        } else if (mapping.debitColumn !== undefined && mapping.creditColumn !== undefined) {
+            const debitText = cell(row, mapping.debitColumn)?.trim() ?? '';
+            const creditText = cell(row, mapping.creditColumn)?.trim() ?? '';
+            const debitPaise =
+                debitText === '' ? 0 : parseStatementPaise(debitText, 'debit', prefix);
+            const creditPaise =
+                creditText === '' ? 0 : parseStatementPaise(creditText, 'credit', prefix);
+            if (debitPaise !== 0 || creditPaise !== 0) {
+                throw new RangeError(`${prefix}transfer rows must have zero debit and credit.`);
+            }
+        }
+        cashAmountPaise = 0;
+    } else if (mapping.amountColumn !== undefined) {
         const amountText = requireCell(mapping.amountColumn, 'amount');
         cashAmountPaise = parseStatementPaise(amountText, 'amount', prefix);
     } else if (mapping.debitColumn !== undefined && mapping.creditColumn !== undefined) {
@@ -558,7 +686,7 @@ function mapStatementRow(
         const signed = type === InvestmentTransactionType.Purchase ? -expected : expected;
         cashAmountPaise = Math.round(signed);
     }
-    if (cashAmountPaise === 0) {
+    if (cashAmountPaise === 0 && !isTransfer) {
         throw new RangeError(`${prefix}cash amount must be non-zero.`);
     }
     if (
@@ -592,6 +720,7 @@ function mapStatementRow(
         ...(unitPricePaise === undefined
             ? {}
             : { unitPrice: new Money(unitPricePaise / 100, mapping.currency) }),
+        ...(destinationAccountId === undefined ? {} : { destinationAccountId }),
         externalReference,
         ...(notes === undefined || notes === '' ? {} : { notes }),
     };
@@ -835,6 +964,9 @@ function canonicalRowCells(transaction: InvestmentTransaction): string[] {
         csvTextCell(transaction.currency),
         csvTextCell(transaction.externalReference ?? ''),
         csvTextCell(transaction.notes ?? ''),
+        csvTextCell(transaction.destinationAccountId ?? ''),
+        csvTextCell(transaction.provenance?.source ?? ''),
+        csvTextCell(transaction.provenance?.sourceId ?? ''),
     ];
 }
 

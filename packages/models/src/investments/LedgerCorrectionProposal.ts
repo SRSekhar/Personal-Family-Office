@@ -385,14 +385,27 @@ export function applyLedgerCorrectionProposal(
         throw new RangeError('Correction proposal apply importedAt must be a valid Date.');
     }
     const appliedBy = requireNonEmptyString(options.appliedBy, 'Correction proposal appliedBy');
-    const result = importInvestmentTransactions(ledger, [proposal.candidate], {
-        sourceName: options.sourceName,
-        importedAt: options.importedAt,
-        ...(options.allowSuspectedDuplicates === undefined
-            ? {}
-            : { allowSuspectedDuplicates: options.allowSuspectedDuplicates }),
-        ...(options.reviewedBy === undefined ? {} : { reviewedBy: options.reviewedBy }),
-    });
+    // The applied transaction records where it came from: this
+    // proposal (Mission 9, sequence 6/7). Provenance overrides any
+    // the candidate carried; it is not part of the fingerprint.
+    const result = importInvestmentTransactions(
+        ledger,
+        [{
+            ...proposal.candidate,
+            provenance: {
+                source: 'reconciliation-proposal' as const,
+                sourceId: proposal.proposalId,
+            },
+        }],
+        {
+            sourceName: options.sourceName,
+            importedAt: options.importedAt,
+            ...(options.allowSuspectedDuplicates === undefined
+                ? {}
+                : { allowSuspectedDuplicates: options.allowSuspectedDuplicates }),
+            ...(options.reviewedBy === undefined ? {} : { reviewedBy: options.reviewedBy }),
+        },
+    );
     const acceptedAll = [...result.accepted, ...result.acceptedWithReview];
     if (acceptedAll.length !== 1 || result.rejected.length !== 0) {
         throw new RangeError(

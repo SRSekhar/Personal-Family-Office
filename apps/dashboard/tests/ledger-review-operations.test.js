@@ -19,6 +19,7 @@ function ledger(transactions = [transaction()]) {
     return {
         investmentAccounts: [
             { id: 'acct-1', name: 'Brokerage', institution: 'Broker', type: 'Brokerage', currency: 'INR' },
+            { id: 'acct-2', name: 'Demat B', institution: 'Broker', type: 'Brokerage', currency: 'INR' },
         ],
         investmentInstruments: [
             { id: 'inst-1', name: 'Equity', type: 'Equity', currency: 'INR' },
@@ -247,5 +248,83 @@ describe('reconciliationRunCountsFromStatementReport', () => {
             findingCount: 0,
             status: 'reconciled',
         });
+    });
+});
+
+describe('Transfer and Deposit pending-review commits (Mission 9, S7)', () => {
+    it('converts a Transfer candidate with quantity and destination, no unit price', () => {
+        const record = candidateToLedgerRecord(candidate({
+            type: 'Transfer', cashAmountPaise: 0, unitPricePaise: undefined,
+            quantity: 3, destinationAccountId: 'acct-2', cashAccountId: undefined,
+        }));
+        expect(record).toMatchObject({
+            type: 'Transfer', quantity: 3, destinationAccountId: 'acct-2',
+            cashAmount: { amount: 0, currency: 'INR' },
+        });
+        expect(record.unitPrice).toBeUndefined();
+    });
+
+    it('commits Transfer and Deposit items and stamps pending-review provenance', () => {
+        const transfer = item({
+            itemId: 'item-transfer',
+            candidate: candidate({
+                id: 'tx-transfer', type: 'Transfer', cashAmountPaise: 0,
+                unitPricePaise: undefined, quantity: 3,
+                destinationAccountId: 'acct-2', cashAccountId: undefined,
+                externalReference: 'REF-T',
+            }),
+        });
+        const deposit = item({
+            itemId: 'item-deposit',
+            candidate: candidate({
+                id: 'tx-deposit', type: 'Deposit', instrumentId: '',
+                cashAmountPaise: 500000, unitPricePaise: undefined,
+                quantity: undefined, externalReference: 'REF-D',
+            }),
+        });
+        const result = commitApprovedItems([transfer, deposit], ledger(), {
+            allowSuspectedDuplicates: false, reviewedBy: 'Operator', at: committedAt,
+        });
+        expect(result.rejected).toEqual([]);
+        expect(result.committed).toEqual(['item-transfer', 'item-deposit']);
+        const byId = new Map(result.ledger.investmentTransactions.map((t) => [t.id, t]));
+        expect(byId.get('tx-transfer')).toMatchObject({
+            destinationAccountId: 'acct-2', quantity: 3,
+            provenance: { source: 'pending-review', sourceId: 'item-transfer' },
+        });
+        expect(byId.get('tx-deposit')).toMatchObject({
+            instrumentId: '', cashAmount: { amount: 5000, currency: 'INR' },
+            provenance: { source: 'pending-review', sourceId: 'item-deposit' },
+        });
+    });
+
+    it('rejects a Transfer to an unknown destination account', () => {
+        const ghost = item({
+            candidate: candidate({
+                type: 'Transfer', cashAmountPaise: 0, unitPricePaise: undefined,
+                quantity: 1, destinationAccountId: 'acct-ghost',
+                cashAccountId: undefined,
+            }),
+        });
+        const result = commitApprovedItems([ghost], ledger(), {
+            allowSuspectedDuplicates: false, reviewedBy: 'Operator', at: committedAt,
+        });
+        expect(result.committed).toEqual([]);
+        expect(result.rejected[0].classification).toBe('unknown-account-or-instrument');
+    });
+
+    it('distinguishes transfers to different destinations in duplicate classification', () => {
+        const existing = transaction({
+            id: 'tx-existing', type: 'Transfer', quantity: 3, unitPrice: undefined,
+            cashAmount: { amount: 0, currency: 'INR' },
+            destinationAccountId: 'acct-2', externalReference: undefined,
+            date: '2026-11-15T00:00:00.000Z', recordedAt: '2026-11-15T00:00:00.000Z',
+        });
+        const record = candidateToLedgerRecord(candidate({
+            type: 'Transfer', cashAmountPaise: 0, unitPricePaise: undefined,
+            quantity: 3, destinationAccountId: 'acct-1', cashAccountId: undefined,
+            externalReference: undefined,
+        }));
+        expect(classifyCandidateAgainstLedger(record, [existing])).toBeNull();
     });
 });

@@ -95,7 +95,7 @@ describe('parseInvestmentTransactionImportInput', () => {
         const wrongType = structuredClone(sampleTransactions) as {
             transactions: Array<Record<string, unknown>>;
         };
-        wrongType.transactions[0] = { ...wrongType.transactions[0], type: 'Transfer' };
+        wrongType.transactions[0] = { ...wrongType.transactions[0], type: 'Other' };
         expect(() => parseInvestmentTransactionImportInput(wrongType)).toThrow(
             'input.transactions[0].type must be one of:',
         );
