@@ -1,6 +1,6 @@
 import { analyzeInvestmentAllocation, selectInvestmentAllocationPolicy, validateInvestmentAllocationPolicies } from './investment-allocation.js';
 import { analyzeInvestmentPortfolio } from './investment-portfolio.js';
-import { readStoredCorporateActions, resolveStoredCorporateActionsForPortfolio } from './investment-corporate-actions.js';
+import { dividendDoubleCountWarnings, partitionedCorporateActions, unappliedCorporateActionWarnings } from './investment-corporate-actions.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 
 const POLICY_KEY = 'pfo-os.investment-allocation-policies.v1';
@@ -162,7 +162,7 @@ function renderAnalysis(ledger, policies) {
             accounts: ledger.investmentAccounts, instruments: ledger.investmentInstruments,
             transactions: ledger.investmentTransactions, valuations: ledger.investmentValuations,
             asOfDate, recordedAtCutoff,
-            corporateActions: resolveStoredCorporateActionsForPortfolio(readStoredCorporateActions(), asOfDate)
+            ...partitionedCorporateActions(asOfDate)
         });
         const result = analyzeInvestmentAllocation({
             positions, instruments: ledger.investmentInstruments, accounts: ledger.investmentAccounts,
@@ -175,6 +175,10 @@ function renderAnalysis(ledger, policies) {
             + ' · HHI: ' + result.hhi.toFixed(4) + ' · Effective categories: ' + result.effectiveCategoryCount.toFixed(2)
             + '. Drift is descriptive only; no trades or recommendations are generated.';
         output.append(summary);
+        for (const line of [...unappliedCorporateActionWarnings(positions), ...dividendDoubleCountWarnings(positions)]) {
+            const warning = document.createElement('p'); warning.className = 'investment-reconciliation-warning';
+            warning.textContent = line; output.append(warning);
+        }
         if (result.status !== 'available') return;
         const table = document.createElement('table');
         const head = document.createElement('thead'), header = document.createElement('tr');

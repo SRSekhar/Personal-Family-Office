@@ -454,18 +454,62 @@ try {
     assert.equal(correctedPreview.body.after[0].dividendIncome.amount, 90);
     assert.equal(correctedPreview.body.after[0].marketValue.amount, 900);
     assert.equal(correctedPreview.body.after[0].unrealizedGain.amount, 150);
+    assert.deepEqual(correctedPreview.body.unappliedActions, []);
+
+    // Sequence 4: confirming a rights issue and a symbol change no
+    // longer refuses the whole preview. Both are returned as
+    // explicitly unapplied with reasons and flagged on the after
+    // position; the applied numbers do not change.
+    for (const record of [
+        {
+            id: 'http-evidence-rights-1', eventId: 'http-event-rights-1', instrumentId: 'http-instrument-1', type: 'rights',
+            effectiveAt: '2026-02-10T00:00:00.000Z', availableAt: '2026-01-15T00:00:00.000Z',
+            sourceKind: 'exchange', sourceEvidenceId: 'http-nse-rights-1', createdBy: 'HTTP journey',
+        },
+        {
+            id: 'http-evidence-symbol-1', eventId: 'http-event-symbol-1', instrumentId: 'http-instrument-1', type: 'symbol-change',
+            effectiveAt: '2026-04-01T00:00:00.000Z', availableAt: '2026-03-15T00:00:00.000Z',
+            sourceKind: 'exchange', sourceEvidenceId: 'http-nse-symbol-1',
+            previousSymbol: 'OLDSYM', newSymbol: 'NEWSYM', createdBy: 'HTTP journey',
+        },
+    ]) {
+        const created = await call(origin, 'api/v1/ledger/corporate-actions',
+            jsonBody({ record, expectedUpdatedAt: actionVersion }));
+        assert.equal(created.status, 200);
+        actionVersion = created.body.updatedAt;
+        const confirmed = await call(origin, `api/v1/ledger/corporate-actions/${record.id}/confirm`,
+            jsonBody({ by: 'HTTP journey', expectedUpdatedAt: actionVersion }));
+        assert.equal(confirmed.status, 200);
+        assert.equal(confirmed.body.record.validationStatus, 'valid');
+        actionVersion = confirmed.body.updatedAt;
+    }
+    const unappliedPreview = await call(origin, `api/v1/ledger/corporate-actions/preview?asOf=${asOfToday}`);
+    assert.equal(unappliedPreview.status, 200);
+    assert.equal(unappliedPreview.body.refusal, null);
+    assert.equal(unappliedPreview.body.resolvedActions.length, 2);
+    assert.deepEqual(
+        unappliedPreview.body.unappliedActions.map((entry) => entry.type),
+        ['rights', 'symbol-change'],
+    );
+    assert.match(unappliedPreview.body.unappliedActions[0].reason, /CORP-006/);
+    assert.equal(unappliedPreview.body.unappliedActions[1].previousSymbol, 'OLDSYM');
+    assert.equal(unappliedPreview.body.unappliedActions[1].newSymbol, 'NEWSYM');
+    assert.equal(unappliedPreview.body.after[0].quantity, 15);
+    assert.equal(unappliedPreview.body.after[0].dividendIncome.amount, 90);
+    assert.equal(unappliedPreview.body.after[0].unappliedCorporateActions.length, 2);
+    assert.deepEqual(unappliedPreview.body.after[0].possibleDividendDoubleCounts, []);
 
     // The full payload — evidence included — round-trips through the
     // workspace save path the dashboard's database save uses: export,
     // save back unchanged, read again. Nothing is lost or rewritten.
     const exported = await call(origin, 'api/v1/workspace');
     assert.equal(exported.status, 200);
-    assert.equal(exported.body.payload.investmentCorporateActions.length, 3);
+    assert.equal(exported.body.payload.investmentCorporateActions.length, 5);
     const savedBack = await call(origin, 'api/v1/workspace',
         { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ payload: exported.body.payload, expectedUpdatedAt: exported.body.updatedAt }) });
     assert.equal(savedBack.status, 200);
     const reread = await call(origin, 'api/v1/workspace');
-    assert.equal(reread.body.payload.investmentCorporateActions.length, 3);
+    assert.equal(reread.body.payload.investmentCorporateActions.length, 5);
     const rereadOriginal = reread.body.payload.investmentCorporateActions.find((record) => record.id === 'http-evidence-dividend-1');
     assert.equal(rereadOriginal.amountPerShareMinorUnits, 500);
     assert.equal(rereadOriginal.history.length, 2);
@@ -694,7 +738,7 @@ try {
         'the family record must survive a server restart on the same database');
     const workspaceAfterRestart = await call(origin, 'api/v1/workspace');
     assert.equal(workspaceAfterRestart.status, 200);
-    assert.equal(workspaceAfterRestart.body.payload.investmentCorporateActions.length, 3,
+    assert.equal(workspaceAfterRestart.body.payload.investmentCorporateActions.length, 5,
         'the corporate-action records must survive a server restart on the same database');
     assert.deepEqual(
         workspaceAfterRestart.body.payload,
@@ -702,7 +746,7 @@ try {
         'the workspace — import session, outcome reports, reconciliation runs and correction proposals included — must survive a server restart on the same database');
     const collectionsAfterRestart = await call(origin, 'api/v1/ledger/collections');
     assert.equal(collectionsAfterRestart.status, 200);
-    assert.equal(collectionsAfterRestart.body.investmentCorporateActions.length, 3);
+    assert.equal(collectionsAfterRestart.body.investmentCorporateActions.length, 5);
     const datasetsAfterRestart = await call(origin, 'api/v1/backtesting/datasets');
     assert.equal(datasetsAfterRestart.status, 200);
     assert.ok(datasetsAfterRestart.body.datasets.some((dataset) => dataset.id === 'http-journey-fixture'),

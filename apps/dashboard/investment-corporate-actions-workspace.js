@@ -27,11 +27,15 @@
 import {
     checkDividendCredit,
     checkSplitRepresentability,
+    corporateActionApplicationState,
     corporateActionEvidenceLabel,
     createStoredCorporateAction,
+    dividendDoubleCountWarnings,
     openLotsForInstrument,
+    partitionStoredCorporateActionsForPortfolio,
     resolveCorporateActionEvents,
     transitionStoredCorporateAction,
+    unappliedCorporateActionListWarnings,
     validateInvestmentCorporateActions,
     validateStoredCorporateActionSet,
 } from './investment-corporate-actions.js';
@@ -123,7 +127,17 @@ function recordDetail(record) {
     if (record.type === 'dividend') {
         return `${formatMoney(record.amountPerShareMinorUnits / 100, 'INR')} / share`;
     }
+    if (record.type === 'symbol-change') {
+        return `${record.previousSymbol} → ${record.newSymbol}`;
+    }
     return '—';
+}
+
+function applicationLabel(record) {
+    const state = corporateActionApplicationState(record);
+    if (state === 'applicable') return 'Applied';
+    if (state === 'unapplied-unmodelled') return 'Unapplied — not modelled';
+    return `Not applied — ${record.validationStatus}`;
 }
 
 function renderRecords(records) {
@@ -132,7 +146,7 @@ function renderRecords(records) {
     if (records.length === 0) {
         const row = document.createElement('tr');
         const cell = document.createElement('td');
-        cell.colSpan = 9;
+        cell.colSpan = 10;
         cell.textContent = 'No corporate-action evidence has been recorded yet.';
         row.append(cell);
         body.append(row);
@@ -150,6 +164,7 @@ function renderRecords(records) {
             recordDetail(record),
             record.validationStatus,
             corporateActionEvidenceLabel(record),
+            applicationLabel(record),
             record.history[record.history.length - 1]?.note ?? '',
         ]) {
             const cell = document.createElement('td');
@@ -238,6 +253,13 @@ function renderPreview() {
             line.className = 'form-note';
             line.textContent = `[${defect.severity}] ${defect.code}: ${defect.message}`;
             results.append(line);
+        }
+        const { unapplied } = partitionStoredCorporateActionsForPortfolio(records, asOf);
+        for (const line of unappliedCorporateActionListWarnings(unapplied)) {
+            const warning = document.createElement('p');
+            warning.className = 'form-note';
+            warning.textContent = line;
+            results.append(warning);
         }
         const resolved = resolveCorporateActionEvents(records, {
             asOf: asOf.toISOString(),
@@ -344,6 +366,32 @@ function renderPreview() {
         note.textContent =
             'Note: the portfolio mirror enforces the same representability guards, so a preview refusal is authoritative over the portfolio view and the snapshot — a refused action is never applied there either.';
         results.append(note);
+        const { actions: previewActions, unapplied: previewUnapplied } =
+            partitionStoredCorporateActionsForPortfolio(records, asOf);
+        // A refused applicable action (non-representable split or
+        // dividend) is already reported per record above; the
+        // double-count check needs a successful projection, so it
+        // is skipped — not faked — when the projection refuses.
+        let projected = [];
+        try {
+            projected = analyzeInvestmentPortfolio({
+                accounts: ledger.investmentAccounts,
+                instruments: ledger.investmentInstruments,
+                transactions: ledger.investmentTransactions,
+                valuations: ledger.investmentValuations,
+                asOfDate: asOf,
+                corporateActions: previewActions,
+                unappliedCorporateActions: previewUnapplied,
+            });
+        } catch {
+            projected = [];
+        }
+        for (const line of dividendDoubleCountWarnings(projected)) {
+            const warning = document.createElement('p');
+            warning.className = 'form-note';
+            warning.textContent = line;
+            results.append(warning);
+        }
     } catch (error) {
         showError(error instanceof Error ? error.message : 'The preview failed.');
     }
@@ -408,9 +456,11 @@ function initialize() {
     if (!panel) return;
     const typeSelect = $('#investment-corporate-actions-type');
     const syncNumericFields = () => {
-        const isSplit = typeSelect.value === 'split';
-        $('#investment-corporate-actions-factor').disabled = !isSplit;
-        $('#investment-corporate-actions-amount').disabled = isSplit;
+        $('#investment-corporate-actions-factor').disabled = typeSelect.value !== 'split';
+        $('#investment-corporate-actions-amount').disabled = typeSelect.value !== 'dividend';
+        const isSymbolChange = typeSelect.value === 'symbol-change';
+        $('#investment-corporate-actions-previous-symbol').disabled = !isSymbolChange;
+        $('#investment-corporate-actions-new-symbol').disabled = !isSymbolChange;
     };
     typeSelect.addEventListener('change', syncNumericFields);
     syncNumericFields();
@@ -501,6 +551,14 @@ function initialize() {
                           amountPerShareMinorUnits: Number(
                               $('#investment-corporate-actions-amount').value,
                           ),
+                      }
+                    : {}),
+                ...(type === 'symbol-change'
+                    ? {
+                          previousSymbol:
+                              $('#investment-corporate-actions-previous-symbol').value.trim(),
+                          newSymbol:
+                              $('#investment-corporate-actions-new-symbol').value.trim(),
                       }
                     : {}),
                 by: createdBy,

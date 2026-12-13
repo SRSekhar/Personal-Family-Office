@@ -376,3 +376,75 @@ describe('investment portfolio mirror corporate actions (Mission 9 C1, S5)', () 
         })).toThrow(/residual of .* shares/i);
     });
 });
+
+describe('unmodelled actions and dividend double-count guard (Mission 9, sequence 4)', () => {
+    function acceptanceFixture() {
+        return {
+            accounts: [{ id: 'a1', name: 'Brokerage', institution: 'Example broker', type: 'Brokerage', currency: 'INR' }],
+            instruments: [{ id: 'i1', name: 'Example equity', type: 'Equity', currency: 'INR' }],
+            transactions: [
+                { id: 't1', accountId: 'a1', instrumentId: 'i1', type: 'Purchase', cashAmount: { amount: -1000, currency: 'INR' }, quantity: 10, unitPrice: { amount: 100, currency: 'INR' }, date: '2026-01-01T00:00:00.000Z', recordedAt: '2026-01-01T00:00:00.000Z' },
+                { id: 't2', accountId: 'a1', instrumentId: 'i1', type: 'Sale', cashAmount: { amount: 350, currency: 'INR' }, quantity: 5, unitPrice: { amount: 70, currency: 'INR' }, date: '2026-02-15T00:00:00.000Z', recordedAt: '2026-02-15T00:00:00.000Z' },
+            ],
+            valuations: [{ instrumentId: 'i1', price: { amount: 60, currency: 'INR' }, asOf: '2026-03-31T00:00:00.000Z', recordedAt: '2026-03-31T00:00:00.000Z', sourceType: 'manual', sourceName: 'User-entered' }],
+        };
+    }
+    const split = { instrumentId: 'i1', kind: 'split', ratio: 2, date: '2026-02-01T00:00:00.000Z', recordedAt: '2026-02-01T00:00:00.000Z', eventId: 'event-split-1', evidenceId: 'evidence-split-1' };
+    const dividend = { instrumentId: 'i1', kind: 'dividend', amountPerShareMinorUnits: 500, date: '2026-03-01T00:00:00.000Z', recordedAt: '2026-03-01T00:00:00.000Z', eventId: 'event-dividend-1', evidenceId: 'evidence-dividend-1' };
+    const rightsUnapplied = [{
+        eventId: 'event-rights-1', evidenceId: 'evidence-rights-1', instrumentId: 'i1',
+        type: 'rights', effectiveAt: '2026-02-10T00:00:00.000Z',
+        reason: 'the economics of a rights are not modelled (CORP-006)',
+    }];
+
+    it('flags a confirmed rights issue on the position without bricking the projection', () => {
+        const positions = analyzeInvestmentPortfolio({
+            ...acceptanceFixture(), asOfDate,
+            corporateActions: [split, dividend],
+            unappliedCorporateActions: rightsUnapplied,
+        });
+        expect(positions[0]).toMatchObject({ quantity: 15, marketValue: 900, netGain: 325 });
+        expect(positions[0].unappliedCorporateActions).toEqual(rightsUnapplied);
+        expect(positions[0].possibleDividendDoubleCounts).toEqual([]);
+    });
+
+    it('warns when a ledger Dividend transaction duplicates the corporate-action credit', () => {
+        const input = acceptanceFixture();
+        input.transactions.push({ id: 't-div', accountId: 'a1', instrumentId: 'i1', type: 'Dividend', cashAmount: { amount: 75, currency: 'INR' }, date: '2026-03-20T00:00:00.000Z', recordedAt: '2026-03-20T00:00:00.000Z' });
+        const positions = analyzeInvestmentPortfolio({
+            ...input, asOfDate, corporateActions: [split, dividend],
+        });
+        expect(positions[0].dividendIncome).toBe(150);
+        expect(positions[0].possibleDividendDoubleCounts).toEqual([{
+            eventId: 'event-dividend-1',
+            evidenceId: 'evidence-dividend-1',
+            transactionId: 't-div',
+            amountPaise: 7500,
+            corporateActionDate: '2026-03-01T00:00:00.000Z',
+            transactionDate: '2026-03-20T00:00:00.000Z',
+        }]);
+    });
+
+    it('does not warn for a distinct dividend amount', () => {
+        const input = acceptanceFixture();
+        input.transactions.push({ id: 't-div', accountId: 'a1', instrumentId: 'i1', type: 'Dividend', cashAmount: { amount: 80, currency: 'INR' }, date: '2026-03-20T00:00:00.000Z', recordedAt: '2026-03-20T00:00:00.000Z' });
+        const positions = analyzeInvestmentPortfolio({
+            ...input, asOfDate, corporateActions: [split, dividend],
+        });
+        expect(positions[0].possibleDividendDoubleCounts).toEqual([]);
+    });
+
+    it('refuses a fractional bonus entitlement instead of rounding it', () => {
+        expect(() => analyzeInvestmentPortfolio({
+            ...acceptanceFixture(), asOfDate,
+            corporateActions: [{ instrumentId: 'i1', kind: 'bonus', ratio: 0.15, date: '2026-01-15T00:00:00.000Z', recordedAt: '2026-01-15T00:00:00.000Z' }],
+        })).toThrow(/fractional bonus entitlement/i);
+    });
+
+    it('refuses to park an applicable action as unapplied', () => {
+        expect(() => analyzeInvestmentPortfolio({
+            ...acceptanceFixture(), asOfDate,
+            unappliedCorporateActions: [{ ...rightsUnapplied[0], type: 'split' }],
+        })).toThrow(/never parked as unapplied/i);
+    });
+});

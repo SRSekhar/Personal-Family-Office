@@ -29,7 +29,7 @@
  * ledger data); the as-of date and the rendered result are local.
  */
 import { buildPortfolioSnapshotInput } from './investment-portfolio-snapshot.js';
-import { readStoredCorporateActions, resolveStoredCorporateActionsForPortfolio } from './investment-corporate-actions.js';
+import { partitionStoredCorporateActionsForPortfolio, readStoredCorporateActions, unappliedCorporateActionListWarnings } from './investment-corporate-actions.js';
 import {
     ACCOUNT_LINKS_STORAGE_KEY,
     validateAccountLinkCollection,
@@ -334,11 +334,14 @@ async function buildSnapshot() {
         import('./models-runtime/index.js'),
     ]);
     const { registry, source } = await readRegistry();
-    // Stored corporate-action evidence resolves to the same valid,
-    // applicable actions the canonical engine applies, so snapshot
-    // positions agree with the portfolio view and the server preview;
-    // a refused action fails the build closed instead of being applied.
-    const corporateActions = resolveStoredCorporateActionsForPortfolio(readStoredCorporateActions(), asOf);
+    // Stored corporate-action evidence resolves through the shared
+    // partition, so snapshot positions agree with the portfolio
+    // view and the server preview. Valid unmodelled records are not
+    // applied and are named in the snapshot notes below instead of
+    // bricking the build or being silently omitted (Mission 9,
+    // sequence 4); an ambiguous correction still fails closed.
+    const { actions: corporateActions, unapplied: unappliedCorporateActions } =
+        partitionStoredCorporateActionsForPortfolio(readStoredCorporateActions(), asOf);
     const { input, excluded, notes } = buildPortfolioSnapshotInput(
         {
             currency: 'INR',
@@ -366,6 +369,7 @@ async function buildSnapshot() {
             InvestmentAccountType: models.InvestmentAccountType,
         },
     );
+    notes.push(...unappliedCorporateActionListWarnings(unappliedCorporateActions));
     const snapshot = analytics.buildPortfolioSnapshot(input);
     latestSnapshot = snapshot;
     latestAsOf = asOfDate;

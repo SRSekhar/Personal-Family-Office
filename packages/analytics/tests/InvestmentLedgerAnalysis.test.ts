@@ -16,7 +16,7 @@ import {
 
 import {
     analyzeInvestmentLedger,
-    resolveStoredCorporateActionsForAnalysis,
+    partitionStoredCorporateActionsForAnalysis,
     storedCorporateActionToLedgerAction,
     type InvestmentCorporateAction,
     type InvestmentValuationObservation
@@ -552,10 +552,11 @@ describe('analyzeInvestmentLedger stored corporate actions (Mission 9, S2/S5)', 
 
     it('reconciles the acceptance portfolio through stored split and dividend evidence', () => {
         const { ids, buy, sell } = acceptanceSetup();
-        const actions = resolveStoredCorporateActionsForAnalysis(
+        const { actions, unapplied } = partitionStoredCorporateActionsForAnalysis(
             [storedSplit(ids), storedDividend(ids)],
             new Date('2026-11-30T00:00:00.000Z'),
         );
+        expect(unapplied).toEqual([]);
         const positions = analyzeInvestmentLedger({
             accounts: [ids.account],
             instruments: [ids.instrument],
@@ -803,17 +804,304 @@ describe('analyzeInvestmentLedger stored corporate actions (Mission 9, S2/S5)', 
             }),
             { to: 'valid', by: 'test-operator', at: new Date('2026-06-02T00:00:00.000Z') },
         );
-        const before = resolveStoredCorporateActionsForAnalysis(
+        const before = partitionStoredCorporateActionsForAnalysis(
             [original, correction],
             new Date('2026-03-01T00:00:00.000Z'),
-        );
+        ).actions;
         expect(before).toHaveLength(1);
         expect(before[0]?.ratio).toBe(2);
-        const after = resolveStoredCorporateActionsForAnalysis(
+        const after = partitionStoredCorporateActionsForAnalysis(
             [original, correction],
             new Date('2026-11-30T00:00:00.000Z'),
-        );
+        ).actions;
         expect(after).toHaveLength(1);
         expect(after[0]?.ratio).toBe(4);
+    });
+});
+
+describe('unmodelled corporate actions and dividend double-count guard (Mission 9, sequence 4)', () => {
+    function storedRecord(
+        ids: ReturnType<typeof setup>,
+        input: Parameters<typeof createStoredCorporateAction>[0],
+        confirm = true,
+    ): StoredCorporateAction {
+        const created = createStoredCorporateAction({
+            instrumentId: ids.instrumentId,
+            sourceKind: 'exchange',
+            by: 'test-operator',
+            ...input,
+        });
+        return confirm
+            ? transitionStoredCorporateAction(created, {
+                  to: 'valid',
+                  by: 'test-operator',
+                  at: new Date(Date.parse(created.recordedAt) + 24 * 60 * 60 * 1000),
+              })
+            : created;
+    }
+    function storedRights(ids: ReturnType<typeof setup>, confirm = true): StoredCorporateAction {
+        return storedRecord(ids, {
+            id: 'evidence-rights-1',
+            eventId: 'event-rights-1',
+            instrumentId: ids.instrumentId,
+            type: 'rights',
+            effectiveAt: new Date('2026-02-10T00:00:00.000Z'),
+            availableAt: new Date('2026-01-15T00:00:00.000Z'),
+            recordedAt: new Date('2026-01-16T00:00:00.000Z'),
+            sourceKind: 'exchange',
+            sourceEvidenceId: 'nse-circular-rights-2026',
+            by: 'test-operator',
+        }, confirm);
+    }
+    function storedSymbolChange(ids: ReturnType<typeof setup>): StoredCorporateAction {
+        return storedRecord(ids, {
+            id: 'evidence-symbol-1',
+            eventId: 'event-symbol-1',
+            instrumentId: ids.instrumentId,
+            type: 'symbol-change',
+            effectiveAt: new Date('2026-04-01T00:00:00.000Z'),
+            availableAt: new Date('2026-03-15T00:00:00.000Z'),
+            recordedAt: new Date('2026-03-16T00:00:00.000Z'),
+            sourceKind: 'exchange',
+            sourceEvidenceId: 'nse-circular-symbol-2026',
+            previousSymbol: 'EXAMPLE',
+            newSymbol: 'EXMPL',
+            by: 'test-operator',
+        });
+    }
+    function acceptance(ids: ReturnType<typeof setup>): InvestmentTransaction[] {
+        return [
+            transaction(ids, InvestmentTransactionType.Purchase, '2026-01-05T00:00:00.000Z', -1000, 10, 100),
+            transaction(ids, InvestmentTransactionType.Sale, '2026-02-15T00:00:00.000Z', 350, 5, 70),
+        ];
+    }
+    function storedSplitDividend(ids: ReturnType<typeof setup>): StoredCorporateAction[] {
+        return [
+            storedRecord(ids, {
+                id: 'evidence-split-1', eventId: 'event-split-1', instrumentId: ids.instrumentId,
+                type: 'split', effectiveAt: new Date('2026-02-01T00:00:00.000Z'),
+                availableAt: new Date('2026-01-15T00:00:00.000Z'),
+                recordedAt: new Date('2026-01-16T00:00:00.000Z'),
+                sourceKind: 'exchange', sourceEvidenceId: 'nse-split', factor: 2, by: 'test-operator',
+            }),
+            storedRecord(ids, {
+                id: 'evidence-dividend-1', eventId: 'event-dividend-1', instrumentId: ids.instrumentId,
+                type: 'dividend', effectiveAt: new Date('2026-03-01T00:00:00.000Z'),
+                availableAt: new Date('2026-02-20T00:00:00.000Z'),
+                recordedAt: new Date('2026-02-21T00:00:00.000Z'),
+                sourceKind: 'provider', sourceEvidenceId: 'provider-div',
+                amountPerShareMinorUnits: 500, by: 'test-operator',
+            }),
+        ];
+    }
+
+    it('confirming a rights issue and a symbol change no longer bricks the projection', () => {
+        const ids = setup();
+        const records = [...storedSplitDividend(ids), storedRights(ids), storedSymbolChange(ids)];
+        const { actions, unapplied } = partitionStoredCorporateActionsForAnalysis(
+            records,
+            new Date('2026-11-30T00:00:00.000Z'),
+        );
+        expect(actions.map((action) => action.kind)).toEqual(['split', 'dividend']);
+        expect(unapplied.map((entry) => entry.type)).toEqual(['rights', 'symbol-change']);
+        expect(unapplied[0]?.reason).toMatch(/CORP-006/);
+        expect(unapplied[1]).toMatchObject({ previousSymbol: 'EXAMPLE', newSymbol: 'EXMPL' });
+
+        const positions = analyzeInvestmentLedger({
+            accounts: [ids.account],
+            instruments: [ids.instrument],
+            transactions: acceptance(ids),
+            valuations: [valuation(ids.instrumentId, 60, '2026-11-30T00:00:00.000Z')],
+            corporateActions: actions,
+            unappliedCorporateActions: unapplied,
+            asOfDate: new Date('2026-11-30T00:00:00.000Z'),
+        });
+        // Same hand-computed acceptance values as without the
+        // unmodelled records: 15 shares, MV ₹900, net gain ₹325.
+        expect(positions[0]?.quantity).toBe(15);
+        expect(positions[0]?.marketValue?.amount).toBe(900);
+        expect(
+            (positions[0]?.realizedGain.amount ?? 0)
+            + (positions[0]?.unrealizedGain?.amount ?? 0)
+            + (positions[0]?.dividendIncome.amount ?? 0),
+        ).toBe(325);
+        expect(positions[0]?.unappliedCorporateActions.map((entry) => entry.eventId))
+            .toEqual(['event-rights-1', 'event-symbol-1']);
+        expect(positions[0]?.possibleDividendDoubleCounts).toEqual([]);
+    });
+
+    it('flags only the affected instrument and excludes pending unmodelled evidence', () => {
+        const ids = setup();
+        const other = setup();
+        const { actions, unapplied } = partitionStoredCorporateActionsForAnalysis(
+            [storedRights(ids)],
+            new Date('2026-11-30T00:00:00.000Z'),
+        );
+        expect(actions).toEqual([]);
+        expect(unapplied).toHaveLength(1);
+        // A pending-only event is in neither list.
+        const pendingOnly = partitionStoredCorporateActionsForAnalysis(
+            [storedRights(ids, false)],
+            new Date('2026-11-30T00:00:00.000Z'),
+        );
+        expect(pendingOnly).toEqual({ actions: [], unapplied: [] });
+
+        const positions = analyzeInvestmentLedger({
+            accounts: [ids.account, other.account],
+            instruments: [ids.instrument, other.instrument],
+            transactions: [
+                transaction(ids, InvestmentTransactionType.Purchase, '2026-01-05T00:00:00.000Z', -1000, 10, 100),
+                transaction(other, InvestmentTransactionType.Purchase, '2026-01-05T00:00:00.000Z', -500, 5, 100),
+            ],
+            valuations: [],
+            unappliedCorporateActions: unapplied,
+            asOfDate: new Date('2026-11-30T00:00:00.000Z'),
+        });
+        const affected = positions.find((position) => position.instrumentId === ids.instrumentId);
+        const unaffected = positions.find((position) => position.instrumentId === other.instrumentId);
+        expect(affected?.unappliedCorporateActions).toHaveLength(1);
+        expect(unaffected?.unappliedCorporateActions).toEqual([]);
+        expect(unaffected?.quantity).toBe(5);
+    });
+
+    it('warns when a ledger Dividend transaction duplicates the corporate-action credit', () => {
+        const ids = setup();
+        const { actions, unapplied } = partitionStoredCorporateActionsForAnalysis(
+            storedSplitDividend(ids),
+            new Date('2026-11-30T00:00:00.000Z'),
+        );
+        const ledgerDividend = transaction(
+            ids, InvestmentTransactionType.Dividend, '2026-03-20T00:00:00.000Z', 75,
+        );
+        const positions = analyzeInvestmentLedger({
+            accounts: [ids.account],
+            instruments: [ids.instrument],
+            transactions: [...acceptance(ids), ledgerDividend],
+            valuations: [],
+            corporateActions: actions,
+            unappliedCorporateActions: unapplied,
+            asOfDate: new Date('2026-11-30T00:00:00.000Z'),
+        });
+        // Both records remain included (₹75 + ₹75); nothing is
+        // removed automatically — the warning names both.
+        expect(positions[0]?.dividendIncome.amount).toBe(150);
+        expect(positions[0]?.possibleDividendDoubleCounts).toEqual([{
+            eventId: 'event-dividend-1',
+            evidenceId: 'evidence-dividend-1',
+            transactionId: ledgerDividend.id.toString(),
+            amountPaise: 7500,
+            corporateActionDate: '2026-03-01T00:00:00.000Z',
+            transactionDate: '2026-03-20T00:00:00.000Z',
+        }]);
+    });
+
+    it('does not warn for a distinct amount or a payment outside the window', () => {
+        const ids = setup();
+        const { actions } = partitionStoredCorporateActionsForAnalysis(
+            storedSplitDividend(ids),
+            new Date('2026-11-30T00:00:00.000Z'),
+        );
+        for (const [date, amount] of [
+            ['2026-03-20T00:00:00.000Z', 80],
+            ['2026-06-01T00:00:00.000Z', 75],
+            ['2026-02-01T00:00:00.000Z', 75],
+        ] as const) {
+            const positions = analyzeInvestmentLedger({
+                accounts: [ids.account],
+                instruments: [ids.instrument],
+                transactions: [
+                    ...acceptance(ids),
+                    transaction(ids, InvestmentTransactionType.Dividend, date, amount),
+                ],
+                valuations: [],
+                corporateActions: actions,
+                asOfDate: new Date('2026-11-30T00:00:00.000Z'),
+            });
+            expect(positions[0]?.possibleDividendDoubleCounts).toEqual([]);
+        }
+    });
+
+    it('refuses a fractional bonus entitlement instead of rounding it', () => {
+        const ids = setup();
+        expect(() => analyzeInvestmentLedger({
+            accounts: [ids.account],
+            instruments: [ids.instrument],
+            transactions: [
+                transaction(ids, InvestmentTransactionType.Purchase, '2026-01-05T00:00:00.000Z', -1000, 10, 100),
+            ],
+            valuations: [],
+            corporateActions: [{
+                instrumentId: ids.instrumentId,
+                kind: 'bonus',
+                ratio: 0.15,
+                date: new Date('2026-02-01T00:00:00.000Z'),
+                recordedAt: new Date('2026-02-01T00:00:00.000Z'),
+            }],
+            asOfDate: new Date('2026-11-30T00:00:00.000Z'),
+        })).toThrow(/fractional bonus entitlement/);
+    });
+
+    it('reproduces as-of projections across split, dividend and unapplied actions', () => {
+        const ids = setup();
+        const records = [...storedSplitDividend(ids), storedRights(ids)];
+        const transactions = acceptance(ids);
+        const snapshot = JSON.stringify(transactions.map((entry) => entry.id.toString()));
+
+        const early = partitionStoredCorporateActionsForAnalysis(
+            records, new Date('2026-01-15T23:59:59.999Z'),
+        );
+        expect(early).toEqual({ actions: [], unapplied: [] });
+
+        const midAsOf = new Date('2026-02-20T00:00:00.000Z');
+        const mid = partitionStoredCorporateActionsForAnalysis(records, midAsOf);
+        expect(mid.actions.map((action) => action.kind)).toEqual(['split']);
+        expect(mid.unapplied.map((entry) => entry.eventId)).toEqual(['event-rights-1']);
+        const midPositions = analyzeInvestmentLedger({
+            accounts: [ids.account],
+            instruments: [ids.instrument],
+            transactions,
+            valuations: [],
+            corporateActions: mid.actions,
+            unappliedCorporateActions: mid.unapplied,
+            asOfDate: midAsOf,
+        });
+        expect(midPositions[0]?.quantity).toBe(15);
+        expect(midPositions[0]?.dividendIncome.amount).toBe(0);
+        expect(midPositions[0]?.unappliedCorporateActions).toHaveLength(1);
+
+        const lateAsOf = new Date('2026-11-30T00:00:00.000Z');
+        const late = partitionStoredCorporateActionsForAnalysis(records, lateAsOf);
+        const latePositions = analyzeInvestmentLedger({
+            accounts: [ids.account],
+            instruments: [ids.instrument],
+            transactions,
+            valuations: [valuation(ids.instrumentId, 60, '2026-11-30T00:00:00.000Z')],
+            corporateActions: late.actions,
+            unappliedCorporateActions: late.unapplied,
+            asOfDate: lateAsOf,
+        });
+        expect(latePositions[0]?.dividendIncome.amount).toBe(75);
+        expect(latePositions[0]?.marketValue?.amount).toBe(900);
+        // Original transactions are never modified by projection.
+        expect(JSON.stringify(transactions.map((entry) => entry.id.toString()))).toBe(snapshot);
+    });
+
+    it('refuses to park an applicable action as unapplied', () => {
+        const ids = setup();
+        expect(() => analyzeInvestmentLedger({
+            accounts: [ids.account],
+            instruments: [ids.instrument],
+            transactions: acceptance(ids),
+            valuations: [],
+            unappliedCorporateActions: [{
+                eventId: 'event-split-1',
+                evidenceId: 'evidence-split-1',
+                instrumentId: ids.instrumentId,
+                type: 'split',
+                effectiveAt: '2026-02-01T00:00:00.000Z',
+                reason: 'parked',
+            }],
+            asOfDate: new Date('2026-11-30T00:00:00.000Z'),
+        })).toThrow(/never parked as unapplied/);
     });
 });

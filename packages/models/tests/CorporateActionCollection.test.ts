@@ -3,11 +3,13 @@ import { describe, expect, it } from 'vitest';
 import {
     APPLICABLE_CORPORATE_ACTION_TYPES,
     appendStoredCorporateAction,
+    corporateActionApplicationState,
     corporateActionEvidenceLabel,
     createStoredCorporateAction,
     deriveEvidenceKind,
     resolveCorporateActionEvents,
     transitionStoredCorporateAction,
+    unappliedCorporateActionReason,
     validateStoredCorporateAction,
     validateStoredCorporateActionCollection,
     validateStoredCorporateActionSet,
@@ -402,5 +404,80 @@ describe('validateStoredCorporateActionSet', () => {
         expect(APPLICABLE_CORPORATE_ACTION_TYPES.has('dividend')).toBe(true);
         expect(APPLICABLE_CORPORATE_ACTION_TYPES.has('rights')).toBe(false);
         expect(APPLICABLE_CORPORATE_ACTION_TYPES.has('merger')).toBe(false);
+    });
+});
+
+describe('symbol-change records and application state (Mission 9, sequence 4)', () => {
+    function symbolChangeInput(overrides: Record<string, unknown> = {}): Parameters<
+        typeof createStoredCorporateAction
+    >[0] {
+        return {
+            id: 'evidence-symbol-1',
+            eventId: 'event-symbol-1',
+            instrumentId: 'instrument-1',
+            type: 'symbol-change',
+            effectiveAt: new Date('2026-04-01T00:00:00.000Z'),
+            availableAt: new Date('2026-03-15T00:00:00.000Z'),
+            recordedAt: new Date('2026-03-16T00:00:00.000Z'),
+            sourceKind: 'exchange',
+            sourceEvidenceId: 'nse-circular-symbol-2026',
+            previousSymbol: 'OLDSYM',
+            newSymbol: 'NEWSYM',
+            by,
+            ...overrides,
+        };
+    }
+
+    it('records a symbol change with evidence, provenance and review', () => {
+        const created = createStoredCorporateAction(symbolChangeInput());
+        expect(created.validationStatus).toBe('pending');
+        expect(created.previousSymbol).toBe('OLDSYM');
+        expect(created.newSymbol).toBe('NEWSYM');
+        expect(corporateActionApplicationState(created)).toBe('not-valid');
+        const confirmed = transitionStoredCorporateAction(created, {
+            to: 'valid',
+            by,
+            at: new Date('2026-03-17T00:00:00.000Z'),
+        });
+        expect(corporateActionApplicationState(confirmed)).toBe('unapplied-unmodelled');
+        expect(unappliedCorporateActionReason('symbol-change'))
+            .toMatch(/identity continuity/);
+        expect(() => { validateStoredCorporateActionCollection([confirmed]); }).not.toThrow();
+    });
+
+    it('refuses symbol fields on other types and numerics on symbol-change', () => {
+        expect(() => createStoredCorporateAction(
+            splitInput({ previousSymbol: 'OLDSYM', newSymbol: 'NEWSYM' }),
+        )).toThrow(/symbol fields belong to symbol-change/);
+        expect(() => createStoredCorporateAction(
+            symbolChangeInput({ factor: 2 }),
+        )).toThrow(/must not carry a numeric field/);
+        expect(() => createStoredCorporateAction(
+            symbolChangeInput({ newSymbol: 'OLDSYM' }),
+        )).toThrow(/differ from previousSymbol/);
+        expect(() => createStoredCorporateAction(
+            symbolChangeInput({ previousSymbol: undefined }),
+        )).toThrow(/previousSymbol must be a non-empty string/);
+    });
+
+    it('classifies applicable, unapplied-unmodelled and not-valid records', () => {
+        const split = transitionStoredCorporateAction(
+            createStoredCorporateAction(splitInput()),
+            { to: 'valid', by, at: new Date('2026-01-17T00:00:00.000Z') },
+        );
+        expect(corporateActionApplicationState(split)).toBe('applicable');
+        const rights = transitionStoredCorporateAction(
+            createStoredCorporateAction(splitInput({
+                id: 'evidence-rights-1',
+                eventId: 'event-rights-1',
+                type: 'rights',
+                factor: undefined,
+            })),
+            { to: 'valid', by, at: new Date('2026-01-17T00:00:00.000Z') },
+        );
+        expect(corporateActionApplicationState(rights)).toBe('unapplied-unmodelled');
+        expect(unappliedCorporateActionReason('rights')).toMatch(/CORP-006/);
+        expect(corporateActionApplicationState(createStoredCorporateAction(splitInput())))
+            .toBe('not-valid');
     });
 });

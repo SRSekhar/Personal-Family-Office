@@ -19,6 +19,7 @@ import {
     createPendingReviewItem,
     getCorporateActions,
     getLedgerCollections,
+    previewCorporateActions,
     transitionCorporateAction,
     transitionPendingReviewItem,
     updateLedgerTemplate,
@@ -235,6 +236,64 @@ describe('ledger persistence repository', () => {
         databases.push(reopened);
         expect(getLedgerCollections(reopened)).toEqual(before);
         expect(getCorporateActions(reopened).records).toEqual(before.investmentCorporateActions);
+    });
+
+    it('previews confirmed rights and symbol-change as explicitly unapplied, with dividend double-count warning', async () => {
+        const { database } = await createDatabase();
+        const payload = seedPayload();
+        payload.investmentTransactions = [
+            { id: 'tx-buy', accountId: 'account-1', instrumentId: 'instrument-1', type: 'Purchase', date: '2026-01-05T00:00:00.000Z', recordedAt: '2026-01-05T00:00:00.000Z', quantity: 10, unitPrice: { amount: 100, currency: 'INR' }, cashAmount: { amount: -1000, currency: 'INR' }, currency: 'INR' },
+            { id: 'tx-sell', accountId: 'account-1', instrumentId: 'instrument-1', type: 'Sale', date: '2026-02-15T00:00:00.000Z', recordedAt: '2026-02-15T00:00:00.000Z', quantity: 5, unitPrice: { amount: 70, currency: 'INR' }, cashAmount: { amount: 350, currency: 'INR' }, currency: 'INR' },
+            { id: 'tx-div', accountId: 'account-1', instrumentId: 'instrument-1', type: 'Dividend', date: '2026-03-20T00:00:00.000Z', recordedAt: '2026-03-20T00:00:00.000Z', cashAmount: { amount: 75, currency: 'INR' }, currency: 'INR' },
+        ];
+        payload.investmentValuations = [
+            { instrumentId: 'instrument-1', price: { amount: 60, currency: 'INR' }, asOf: '2026-03-31T00:00:00.000Z', recordedAt: '2026-03-31T00:00:00.000Z', sourceType: 'manual', sourceName: 'User-entered' },
+        ];
+        let { updatedAt } = database.saveWorkspace(payload, null);
+        const bodies = [
+            corporateActionBody(),
+            corporateActionBody({
+                id: 'ca-dividend-1', eventId: 'event-dividend-1', type: 'dividend',
+                effectiveAt: '2026-03-01T00:00:00.000Z', availableAt: '2026-02-20T00:00:00.000Z',
+                sourceKind: 'provider', sourceEvidenceId: 'provider-feed-1',
+                factor: undefined, amountPerShareMinorUnits: 500,
+            }),
+            corporateActionBody({
+                id: 'ca-rights-1', eventId: 'event-rights-1', type: 'rights',
+                effectiveAt: '2026-02-10T00:00:00.000Z', factor: undefined,
+                sourceEvidenceId: 'nse-rights-1',
+            }),
+            corporateActionBody({
+                id: 'ca-symbol-1', eventId: 'event-symbol-1', type: 'symbol-change',
+                effectiveAt: '2026-04-01T00:00:00.000Z', availableAt: '2026-03-15T00:00:00.000Z',
+                factor: undefined, previousSymbol: 'OLDSYM', newSymbol: 'NEWSYM',
+                sourceEvidenceId: 'nse-symbol-1',
+            }),
+        ];
+        for (const body of bodies) {
+            const created = await createCorporateAction(database, body, updatedAt);
+            const confirmed = await transitionCorporateAction(
+                database, body.id, 'confirm', { by: 'tester' }, created.updatedAt,
+            );
+            updatedAt = confirmed.updatedAt;
+        }
+        const preview = await previewCorporateActions(database, new Date().toISOString());
+        // Confirming unmodelled evidence no longer refuses the
+        // whole preview (Mission 9, sequence 4).
+        expect(preview.refusal).toBeNull();
+        expect(preview.unappliedActions.map((entry) => entry.type))
+            .toEqual(['rights', 'symbol-change']);
+        expect(preview.unappliedActions[1]).toMatchObject({
+            previousSymbol: 'OLDSYM', newSymbol: 'NEWSYM',
+        });
+        expect(preview.after).toHaveLength(1);
+        expect(preview.after[0].quantity).toBe(15);
+        expect(preview.after[0].dividendIncome.amount).toBe(150);
+        expect(preview.after[0].unappliedCorporateActions).toHaveLength(2);
+        expect(preview.after[0].possibleDividendDoubleCounts).toHaveLength(1);
+        expect(preview.after[0].possibleDividendDoubleCounts[0]).toMatchObject({
+            eventId: 'event-dividend-1', transactionId: 'tx-div', amountPaise: 7500,
+        });
     });
 
     it('updates a template by supersede and refuses duplicates and unknown ids', async () => {

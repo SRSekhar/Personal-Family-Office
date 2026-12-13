@@ -3,7 +3,7 @@ import { analyzeInvestmentPortfolio } from '../investment-portfolio.js';
 import { buildPortfolioSnapshotInput } from '../investment-portfolio-snapshot.js';
 import {
     createStoredCorporateAction,
-    resolveStoredCorporateActionsForPortfolio,
+    partitionStoredCorporateActionsForPortfolio,
     transitionStoredCorporateAction,
 } from '../investment-corporate-actions.js';
 import { analyzeInvestmentLedger } from '@pfo/analytics';
@@ -434,7 +434,7 @@ describe('dashboard FIFO vs ledger-analysis FIFO', () => {
             effectiveAt: '2026-03-01T00:00:00.000Z', availableAt: '2026-02-20T00:00:00.000Z', recordedAt: '2026-02-21T00:00:00.000Z',
             sourceKind: 'provider', sourceEvidenceId: 'provider-feed-2026-0220', amountPerShareMinorUnits: 500, by: 'test-operator',
         }), { to: 'valid', by: 'test-operator', at: '2026-02-22T00:00:00.000Z' });
-        const actions = resolveStoredCorporateActionsForPortfolio([split, dividend], '2026-11-30T00:00:00.000Z');
+        const { actions } = partitionStoredCorporateActionsForPortfolio([split, dividend], '2026-11-30T00:00:00.000Z');
         expect(actions).toHaveLength(2);
         expect(typeof actions[0].date).toBe('string');
         expect(typeof actions[0].recordedAt).toBe('string');

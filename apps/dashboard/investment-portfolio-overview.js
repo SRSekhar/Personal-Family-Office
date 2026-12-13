@@ -1,7 +1,7 @@
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { validateInvestmentCashCollections } from './investment-cash-ledger.js';
 import { analyzeInvestmentPortfolio, analyzeInvestmentPortfolioPerformance } from './investment-portfolio.js';
-import { readStoredCorporateActions, resolveStoredCorporateActionsForPortfolio } from './investment-corporate-actions.js';
+import { dividendDoubleCountWarnings, partitionStoredCorporateActionsForPortfolio, readStoredCorporateActions, unappliedCorporateActionWarnings } from './investment-corporate-actions.js';
 import { buildConsolidatedFamilyRequest, validateConsolidatedFamilyReport } from './consolidated-holdings.js';
 
 const EPSILON = 1e-10;
@@ -691,14 +691,16 @@ function renderOverview(performanceCalculator) {
         }
         const ledger = readLedgerCollections();
         const cash = readCashCollections(ledger);
-        // Stored corporate-action evidence applies through the shared
-        // resolver (valid, applicable records only), so this view agrees
-        // with the canonical engine and a preview-refused action is
-        // never applied here.
-        const corporateActions = resolveStoredCorporateActionsForPortfolio(readStoredCorporateActions(), asOfDate);
+        // Stored corporate-action evidence resolves through the
+        // shared partition: valid split/dividend records apply, and
+        // valid unmodelled records are flagged on the affected
+        // positions with the reason instead of bricking the view or
+        // being silently omitted (Mission 9, sequence 4).
+        const { actions: corporateActions, unapplied: unappliedCorporateActions } =
+            partitionStoredCorporateActionsForPortfolio(readStoredCorporateActions(), asOfDate);
         const positions = analyzeInvestmentPortfolio({ accounts: ledger.investmentAccounts,
             instruments: ledger.investmentInstruments, transactions: ledger.investmentTransactions,
-            valuations: ledger.investmentValuations, asOfDate, corporateActions });
+            valuations: ledger.investmentValuations, asOfDate, corporateActions, unappliedCorporateActions });
         let performance = [];
         let performanceError = null;
         try {
@@ -715,6 +717,12 @@ function renderOverview(performanceCalculator) {
             const warning = document.createElement('p');
             warning.className = 'investment-reconciliation-error';
             warning.textContent = 'Portfolio XIRR unavailable: ' + performanceError;
+            warnings.append(warning);
+        }
+        for (const line of [...unappliedCorporateActionWarnings(positions), ...dividendDoubleCountWarnings(positions)]) {
+            const warning = document.createElement('p');
+            warning.className = 'investment-reconciliation-warning';
+            warning.textContent = line;
             warnings.append(warning);
         }
         if (!overview.currencies.length) {

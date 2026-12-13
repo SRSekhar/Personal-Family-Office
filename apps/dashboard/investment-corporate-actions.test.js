@@ -4,13 +4,17 @@ import {
     appendStoredCorporateAction,
     checkDividendCredit,
     checkSplitRepresentability,
+    corporateActionApplicationState,
     corporateActionEvidenceLabel,
     createStoredCorporateAction,
     deriveEvidenceKind,
+    dividendDoubleCountWarnings,
     openLotsForInstrument,
+    partitionStoredCorporateActionsForPortfolio,
     readStoredCorporateActions,
     resolveCorporateActionEvents,
-    resolveStoredCorporateActionsForPortfolio,
+    unappliedCorporateActionListWarnings,
+    unappliedCorporateActionWarnings,
     storedCorporateActionToPortfolioAction,
     transitionStoredCorporateAction,
     validateInvestmentCorporateActions,
@@ -506,10 +510,11 @@ describe('stored corporate actions resolve to portfolio projection inputs (Missi
 
     it('resolves valid split and dividend records in timeline order, excluding pending ones', () => {
         const pending = createStoredCorporateAction(splitInput({ id: 'evidence-split-2', eventId: 'event-split-2' }));
-        const resolved = resolveStoredCorporateActionsForPortfolio(
+        const { actions: resolved, unapplied } = partitionStoredCorporateActionsForPortfolio(
             [validDividend(), pending, validSplit()],
             '2026-11-30T00:00:00.000Z',
         );
+        expect(unapplied).toEqual([]);
         expect(resolved).toHaveLength(2);
         expect(resolved[0].kind).toBe('split');
         expect(resolved[0].date).toBe('2026-02-01T00:00:00.000Z');
@@ -517,24 +522,36 @@ describe('stored corporate actions resolve to portfolio projection inputs (Missi
         expect(resolved[1].date).toBe('2026-03-01T00:00:00.000Z');
     });
 
-    it('fails closed on an ambiguous correction and on a resolved unmodelled type', () => {
+    it('fails closed on an ambiguous correction; a valid unmodelled type partitions as unapplied', () => {
         const tiedA = createStoredCorporateAction(splitInput({ factor: 2 }));
         const tiedB = createStoredCorporateAction(splitInput({ id: 'evidence-split-3', factor: 3 }));
         expect(() =>
-            resolveStoredCorporateActionsForPortfolio([tiedA, tiedB], '2026-11-30T00:00:00.000Z'),
+            partitionStoredCorporateActionsForPortfolio([tiedA, tiedB], '2026-11-30T00:00:00.000Z'),
         ).toThrow(/ambiguous correction/);
         const rights = transitionStoredCorporateAction(createStoredCorporateAction(rightsInput()), {
             to: 'valid',
             by: 'test-operator',
             at: '2026-01-17T00:00:00.000Z',
         });
-        expect(() =>
-            resolveStoredCorporateActionsForPortfolio([rights], '2026-11-30T00:00:00.000Z'),
-        ).toThrow(/CORP-006/);
+        // Confirming a rights issue no longer bricks resolution
+        // (Mission 9, sequence 4): it is explicitly unapplied with
+        // the CORP-006 reason, never silently omitted.
+        const partitioned = partitionStoredCorporateActionsForPortfolio(
+            [rights], '2026-11-30T00:00:00.000Z',
+        );
+        expect(partitioned.actions).toEqual([]);
+        expect(partitioned.unapplied).toHaveLength(1);
+        expect(partitioned.unapplied[0]).toMatchObject({
+            eventId: 'event-rights-1',
+            type: 'rights',
+            instrumentId: 'INFY',
+        });
+        expect(partitioned.unapplied[0].reason).toMatch(/CORP-006/);
+        expect(corporateActionApplicationState(rights)).toBe('unapplied-unmodelled');
     });
 
     it('rejects an invalid as-of date', () => {
-        expect(() => resolveStoredCorporateActionsForPortfolio([validSplit()], 'not-a-date')).toThrow(
+        expect(() => partitionStoredCorporateActionsForPortfolio([validSplit()], 'not-a-date')).toThrow(
             /valid as-of date/,
         );
     });
@@ -544,7 +561,7 @@ describe('stored corporate actions resolve to portfolio projection inputs (Missi
             createStoredCorporateAction(splitInput({ id: 'evidence-split-2', factor: 3, recordedAt: '2026-01-20T00:00:00.000Z' })),
             { to: 'valid', by: 'test-operator', at: '2026-01-21T00:00:00.000Z' },
         );
-        const resolved = resolveStoredCorporateActionsForPortfolio(
+        const { actions: resolved } = partitionStoredCorporateActionsForPortfolio(
             [validSplit(), corrected],
             '2026-11-30T00:00:00.000Z',
         );
@@ -553,10 +570,10 @@ describe('stored corporate actions resolve to portfolio projection inputs (Missi
     });
 
     it('excludes records recorded after the as-of date', () => {
-        expect(resolveStoredCorporateActionsForPortfolio(
+        expect(partitionStoredCorporateActionsForPortfolio(
             [validSplit()],
             '2026-01-15T23:59:59.999Z',
-        )).toEqual([]);
+        )).toEqual({ actions: [], unapplied: [] });
     });
 
     it('reads an empty collection where there is no browser storage', () => {
@@ -564,5 +581,88 @@ describe('stored corporate actions resolve to portfolio projection inputs (Missi
         // no stored evidence to read. The browser path is covered by
         // the product journey, which seeds evidence through the UI.
         expect(readStoredCorporateActions()).toEqual([]);
+    });
+});
+
+describe('symbol-change and unapplied surfacing (Mission 9, sequence 4)', () => {
+    function symbolChangeInput(overrides = {}) {
+        return {
+            id: 'evidence-symbol-1',
+            eventId: 'event-symbol-1',
+            instrumentId: 'INFY',
+            type: 'symbol-change',
+            effectiveAt: '2026-04-01T00:00:00.000Z',
+            availableAt: '2026-03-15T00:00:00.000Z',
+            recordedAt: '2026-03-16T00:00:00.000Z',
+            sourceKind: 'exchange',
+            sourceEvidenceId: 'nse-circular-symbol-2026',
+            previousSymbol: 'INFY',
+            newSymbol: 'INFYNEW',
+            by: 'test-operator',
+            ...overrides,
+        };
+    }
+
+    it('records, reviews and partitions a symbol change as explicitly unapplied', () => {
+        const created = createStoredCorporateAction(symbolChangeInput());
+        expect(validateStoredCorporateAction(created)).toEqual(created);
+        const confirmed = transitionStoredCorporateAction(created, {
+            to: 'valid',
+            by: 'test-operator',
+            at: '2026-03-17T00:00:00.000Z',
+        });
+        const { actions, unapplied } = partitionStoredCorporateActionsForPortfolio(
+            [confirmed, validSplit()],
+            '2026-11-30T00:00:00.000Z',
+        );
+        expect(actions.map((action) => action.kind)).toEqual(['split']);
+        expect(unapplied).toHaveLength(1);
+        expect(unapplied[0]).toMatchObject({
+            type: 'symbol-change',
+            previousSymbol: 'INFY',
+            newSymbol: 'INFYNEW',
+        });
+        expect(unapplied[0].reason).toMatch(/identity continuity/);
+        expect(unappliedCorporateActionListWarnings(unapplied)[0])
+            .toMatch(/Unapplied corporate action: symbol-change \(INFY → INFYNEW\)/);
+    });
+
+    it('refuses symbol fields on other types and identical symbols', () => {
+        expect(() => createStoredCorporateAction(
+            splitInput({ previousSymbol: 'INFY', newSymbol: 'INFYNEW' }),
+        )).toThrow(/symbol fields belong to symbol-change/);
+        expect(() => createStoredCorporateAction(
+            symbolChangeInput({ newSymbol: 'INFY' }),
+        )).toThrow(/differ from previousSymbol/);
+        expect(() => createStoredCorporateAction(
+            symbolChangeInput({ factor: 2 }),
+        )).toThrow(/must not carry a numeric field/);
+    });
+
+    it('formats position warnings for unapplied actions and dividend double-counts', () => {
+        const positions = [{
+            accountName: 'Brokerage',
+            instrumentName: 'Infosys',
+            unappliedCorporateActions: [{
+                eventId: 'event-rights-1',
+                evidenceId: 'evidence-rights-1',
+                instrumentId: 'INFY',
+                type: 'rights',
+                effectiveAt: '2026-02-10T00:00:00.000Z',
+                reason: 'the economics of a rights are not modelled (CORP-006)',
+            }],
+            possibleDividendDoubleCounts: [{
+                eventId: 'event-dividend-1',
+                transactionId: 'tx-div-1',
+                amountPaise: 7500,
+                corporateActionDate: '2026-03-01T00:00:00.000Z',
+                transactionDate: '2026-03-20T00:00:00.000Z',
+            }],
+        }];
+        expect(unappliedCorporateActionWarnings(positions)[0])
+            .toMatch(/Unapplied corporate action: rights event "event-rights-1"/);
+        expect(dividendDoubleCountWarnings(positions)[0])
+            .toMatch(/Possible dividend double-count: corporate action event "event-dividend-1"/);
+        expect(dividendDoubleCountWarnings(positions)[0]).toMatch(/₹75\.00/);
     });
 });

@@ -1,5 +1,5 @@
 import { analyzeInvestmentPortfolio } from './investment-portfolio.js';
-import { readStoredCorporateActions, resolveStoredCorporateActionsForPortfolio } from './investment-corporate-actions.js';
+import { dividendDoubleCountWarnings, partitionedCorporateActions, unappliedCorporateActionWarnings } from './investment-corporate-actions.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import {
     analyzeInvestmentConcentrationPositions,
@@ -163,7 +163,7 @@ function renderAnalysis(ledger, policies) {
             accounts: ledger.investmentAccounts, instruments: ledger.investmentInstruments,
             transactions: ledger.investmentTransactions, valuations: ledger.investmentValuations,
             asOfDate, recordedAtCutoff,
-            corporateActions: resolveStoredCorporateActionsForPortfolio(readStoredCorporateActions(), asOfDate)
+            ...partitionedCorporateActions(asOfDate)
         });
         const allocation = analyzeInvestmentConcentrationPositions({
             positions, instruments: ledger.investmentInstruments, accounts: ledger.investmentAccounts,
@@ -180,6 +180,10 @@ function renderAnalysis(ledger, policies) {
             ? result.breachCount + ' of ' + result.evaluatedRuleCount + ' user-defined concentration limits are breached.'
             : 'All ' + result.evaluatedRuleCount + ' user-defined concentration limits are within their configured boundaries.';
         output.append(summary);
+        for (const line of [...unappliedCorporateActionWarnings(positions), ...dividendDoubleCountWarnings(positions)]) {
+            const warning = document.createElement('p'); warning.className = 'investment-reconciliation-warning';
+            warning.textContent = line; output.append(warning);
+        }
         if (!['breach', 'withinLimits'].includes(result.status)) return;
         const table = document.createElement('table');
         const head = document.createElement('thead'), header = document.createElement('tr');

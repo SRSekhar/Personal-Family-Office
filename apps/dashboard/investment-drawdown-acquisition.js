@@ -1,7 +1,7 @@
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { validateInvestmentCashCollections } from './investment-cash-ledger.js';
 import { analyzeInvestmentPortfolio } from './investment-portfolio.js';
-import { readStoredCorporateActions, resolveStoredCorporateActionsForPortfolio } from './investment-corporate-actions.js';
+import { partitionedCorporateActions } from './investment-corporate-actions.js';
 import { validateInvestmentDrawdownSnapshots } from './investment-drawdown-snapshots.js';
 
 const EPSILON = 1e-10;
@@ -75,7 +75,7 @@ export function buildInvestmentDrawdownSnapshotRequirements(input) {
         valuations,
         asOfDate: new Date(effectiveAt),
         recordedAtCutoff: new Date(recordedAtCutoff),
-        corporateActions: resolveStoredCorporateActionsForPortfolio(readStoredCorporateActions(), new Date(effectiveAt))
+        ...partitionedCorporateActions(new Date(effectiveAt))
     }).filter((item) => item.quantity > EPSILON);
     const expectedComponents = positions.map((item) => ({
         type: 'position',

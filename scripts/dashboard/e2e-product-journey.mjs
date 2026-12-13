@@ -329,7 +329,7 @@ function assertNoPageErrors(pageErrors, step) {
 // detail text when several records share the event, e.g. a
 // correction). Returns null when no such row exists; the columns are
 // Event, Instrument, Type, Effective, Detail, Status, Evidence,
-// Latest note, Review.
+// Application, Latest note, Review.
 async function corporateActionRow(eventId, detail) {
     return page.evaluate(({ eventId, detail }) => {
         const rows = [...globalThis.document.querySelectorAll('#investment-corporate-actions-rows tr')];
@@ -338,7 +338,8 @@ async function corporateActionRow(eventId, detail) {
         if (!row) return null;
         const cells = [...row.querySelectorAll('td')].map((cell) => cell.textContent);
         return { event: cells[0], instrument: cells[1], type: cells[2], effective: cells[3],
-            detail: cells[4], status: cells[5], evidence: cells[6], note: cells[7], review: cells[8] };
+            detail: cells[4], status: cells[5], evidence: cells[6], application: cells[7],
+            note: cells[8], review: cells[9] };
     }, { eventId, detail });
 }
 
@@ -972,7 +973,12 @@ try {
     assert.match(previewNov30, /E2E Savings: 15 shares → dividend income ₹75\.00 \(was ₹0\.00\)\. No ledger transaction was changed\./);
     assert.match(previewNov30, /Split e2e-event-split3-equity — e2e-instrument-equity/);
     assert.match(previewNov30, /Refused: restated unit cost ₹666\.67 leaves a residual of -0\.3333333333430346 paise\. The split is not applied; the residual settlement policy is undecided, so the action fails closed\./);
-    assert.doesNotMatch(previewNov30, /Rights e2e-event-rights-equity/, 'an unmodelled event must never be applied');
+    // Sequence 4: the confirmed rights event is explicitly
+    // unapplied with its reason — never applied, never silently
+    // omitted, and it does not brick the preview.
+    assert.match(previewNov30, /Unapplied corporate action: rights event "e2e-event-rights-equity" for instrument "e2e-instrument-equity", effective [0-9-]+ — not applied because the economics of a rights are not modelled/);
+    assert.equal((await corporateActionRow('e2e-event-rights-equity')).application, 'Unapplied — not modelled');
+    assert.equal((await corporateActionRow('e2e-event-div-equity', '₹5.00 / share')).application, 'Applied');
 
     // A correction is a new record with the same event id and a later
     // recorded date; the earlier record is preserved, and the preview
