@@ -5,7 +5,7 @@ export const LEDGER_CORRECTION_PROPOSALS_STORAGE_KEY = 'pfo-ledger-' + 'correcti
 export const LEDGER_RECONCILIATION_FINDINGS_STORAGE_KEY = 'pfo-os.ledger-reconciliation-findings-log.v1';
 export const INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY = 'pfo-os.investment-ledger-import-outcomes.v1';
 export const INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY = 'pfo-os.investment-ledger-import-sessions.v1';
-export const LEDGER_RECONCILIATION_RUNS_STORAGE_KEY = 'pfo-os.ledger-reconciliation-runs.v1';
+export const LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE = 'pfo-os.ledger-reconciliation-runs.v1';
 
 const ROW_OUTCOMES = [
     'committed',
@@ -386,7 +386,7 @@ export function readLedgerWorkspaceCollections(storage) {
     importOutcomes.forEach(validateOutcomeReport);
     const rawSessions = parseStoredJson(storage, INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY, 'Investment ledger import sessions');
     const importSessions = rawSessions === null ? [] : validateImportSessionCollection(rawSessions);
-    const rawRuns = parseStoredJson(storage, LEDGER_RECONCILIATION_RUNS_STORAGE_KEY, 'Ledger reconciliation runs');
+    const rawRuns = parseStoredJson(storage, LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE, 'Ledger reconciliation runs');
     const reconciliationRuns = rawRuns === null ? [] : validateReconciliationRunCollection(rawRuns);
     return {
         ledgerCorrectionProposals: correctionProposals,
@@ -470,7 +470,7 @@ export function persistLedgerWorkspaceCollections(storage, backup) {
     }
     const reconciliationRuns = validated.ledgerReconciliationRuns;
     if (reconciliationRuns !== undefined) {
-        storage.setItem(LEDGER_RECONCILIATION_RUNS_STORAGE_KEY, JSON.stringify(reconciliationRuns));
+        storage.setItem(LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE, JSON.stringify(reconciliationRuns));
     }
     return {
         ledgerCorrectionProposals: correctionProposals,

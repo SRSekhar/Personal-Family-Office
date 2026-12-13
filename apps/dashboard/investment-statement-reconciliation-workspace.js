@@ -23,14 +23,14 @@ import {
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 
 const EVIDENCE_KEY = 'pfo-os.investment-statement-evidence.v1';
-const RUNS_KEY = 'pfo-os.ledger-reconciliation-runs.v1';
+const RUNS_NAMESPACE = 'pfo-os.ledger-reconciliation-runs.v1';
 const PROPOSALS_NAMESPACE = 'pfo-ledger-correction-proposals-v1';
-const HISTORY_KEY = 'pfo-os.ledger-reconciliation-history.v1';
-const TRANSACTIONS_KEY = 'pfo-os.investment-transactions.v1';
+const HISTORY_NAMESPACE = 'pfo-os.ledger-reconciliation-history.v1';
+const TRANSACTIONS_NAMESPACE = 'pfo-os.investment-transactions.v1';
 const LEDGER_KEYS = {
     investmentAccounts: 'pfo-os.investment-accounts.v1',
     investmentInstruments: 'pfo-os.investment-instruments.v1',
-    investmentTransactions: TRANSACTIONS_KEY,
+    investmentTransactions: TRANSACTIONS_NAMESPACE,
     investmentValuations: 'pfo-os.investment-valuations.v1',
 };
 const $ = (selector) => document.querySelector(selector);
@@ -119,7 +119,7 @@ function readEvidence(ledger) {
 function hydrateMirrors(state) {
     runs = Array.isArray(state.runs) ? state.runs : [];
     proposals = Array.isArray(state.proposals) ? state.proposals : [];
-    localStorage.setItem(RUNS_KEY, JSON.stringify(runs));
+    localStorage.setItem(RUNS_NAMESPACE, JSON.stringify(runs));
     if (state.proposalLog) {
         localStorage.setItem(PROPOSALS_NAMESPACE, JSON.stringify(state.proposalLog));
     } else {
@@ -131,13 +131,13 @@ async function refreshMirrorsFromServer() {
     const workspace = await api('/api/v1/workspace');
     const payload = workspace.payload ?? workspace;
     if (Array.isArray(payload.investmentTransactions)) {
-        localStorage.setItem(TRANSACTIONS_KEY, JSON.stringify(payload.investmentTransactions));
+        localStorage.setItem(TRANSACTIONS_NAMESPACE, JSON.stringify(payload.investmentTransactions));
     }
     if (Array.isArray(payload.ledgerReconciliationHistory)) {
-        localStorage.setItem(HISTORY_KEY, JSON.stringify(payload.ledgerReconciliationHistory));
+        localStorage.setItem(HISTORY_NAMESPACE, JSON.stringify(payload.ledgerReconciliationHistory));
     }
     if (Array.isArray(payload.ledgerReconciliationRuns)) {
-        localStorage.setItem(RUNS_KEY, JSON.stringify(payload.ledgerReconciliationRuns));
+        localStorage.setItem(RUNS_NAMESPACE, JSON.stringify(payload.ledgerReconciliationRuns));
     }
     if (Array.isArray(payload.ledgerCorrectionProposals)) {
         if (payload.ledgerCorrectionProposals.length === 0) {

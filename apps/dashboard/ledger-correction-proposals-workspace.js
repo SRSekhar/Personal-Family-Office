@@ -26,9 +26,9 @@ import {
 } from './ledger-correction-proposals.js';
 
 const PROPOSALS_NAMESPACE = 'pfo-ledger-correction-proposals-v1';
-const RUNS_KEY = 'pfo-os.ledger-reconciliation-runs.v1';
-const HISTORY_KEY = 'pfo-os.ledger-reconciliation-history.v1';
-const TRANSACTIONS_KEY = 'pfo-os.investment-transactions.v1';
+const RUNS_NAMESPACE = 'pfo-os.ledger-reconciliation-runs.v1';
+const HISTORY_NAMESPACE = 'pfo-os.ledger-reconciliation-history.v1';
+const TRANSACTIONS_NAMESPACE = 'pfo-os.investment-transactions.v1';
 const $ = (selector) => document.querySelector(selector);
 
 let lastKnownUpdatedAt = null;
@@ -112,13 +112,13 @@ async function refreshMirrorsFromServer() {
     const workspace = await api('/api/v1/workspace');
     const payload = workspace.payload ?? workspace;
     if (Array.isArray(payload.investmentTransactions)) {
-        localStorage.setItem(TRANSACTIONS_KEY, JSON.stringify(payload.investmentTransactions));
+        localStorage.setItem(TRANSACTIONS_NAMESPACE, JSON.stringify(payload.investmentTransactions));
     }
     if (Array.isArray(payload.ledgerReconciliationHistory)) {
-        localStorage.setItem(HISTORY_KEY, JSON.stringify(payload.ledgerReconciliationHistory));
+        localStorage.setItem(HISTORY_NAMESPACE, JSON.stringify(payload.ledgerReconciliationHistory));
     }
     if (Array.isArray(payload.ledgerReconciliationRuns)) {
-        localStorage.setItem(RUNS_KEY, JSON.stringify(payload.ledgerReconciliationRuns));
+        localStorage.setItem(RUNS_NAMESPACE, JSON.stringify(payload.ledgerReconciliationRuns));
     }
     if (Array.isArray(payload.ledgerCorrectionProposals)) {
         hydrateMirror(
