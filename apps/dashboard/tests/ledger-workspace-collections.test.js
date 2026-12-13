@@ -86,6 +86,7 @@ describe('v16 ledger workspace collection adapters', () => {
             ledgerCorrectionProposals: [correction],
             ledgerReconciliationFindings: [findings],
             investmentLedgerImportOutcomes: outcomes,
+            investmentLedgerImportSessions: [],
         });
     });
 
@@ -110,6 +111,7 @@ describe('v16 ledger workspace collection adapters', () => {
             ledgerCorrectionProposals: [correction],
             ledgerReconciliationFindings: [findings],
             investmentLedgerImportOutcomes: outcomes,
+            investmentLedgerImportSessions: [],
         });
     });
 

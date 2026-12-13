@@ -95,6 +95,7 @@ const ACCOUNT_LINKS_STORAGE_KEY = 'pfo-os.account-links.v1';
 const LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE = 'pfo-ledger-correction-proposals-v1';
 const LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE = 'pfo-os.ledger-reconciliation-findings-log.v1';
 const INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY = 'pfo-os.investment-ledger-import-outcomes.v1';
+const INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY = 'pfo-os.investment-ledger-import-sessions.v1';
 const DATABASE_AUTO_SAVE_KEY = 'pfo-os.sqlite-auto-save.v1';
 const CURRENCY = 'INR';
 const COLORS = ['#176b4d', '#4d8b70', '#9dbb9f', '#c4a15d', '#7898b6', '#a18cb5', '#d18b70', '#7c8a82'];
@@ -2587,7 +2588,7 @@ function updateDatabaseAutoSaveButton() {
 
 // Unreadable browser values count as existing data: recovery must never assume they are disposable.
 function hasBrowserWorkspaceData() {
-    const keys = [STORAGE_KEY, GOALS_STORAGE_KEY, 'pfo-os.cash-flow.v1', 'pfo-os.cash-flow-budgets.v1', HISTORICAL_STORAGE_KEY, ...Object.values(INVESTMENT_STORAGE_KEYS), ...Object.values(INVESTMENT_CASH_STORAGE_KEYS), INVESTMENT_ALLOCATION_STORAGE_KEY, INVESTMENT_CONCENTRATION_STORAGE_KEY, INVESTMENT_EXPOSURE_STORAGE_KEY, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, FAMILY_REGISTRY_STORAGE_KEY, LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, LEDGER_PENDING_REVIEW_STORAGE_KEY, LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY, ACCOUNT_LINKS_STORAGE_KEY, LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE, LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE, INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY];
+    const keys = [STORAGE_KEY, GOALS_STORAGE_KEY, 'pfo-os.cash-flow.v1', 'pfo-os.cash-flow-budgets.v1', HISTORICAL_STORAGE_KEY, ...Object.values(INVESTMENT_STORAGE_KEYS), ...Object.values(INVESTMENT_CASH_STORAGE_KEYS), INVESTMENT_ALLOCATION_STORAGE_KEY, INVESTMENT_CONCENTRATION_STORAGE_KEY, INVESTMENT_EXPOSURE_STORAGE_KEY, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, FAMILY_REGISTRY_STORAGE_KEY, LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, LEDGER_PENDING_REVIEW_STORAGE_KEY, LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY, ACCOUNT_LINKS_STORAGE_KEY, LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE, LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE, INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY, INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY];
     try {
         return keys.some((key) => {
             const raw = localStorage.getItem(key);
@@ -3101,6 +3102,12 @@ function importData(file, options = {}) {
                 if (!Array.isArray(existingOutcomes)) throw new Error('This older backup does not include investment ledger import outcomes, and the existing outcomes could not be validated. The outcomes were preserved and no data was imported.');
                 ledgerCollectionsStorageHealthy = true;
             }
+            if (!backup.includesInvestmentLedgerImportSessions) {
+                const existingRaw = localStorage.getItem(INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY);
+                const existingSessions = existingRaw === null ? [] : JSON.parse(existingRaw);
+                if (!Array.isArray(existingSessions)) throw new Error('This older backup does not include investment ledger import sessions, and the existing sessions could not be validated. The sessions were preserved and no data was imported.');
+                ledgerCollectionsStorageHealthy = true;
+            }
             const validatedRecords = backup.records.map((item) => ({
                 ...item,
                 id: options.preserveRecordIds && typeof item.id === 'string' && item.id.trim()
@@ -3137,6 +3144,8 @@ function importData(file, options = {}) {
             else previewLines.push('Ledger reconciliation findings: not included in this backup; existing findings are preserved.');
             if (preview.includesInvestmentLedgerImportOutcomes) previewLines.push('Investment ledger import outcome reports: ' + preview.investmentLedgerImportOutcomeCount);
             else previewLines.push('Investment ledger import outcomes: not included in this backup; existing outcomes are preserved.');
+            if (preview.includesInvestmentLedgerImportSessions) previewLines.push('Investment ledger import sessions: ' + preview.investmentLedgerImportSessionCount);
+            else previewLines.push('Investment ledger import sessions: not included in this backup; existing sessions are preserved.');
             if (preview.includesHistoricalSnapshots) previewLines.push('Historical snapshots: ' + preview.historicalSnapshotCount);
             else previewLines.push('Historical snapshots: not included (existing history will be preserved)');
             if (preview.includesCashFlow) {
@@ -3215,7 +3224,8 @@ function importData(file, options = {}) {
                     ...(backup.includesAccountLinks ? [ACCOUNT_LINKS_STORAGE_KEY] : []),
                     ...(backup.includesLedgerCorrectionProposals ? [LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE] : []),
                     ...(backup.includesLedgerReconciliationFindings ? [LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE] : []),
-                    ...(backup.includesInvestmentLedgerImportOutcomes ? [INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY] : [])];
+                    ...(backup.includesInvestmentLedgerImportOutcomes ? [INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY] : []),
+                    ...(backup.includesInvestmentLedgerImportSessions ? [INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY] : [])];
                 let previousValues;
                 try {
                     previousValues = storageKeys.map((key) => [key, localStorage.getItem(key)]);

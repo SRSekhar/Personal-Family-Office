@@ -413,3 +413,106 @@ describe('validateBackupPayload schema v16 account links', () => {
         expect(() => validateBackupPayload(duplicated, 'INR')).toThrow(/already have a link record/);
     });
 });
+
+describe('validateBackupPayload import sessions (optional v16 collection)', () => {
+    function importSession(overrides = {}) {
+        const base = {
+            "schemaVersion": 1,
+            "sessionId": "session-1",
+            "format": "json",
+            "sourceName": "synthetic-broker-export.json",
+            "createdAt": "2026-12-01T01:01:00.000Z",
+            "updatedAt": "2026-12-01T01:01:00.000Z",
+            "status": "previewed",
+            "sourceRowCount": 1,
+            "sessionChecksum": "19a5b5d5",
+            "preview": {
+                "format": "json",
+                "sourceName": "synthetic-broker-export.json",
+                "parsedAt": "2026-12-01T01:00:00.000Z",
+                "candidateCount": 1,
+                "validCount": 1,
+                "errorCount": 0,
+                "candidates": [
+                    {
+                        "id": "tx-1",
+                        "accountId": "account-1",
+                        "instrumentId": "instrument-1",
+                        "type": "Purchase",
+                        "date": "2026-01-05T00:00:00.000Z",
+                        "recordedAt": "2026-01-05T00:00:00.000Z",
+                        "quantity": 2,
+                        "unitPricePaise": 10000,
+                        "cashAmountPaise": -20000,
+                        "currency": "INR"
+                    }
+                ],
+                "errors": [],
+                "duplicateGroups": [],
+                "duplicateGroupCount": 0,
+                "duplicateCandidateCount": 0,
+                "previewChecksum": "65b7ad48"
+            },
+            "mappingErrors": [],
+            "rows": [
+                {
+                    "index": 0,
+                    "previewIndex": 0,
+                    "state": "valid",
+                    "reason": "Row is valid and eligible to commit.",
+                    "transactionId": "tx-1",
+                    "fingerprint": "[\"account-1\",\"instrument-1\",\"Purchase\",\"2026-01-05T00:00:00.000Z\",\"INR\",-200,2,100,null]"
+                }
+            ],
+            "outcomeReports": [],
+            "counts": {
+                "totalRows": 1,
+                "validCount": 1,
+                "invalidCount": 0,
+                "duplicateCount": 0,
+                "suspectedCount": 0,
+                "committedCount": 0,
+                "committedWithReviewCount": 0,
+                "alreadyCommittedCount": 0,
+                "skippedInvalidCount": 0,
+                "skippedDuplicateCount": 0,
+                "skippedSuspectedCount": 0,
+                "skippedNotApprovedCount": 0,
+                "remainingEligibleCount": 1
+            }
+        };
+        return { ...base, ...overrides };
+    }
+
+    it('round-trips sessions and reports the count', () => {
+        const validated = validateBackupPayload(v16Backup({
+            investmentLedgerImportSessions: [importSession()],
+        }), 'INR');
+        expect(validated.includesInvestmentLedgerImportSessions).toBe(true);
+        expect(validated.investmentLedgerImportSessions).toHaveLength(1);
+        expect(validated.investmentLedgerImportSessions[0].sessionId).toBe('session-1');
+        const summary = summarizeValidatedBackup(validated);
+        expect(summary.includesInvestmentLedgerImportSessions).toBe(true);
+        expect(summary.investmentLedgerImportSessionCount).toBe(1);
+    });
+
+    it('keeps older v16 backups without sessions valid and unflagged', () => {
+        const validated = validateBackupPayload(v16Backup(), 'INR');
+        expect(validated.includesInvestmentLedgerImportSessions).toBeUndefined();
+        expect(validated.investmentLedgerImportSessions).toBeUndefined();
+        const summary = summarizeValidatedBackup(validated);
+        expect(summary.investmentLedgerImportSessionCount).toBeUndefined();
+    });
+
+    it('refuses malformed sessions instead of dropping them', () => {
+        expect(() => validateBackupPayload(v16Backup({
+            investmentLedgerImportSessions: [importSession({ status: 'completed' })],
+        }), 'INR')).toThrow();
+        expect(() => validateBackupPayload(v16Backup({
+            investmentLedgerImportSessions: [importSession(), importSession()],
+        }), 'INR')).toThrow();
+        expect(() => validateBackupPayload(v16Backup({
+            investmentLedgerImportSessions: 'not-an-array',
+        }), 'INR')).toThrow();
+    });
+});

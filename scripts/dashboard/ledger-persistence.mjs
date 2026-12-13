@@ -111,6 +111,7 @@ function emptyWorkspacePayload() {
         ledgerCorrectionProposals: [],
         ledgerReconciliationFindings: [],
         investmentLedgerImportOutcomes: [],
+        investmentLedgerImportSessions: [],
     };
 }
 
@@ -847,4 +848,328 @@ function serializePositions(positions) {
         valuationSourceType: position.valuationSourceType,
         valuationSource: position.valuationSource,
     }));
+}
+
+// ------------------------------------------------- import sessions (Mission 9, sequence 2)
+//
+// Restart-safe ledger import sessions: preview creates and persists a
+// session (full preview, per-source-row states, mapping errors) in the
+// workspace payload; commit/resume run the domain partial-commit and
+// resume primitives against the stored preview and append the outcome
+// report to investmentLedgerImportOutcomes in the same atomic save.
+// The session survives browser restart because it lives in SQLite (and
+// in JSON backups), not in the page. Re-uploading the identical file
+// binds by content checksum; a changed file is refused explicitly.
+
+const IMPORT_SESSION_CREATE_KEYS = ['sessionId', 'sourceName', 'format', 'content', 'mapping', 'recordedAt'];
+const IMPORT_SESSION_COMMIT_KEYS = ['committedBy', 'allowSuspectedDuplicates', 'reviewedBy', 'approvedRowIndexes'];
+const IMPORT_SESSION_RESUME_KEYS = [...IMPORT_SESSION_COMMIT_KEYS, 'content', 'format', 'mapping', 'recordedAt'];
+
+function importSessionSummary(session) {
+    return {
+        sessionId: session.sessionId,
+        format: session.format,
+        sourceName: session.sourceName,
+        status: session.status,
+        createdAt: session.createdAt,
+        updatedAt: session.updatedAt,
+        sourceRowCount: session.sourceRowCount,
+        sessionChecksum: session.sessionChecksum,
+        counts: session.counts,
+        outcomeReportCount: session.outcomeReports.length,
+        resumable: session.counts.remainingEligibleCount > 0,
+    };
+}
+
+function readImportSessions(models, payload) {
+    const sessions = payload.investmentLedgerImportSessions ?? [];
+    models.validateInvestmentLedgerImportSessionCollection(sessions);
+    return sessions;
+}
+
+function findImportSession(models, payload, sessionId) {
+    const session = readImportSessions(models, payload).find((entry) => entry.sessionId === sessionId);
+    if (!session) {
+        throw new LedgerNotFoundError(`Ledger import session "${sessionId}" does not exist.`);
+    }
+    return session;
+}
+
+function payloadLedger(models, payload) {
+    return new models.InvestmentLedger(
+        payload.investmentTransactions.map((record) => payloadTransactionToInput(models, record)),
+    );
+}
+
+function previewImportContent(models, payload, body) {
+    const sourceName = requireNonEmptyString(body.sourceName, 'Ledger import session sourceName');
+    if (typeof body.content !== 'string' || body.content.length === 0) {
+        throw new RangeError('Ledger import session content must be the non-empty file text.');
+    }
+    const existingLedger = payloadLedger(models, payload);
+    const parsedAt = new Date();
+    if (body.format === 'json' || body.format === 'csv') {
+        if (body.mapping !== undefined) {
+            throw new RangeError('Ledger import session mapping applies only to statement-csv imports.');
+        }
+        return {
+            preview: models.previewInvestmentLedgerImport(body.content, body.format, {
+                sourceName,
+                parsedAt,
+                existingLedger,
+            }),
+            mappingErrors: [],
+            sourceRowCount: undefined,
+        };
+    }
+    if (body.format === 'statement-csv') {
+        if (!body.mapping || typeof body.mapping !== 'object' || Array.isArray(body.mapping)) {
+            throw new RangeError('Statement import session requires a field mapping.');
+        }
+        const recordedAt = body.recordedAt === undefined ? parsedAt : new Date(body.recordedAt);
+        if (!Number.isFinite(recordedAt.getTime())) {
+            throw new RangeError('Statement import session recordedAt must be a valid timestamp.');
+        }
+        const result = models.previewStatementImport(body.content, body.mapping, {
+            sourceName,
+            parsedAt,
+            recordedAt,
+            existingLedger,
+        });
+        return {
+            preview: result.preview,
+            mappingErrors: result.mappingErrors,
+            sourceRowCount: result.sourceRowCount,
+        };
+    }
+    throw new RangeError('Ledger import session format must be json, csv or statement-csv.');
+}
+
+/** Preview a file and persist the import session. Nothing is committed. */
+export async function createImportSession(database, body, expectedUpdatedAt) {
+    rejectUnknownKeys(body, IMPORT_SESSION_CREATE_KEYS, 'Ledger import session');
+    const models = await loadModels();
+    const { payload } = readSnapshot(database);
+    const sessions = readImportSessions(models, payload);
+    const sessionId = requireNonEmptyString(body.sessionId, 'Ledger import session sessionId');
+    if (sessions.some((session) => session.sessionId === sessionId)) {
+        throw new RangeError(`Ledger import session "${sessionId}" already exists.`);
+    }
+    const { preview, mappingErrors, sourceRowCount } = previewImportContent(models, payload, body);
+    const session = models.createInvestmentLedgerImportSession(preview, {
+        sessionId,
+        format: body.format,
+        createdAt: new Date(),
+        mappingErrors,
+        ...(sourceRowCount === undefined ? {} : { sourceRowCount }),
+    });
+    const saved = saveLedgerCollections(
+        database,
+        { ...payload, investmentLedgerImportSessions: [...sessions, session] },
+        expectedUpdatedAt,
+    );
+    return { session, summary: importSessionSummary(session), updatedAt: saved.updatedAt };
+}
+
+/** List import session summaries plus the snapshot version. */
+export async function listImportSessions(database) {
+    const models = await loadModels();
+    const { payload, updatedAt } = readSnapshot(database);
+    return {
+        sessions: readImportSessions(models, payload).map(importSessionSummary),
+        updatedAt,
+    };
+}
+
+/** Read one full import session (rows, stored preview, outcome refs). */
+export async function getImportSession(database, sessionId) {
+    const models = await loadModels();
+    const { payload, updatedAt } = readSnapshot(database);
+    const session = findImportSession(models, payload, sessionId);
+    return { session, summary: importSessionSummary(session), updatedAt };
+}
+
+async function commitImportSessionInternal(database, sessionId, options, expectedUpdatedAt, reupload) {
+    const models = await loadModels();
+    const { payload } = readSnapshot(database);
+    const sessions = readImportSessions(models, payload);
+    const session = findImportSession(models, payload, sessionId);
+    const preview = models.investmentLedgerImportSessionPreview(session);
+    if (reupload !== undefined) {
+        // Explicit re-upload recovery: the file must bind to the
+        // session by content checksum, or the resume is refused and
+        // the operator starts a new session. The stored preview stays
+        // the commit authority either way.
+        const { preview: reuploaded } = previewImportContent(models, payload, {
+            sourceName: session.sourceName,
+            format: reupload.format ?? session.format,
+            content: reupload.content,
+            mapping: reupload.mapping,
+            recordedAt: reupload.recordedAt,
+        });
+        models.bindReuploadedPreviewToImportSession(session, reuploaded);
+    }
+
+    // Approval selection is expressed in source-row indexes; translate
+    // to preview indexes. Rows referencing accounts/instruments that
+    // are not in the workspace are excluded from the approved set with
+    // an explicit reason instead of being silently accepted — create
+    // the account/instrument, then resume to commit them.
+    const accountIds = new Set(payload.investmentAccounts.map((account) => account.id));
+    const instrumentIds = new Set(payload.investmentInstruments.map((instrument) => instrument.id));
+    const candidateByPreviewIndex = new Map();
+    {
+        let candidatePosition = 0;
+        const errorIndexes = new Set(preview.errors.map((error) => error.index));
+        for (let previewIndex = 0; previewIndex < preview.candidateCount; previewIndex += 1) {
+            if (errorIndexes.has(previewIndex)) continue;
+            candidateByPreviewIndex.set(previewIndex, preview.candidates[candidatePosition]);
+            candidatePosition += 1;
+        }
+    }
+    const unknownReferenceByPreviewIndex = new Map();
+    for (const [previewIndex, candidate] of candidateByPreviewIndex) {
+        if (!accountIds.has(candidate.accountId) || !instrumentIds.has(candidate.instrumentId)) {
+            unknownReferenceByPreviewIndex.set(
+                previewIndex,
+                `Row references account "${candidate.accountId}" or instrument "${candidate.instrumentId}" that is not in the workspace ledger; create it, then resume this session to commit the row.`,
+            );
+        }
+    }
+    let approvedPreviewIndexes;
+    if (options.approvedRowIndexes !== undefined) {
+        if (!Array.isArray(options.approvedRowIndexes)) {
+            throw new RangeError('Ledger import session approvedRowIndexes must be an array of source row indexes.');
+        }
+        const requested = new Set(options.approvedRowIndexes);
+        approvedPreviewIndexes = session.rows
+            .filter((row) => row.previewIndex !== undefined && requested.has(row.index))
+            .map((row) => row.previewIndex);
+        if (approvedPreviewIndexes.length !== requested.size) {
+            throw new RangeError(
+                'Ledger import session approvedRowIndexes must name source rows of this session.',
+            );
+        }
+    } else {
+        approvedPreviewIndexes = session.rows
+            .filter((row) => row.previewIndex !== undefined)
+            .map((row) => row.previewIndex);
+    }
+    approvedPreviewIndexes = approvedPreviewIndexes.filter(
+        (previewIndex) => !unknownReferenceByPreviewIndex.has(previewIndex),
+    );
+
+    const ledger = payloadLedger(models, payload);
+    const importedAt = new Date();
+    const importOptions = {
+        sourceName: session.sourceName,
+        importedAt,
+        approvedRowIndexes: approvedPreviewIndexes,
+        ...(options.allowSuspectedDuplicates === true
+            ? {
+                  allowSuspectedDuplicates: true,
+                  reviewedBy: requireNonEmptyString(
+                      options.reviewedBy,
+                      'Ledger import session reviewedBy',
+                  ),
+              }
+            : {}),
+    };
+    let result;
+    if (session.outcomeReports.length === 0) {
+        result = models.commitInvestmentLedgerImportPartial(ledger, preview, importOptions);
+    } else {
+        const latestRef = session.outcomeReports[session.outcomeReports.length - 1];
+        const priorReport = (payload.investmentLedgerImportOutcomes ?? []).find(
+            (report) =>
+                report.sessionChecksum === latestRef.sessionChecksum
+                && report.committedAt === latestRef.committedAt,
+        );
+        if (!priorReport) {
+            throw new RangeError(
+                `Ledger import session "${sessionId}" cannot resume: its latest outcome report (${latestRef.committedAt}) is missing from the workspace. Restore a backup containing it, or start a new import session.`,
+            );
+        }
+        result = models.resumeInvestmentLedgerImport(ledger, preview, priorReport, importOptions);
+    }
+
+    let nextSession = models.applyImportOutcomeReportToSession(session, result.report, importedAt);
+    if (unknownReferenceByPreviewIndex.size > 0) {
+        nextSession = {
+            ...nextSession,
+            rows: nextSession.rows.map((row) =>
+                row.previewIndex !== undefined
+                && row.state === 'skipped-not-approved'
+                && unknownReferenceByPreviewIndex.has(row.previewIndex)
+                    ? { ...row, reason: unknownReferenceByPreviewIndex.get(row.previewIndex) }
+                    : row,
+            ),
+        };
+        models.validateInvestmentLedgerImportSession(nextSession);
+    }
+    const outcomes = payload.investmentLedgerImportOutcomes ?? [];
+    const nextOutcomes = outcomes.some(
+        (report) =>
+            report.sessionChecksum === result.report.sessionChecksum
+            && report.committedAt === result.report.committedAt,
+    )
+        ? outcomes
+        : [...outcomes, result.report];
+    const exported = models.exportInvestmentLedgerToJson(result.ledger, {
+        sourceName: WORKSPACE_SOURCE_NAME,
+        exportedAt: importedAt,
+    });
+    const saved = saveLedgerCollections(
+        database,
+        {
+            ...payload,
+            investmentTransactions: exported.transactions.map(paiseRecordToPayloadRecord),
+            investmentLedgerImportOutcomes: nextOutcomes,
+            investmentLedgerImportSessions: sessions.map((entry) =>
+                entry.sessionId === sessionId ? nextSession : entry,
+            ),
+        },
+        expectedUpdatedAt,
+    );
+    return {
+        session: nextSession,
+        summary: importSessionSummary(nextSession),
+        report: result.report,
+        updatedAt: saved.updatedAt,
+    };
+}
+
+/**
+ * Partial-commit a session's approved valid rows. Invalid rows never
+ * commit, duplicates are never silently accepted, and the outcome
+ * report covers every preview row. Repeating the commit is a resume:
+ * already-committed rows are reported, never duplicated.
+ */
+export async function commitImportSession(database, sessionId, options, expectedUpdatedAt) {
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+        throw new RangeError('Ledger import session commit options are required.');
+    }
+    rejectUnknownKeys(options, IMPORT_SESSION_COMMIT_KEYS, 'Ledger import session commit');
+    return commitImportSessionInternal(database, sessionId, options, expectedUpdatedAt, undefined);
+}
+
+/**
+ * Resume a session's remaining eligible rows, optionally rebinding a
+ * re-uploaded file by content checksum first. A changed file fails
+ * closed with an explicit new-session instruction.
+ */
+export async function resumeImportSession(database, sessionId, options, expectedUpdatedAt) {
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+        throw new RangeError('Ledger import session resume options are required.');
+    }
+    rejectUnknownKeys(options, IMPORT_SESSION_RESUME_KEYS, 'Ledger import session resume');
+    const reupload = options.content === undefined
+        ? undefined
+        : {
+              content: options.content,
+              format: options.format,
+              mapping: options.mapping,
+              recordedAt: options.recordedAt,
+          };
+    return commitImportSessionInternal(database, sessionId, options, expectedUpdatedAt, reupload);
 }

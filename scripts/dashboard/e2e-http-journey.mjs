@@ -466,6 +466,48 @@ try {
     assert.equal(rereadOriginal.history.length, 2);
     actionVersion = reread.body.updatedAt;
 
+    // 3c. Import sessions (Mission 9, sequence 2): preview persists a
+    // restart-safe session, partial commit approves one row, resume
+    // commits the rest, and a repeated commit duplicates nothing.
+    const importContent = JSON.stringify({
+        format: 'PFO-INVESTMENT-LEDGER', formatVersion: 1,
+        sourceName: 'http-broker-export.json', exportedAt: '2026-12-01T00:00:00.000Z',
+        transactionCount: 2,
+        transactions: [
+            { id: 'http-import-tx-1', accountId: 'http-acct-1', instrumentId: 'http-instrument-1', type: 'Purchase', date: '2026-03-02T00:00:00.000Z', recordedAt: '2026-03-02T00:00:00.000Z', quantity: 2, unitPricePaise: 5000, cashAmountPaise: -10000, currency: 'INR' },
+            { id: 'http-import-tx-2', accountId: 'http-acct-1', instrumentId: 'http-instrument-1', type: 'Purchase', date: '2026-03-03T00:00:00.000Z', recordedAt: '2026-03-03T00:00:00.000Z', quantity: 1, unitPricePaise: 5000, cashAmountPaise: -5000, currency: 'INR' },
+        ],
+    });
+    const sessionCreated = await call(origin, 'api/v1/ledger/import-sessions/preview',
+        jsonBody({ expectedUpdatedAt: actionVersion, sessionId: 'http-session-1', sourceName: 'http-broker-export.json', format: 'json', content: importContent }));
+    assert.equal(sessionCreated.status, 200, 'import session preview: ' + JSON.stringify(sessionCreated.body));
+    assert.equal(sessionCreated.body.session.status, 'previewed');
+    assert.equal(sessionCreated.body.summary.resumable, true);
+    const sessionPartial = await call(origin, 'api/v1/ledger/import-sessions/http-session-1/commit',
+        jsonBody({ expectedUpdatedAt: sessionCreated.body.updatedAt, approvedRowIndexes: [0] }));
+    assert.equal(sessionPartial.status, 200);
+    assert.deepEqual(sessionPartial.body.report.rows.map((row) => row.outcome), ['committed', 'skipped-not-approved']);
+    assert.equal(sessionPartial.body.session.status, 'partially-committed');
+    const sessionList = await call(origin, 'api/v1/ledger/import-sessions');
+    assert.equal(sessionList.status, 200);
+    assert.equal(sessionList.body.sessions.length, 1);
+    assert.equal(sessionList.body.sessions[0].resumable, true);
+    const sessionResumed = await call(origin, 'api/v1/ledger/import-sessions/http-session-1/resume',
+        jsonBody({ expectedUpdatedAt: sessionPartial.body.updatedAt, content: importContent }));
+    assert.equal(sessionResumed.status, 200);
+    assert.deepEqual(sessionResumed.body.report.rows.map((row) => row.outcome), ['already-committed', 'committed']);
+    assert.equal(sessionResumed.body.session.status, 'completed');
+    const sessionRepeated = await call(origin, 'api/v1/ledger/import-sessions/http-session-1/commit',
+        jsonBody({ expectedUpdatedAt: sessionResumed.body.updatedAt }));
+    assert.equal(sessionRepeated.status, 200);
+    assert.equal(sessionRepeated.body.report.committedCount, 0);
+    assert.equal(sessionRepeated.body.report.alreadyCommittedCount, 2);
+    const workspaceAfterImport = await call(origin, 'api/v1/workspace');
+    assert.equal(workspaceAfterImport.body.payload.investmentTransactions.length, 4);
+    assert.equal(workspaceAfterImport.body.payload.investmentLedgerImportSessions.length, 1);
+    assert.equal(workspaceAfterImport.body.payload.investmentLedgerImportOutcomes.length, 3);
+    actionVersion = sessionRepeated.body.updatedAt;
+
     // 4. Backtesting: import, list, integrity, backup, restore.
     const imported = await call(origin, 'api/v1/backtesting/import',
         jsonBody({ csvBase64: Buffer.from(BACKTEST_CSV, 'utf8').toString('base64'), metadata: BACKTEST_METADATA }));
@@ -579,9 +621,9 @@ try {
     assert.equal(workspaceAfterRestart.body.payload.investmentCorporateActions.length, 3,
         'the corporate-action records must survive a server restart on the same database');
     assert.deepEqual(
-        { ...workspaceAfterRestart.body.payload, investmentCorporateActions: [] },
-        WORKSPACE_PAYLOAD,
-        'the workspace must survive a server restart on the same database');
+        workspaceAfterRestart.body.payload,
+        workspaceAfterImport.body.payload,
+        'the workspace — import session and outcome reports included — must survive a server restart on the same database');
     const collectionsAfterRestart = await call(origin, 'api/v1/ledger/collections');
     assert.equal(collectionsAfterRestart.status, 200);
     assert.equal(collectionsAfterRestart.body.investmentCorporateActions.length, 3);

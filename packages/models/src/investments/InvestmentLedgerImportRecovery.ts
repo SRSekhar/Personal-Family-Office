@@ -53,7 +53,19 @@ export type InvestmentLedgerImportRowOutcome =
     | 'skipped-invalid'
     | 'skipped-duplicate'
     | 'skipped-suspected-duplicate'
+    | 'skipped-not-approved'
     | 'already-committed';
+
+/**
+ * Partial-commit options: the import-gate options plus an optional
+ * explicit approval selection. When `approvedRowIndexes` is present,
+ * only those preview rows may commit; every other valid row is
+ * reported `skipped-not-approved` and stays eligible for a later
+ * resume. When absent, every valid non-duplicate row is approved.
+ */
+export interface InvestmentLedgerImportPartialOptions extends InvestmentTransactionImportOptions {
+    readonly approvedRowIndexes?: readonly number[];
+}
 
 export interface InvestmentLedgerImportOutcomeRow {
     /** Zero-based row position in the submitted import. */
@@ -78,6 +90,7 @@ export interface InvestmentLedgerImportOutcomeReport {
     readonly skippedInvalidCount: number;
     readonly skippedDuplicateCount: number;
     readonly skippedSuspectedCount: number;
+    readonly skippedNotApprovedCount: number;
     readonly alreadyCommittedCount: number;
     /** One row per submitted row, in submitted order. */
     readonly rows: readonly InvestmentLedgerImportOutcomeRow[];
@@ -103,13 +116,14 @@ const ROW_OUTCOMES: readonly InvestmentLedgerImportRowOutcome[] = [
     'skipped-invalid',
     'skipped-duplicate',
     'skipped-suspected-duplicate',
+    'skipped-not-approved',
     'already-committed',
 ];
 
 export function commitInvestmentLedgerImportPartial(
     existingLedger: InvestmentLedger,
     preview: InvestmentLedgerImportPreview,
-    options: InvestmentTransactionImportOptions,
+    options: InvestmentLedgerImportPartialOptions,
 ): InvestmentLedgerImportPartialResult {
     return commitPartialInternal(existingLedger, preview, options, new Set<string>());
 }
@@ -118,7 +132,7 @@ export function resumeInvestmentLedgerImport(
     existingLedger: InvestmentLedger,
     preview: InvestmentLedgerImportPreview,
     priorReport: InvestmentLedgerImportOutcomeReport,
-    options: InvestmentTransactionImportOptions,
+    options: InvestmentLedgerImportPartialOptions,
 ): InvestmentLedgerImportPartialResult {
     validateInvestmentLedgerImportOutcomeReport(priorReport);
     if (priorReport.format !== preview.format) {
@@ -131,17 +145,17 @@ export function resumeInvestmentLedgerImport(
             'Ledger import resume preview sourceName does not match the prior outcome report.',
         );
     }
-    if (priorReport.parsedAt !== preview.parsedAt) {
-        throw new RangeError(
-            'Ledger import resume preview parsedAt does not match the prior outcome report.',
-        );
-    }
+    // parsedAt deliberately does not bind the resume: re-uploading the
+    // same file after a restart parses at a new time, and the session
+    // checksum below binds the resume to the file *content* (format,
+    // source name and per-row identities), so an identical file resumes
+    // and a changed file is refused.
     if (priorReport.candidateCount !== preview.candidateCount) {
         throw new RangeError(
             'Ledger import resume preview candidateCount does not match the prior outcome report.',
         );
     }
-    const expectedChecksum = computeSessionChecksum(preview);
+    const expectedChecksum = computeInvestmentLedgerImportSessionChecksum(preview);
     if (priorReport.sessionChecksum !== expectedChecksum) {
         throw new RangeError(
             'Ledger import resume sessionChecksum does not match the preview; the prior outcome report belongs to a different import.',
@@ -228,6 +242,7 @@ export function validateInvestmentLedgerImportOutcomeReport(value: unknown): voi
     let skippedInvalidCount = 0;
     let skippedDuplicateCount = 0;
     let skippedSuspectedCount = 0;
+    let skippedNotApprovedCount = 0;
     let alreadyCommittedCount = 0;
     for (const [position, rawRow] of (rows as readonly unknown[]).entries()) {
         if (!isRecord(rawRow)) {
@@ -277,6 +292,8 @@ export function validateInvestmentLedgerImportOutcomeReport(value: unknown): voi
                 skippedDuplicateCount += 1;
             } else if (outcome === 'skipped-suspected-duplicate') {
                 skippedSuspectedCount += 1;
+            } else if (outcome === 'skipped-not-approved') {
+                skippedNotApprovedCount += 1;
             } else {
                 alreadyCommittedCount += 1;
             }
@@ -288,10 +305,15 @@ export function validateInvestmentLedgerImportOutcomeReport(value: unknown): voi
         ['skippedInvalidCount', skippedInvalidCount],
         ['skippedDuplicateCount', skippedDuplicateCount],
         ['skippedSuspectedCount', skippedSuspectedCount],
+        ['skippedNotApprovedCount', skippedNotApprovedCount],
         ['alreadyCommittedCount', alreadyCommittedCount],
     ];
     for (const [key, expected] of counts) {
-        if (report[key] !== expected) {
+        // Reports persisted before partial approval existed omit
+        // skippedNotApprovedCount; absent means zero, and such a report
+        // cannot contain a skipped-not-approved row.
+        const actual = key === 'skippedNotApprovedCount' ? (report[key] ?? 0) : report[key];
+        if (actual !== expected) {
             throw new RangeError(
                 `Ledger import outcome report ${key} must equal the number of rows with that outcome.`,
             );
@@ -317,7 +339,7 @@ export function validateInvestmentLedgerImportOutcomeReport(value: unknown): voi
 function commitPartialInternal(
     existingLedger: InvestmentLedger,
     preview: InvestmentLedgerImportPreview,
-    options: InvestmentTransactionImportOptions,
+    options: InvestmentLedgerImportPartialOptions,
     alreadyCommittedIds: ReadonlySet<string>,
 ): InvestmentLedgerImportPartialResult {
     if (options.sourceName.trim() !== preview.sourceName) {
@@ -361,6 +383,17 @@ function commitPartialInternal(
     }
 
     const allowSuspected = options.allowSuspectedDuplicates === true;
+    let approvedRowIndexes: ReadonlySet<number> | undefined;
+    if (options.approvedRowIndexes !== undefined) {
+        approvedRowIndexes = new Set(options.approvedRowIndexes);
+        for (const index of approvedRowIndexes) {
+            if (!Number.isInteger(index) || index < 0 || index >= preview.candidateCount) {
+                throw new RangeError(
+                    `Ledger import approved row index ${String(index)} is outside the preview's ${String(preview.candidateCount)} rows.`,
+                );
+            }
+        }
+    }
     const committable: Array<{ originalIndex: number; inputIndex: number }> = [];
     const decided = new Map<number, InvestmentLedgerImportOutcomeRow>();
     for (let index = 0; index < preview.candidateCount; index += 1) {
@@ -412,6 +445,16 @@ function commitPartialInternal(
                 index,
                 outcome: 'skipped-suspected-duplicate',
                 reason: suspectedGroup.reason,
+                transactionId,
+                fingerprint,
+            });
+            continue;
+        }
+        if (approvedRowIndexes !== undefined && !approvedRowIndexes.has(index)) {
+            decided.set(index, {
+                index,
+                outcome: 'skipped-not-approved',
+                reason: `Row ${String(index)} was valid but not approved for this commit; it remains eligible for resume.`,
                 transactionId,
                 fingerprint,
             });
@@ -507,9 +550,10 @@ function commitPartialInternal(
         skippedDuplicateCount: rows.filter((row) => row.outcome === 'skipped-duplicate').length,
         skippedSuspectedCount: rows.filter((row) => row.outcome === 'skipped-suspected-duplicate')
             .length,
+        skippedNotApprovedCount: rows.filter((row) => row.outcome === 'skipped-not-approved').length,
         alreadyCommittedCount: rows.filter((row) => row.outcome === 'already-committed').length,
         rows,
-        sessionChecksum: computeSessionChecksum(preview),
+        sessionChecksum: computeInvestmentLedgerImportSessionChecksum(preview),
         ...(reviewedBy === undefined ? {} : { reviewedBy }),
     };
     validateInvestmentLedgerImportOutcomeReport(report);
@@ -556,7 +600,15 @@ function matchingDuplicateGroups(
     });
 }
 
-function computeSessionChecksum(preview: InvestmentLedgerImportPreview): string {
+/**
+ * Content-bound session checksum: format, source name and per-row
+ * identities only. `parsedAt` is deliberately excluded so re-uploading
+ * the identical file after a restart (which parses at a new time)
+ * binds to the same session, while any content change is refused.
+ */
+export function computeInvestmentLedgerImportSessionChecksum(
+    preview: InvestmentLedgerImportPreview,
+): string {
     const errorByIndex = new Map<number, string>(
         preview.errors.map((error) => [error.index, error.reason] as const),
     );
@@ -584,7 +636,7 @@ function computeSessionChecksum(preview: InvestmentLedgerImportPreview): string 
         ]);
     }
     return fnv1aHex(
-        JSON.stringify([preview.format, preview.sourceName, preview.parsedAt, identities]),
+        JSON.stringify([preview.format, preview.sourceName, identities]),
     );
 }
 

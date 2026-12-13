@@ -128,7 +128,11 @@ export function validateBackupPayload(payload, expectedCurrency) {
         ...(ledgerTemplates ? { includesLedgerImportTemplates: true } : {}),
         ...(ledgerPendingReview ? { includesLedgerPendingReviewQueue: true } : {}),
         ...(ledgerReconciliationHistory ? { includesLedgerReconciliationHistory: true } : {}),
-        ...(v16Collections ? { includesInvestmentCorporateActions: true, includesAccountLinks: true, includesLedgerCorrectionProposals: true, includesLedgerReconciliationFindings: true, includesInvestmentLedgerImportOutcomes: true } : {})
+        ...(v16Collections ? { includesInvestmentCorporateActions: true, includesAccountLinks: true, includesLedgerCorrectionProposals: true, includesLedgerReconciliationFindings: true, includesInvestmentLedgerImportOutcomes: true } : {}),
+        // Import sessions joined the v16 payload after the first v16
+        // backups: the flag reflects presence in the payload, so an
+        // older backup preserves existing sessions instead of wiping them.
+        ...(v16Collections && v16Collections.investmentLedgerImportSessions !== undefined ? { includesInvestmentLedgerImportSessions: true } : {})
     };
 }
 
@@ -203,6 +207,9 @@ export function summarizeValidatedBackup(backup) {
         } : {}),
         ...(backup.includesInvestmentLedgerImportOutcomes === true ? { includesInvestmentLedgerImportOutcomes: true,
             investmentLedgerImportOutcomeCount: backup.investmentLedgerImportOutcomes.length
+        } : {}),
+        ...(backup.includesInvestmentLedgerImportSessions === true ? { includesInvestmentLedgerImportSessions: true,
+            investmentLedgerImportSessionCount: backup.investmentLedgerImportSessions.length
         } : {}),
         ...(backup.includesInvestmentLedger === true ? {
             includesInvestmentLedger: true, investmentAccountCount: backup.investmentAccounts.length,

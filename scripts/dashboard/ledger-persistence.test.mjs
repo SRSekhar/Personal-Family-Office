@@ -8,6 +8,11 @@ import { WorkspaceConflictError, WorkspaceDatabase, WorkspaceValidationError } f
 import {
     LedgerNotFoundError,
     appendReconciliationHistoryEntry,
+    commitImportSession,
+    createImportSession,
+    getImportSession,
+    listImportSessions,
+    resumeImportSession,
     commitPendingReviewItems,
     createCorporateAction,
     createLedgerTemplate,
@@ -567,5 +572,203 @@ describe('ledger persistence repository', () => {
         raw.close();
         expect(after).toBe(before);
         expect(getLedgerCollections(database).templates).toEqual([]);
+    });
+});
+
+describe('ledger import sessions', () => {
+    function importJson(transactions) {
+        return JSON.stringify({
+            format: 'PFO-INVESTMENT-LEDGER',
+            formatVersion: 1,
+            sourceName: 'synthetic-broker-export.json',
+            exportedAt: '2026-12-01T00:00:00.000Z',
+            transactionCount: transactions.length,
+            transactions,
+        });
+    }
+
+    async function seededDatabase() {
+        const { database, path } = await createDatabase();
+        const saved = database.saveWorkspace(seedPayload(), null);
+        return { database, path, updatedAt: saved.updatedAt };
+    }
+
+    it('partially commits, survives a restart and resumes without duplicating transactions', async () => {
+        const { database, path, updatedAt } = await seededDatabase();
+        const content = importJson([
+            candidateRecord({ id: 'tx-1' }),
+            candidateRecord({ id: 'tx-2', quantity: 3, cashAmountPaise: -30000 }),
+            candidateRecord({ id: 'tx-invalid', cashAmountPaise: 0 }),
+        ]);
+        const created = await createImportSession(database, {
+            sessionId: 'session-1',
+            sourceName: 'synthetic-broker-export.json',
+            format: 'json',
+            content,
+        }, updatedAt);
+        expect(created.session.status).toBe('previewed');
+        expect(created.session.rows.map((row) => row.state)).toEqual(['valid', 'valid', 'invalid']);
+        expect(created.summary.resumable).toBe(true);
+
+        const partial = await commitImportSession(database, 'session-1', {
+            approvedRowIndexes: [0],
+        }, created.updatedAt);
+        expect(partial.report.rows.map((row) => row.outcome)).toEqual([
+            'committed', 'skipped-not-approved', 'skipped-invalid',
+        ]);
+        expect(partial.session.status).toBe('partially-committed');
+        expect(partial.session.counts.remainingEligibleCount).toBe(1);
+
+        // Restart: a fresh store process over the same SQLite file.
+        database.close();
+        const reopened = new WorkspaceDatabase(path);
+        databases.push(reopened);
+        const listed = await listImportSessions(reopened);
+        expect(listed.sessions).toHaveLength(1);
+        expect(listed.sessions[0].status).toBe('partially-committed');
+        expect(listed.sessions[0].resumable).toBe(true);
+        const fetched = await getImportSession(reopened, 'session-1');
+        expect(fetched.session.rows.map((row) => row.state)).toEqual([
+            'committed', 'skipped-not-approved', 'skipped-invalid',
+        ]);
+
+        // Resume with a re-upload of the identical file (parsed after
+        // the restart; binding is by content checksum, not parsedAt).
+        const resumed = await resumeImportSession(reopened, 'session-1', { content }, fetched.updatedAt);
+        expect(resumed.report.rows.map((row) => row.outcome)).toEqual([
+            'already-committed', 'committed', 'skipped-invalid',
+        ]);
+        expect(resumed.session.status).toBe('completed');
+        expect(resumed.session.counts.remainingEligibleCount).toBe(0);
+        expect(resumed.session.outcomeReports).toHaveLength(2);
+
+        const payload = reopened.getWorkspace().payload;
+        expect(payload.investmentTransactions.map((tx) => tx.id).sort()).toEqual(['tx-1', 'tx-2']);
+        expect(payload.investmentLedgerImportOutcomes).toHaveLength(2);
+        expect(payload.investmentLedgerImportSessions).toHaveLength(1);
+
+        // Repeated commit creates no duplicates.
+        const repeated = await commitImportSession(reopened, 'session-1', {}, resumed.updatedAt);
+        expect(repeated.report.committedCount).toBe(0);
+        expect(repeated.report.alreadyCommittedCount).toBe(2);
+        expect(reopened.getWorkspace().payload.investmentTransactions).toHaveLength(2);
+    });
+
+    it('refuses a changed re-uploaded file and keeps the session resumable', async () => {
+        const { database, updatedAt } = await seededDatabase();
+        const created = await createImportSession(database, {
+            sessionId: 'session-1',
+            sourceName: 'synthetic-broker-export.json',
+            format: 'json',
+            content: importJson([candidateRecord({ id: 'tx-1' })]),
+        }, updatedAt);
+        await expect(resumeImportSession(database, 'session-1', {
+            content: importJson([candidateRecord({ id: 'tx-9' })]),
+        }, created.updatedAt)).rejects.toThrow('changed since');
+        const fetched = await getImportSession(database, 'session-1');
+        expect(fetched.session.status).toBe('previewed');
+        expect(database.getWorkspace().payload.investmentTransactions).toEqual([]);
+    });
+
+    it('excludes unknown account/instrument rows until they exist, then resumes them', async () => {
+        const { database, updatedAt } = await seededDatabase();
+        const created = await createImportSession(database, {
+            sessionId: 'session-1',
+            sourceName: 'synthetic-broker-export.json',
+            format: 'json',
+            content: importJson([
+                candidateRecord({ id: 'tx-1' }),
+                candidateRecord({ id: 'tx-2', accountId: 'account-missing', quantity: 1, cashAmountPaise: -10000 }),
+            ]),
+        }, updatedAt);
+        const partial = await commitImportSession(database, 'session-1', {}, created.updatedAt);
+        expect(partial.report.rows.map((row) => row.outcome)).toEqual([
+            'committed', 'skipped-not-approved',
+        ]);
+        expect(partial.session.rows[1].reason).toContain('account-missing');
+        expect(partial.session.status).toBe('partially-committed');
+
+        const payload = database.getWorkspace().payload;
+        const withAccount = database.saveWorkspace({
+            ...payload,
+            investmentAccounts: [
+                ...payload.investmentAccounts,
+                { id: 'account-missing', name: 'Second brokerage', institution: 'Example', type: 'Brokerage', currency: 'INR' },
+            ],
+        }, partial.updatedAt);
+        const resumed = await resumeImportSession(database, 'session-1', {}, withAccount.updatedAt);
+        expect(resumed.report.rows.map((row) => row.outcome)).toEqual([
+            'already-committed', 'committed',
+        ]);
+        expect(resumed.session.status).toBe('completed');
+    });
+
+    it('accounts statement mapping-error rows in the session and outcome', async () => {
+        const { database, updatedAt } = await seededDatabase();
+        const created = await createImportSession(database, {
+            sessionId: 'session-statement',
+            sourceName: 'synthetic-statement.csv',
+            format: 'statement-csv',
+            content: [
+                'TradeDate,Symbol,Side,Qty,Price,Amount,OrderId',
+                '05-Jan-2026,instrument-1,BUY,10,1500.25,"-15,002.50",ORD-1',
+                '31-Feb-2026,instrument-1,BUY,1,100.00,"-100.00",ORD-2',
+                '',
+            ].join('\r\n'),
+            mapping: {
+                accountId: 'account-1',
+                currency: 'INR',
+                dateColumn: 'TradeDate',
+                dateFormat: 'dd-mmm-yyyy',
+                instrumentColumn: 'Symbol',
+                externalReferenceColumn: 'OrderId',
+                sideColumn: 'Side',
+                quantityColumn: 'Qty',
+                unitPriceColumn: 'Price',
+                amountColumn: 'Amount',
+            },
+        }, updatedAt);
+        expect(created.session.sourceRowCount).toBe(2);
+        expect(created.session.rows.map((row) => row.state)).toEqual(['valid', 'invalid']);
+        const committed = await commitImportSession(database, 'session-statement', {}, created.updatedAt);
+        expect(committed.report.committedCount).toBe(1);
+        expect(committed.session.status).toBe('completed');
+        expect(committed.session.counts.invalidCount).toBe(1);
+    });
+
+    it('fails closed on a corrupted stored session and unknown session ids', async () => {
+        const { database, path, updatedAt } = await seededDatabase();
+        const created = await createImportSession(database, {
+            sessionId: 'session-1',
+            sourceName: 'synthetic-broker-export.json',
+            format: 'json',
+            content: importJson([candidateRecord({ id: 'tx-1' })]),
+        }, updatedAt);
+        await expect(getImportSession(database, 'missing')).rejects.toThrow(LedgerNotFoundError);
+        await expect(createImportSession(database, {
+            sessionId: 'session-1',
+            sourceName: 'synthetic-broker-export.json',
+            format: 'json',
+            content: importJson([candidateRecord({ id: 'tx-2' })]),
+        }, created.updatedAt)).rejects.toThrow('already exists');
+        const payload = database.getWorkspace().payload;
+        const corrupted = JSON.parse(JSON.stringify(payload.investmentLedgerImportSessions[0]));
+        corrupted.counts.committedCount = 99;
+        expect(() => database.saveWorkspace(
+            { ...payload, investmentLedgerImportSessions: [corrupted] },
+            created.updatedAt,
+        )).toThrow();
+        // A candidate corrupted at rest (below the API) fails closed at
+        // commit time via the domain checksum, committing nothing.
+        const raw = new DatabaseSync(path);
+        const row = raw.prepare('SELECT payload_json FROM workspace_snapshot WHERE singleton = 1').get();
+        const stored = JSON.parse(row.payload_json);
+        stored.investmentLedgerImportSessions[0].preview.candidates[0].cashAmountPaise = -1;
+        raw.prepare('UPDATE workspace_snapshot SET payload_json = ? WHERE singleton = 1')
+            .run(JSON.stringify(stored));
+        raw.close();
+        await expect(commitImportSession(database, 'session-1', {}, created.updatedAt))
+            .rejects.toThrow();
+        expect(database.getWorkspace().payload.investmentTransactions).toEqual([]);
     });
 });

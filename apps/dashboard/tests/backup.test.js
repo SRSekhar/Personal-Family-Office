@@ -882,7 +882,8 @@ describe('version 16 Mission 9 collections validation', () => {
         expect(readLedgerWorkspaceCollections(storage)).toEqual({
             ledgerCorrectionProposals: version16.ledgerCorrectionProposals,
             ledgerReconciliationFindings: version16.ledgerReconciliationFindings,
-            investmentLedgerImportOutcomes: version16.investmentLedgerImportOutcomes
+            investmentLedgerImportOutcomes: version16.investmentLedgerImportOutcomes,
+            investmentLedgerImportSessions: []
         });
     });
 

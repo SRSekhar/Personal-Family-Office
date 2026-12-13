@@ -76,7 +76,8 @@ export function appendImportOutcomeReportToCollection(
             (existing) =>
                 existing.sourceName === report.sourceName &&
                 existing.parsedAt === report.parsedAt &&
-                existing.sessionChecksum === report.sessionChecksum,
+                existing.sessionChecksum === report.sessionChecksum &&
+                existing.committedAt === report.committedAt,
         )
     ) {
         throw new RangeError(
@@ -134,7 +135,12 @@ export function validateInvestmentLedgerImportOutcomeCollection(value: unknown):
     for (const raw of reports as readonly unknown[]) {
         validateInvestmentLedgerImportOutcomeReport(raw);
         const report = raw as InvestmentLedgerImportOutcomeReport;
-        const key = JSON.stringify([report.sourceName, report.parsedAt, report.sessionChecksum]);
+        const key = JSON.stringify([
+            report.sourceName,
+            report.parsedAt,
+            report.sessionChecksum,
+            report.committedAt,
+        ]);
         if (seen.has(key)) {
             throw new RangeError(
                 'Import outcome report collection contains a duplicate outcome report.',
@@ -146,7 +152,8 @@ export function validateInvestmentLedgerImportOutcomeCollection(value: unknown):
         skippedCount +=
             report.skippedInvalidCount +
             report.skippedDuplicateCount +
-            report.skippedSuspectedCount;
+            report.skippedSuspectedCount +
+            report.skippedNotApprovedCount;
     }
     if (value['reportCount'] !== reports.length) {
         throw new RangeError(
@@ -199,7 +206,8 @@ function withCounts(
         skippedCount +=
             report.skippedInvalidCount +
             report.skippedDuplicateCount +
-            report.skippedSuspectedCount;
+            report.skippedSuspectedCount +
+            report.skippedNotApprovedCount;
     }
     return {
         ...collection,

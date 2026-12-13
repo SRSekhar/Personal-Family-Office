@@ -19,6 +19,11 @@ import {
     getLedgerCollections,
     previewCorporateActions,
     transitionCorporateAction,
+    commitImportSession,
+    createImportSession,
+    getImportSession,
+    listImportSessions,
+    resumeImportSession,
     transitionPendingReviewItem,
     updateLedgerTemplate,
 } from './ledger-persistence.mjs';
@@ -786,8 +791,9 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     try {
                         const stored = database.getWorkspace();
                         if (stored && body.expectedUpdatedAt === stored.updatedAt) {
-                            for (const key of ['ledgerImportTemplates', 'ledgerPendingReviewQueue', 'ledgerReconciliationHistory']) {
-                                if (Array.isArray(body.payload[key]) && body.payload[key].length === 0 && stored.payload[key].length > 0) {
+                            for (const key of ['ledgerImportTemplates', 'ledgerPendingReviewQueue', 'ledgerReconciliationHistory', 'investmentLedgerImportSessions']) {
+                                if ((body.payload[key] === undefined || (Array.isArray(body.payload[key]) && body.payload[key].length === 0))
+                                    && Array.isArray(stored.payload[key]) && stored.payload[key].length > 0) {
                                     body.payload[key] = stored.payload[key];
                                 }
                             }
@@ -1081,6 +1087,73 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                         sendJson(response, 200, saved);
                     } catch (error) {
                         ledgerError(error, 'The reconciliation history entry could not be saved to SQLite. The previous database snapshot was preserved.');
+                    }
+                    return;
+                }
+
+                if (request.method === 'GET' && pathname === '/api/v1/ledger/import-sessions') {
+                    try {
+                        sendJson(response, 200, await listImportSessions(database));
+                    } catch (error) {
+                        ledgerError(error, 'The saved ledger import sessions could not be read. No database data was changed.');
+                    }
+                    return;
+                }
+                if (request.method === 'POST' && pathname === '/api/v1/ledger/import-sessions/preview') {
+                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                        sendJson(response, 415, { error: 'Content-Type must be application/json.' });
+                        return;
+                    }
+                    try {
+                        const body = await readJsonRequest(request);
+                        if (!validExpectedUpdatedAt(body) || typeof body.sessionId !== 'string') {
+                            sendJson(response, 400, { error: 'Request must include an import session id, source name, format, file content and the last-read database timestamp (or null when no snapshot exists).' });
+                            return;
+                        }
+                        const { expectedUpdatedAt, ...sessionBody } = body;
+                        const saved = await createImportSession(database, sessionBody, expectedUpdatedAt);
+                        audit.record(AUDIT_EVENTS.LEDGER_IMPORT_SESSION_CREATE, { sessionId: saved.session.sessionId, format: saved.session.format, sourceRowCount: saved.session.sourceRowCount, updatedAt: saved.updatedAt }, requestId);
+                        sendJson(response, 200, saved);
+                    } catch (error) {
+                        ledgerError(error, 'The ledger import session could not be saved to SQLite. The previous database snapshot was preserved.');
+                    }
+                    return;
+                }
+                const importSessionRead = pathname.match(/^\/api\/v1\/ledger\/import-sessions\/([^/]+)$/);
+                if (request.method === 'GET' && importSessionRead) {
+                    try {
+                        sendJson(response, 200, await getImportSession(database, decodeURIComponent(importSessionRead[1])));
+                    } catch (error) {
+                        ledgerError(error, 'The saved ledger import session could not be read. No database data was changed.');
+                    }
+                    return;
+                }
+                const importSessionAction = pathname.match(/^\/api\/v1\/ledger\/import-sessions\/([^/]+)\/(commit|resume)$/);
+                if (request.method === 'POST' && importSessionAction) {
+                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                        sendJson(response, 415, { error: 'Content-Type must be application/json.' });
+                        return;
+                    }
+                    try {
+                        const body = await readJsonRequest(request);
+                        if (!validExpectedUpdatedAt(body)) {
+                            sendJson(response, 400, { error: 'Request must include the last-read database timestamp (or null when no snapshot exists).' });
+                            return;
+                        }
+                        const { expectedUpdatedAt, ...options } = body;
+                        const sessionId = decodeURIComponent(importSessionAction[1]);
+                        const action = importSessionAction[2];
+                        const saved = action === 'commit'
+                            ? await commitImportSession(database, sessionId, options, expectedUpdatedAt)
+                            : await resumeImportSession(database, sessionId, options, expectedUpdatedAt);
+                        audit.record(
+                            action === 'commit' ? AUDIT_EVENTS.LEDGER_IMPORT_SESSION_COMMIT : AUDIT_EVENTS.LEDGER_IMPORT_SESSION_RESUME,
+                            { sessionId, status: saved.session.status, committedCount: saved.report.committedCount, alreadyCommittedCount: saved.report.alreadyCommittedCount, remainingEligibleCount: saved.session.counts.remainingEligibleCount, updatedAt: saved.updatedAt },
+                            requestId,
+                        );
+                        sendJson(response, 200, saved);
+                    } catch (error) {
+                        ledgerError(error, 'The ledger import session could not be committed to SQLite. The previous database snapshot was preserved.');
                     }
                     return;
                 }

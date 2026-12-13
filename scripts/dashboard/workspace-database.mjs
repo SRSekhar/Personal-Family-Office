@@ -67,6 +67,11 @@ function validateWorkspacePayload(payload) {
             ledgerCorrectionProposals: validated.ledgerCorrectionProposals,
             ledgerReconciliationFindings: validated.ledgerReconciliationFindings,
             investmentLedgerImportOutcomes: validated.investmentLedgerImportOutcomes,
+            // Optional v16 collection: absence is preserved so older
+            // payloads round-trip unchanged; presence is validated.
+            ...(validated.investmentLedgerImportSessions === undefined
+                ? {}
+                : { investmentLedgerImportSessions: validated.investmentLedgerImportSessions }),
             ...(payload.allocationPoliciesMigratedFromV6 === true ? { allocationPoliciesMigratedFromV6: true } : {}),
             ...(payload.concentrationPoliciesMigratedFromV7 === true ? { concentrationPoliciesMigratedFromV7: true } : {}),
             ...(payload.exposureClassificationsMigratedFromV8 === true ? { exposureClassificationsMigratedFromV8: true } : {}),
@@ -879,7 +884,8 @@ export class WorkspaceDatabase {
             accountLinkCount: validated.accountLinks.length,
             ledgerCorrectionProposalCount: validated.ledgerCorrectionProposals.length,
             ledgerReconciliationFindingCount: validated.ledgerReconciliationFindings.length,
-            investmentLedgerImportOutcomeCount: validated.investmentLedgerImportOutcomes.length };
+            investmentLedgerImportOutcomeCount: validated.investmentLedgerImportOutcomes.length,
+            investmentLedgerImportSessionCount: (validated.investmentLedgerImportSessions ?? []).length };
     }
     getFamilyWealth() {
         const row = this.#database.prepare('SELECT payload_json, updated_at FROM family_wealth_record WHERE singleton = 1').get();
@@ -994,7 +1000,10 @@ export class WorkspaceDatabase {
                     accountLinks: payload.accountLinks.length,
                     ledgerCorrectionProposals: payload.ledgerCorrectionProposals.length,
                     ledgerReconciliationFindings: payload.ledgerReconciliationFindings.length,
-                    investmentLedgerImportOutcomes: payload.investmentLedgerImportOutcomes.length
+                    investmentLedgerImportOutcomes: payload.investmentLedgerImportOutcomes.length,
+                    ...(payload.investmentLedgerImportSessions === undefined
+                        ? {}
+                        : { investmentLedgerImportSessions: payload.investmentLedgerImportSessions.length })
                 }
             };
         } catch (error) {
