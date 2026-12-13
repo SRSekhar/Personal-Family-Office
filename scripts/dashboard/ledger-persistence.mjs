@@ -470,6 +470,10 @@ function payloadTransactionToInput(models, record) {
                 ? {}
                 : { externalReference: record.externalReference }),
             ...(record.notes === undefined ? {} : { notes: record.notes }),
+            ...(record.destinationAccountId === undefined
+                ? {}
+                : { destinationAccountId: record.destinationAccountId }),
+            ...(record.provenance === undefined ? {} : { provenance: record.provenance }),
         };
         return new models.InvestmentTransaction(input);
     } catch (error) {
@@ -482,14 +486,42 @@ function payloadTransactionToInput(models, record) {
 
 /** Canonical paise record -> dashboard money-object record for the workspace payload. */
 function paiseRecordToPayloadRecord(record) {
-    const { unitPricePaise, cashAmountPaise, currency, ...rest } = record;
+    const {
+        unitPricePaise, cashAmountPaise, currency,
+        provenanceSource, provenanceSourceId, ...rest
+    } = record;
     return {
         ...rest,
         ...(unitPricePaise === undefined
             ? {}
             : { unitPrice: { amount: unitPricePaise / 100, currency } }),
         cashAmount: { amount: cashAmountPaise / 100, currency },
+        ...(provenanceSource === undefined
+            ? {}
+            : {
+                  provenance: {
+                      source: provenanceSource,
+                      ...(provenanceSourceId === undefined
+                          ? {}
+                          : { sourceId: provenanceSourceId }),
+                  },
+              }),
     };
+}
+
+/**
+ * Whether a candidate's references exist in the workspace.
+ * Deposit/Withdrawal are cash-only (instrumentId ''), so no
+ * instrument reference is required; a Transfer's destination
+ * account must exist (Mission 9, S7).
+ */
+function candidateReferencesKnown(candidate, accountIds, instrumentIds) {
+    if (!accountIds.has(candidate.accountId)) return false;
+    if (candidate.type === 'Deposit' || candidate.type === 'Withdrawal') return true;
+    if (!instrumentIds.has(candidate.instrumentId)) return false;
+    if (candidate.type === 'Transfer'
+        && !accountIds.has(candidate.destinationAccountId)) return false;
+    return true;
 }
 
 /**
@@ -521,10 +553,7 @@ export async function commitPendingReviewItems(database, options, expectedUpdate
     const committable = [];
     const unreferenced = [];
     for (const item of approved) {
-        if (
-            accountIds.has(item.candidate.accountId) &&
-            instrumentIds.has(item.candidate.instrumentId)
-        ) {
+        if (candidateReferencesKnown(item.candidate, accountIds, instrumentIds)) {
             committable.push(item);
         } else {
             unreferenced.push(item);
@@ -1060,10 +1089,10 @@ async function commitImportSessionInternal(database, sessionId, options, expecte
     }
     const unknownReferenceByPreviewIndex = new Map();
     for (const [previewIndex, candidate] of candidateByPreviewIndex) {
-        if (!accountIds.has(candidate.accountId) || !instrumentIds.has(candidate.instrumentId)) {
+        if (!candidateReferencesKnown(candidate, accountIds, instrumentIds)) {
             unknownReferenceByPreviewIndex.set(
                 previewIndex,
-                `Row references account "${candidate.accountId}" or instrument "${candidate.instrumentId}" that is not in the workspace ledger; create it, then resume this session to commit the row.`,
+                `Row references account "${candidate.accountId}", instrument "${candidate.instrumentId}" or destination account "${candidate.destinationAccountId ?? ''}" that is not in the workspace ledger; create it, then resume this session to commit the row.`,
             );
         }
     }
@@ -1096,6 +1125,7 @@ async function commitImportSessionInternal(database, sessionId, options, expecte
         sourceName: session.sourceName,
         importedAt,
         approvedRowIndexes: approvedPreviewIndexes,
+        provenance: { source: 'import-session', sourceId: sessionId },
         ...(options.allowSuspectedDuplicates === true
             ? {
                   allowSuspectedDuplicates: true,

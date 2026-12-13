@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildInvestmentExternalCashFlows, reconcileInvestmentCashAccount, validateInvestmentCashCollections } from './investment-cash-ledger.js';
+import { buildInvestmentCashAccountTrace, buildInvestmentExternalCashFlows, reconcileInvestmentCashAccount, validateInvestmentCashCollections } from './investment-cash-ledger.js';
 
 const date = '2026-01-01T00:00:00.000Z';
 const fixture = () => ({
@@ -206,4 +206,78 @@ describe('investment cash ledger', () => {
     });
 
 
+});
+
+describe('per-account cash movement trace (Mission 9, sequence 6/7)', () => {
+    function traceFixture() {
+        const value = fixture();
+        value.investmentTransactions = [
+            { id: 'buy-1', accountId: 'broker-1', instrumentId: 'i1', type: 'Purchase', cashAmount: { amount: -300, currency: 'INR' }, cashAccountId: 'cash-1', date: '2026-01-10T00:00:00.000Z', recordedAt: '2026-01-10T00:00:00.000Z' },
+            { id: 'dep-1', accountId: 'broker-1', instrumentId: '', type: 'Deposit', cashAmount: { amount: 200, currency: 'INR' }, cashAccountId: 'cash-1', date: '2026-01-12T00:00:00.000Z', recordedAt: '2026-01-12T00:00:00.000Z' },
+            { id: 'tr-1', accountId: 'broker-1', instrumentId: 'i1', type: 'Transfer', cashAmount: { amount: 0, currency: 'INR' }, quantity: 2, destinationAccountId: 'broker-2', date: '2026-01-15T00:00:00.000Z', recordedAt: '2026-01-15T00:00:00.000Z' },
+            { id: 'unlinked-1', accountId: 'broker-1', instrumentId: 'i1', type: 'Dividend', cashAmount: { amount: 50, currency: 'INR' }, date: '2026-01-20T00:00:00.000Z', recordedAt: '2026-01-20T00:00:00.000Z' },
+        ];
+        value.investmentCashStatements = [
+            { id: 'statement-mid', cashAccountId: 'cash-1', closingBalance: { amount: 1400, currency: 'INR' }, periodStart: date, periodEnd: '2026-01-11T00:00:00.000Z', statementAsOf: '2026-01-11T00:00:00.000Z', recordedAt: '2026-01-11T00:00:00.000Z', sourceName: 'Bank statement' },
+            { id: 'statement-1', cashAccountId: 'cash-1', closingBalance: { amount: 1300, currency: 'INR' }, periodStart: date, periodEnd: '2026-01-31T00:00:00.000Z', statementAsOf: '2026-01-31T00:00:00.000Z', recordedAt: '2026-01-31T00:00:00.000Z', sourceName: 'Bank statement' },
+        ];
+        return value;
+    }
+    const traceOf = (value) => buildInvestmentCashAccountTrace({
+        cashAccountId: 'cash-1',
+        investmentCashAccounts: value.investmentCashAccounts,
+        investmentCashMovements: value.investmentCashMovements,
+        investmentCashTransfers: value.investmentCashTransfers,
+        investmentCashStatements: value.investmentCashStatements,
+        investmentTransactions: value.investmentTransactions,
+        recordedAt: '2026-02-01T00:00:00.000Z',
+    });
+
+    it('ties every movement to a running paise balance with statement checkpoints', () => {
+        const trace = traceOf(traceFixture());
+        expect(trace.entries.map((entry) => entry.id)).toEqual([
+            'opening', 'contribution', 'withdrawal', 'buy-1', 'dep-1',
+        ]);
+        expect(trace.entries.map((entry) => entry.runningBalancePaise)).toEqual([
+            100000, 150000, 140000, 110000, 130000,
+        ]);
+        expect(trace.derivedBalancePaise).toBe(130000);
+        expect(trace.checkpoints).toHaveLength(2);
+        // Mid-period checkpoint: derived 110000 vs statement 140000.
+        expect(trace.checkpoints[0]).toMatchObject({
+            statementId: 'statement-mid', derivedBalancePaise: 110000,
+            statementBalancePaise: 140000, differencePaise: -30000,
+            status: 'difference',
+        });
+        expect(trace.checkpoints[1]).toMatchObject({ differencePaise: 0, status: 'reconciled' });
+        expect(trace.transferTransactionCount).toBe(1);
+        expect(trace.unlinked.map((item) => item.id)).toEqual(['unlinked-1']);
+    });
+
+    it('exposes offsetting errors that reconcile cleanly in aggregate', () => {
+        const value = traceFixture();
+        // Buy recorded as 0 instead of -300 (+300 error) and the
+        // deposit recorded as -100 instead of +200 (-300 error):
+        // the final balance still reconciles, but the checkpoint
+        // between the two errors exposes the +300 discrepancy.
+        value.investmentTransactions[0].cashAmount.amount = 0;
+        value.investmentTransactions[1].cashAmount.amount = -100;
+        value.investmentCashStatements[0].closingBalance.amount = 1100;
+        const trace = traceOf(value);
+        expect(trace.checkpoints[1]).toMatchObject({ differencePaise: 0, status: 'reconciled' });
+        expect(trace.checkpoints[0]).toMatchObject({ differencePaise: 30000, status: 'difference' });
+    });
+
+    it('refuses sub-paise amounts and unknown accounts', () => {
+        const value = traceFixture();
+        value.investmentCashMovements[1].amount.amount = 500.001;
+        expect(() => traceOf(value)).toThrow(/whole number of paise/);
+        expect(() => buildInvestmentCashAccountTrace({
+            cashAccountId: 'nope',
+            investmentCashAccounts: value.investmentCashAccounts,
+            investmentCashMovements: [], investmentCashTransfers: [],
+            investmentCashStatements: [], investmentTransactions: [],
+            recordedAt: '2026-02-01T00:00:00.000Z',
+        })).toThrow(/known investment cash account/);
+    });
 });

@@ -74,6 +74,10 @@ export function investmentTransactionFingerprint(transaction: InvestmentTransact
         transaction.quantity ?? null,
         transaction.unitPrice === undefined ? null : transaction.unitPrice.amount,
         transaction.externalReference ?? null,
+        // Mission 9 S7: a Transfer's destination is part of its
+        // identity — two transfers to different destinations are
+        // different events, not suspected duplicates of each other.
+        transaction.destinationAccountId ?? null,
     ]);
 }
 
@@ -109,6 +113,7 @@ export function investmentTransactionNormalizedFingerprint(
         transaction.externalReference === undefined
             ? null
             : transaction.externalReference.trim().toLowerCase(),
+        transaction.destinationAccountId ?? null,
     ]);
 }
 

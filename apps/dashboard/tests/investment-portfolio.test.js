@@ -448,3 +448,85 @@ describe('unmodelled actions and dividend double-count guard (Mission 9, sequenc
         })).toThrow(/never parked as unapplied/i);
     });
 });
+
+describe('Transfer, Deposit and Withdrawal (Mission 9, S7)', () => {
+    it('moves lots between accounts at existing unit costs with no realised gain', () => {
+        const input = fixture();
+        input.accounts.push({ id: 'a2', name: 'Demat B', institution: 'Example broker', type: 'Brokerage', currency: 'INR' });
+        input.transactions = [
+            { id: 'b1', accountId: 'a1', instrumentId: 'i1', type: 'Purchase', cashAmount: { amount: -1200, currency: 'INR' }, quantity: 10, unitPrice: { amount: 120, currency: 'INR' }, date: '2026-01-05T00:00:00.000Z', recordedAt: '2026-01-05T00:00:00.000Z' },
+            { id: 'b2', accountId: 'a1', instrumentId: 'i1', type: 'Purchase', cashAmount: { amount: -1000, currency: 'INR' }, quantity: 10, unitPrice: { amount: 100, currency: 'INR' }, date: '2026-01-06T00:00:00.000Z', recordedAt: '2026-01-06T00:00:00.000Z' },
+            { id: 'tr1', accountId: 'a1', instrumentId: 'i1', type: 'Transfer', cashAmount: { amount: 0, currency: 'INR' }, quantity: 12, destinationAccountId: 'a2', date: '2026-02-01T00:00:00.000Z', recordedAt: '2026-02-01T00:00:00.000Z', provenance: { source: 'manual' } },
+            { id: 's1', accountId: 'a2', instrumentId: 'i1', type: 'Sale', cashAmount: { amount: 1500, currency: 'INR' }, quantity: 10, unitPrice: { amount: 150, currency: 'INR' }, date: '2026-03-01T00:00:00.000Z', recordedAt: '2026-03-01T00:00:00.000Z' },
+        ];
+        const positions = analyzeInvestmentPortfolio({ ...input, asOfDate });
+        const source = positions.find((position) => position.accountId === 'a1');
+        const destination = positions.find((position) => position.accountId === 'a2');
+        expect(source).toMatchObject({ quantity: 8, costBasis: 800, realizedGain: 0 });
+        expect(destination).toMatchObject({ quantity: 2, costBasis: 200, realizedGain: 300 });
+    });
+
+    it('treats Deposit and Withdrawal as cash-only funding, never income', () => {
+        const input = fixture();
+        input.transactions.push(
+            { id: 'd1', accountId: 'a1', instrumentId: '', type: 'Deposit', cashAmount: { amount: 50000, currency: 'INR' }, date: '2026-01-02T00:00:00.000Z', recordedAt: '2026-01-02T00:00:00.000Z' },
+            { id: 'w1', accountId: 'a1', instrumentId: '', type: 'Withdrawal', cashAmount: { amount: -2000, currency: 'INR' }, date: '2026-03-10T00:00:00.000Z', recordedAt: '2026-03-10T00:00:00.000Z' },
+        );
+        const positions = analyzeInvestmentPortfolio({ ...input, asOfDate });
+        expect(positions).toHaveLength(1);
+        expect(positions[0]).toMatchObject({ quantity: 8, dividendIncome: 25, interestIncome: 3, realizedGain: 560 });
+    });
+
+    it('counts a linked Deposit as an external XIRR flow like a contribution movement', () => {
+        const baseline = analyzeInvestmentPortfolioPerformance({
+            ...performanceFixture(), asOfDate, recordedAt,
+            performanceCalculator: analyzeInvestmentPerformanceMath,
+        })[0];
+        const input = performanceFixture();
+        // Replace the ExternalContribution movement with an equal
+        // Deposit ledger event linked to the same cash account:
+        // same cash evidence, same external flow, same XIRR.
+        input.investmentCashMovements = input.investmentCashMovements
+            .filter((movement) => movement.id !== 'contribution');
+        input.transactions.push({
+            id: 'deposit-1', accountId: 'a1', instrumentId: '', type: 'Deposit',
+            cashAmount: { amount: 1000, currency: 'INR' }, cashAccountId: 'cash-1',
+            date: '2026-01-02T00:00:00.000Z', recordedAt: '2026-01-02T00:00:00.000Z',
+            provenance: { source: 'manual' },
+        });
+        const result = analyzeInvestmentPortfolioPerformance({
+            ...input, asOfDate, recordedAt,
+            performanceCalculator: analyzeInvestmentPerformanceMath,
+        })[0];
+        expect(result.status).toBe('available');
+        expect(result.cashBalance).toBe(baseline.cashBalance);
+        expect(result.cashFlowCount).toBe(baseline.cashFlowCount);
+        expect(result.xirr).toBeCloseTo(baseline.xirr, 12);
+    });
+
+    it('does not let an unlinked Transfer block XIRR, but an unlinked Deposit does', () => {
+        const input = performanceFixture();
+        input.accounts.push({ id: 'a2', name: 'Demat B', institution: 'Example broker', type: 'Brokerage', currency: 'INR' });
+        input.transactions.push({
+            id: 'tr-x', accountId: 'a1', instrumentId: 'i1', type: 'Transfer',
+            cashAmount: { amount: 0, currency: 'INR' }, quantity: 2, destinationAccountId: 'a2',
+            date: '2026-03-15T00:00:00.000Z', recordedAt: '2026-03-15T00:00:00.000Z',
+        });
+        const withTransfer = analyzeInvestmentPortfolioPerformance({
+            ...input, asOfDate, recordedAt,
+            performanceCalculator: analyzeInvestmentPerformanceMath,
+        })[0];
+        expect(withTransfer.status).toBe('available');
+        input.transactions.push({
+            id: 'dep-x', accountId: 'a1', instrumentId: '', type: 'Deposit',
+            cashAmount: { amount: 500, currency: 'INR' },
+            date: '2026-03-16T00:00:00.000Z', recordedAt: '2026-03-16T00:00:00.000Z',
+        });
+        const withDeposit = analyzeInvestmentPortfolioPerformance({
+            ...input, asOfDate, recordedAt,
+            performanceCalculator: analyzeInvestmentPerformanceMath,
+        })[0];
+        expect(withDeposit.status).toBe('unavailable');
+        expect(withDeposit.reason).toMatch(/not linked/);
+    });
+});

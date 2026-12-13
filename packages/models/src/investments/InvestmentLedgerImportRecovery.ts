@@ -7,7 +7,11 @@ import {
 } from './InvestmentLedger.js';
 import type { InvestmentLedgerImportPreview } from './InvestmentLedgerImportExport.js';
 import { verifyPreviewChecksum } from './InvestmentLedgerImportExport.js';
-import { InvestmentTransaction } from './InvestmentTransaction.js';
+import {
+    InvestmentTransaction,
+    validateInvestmentTransactionProvenance,
+    type InvestmentTransactionProvenance,
+} from './InvestmentTransaction.js';
 
 /**
  * Partial import with explicit per-row outcomes, and restart-safe resume.
@@ -65,6 +69,17 @@ export type InvestmentLedgerImportRowOutcome =
  */
 export interface InvestmentLedgerImportPartialOptions extends InvestmentTransactionImportOptions {
     readonly approvedRowIndexes?: readonly number[];
+    /**
+     * Provenance stamped on every transaction this commit lands
+     * (Mission 9, sequence 6/7): the import-session path passes
+     * `{ source: 'import-session', sourceId: sessionId }` so a
+     * committed transaction can answer where it came from. It
+     * overrides any provenance the candidate record carried,
+     * because this commit is how the event entered this ledger.
+     * Provenance is not part of the business fingerprint, so
+     * duplicate detection and resume are unaffected.
+     */
+    readonly provenance?: InvestmentTransactionProvenance;
 }
 
 export interface InvestmentLedgerImportOutcomeRow {
@@ -353,6 +368,9 @@ function commitPartialInternal(
     // candidate, a dropped duplicate group) is refused here instead
     // of committing a batch nobody reviewed.
     verifyPreviewChecksum(preview);
+    const provenance = options.provenance === undefined
+        ? undefined
+        : validateInvestmentTransactionProvenance(options.provenance);
     const reviewedBy = options.reviewedBy?.trim();
     if (options.allowSuspectedDuplicates === true && reviewedBy === undefined) {
         throw new RangeError(
@@ -379,7 +397,12 @@ function commitPartialInternal(
             );
         }
         candidatePosition += 1;
-        transactionByIndex.set(index, new InvestmentTransaction(input));
+        transactionByIndex.set(
+            index,
+            new InvestmentTransaction(
+                provenance === undefined ? input : { ...input, provenance },
+            ),
+        );
     }
 
     const allowSuspected = options.allowSuspectedDuplicates === true;
@@ -472,10 +495,10 @@ function commitPartialInternal(
     // failing the whole batch.
     const importResult = importInvestmentTransactions(
         existingLedger,
-        committable.map(
-            ({ inputIndex }) =>
-                preview.candidates[inputIndex] as (typeof preview.candidates)[number],
-        ),
+        committable.map(({ inputIndex }) => {
+            const candidate = preview.candidates[inputIndex] as (typeof preview.candidates)[number];
+            return provenance === undefined ? candidate : { ...candidate, provenance };
+        }),
         options,
     );
     const acceptedOutcome = new Map<string, InvestmentLedgerImportRowOutcome>();

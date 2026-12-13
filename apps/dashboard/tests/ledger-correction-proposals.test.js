@@ -4,6 +4,7 @@ import {
     approveLedgerCorrectionProposalData,
     createLedgerCorrectionProposalLogData,
     extendLedgerCorrectionProposalLog,
+    ledgerCorrectionProposalCandidateSummary,
     ledgerCorrectionProposalsToCsv,
     parseLedgerCorrectionProposalLogJson,
     rejectLedgerCorrectionProposalData,
@@ -327,5 +328,160 @@ describe('provider-sync source and basis binding (Mission 9, sequence 3)', () =>
         expect(() => extendLedgerCorrectionProposalLog(stored, rewritten)).toThrow(
             'rewrites stored proposal "proposal-1" field "basisFingerprint"',
         );
+    });
+});
+
+describe('Mission 9 S7 candidate types and provenance', () => {
+    function transferCandidate(overrides = {}) {
+        return {
+            ...candidateRecord(),
+            type: 'Transfer',
+            quantity: 5,
+            cashAmountPaise: 0,
+            destinationAccountId: 'account-2',
+            ...overrides,
+        };
+    }
+    function depositCandidate(overrides = {}) {
+        return {
+            ...candidateRecord(),
+            instrumentId: '',
+            type: 'Deposit',
+            cashAmountPaise: 50000,
+            ...overrides,
+        };
+    }
+    function withdrawalCandidate(overrides = {}) {
+        return depositCandidate({ type: 'Withdrawal', cashAmountPaise: -50000, ...overrides });
+    }
+    const withCandidate = (candidate) => () =>
+        validateLedgerCorrectionProposalData(proposal({ candidate }));
+
+    it('accepts Transfer, Deposit and Withdrawal candidates and round-trips them exactly', () => {
+        for (const candidate of [transferCandidate(), depositCandidate(), withdrawalCandidate()]) {
+            const data = log([proposal({ candidate })]);
+            expect(() => validateLedgerCorrectionProposalLogData(data)).not.toThrow();
+            expect(
+                parseLedgerCorrectionProposalLogJson(serializeLedgerCorrectionProposalLogData(data)),
+            ).toEqual(data);
+        }
+    });
+
+    it('refuses Transfer shape violations', () => {
+        expect(withCandidate(transferCandidate({ destinationAccountId: undefined }))).toThrow(
+            'destinationAccountId must be a non-empty string',
+        );
+        expect(withCandidate(transferCandidate({ destinationAccountId: 'account-1' }))).toThrow(
+            'must differ from accountId',
+        );
+        expect(withCandidate(transferCandidate({ quantity: undefined }))).toThrow(
+            'transfer transactions require a positive quantity',
+        );
+        expect(withCandidate(transferCandidate({ quantity: 0 }))).toThrow(
+            'transfer transactions require a positive quantity',
+        );
+        expect(withCandidate(transferCandidate({ unitPricePaise: 10000 }))).toThrow(
+            'transfer transactions cannot specify unitPricePaise',
+        );
+        expect(withCandidate(transferCandidate({ cashAmountPaise: 100 }))).toThrow(
+            'transfer cashAmountPaise must be exactly zero',
+        );
+        expect(withCandidate(transferCandidate({ instrumentId: '' }))).toThrow(
+            'instrumentId must be a non-empty string',
+        );
+    });
+
+    it('refuses Deposit and Withdrawal shape violations', () => {
+        expect(withCandidate(depositCandidate({ instrumentId: 'instrument-1' }))).toThrow(
+            'cash-only and must have an empty instrumentId',
+        );
+        expect(withCandidate(depositCandidate({ instrumentId: undefined }))).toThrow(
+            'cash-only and must have an empty instrumentId',
+        );
+        expect(withCandidate(depositCandidate({ quantity: 1 }))).toThrow(
+            'non-trade transactions cannot specify quantity or unitPricePaise',
+        );
+        expect(withCandidate(depositCandidate({ unitPricePaise: 100 }))).toThrow(
+            'non-trade transactions cannot specify quantity or unitPricePaise',
+        );
+        expect(withCandidate(depositCandidate({ destinationAccountId: 'account-2' }))).toThrow(
+            'only transfer transactions may specify destinationAccountId',
+        );
+        expect(withCandidate(depositCandidate({ cashAmountPaise: -1 }))).toThrow(
+            'deposit cash amount must be positive',
+        );
+        expect(withCandidate(depositCandidate({ cashAmountPaise: 0 }))).toThrow(
+            'must be a non-zero integer',
+        );
+        expect(withCandidate(withdrawalCandidate({ cashAmountPaise: 1 }))).toThrow(
+            'withdrawal cash amount must be negative',
+        );
+    });
+
+    it('refuses destinationAccountId on existing types and an Other type', () => {
+        expect(
+            withCandidate({ ...candidateRecord(), destinationAccountId: 'account-2' }),
+        ).toThrow('only transfer transactions may specify destinationAccountId');
+        expect(withCandidate({ ...candidateRecord(), type: 'Other' })).toThrow(
+            'type must be one of',
+        );
+    });
+
+    it('preserves valid provenance through serialize/parse and log extension', () => {
+        for (const provenance of [
+            { source: 'manual' },
+            { source: 'provider-sync', sourceId: 'provider-1' },
+            { source: 'import-session', sourceId: 'session-1' },
+            { source: 'reconciliation-proposal', sourceId: 'proposal-1' },
+            { source: 'pending-review', sourceId: 'item-1' },
+        ]) {
+            const data = log([proposal({ candidate: transferCandidate({ provenance }) })]);
+            const parsed = parseLedgerCorrectionProposalLogJson(
+                serializeLedgerCorrectionProposalLogData(data),
+            );
+            expect(parsed.proposals[0].candidate.provenance).toEqual(provenance);
+            expect(extendLedgerCorrectionProposalLog(data, parsed)).toEqual(data);
+        }
+        // Legacy candidate without provenance stays without it.
+        const legacy = parseLedgerCorrectionProposalLogJson(
+            serializeLedgerCorrectionProposalLogData(log()),
+        );
+        expect(legacy.proposals[0].candidate).not.toHaveProperty('provenance');
+        expect(legacy.proposals[0].candidate).not.toHaveProperty('destinationAccountId');
+    });
+
+    it('refuses invalid provenance', () => {
+        expect(withCandidate({ ...candidateRecord(), provenance: 'manual' })).toThrow(
+            'provenance must be an object',
+        );
+        expect(withCandidate({ ...candidateRecord(), provenance: { source: 'guess' } })).toThrow(
+            'provenance source must be one of',
+        );
+        expect(
+            withCandidate({ ...candidateRecord(), provenance: { source: 'manual', extra: 1 } }),
+        ).toThrow('provenance has unknown field(s): extra');
+        expect(
+            withCandidate({ ...candidateRecord(), provenance: { source: 'reconciliation-proposal' } }),
+        ).toThrow('requires a sourceId');
+        expect(
+            withCandidate({
+                ...candidateRecord(),
+                provenance: { source: 'import-session', sourceId: '  ' },
+            }),
+        ).toThrow('provenance sourceId must be a non-empty string');
+    });
+
+    it('summarizes new-type candidates without an invented instrument or price', () => {
+        expect(
+            ledgerCorrectionProposalCandidateSummary(proposal({ candidate: transferCandidate() })),
+        ).toBe('Transfer instrument-1 × 5 → account-2 — ₹0.00 (INR)');
+        expect(
+            ledgerCorrectionProposalCandidateSummary(proposal({ candidate: depositCandidate() })),
+        ).toBe('Deposit — ₹500.00 (INR)');
+        expect(
+            ledgerCorrectionProposalCandidateSummary(
+                proposal({ candidate: withdrawalCandidate() }),
+            ),
+        ).toBe('Withdrawal — -₹500.00 (INR)');
     });
 });

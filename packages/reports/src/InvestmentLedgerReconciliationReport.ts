@@ -334,17 +334,34 @@ export function createInvestmentLedgerReconciliationReport(
     // Positions cannot be derived while either exists, so holdings
     // comparison is reported unavailable instead of guessed.
     for (const transaction of inScope) {
+        const cashOnly =
+            transaction.type === InvestmentTransactionType.Deposit ||
+            transaction.type === InvestmentTransactionType.Withdrawal;
         if (!accountById.has(transaction.accountId)) {
             findings.push({
                 kind: 'unmatched-transaction',
                 category: 'unmatched',
                 reason: `Transaction "${transaction.id.toString()}" references unknown account "${transaction.accountId}".`,
                 accountId: transaction.accountId,
+                ...(cashOnly ? {} : { instrumentId: transaction.instrumentId }),
+                currency: transaction.currency,
+                transactionIds: [transaction.id.toString()],
+            });
+        } else if (
+            transaction.type === InvestmentTransactionType.Transfer &&
+            (transaction.destinationAccountId === undefined ||
+                !accountById.has(transaction.destinationAccountId))
+        ) {
+            findings.push({
+                kind: 'unmatched-transaction',
+                category: 'unmatched',
+                reason: `Transfer "${transaction.id.toString()}" references unknown destination account "${String(transaction.destinationAccountId)}".`,
+                accountId: transaction.accountId,
                 instrumentId: transaction.instrumentId,
                 currency: transaction.currency,
                 transactionIds: [transaction.id.toString()],
             });
-        } else if (!instrumentById.has(transaction.instrumentId)) {
+        } else if (!cashOnly && !instrumentById.has(transaction.instrumentId)) {
             findings.push({
                 kind: 'unmatched-transaction',
                 category: 'unmatched',
@@ -354,7 +371,7 @@ export function createInvestmentLedgerReconciliationReport(
                 currency: transaction.currency,
                 transactionIds: [transaction.id.toString()],
             });
-        } else {
+        } else if (!cashOnly) {
             const account = accountById.get(transaction.accountId) as InvestmentAccount;
             const instrument = instrumentById.get(transaction.instrumentId) as InvestmentInstrument;
             if (
@@ -382,7 +399,7 @@ export function createInvestmentLedgerReconciliationReport(
         findings.push({
             kind: 'oversold-position',
             category: 'mismatch',
-            reason: `Sale "${oversell.transactionId}" of ${String(oversell.quantity)} exceeds the FIFO position of ${String(oversell.available)} available at its date for account "${oversell.accountId}" and instrument "${oversell.instrumentId}".`,
+            reason: `${oversell.type} "${oversell.transactionId}" of ${String(oversell.quantity)} exceeds the FIFO position of ${String(oversell.available)} available at its date for account "${oversell.accountId}" and instrument "${oversell.instrumentId}".`,
             accountId: oversell.accountId,
             instrumentId: oversell.instrumentId,
             transactionIds: [oversell.transactionId],
@@ -1186,6 +1203,7 @@ function validateExpectedCash(
 }
 
 interface OversoldTransaction {
+    readonly type: string;
     readonly transactionId: string;
     readonly accountId: string;
     readonly instrumentId: string;
@@ -1218,10 +1236,14 @@ function findOversoldTransactions(
         const current = available.get(key) ?? 0;
         if (transaction.type === InvestmentTransactionType.Purchase) {
             available.set(key, current + (transaction.quantity ?? 0));
-        } else if (transaction.type === InvestmentTransactionType.Sale) {
+        } else if (
+            transaction.type === InvestmentTransactionType.Sale ||
+            transaction.type === InvestmentTransactionType.Transfer
+        ) {
             const quantity = transaction.quantity ?? 0;
             if (quantity - current > QUANTITY_TOLERANCE) {
                 oversold.push({
+                    type: transaction.type,
                     transactionId: transaction.id.toString(),
                     accountId: transaction.accountId,
                     instrumentId: transaction.instrumentId,
@@ -1230,6 +1252,20 @@ function findOversoldTransactions(
                 });
             } else {
                 available.set(key, current - quantity);
+                if (
+                    transaction.type === InvestmentTransactionType.Transfer &&
+                    transaction.destinationAccountId !== undefined &&
+                    accountById.has(transaction.destinationAccountId)
+                ) {
+                    const destinationKey = holdingKey(
+                        transaction.destinationAccountId,
+                        transaction.instrumentId,
+                    );
+                    available.set(
+                        destinationKey,
+                        (available.get(destinationKey) ?? 0) + quantity,
+                    );
+                }
             }
         }
     }

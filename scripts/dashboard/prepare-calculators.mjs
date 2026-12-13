@@ -54,6 +54,13 @@ const copies = [
         resolve(analyticsSource, 'InvestmentPerformanceAnalysis.js'),
         resolve(analyticsDestination, 'InvestmentPerformanceAnalysis.js'),
     ],
+    // Ledger FIFO/CA projection (Mission 9, sequence 6/7): the
+    // dashboard portfolio view delegates to the canonical analytics
+    // engine instead of mirroring it in dashboard JS.
+    [
+        resolve(analyticsSource, 'InvestmentLedgerAnalysis.js'),
+        resolve(analyticsDestination, 'InvestmentLedgerAnalysis.js'),
+    ],
     [
         resolve(reportSource, 'PortfolioSnapshotReport.js'),
         resolve(reportDestination, 'PortfolioSnapshotReport.js'),
@@ -80,6 +87,10 @@ const copies = [
         'investments/InvestmentType.js',
         'investments/InvestmentTransactionType.js',
         'investments/InvestmentAccountType.js',
+        // Transaction entity + corporate-action evidence helpers
+        // the ledger analysis closure needs (Mission 9, seq 6/7).
+        'investments/InvestmentTransaction.js',
+        'investments/CorporateActionCollection.js',
     ].map((name) => [resolve(modelsSource, name), resolve(modelsDestination, name)]),
     ...[
         'domain/ValueObject.js',
@@ -108,7 +119,14 @@ const copies = [
 const shims = [
     [
         resolve(modelsDestination, 'index.js'),
-        `export { Currency } from './common/Currency.js';\nexport { Money } from './common/Money.js';\nexport { InvestmentTransactionType } from './investments/InvestmentTransactionType.js';\nexport { InvestmentAccountType } from './investments/InvestmentAccountType.js';\nexport { FamilyMember } from './family-wealth/FamilyMember.js';\nexport { FamilyInstitution } from './family-wealth/FamilyInstitution.js';\nexport { FamilyAccount } from './family-wealth/FamilyAccount.js';\nexport { ManualAssetHolding } from './family-wealth/ManualAssetHolding.js';\nexport { Identifier } from '../core-runtime/index.js';\nexport {\n    assetClassForInvestmentType,\n    categoryForAssetClass,\n    normalizeManualAssetClass,\n    parseAssetClass,\n} from './family-wealth/InvestmentTaxonomy.js';\n`,
+        `export { Currency } from './common/Currency.js';\nexport { Money } from './common/Money.js';\nexport { InvestmentTransactionType } from './investments/InvestmentTransactionType.js';\nexport { InvestmentAccountType } from './investments/InvestmentAccountType.js';\nexport { InvestmentTransaction, validateInvestmentTransactionProvenance } from './investments/InvestmentTransaction.js';
+export {
+    APPLICABLE_CORPORATE_ACTION_TYPES,
+    corporateActionApplicationState,
+    resolveCorporateActionEvents,
+    unappliedCorporateActionReason,
+} from './investments/CorporateActionCollection.js';
+export { FamilyMember } from './family-wealth/FamilyMember.js';\nexport { FamilyInstitution } from './family-wealth/FamilyInstitution.js';\nexport { FamilyAccount } from './family-wealth/FamilyAccount.js';\nexport { ManualAssetHolding } from './family-wealth/ManualAssetHolding.js';\nexport { Identifier } from '../core-runtime/index.js';\nexport {\n    assetClassForInvestmentType,\n    categoryForAssetClass,\n    normalizeManualAssetClass,\n    parseAssetClass,\n} from './family-wealth/InvestmentTaxonomy.js';\n`,
     ],
     [
         resolve(coreDestination, 'index.js'),

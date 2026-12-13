@@ -141,3 +141,120 @@ describe('double-match and integer-paise guards', () => {
         expect(result.rows[0].status).toBe('mismatch');
     });
 });
+
+describe('Mission 9 S7 statement rows', () => {
+    const account2 = { id: 'account-2', name: 'Second broker', institution: 'Broker Ltd', type: 'Brokerage', currency: 'INR' };
+    const account3 = { id: 'account-3', name: 'Third broker', institution: 'Broker Ltd', type: 'Brokerage', currency: 'INR' };
+    const transferRow = {
+        sourceRowId: 'line-trf', effectiveAt: '2026-10-05T00:00:00.000Z', instrumentId: 'instrument-1',
+        type: 'Transfer', cashAmount: { amount: 0, currency: 'INR' }, quantity: 4,
+        destinationAccountId: 'account-2'
+    };
+    const depositRow = {
+        sourceRowId: 'line-dep', effectiveAt: '2026-10-06T00:00:00.000Z', instrumentId: '',
+        type: 'Deposit', cashAmount: { amount: 5000, currency: 'INR' }
+    };
+    const withdrawalRow = {
+        sourceRowId: 'line-wdl', effectiveAt: '2026-10-07T00:00:00.000Z', instrumentId: '',
+        type: 'Withdrawal', cashAmount: { amount: -2000, currency: 'INR' }
+    };
+    const withRow = (row) => () => validateInvestmentStatementEvidence({
+        ...base, investmentAccounts: [account, account2],
+        investmentStatementEvidence: [statement({ rows: [row] })]
+    });
+
+    it('accepts Transfer, Deposit and Withdrawal rows and preserves their shape', () => {
+        const rows = validateInvestmentStatementEvidence({
+            ...base, investmentAccounts: [account, account2],
+            investmentStatementEvidence: [statement({ rows: [transferRow, depositRow, withdrawalRow] })]
+        }).investmentStatementEvidence[0].rows;
+        expect(rows[0]).toEqual(transferRow);
+        expect(rows[1]).toEqual(depositRow);
+        expect(rows[2]).toEqual(withdrawalRow);
+    });
+
+    it('refuses Transfer row shape violations', () => {
+        expect(withRow({ ...transferRow, destinationAccountId: undefined })).toThrow(/destinationAccountId must be a non-empty string/i);
+        expect(withRow({ ...transferRow, destinationAccountId: 'account-1' })).toThrow(/must differ from the statement account/i);
+        expect(withRow({ ...transferRow, quantity: undefined })).toThrow(/transfer quantity must be positive/i);
+        expect(withRow({ ...transferRow, quantity: 0 })).toThrow(/transfer quantity must be positive/i);
+        expect(withRow({ ...transferRow, unitPrice: { amount: 100, currency: 'INR' } })).toThrow(/transfer rows cannot contain unitPrice/i);
+        expect(withRow({ ...transferRow, cashAmount: { amount: 1, currency: 'INR' } })).toThrow(/transfer cash amount must be exactly zero/i);
+        expect(withRow({ ...transferRow, instrumentId: '' })).toThrow(/instrumentId must be a non-empty string/i);
+        expect(withRow({ ...transferRow, instrumentId: 'missing' })).toThrow(/known instrument/i);
+    });
+
+    it('refuses Deposit and Withdrawal row shape violations', () => {
+        expect(withRow({ ...depositRow, instrumentId: 'instrument-1' })).toThrow(/cash-only and must have an empty instrumentId/i);
+        expect(withRow({ ...depositRow, instrumentId: undefined })).toThrow(/cash-only and must have an empty instrumentId/i);
+        expect(withRow({ ...depositRow, quantity: 1 })).toThrow(/non-trade rows cannot contain quantity or unitPrice/i);
+        expect(withRow({ ...depositRow, unitPrice: { amount: 100, currency: 'INR' } })).toThrow(/non-trade rows cannot contain quantity or unitPrice/i);
+        expect(withRow({ ...depositRow, destinationAccountId: 'account-2' })).toThrow(/only transfer rows may contain destinationAccountId/i);
+        expect(withRow({ ...depositRow, cashAmount: { amount: -1, currency: 'INR' } })).toThrow(/deposit amount must be positive/i);
+        expect(withRow({ ...depositRow, cashAmount: { amount: 0, currency: 'INR' } })).toThrow(/deposit amount must be positive/i);
+        expect(withRow({ ...withdrawalRow, cashAmount: { amount: 1, currency: 'INR' } })).toThrow(/withdrawal amount must be negative/i);
+        expect(withRow({ ...statement().rows[0], destinationAccountId: 'account-2' })).toThrow(/only transfer rows may contain destinationAccountId/i);
+        expect(withRow({ ...depositRow, type: 'Other' })).toThrow(/transaction type is unsupported/i);
+    });
+
+    const transferTransaction = {
+        id: 'transaction-trf', accountId: 'account-1', instrumentId: 'instrument-1', type: 'Transfer',
+        cashAmount: { amount: 0, currency: 'INR' }, quantity: 4, destinationAccountId: 'account-2',
+        date: transferRow.effectiveAt, recordedAt: '2026-10-05T01:00:00.000Z'
+    };
+    const depositTransaction = {
+        id: 'transaction-dep', accountId: 'account-1', instrumentId: '', type: 'Deposit',
+        cashAmount: { amount: 5000, currency: 'INR' },
+        date: depositRow.effectiveAt, recordedAt: '2026-10-06T01:00:00.000Z'
+    };
+    const withdrawalTransaction = {
+        id: 'transaction-wdl', accountId: 'account-1', instrumentId: '', type: 'Withdrawal',
+        cashAmount: { amount: -2000, currency: 'INR' },
+        date: withdrawalRow.effectiveAt, recordedAt: '2026-10-07T01:00:00.000Z'
+    };
+    const reconcileRows = (rows, transactions) => reconcileInvestmentStatement({
+        ...base, investmentAccounts: [account, account2, account3], investmentTransactions: transactions,
+        statement: statement({ rows })
+    });
+
+    it('matches Transfer, Deposit and Withdrawal rows to exact ledger transactions', () => {
+        const result = reconcileRows(
+            [transferRow, depositRow, withdrawalRow],
+            [transferTransaction, depositTransaction, withdrawalTransaction]
+        );
+        expect(result.status).toBe('reconciled');
+        expect(result.rows[0]).toMatchObject({
+            status: 'matched', transactionId: 'transaction-trf', expectedPaise: 0, actualPaise: 0,
+            expectedQuantity: 4, actualQuantity: 4,
+            expectedDestinationAccountId: 'account-2', actualDestinationAccountId: 'account-2'
+        });
+        expect(result.rows[1]).toMatchObject({ status: 'matched', transactionId: 'transaction-dep', expectedPaise: 500000, actualPaise: 500000 });
+        expect(result.rows[2]).toMatchObject({ status: 'matched', transactionId: 'transaction-wdl', expectedPaise: -200000, actualPaise: -200000 });
+    });
+
+    it('does not match a Transfer row to a ledger transfer with a different destination or quantity', () => {
+        const wrongDestination = reconcileRows([transferRow], [{ ...transferTransaction, destinationAccountId: 'account-3' }]);
+        expect(wrongDestination.rows[0].status).toBe('mismatch');
+        expect(wrongDestination.rows[0].differences).toContain('destinationMatches');
+        const wrongQuantity = reconcileRows([transferRow], [{ ...transferTransaction, quantity: 3 }]);
+        expect(wrongQuantity.rows[0].status).toBe('mismatch');
+        expect(wrongQuantity.rows[0].differences).toContain('quantityMatches');
+    });
+
+    it('picks the exact destination among same-day transfers instead of reporting ambiguity', () => {
+        const other = { ...transferTransaction, id: 'transaction-trf-2', destinationAccountId: 'account-3' };
+        const result = reconcileRows([transferRow], [other, transferTransaction]);
+        expect(result.rows[0]).toMatchObject({ status: 'matched', transactionId: 'transaction-trf' });
+    });
+
+    it('does not match Deposit or Withdrawal rows on amount or type alone', () => {
+        const wrongAmount = reconcileRows([depositRow], [{ ...depositTransaction, cashAmount: { amount: 5001, currency: 'INR' } }]);
+        expect(wrongAmount.rows[0].status).toBe('mismatch');
+        expect(wrongAmount.rows[0].differences).toContain('amountMatches');
+        const wrongType = reconcileRows([depositRow], [{
+            ...depositTransaction, id: 'transaction-wdl-2', type: 'Withdrawal',
+            cashAmount: { amount: -5000, currency: 'INR' }
+        }]);
+        expect(wrongType.rows[0].status).toBe('unmatched-statement');
+    });
+});

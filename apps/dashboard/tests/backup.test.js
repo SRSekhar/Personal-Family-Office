@@ -288,7 +288,7 @@ describe('version 5 investment workspace backup validation', () => {
         expect(() => validateBackupPayload(missing, 'INR')).toThrow('Unsupported backup format');
         const invalid = structuredClone(version5);
         invalid.investmentTransactions[0].instrumentId = 'unknown';
-        expect(() => validateBackupPayload(invalid, 'INR')).toThrow('unknown account or instrument');
+        expect(() => validateBackupPayload(invalid, 'INR')).toThrow('unknown instrument');
     });
 
     it('keeps v1-v4 backup semantics unchanged and does not imply investment data was included', () => {

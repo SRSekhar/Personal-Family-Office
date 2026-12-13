@@ -347,3 +347,155 @@ describe('validateLedgerPendingReviewQueue', () => {
         ).toThrow('IDs must be unique');
     });
 });
+
+describe('Mission 9 S7 candidate types and provenance', () => {
+    function transferCandidate(overrides = {}) {
+        return validCandidate({
+            type: 'Transfer',
+            quantity: 2,
+            unitPricePaise: undefined,
+            cashAmountPaise: 0,
+            destinationAccountId: 'acc-2',
+            ...overrides,
+        });
+    }
+    function depositCandidate(overrides = {}) {
+        return validCandidate({
+            type: 'Deposit',
+            instrumentId: '',
+            quantity: undefined,
+            unitPricePaise: undefined,
+            cashAmountPaise: 50000,
+            ...overrides,
+        });
+    }
+    function withdrawalCandidate(overrides = {}) {
+        return depositCandidate({ type: 'Withdrawal', cashAmountPaise: -50000, ...overrides });
+    }
+    const queueWith = (candidate) => () =>
+        validateLedgerPendingReviewQueue({ ledgerPendingReviewQueue: [validItem({ candidate })] });
+
+    it('accepts Transfer, Deposit and Withdrawal candidates and preserves destinationAccountId', () => {
+        for (const candidate of [transferCandidate(), depositCandidate(), withdrawalCandidate()]) {
+            const result = validateLedgerPendingReviewQueue({
+                ledgerPendingReviewQueue: [validItem({ candidate })],
+            });
+            expect(result.ledgerPendingReviewQueue[0].candidate).toEqual(candidate);
+        }
+    });
+
+    it('adds no destinationAccountId or provenance to a legacy candidate', () => {
+        const result = validateLedgerPendingReviewQueue({
+            ledgerPendingReviewQueue: [validItem()],
+        });
+        expect(result.ledgerPendingReviewQueue[0].candidate).not.toHaveProperty(
+            'destinationAccountId',
+        );
+        expect(result.ledgerPendingReviewQueue[0].candidate).not.toHaveProperty('provenance');
+    });
+
+    it('refuses Transfer shape violations', () => {
+        expect(queueWith(transferCandidate({ destinationAccountId: undefined }))).toThrow(
+            'destinationAccountId must be a non-empty string',
+        );
+        expect(queueWith(transferCandidate({ destinationAccountId: '  ' }))).toThrow(
+            'destinationAccountId must be a non-empty string',
+        );
+        expect(queueWith(transferCandidate({ destinationAccountId: 'acc-1' }))).toThrow(
+            'must differ from accountId',
+        );
+        expect(queueWith(transferCandidate({ quantity: undefined }))).toThrow(
+            'transfer transactions require a positive quantity',
+        );
+        expect(queueWith(transferCandidate({ quantity: 0 }))).toThrow(
+            'transfer transactions require a positive quantity',
+        );
+        expect(queueWith(transferCandidate({ quantity: -1 }))).toThrow(
+            'transfer transactions require a positive quantity',
+        );
+        expect(queueWith(transferCandidate({ unitPricePaise: 10000 }))).toThrow(
+            'transfer transactions cannot specify unitPricePaise',
+        );
+        expect(queueWith(transferCandidate({ cashAmountPaise: 1 }))).toThrow(
+            'transfer cashAmountPaise must be exactly zero',
+        );
+        expect(queueWith(transferCandidate({ instrumentId: '' }))).toThrow(
+            'instrumentId must be a non-empty string',
+        );
+    });
+
+    it('refuses Deposit and Withdrawal shape violations', () => {
+        expect(queueWith(depositCandidate({ instrumentId: 'INFY' }))).toThrow(
+            'cash-only and must have an empty instrumentId',
+        );
+        expect(queueWith(depositCandidate({ instrumentId: undefined }))).toThrow(
+            'cash-only and must have an empty instrumentId',
+        );
+        expect(queueWith(depositCandidate({ quantity: 1 }))).toThrow(
+            'non-trade transactions cannot specify quantity or unitPricePaise',
+        );
+        expect(queueWith(depositCandidate({ unitPricePaise: 100 }))).toThrow(
+            'non-trade transactions cannot specify quantity or unitPricePaise',
+        );
+        expect(queueWith(depositCandidate({ destinationAccountId: 'acc-2' }))).toThrow(
+            'only transfer transactions may specify destinationAccountId',
+        );
+        expect(queueWith(depositCandidate({ cashAmountPaise: -1 }))).toThrow(
+            'deposit cash amount must be positive',
+        );
+        expect(queueWith(depositCandidate({ cashAmountPaise: 0 }))).toThrow('must be non-zero');
+        expect(queueWith(withdrawalCandidate({ cashAmountPaise: 1 }))).toThrow(
+            'withdrawal cash amount must be negative',
+        );
+        expect(queueWith(withdrawalCandidate({ instrumentId: 'INFY' }))).toThrow(
+            'cash-only and must have an empty instrumentId',
+        );
+    });
+
+    it('refuses destinationAccountId on existing types and an Other type', () => {
+        expect(queueWith(validCandidate({ destinationAccountId: 'acc-2' }))).toThrow(
+            'only transfer transactions may specify destinationAccountId',
+        );
+        expect(queueWith(validCandidate({ type: 'Other' }))).toThrow('type must be one of');
+    });
+
+    it('preserves valid provenance through queue validation', () => {
+        for (const provenance of [
+            { source: 'manual' },
+            { source: 'manual', sourceId: 'operator' },
+            { source: 'provider-sync' },
+            { source: 'import-session', sourceId: 'session-1' },
+            { source: 'reconciliation-proposal', sourceId: 'proposal-1' },
+            { source: 'pending-review', sourceId: 'item-1' },
+        ]) {
+            const candidate = transferCandidate({ provenance });
+            const result = validateLedgerPendingReviewQueue({
+                ledgerPendingReviewQueue: [validItem({ candidate })],
+            });
+            expect(result.ledgerPendingReviewQueue[0].candidate.provenance).toEqual(provenance);
+        }
+    });
+
+    it('refuses invalid provenance', () => {
+        expect(queueWith(validCandidate({ provenance: 'manual' }))).toThrow(
+            'provenance must be an object',
+        );
+        expect(queueWith(validCandidate({ provenance: { source: 'guess' } }))).toThrow(
+            'provenance source must be one of',
+        );
+        expect(queueWith(validCandidate({ provenance: { source: 'manual', extra: 1 } }))).toThrow(
+            'provenance has unknown field(s): extra',
+        );
+        expect(queueWith(validCandidate({ provenance: { source: 'import-session' } }))).toThrow(
+            'requires a sourceId',
+        );
+        expect(
+            queueWith(
+                validCandidate({ provenance: { source: 'pending-review', sourceId: '  ' } }),
+            ),
+        ).toThrow('provenance sourceId must be a non-empty string');
+        expect(
+            queueWith(validCandidate({ provenance: { source: 'manual', sourceId: 7 } })),
+        ).toThrow('provenance sourceId must be a non-empty string');
+    });
+});

@@ -353,7 +353,13 @@ export function commitApprovedPendingReviewItems(
             rejectedCount: 0,
         };
     }
-    const candidates = approved.map((item) => investmentTransactionRecordToInput(item.candidate));
+    // Each committed transaction records the pending-review item it
+    // came from (Mission 9, sequence 6/7); provenance is not part
+    // of the business fingerprint.
+    const candidates = approved.map((item) => ({
+        ...investmentTransactionRecordToInput(item.candidate),
+        provenance: { source: 'pending-review' as const, sourceId: item.itemId },
+    }));
     const result = importInvestmentTransactions(ledger, candidates, {
         sourceName: options.sourceName,
         importedAt: options.importedAt,

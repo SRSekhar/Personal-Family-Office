@@ -697,7 +697,7 @@ describe('SQLite workspace persistence schema v16', () => {
         ] }))).toThrow(/unique, non-empty identifiers/i);
         expect(() => database.saveWorkspace(payload({ investmentTransactions: [{ id: 'bad', accountId: 'missing', instrumentId: 'missing', type: 'Purchase',
             cashAmount: { amount: -2, currency: 'INR' }, quantity: 1, unitPrice: { amount: 2, currency: 'INR' },
-            date: '2026-10-01T00:00:00.000Z', recordedAt: '2026-10-01T00:00:00.000Z' }] }))).toThrow(/unknown account or instrument/i);
+            date: '2026-10-01T00:00:00.000Z', recordedAt: '2026-10-01T00:00:00.000Z' }] }))).toThrow(/unknown account/i);
         expect(database.getWorkspace()).toBeNull();
     });
     it('rolls back a failed SQLite update and retains the previous committed snapshot', async () => {

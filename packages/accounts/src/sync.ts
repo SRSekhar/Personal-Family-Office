@@ -119,33 +119,43 @@ export function providerTransactionToLedgerInput(
             ? {}
             : { unitPrice: new Money(transaction.unitPriceRupees, Currency.INR) }),
         externalReference: id,
+        provenance: {
+            source: 'provider-sync' as const,
+            sourceId: transaction.provenance.providerId,
+        },
         notes: `Provider sync ${transaction.provenance.providerId}, source record ${transaction.provenance.sourceRecordId}, retrieved ${transaction.provenance.retrievedAt}.`,
     };
 }
 
-/** Net settled quantity per ledger instrument, from Purchase/Sale transactions only. */
+/** Net settled quantity per ledger instrument, from Purchase/Sale/Transfer transactions. */
 export function ledgerNetQuantities(
     ledger: InvestmentLedger,
     accountId: string,
 ): ReadonlyMap<string, number> {
     const quantities = new Map<string, number>();
     for (const transaction of ledger.transactions) {
-        if (transaction.accountId !== accountId) {
-            continue;
-        }
-        if (
-            transaction.type !== InvestmentTransactionType.Purchase &&
-            transaction.type !== InvestmentTransactionType.Sale
-        ) {
-            continue;
-        }
         if (transaction.quantity === undefined) {
             continue;
         }
-        const signed =
-            transaction.type === InvestmentTransactionType.Purchase
-                ? transaction.quantity
-                : -transaction.quantity;
+        // A Transfer moves quantity between accounts: out of the
+        // source, into the destination (Mission 9, S7).
+        let signed: number | undefined;
+        if (transaction.type === InvestmentTransactionType.Purchase
+            && transaction.accountId === accountId) {
+            signed = transaction.quantity;
+        } else if (transaction.type === InvestmentTransactionType.Sale
+            && transaction.accountId === accountId) {
+            signed = -transaction.quantity;
+        } else if (transaction.type === InvestmentTransactionType.Transfer) {
+            if (transaction.accountId === accountId) {
+                signed = -transaction.quantity;
+            } else if (transaction.destinationAccountId === accountId) {
+                signed = transaction.quantity;
+            }
+        }
+        if (signed === undefined) {
+            continue;
+        }
         quantities.set(
             transaction.instrumentId,
             (quantities.get(transaction.instrumentId) ?? 0) + signed,

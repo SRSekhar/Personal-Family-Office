@@ -55,6 +55,11 @@
  *      correction proposal is generated from the finding, approved
  *      and applied in Correction proposals, and a re-run shows the
  *      row matched (resolved).
+ *   5H. Transaction lifecycle (Mission 9, sequence 6/7) — a manual
+ *      Deposit and a manual Transfer are recorded through the
+ *      transaction form; history shows cash-only, source →
+ *      destination and manual provenance, and the import-status
+ *      report summarizes the sequence-2 session.
  *   6. FIRE planner — readiness is calculated from typed assumptions.
  *   7. Reports — a standalone report downloads with no scripts.
  *   8. Audit & backup — a verified workspace backup is created, a
@@ -1252,6 +1257,54 @@ try {
         return row?.textContent.includes('matched') && !row?.textContent.includes('unmatched-statement');
     });
     assertNoPageErrors(pageErrors, 'reconciliation loop');
+
+    // 5H. Transaction lifecycle (Mission 9, sequence 6/7): record a
+    // manual Deposit (cash-only, no instrument) and a manual
+    // Transfer (holdings move, zero cash) through the transaction
+    // form, and check history provenance plus the import-status
+    // report from the sequence-2 session.
+    await page.goto(baseUrl + '#investment-ledger', { waitUntil: 'load' });
+    await page.locator('#operator-auth-login').waitFor({ state: 'attached' });
+    if (await page.locator('#switch-private-button').isVisible()) {
+        await page.locator('#switch-private-button').click();
+        await page.waitForFunction(
+            () => globalThis.document.querySelector('#workspace-label')?.textContent === 'PRIVATE WORKSPACE',
+        );
+    }
+    await page.waitForFunction(
+        () => globalThis.document.querySelectorAll('#investment-transaction-account option').length >= 2,
+    );
+    await page.locator('#investment-transaction-account').selectOption(savingsId);
+    await page.locator('#investment-transaction-type').selectOption('Deposit');
+    await page.locator('#investment-transaction-cash-amount').fill('5000');
+    await page.locator('#investment-transaction-form input[name="date"]').fill('2026-11-25');
+    await page.locator('#investment-transaction-form button[type="submit"]').click();
+    await page.waitForFunction(
+        () => globalThis.document.querySelector('#investment-transaction-rows')?.textContent.includes('Deposit'),
+    );
+    const depositRow = await page.locator('#investment-transaction-rows tr', { hasText: 'Deposit' }).first().innerText();
+    assert.match(depositRow, /cash only/, 'deposit history row must show cash-only: ' + depositRow);
+    assert.match(depositRow, /manual/, 'deposit history row must show manual provenance: ' + depositRow);
+    await page.locator('#investment-transaction-account').selectOption(savingsId);
+    await page.locator('#investment-transaction-type').selectOption('Transfer');
+    await page.locator('#investment-transaction-instrument').selectOption('e2e-instrument-equity');
+    await page.locator('#investment-transaction-destination').selectOption(amcId);
+    await page.locator('#investment-transaction-quantity').fill('1');
+    await page.locator('#investment-transaction-form input[name="date"]').fill('2026-11-26');
+    await page.locator('#investment-transaction-form button[type="submit"]').click();
+    await page.waitForFunction(
+        () => globalThis.document.querySelector('#investment-transaction-rows')?.textContent.includes('Transfer'),
+    );
+    const transferRow = await page.locator('#investment-transaction-rows tr', { hasText: 'Transfer' }).first().innerText();
+    assert.match(transferRow, /→/, 'transfer history row must show source → destination: ' + transferRow);
+    assert.match(transferRow, /manual/, 'transfer history row must show manual provenance: ' + transferRow);
+    await page.goto(baseUrl + '#ledger-import', { waitUntil: 'load' });
+    await page.waitForFunction(
+        () => globalThis.document.querySelector('#ledger-import-status-report-lines')?.textContent.includes('session(s)'),
+    );
+    assert.match(await page.locator('#ledger-import-status-report-lines').innerText(), /completed: 1/,
+        'import-status report must summarize the completed sequence-2 session');
+    assertNoPageErrors(pageErrors, 'transaction lifecycle');
 
     // 6. FIRE planner from typed assumptions.
     await page.goto(baseUrl + '#fire-planner', { waitUntil: 'load' });

@@ -9,7 +9,11 @@
  * statement-field mapping must name each column at most once, use
  * exactly one of a type column or a side column, pair debit with
  * credit and quantity with unit price, and carry at most one amount
- * source; duplicate template ids and duplicate (providerId, mapping)
+ * source. Mission 9 S7: `typeValues` may map to any of the nine
+ * transaction types; `instrumentColumn` may be absent only when the
+ * mapped types are Deposit/Withdrawal only (a cash-only statement),
+ * and mapping Transfer requires both `destinationAccountColumn` and
+ * `quantityColumn`. Duplicate template ids and duplicate (providerId, mapping)
  * pairs are refused. Timestamps are canonical ISO-8601 UTC strings
  * and `updatedAt` never precedes `createdAt`.
  *
@@ -38,6 +42,7 @@ const MAPPING_KEYS = [
     'dateFormat',
     'instrumentColumn',
     'externalReferenceColumn',
+    'destinationAccountColumn',
     'typeColumn',
     'sideColumn',
     'typeValues',
@@ -58,6 +63,7 @@ const CLAIMABLE_MAPPING_FIELDS = [
     'dateColumn',
     'instrumentColumn',
     'externalReferenceColumn',
+    'destinationAccountColumn',
     'typeColumn',
     'sideColumn',
     'amountColumn',
@@ -67,7 +73,17 @@ const CLAIMABLE_MAPPING_FIELDS = [
     'unitPriceColumn',
     'notesColumn',
 ];
-const TRANSACTION_TYPES = ['Purchase', 'Sale', 'Dividend', 'Interest', 'Fee', 'Tax'];
+const TRANSACTION_TYPES = [
+    'Purchase',
+    'Sale',
+    'Dividend',
+    'Interest',
+    'Fee',
+    'Tax',
+    'Transfer',
+    'Deposit',
+    'Withdrawal',
+];
 const CURRENCIES = new Set([
     'INR',
     'USD',
@@ -141,9 +157,6 @@ function validateMapping(mapping) {
     if (mapping.dateColumn === undefined) {
         throw new Error('Ledger import template mapping dateColumn is required.');
     }
-    if (mapping.instrumentColumn === undefined) {
-        throw new Error('Ledger import template mapping instrumentColumn is required.');
-    }
     if (mapping.externalReferenceColumn === undefined) {
         throw new Error('Ledger import template mapping externalReferenceColumn is required.');
     }
@@ -154,6 +167,7 @@ function validateMapping(mapping) {
     }
     const hasTypeColumn = mapping.typeColumn !== undefined;
     const hasSideColumn = mapping.sideColumn !== undefined;
+    let mappedTypes = null;
     if (hasTypeColumn === hasSideColumn) {
         throw new Error(
             'Ledger import template mapping must use exactly one of typeColumn and sideColumn.',
@@ -186,6 +200,34 @@ function validateMapping(mapping) {
                 );
             }
             normalizedTypeValues[key] = mapping.typeValues[key];
+        }
+        mappedTypes = new Set(Object.values(mapping.typeValues));
+        // Cross-field rules for the S7 types, checked at mapping time
+        // so a statement cannot be half-mapped before failing a row.
+        if (mappedTypes.has('Transfer')) {
+            if (mapping.destinationAccountColumn === undefined) {
+                throw new Error(
+                    'Ledger import template mapping typeValues includes Transfer but no destinationAccountColumn is supplied.',
+                );
+            }
+            if (mapping.quantityColumn === undefined) {
+                throw new Error(
+                    'Ledger import template mapping typeValues includes Transfer but no quantityColumn is supplied.',
+                );
+            }
+        }
+    }
+    // instrumentColumn may be absent only for a cash-only statement:
+    // a type column mapping Deposit/Withdrawal rows and nothing else.
+    // A side column maps Purchase/Sale, so it always needs one.
+    if (mapping.instrumentColumn === undefined) {
+        const cashOnly =
+            mappedTypes !== null &&
+            [...mappedTypes].every((type) => type === 'Deposit' || type === 'Withdrawal');
+        if (!cashOnly) {
+            throw new Error(
+                'Ledger import template mapping instrumentColumn is required unless typeValues maps only Deposit and Withdrawal rows.',
+            );
         }
     }
     if (hasSideColumn) {

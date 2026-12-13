@@ -151,8 +151,12 @@ export interface PortfolioTransactionHistoryRow {
     readonly transactionId: string;
     readonly accountId: string;
     readonly accountName: string;
-    readonly instrumentId: string;
-    readonly instrumentName: string;
+    /** Null for cash-only Deposit/Withdrawal events. */
+    readonly instrumentId: string | null;
+    readonly instrumentName: string | null;
+    /** Transfer destination; null for every other type. */
+    readonly destinationAccountId: string | null;
+    readonly destinationAccountName: string | null;
     readonly type: string;
     readonly date: string;
     readonly recordedAt: string;
@@ -160,6 +164,9 @@ export interface PortfolioTransactionHistoryRow {
     readonly unitPriceMinorUnits: number | null;
     readonly cashAmountMinorUnits: number;
     readonly externalReference: string | null;
+    /** Origin of record; null when not recorded (legacy events). */
+    readonly provenanceSource: string | null;
+    readonly provenanceSourceId: string | null;
 }
 
 export interface PortfolioPerformanceHistoryRow {
@@ -945,10 +952,24 @@ function buildHistories(
         if (!accountById.has(transaction.accountId)) {
             throw new RangeError(`${label} references unknown account '${transaction.accountId}'.`);
         }
-        const instrument = instrumentById.get(transaction.instrumentId);
-        if (instrument === undefined) {
+        const cashOnly =
+            transaction.type === InvestmentTransactionType.Deposit ||
+            transaction.type === InvestmentTransactionType.Withdrawal;
+        const instrument = cashOnly
+            ? undefined
+            : instrumentById.get(transaction.instrumentId);
+        if (!cashOnly && instrument === undefined) {
             throw new RangeError(
                 `${label} references unknown instrument '${transaction.instrumentId}'.`,
+            );
+        }
+        if (
+            transaction.type === InvestmentTransactionType.Transfer &&
+            (transaction.destinationAccountId === undefined ||
+                !accountById.has(transaction.destinationAccountId))
+        ) {
+            throw new RangeError(
+                `${label} references unknown destination account '${String(transaction.destinationAccountId)}'.`,
             );
         }
         if (transaction.currency !== currency) {
@@ -971,8 +992,22 @@ function buildHistories(
 
     const transactionHistory: PortfolioTransactionHistoryRow[] = visible.map((transaction) => {
         const account = accountById.get(transaction.accountId);
-        const instrument = instrumentById.get(transaction.instrumentId);
-        if (account === undefined || instrument === undefined) {
+        const cashOnly =
+            transaction.type === InvestmentTransactionType.Deposit ||
+            transaction.type === InvestmentTransactionType.Withdrawal;
+        const instrument = cashOnly
+            ? undefined
+            : instrumentById.get(transaction.instrumentId);
+        const destination =
+            transaction.destinationAccountId === undefined
+                ? undefined
+                : accountById.get(transaction.destinationAccountId);
+        if (
+            account === undefined ||
+            (!cashOnly && instrument === undefined) ||
+            (transaction.type === InvestmentTransactionType.Transfer &&
+                destination === undefined)
+        ) {
             throw new RangeError(
                 'Transaction history references an unknown account or instrument.',
             );
@@ -981,8 +1016,10 @@ function buildHistories(
             transactionId: transaction.id.toString(),
             accountId: transaction.accountId,
             accountName: account.name,
-            instrumentId: transaction.instrumentId,
-            instrumentName: instrument.instrumentName,
+            instrumentId: cashOnly ? null : transaction.instrumentId,
+            instrumentName: instrument?.instrumentName ?? null,
+            destinationAccountId: transaction.destinationAccountId ?? null,
+            destinationAccountName: destination?.name ?? null,
             type: transaction.type,
             date: transaction.date.toISOString(),
             recordedAt: transaction.recordedAt.toISOString(),
@@ -996,6 +1033,8 @@ function buildHistories(
                 'Transaction cash amount',
             ),
             externalReference: transaction.externalReference ?? null,
+            provenanceSource: transaction.provenance?.source ?? null,
+            provenanceSourceId: transaction.provenance?.sourceId ?? null,
         };
     });
 

@@ -2,7 +2,7 @@ import { analyzeInvestmentPortfolio } from './investment-portfolio.js';
 import { partitionedCorporateActions } from './investment-corporate-actions.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 const CURRENCIES = new Set(['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'JPY', 'AUD', 'CAD', 'CHF']);
-const TRANSACTION_TYPES = new Set(['Purchase', 'Sale', 'Dividend', 'Interest', 'Fee', 'Tax']);
+const TRANSACTION_TYPES = new Set(['Purchase', 'Sale', 'Dividend', 'Interest', 'Fee', 'Tax', 'Transfer', 'Deposit', 'Withdrawal']);
 const EPSILON = 1e-8;
 // Money is integer minor units (paise for INR): statement amounts
 // must be exact to the paise, never sub-paise float approximations.
@@ -47,10 +47,31 @@ function normalizeTransactionRow(row, statement, instrumentById, index) {
     const sourceRowId = text(row?.sourceRowId, label + ' sourceRowId');
     const effectiveAt = timestamp(row.effectiveAt, label + ' effectiveAt');
     if (effectiveAt < statement.periodStart || effectiveAt > statement.periodEnd) throw new Error(label + ' effectiveAt must fall inside the statement period.');
-    const instrumentId = text(row.instrumentId, label + ' instrumentId');
-    const instrument = instrumentById.get(instrumentId);
-    if (!instrument || instrument.currency !== statement.currency) throw new Error(label + ' must reference a known instrument in the statement currency.');
     if (!TRANSACTION_TYPES.has(row.type)) throw new Error(label + ' transaction type is unsupported.');
+    const isTransfer = row.type === 'Transfer';
+    const isDepositOrWithdrawal = row.type === 'Deposit' || row.type === 'Withdrawal';
+    // Mission 9 S7 shapes, adapted to the statement row: Deposit and
+    // Withdrawal are cash-only, so instrumentId is exactly '' and no
+    // instrument lookup applies; every other type names a known
+    // instrument in the statement currency. Transfer additionally
+    // names a destination account different from the statement
+    // account; no other type may carry one.
+    let instrumentId;
+    if (isDepositOrWithdrawal) {
+        if (row.instrumentId !== '') throw new Error(label + ' deposit and withdrawal rows are cash-only and must have an empty instrumentId.');
+        instrumentId = '';
+    } else {
+        instrumentId = text(row.instrumentId, label + ' instrumentId');
+        const instrument = instrumentById.get(instrumentId);
+        if (!instrument || instrument.currency !== statement.currency) throw new Error(label + ' must reference a known instrument in the statement currency.');
+    }
+    let destinationAccountId;
+    if (isTransfer) {
+        destinationAccountId = text(row.destinationAccountId, label + ' destinationAccountId');
+        if (destinationAccountId === statement.accountId) throw new Error(label + ' transfer destinationAccountId must differ from the statement account.');
+    } else if (row.destinationAccountId !== undefined) {
+        throw new Error(label + ' only transfer rows may contain destinationAccountId.');
+    }
     const cashAmount = money(row.cashAmount, label + ' cashAmount');
     if (cashAmount.currency !== statement.currency) throw new Error(label + ' currency must match the statement.');
     const trade = row.type === 'Purchase' || row.type === 'Sale';
@@ -69,14 +90,23 @@ function normalizeTransactionRow(row, statement, instrumentById, index) {
         if ((row.type === 'Purchase' && cashAmount.amount >= 0) || (row.type === 'Sale' && cashAmount.amount <= 0)) {
             throw new Error(label + ' purchase/sale cash direction is invalid.');
         }
+    } else if (isTransfer) {
+        if (!Number.isFinite(row.quantity) || row.quantity <= 0) throw new Error(label + ' transfer quantity must be positive and finite.');
+        quantity = row.quantity;
+        if (row.unitPrice !== undefined) throw new Error(label + ' transfer rows cannot contain unitPrice: lots move at their existing unit costs.');
+        if (minorUnits(cashAmount.amount) !== 0) throw new Error(label + ' transfer cash amount must be exactly zero: holdings move, no cash changes hands.');
     } else {
         if (row.quantity !== undefined || row.unitPrice !== undefined) throw new Error(label + ' non-trade rows cannot contain quantity or unitPrice.');
         if ((row.type === 'Fee' || row.type === 'Tax') && cashAmount.amount >= 0) throw new Error(label + ' fee and tax amounts must be negative.');
         if ((row.type === 'Dividend' || row.type === 'Interest') && cashAmount.amount <= 0) throw new Error(label + ' dividend and interest amounts must be positive.');
+        if (row.type === 'Deposit' && cashAmount.amount <= 0) throw new Error(label + ' deposit amount must be positive.');
+        if (row.type === 'Withdrawal' && cashAmount.amount >= 0) throw new Error(label + ' withdrawal amount must be negative.');
     }
     const externalReference = optionalText(row.externalReference, label + ' externalReference');
     return { sourceRowId, effectiveAt, instrumentId, type: row.type, cashAmount,
-        ...(quantity === undefined ? {} : { quantity, unitPrice }),
+        ...(quantity === undefined ? {} : { quantity }),
+        ...(unitPrice === undefined ? {} : { unitPrice }),
+        ...(destinationAccountId === undefined ? {} : { destinationAccountId }),
         ...(externalReference === undefined ? {} : { externalReference }) };
 }
 function normalizeHoldingRow(row, statement, instrumentById, index) {
@@ -117,7 +147,7 @@ export function validateInvestmentStatementEvidence(input) {
         if (recordedAt < statementAsOf) throw new Error('Statement evidence cannot be recorded before its statement as-of timestamp.');
         if (!Array.isArray(item.rows) || item.rows.length === 0) throw new Error('Statement evidence must contain at least one source row.');
         const rows = kind === 'transactions'
-            ? item.rows.map((row, index) => normalizeTransactionRow(row, { periodStart, periodEnd, currency }, instrumentById, index))
+            ? item.rows.map((row, index) => normalizeTransactionRow(row, { periodStart, periodEnd, currency, accountId }, instrumentById, index))
             : item.rows.map((row, index) => normalizeHoldingRow(row, { currency }, instrumentById, index));
         const rowIds = new Set();
         for (const row of rows) {
@@ -151,8 +181,14 @@ function transactionDetailsMatch(row, transaction) {
         : Number.isFinite(transaction.unitPrice?.amount) && row.unitPrice.currency === transaction.unitPrice.currency
             && isWholeMinorUnits(transaction.unitPrice.amount)
             && minorUnits(row.unitPrice.amount) === minorUnits(transaction.unitPrice.amount);
-    return { instrumentMatches, typeMatches, dateMatches, amountMatches, quantityMatches, unitPriceMatches,
-        matches: instrumentMatches && typeMatches && dateMatches && amountMatches && quantityMatches && unitPriceMatches };
+    // Transfer rows reconcile only to a ledger Transfer naming the
+    // same destination account; every other row requires the ledger
+    // transaction to carry no destination. Deposit/Withdrawal rows
+    // carry instrumentId '' on both sides, so instrumentMatches is
+    // the cash-only check and amount/type/date decide the match.
+    const destinationMatches = (row.destinationAccountId ?? undefined) === (transaction.destinationAccountId ?? undefined);
+    return { instrumentMatches, typeMatches, dateMatches, amountMatches, quantityMatches, unitPriceMatches, destinationMatches,
+        matches: instrumentMatches && typeMatches && dateMatches && amountMatches && quantityMatches && unitPriceMatches && destinationMatches };
 }
 function transactionCandidates(row, statement, transactions, recordedAtCutoff) {
     const eligible = transactions.filter((item) => item.accountId === statement.accountId
@@ -183,7 +219,8 @@ export function reconcileInvestmentStatement({ statement, investmentAccounts, in
         const rows = validated.rows.map((row) => {
             const expected = { expectedPaise: minorUnits(row.cashAmount.amount),
                 ...(row.quantity === undefined ? {} : { expectedQuantity: row.quantity }),
-                ...(row.unitPrice === undefined ? {} : { expectedUnitPricePaise: minorUnits(row.unitPrice.amount) }) };
+                ...(row.unitPrice === undefined ? {} : { expectedUnitPricePaise: minorUnits(row.unitPrice.amount) }),
+                ...(row.destinationAccountId === undefined ? {} : { expectedDestinationAccountId: row.destinationAccountId }) };
             if (row.externalReference && seenReferences.has(row.externalReference)) {
                 return { sourceRowId: row.sourceRowId, status: 'duplicate-statement', ...expected, reason: 'The statement repeats an external reference.' };
             }
@@ -212,11 +249,12 @@ export function reconcileInvestmentStatement({ statement, investmentAccounts, in
             const details = transactionDetailsMatch(row, candidate);
             const actual = { actualPaise: isWholeMinorUnits(candidate.cashAmount.amount) ? minorUnits(candidate.cashAmount.amount) : null,
                 ...(candidate.quantity === undefined ? {} : { actualQuantity: candidate.quantity }),
-                ...(candidate.unitPrice === undefined ? {} : { actualUnitPricePaise: isWholeMinorUnits(candidate.unitPrice.amount) ? minorUnits(candidate.unitPrice.amount) : null }) };
+                ...(candidate.unitPrice === undefined ? {} : { actualUnitPricePaise: isWholeMinorUnits(candidate.unitPrice.amount) ? minorUnits(candidate.unitPrice.amount) : null }),
+                ...(candidate.destinationAccountId === undefined ? {} : { actualDestinationAccountId: candidate.destinationAccountId }) };
             if (!details.matches) return { sourceRowId: row.sourceRowId, transactionId: candidate.id, status: 'mismatch',
                 differences: Object.entries(details).filter(([key, value]) => key !== 'matches' && !value).map(([key]) => key),
                 ...expected, ...actual,
-                reason: 'A reference/date candidate exists, but amount, quantity or unit price differs.' };
+                reason: 'A reference/date candidate exists, but amount, quantity, unit price or destination account differs.' };
             return { sourceRowId: row.sourceRowId, transactionId: candidate.id, status: 'matched', ...expected, ...actual };
         });
         const ledgerRows = ledger.investmentTransactions.filter((item) => item.accountId === validated.accountId

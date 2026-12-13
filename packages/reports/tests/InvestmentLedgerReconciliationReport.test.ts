@@ -608,3 +608,70 @@ describe('renderInvestmentLedgerReconciliationReportHtml', () => {
         );
     });
 });
+
+describe('Transfer and Deposit reconciliation (Mission 9, S7)', () => {
+    function deposit(id: string): InvestmentTransaction {
+        return new InvestmentTransaction({
+            id: Identifier.create(id),
+            accountId: 'account-1',
+            instrumentId: '',
+            type: InvestmentTransactionType.Deposit,
+            cashAmount: new Money(5_000, Currency.INR),
+            date: new Date('2026-01-10T00:00:00.000Z'),
+            recordedAt: new Date('2026-01-10T00:00:00.000Z'),
+            provenance: { source: 'manual' },
+        });
+    }
+    function transfer(id: string, quantity: number, destination = 'account-2'): InvestmentTransaction {
+        return new InvestmentTransaction({
+            id: Identifier.create(id),
+            accountId: 'account-1',
+            instrumentId: 'instrument-1',
+            type: InvestmentTransactionType.Transfer,
+            quantity,
+            destinationAccountId: destination,
+            cashAmount: new Money(0, Currency.INR),
+            date: new Date('2026-02-10T00:00:00.000Z'),
+            recordedAt: new Date('2026-02-10T00:00:00.000Z'),
+        });
+    }
+
+    it('reconciles holdings across a Transfer and cash including a Deposit', () => {
+        const report = createInvestmentLedgerReconciliationReport(baseInput({
+            transactions: [purchase('tx-1'), dividend('tx-2'), deposit('tx-3'), transfer('tx-4', 4)],
+            accounts: [account(), account('account-2')],
+            expectedHoldings: [
+                { accountId: 'account-1', instrumentId: 'instrument-1', quantity: 6, costBasisPaise: 60_000, currency: Currency.INR },
+                { accountId: 'account-2', instrumentId: 'instrument-1', quantity: 4, costBasisPaise: 40_000, currency: Currency.INR },
+            ],
+            expectedCash: [{
+                accountId: 'account-1', currency: Currency.INR,
+                openingBalancePaise: 500_000, expectedBalancePaise: 925_000,
+            }],
+        }));
+        expect(report.status).toBe('reconciled');
+        expect(report.findingCount).toBe(0);
+        expect(report.holdings).toHaveLength(2);
+    });
+
+    it('flags a Transfer exceeding the available position as oversold', () => {
+        const report = createInvestmentLedgerReconciliationReport(baseInput({
+            transactions: [purchase('tx-1'), transfer('tx-4', 11)],
+            accounts: [account(), account('account-2')],
+        }));
+        expect(report.positionsAvailable).toBe(false);
+        const finding = report.findings.find((item) => item.kind === 'oversold-position');
+        expect(finding?.reason).toMatch(/Transfer "tx-4" of 11 exceeds/);
+    });
+
+    it('flags a Transfer to an unknown destination as unmatched, not unknown instrument', () => {
+        const report = createInvestmentLedgerReconciliationReport(baseInput({
+            transactions: [purchase('tx-1'), deposit('tx-3'), transfer('tx-4', 4, 'account-ghost')],
+            accounts: [account(), account('account-2')],
+        }));
+        const unmatched = report.findings.filter((item) => item.kind === 'unmatched-transaction');
+        expect(unmatched).toHaveLength(1);
+        expect(unmatched[0]?.reason).toMatch(/unknown destination account "account-ghost"/);
+        expect(report.findings.some((item) => /unknown instrument ""/.test(item.reason))).toBe(false);
+    });
+});

@@ -26,7 +26,7 @@ const cashKeys = {
 };
 const accountTypes = ['Brokerage', 'MutualFund', 'Retirement', 'ProvidentFund', 'FixedDeposit', 'Other'];
 const instrumentTypes = ['Equity', 'MutualFund', 'ETF', 'Bond', 'FixedDeposit', 'PublicProvidentFund', 'NationalPensionSystem', 'EmployeesProvidentFund', 'Gold', 'Silver', 'RealEstateInvestment', 'Cryptocurrency', 'AlternativeInvestment', 'Other'];
-const transactionTypes = ['Purchase', 'Sale', 'Dividend', 'Interest', 'Fee', 'Tax'];
+const transactionTypes = ['Purchase', 'Sale', 'Dividend', 'Interest', 'Fee', 'Tax', 'Transfer', 'Deposit', 'Withdrawal'];
 const currencies = ['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'JPY', 'AUD', 'CAD', 'CHF'];
 const FAMILY_REGISTRY_STORAGE_KEY = 'pfo-os.family-registry.v1';
 const $ = (selector) => document.querySelector(selector);
@@ -106,7 +106,7 @@ function render() {
         for (const id of ['investment-account-count', 'investment-instrument-count', 'investment-transaction-count', 'investment-valuation-count']) {
             $('#' + id).textContent = '0';
         }
-        for (const id of ['investment-transaction-account', 'investment-transaction-cash-account', 'investment-transaction-instrument', 'investment-valuation-instrument']) {
+        for (const id of ['investment-transaction-account', 'investment-transaction-cash-account', 'investment-transaction-instrument', 'investment-transaction-destination', 'investment-valuation-instrument']) {
             $('#' + id).replaceChildren();
         }
         for (const id of ['investment-account-rows', 'investment-instrument-rows', 'investment-transaction-rows', 'investment-valuation-rows']) {
@@ -148,6 +148,13 @@ function render() {
         $('#investment-transaction-cash-account').value = previousCashAccountId;
     }
     $('#investment-transaction-instrument').innerHTML = options(ledger.investmentInstruments, 'id', (item) => item.name + ' · ' + item.currency);
+    const previousDestinationId = $('#investment-transaction-destination').value;
+    $('#investment-transaction-destination').innerHTML = options(
+        ledger.investmentAccounts.filter((item) => item.id !== selectedInvestmentAccountId),
+        'id', (item) => item.name + ' · ' + item.institution);
+    if (ledger.investmentAccounts.some((item) => item.id === previousDestinationId && item.id !== selectedInvestmentAccountId)) {
+        $('#investment-transaction-destination').value = previousDestinationId;
+    }
     $('#investment-valuation-instrument').innerHTML = options(ledger.investmentInstruments, 'id', (item) => item.name + ' · ' + item.currency);
     const linkedFamilyAccountIdByLedgerAccountId = readLinkedFamilyAccountIds();
     $('#investment-account-rows').innerHTML = ledger.investmentAccounts.map((item) => {
@@ -163,7 +170,13 @@ function render() {
     $('#investment-transaction-rows').innerHTML = [...ledger.investmentTransactions].sort((a, b) => b.date.localeCompare(a.date)).map((item) => {
         const instrument = instrumentById.get(item.instrumentId);
         const account = accountById.get(item.accountId);
-        return '<tr><td>' + escape(item.date.slice(0, 10)) + '</td><td>' + escape(instrument?.name ?? 'Unknown') + '</td><td>' + escape(account?.name ?? 'Unknown') + '</td><td>' + escape(item.type) + '</td><td class="align-right">' + money(item.cashAmount.amount, item.cashAmount.currency) + '</td></tr>';
+        const destination = item.destinationAccountId === undefined ? null : accountById.get(item.destinationAccountId);
+        const accountLabel = (account?.name ?? 'Unknown') + (destination ? ' → ' + destination.name : '');
+        const instrumentLabel = item.instrumentId === '' ? '— (cash only)' : instrument?.name ?? 'Unknown';
+        const source = item.provenance === undefined
+            ? 'Not recorded'
+            : item.provenance.source + (item.provenance.sourceId ? ' · ' + item.provenance.sourceId : '');
+        return '<tr><td>' + escape(item.date.slice(0, 10)) + '</td><td>' + escape(instrumentLabel) + '</td><td>' + escape(accountLabel) + '</td><td>' + escape(item.type) + '</td><td class="align-right">' + money(item.cashAmount.amount, item.cashAmount.currency) + '</td><td>' + escape(source) + '</td></tr>';
     }).join('');
     $('#investment-valuation-rows').innerHTML = [...ledger.investmentValuations].sort((a, b) => b.asOf.localeCompare(a.asOf)).map((item) => {
         const instrument = instrumentById.get(item.instrumentId);
@@ -171,7 +184,7 @@ function render() {
     }).join('');
     const hasAccounts = ledger.investmentAccounts.length > 0;
     const hasInstruments = ledger.investmentInstruments.length > 0;
-    $('#investment-transaction-form').querySelector('button[type="submit"]').disabled = !privateWorkspace || !hasAccounts || !hasInstruments;
+    $('#investment-transaction-form').querySelector('button[type="submit"]').disabled = !privateWorkspace || !hasAccounts;
     $('#investment-valuation-form').querySelector('button[type="submit"]').disabled = !privateWorkspace || !hasInstruments;
     $('#investment-transaction-type').dispatchEvent(new Event('change'));
 }
@@ -198,10 +211,22 @@ export function initializeInvestmentWorkspace() {
     $('#investment-instrument-currency').innerHTML = currencyOptions;
     $('#investment-transaction-account').addEventListener('change', render);
     $('#investment-transaction-type').addEventListener('change', () => {
-        const trade = ['Purchase', 'Sale'].includes(transactionSelect.value);
-        $('#investment-trade-fields').hidden = !trade;
-        $('#investment-transaction-quantity').required = trade;
+        const type = transactionSelect.value;
+        const trade = ['Purchase', 'Sale'].includes(type);
+        const transfer = type === 'Transfer';
+        const cashOnly = type === 'Deposit' || type === 'Withdrawal';
+        $('#investment-trade-fields').hidden = !trade && !transfer;
+        $('#investment-transaction-quantity').required = trade || transfer;
         $('#investment-transaction-unit-price').required = trade;
+        $('#investment-transaction-unit-price').disabled = transfer;
+        $('#investment-transaction-destination-field').hidden = !transfer;
+        $('#investment-transaction-destination').required = transfer;
+        $('#investment-transaction-instrument').required = !cashOnly;
+        $('#investment-transaction-instrument').disabled = cashOnly;
+        const cashAmountInput = $('#investment-transaction-cash-amount');
+        cashAmountInput.required = !transfer;
+        cashAmountInput.disabled = transfer;
+        if (transfer) cashAmountInput.value = '0';
     });
     bindForm('#investment-account-form', (form) => {
         const current = readLedger();
@@ -220,23 +245,40 @@ export function initializeInvestmentWorkspace() {
         const current = readLedger();
         const type = String(form.get('type'));
         const account = current.investmentAccounts.find((item) => item.id === form.get('accountId'));
-        const instrument = current.investmentInstruments.find((item) => item.id === form.get('instrumentId'));
-        if (!account || !instrument) throw new Error('Select an existing investment account and instrument.');
-        if (account.currency !== instrument.currency) throw new Error('Account and instrument currencies must match. FX conversion is not supported.');
-        const amount = Number(form.get('cashAmount'));
-        const cashAccountId = String(form.get('cashAccountId') ?? '').trim();
+        if (!account) throw new Error('Select an existing investment account.');
+        const cashOnly = type === 'Deposit' || type === 'Withdrawal';
+        const transfer = type === 'Transfer';
+        const instrument = cashOnly
+            ? null
+            : current.investmentInstruments.find((item) => item.id === form.get('instrumentId'));
+        if (!cashOnly && !instrument) throw new Error('Select an existing investment instrument.');
+        if (instrument && account.currency !== instrument.currency) throw new Error('Account and instrument currencies must match. FX conversion is not supported.');
+        let destination = null;
+        if (transfer) {
+            destination = current.investmentAccounts.find((item) => item.id === form.get('destinationAccountId'));
+            if (!destination) throw new Error('Select an existing destination account for the transfer.');
+            if (destination.id === account.id) throw new Error('Transfer destination account must differ from the source account.');
+            if (destination.currency !== account.currency) throw new Error('Transfer source and destination accounts must share a currency. FX conversion is not supported.');
+        }
+        const amount = transfer ? 0 : Number(form.get('cashAmount'));
+        const cashAccountId = transfer ? '' : String(form.get('cashAccountId') ?? '').trim();
         const cashAccount = cashAccountId ? readCashAccounts(current).find((item) => item.id === cashAccountId) : null;
         if (cashAccountId && (!cashAccount || cashAccount.investmentAccountId !== account.id || cashAccount.currency !== account.currency)) {
             throw new Error('Select a cash sub-account belonging to the chosen investment account and currency.');
         }
         const trade = type === 'Purchase' || type === 'Sale';
         const recordedAt = new Date().toISOString();
-        const item = { id: crypto.randomUUID(), accountId: account.id, instrumentId: instrument.id, type,
-            cashAmount: { amount, currency: account.currency }, date: dateAtUtcStart(String(form.get('date'))), recordedAt };
+        const item = { id: crypto.randomUUID(), accountId: account.id, instrumentId: cashOnly ? '' : instrument.id, type,
+            cashAmount: { amount, currency: account.currency }, date: dateAtUtcStart(String(form.get('date'))), recordedAt,
+            provenance: { source: 'manual' } };
         if (cashAccount) { item.cashAccountId = cashAccount.id; item.cashAccountLinkedAt = recordedAt; }
         if (trade) {
             item.quantity = Number(form.get('quantity'));
             item.unitPrice = { amount: Number(form.get('unitPrice')), currency: account.currency };
+        }
+        if (transfer) {
+            item.quantity = Number(form.get('quantity'));
+            item.destinationAccountId = destination.id;
         }
         saveCollection('investmentTransactions', [...current.investmentTransactions, item]);
     });

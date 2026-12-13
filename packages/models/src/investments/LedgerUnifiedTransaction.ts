@@ -1,5 +1,9 @@
 import { Currency } from '../common/Currency.js';
-import type { InvestmentTransaction } from './InvestmentTransaction.js';
+import {
+    type InvestmentTransaction,
+    type InvestmentTransactionProvenance,
+    validateInvestmentTransactionProvenance,
+} from './InvestmentTransaction.js';
 import { InvestmentTransactionType } from './InvestmentTransactionType.js';
 
 /**
@@ -32,7 +36,14 @@ export interface LedgerUnifiedTransaction {
     readonly accountId: string;
     /** Linked cash account for investment events; absent for cash movements. */
     readonly cashAccountId?: string;
+    /** Absent for cash-only Deposit/Withdrawal and cash movements. */
     readonly instrumentId?: string;
+    /** Transfer destination investment account; Transfer only. */
+    readonly destinationAccountId?: string;
+    /** Trade/Transfer quantity when the source event carries one. */
+    readonly quantity?: number;
+    /** Transaction origin, when recorded on the source event. */
+    readonly provenance?: InvestmentTransactionProvenance;
     /** `InvestmentTransactionType` value, or cash-movement kind. */
     readonly kind: string;
     readonly cashAmountPaise: number;
@@ -85,7 +96,18 @@ export function unifiedTransactionFromInvestmentTransaction(
         ...(transaction.cashAccountId === undefined
             ? {}
             : { cashAccountId: transaction.cashAccountId }),
-        instrumentId: transaction.instrumentId,
+        ...(transaction.instrumentId === ''
+            ? {}
+            : { instrumentId: transaction.instrumentId }),
+        ...(transaction.destinationAccountId === undefined
+            ? {}
+            : { destinationAccountId: transaction.destinationAccountId }),
+        ...(transaction.quantity === undefined
+            ? {}
+            : { quantity: transaction.quantity }),
+        ...(transaction.provenance === undefined
+            ? {}
+            : { provenance: { ...transaction.provenance } }),
         kind: transaction.type,
         cashAmountPaise: Math.round(transaction.cashAmount.amount * 100),
         currency: transaction.cashAmount.currency,
@@ -231,6 +253,9 @@ export function validateLedgerUnifiedTransaction(value: unknown): void {
                 'accountId',
                 'cashAccountId',
                 'instrumentId',
+                'destinationAccountId',
+                'quantity',
+                'provenance',
                 'kind',
                 'cashAmountPaise',
                 'currency',
@@ -261,20 +286,43 @@ export function validateLedgerUnifiedTransaction(value: unknown): void {
     ) {
         throw new RangeError('Unified ledger transaction currency is not supported.');
     }
-    if (!Number.isSafeInteger(value['cashAmountPaise']) || value['cashAmountPaise'] === 0) {
+    if (!Number.isSafeInteger(value['cashAmountPaise'])) {
         throw new RangeError(
-            'Unified ledger transaction cashAmountPaise must be a non-zero safe integer.',
+            'Unified ledger transaction cashAmountPaise must be a safe integer.',
+        );
+    }
+    // Zero cash is meaningful only for a Transfer (holdings move,
+    // no cash changes hands); every other event must move cash.
+    if (
+        value['cashAmountPaise'] === 0 &&
+        !(value['source'] === 'investment-ledger' &&
+            value['kind'] === InvestmentTransactionType.Transfer)
+    ) {
+        throw new RangeError(
+            'Unified ledger transaction cashAmountPaise must be non-zero except for a Transfer.',
+        );
+    }
+    if (value['provenance'] !== undefined) {
+        if (value['source'] !== 'investment-ledger') {
+            throw new RangeError(
+                'Cash unified ledger transaction must not carry transaction provenance.',
+            );
+        }
+        validateInvestmentTransactionProvenance(value['provenance']);
+    }
+    if (
+        value['quantity'] !== undefined &&
+        (typeof value['quantity'] !== 'number' ||
+            !Number.isFinite(value['quantity']) ||
+            value['quantity'] <= 0)
+    ) {
+        throw new RangeError(
+            'Unified ledger transaction quantity must be positive when provided.',
         );
     }
     requireIsoDate(value['date'], 'Unified ledger transaction date');
     requireCanonicalTimestamp(value['recordedAt'], 'Unified ledger transaction recordedAt');
     if (value['source'] === 'investment-ledger') {
-        if (
-            typeof value['instrumentId'] !== 'string' ||
-            value['instrumentId'].trim().length === 0
-        ) {
-            throw new RangeError('Investment unified ledger transaction requires an instrumentId.');
-        }
         if (
             typeof value['kind'] !== 'string' ||
             !(Object.values(InvestmentTransactionType) as readonly string[]).includes(value['kind'])
@@ -283,27 +331,77 @@ export function validateLedgerUnifiedTransaction(value: unknown): void {
         }
         const kind = value['kind'] as unknown as InvestmentTransactionType;
         const amount = value['cashAmountPaise'] as number;
+        const cashOnly =
+            kind === InvestmentTransactionType.Deposit ||
+            kind === InvestmentTransactionType.Withdrawal;
+        if (cashOnly) {
+            if (value['instrumentId'] !== undefined) {
+                throw new RangeError(
+                    'Deposit and withdrawal unified transactions are cash-only and must not carry an instrumentId.',
+                );
+            }
+            if (value['quantity'] !== undefined) {
+                throw new RangeError(
+                    'Deposit and withdrawal unified transactions must not carry a quantity.',
+                );
+            }
+        } else if (
+            typeof value['instrumentId'] !== 'string' ||
+            value['instrumentId'].trim().length === 0
+        ) {
+            throw new RangeError('Investment unified ledger transaction requires an instrumentId.');
+        }
+        if (kind === InvestmentTransactionType.Transfer) {
+            if (
+                typeof value['destinationAccountId'] !== 'string' ||
+                value['destinationAccountId'].trim().length === 0 ||
+                value['destinationAccountId'] === value['accountId']
+            ) {
+                throw new RangeError(
+                    'Transfer unified transaction requires a destinationAccountId different from accountId.',
+                );
+            }
+            if (value['quantity'] === undefined) {
+                throw new RangeError('Transfer unified transaction requires a quantity.');
+            }
+            if (amount !== 0) {
+                throw new RangeError('Transfer unified transaction cashAmountPaise must be zero.');
+            }
+        } else if (value['destinationAccountId'] !== undefined) {
+            throw new RangeError(
+                'Only Transfer unified transactions may carry a destinationAccountId.',
+            );
+        }
         if (
             (kind === InvestmentTransactionType.Purchase ||
                 kind === InvestmentTransactionType.Fee ||
-                kind === InvestmentTransactionType.Tax) &&
+                kind === InvestmentTransactionType.Tax ||
+                kind === InvestmentTransactionType.Withdrawal) &&
             amount >= 0
         ) {
-            throw new RangeError('Purchase, fee and tax unified transactions must be negative.');
+            throw new RangeError(
+                'Purchase, fee, tax and withdrawal unified transactions must be negative.',
+            );
         }
         if (
             (kind === InvestmentTransactionType.Sale ||
                 kind === InvestmentTransactionType.Dividend ||
-                kind === InvestmentTransactionType.Interest) &&
+                kind === InvestmentTransactionType.Interest ||
+                kind === InvestmentTransactionType.Deposit) &&
             amount <= 0
         ) {
             throw new RangeError(
-                'Sale, dividend and interest unified transactions must be positive.',
+                'Sale, dividend, interest and deposit unified transactions must be positive.',
             );
         }
     } else {
         if (value['instrumentId'] !== undefined) {
             throw new RangeError('Cash unified ledger transaction must not carry an instrumentId.');
+        }
+        if (value['destinationAccountId'] !== undefined || value['quantity'] !== undefined) {
+            throw new RangeError(
+                'Cash unified ledger transaction must not carry a destinationAccountId or quantity.',
+            );
         }
         if (typeof value['kind'] !== 'string' || value['kind'].trim().length === 0) {
             throw new RangeError(

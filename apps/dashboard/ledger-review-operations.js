@@ -24,6 +24,7 @@ import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 
 export function candidateToLedgerRecord(candidate) {
     const isTrade = candidate.type === 'Purchase' || candidate.type === 'Sale';
+    const isTransfer = candidate.type === 'Transfer';
     return {
         id: candidate.id,
         accountId: candidate.accountId,
@@ -47,7 +48,15 @@ export function candidateToLedgerRecord(candidate) {
                     currency: candidate.currency,
                 },
             }
-            : {}),
+            : isTransfer
+              ? {
+                    quantity: candidate.quantity,
+                    destinationAccountId: candidate.destinationAccountId,
+                }
+              : {}),
+        ...(candidate.provenance === undefined
+            ? {}
+            : { provenance: { ...candidate.provenance } }),
         ...(candidate.externalReference === undefined
             ? {}
             : { externalReference: candidate.externalReference }),
@@ -64,6 +73,7 @@ function fingerprintOf(record) {
         record.cashAmount.currency,
         record.cashAmount.amount,
         record.quantity ?? null,
+        record.destinationAccountId ?? null,
         record.unitPrice?.amount ?? null,
         record.externalReference ?? null,
     ]);
@@ -82,6 +92,7 @@ function normalizedFingerprintOf(record) {
         record.cashAmount.currency,
         record.cashAmount.amount,
         record.quantity ?? null,
+        record.destinationAccountId ?? null,
         record.unitPrice?.amount ?? null,
         referenceKey(record.externalReference),
     ]);
@@ -124,12 +135,23 @@ export function commitApprovedItems(items, ledger, { allowSuspectedDuplicates, r
     let nextTransactions = [...ledger.investmentTransactions];
     const nextItems = items.map((item) => ({ ...item, history: [...item.history] }));
     for (const item of approved) {
-        const record = candidateToLedgerRecord(item.candidate);
+        const record = {
+            ...candidateToLedgerRecord(item.candidate),
+            // The committing queue item is the origin of record,
+            // whatever provenance the candidate arrived with.
+            provenance: { source: 'pending-review', sourceId: item.itemId },
+        };
+        const cashOnly = record.type === 'Deposit' || record.type === 'Withdrawal';
         if (
             !ledger.investmentAccounts.some((account) => account.id === record.accountId) ||
-            !ledger.investmentInstruments.some(
-                (instrument) => instrument.id === record.instrumentId,
-            )
+            (record.type === 'Transfer' &&
+                !ledger.investmentAccounts.some(
+                    (account) => account.id === record.destinationAccountId,
+                )) ||
+            (!cashOnly &&
+                !ledger.investmentInstruments.some(
+                    (instrument) => instrument.id === record.instrumentId,
+                ))
         ) {
             rejected.push({
                 itemId: item.itemId,
