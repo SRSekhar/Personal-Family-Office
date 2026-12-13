@@ -294,6 +294,25 @@ async function drillManagedBackup(backupDirectory, id) {
 }
 
 /** Read-only structural verification of one SQLite workspace backup file. */
+/** Verify one singleton record table when present; absence is not a failure. */
+function verifySingletonRecord(database, table, problems, isValid) {
+    const exists = database
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
+        .get(table);
+    if (!exists) return { present: false, parsed: null };
+    const row = database.prepare(`SELECT payload_json FROM ${table} WHERE singleton = 1`).get();
+    if (!row) return { present: false, parsed: null };
+    let parsed;
+    try {
+        parsed = JSON.parse(row.payload_json);
+    } catch {
+        problems.push(`Backup ${table} record is unreadable.`);
+        return { present: true, parsed: null };
+    }
+    if (!isValid(parsed)) problems.push(`Backup ${table} record has an unsupported format.`);
+    return { present: true, parsed };
+}
+
 async function verifySqliteBackup(filePath, filename) {
     const problems = [];
     let database;
@@ -323,7 +342,36 @@ async function verifySqliteBackup(filePath, filename) {
             }
             if (!payload || payload.schemaVersion !== EXPECTED_WORKSPACE_SCHEMA_VERSION || !Array.isArray(payload.records)) {
                 problems.push(`Workspace payload does not parse as a schema-v${EXPECTED_WORKSPACE_SCHEMA_VERSION} snapshot.`);
+            } else {
+                // Mission 9 sequence 8: verification is per record, not
+                // shape-only. The same validator restore uses runs over
+                // every collection, so a corrupted record anywhere
+                // fails verification with its location named.
+                const { validateBackupPayload } = await import('../../apps/dashboard/backup.js');
+                try {
+                    validateBackupPayload(payload, 'INR');
+                } catch (error) {
+                    problems.push(`Workspace payload failed per-record validation: ${error instanceof Error ? error.message : String(error)}`);
+                }
+                const recordIds = new Set();
+                for (const record of payload.records) {
+                    if (!record || typeof record.id !== 'string' || !record.id.trim() || recordIds.has(record.id)) {
+                        problems.push('Workspace payload financial records do not have unique, non-empty identifiers.');
+                        break;
+                    }
+                    recordIds.add(record.id);
+                }
             }
+            // The canonical family-wealth and account-links records
+            // travel in the same file: a present-but-unreadable record
+            // fails verification instead of surfacing at restore time.
+            const familyWealth = verifySingletonRecord(database, 'family_wealth_record', problems, (parsed) =>
+                parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+                && parsed.format === 'pfo-family-wealth-record-v1' && parsed.version === 1
+                && Array.isArray(parsed.members) && Array.isArray(parsed.accounts));
+            const accountLinks = verifySingletonRecord(database, 'account_links_record', problems, (parsed) =>
+                Array.isArray(parsed));
+            const { workspaceCollectionCounts } = await import('../dashboard/workspace-database.mjs');
             return {
                 filename,
                 ok: problems.length === 0,
@@ -333,6 +381,12 @@ async function verifySqliteBackup(filePath, filename) {
                 schemaVersion: row.schema_version,
                 recordCount:
                     payload && Array.isArray(payload.records) ? payload.records.length : null,
+                collectionCounts: payload ? workspaceCollectionCounts(payload) : null,
+                familyWealthPresent: familyWealth.present,
+                familyLiabilityCount: familyWealth.present && Array.isArray(familyWealth.parsed?.liabilities)
+                    ? familyWealth.parsed.liabilities.length : null,
+                accountLinksPresent: accountLinks.present,
+                accountLinkCount: accountLinks.present ? accountLinks.parsed.length : null,
             };
         }
     } catch (error) {
@@ -379,6 +433,9 @@ async function drillSqliteBackup(filePath, filename, WorkspaceDatabase) {
                     problems: ['Restored workspace contains no snapshot.'],
                 };
             const status = database.getStatus();
+            const { workspaceCollectionCounts } = await import('../dashboard/workspace-database.mjs');
+            const familyWealth = database.getFamilyWealth();
+            const accountLinks = database.getAccountLinks();
             return {
                 filename,
                 ok: true,
@@ -388,6 +445,12 @@ async function drillSqliteBackup(filePath, filename, WorkspaceDatabase) {
                 ledgerImportTemplateCount: workspace.payload.ledgerImportTemplates.length,
                 ledgerPendingReviewItemCount: workspace.payload.ledgerPendingReviewQueue.length,
                 ledgerReconciliationHistoryEntryCount: workspace.payload.ledgerReconciliationHistory.length,
+                collectionCounts: workspaceCollectionCounts(workspace.payload),
+                familyWealthPresent: Boolean(familyWealth),
+                familyLiabilityCount: familyWealth && Array.isArray(familyWealth.record.liabilities)
+                    ? familyWealth.record.liabilities.length : null,
+                accountLinksPresent: Boolean(accountLinks),
+                accountLinkCount: accountLinks ? accountLinks.accountLinks.length : null,
             };
         } finally {
             database.close();

@@ -33,6 +33,8 @@ export const AUDIT_EVENTS = Object.freeze({
     UNAUTHORIZED: 'auth.unauthorized',
     WORKSPACE_SAVE: 'workspace.save',
     WORKSPACE_BACKUP: 'workspace.backup',
+    // Mission 9, sequence 8: server restore (counts only).
+    WORKSPACE_RESTORE: 'workspace.restore',
     LEDGER_TEMPLATE_CREATE: 'ledger.template.create',
     LEDGER_TEMPLATE_UPDATE: 'ledger.template.update',
     LEDGER_PENDING_REVIEW_CREATE: 'ledger.pending-review.create',

@@ -106,6 +106,72 @@ describe('local dashboard preview server', () => {
         expect(await integrity.json()).toEqual({ ok: true, messages: ['ok'] });
     });
 
+    it('validates and atomically restores a workspace backup through the server restore endpoints', async () => {
+        const root = await createRoot();
+        const origin = await startServer(root, { databasePath: join(root, '..', 'restore-workspace.sqlite') });
+        const payload = {
+            schemaVersion: 16, currency: 'INR', exportedAt: '2026-12-12T00:00:00.000Z',
+            records: [{ id: 'restore-record-1', name: 'Savings', category: 'Cash', type: 'asset', value: 1000 }],
+            goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [],
+            investmentAccounts: [{ id: 'account-1', name: 'Brokerage', institution: 'Example', type: 'Brokerage', currency: 'INR' }],
+            investmentInstruments: [], investmentTransactions: [], investmentValuations: [],
+            investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [],
+            investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [],
+            investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [],
+            investmentStatementEvidence: [],
+            familyMembers: [{ id: 'm1', name: 'Self', relationship: 'self' }],
+            familyInstitutions: [{ id: 'i1', name: 'Broker', kind: 'broker' }],
+            familyAccounts: [{ id: 'fam-1', name: 'Brokerage', memberId: 'm1', institutionId: 'i1', type: 'Brokerage', currency: 'INR', ownershipBasis: 'actual', fractionalSharesAllowed: false }],
+            familyManualHoldings: [],
+            familyLiabilities: [{ memberId: 'm1', institutionId: 'i1', description: 'Home loan', amountMinorUnits: 5000000, basis: 'verified' }],
+            ledgerImportTemplates: [], ledgerPendingReviewQueue: [], ledgerReconciliationHistory: [],
+            investmentCorporateActions: [],
+            accountLinks: [{ id: '11111111-1111-4111-8111-111111111111', familyAccountId: 'fam-1', investmentAccountId: 'account-1', linkedAt: '2026-12-06T11:30:00.000Z', linkedBy: 'operator', status: 'linked', history: [{ at: '2026-12-06T11:30:00.000Z', by: 'operator', action: 'linked' }] }],
+            ledgerCorrectionProposals: [], ledgerReconciliationFindings: [], investmentLedgerImportOutcomes: [],
+        };
+        const validate = await fetch(`${origin}/api/v1/database/restore/validate`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ payload })
+        });
+        expect(validate.status).toBe(200);
+        expect(await validate.json()).toMatchObject({ ok: true, supported: true, failures: [] });
+
+        const malformed = await fetch(`${origin}/api/v1/database/restore`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ payload: { ...payload, futureCollection: [] }, expectedUpdatedAt: null })
+        });
+        expect(malformed.status).toBe(400);
+        expect((await fetch(`${origin}/api/v1/workspace`)).status).toBe(404);
+
+        const restore = await fetch(`${origin}/api/v1/database/restore`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ payload, expectedUpdatedAt: null })
+        });
+        expect(restore.status).toBe(200);
+        const restored = await restore.json();
+        expect(restored).toMatchObject({ schemaVersion: 16, accountLinkCount: 1, familyLiabilityCount: 1, preRestoreBackup: null });
+
+        // The canonical server records were written by the restore.
+        const family = await (await fetch(`${origin}/api/v1/family-wealth`)).json();
+        expect(family.record.members).toEqual(payload.familyMembers);
+        expect(family.record.liabilities).toEqual(payload.familyLiabilities);
+        const links = await (await fetch(`${origin}/api/v1/account-links`)).json();
+        expect(links.accountLinks).toEqual(payload.accountLinks);
+
+        // A second restore preserves the previous database as a
+        // verified online backup and refuses a stale timestamp.
+        const stale = await fetch(`${origin}/api/v1/database/restore`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ payload, expectedUpdatedAt: null })
+        });
+        expect(stale.status).toBe(409);
+        const again = await fetch(`${origin}/api/v1/database/restore`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ payload, expectedUpdatedAt: restored.updatedAt })
+        });
+        expect(again.status).toBe(200);
+        expect((await again.json()).preRestoreBackup).toMatch(/^pfo-os-sqlite-.*\.sqlite$/);
+    });
+
     it('persists a validated family-wealth record through the local SQLite API', async () => {
         const root = await createRoot();
         const origin = await startServer(root, { databasePath: join(root, '..', 'api-family-wealth.sqlite') });
@@ -303,7 +369,7 @@ describe('local dashboard preview server', () => {
         const origin = await startServer(root, { databasePath: join(root, '..', 'ledger-api.sqlite') });
         const empty = await fetch(`${origin}/api/v1/ledger/collections`);
         expect(empty.status).toBe(200);
-        expect(await empty.json()).toEqual({ templates: [], pendingReviewItems: [], reconciliationEntries: [], investmentCorporateActions: [], ledgerCorrectionProposals: [], ledgerReconciliationFindings: [], ledgerReconciliationRuns: [], updatedAt: null });
+        expect(await empty.json()).toEqual({ templates: [], pendingReviewItems: [], reconciliationEntries: [], investmentCorporateActions: [], ledgerCorrectionProposals: [], ledgerReconciliationFindings: [], ledgerReconciliationRuns: [], investmentLedgerImportOutcomes: [], investmentLedgerImportSessions: [], updatedAt: null });
 
         const template = {
             templateId: 'template-1', name: 'Zerodha statement', providerId: 'zerodha', providerName: 'Zerodha',

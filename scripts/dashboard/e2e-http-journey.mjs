@@ -730,6 +730,53 @@ try {
     assert.equal(lifecycleTxs.find((item) => item.type === 'Withdrawal').cashAmount.amount, -1000);
     actionVersion = lifecycleCommitted.body.updatedAt;
 
+    // 3f. Backup/restore acceptance (Mission 9, sequence 8): the
+    // exported workspace validates as a restore candidate, restores
+    // atomically through the server endpoint (workspace + canonical
+    // family record + account links), preserves the previous
+    // database as a verified online backup, and a malformed
+    // candidate is refused whole.
+    const exportedWorkspace = await call(origin, 'api/v1/workspace');
+    assert.equal(exportedWorkspace.status, 200);
+    // A product export resolves the canonical registry and links into
+    // the payload; this journey's synthetic workspace payload carried
+    // them empty, so assemble the backup the way export does.
+    const restoredPayload = {
+        ...exportedWorkspace.body.payload,
+        familyMembers: FAMILY_RECORD.members,
+        familyInstitutions: FAMILY_RECORD.institutions,
+        familyAccounts: FAMILY_RECORD.accounts,
+        familyManualHoldings: FAMILY_RECORD.manualHoldings,
+        familyLiabilities: FAMILY_RECORD.liabilities,
+        accountLinks: [httpTombstone],
+    };
+    const candidate = await call(origin, 'api/v1/database/restore/validate',
+        jsonBody({ payload: restoredPayload }));
+    assert.equal(candidate.status, 200);
+    assert.equal(candidate.body.ok, true, 'exported workspace must validate as a restore candidate: ' + JSON.stringify(candidate.body.failures));
+    assert.equal(candidate.body.collectionCounts.investmentTransactions,
+        restoredPayload.investmentTransactions.length);
+    const malformedRestore = await call(origin, 'api/v1/database/restore',
+        jsonBody({ payload: { ...restoredPayload, futureCollection: [] }, expectedUpdatedAt: actionVersion }));
+    assert.equal(malformedRestore.status, 400, 'unknown top-level keys must be refused, not dropped');
+    const serverRestored = await call(origin, 'api/v1/database/restore',
+        jsonBody({ payload: restoredPayload, expectedUpdatedAt: actionVersion }));
+    assert.equal(serverRestored.status, 200, 'server restore: ' + JSON.stringify(serverRestored.body));
+    assert.match(serverRestored.body.preRestoreBackup, /^pfo-os-sqlite-.*\.sqlite$/,
+        'restore must preserve the previous database as a verified backup');
+    const workspaceAfterRestore = await call(origin, 'api/v1/workspace');
+    assert.deepEqual(workspaceAfterRestore.body.payload, restoredPayload,
+        'restored workspace must deep-equal the exported backup');
+    const familyAfterRestore = await call(origin, 'api/v1/family-wealth');
+    assert.deepEqual(familyAfterRestore.body.record.liabilities,
+        restoredPayload.familyLiabilities,
+        'restore must write the canonical family record incl. liabilities');
+    const linksAfterRestore = await call(origin, 'api/v1/account-links');
+    assert.deepEqual(linksAfterRestore.body.accountLinks,
+        restoredPayload.accountLinks,
+        'restore must write the account-links record');
+    actionVersion = serverRestored.body.updatedAt;
+
     // 4. Backtesting: import, list, integrity, backup, restore.
     const imported = await call(origin, 'api/v1/backtesting/import',
         jsonBody({ csvBase64: Buffer.from(BACKTEST_CSV, 'utf8').toString('base64'), metadata: BACKTEST_METADATA }));
@@ -836,7 +883,10 @@ try {
     assert.equal(integrityAfterRestart.body.ok, true);
     const familyAfterRestart = await call(origin, 'api/v1/family-wealth');
     assert.equal(familyAfterRestart.status, 200);
-    assert.deepEqual(familyAfterRestart.body.record, FAMILY_RECORD,
+    // Identity and content survive; recordedAt is the sequence-8
+    // restore time, not the original save time.
+    assert.deepEqual(familyAfterRestart.body.record,
+        { ...FAMILY_RECORD, recordedAt: familyAfterRestore.body.record.recordedAt },
         'the family record must survive a server restart on the same database');
     assert.equal(familyAfterRestart.body.record.liabilities[0].amountMinorUnits, 145000000,
         'liabilities must survive a server restart in the canonical record');
@@ -851,7 +901,7 @@ try {
         'the corporate-action records must survive a server restart on the same database');
     assert.deepEqual(
         workspaceAfterRestart.body.payload,
-        workspaceAfterLifecycle.body.payload,
+        restoredPayload,
         'the workspace — import sessions, outcome reports, reconciliation runs, correction proposals and lifecycle transactions included — must survive a server restart on the same database');
     const collectionsAfterRestart = await call(origin, 'api/v1/ledger/collections');
     assert.equal(collectionsAfterRestart.status, 200);
@@ -878,7 +928,7 @@ try {
     assert.equal(runsAfterRestart.status, 503);
     assert.equal(runsAfterRestart.body.error, 'Run history is not configured for this server instance.');
 
-    process.stdout.write('PASS: HTTP journey — dashboard page, family-wealth, workspace v16 with ledger and Mission 9 collections, corporate actions (collections hydration, corrections), reconciliation loop (run, proposal, approve, apply, re-run), database backup, backtesting backup/restore, operator auth, restart persistence (in-flight request settles, workspace re-opened, post-restart status contract, managed backup after restart, runs 503).\n');
+    process.stdout.write('PASS: HTTP journey — dashboard page, family-wealth, workspace v16 with ledger and Mission 9 collections, corporate actions (collections hydration, corrections), reconciliation loop (run, proposal, approve, apply, re-run), backup/restore acceptance (candidate validation, atomic server restore, pre-restore backup), database backup, backtesting backup/restore, operator auth, restart persistence (in-flight request settles, workspace re-opened, post-restart status contract, managed backup after restart, runs 503).\n');
 } catch (error) {
     process.stderr.write('FAIL: HTTP journey — ' + (error instanceof Error ? error.stack : String(error)) + '\n');
     process.exitCode = 1;

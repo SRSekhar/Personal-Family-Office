@@ -191,6 +191,36 @@ describe('verify-backups CLI', () => {
         }
     }, 30000);
 
+    it('fails verification when a record inside the payload is corrupted', async () => {
+        const { databasePath, backup } = await makeSqliteBackup();
+        const corruptRoot = await mkdtemp(join(tmpdir(), 'pfo-verify-record-'));
+        temporaryDirectories.push(corruptRoot);
+        const corruptDir = join(corruptRoot, 'backups');
+        const { copyFile, mkdir } = await import('node:fs/promises');
+        const { DatabaseSync } = await import('node:sqlite');
+        await mkdir(corruptDir, { recursive: true });
+        const copyPath = join(corruptDir, backup.filename);
+        await copyFile(backup.path, copyPath);
+        // Valid SQLite image, one corrupted record: shape-only
+        // verification would pass this; per-record validation must not.
+        const database = new DatabaseSync(copyPath);
+        try {
+            const row = database.prepare('SELECT payload_json FROM workspace_snapshot WHERE singleton = 1').get();
+            const payload = JSON.parse(row.payload_json);
+            payload.records[0].value = -1;
+            database.prepare('UPDATE workspace_snapshot SET payload_json = ? WHERE singleton = 1')
+                .run(JSON.stringify(payload));
+        } finally {
+            database.close();
+        }
+        const result = await runCli(['--database-path', databasePath, '--backups-dir', corruptDir, '--json']);
+        expect(result.code).toBe(1);
+        const report = JSON.parse(result.stdout);
+        expect(report.sqlite[0].ok).toBe(false);
+        expect(report.sqlite[0].problems.join(' ')).toMatch(/per-record validation/);
+        expect(report.sqlite[0].collectionCounts.records).toBe(1);
+    }, 30000);
+
     it('exits non-zero when no backups exist', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'pfo-verify-empty-'));
         temporaryDirectories.push(directory);

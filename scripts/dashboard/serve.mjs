@@ -8,7 +8,7 @@ import { readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { pathToFileURL, URL } from 'node:url';
 import process from 'node:process';
-import { WorkspaceConflictError, WorkspaceDatabase, WorkspaceValidationError, resolveDatabasePath } from './workspace-database.mjs';
+import { WorkspaceConflictError, WorkspaceDatabase, WorkspaceValidationError, deriveFamilyWealthRecord, resolveDatabasePath, validateRestoreCandidate } from './workspace-database.mjs';
 import {
     appendReconciliationHistoryEntry,
     commitPendingReviewItems,
@@ -809,9 +809,36 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                             // array always wins; preserved links
                             // still face strict reference validation
                             // in the save below.
-                            for (const key of ['ledgerImportTemplates', 'ledgerPendingReviewQueue', 'ledgerReconciliationHistory', 'investmentLedgerImportSessions', 'ledgerCorrectionProposals', 'ledgerReconciliationFindings', 'ledgerReconciliationRuns', 'familyMembers', 'familyInstitutions', 'familyAccounts', 'familyManualHoldings', 'familyLiabilities', 'accountLinks']) {
+                            // Mission 9 sequence 8 parity audit: every
+                            // server-authoritative collection (written
+                            // by server endpoints or resolved from
+                            // server records) is preserve-merged the
+                            // same way — corporate actions and import
+                            // outcomes joined here, plus the optional
+                            // connection/sync/import-history documents.
+                            // The remaining collections (records, goals,
+                            // cash flow, budgets, snapshots, investment
+                            // ledger/cash, policies, classifications,
+                            // drawdown, statement evidence) are
+                            // browser-authored with the mirror as
+                            // source, so an empty array is a legitimate
+                            // user state and replace semantics apply;
+                            // the recovery-required guard pauses saves
+                            // when the browser is empty and the server
+                            // is not.
+                            for (const key of ['ledgerImportTemplates', 'ledgerPendingReviewQueue', 'ledgerReconciliationHistory', 'investmentLedgerImportSessions', 'ledgerCorrectionProposals', 'ledgerReconciliationFindings', 'ledgerReconciliationRuns', 'familyMembers', 'familyInstitutions', 'familyAccounts', 'familyManualHoldings', 'familyLiabilities', 'accountLinks', 'investmentCorporateActions', 'investmentLedgerImportOutcomes']) {
                                 if ((body.payload[key] === undefined || (Array.isArray(body.payload[key]) && body.payload[key].length === 0))
                                     && Array.isArray(stored.payload[key]) && stored.payload[key].length > 0) {
+                                    body.payload[key] = stored.payload[key];
+                                }
+                            }
+                            for (const key of ['accountConnections', 'accountSyncHistory', 'dashboardImportHistory']) {
+                                const incoming = body.payload[key];
+                                const incomingEmpty = incoming === undefined
+                                    || (Array.isArray(incoming) && incoming.length === 0)
+                                    || (Array.isArray(incoming?.connections) && incoming.connections.length === 0)
+                                    || (Array.isArray(incoming?.runs) && incoming.runs.length === 0);
+                                if (incomingEmpty && stored.payload[key] !== undefined) {
                                     body.payload[key] = stored.payload[key];
                                 }
                             }
@@ -828,6 +855,81 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                         error: status === 500
                             ? 'The workspace could not be saved to SQLite. The previous database snapshot was preserved.'
                             : error instanceof Error ? error.message : 'The workspace request is invalid.'
+                    });
+                }
+                return;
+            }
+            if (pathname === '/api/v1/database/restore/validate' && request.method === 'POST') {
+                if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                    sendJson(response, 415, { error: 'Content-Type must be application/json.' });
+                    return;
+                }
+                try {
+                    const body = await readJsonRequest(request);
+                    if (!body || typeof body !== 'object' || !Object.hasOwn(body, 'payload')) {
+                        sendJson(response, 400, { error: 'Request must include a restore candidate workspace payload.' });
+                        return;
+                    }
+                    sendJson(response, 200, validateRestoreCandidate(body.payload));
+                } catch (error) {
+                    const status = Number.isInteger(error?.statusCode) ? error.statusCode : 500;
+                    sendJson(response, status, { error: status === 500 ? 'The restore candidate could not be validated.' : error.message });
+                }
+                return;
+            }
+            if (pathname === '/api/v1/database/restore' && request.method === 'POST') {
+                if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                    sendJson(response, 415, { error: 'Content-Type must be application/json.' });
+                    return;
+                }
+                try {
+                    const body = await readJsonRequest(request);
+                    if (!body || typeof body !== 'object' || !Object.hasOwn(body, 'payload')
+                        || !Object.hasOwn(body, 'expectedUpdatedAt')
+                        || !(body.expectedUpdatedAt === null || (typeof body.expectedUpdatedAt === 'string' && Number.isFinite(Date.parse(body.expectedUpdatedAt))))) {
+                        sendJson(response, 400, { error: 'Request must include a complete workspace backup payload and its last-read database timestamp (or null when no snapshot exists).' });
+                        return;
+                    }
+                    const candidate = validateRestoreCandidate(body.payload);
+                    if (!candidate.ok) {
+                        sendJson(response, 400, { error: candidate.failures.join(' '), failures: candidate.failures });
+                        return;
+                    }
+                    // Derive and strict-validate the canonical family
+                    // record before anything is written: a backup whose
+                    // registry cannot become a valid server record is
+                    // refused whole, never partially restored.
+                    const { parseFamilyWealthRecord } = await import('../../packages/models/dist/index.js');
+                    const existingFamily = database.getFamilyWealth();
+                    const familyRecord = parseFamilyWealthRecord(JSON.stringify(
+                        deriveFamilyWealthRecord(body.payload, existingFamily?.record ?? null)));
+                    // Preserve the current database as a verified online
+                    // backup before replacing it; if that fails the
+                    // restore is cancelled with nothing changed.
+                    let preRestoreBackup = null;
+                    if (database.getWorkspace()) {
+                        const backup = await database.createOnlineBackup();
+                        preRestoreBackup = backup.filename;
+                    }
+                    const restored = database.restoreWorkspace(body.payload, familyRecord, body.expectedUpdatedAt);
+                    audit.record(AUDIT_EVENTS.WORKSPACE_RESTORE, {
+                        schemaVersion: restored.schemaVersion,
+                        recordCount: restored.collectionCounts.records,
+                        accountLinkCount: restored.accountLinkCount,
+                        familyLiabilityCount: restored.familyLiabilityCount,
+                        updatedAt: restored.updatedAt,
+                        preRestoreBackup,
+                    }, requestId);
+                    sendJson(response, 200, { ...restored, preRestoreBackup });
+                } catch (error) {
+                    const status = error instanceof WorkspaceConflictError ? 409
+                        : error instanceof WorkspaceValidationError ? 400
+                            : error instanceof RangeError ? 400
+                                : Number.isInteger(error?.statusCode) ? error.statusCode : 500;
+                    sendJson(response, status, {
+                        error: status === 500
+                            ? 'The workspace could not be restored. The previous database snapshot was preserved.'
+                            : error instanceof Error ? error.message : 'The restore request is invalid.'
                     });
                 }
                 return;

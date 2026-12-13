@@ -1374,6 +1374,13 @@ try {
     assert.ok(workspaceBackup.ledgerReconciliationRuns.length >= 4, 'the backup must include the persisted reconciliation runs');
     assert.equal(workspaceBackup.ledgerCorrectionProposals.length, 1, 'the backup must include the correction proposal log');
     assert.equal(workspaceBackup.ledgerCorrectionProposals[0].proposals[0].status, 'applied', 'the backup must include the applied correction proposal');
+    // Mission 9 sequence 8: exclusions are disclosed in the file,
+    // and the dashboard import history rides along instead of being
+    // silently omitted.
+    assert.ok(Array.isArray(workspaceBackup.excludedCollections), 'the backup must disclose excluded collections');
+    assert.ok(workspaceBackup.excludedCollections.some((entry) => entry.collection === 'serverAuditLog'),
+        'the backup must name the server audit log as excluded');
+    assert.ok(Array.isArray(workspaceBackup.dashboardImportHistory), 'the backup must include dashboardImportHistory');
     page.once('dialog', (dialog) => { void dialog.accept(); });
     await page.locator('#import-file').setInputFiles(workspaceBackupPath);
     await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('Restored full workspace'));
@@ -1387,6 +1394,9 @@ try {
     assert.equal(restored.queue.length, 1, 'the queue item must survive the JSON restore');
     assert.equal(restored.history.length, workspaceBackup.ledgerReconciliationHistory.length, 'the history entries must survive the JSON restore');
     assert.equal(restored.runs.length, workspaceBackup.ledgerReconciliationRuns.length, 'the persisted runs must survive the JSON restore');
+    const restoreToast = await page.locator('#toast').innerText();
+    assert.match(restoreToast, /Server workspace, family record and account links were restored atomically/,
+        'restore must write the canonical server records: ' + restoreToast);
     assertNoPageErrors(pageErrors, 'audit and backup');
 
     // 9. Login/logout with the operator-token gate enabled.

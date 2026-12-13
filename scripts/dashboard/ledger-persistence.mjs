@@ -200,6 +200,10 @@ export function getLedgerCollections(database) {
         ledgerCorrectionProposals: payload.ledgerCorrectionProposals ?? [],
         ledgerReconciliationFindings: payload.ledgerReconciliationFindings ?? [],
         ledgerReconciliationRuns: payload.ledgerReconciliationRuns ?? [],
+        // Mission 9 sequence 8 hydration parity: outcomes and sessions
+        // hydrate absent browser mirrors like the other collections.
+        investmentLedgerImportOutcomes: payload.investmentLedgerImportOutcomes ?? [],
+        investmentLedgerImportSessions: payload.investmentLedgerImportSessions ?? [],
         updatedAt,
     };
 }
