@@ -1,0 +1,576 @@
+/**
+ * Ledger import workspace (Mission 9, sequence 2b): dashboard UI
+ * for the restart-safe import sessions the server persists
+ * (`/api/v1/ledger/import-sessions`).
+ *
+ * The server is the authority for every financial decision —
+ * preview, duplicate classification, partial commit, resume and
+ * outcome accounting all happen in the domain models. This
+ * workspace only uploads file text, renders the persisted session
+ * the server returns, collects per-row approval, and renders the
+ * explicit outcome report. No import rule is re-implemented here.
+ *
+ * Sessions survive browser restart because they live in SQLite
+ * (and workspace backups); completed sessions are retained as
+ * import history (no delete endpoint — history is evidence).
+ * On load the workspace hydrates the localStorage session mirror
+ * from the server, so a stale non-empty mirror can never win over
+ * server-written sessions at workspace save. After a commit/resume
+ * the transaction, outcome and session mirrors are refreshed from
+ * the saved workspace payload for the same reason.
+ *
+ * Private-workspace only, following the account-linking pattern:
+ * controls are disabled in demo mode with a clear notice, and
+ * every change re-renders on `pfo:workspace-updated`.
+ */
+import {
+    LEDGER_IMPORT_OUTCOMES_STORAGE_KEY,
+    LEDGER_IMPORT_ROW_STATE_LABELS,
+    LEDGER_IMPORT_SESSIONS_STORAGE_KEY,
+    LEDGER_TRANSACTIONS_STORAGE_KEY,
+    detectLedgerImportFormat,
+    ledgerImportCandidateDetail,
+    ledgerImportCountsLine,
+    ledgerImportHistoryRow,
+    ledgerImportOutcomeLines,
+    ledgerImportRowCandidate,
+    ledgerImportRowEligible,
+    ledgerImportRowNeedsReview,
+} from './ledger-import.js';
+import { validateLedgerImportTemplates } from './ledger-import-templates.js';
+
+const TEMPLATES_STORAGE_KEY = 'pfo-os.ledger-import-templates.v1';
+const MAX_IMPORT_BYTES = 10 * 1024 * 1024;
+const $ = (selector) => document.querySelector(selector);
+
+let lastKnownUpdatedAt = null;
+let currentSession = null;
+let uploadedContent = null;
+let rendering = false;
+
+function privateWorkspace() {
+    return $('#workspace-label')?.textContent.includes('PRIVATE') === true;
+}
+
+function showError(message) {
+    $('#ledger-import-error').textContent = message;
+    $('#ledger-import-error').hidden = false;
+}
+
+function clearError() {
+    $('#ledger-import-error').hidden = true;
+}
+
+function setStatus(message) {
+    $('#ledger-import-status').textContent = message;
+}
+
+function operatorName() {
+    const name = $('#ledger-import-operator').value.trim();
+    if (name === '') {
+        throw new Error('Enter your name in "Imported / reviewed by" — every commit records who approved it.');
+    }
+    return name;
+}
+
+async function api(path, options = {}) {
+    const response = await fetch(path, {
+        headers: { Accept: 'application/json', ...(options.body ? { 'Content-Type': 'application/json' } : {}) },
+        ...options,
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+        throw new Error(result.error || `Ledger import request failed (HTTP ${response.status}).`);
+    }
+    if (result.updatedAt !== undefined) lastKnownUpdatedAt = result.updatedAt;
+    return result;
+}
+
+/**
+ * Hydrate the session mirror from the server (full records, not
+ * summaries) so workspace save/export carry server truth. Best
+ * effort with a named failure: the list view still renders from
+ * the server response itself.
+ */
+async function hydrateSessionMirror(summaries) {
+    const sessions = [];
+    for (const summary of summaries) {
+        const { session } = await api(
+            `/api/v1/ledger/import-sessions/${encodeURIComponent(summary.sessionId)}`,
+        );
+        sessions.push(session);
+    }
+    localStorage.setItem(LEDGER_IMPORT_SESSIONS_STORAGE_KEY, JSON.stringify(sessions));
+    return sessions;
+}
+
+/**
+ * After commit/resume the server payload changed (transactions,
+ * outcomes, sessions). Refresh those mirrors from the saved
+ * workspace so dashboard views and the next database save start
+ * from server truth instead of a stale mirror.
+ */
+async function refreshMirrorsFromServer() {
+    const workspace = await api('/api/v1/workspace');
+    const payload = workspace.payload ?? workspace;
+    if (Array.isArray(payload.investmentTransactions)) {
+        localStorage.setItem(
+            LEDGER_TRANSACTIONS_STORAGE_KEY,
+            JSON.stringify(payload.investmentTransactions),
+        );
+    }
+    if (Array.isArray(payload.investmentLedgerImportOutcomes)) {
+        localStorage.setItem(
+            LEDGER_IMPORT_OUTCOMES_STORAGE_KEY,
+            JSON.stringify(payload.investmentLedgerImportOutcomes),
+        );
+    }
+    if (Array.isArray(payload.investmentLedgerImportSessions)) {
+        localStorage.setItem(
+            LEDGER_IMPORT_SESSIONS_STORAGE_KEY,
+            JSON.stringify(payload.investmentLedgerImportSessions),
+        );
+    }
+    if (workspace.updatedAt !== undefined) lastKnownUpdatedAt = workspace.updatedAt;
+}
+
+function readTemplates() {
+    const raw = localStorage.getItem(TEMPLATES_STORAGE_KEY);
+    if (raw === null) return [];
+    return validateLedgerImportTemplates({ ledgerImportTemplates: JSON.parse(raw) })
+        .ledgerImportTemplates;
+}
+
+function fillTemplateSelect() {
+    const select = $('#ledger-import-template');
+    const previous = select.value;
+    select.replaceChildren();
+    const templates = readTemplates();
+    if (templates.length === 0) {
+        const option = document.createElement('option');
+        option.value = '';
+        option.textContent = 'No import templates yet — create one in Import templates first.';
+        select.append(option);
+        return;
+    }
+    for (const template of templates) {
+        const option = document.createElement('option');
+        option.value = template.templateId;
+        option.textContent = `${template.name} (${template.providerName})`;
+        select.append(option);
+    }
+    if (templates.some((template) => template.templateId === previous)) {
+        select.value = previous;
+    }
+}
+
+function syncFormatControls() {
+    const format = $('#ledger-import-format').value;
+    $('#ledger-import-template-row').hidden = format !== 'statement-csv';
+}
+
+function renderHistory(summaries) {
+    const body = $('#ledger-import-history-rows');
+    body.replaceChildren();
+    $('#ledger-import-history-empty').hidden = summaries.length > 0;
+    for (const summary of summaries) {
+        const history = ledgerImportHistoryRow(summary);
+        const row = document.createElement('tr');
+        for (const value of [
+            history.sourceName,
+            history.format,
+            history.status,
+            history.createdAt.slice(0, 19).replace('T', ' '),
+            history.updatedAt.slice(0, 19).replace('T', ' '),
+            String(history.totalRows),
+            String(history.committedRows),
+            String(history.rejectedRows),
+            String(history.duplicateRows),
+            history.resumable
+                ? `Yes — ${history.remainingEligibleCount} row(s) remaining`
+                : 'No',
+        ]) {
+            const cell = document.createElement('td');
+            cell.textContent = value;
+            row.append(cell);
+        }
+        const actions = document.createElement('td');
+        const inspect = document.createElement('button');
+        inspect.type = 'button';
+        inspect.className = 'button button-secondary button-small';
+        inspect.textContent = 'Inspect';
+        inspect.dataset.ledgerImportInspect = history.sessionId;
+        inspect.addEventListener('click', () => {
+            loadSession(history.sessionId).catch((error) => showError(
+                error instanceof Error ? error.message : 'The import session could not be loaded.',
+            ));
+        });
+        actions.append(inspect);
+        row.append(actions);
+        body.append(row);
+    }
+    const resumable = summaries.filter((summary) => summary.resumable).length;
+    $('#ledger-import-summary').textContent = summaries.length === 0
+        ? 'No ledger import sessions yet. Upload a CSV, JSON or statement file above to preview it; nothing is committed until you approve rows.'
+        : `${summaries.length} import session(s) recorded · ${resumable} resumable. Completed sessions are retained as history.`;
+}
+
+function renderSessionDetail() {
+    const detail = $('#ledger-import-detail');
+    if (currentSession === null) {
+        detail.hidden = true;
+        return;
+    }
+    detail.hidden = false;
+    const session = currentSession;
+    $('#ledger-import-detail-summary').textContent =
+        `${session.sourceName} · ${session.format} · ${session.status} · `
+        + `started ${session.createdAt.slice(0, 19).replace('T', ' ')} · `
+        + ledgerImportCountsLine(session.counts);
+    const body = $('#ledger-import-rows');
+    body.replaceChildren();
+    for (const row of session.rows) {
+        const tr = document.createElement('tr');
+        const approveCell = document.createElement('td');
+        if (ledgerImportRowEligible(row)) {
+            const checkbox = document.createElement('input');
+            checkbox.type = 'checkbox';
+            checkbox.className = 'ledger-import-approve';
+            checkbox.dataset.rowIndex = String(row.index);
+            checkbox.checked = row.state === 'valid' || row.state === 'skipped-not-approved';
+            checkbox.setAttribute(
+                'aria-label',
+                `Approve source row ${row.index + 1} for commit`,
+            );
+            approveCell.append(checkbox);
+        } else {
+            approveCell.textContent = '—';
+        }
+        tr.append(approveCell);
+        const candidate = ledgerImportRowCandidate(session, row);
+        for (const value of [
+            String(row.index + 1),
+            LEDGER_IMPORT_ROW_STATE_LABELS[row.state] ?? row.state,
+            ledgerImportCandidateDetail(candidate),
+            row.reason,
+            row.transactionId ?? '—',
+        ]) {
+            const cell = document.createElement('td');
+            cell.textContent = value;
+            tr.append(cell);
+        }
+        body.append(tr);
+    }
+    const hasEligible = session.rows.some(ledgerImportRowEligible);
+    const hasReview = session.rows.some(ledgerImportRowNeedsReview);
+    $('#ledger-import-commit').disabled = !hasEligible;
+    $('#ledger-import-resume').disabled = !hasEligible;
+    $('#ledger-import-allow-suspected-row').hidden = !hasReview;
+    $('#ledger-import-correction').hidden = uploadedContent === null
+        || !session.rows.some((row) => row.state === 'invalid' || row.state === 'skipped-invalid');
+}
+
+function renderOutcome(report) {
+    const section = $('#ledger-import-outcome');
+    section.hidden = false;
+    const list = $('#ledger-import-outcome-lines');
+    list.replaceChildren();
+    for (const line of ledgerImportOutcomeLines(report)) {
+        const item = document.createElement('li');
+        item.textContent = line;
+        list.append(item);
+    }
+    const rows = $('#ledger-import-outcome-rows');
+    rows.replaceChildren();
+    for (const row of report.rows) {
+        const tr = document.createElement('tr');
+        for (const value of [
+            String(row.index + 1),
+            LEDGER_IMPORT_ROW_STATE_LABELS[row.outcome] ?? row.outcome,
+            row.reason,
+            row.transactionId ?? '—',
+        ]) {
+            const cell = document.createElement('td');
+            cell.textContent = value;
+            tr.append(cell);
+        }
+        rows.append(tr);
+    }
+}
+
+async function loadSession(sessionId) {
+    clearError();
+    const { session } = await api(
+        `/api/v1/ledger/import-sessions/${encodeURIComponent(sessionId)}`,
+    );
+    currentSession = session;
+    renderSessionDetail();
+    setStatus(
+        `Import session for "${session.sourceName}" loaded (${session.status}). `
+        + (session.counts.remainingEligibleCount > 0
+            ? `${session.counts.remainingEligibleCount} row(s) can still be committed — approve rows below, then commit or resume. `
+              + 'The stored preview is the commit authority; re-uploading the original file is optional and checksum-bound.'
+            : 'No rows remain eligible; this session is retained as history.'),
+    );
+}
+
+async function refresh() {
+    if (!privateWorkspace()) return;
+    const { sessions } = await api('/api/v1/ledger/import-sessions');
+    renderHistory(sessions);
+    try {
+        await hydrateSessionMirror(sessions);
+    } catch (error) {
+        showError(
+            'Import sessions loaded, but the local mirror could not be refreshed from the server: '
+            + (error instanceof Error ? error.message : String(error))
+            + ' Do not save the workspace to SQLite until this succeeds.',
+        );
+    }
+    if (currentSession !== null) {
+        const stillThere = sessions.some(
+            (summary) => summary.sessionId === currentSession.sessionId,
+        );
+        if (stillThere) {
+            const { session } = await api(
+                `/api/v1/ledger/import-sessions/${encodeURIComponent(currentSession.sessionId)}`,
+            );
+            currentSession = session;
+        } else {
+            currentSession = null;
+        }
+        renderSessionDetail();
+    }
+}
+
+async function render() {
+    const panel = $('#ledger-import');
+    if (!panel || rendering) return;
+    rendering = true;
+    try {
+        const enabled = privateWorkspace();
+        $('#ledger-import-demo-note').hidden = enabled;
+        panel.querySelectorAll('input, textarea, select, button').forEach((control) => {
+            control.disabled = !enabled;
+        });
+        if (!enabled) {
+            clearError();
+            $('#ledger-import-summary').textContent = '';
+            renderHistory([]);
+            currentSession = null;
+            renderSessionDetail();
+            return;
+        }
+        fillTemplateSelect();
+        syncFormatControls();
+        await refresh();
+    } catch (error) {
+        showError(
+            'Ledger import sessions could not be loaded: '
+            + (error instanceof Error ? error.message : String(error))
+            + ' Nothing was changed. If no workspace has been saved to SQLite yet, save it first from the overview.',
+        );
+    } finally {
+        rendering = false;
+    }
+}
+
+function approvedRowIndexes() {
+    return [...document.querySelectorAll('.ledger-import-approve:checked')]
+        .map((checkbox) => Number(checkbox.dataset.rowIndex));
+}
+
+function commitOptions() {
+    const options = {
+        committedBy: operatorName(),
+        approvedRowIndexes: approvedRowIndexes(),
+    };
+    if ($('#ledger-import-allow-suspected').checked) {
+        options.allowSuspectedDuplicates = true;
+        options.reviewedBy = operatorName();
+    }
+    return options;
+}
+
+async function previewContent({ sourceName, format, content, mapping }) {
+    const body = {
+        sessionId: crypto.randomUUID(),
+        sourceName,
+        format,
+        content,
+        expectedUpdatedAt: lastKnownUpdatedAt,
+        ...(mapping === undefined ? {} : { mapping }),
+    };
+    const saved = await api('/api/v1/ledger/import-sessions/preview', {
+        method: 'POST',
+        body: JSON.stringify(body),
+    });
+    currentSession = saved.session;
+    uploadedContent = content;
+    $('#ledger-import-correction-text').value = content;
+    renderSessionDetail();
+    await refresh();
+    renderSessionDetail();
+    setStatus(
+        `Preview saved as an import session for "${sourceName}" (${format}). `
+        + `${ledgerImportCountsLine(saved.session.counts)}. Nothing has been committed — `
+        + 'approve the rows to commit, then use Commit approved rows. '
+        + 'The session survives closing the browser.',
+    );
+}
+
+function initialize() {
+    const panel = $('#ledger-import');
+    if (!panel) return;
+    $('#ledger-import-format').addEventListener('change', syncFormatControls);
+    $('#ledger-import-file').addEventListener('change', async (event) => {
+        const file = event.currentTarget.files?.[0];
+        if (!file) return;
+        try {
+            if (file.size > MAX_IMPORT_BYTES) {
+                throw new Error(`"${file.name}" exceeds the 10 MiB ledger import limit. No data was changed.`);
+            }
+            const content = await file.text();
+            const detected = detectLedgerImportFormat(file.name, content);
+            if (detected !== null) {
+                $('#ledger-import-format').value = detected;
+                syncFormatControls();
+                setStatus(
+                    `Selected "${file.name}" — identified as ${detected}. `
+                    + 'Check the format (and template for statement files), then preview.',
+                );
+            } else {
+                setStatus(
+                    `Selected "${file.name}" — format not recognised from the name or header. `
+                    + 'Choose the format explicitly, then preview. Nothing is guessed.',
+                );
+            }
+            uploadedContent = content;
+        } catch (error) {
+            showError(error instanceof Error ? error.message : 'The selected file could not be read.');
+        }
+    });
+    $('#ledger-import-preview-form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        try {
+            if (!privateWorkspace()) {
+                throw new Error('Ledger import is available only in the local private workspace.');
+            }
+            clearError();
+            const file = $('#ledger-import-file').files?.[0];
+            if (!file) throw new Error('Select a CSV, JSON or statement file to preview.');
+            const content = uploadedContent ?? await file.text();
+            const format = $('#ledger-import-format').value;
+            let mapping;
+            if (format === 'statement-csv') {
+                const templateId = $('#ledger-import-template').value;
+                const template = readTemplates().find((item) => item.templateId === templateId);
+                if (template === undefined) {
+                    throw new Error('Statement imports need an import template — create one in Import templates first, then select it here.');
+                }
+                mapping = template.mapping;
+            }
+            await previewContent({ sourceName: file.name, format, content, mapping });
+        } catch (error) {
+            showError(error instanceof Error ? error.message : 'The import preview failed.');
+        }
+    });
+    $('#ledger-import-select-valid').addEventListener('click', () => {
+        document.querySelectorAll('.ledger-import-approve').forEach((checkbox) => {
+            const row = currentSession?.rows.find(
+                (item) => item.index === Number(checkbox.dataset.rowIndex),
+            );
+            checkbox.checked = row !== undefined
+                && (row.state === 'valid' || row.state === 'skipped-not-approved');
+        });
+    });
+    const commit = async (action) => {
+        try {
+            if (!privateWorkspace()) {
+                throw new Error('Ledger import is available only in the local private workspace.');
+            }
+            if (currentSession === null) throw new Error('Preview or inspect an import session first.');
+            clearError();
+            const options = commitOptions();
+            if (options.approvedRowIndexes.length === 0) {
+                throw new Error('Approve at least one row before committing. Invalid and duplicate rows can never be approved.');
+            }
+            const body = { ...options, expectedUpdatedAt: lastKnownUpdatedAt };
+            if (action === 'resume') {
+                const reupload = $('#ledger-import-reupload').files?.[0];
+                if (reupload) {
+                    if (reupload.size > MAX_IMPORT_BYTES) {
+                        throw new Error(`"${reupload.name}" exceeds the 10 MiB ledger import limit.`);
+                    }
+                    body.content = await reupload.text();
+                    body.format = currentSession.format;
+                }
+            }
+            const saved = await api(
+                `/api/v1/ledger/import-sessions/${encodeURIComponent(currentSession.sessionId)}/${action}`,
+                { method: 'POST', body: JSON.stringify(body) },
+            );
+            currentSession = saved.session;
+            renderOutcome(saved.report);
+            await refreshMirrorsFromServer();
+            await refresh();
+            renderSessionDetail();
+            window.dispatchEvent(new Event('pfo:workspace-updated'));
+            setStatus(
+                `${action === 'commit' ? 'Commit' : 'Resume'} complete for "${saved.session.sourceName}": `
+                + `${saved.report.committedCount} committed, ${saved.report.alreadyCommittedCount} already committed, `
+                + `${saved.session.counts.remainingEligibleCount} row(s) remaining eligible. `
+                + 'Repeating this is safe — committed rows are reported, never duplicated.',
+            );
+        } catch (error) {
+            showError(error instanceof Error ? error.message : 'The import commit failed.');
+        }
+    };
+    $('#ledger-import-commit').addEventListener('click', () => commit('commit'));
+    $('#ledger-import-resume').addEventListener('click', () => commit('resume'));
+    $('#ledger-import-repreview').addEventListener('click', async () => {
+        try {
+            if (!privateWorkspace()) {
+                throw new Error('Ledger import is available only in the local private workspace.');
+            }
+            if (currentSession === null) throw new Error('Preview or inspect an import session first.');
+            clearError();
+            const content = $('#ledger-import-correction-text').value;
+            if (content.trim() === '') throw new Error('The corrected file content is empty.');
+            let mapping;
+            if (currentSession.format === 'statement-csv') {
+                const templateId = $('#ledger-import-template').value;
+                const template = readTemplates().find((item) => item.templateId === templateId);
+                if (template === undefined) {
+                    throw new Error('Re-previewing a statement import needs its import template selected above.');
+                }
+                mapping = template.mapping;
+            }
+            const previousSource = currentSession.sourceName;
+            await previewContent({
+                sourceName: previousSource,
+                format: currentSession.format,
+                content,
+                mapping,
+            });
+            setStatus(
+                `Corrected content re-previewed as a new session for "${previousSource}". `
+                + 'The original session is retained in history unchanged; approve rows in the new preview to commit them.',
+            );
+        } catch (error) {
+            showError(error instanceof Error ? error.message : 'The corrected preview failed.');
+        }
+    });
+    $('#ledger-import-refresh').addEventListener('click', () => {
+        render().catch((error) => showError(
+            error instanceof Error ? error.message : 'Import sessions could not be refreshed.',
+        ));
+    });
+    window.addEventListener('pfo:workspace-updated', () => {
+        render();
+    });
+    render();
+}
+if (document.readyState === 'loading')
+    document.addEventListener('DOMContentLoaded', initialize, { once: true });
+else initialize();

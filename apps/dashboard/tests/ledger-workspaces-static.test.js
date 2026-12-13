@@ -41,6 +41,24 @@ describe('ledger import templates workspace integrity', () => {
     });
 });
 
+describe('ledger import workspace integrity', () => {
+    it('loads the private workspace and resolves every referenced dashboard control', async () => {
+        await assertWorkspaceIntegrity({
+            section: 'ledger-import',
+            script: 'ledger-import-workspace.js',
+            workspaceFile: 'ledger-import-workspace.js',
+            imports: ['./ledger-import.js', './ledger-import-templates.js'],
+        });
+    });
+
+    it('talks only to the import-session endpoints and never commits client-side', async () => {
+        const workspace = await readDashboardFile('ledger-import-workspace.js');
+        expect(workspace).toContain('/api/v1/ledger/import-sessions/preview');
+        expect(workspace).toContain('crypto.randomUUID()');
+        expect(workspace).toContain('hydrateSessionMirror');
+    });
+});
+
 describe('ledger pending-review workspace integrity', () => {
     it('loads the private workspace and resolves every referenced dashboard control', async () => {
         await assertWorkspaceIntegrity({

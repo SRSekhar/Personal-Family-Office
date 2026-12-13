@@ -32,6 +32,7 @@
     <script type="module" src="./ledger-reconciliation-findings-log-workspace.js"></script>
     <script type="module" src="./ledger-correction-proposals-workspace.js"></script>
     <script type="module" src="./ledger-import-templates-workspace.js"></script>
+    <script type="module" src="./ledger-import-workspace.js"></script>
     <script type="module" src="./ledger-pending-review-workspace.js"></script>
     <script type="module" src="./investment-corporate-actions-workspace.js"></script>
     <script type="module" src="./ledger-reconciliation-history-workspace.js"></script>
@@ -95,6 +96,7 @@
                 <a class="nav-item" href="#ledger-reconciliation-findings-log"><span class="nav-icon">≣</span> Reconciliation findings log</a>
                 <a class="nav-item" href="#ledger-correction-proposals"><span class="nav-icon">✎</span> Correction proposals</a>
                 <a class="nav-item" href="#ledger-import-templates"><span class="nav-icon">▤</span> Import templates</a>
+                <a class="nav-item" href="#ledger-import"><span class="nav-icon">⇧</span> Ledger import</a>
                 <a class="nav-item" href="#ledger-pending-review"><span class="nav-icon">◷</span> Pending review</a>
                 <a class="nav-item" href="#investment-corporate-actions"><span class="nav-icon">✂</span> Corporate actions</a>
                 <a class="nav-item" href="#investment-portfolio-snapshot"><span class="nav-icon">▦</span> Portfolio snapshot</a>
@@ -1402,6 +1404,51 @@
                     <div class="table-wrap"><table><thead><tr><th>Template</th><th>Name</th><th>Provider</th><th>Mapping</th><th>Created</th><th>Updated</th><th>Review</th></tr></thead><tbody id="ledger-import-templates-rows"></tbody></table></div>
                     <div class="button-row"><button class="button button-secondary button-small" id="ledger-import-templates-export-json" type="button" disabled>Download templates JSON</button>
                         <button class="button button-secondary button-small" id="ledger-import-templates-download-raw" type="button" disabled>Download stored text (as saved)</button></div>
+                </section>
+                <section class="ledger-import" id="ledger-import" aria-labelledby="ledger-import-heading">
+                    <div class="section-heading"><div><p class="eyebrow">INVESTMENT LEDGER · IMPORT</p><h3 id="ledger-import-heading">Ledger import</h3>
+                        <p class="form-note">Preview a ledger CSV, ledger JSON or broker statement file before anything is committed. The preview is saved as a restart-safe import session in SQLite: approve valid rows, commit only those, close the browser, and resume the remaining rows later without duplicating committed transactions. Invalid rows are never committed, duplicates are never silently accepted, and every commit produces an explicit outcome report covering every submitted row.</p></div></div>
+                    <div class="notice" id="ledger-import-demo-note"><span class="notice-icon">✳</span><div><strong>Private workspace only</strong><p>Ledger import sessions are household financial history. They are available only in the local private workspace.</p></div></div>
+                    <p class="validation-message" id="ledger-import-error" role="alert" hidden></p>
+                    <p class="form-note" id="ledger-import-status" role="status" aria-live="polite"></p>
+                    <p id="ledger-import-summary" class="form-note" aria-live="polite"></p>
+                    <form id="ledger-import-preview-form" class="panel-card">
+                        <h4>Preview an import file</h4>
+                        <label class="field-label" for="ledger-import-file">Select a ledger CSV, ledger JSON or statement CSV file<input id="ledger-import-file" type="file" accept=".csv,.json,.txt,text/csv,application/json"></label>
+                        <label class="field-label" for="ledger-import-format">Format<select id="ledger-import-format"><option value="csv">Ledger CSV (canonical)</option><option value="json">Ledger JSON</option><option value="statement-csv">Broker statement CSV (template mapping)</option></select></label>
+                        <label class="field-label" id="ledger-import-template-row" for="ledger-import-template" hidden>Import template<select id="ledger-import-template"></select></label>
+                        <label class="field-label" for="ledger-import-operator">Imported / reviewed by<input id="ledger-import-operator" type="text" placeholder="Your name, recorded on every commit"></label>
+                        <p class="form-note">The source filename is preserved as provenance. Previewing commits nothing; the session is stored so it can be resumed after a restart. Spreadsheet (.xlsx) files are not accepted here — export the statement as CSV first.</p>
+                        <div class="button-row"><button class="button button-primary" type="submit">Preview import</button></div>
+                    </form>
+                    <div id="ledger-import-detail" hidden>
+                        <h4>Import session</h4>
+                        <p id="ledger-import-detail-summary" class="form-note" aria-live="polite"></p>
+                        <div class="table-wrap"><table><thead><tr><th>Approve</th><th>Source row</th><th>State</th><th>Transaction</th><th>Reason</th><th>Transaction id</th></tr></thead><tbody id="ledger-import-rows"></tbody></table></div>
+                        <label class="field-label" id="ledger-import-allow-suspected-row" for="ledger-import-allow-suspected" hidden><input id="ledger-import-allow-suspected" type="checkbox"> Commit approved suspected duplicates after my review (recorded with my name)</label>
+                        <label class="field-label" for="ledger-import-reupload">Optional: re-upload the original file to verify it before resuming (checksum-bound; a changed file is refused)<input id="ledger-import-reupload" type="file" accept=".csv,.json,.txt,text/csv,application/json"></label>
+                        <div class="button-row">
+                            <button class="button button-secondary button-small" id="ledger-import-select-valid" type="button">Approve all valid rows</button>
+                            <button class="button button-primary" id="ledger-import-commit" type="button">Commit approved rows</button>
+                            <button class="button button-secondary" id="ledger-import-resume" type="button">Resume remaining rows</button>
+                        </div>
+                        <div id="ledger-import-correction" hidden>
+                            <h4>Correct rejected rows</h4>
+                            <p class="form-note">Edit the file content below and re-preview. Correction creates a new session; the original session and its outcome history are retained unchanged. Validation runs on the server — corrected rows are never trusted without revalidation.</p>
+                            <label class="field-label" for="ledger-import-correction-text">File content<textarea id="ledger-import-correction-text" rows="12" spellcheck="false"></textarea></label>
+                            <div class="button-row"><button class="button button-secondary" id="ledger-import-repreview" type="button">Re-preview corrected content</button></div>
+                        </div>
+                    </div>
+                    <div id="ledger-import-outcome" hidden>
+                        <h4>Outcome report</h4>
+                        <ul id="ledger-import-outcome-lines"></ul>
+                        <div class="table-wrap"><table><thead><tr><th>Source row</th><th>Outcome</th><th>Reason</th><th>Transaction id</th></tr></thead><tbody id="ledger-import-outcome-rows"></tbody></table></div>
+                    </div>
+                    <h4>Import history</h4>
+                    <p class="form-note">Every session is retained as history, including completed ones. Inspect a session to see its rows and outcomes, or to resume rows that remain eligible.</p>
+                    <p class="empty-state" id="ledger-import-history-empty" hidden>No ledger import sessions yet. Preview a file above to start one.</p>
+                    <div class="table-wrap"><table><thead><tr><th>Source file</th><th>Format</th><th>Status</th><th>Started</th><th>Updated</th><th>Rows</th><th>Committed</th><th>Rejected</th><th>Duplicates</th><th>Resumable</th><th>Inspect</th></tr></thead><tbody id="ledger-import-history-rows"></tbody></table></div>
+                    <div class="button-row"><button class="button button-secondary button-small" id="ledger-import-refresh" type="button">Refresh import sessions</button></div>
                 </section>
                 <section class="ledger-pending-review" id="ledger-pending-review" aria-labelledby="ledger-pending-review-heading">
                     <div class="section-heading"><div><p class="eyebrow">INVESTMENT LEDGER · REVIEW</p><h3 id="ledger-pending-review-heading">Pending review</h3>
