@@ -76,7 +76,7 @@ const PAISA_TOLERANCE = 1e-6;
  * @param {object} data.ledger - investment ledger collections.
  * @param {Array} [data.corporateActions] - resolved corporate-action
  *   projection inputs (valid split/dividend only, from
- *   `resolveStoredCorporateActionsForPortfolio`); they are applied by
+ *   `partitionStoredCorporateActionsForPortfolio`); they are applied by
  *   the same mirror the portfolio view uses, so the snapshot agrees
  *   with the canonical engine. A refused action fails the build
  *   closed instead of being applied. Defaults to none.
@@ -146,7 +146,7 @@ export function buildPortfolioSnapshotInput(data, taxonomy, models) {
         { instruments: ledger.investmentInstruments },
     );
     // Resolved corporate-action projection inputs (valid split/dividend
-    // only, from `resolveStoredCorporateActionsForPortfolio`); they are
+    // only, from `partitionStoredCorporateActionsForPortfolio`); they are
     // applied by the same mirror the portfolio view uses, so the
     // snapshot agrees with the canonical engine. A refused action fails
     // the build closed instead of being applied. Defaults to none.

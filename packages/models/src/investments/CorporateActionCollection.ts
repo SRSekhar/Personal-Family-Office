@@ -19,10 +19,16 @@
  *   paise); any other numeric field for any type is rejected.
  *   `rights` / `merger` / `spin-off` / `delisting` carry no numeric
  *   field and no policy may "apply" them — they fail closed
- *   (CORP-006). `bonus` is NOT a stored type in v1: it exists only
- *   in the ledger projection input and is unknown to backtesting, so
- *   no stored bonus record may be created until an owner decision
- *   adds the type.
+ *   (CORP-006). `symbol-change` (Mission 9, sequence 4) records the
+ *   previous and new trading symbols with the same evidence and
+ *   review discipline, but is likewise not applied: whether a symbol
+ *   change is identity continuity for holdings, valuations and
+ *   provider mappings is an owner decision, so a confirmed
+ *   symbol-change is surfaced as explicitly unapplied, never
+ *   silently renamed. `bonus` is NOT a stored type in v1: it exists
+ *   only in the ledger projection input and is unknown to
+ *   backtesting, so no stored bonus record may be created until an
+ *   owner decision adds the type.
  * - `validationStatus` is stored, not recomputed-only. `pending` is
  *   the initial state for an imported candidate; `valid` means the
  *   evidence set passed validation at confirmation time;
@@ -59,7 +65,8 @@ export type StoredCorporateActionType =
     | 'rights'
     | 'merger'
     | 'spin-off'
-    | 'delisting';
+    | 'delisting'
+    | 'symbol-change';
 
 export type CorporateActionValidationStatus =
     | 'pending'
@@ -108,6 +115,10 @@ export interface StoredCorporateAction {
     readonly factor?: number;
     /** Dividend only: evidenced dividend per share, in integer paise. */
     readonly amountPerShareMinorUnits?: number;
+    /** Symbol-change only: trading symbol before the change. */
+    readonly previousSymbol?: string;
+    /** Symbol-change only: trading symbol after the change; must differ from `previousSymbol`. */
+    readonly newSymbol?: string;
     readonly validationStatus: CorporateActionValidationStatus;
     readonly evidenceKind: CorporateActionEvidenceKind;
     /** Append-only audit history; first entry is always `created`. */
@@ -174,6 +185,7 @@ const STORED_TYPES: ReadonlySet<string> = new Set([
     'merger',
     'spin-off',
     'delisting',
+    'symbol-change',
 ]);
 
 /** Types that may be applied to ledger holdings in v1. The other stored types fail closed on application. */
@@ -218,6 +230,8 @@ const RECORD_KEYS = [
     'sourceEvidenceId',
     'factor',
     'amountPerShareMinorUnits',
+    'previousSymbol',
+    'newSymbol',
     'validationStatus',
     'evidenceKind',
     'history',
@@ -300,7 +314,57 @@ export function corporateActionFingerprint(record: StoredCorporateAction): strin
         record.sourceEvidenceId,
         record.factor ?? null,
         record.amountPerShareMinorUnits ?? null,
+        record.previousSymbol ?? null,
+        record.newSymbol ?? null,
     ]);
+}
+
+function rejectSymbolFields(
+    value: Record<string, unknown>,
+    type: StoredCorporateActionType,
+): void {
+    if (value['previousSymbol'] !== undefined || value['newSymbol'] !== undefined) {
+        throw new RangeError(
+            `Stored corporate action of type ${type} must not carry previousSymbol or newSymbol: symbol fields belong to symbol-change records only.`,
+        );
+    }
+}
+
+/**
+ * How one stored record stands with respect to application
+ * (Mission 9, sequence 4). `applicable` records are the only ones a
+ * projection may apply. A `valid` record of an unmodelled type is
+ * `unapplied-unmodelled`: it is real, reviewed evidence whose
+ * economics are not modelled, so projections must surface it as
+ * explicitly unapplied on the affected instrument — never throw the
+ * whole projection away, and never silently omit it. Anything not
+ * `valid` is `not-valid` and is never applied or surfaced as
+ * unapplied; the evidence-set validator reports it instead.
+ */
+export type CorporateActionApplicationState =
+    | 'applicable'
+    | 'unapplied-unmodelled'
+    | 'not-valid';
+
+export function corporateActionApplicationState(
+    record: StoredCorporateAction,
+): CorporateActionApplicationState {
+    if (record.validationStatus !== 'valid') {
+        return 'not-valid';
+    }
+    return APPLICABLE_CORPORATE_ACTION_TYPES.has(record.type)
+        ? 'applicable'
+        : 'unapplied-unmodelled';
+}
+
+/** Why a valid record of this type is not applied, in operator language. */
+export function unappliedCorporateActionReason(
+    type: StoredCorporateActionType,
+): string {
+    if (type === 'symbol-change') {
+        return 'a symbol change is recorded evidence only: identity continuity for holdings, valuations and provider mappings is an undecided owner decision, so nothing is renamed automatically';
+    }
+    return `the economics of a ${type} are not modelled, so no policy may apply it (CORP-006); the position is shown without this action until the owner decides how it is modelled`;
 }
 
 export function validateStoredCorporateAction(value: unknown): void {
@@ -323,7 +387,7 @@ export function validateStoredCorporateAction(value: unknown): void {
             );
         }
         throw new RangeError(
-            'Stored corporate action type must be one of split, dividend, rights, merger, spin-off, delisting.',
+            'Stored corporate action type must be one of split, dividend, rights, merger, spin-off, delisting, symbol-change.',
         );
     }
     const type = value['type'] as StoredCorporateActionType;
@@ -357,6 +421,7 @@ export function validateStoredCorporateAction(value: unknown): void {
                 'Stored corporate action of type split must not carry amountPerShareMinorUnits.',
             );
         }
+        rejectSymbolFields(value, type);
     } else if (type === 'dividend') {
         if (
             typeof value['amountPerShareMinorUnits'] !== 'number'
@@ -372,6 +437,26 @@ export function validateStoredCorporateAction(value: unknown): void {
                 'Stored corporate action of type dividend must not carry factor.',
             );
         }
+        rejectSymbolFields(value, type);
+    } else if (type === 'symbol-change') {
+        if (
+            value['factor'] !== undefined
+            || value['amountPerShareMinorUnits'] !== undefined
+        ) {
+            throw new RangeError(
+                'Stored corporate action of type symbol-change must not carry a numeric field: a symbol change has no modelled economics, so no factor or amount may be supplied.',
+            );
+        }
+        requireNonEmptyString(
+            value['previousSymbol'],
+            'Stored corporate action previousSymbol',
+        );
+        requireNonEmptyString(value['newSymbol'], 'Stored corporate action newSymbol');
+        if (value['previousSymbol'] === value['newSymbol']) {
+            throw new RangeError(
+                'Stored corporate action of type symbol-change requires newSymbol to differ from previousSymbol.',
+            );
+        }
     } else if (
         value['factor'] !== undefined
         || value['amountPerShareMinorUnits'] !== undefined
@@ -379,6 +464,8 @@ export function validateStoredCorporateAction(value: unknown): void {
         throw new RangeError(
             `Stored corporate action of type ${type} must not carry a numeric field: its economics are not modelled, so no factor or amount may be supplied.`,
         );
+    } else {
+        rejectSymbolFields(value, type);
     }
     if (
         typeof value['validationStatus'] !== 'string'
@@ -515,6 +602,10 @@ export function createStoredCorporateAction(input: {
     readonly sourceEvidenceId: string;
     readonly factor?: number;
     readonly amountPerShareMinorUnits?: number;
+    /** Symbol-change only: trading symbol before the change. */
+    readonly previousSymbol?: string;
+    /** Symbol-change only: trading symbol after the change. */
+    readonly newSymbol?: string;
     /** Person or process creating the record; recorded in history. */
     readonly by: string;
 }): StoredCorporateAction {
@@ -546,6 +637,10 @@ export function createStoredCorporateAction(input: {
         ...(input.amountPerShareMinorUnits === undefined
             ? {}
             : { amountPerShareMinorUnits: input.amountPerShareMinorUnits }),
+        ...(input.previousSymbol === undefined
+            ? {}
+            : { previousSymbol: input.previousSymbol }),
+        ...(input.newSymbol === undefined ? {} : { newSymbol: input.newSymbol }),
         validationStatus: 'pending',
         evidenceKind: deriveEvidenceKind(input.sourceKind, input.sourceEvidenceId),
         history: [

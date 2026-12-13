@@ -1,5 +1,5 @@
 import { analyzeInvestmentPortfolio } from './investment-portfolio.js';
-import { readStoredCorporateActions, resolveStoredCorporateActionsForPortfolio } from './investment-corporate-actions.js';
+import { partitionedCorporateActions } from './investment-corporate-actions.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 const CURRENCIES = new Set(['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'JPY', 'AUD', 'CAD', 'CHF']);
 const TRANSACTION_TYPES = new Set(['Purchase', 'Sale', 'Dividend', 'Interest', 'Fee', 'Tax']);
@@ -166,7 +166,7 @@ function transactionCandidates(row, statement, transactions, recordedAtCutoff) {
 
 /** Reconcile one evidence document without changing, creating or deleting ledger transactions. */
 export function reconcileInvestmentStatement({ statement, investmentAccounts, investmentInstruments, investmentTransactions,
-    investmentValuations, corporateActions, recordedAtCutoff = new Date().toISOString() }) {
+    investmentValuations, corporateActions, unappliedCorporateActions, recordedAtCutoff = new Date().toISOString() }) {
     timestamp(recordedAtCutoff, 'Reconciliation recorded-at cutoff');
     const ledger = validateInvestmentLedgerCollections({ investmentAccounts, investmentInstruments, investmentTransactions, investmentValuations });
     const validated = validateInvestmentStatementEvidence({
@@ -237,10 +237,17 @@ export function reconcileInvestmentStatement({ statement, investmentAccounts, in
                 duplicates: rows.filter((item) => item.status === 'duplicate-statement').length } };
     }
 
+    // Holdings projection resolves stored evidence through the
+    // shared partition unless the caller supplied both halves:
+    // valid unmodelled actions flag the affected positions instead
+    // of bricking reconciliation (Mission 9, sequence 4).
+    const partitioned = corporateActions === undefined
+        ? partitionedCorporateActions(new Date(validated.statementAsOf))
+        : { corporateActions, unappliedCorporateActions: unappliedCorporateActions ?? [] };
     const positions = analyzeInvestmentPortfolio({
         accounts: ledger.investmentAccounts, instruments: ledger.investmentInstruments, transactions: ledger.investmentTransactions,
         valuations: ledger.investmentValuations, asOfDate: new Date(validated.statementAsOf), recordedAtCutoff: new Date(recordedAtCutoff),
-        corporateActions: corporateActions ?? resolveStoredCorporateActionsForPortfolio(readStoredCorporateActions(), new Date(validated.statementAsOf))
+        ...partitioned
     }).filter((item) => item.accountId === validated.accountId && item.quantity > EPSILON);
     const positionByInstrument = new Map(positions.map((item) => [item.instrumentId, item]));
     const rows = [];

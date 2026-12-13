@@ -10,7 +10,9 @@ import {
     APPLICABLE_CORPORATE_ACTION_TYPES,
     InvestmentTransactionType,
     Money,
+    corporateActionApplicationState,
     resolveCorporateActionEvents,
+    unappliedCorporateActionReason,
 } from '@pfo/models';
 
 export type InvestmentValuationSourceType = 'manual' | 'provider';
@@ -32,7 +34,66 @@ export interface InvestmentLedgerAnalysisInput {
     readonly asOfDate: Date;
     /** Splits and bonuses applied to open lots, in timeline order. */
     readonly corporateActions?: readonly InvestmentCorporateAction[];
+    /**
+     * Valid stored evidence whose economics are not modelled
+     * (rights, merger, spin-off, delisting, symbol-change), from
+     * `partitionStoredCorporateActionsForAnalysis`. Never applied;
+     * flagged on every position in the affected instrument so the
+     * omission is explicit, never silent (Mission 9, sequence 4).
+     */
+    readonly unappliedCorporateActions?: readonly UnappliedCorporateAction[];
 }
+
+/**
+ * One valid corporate action that a projection deliberately did not
+ * apply because its economics are not modelled. Carried on the
+ * affected positions with the reason, so a reader can see exactly
+ * what the numbers do not include.
+ */
+export interface UnappliedCorporateAction {
+    readonly eventId: string;
+    readonly evidenceId: string;
+    readonly instrumentId: string;
+    readonly type: StoredCorporateAction['type'];
+    /** ISO effective date of the action. */
+    readonly effectiveAt: string;
+    /** Why it was not applied, in operator language. */
+    readonly reason: string;
+    /** Symbol-change only: symbols before/after, for display. */
+    readonly previousSymbol?: string;
+    readonly newSymbol?: string;
+}
+
+/**
+ * A dividend credited by a corporate action and a ledger `Dividend`
+ * transaction that plausibly record the same payment: same account
+ * and instrument, exactly equal whole-paise amounts, and the ledger
+ * transaction dated within the documented window around the
+ * action's effective date. This is a warning only — neither record
+ * is removed or adjusted; the owner resolves which one stands.
+ */
+export interface PossibleDividendDoubleCount {
+    readonly eventId: string;
+    readonly evidenceId?: string;
+    readonly transactionId: string;
+    /** The equal amount both records carry, in integer paise. */
+    readonly amountPaise: number;
+    /** ISO effective date of the dividend corporate action. */
+    readonly corporateActionDate: string;
+    /** ISO date of the ledger Dividend transaction. */
+    readonly transactionDate: string;
+}
+
+/**
+ * Ledger-dividend dates that plausibly belong to a dividend
+ * corporate action: the action's `effectiveAt` is typically the
+ * ex-date while the ledger transaction records the payment/credit
+ * date, which follows days to weeks later. The window is generous
+ * but bounded, and exact paise equality is required, so distinct
+ * payments of different amounts never warn.
+ */
+const DIVIDEND_DOUBLE_COUNT_WINDOW_BEFORE_MS = 7 * 24 * 60 * 60 * 1000;
+const DIVIDEND_DOUBLE_COUNT_WINDOW_AFTER_MS = 45 * 24 * 60 * 60 * 1000;
 
 /**
  * A corporate action that changes the quantity of a held instrument,
@@ -101,6 +162,10 @@ export interface InvestmentLedgerPosition {
     readonly valuationAsOf: string | null;
     readonly valuationSource: string | null;
     readonly valuationSourceType: InvestmentValuationSourceType | null;
+    /** Valid unmodelled actions on this instrument, explicitly not applied. */
+    readonly unappliedCorporateActions: readonly UnappliedCorporateAction[];
+    /** Dividend credits that may duplicate a ledger Dividend transaction. */
+    readonly possibleDividendDoubleCounts: readonly PossibleDividendDoubleCount[];
 }
 
 interface CostLot {
@@ -117,6 +182,19 @@ interface MutablePosition {
     interestIncome: number;
     fees: number;
     taxes: number;
+    /** Dividend credits applied by corporate actions, for the double-count guard. */
+    readonly dividendCredits: Array<{
+        readonly eventId: string;
+        readonly evidenceId?: string;
+        readonly dateMs: number;
+        readonly creditPaise: number;
+    }>;
+    /** Ledger Dividend transactions, for the double-count guard. */
+    readonly ledgerDividends: Array<{
+        readonly transactionId: string;
+        readonly dateMs: number;
+        readonly amountPaise: number | null;
+    }>;
 }
 
 const QUANTITY_TOLERANCE = 1e-10;
@@ -137,7 +215,8 @@ export function analyzeInvestmentLedger({
     transactions,
     valuations,
     asOfDate,
-    corporateActions = []
+    corporateActions = [],
+    unappliedCorporateActions = []
 }: InvestmentLedgerAnalysisInput): InvestmentLedgerPosition[] {
     if (!(asOfDate instanceof Date) || !Number.isFinite(asOfDate.getTime())) {
         throw new RangeError('Investment ledger analysis requires a valid as-of date.');
@@ -218,6 +297,27 @@ export function analyzeInvestmentLedger({
         seenCorporateActions.add(duplicateKey);
     }
 
+    for (const [index, unapplied] of unappliedCorporateActions.entries()) {
+        // Runtime guard for untrusted (plain-JS) callers: the static
+        // type promises these fields, the projection must not trust it.
+        if (typeof unapplied.eventId !== 'string' || unapplied.eventId.trim().length === 0
+            || typeof unapplied.evidenceId !== 'string' || unapplied.evidenceId.trim().length === 0
+            || typeof unapplied.instrumentId !== 'string' || unapplied.instrumentId.trim().length === 0
+            || typeof unapplied.type !== 'string' || unapplied.type.trim().length === 0
+            || typeof unapplied.reason !== 'string' || unapplied.reason.trim().length === 0
+            || typeof unapplied.effectiveAt !== 'string'
+            || !Number.isFinite(Date.parse(unapplied.effectiveAt))) {
+            throw new RangeError(
+                `Unapplied corporate action ${String(index)} must carry eventId, evidenceId, instrumentId, type, a valid effectiveAt and a reason.`,
+            );
+        }
+        if (APPLICABLE_CORPORATE_ACTION_TYPES.has(unapplied.type)) {
+            throw new RangeError(
+                `Unapplied corporate action ${String(index)} has applicable type "${unapplied.type}": an applicable action must be applied or refused, never parked as unapplied.`,
+            );
+        }
+    }
+
     type LedgerEvent =
         | { readonly kind: 'transaction'; readonly date: Date; readonly recordedAt: Date; readonly order: number; readonly index: number; readonly transaction: InvestmentTransaction }
         | { readonly kind: 'action'; readonly date: Date; readonly recordedAt: Date; readonly order: number; readonly index: number; readonly action: InvestmentCorporateAction };
@@ -284,7 +384,9 @@ export function analyzeInvestmentLedger({
                 dividendIncome: 0,
                 interestIncome: 0,
                 fees: 0,
-                taxes: 0
+                taxes: 0,
+                dividendCredits: [],
+                ledgerDividends: []
             };
             positions.set(key, position);
         }
@@ -303,9 +405,18 @@ export function analyzeInvestmentLedger({
                 position.realizedGain += (salePrice * quantity) - cost;
                 break;
             }
-            case InvestmentTransactionType.Dividend:
+            case InvestmentTransactionType.Dividend: {
                 position.dividendIncome += transaction.cashAmount.amount;
+                const amountPaise = transaction.cashAmount.amount * 100;
+                position.ledgerDividends.push({
+                    transactionId: transaction.id.toString(),
+                    dateMs: transaction.date.getTime(),
+                    amountPaise: Math.abs(amountPaise - Math.round(amountPaise)) <= MINOR_UNIT_TOLERANCE_PAISE
+                        ? Math.round(amountPaise)
+                        : null,
+                });
                 break;
+            }
             case InvestmentTransactionType.Interest:
                 position.interestIncome += transaction.cashAmount.amount;
                 break;
@@ -324,7 +435,13 @@ export function analyzeInvestmentLedger({
 
     const latestValuation = selectLatestValuations(valuations, instrumentById, asOfDate);
     return [...positions.values()]
-        .map((position) => toPositionResult(position, latestValuation.get(position.instrument.id.toString())))
+        .map((position) => toPositionResult(
+            position,
+            latestValuation.get(position.instrument.id.toString()),
+            unappliedCorporateActions.filter(
+                (unapplied) => unapplied.instrumentId === position.instrument.id.toString(),
+            ),
+        ))
         .sort((left, right) =>
             left.instrumentName.localeCompare(right.instrumentName)
             || left.accountId.localeCompare(right.accountId)
@@ -446,9 +563,23 @@ function applyCorporateAction(
         // Phase 2: credit each position in whole paise.
         for (const { position, creditPaise } of credits) {
             position.dividendIncome += creditPaise / 100;
+            position.dividendCredits.push({
+                eventId: action.eventId ?? '',
+                ...(action.evidenceId === undefined ? {} : { evidenceId: action.evidenceId }),
+                dateMs: action.date.getTime(),
+                creditPaise,
+            });
         }
         return;
     }
+    // Bonus: zero-cost lot for the additional quantity. The
+    // additional quantity must be a whole number of shares (checked
+    // for every affected position before any lot is added): a
+    // fractional entitlement is refused with its residual, exactly
+    // like a split — fractional settlement is an open owner
+    // decision, never rounded away.
+    const bonusRefusals: string[] = [];
+    const bonusLots: Array<{ position: MutablePosition; quantity: number }> = [];
     for (const position of positions.values()) {
         if (position.instrument.id.toString() !== action.instrumentId) {
             continue;
@@ -457,7 +588,24 @@ function applyCorporateAction(
         if (openQuantity <= QUANTITY_TOLERANCE) {
             continue;
         }
-        position.lots.push({ remainingQuantity: openQuantity * (action.ratio as number), unitCost: 0 });
+        const additionalQuantity = openQuantity * (action.ratio as number);
+        const quantityResidual = additionalQuantity - Math.round(additionalQuantity);
+        if (Math.abs(quantityResidual) > 1e-6) {
+            bonusRefusals.push(
+                `bonus quantity ${String(additionalQuantity)} shares leaves a residual of ${String(quantityResidual)} shares`,
+            );
+        } else {
+            bonusLots.push({ position, quantity: Math.round(additionalQuantity) });
+        }
+    }
+    if (bonusRefusals.length > 0) {
+        throw new RangeError(
+            `Corporate action ${label} cannot be applied: ${bonusRefusals.join('; ')}. `
+            + 'The action is refused rather than rounding a fractional bonus entitlement.',
+        );
+    }
+    for (const { position, quantity } of bonusLots) {
+        position.lots.push({ remainingQuantity: quantity, unitCost: 0 });
     }
 }
 
@@ -512,9 +660,41 @@ function selectLatestValuations(
     return selected;
 }
 
+function possibleDividendDoubleCounts(
+    position: MutablePosition,
+): PossibleDividendDoubleCount[] {
+    const warnings: PossibleDividendDoubleCount[] = [];
+    for (const credit of position.dividendCredits) {
+        if (credit.eventId === '') {
+            continue;
+        }
+        for (const ledgerDividend of position.ledgerDividends) {
+            if (ledgerDividend.amountPaise === null
+                || ledgerDividend.amountPaise !== credit.creditPaise) {
+                continue;
+            }
+            const deltaMs = ledgerDividend.dateMs - credit.dateMs;
+            if (deltaMs < -DIVIDEND_DOUBLE_COUNT_WINDOW_BEFORE_MS
+                || deltaMs > DIVIDEND_DOUBLE_COUNT_WINDOW_AFTER_MS) {
+                continue;
+            }
+            warnings.push({
+                eventId: credit.eventId,
+                ...(credit.evidenceId === undefined ? {} : { evidenceId: credit.evidenceId }),
+                transactionId: ledgerDividend.transactionId,
+                amountPaise: credit.creditPaise,
+                corporateActionDate: new Date(credit.dateMs).toISOString(),
+                transactionDate: new Date(ledgerDividend.dateMs).toISOString(),
+            });
+        }
+    }
+    return warnings;
+}
+
 function toPositionResult(
     position: MutablePosition,
-    valuation: InvestmentValuationObservation | undefined
+    valuation: InvestmentValuationObservation | undefined,
+    unappliedCorporateActions: readonly UnappliedCorporateAction[]
 ): InvestmentLedgerPosition {
     const quantity = position.lots.reduce((total, lot) => total + lot.remainingQuantity, 0);
     const costBasisAmount = position.lots.reduce(
@@ -547,7 +727,9 @@ function toPositionResult(
             : new Money(marketValueAmount - costBasisAmount, currency),
         valuationAsOf: valuation?.asOf.toISOString() ?? null,
         valuationSource: valuation?.sourceName ?? null,
-        valuationSourceType: valuation?.sourceType ?? null
+        valuationSourceType: valuation?.sourceType ?? null,
+        unappliedCorporateActions,
+        possibleDividendDoubleCounts: possibleDividendDoubleCounts(position)
     };
 }
 
@@ -649,32 +831,65 @@ export function storedCorporateActionToLedgerAction(
 }
 
 /**
- * Resolve stored corporate-action evidence to the projection inputs
- * for an analysis at `asOfDate`: one current version per event
- * (latest `recordedAt` at or before the as-of date wins, then the
- * latest `availableAt`), restricted to `valid` records of an
- * applicable type, in timeline order. An ambiguous correction
- * throws fail-closed (see `resolveCorporateActionEvents`); records
- * that are pending, ambiguous or invalid are never applied and are
- * reported separately by the evidence-set validator — they are
- * excluded here, not silently skipped.
+ * Resolve stored corporate-action evidence for an analysis at
+ * `asOfDate`, partitioned by application state (Mission 9,
+ * sequence 4): one current version per event (latest `recordedAt`
+ * at or before the as-of date wins, then the latest
+ * `availableAt`); `valid` split/dividend records become projection
+ * `actions` in timeline order; `valid` records of an unmodelled
+ * type (rights, merger, spin-off, delisting, symbol-change) become
+ * `unapplied` entries the caller must surface on the affected
+ * positions — confirming one no longer bricks the whole
+ * projection, and it is never silently omitted either. Records
+ * that are pending, ambiguous or invalid are in neither list; the
+ * evidence-set validator reports them. An ambiguous correction
+ * still throws fail-closed (see `resolveCorporateActionEvents`).
  */
-export function resolveStoredCorporateActionsForAnalysis(
+export function partitionStoredCorporateActionsForAnalysis(
     records: readonly StoredCorporateAction[],
     asOfDate: Date,
-): InvestmentCorporateAction[] {
+): {
+    readonly actions: InvestmentCorporateAction[];
+    readonly unapplied: UnappliedCorporateAction[];
+} {
     if (!(asOfDate instanceof Date) || !Number.isFinite(asOfDate.getTime())) {
         throw new RangeError('Corporate-action resolution requires a valid as-of date.');
     }
     const resolved = resolveCorporateActionEvents(records, {
         asOf: asOfDate.toISOString(),
     });
-    return [...resolved.values()]
-        .filter((record) => record.validationStatus === 'valid')
-        .map((record) => storedCorporateActionToLedgerAction(record))
-        .sort(
-            (left, right) =>
-                left.date.getTime() - right.date.getTime()
-                || left.recordedAt.getTime() - right.recordedAt.getTime(),
-        );
+    const actions: InvestmentCorporateAction[] = [];
+    const unapplied: UnappliedCorporateAction[] = [];
+    for (const record of resolved.values()) {
+        const state = corporateActionApplicationState(record);
+        if (state === 'applicable') {
+            actions.push(storedCorporateActionToLedgerAction(record));
+        } else if (state === 'unapplied-unmodelled') {
+            unapplied.push({
+                eventId: record.eventId,
+                evidenceId: record.id,
+                instrumentId: record.instrumentId,
+                type: record.type,
+                effectiveAt: record.effectiveAt,
+                reason: unappliedCorporateActionReason(record.type),
+                ...(record.previousSymbol === undefined
+                    ? {}
+                    : { previousSymbol: record.previousSymbol }),
+                ...(record.newSymbol === undefined
+                    ? {}
+                    : { newSymbol: record.newSymbol }),
+            });
+        }
+    }
+    actions.sort(
+        (left, right) =>
+            left.date.getTime() - right.date.getTime()
+            || left.recordedAt.getTime() - right.recordedAt.getTime(),
+    );
+    unapplied.sort(
+        (left, right) =>
+            left.effectiveAt.localeCompare(right.effectiveAt)
+            || left.eventId.localeCompare(right.eventId),
+    );
+    return { actions, unapplied };
 }

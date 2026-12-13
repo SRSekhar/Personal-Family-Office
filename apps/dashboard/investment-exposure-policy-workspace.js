@@ -1,5 +1,5 @@
 import { analyzeInvestmentPortfolio } from './investment-portfolio.js';
-import { readStoredCorporateActions, resolveStoredCorporateActionsForPortfolio } from './investment-corporate-actions.js';
+import { dividendDoubleCountWarnings, partitionedCorporateActions, unappliedCorporateActionWarnings } from './investment-corporate-actions.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { analyzeInvestmentExposurePositions, validateInvestmentExposureClassifications } from './investment-exposure.js';
 import {
@@ -206,7 +206,7 @@ function renderEvaluation(ledger, classifications, policies) {
             accounts: ledger.investmentAccounts, instruments: ledger.investmentInstruments,
             transactions: ledger.investmentTransactions, valuations: ledger.investmentValuations,
             asOfDate, recordedAtCutoff,
-            corporateActions: resolveStoredCorporateActionsForPortfolio(readStoredCorporateActions(), asOfDate)
+            ...partitionedCorporateActions(asOfDate)
         });
         const exposure = analyzeInvestmentExposurePositions({
             positions, instruments: ledger.investmentInstruments, accounts: ledger.investmentAccounts,
@@ -226,6 +226,10 @@ function renderEvaluation(ledger, classifications, policies) {
             ? result.breachCount + ' of ' + result.evaluatedRuleCount + ' user-defined exposure limits are breached.'
             : 'All ' + result.evaluatedRuleCount + ' user-defined exposure limits are within their configured boundaries.';
         output.append(summary);
+        for (const line of [...unappliedCorporateActionWarnings(positions), ...dividendDoubleCountWarnings(positions)]) {
+            const warning = document.createElement('p'); warning.className = 'investment-reconciliation-warning';
+            warning.textContent = line; output.append(warning);
+        }
         if (!['breach', 'withinLimits'].includes(result.status)) return;
         const groupNames = new Map(groupsFor(classifications, ledger.investmentInstruments, policy.dimensionId, policy.currency)
             .map((item) => [item.id, item.name]));

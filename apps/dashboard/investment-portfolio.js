@@ -1,7 +1,12 @@
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { reconcileInvestmentCashAccount, validateInvestmentCashCollections } from './investment-cash-ledger.js';
 import { renderInvestmentPortfolioReportHtml, investmentPortfolioReportToCsv } from './investment-portfolio-report.js';
-import { readStoredCorporateActions, resolveStoredCorporateActionsForPortfolio } from './investment-corporate-actions.js';
+import {
+    dividendDoubleCountWarnings,
+    partitionStoredCorporateActionsForPortfolio,
+    readStoredCorporateActions,
+    unappliedCorporateActionWarnings,
+} from './investment-corporate-actions.js';
 
 const EPSILON = 1e-10;
 // Mission 9 S5: the representability tolerance shared with the
@@ -132,15 +137,77 @@ function applyCorporateAction(action, positions) {
         // Phase 2: credit each position in whole paise.
         for (const { position, creditPaise } of credits) {
             position.dividendIncome += creditPaise / 100;
+            position.dividendCredits.push({
+                eventId: action.eventId ?? '',
+                ...(action.evidenceId === undefined ? {} : { evidenceId: action.evidenceId }),
+                dateMs: validTime(action.date, 'Corporate action date'),
+                creditPaise,
+            });
         }
         return;
     }
+    // Bonus: zero-cost lot for the additional quantity, which must
+    // be a whole number of shares (checked for every affected
+    // position before any lot is added). A fractional entitlement
+    // is refused with its residual, exactly like a split —
+    // fractional settlement is an open owner decision.
+    const bonusRefusals = [];
+    const bonusLots = [];
     for (const p of positions.values()) {
         if (p.instrumentId !== action.instrumentId) continue;
         const openQuantity = p.lots.reduce((sum, lot) => sum + lot.quantity, 0);
         if (openQuantity <= EPSILON) continue;
-        p.lots.push({ quantity: openQuantity * action.ratio, unitCost: 0 });
+        const additionalQuantity = openQuantity * action.ratio;
+        const quantityResidual = additionalQuantity - Math.round(additionalQuantity);
+        if (Math.abs(quantityResidual) > 1e-6) {
+            bonusRefusals.push(
+                `bonus quantity ${String(additionalQuantity)} shares leaves a residual of ${String(quantityResidual)} shares`,
+            );
+        } else {
+            bonusLots.push({ position: p, quantity: Math.round(additionalQuantity) });
+        }
     }
+    if (bonusRefusals.length > 0) {
+        throw new RangeError(
+            `Corporate action ${label} cannot be applied: ${bonusRefusals.join('; ')}. `
+            + 'The action is refused rather than rounding a fractional bonus entitlement.',
+        );
+    }
+    for (const { position, quantity } of bonusLots) {
+        position.lots.push({ quantity, unitCost: 0 });
+    }
+}
+
+/**
+ * Dividend double-count guard (Mission 9, sequence 4), mirroring
+ * `analyzeInvestmentLedger`: a corporate-action dividend credit
+ * and a ledger Dividend transaction in the same position with
+ * exactly equal whole-paise amounts, the transaction dated within
+ * 7 days before to 45 days after the action's effective date
+ * (ex-date vs payment/credit date), plausibly record the same
+ * payment. Warning only — neither record is removed.
+ */
+function possibleDividendDoubleCounts(position) {
+    const warnings = [];
+    for (const credit of position.dividendCredits) {
+        if (credit.eventId === '') continue;
+        for (const ledgerDividend of position.ledgerDividends) {
+            if (ledgerDividend.amountPaise === null
+                || ledgerDividend.amountPaise !== credit.creditPaise) continue;
+            const deltaMs = ledgerDividend.dateMs - credit.dateMs;
+            if (deltaMs < -7 * 24 * 60 * 60 * 1000
+                || deltaMs > 45 * 24 * 60 * 60 * 1000) continue;
+            warnings.push({
+                eventId: credit.eventId,
+                ...(credit.evidenceId === undefined ? {} : { evidenceId: credit.evidenceId }),
+                transactionId: ledgerDividend.transactionId,
+                amountPaise: credit.creditPaise,
+                corporateActionDate: new Date(credit.dateMs).toISOString(),
+                transactionDate: new Date(ledgerDividend.dateMs).toISOString(),
+            });
+        }
+    }
+    return warnings;
 }
 
 /** Deterministic FIFO projection from immutable schema-v5 ledger events. No FX or market-data lookup.
@@ -158,18 +225,39 @@ function applyCorporateAction(action, positions) {
  * name the action and expose the residual, and nothing is rounded,
  * dropped or partially applied. An action dated after the as-of date,
  * or on a position with no open quantity, is a no-op and never creates
- * a position. Corporate-action evidence is applied through
- * `resolveStoredCorporateActionsForPortfolio` (investment-corporate-actions.js),
- * the dashboard mirror of the analytics resolver: only valid, applicable
- * records resolve, so a preview-refused action is never applied here.
+ * a position. Corporate-action evidence is resolved through
+ * `partitionStoredCorporateActionsForPortfolio` (investment-corporate-actions.js),
+ * the dashboard mirror of the analytics resolver: valid split/dividend
+ * records apply, and valid unmodelled records (rights, merger,
+ * spin-off, delisting, symbol-change) are passed as
+ * `unappliedCorporateActions` and flagged on the affected positions
+ * with the reason — never applied, never silently omitted, and
+ * confirming one no longer bricks the view (Mission 9, sequence 4).
+ * Positions also carry `possibleDividendDoubleCounts` warnings when
+ * a corporate-action dividend credit exactly matches a ledger
+ * Dividend transaction in amount and plausible date window.
  * This mirror is kept in lock-step with `analyzeInvestmentLedger` by
  * construction (same event order, same lot rules, same refusals) and pinned
  * by shared acceptance values in the analytics and dashboard test suites;
  * the dashboard cannot import the TypeScript packages, so the duplication
  * is deliberate — see the module note in `investment-ledger.js`. */
-export function analyzeInvestmentPortfolio({ accounts, instruments, transactions, valuations, asOfDate, recordedAtCutoff = asOfDate, corporateActions = [] }) {
+export function analyzeInvestmentPortfolio({ accounts, instruments, transactions, valuations, asOfDate, recordedAtCutoff = asOfDate, corporateActions = [], unappliedCorporateActions = [] }) {
     if (![accounts, instruments, transactions, valuations].every(Array.isArray)) throw new TypeError('All investment ledger collections must be arrays.');
     if (!Array.isArray(corporateActions)) throw new TypeError('Corporate actions must be an array.');
+    if (!Array.isArray(unappliedCorporateActions)) throw new TypeError('Unapplied corporate actions must be an array.');
+    for (const [index, unapplied] of unappliedCorporateActions.entries()) {
+        if (typeof unapplied?.eventId !== 'string' || !unapplied.eventId.trim()
+            || typeof unapplied?.evidenceId !== 'string' || !unapplied.evidenceId.trim()
+            || typeof unapplied?.instrumentId !== 'string' || !unapplied.instrumentId.trim()
+            || typeof unapplied?.type !== 'string' || !unapplied.type.trim()
+            || typeof unapplied?.reason !== 'string' || !unapplied.reason.trim()
+            || !Number.isFinite(Date.parse(unapplied?.effectiveAt))) {
+            throw new RangeError(`Unapplied corporate action ${String(index)} must carry eventId, evidenceId, instrumentId, type, a valid effectiveAt and a reason.`);
+        }
+        if (unapplied.type === 'split' || unapplied.type === 'dividend') {
+            throw new RangeError(`Unapplied corporate action ${String(index)} has applicable type "${unapplied.type}": an applicable action must be applied or refused, never parked as unapplied.`);
+        }
+    }
     if (!(asOfDate instanceof Date) || !Number.isFinite(asOfDate.getTime())) throw new RangeError('A valid portfolio as-of date is required.');
     if (!(recordedAtCutoff instanceof Date) || !Number.isFinite(recordedAtCutoff.getTime())) throw new RangeError('A valid portfolio recorded-at cutoff is required.');
     const accountMap = new Map(accounts.map((item) => [item.id, item]));
@@ -235,7 +323,8 @@ export function analyzeInvestmentPortfolio({ accounts, instruments, transactions
         let p = positions.get(key);
         if (!p) {
             p = { accountId: account.id, accountName: account.name, instrumentId: instrument.id, instrumentName: instrument.name,
-                currency: instrument.currency, lots: [], realizedGain: 0, dividendIncome: 0, interestIncome: 0, fees: 0, taxes: 0 };
+                currency: instrument.currency, lots: [], realizedGain: 0, dividendIncome: 0, interestIncome: 0, fees: 0, taxes: 0,
+                dividendCredits: [], ledgerDividends: [] };
             positions.set(key, p);
         }
         if (tradeTypes.has(tx.type)) {
@@ -262,7 +351,17 @@ export function analyzeInvestmentPortfolio({ accounts, instruments, transactions
             if (tx.quantity !== undefined || tx.unitPrice !== undefined) throw new RangeError('Non-trade investment transactions cannot contain quantity or unit price.');
             if ((tx.type === 'Dividend' || tx.type === 'Interest') && cash <= 0) throw new RangeError(tx.type + ' cash movement must be positive.');
             if ((tx.type === 'Fee' || tx.type === 'Tax') && cash >= 0) throw new RangeError(tx.type + ' cash movement must be negative.');
-            if (tx.type === 'Dividend') p.dividendIncome += cash;
+            if (tx.type === 'Dividend') {
+                p.dividendIncome += cash;
+                const amountPaise = cash * 100;
+                p.ledgerDividends.push({
+                    transactionId: tx.id,
+                    dateMs: effective,
+                    amountPaise: Math.abs(amountPaise - Math.round(amountPaise)) <= MINOR_UNIT_TOLERANCE_PAISE
+                        ? Math.round(amountPaise)
+                        : null,
+                });
+            }
             if (tx.type === 'Interest') p.interestIncome += cash;
             if (tx.type === 'Fee') p.fees -= cash;
             if (tx.type === 'Tax') p.taxes -= cash;
@@ -293,7 +392,9 @@ export function analyzeInvestmentPortfolio({ accounts, instruments, transactions
             dividendIncome: p.dividendIncome, interestIncome: p.interestIncome, fees: p.fees, taxes: p.taxes,
             marketPrice: valuation?.price ?? null, marketValue, unrealizedGain,
             netGain: unrealizedGain === null ? null : p.realizedGain + unrealizedGain + p.dividendIncome + p.interestIncome - p.fees - p.taxes,
-            valuationAsOf: valuation?.asOf ?? null, valuationSource: valuation?.sourceName ?? null, valuationSourceType: valuation?.sourceType ?? null };
+            valuationAsOf: valuation?.asOf ?? null, valuationSource: valuation?.sourceName ?? null, valuationSourceType: valuation?.sourceType ?? null,
+            unappliedCorporateActions: unappliedCorporateActions.filter((unapplied) => unapplied.instrumentId === p.instrumentId),
+            possibleDividendDoubleCounts: possibleDividendDoubleCounts(p) };
     }).sort((a, b) => a.instrumentName.localeCompare(b.instrumentName) || a.accountName.localeCompare(b.accountName));
 }
 
@@ -329,15 +430,17 @@ function renderPortfolio(performanceCalculator) {
         const [year, month, day] = date.split('-').map(Number), asOfDate = new Date(Date.UTC(year, month - 1, day, 23, 59, 59, 999));
         if (asOfDate.getUTCFullYear() !== year || asOfDate.getUTCMonth() !== month - 1 || asOfDate.getUTCDate() !== day) throw new Error('Select a valid calendar date.');
         const ledger = readLedger();
-        // Stored corporate-action evidence applies to this view through
-        // the shared resolver: only valid, applicable records resolve,
-        // so a preview-refused action is never applied here. A record
-        // that cannot be applied (ambiguous correction, unmodelled
-        // type) fails the whole view closed with the refusal, exactly
-        // as the canonical engine fails.
-        const corporateActions = resolveStoredCorporateActionsForPortfolio(readStoredCorporateActions(), asOfDate);
+        // Stored corporate-action evidence resolves through the
+        // shared partition: valid split/dividend records apply, and
+        // valid unmodelled records (rights, merger, spin-off,
+        // delisting, symbol-change) are flagged on the affected
+        // positions with the reason instead of bricking the view or
+        // being silently omitted (Mission 9, sequence 4). An
+        // ambiguous correction still fails the view closed.
+        const { actions: corporateActions, unapplied: unappliedCorporateActions } =
+            partitionStoredCorporateActionsForPortfolio(readStoredCorporateActions(), asOfDate);
         const positions = analyzeInvestmentPortfolio({ accounts: ledger.investmentAccounts, instruments: ledger.investmentInstruments,
-            transactions: ledger.investmentTransactions, valuations: ledger.investmentValuations, asOfDate, corporateActions });
+            transactions: ledger.investmentTransactions, valuations: ledger.investmentValuations, asOfDate, corporateActions, unappliedCorporateActions });
         let performanceResults = [];
         let performanceError = null;
         try {
@@ -415,6 +518,10 @@ function renderPortfolio(performanceCalculator) {
             rows.append(row);
             if (p.quantity > 0 && p.marketValue === null) { const warning = document.createElement('p'); warning.className = 'investment-reconciliation-warning';
                 warning.textContent = p.instrumentName + ' in ' + p.accountName + ' has an open quantity but no valuation on or before ' + date + '. Market value and unrealised P&L are unavailable.'; warnings.append(warning); }
+        }
+        for (const line of [...unappliedCorporateActionWarnings(positions), ...dividendDoubleCountWarnings(positions)]) {
+            const warning = document.createElement('p'); warning.className = 'investment-reconciliation-warning';
+            warning.textContent = line; warnings.append(warning);
         }
         if (!positions.length) { const row = document.createElement('tr'); addCell(row, 'No investment transactions are recorded on or before ' + date + '.'); rows.append(row); }
         if (!warnings.childElementCount) { const note = document.createElement('p'); note.className = 'form-note'; note.textContent = 'No missing-valuation or FIFO quantity exceptions were found for this as-of date.'; warnings.append(note); }

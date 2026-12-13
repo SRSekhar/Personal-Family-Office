@@ -9,13 +9,15 @@
  */
 
 export {};
-export { analyzeInvestmentLedger, resolveStoredCorporateActionsForAnalysis, storedCorporateActionToLedgerAction } from './InvestmentLedgerAnalysis.js';
+export { analyzeInvestmentLedger, partitionStoredCorporateActionsForAnalysis, storedCorporateActionToLedgerAction } from './InvestmentLedgerAnalysis.js';
 export type {
     InvestmentCorporateAction,
     InvestmentLedgerAnalysisInput,
     InvestmentLedgerPosition,
     InvestmentValuationObservation,
     InvestmentValuationSourceType,
+    PossibleDividendDoubleCount,
+    UnappliedCorporateAction,
 } from './InvestmentLedgerAnalysis.js';
 export { analyzePortfolio } from './PortfolioAnalysis.js';
 export type { PortfolioAnalysis, PortfolioAnalysisInput } from './PortfolioAnalysis.js';

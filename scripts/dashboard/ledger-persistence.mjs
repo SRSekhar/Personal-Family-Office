@@ -43,7 +43,7 @@
 import { createHash } from 'node:crypto';
 import { Identifier } from '../../packages/core/dist/index.js';
 import { reconcileInvestmentStatement } from '../../apps/dashboard/investment-statement-reconciliation.js';
-import { resolveStoredCorporateActionsForPortfolio } from '../../apps/dashboard/investment-corporate-actions.js';
+import { partitionStoredCorporateActionsForPortfolio } from '../../apps/dashboard/investment-corporate-actions.js';
 import { validateLedgerWorkspaceCollections } from '../../apps/dashboard/ledger-workspace-collections.js';
 import { extendLedgerCorrectionProposalLog } from '../../apps/dashboard/ledger-correction-proposals.js';
 
@@ -598,6 +598,8 @@ const CORPORATE_ACTION_BODY_KEYS = [
     'sourceEvidenceId',
     'factor',
     'amountPerShareMinorUnits',
+    'previousSymbol',
+    'newSymbol',
     'createdBy',
 ];
 const CORPORATE_ACTION_TRANSITIONS = {
@@ -658,6 +660,10 @@ export async function createCorporateAction(database, body, expectedUpdatedAt) {
         ...(body.amountPerShareMinorUnits === undefined
             ? {}
             : { amountPerShareMinorUnits: body.amountPerShareMinorUnits }),
+        ...(body.previousSymbol === undefined
+            ? {}
+            : { previousSymbol: body.previousSymbol }),
+        ...(body.newSymbol === undefined ? {} : { newSymbol: body.newSymbol }),
         by: requireNonEmptyString(body.createdBy, 'Corporate action createdBy'),
     });
     const next = models.appendStoredCorporateAction(
@@ -723,7 +729,11 @@ export async function transitionCorporateAction(
  * actions applied. The preview never writes and never rewrites a
  * transaction; a split or dividend that cannot be represented in
  * whole shares or whole paise is reported as a refusal with its
- * residual, not rounded. A stored record that cannot be loaded as a
+ * residual, not rounded. Valid evidence of an unmodelled type
+ * (rights, merger, spin-off, delisting, symbol-change) is returned
+ * in `unappliedActions` and flagged on the after positions with
+ * the reason — confirming one no longer refuses the whole preview
+ * (Mission 9, sequence 4). A stored record that cannot be loaded as a
  * ledger transaction fails the preview with a clear error and no
  * write, exactly like the commit path.
  */
@@ -748,15 +758,19 @@ export async function previewCorporateActions(database, asOfInput) {
     // per-record defects, so this is the collection-level gate.
     models.validateStoredCorporateActionCollection(records);
     let resolved;
+    let unappliedActions;
     let resolutionRefusal = null;
     try {
-        resolved = analytics.resolveStoredCorporateActionsForAnalysis(records, asOf);
+        const partitioned = analytics.partitionStoredCorporateActionsForAnalysis(records, asOf);
+        resolved = partitioned.actions;
+        unappliedActions = partitioned.unapplied;
     } catch (error) {
         // An ambiguous correction fails closed: the preview still
         // returns the set report and the before positions so the
         // review surface can show what is wrong, with no after state.
         resolutionRefusal = error instanceof Error ? error.message : String(error);
         resolved = [];
+        unappliedActions = [];
     }
     const accounts = payload.investmentAccounts.map((account) =>
         new models.InvestmentAccount(
@@ -808,6 +822,7 @@ export async function previewCorporateActions(database, asOfInput) {
             after = analytics.analyzeInvestmentLedger({
                 ...baseInput,
                 corporateActions: resolved,
+                unappliedCorporateActions: unappliedActions,
             });
         } catch (error) {
             refusal = error instanceof Error ? error.message : String(error);
@@ -828,6 +843,7 @@ export async function previewCorporateActions(database, asOfInput) {
             ...(action.eventId === undefined ? {} : { eventId: action.eventId }),
             ...(action.evidenceId === undefined ? {} : { evidenceId: action.evidenceId }),
         })),
+        unappliedActions,
         before: serializePositions(before),
         after: after === null ? null : serializePositions(after),
         refusal,
@@ -856,6 +872,8 @@ function serializePositions(positions) {
         openLotCount: position.openLotCount,
         valuationSourceType: position.valuationSourceType,
         valuationSource: position.valuationSource,
+        unappliedCorporateActions: position.unappliedCorporateActions,
+        possibleDividendDoubleCounts: position.possibleDividendDoubleCounts,
     }));
 }
 
@@ -1365,16 +1383,24 @@ export async function runStatementReconciliation(database, body, expectedUpdated
             investmentInstruments: payload.investmentInstruments,
             investmentTransactions: payload.investmentTransactions,
             investmentValuations: payload.investmentValuations,
-            // Corporate actions only affect holdings projections.
-            // Resolving them for a transactions statement would let
-            // an unmodelled-but-valid action (e.g. rights, CORP-006)
-            // brick reconciliation that never consumes it.
-            corporateActions: statement.kind === 'holdings'
-                ? resolveStoredCorporateActionsForPortfolio(
-                    payload.investmentCorporateActions ?? [],
-                    new Date(statement.statementAsOf),
-                )
-                : [],
+            // Corporate actions only affect holdings projections, so
+            // they are partitioned only for a holdings statement; a
+            // transactions statement never consumes them. Partitioning
+            // (Mission 9, sequence 4) returns unmodelled-but-valid
+            // actions as explicitly unapplied instead of throwing
+            // CORP-006, superseding the resolve-only path.
+            ...(statement.kind === 'holdings'
+                ? (() => {
+                    const partitioned = partitionStoredCorporateActionsForPortfolio(
+                        payload.investmentCorporateActions ?? [],
+                        new Date(statement.statementAsOf),
+                    );
+                    return {
+                        corporateActions: partitioned.actions,
+                        unappliedCorporateActions: partitioned.unapplied,
+                    };
+                })()
+                : { corporateActions: [], unappliedCorporateActions: [] }),
             recordedAtCutoff,
         });
     } catch (error) {

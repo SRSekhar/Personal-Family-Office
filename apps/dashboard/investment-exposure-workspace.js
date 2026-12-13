@@ -1,5 +1,5 @@
 import { analyzeInvestmentPortfolio } from './investment-portfolio.js';
-import { readStoredCorporateActions, resolveStoredCorporateActionsForPortfolio } from './investment-corporate-actions.js';
+import { dividendDoubleCountWarnings, partitionedCorporateActions, unappliedCorporateActionWarnings } from './investment-corporate-actions.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import {
     analyzeInvestmentExposurePositions,
@@ -138,7 +138,7 @@ function renderAnalysis(ledger, classifications) {
             accounts: ledger.investmentAccounts, instruments: ledger.investmentInstruments,
             transactions: ledger.investmentTransactions, valuations: ledger.investmentValuations,
             asOfDate, recordedAtCutoff,
-            corporateActions: resolveStoredCorporateActionsForPortfolio(readStoredCorporateActions(), asOfDate)
+            ...partitionedCorporateActions(asOfDate)
         });
         const result = analyzeInvestmentExposurePositions({
             positions, instruments: ledger.investmentInstruments, accounts: ledger.investmentAccounts,
@@ -152,6 +152,10 @@ function renderAnalysis(ledger, classifications) {
         else summary.textContent = 'Look-through exposure totals ' + money(result.totalValue, currency)
             + ' across ' + result.rows.length + ' groups. Group percentages reconcile to 100%.';
         output.append(summary);
+        for (const line of [...unappliedCorporateActionWarnings(positions), ...dividendDoubleCountWarnings(positions)]) {
+            const warning = document.createElement('p'); warning.className = 'investment-reconciliation-warning';
+            warning.textContent = line; output.append(warning);
+        }
         if (result.unclassifiedPositions?.length) {
             const list = document.createElement('ul');
             for (const item of result.unclassifiedPositions) {
