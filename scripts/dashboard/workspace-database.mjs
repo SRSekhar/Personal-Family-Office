@@ -75,6 +75,21 @@ function validateWorkspacePayload(payload) {
             ...(validated.ledgerReconciliationRuns === undefined
                 ? {}
                 : { ledgerReconciliationRuns: validated.ledgerReconciliationRuns }),
+            // Optional v16 collections (Mission 9 sequence 8): account
+            // connections, sync history and dashboard import history.
+            // Absence is preserved; presence is validated per record.
+            ...(validated.accountConnections === undefined
+                ? {}
+                : { accountConnections: validated.accountConnections }),
+            ...(validated.accountSyncHistory === undefined
+                ? {}
+                : { accountSyncHistory: validated.accountSyncHistory }),
+            ...(validated.dashboardImportHistory === undefined
+                ? {}
+                : { dashboardImportHistory: validated.dashboardImportHistory }),
+            ...(validated.excludedCollections === undefined
+                ? {}
+                : { excludedCollections: validated.excludedCollections }),
             ...(payload.allocationPoliciesMigratedFromV6 === true ? { allocationPoliciesMigratedFromV6: true } : {}),
             ...(payload.concentrationPoliciesMigratedFromV7 === true ? { concentrationPoliciesMigratedFromV7: true } : {}),
             ...(payload.exposureClassificationsMigratedFromV8 === true ? { exposureClassificationsMigratedFromV8: true } : {}),
@@ -786,6 +801,101 @@ function assertSupportedSchemaVersion(database) {
     if (version < 4) throw new Error(`The SQLite workspace uses schema version ${version}, which is older than this build supports (schema version 4 and later). The database was not modified.`);
 }
 
+/** Every array collection a complete schema-v16 workspace payload carries. */
+export const WORKSPACE_COLLECTION_KEYS = ['records', 'goals', 'cashFlowEntries', 'budgets', 'historicalSnapshots', 'investmentAccounts',
+    'investmentInstruments', 'investmentTransactions', 'investmentValuations', 'investmentCashAccounts',
+    'investmentCashMovements', 'investmentCashTransfers', 'investmentCashStatements', 'investmentAllocationPolicies', 'investmentConcentrationPolicies', 'investmentExposureClassifications', 'investmentExposurePolicies', 'investmentDrawdownSnapshots', 'investmentDrawdownCalendars', 'investmentStatementEvidence', 'familyMembers', 'familyInstitutions', 'familyAccounts', 'familyManualHoldings', 'familyLiabilities', 'ledgerImportTemplates', 'ledgerPendingReviewQueue', 'ledgerReconciliationHistory',
+    'investmentCorporateActions', 'accountLinks', 'ledgerCorrectionProposals', 'ledgerReconciliationFindings', 'investmentLedgerImportOutcomes'];
+
+/** Optional v16 collections: absent in older backups, preserved on restore. */
+export const WORKSPACE_OPTIONAL_COLLECTION_KEYS = ['investmentLedgerImportSessions', 'ledgerReconciliationRuns',
+    'accountConnections', 'accountSyncHistory', 'dashboardImportHistory'];
+
+/** Per-collection record counts; null when a collection is absent. */
+export function workspaceCollectionCounts(payload) {
+    const counts = {};
+    for (const key of WORKSPACE_COLLECTION_KEYS) counts[key] = Array.isArray(payload?.[key]) ? payload[key].length : null;
+    for (const key of WORKSPACE_OPTIONAL_COLLECTION_KEYS) {
+        const value = payload?.[key];
+        counts[key] = Array.isArray(value) ? value.length
+            : Array.isArray(value?.connections) ? value.connections.length
+                : Array.isArray(value?.runs) ? value.runs.length
+                    : null;
+    }
+    return counts;
+}
+
+/**
+ * Validate a restore candidate without applying anything (Mission 9
+ * sequence 8, G harvest adapted to the current stack). Never throws
+ * for candidate problems: every failure is collected so the operator
+ * sees all of them at once. Only a complete schema-v16 payload is
+ * restorable through the server path; older backups import through
+ * the dashboard import action, which migrates them and preserves
+ * collections they do not carry.
+ */
+export function validateRestoreCandidate(candidate) {
+    const failures = [];
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+        return { ok: false, schemaVersion: null, supported: false, currency: null, exportedAt: null,
+            collectionCounts: workspaceCollectionCounts(candidate),
+            failures: ['Restore candidate must be a JSON workspace backup object.'] };
+    }
+    const schemaVersion = Number.isInteger(candidate.schemaVersion) ? candidate.schemaVersion : null;
+    if (schemaVersion === null) failures.push(`Restore candidate schema version must be an integer; received ${String(candidate.schemaVersion ?? 'no version')}.`);
+    else if (schemaVersion > SCHEMA_VERSION) failures.push(`Restore candidate uses schema version ${schemaVersion}, which is newer than this build (schema version ${SCHEMA_VERSION}). Upgrade the app to restore it; do not restore it with this build.`);
+    else if (schemaVersion !== SCHEMA_VERSION) failures.push(`Restore candidate uses schema version ${schemaVersion}; only complete schema v${SCHEMA_VERSION} backups can be restored through the server path. Older backups import through the dashboard import action, which migrates them.`);
+    if (candidate.currency !== CURRENCY) failures.push(`Restore candidate currency must be ${CURRENCY}; this candidate uses ${String(candidate.currency ?? 'no currency')}.`);
+    for (const key of WORKSPACE_COLLECTION_KEYS) {
+        if (!Array.isArray(candidate[key])) failures.push(`Restore candidate is missing the ${key} collection.`);
+    }
+    if (failures.length === 0) {
+        try {
+            validateWorkspacePayload(candidate);
+        } catch (error) {
+            failures.push(error instanceof Error ? error.message : 'The restore candidate failed workspace validation.');
+        }
+    }
+    return {
+        ok: failures.length === 0,
+        schemaVersion,
+        supported: schemaVersion === SCHEMA_VERSION,
+        currency: typeof candidate.currency === 'string' ? candidate.currency : null,
+        exportedAt: typeof candidate.exportedAt === 'string' ? candidate.exportedAt : null,
+        collectionCounts: workspaceCollectionCounts(candidate),
+        failures,
+    };
+}
+
+/**
+ * Derive the canonical family-wealth server record from a validated
+ * workspace payload's family registry collections, so a restore
+ * writes the server record the rest of the product reads instead of
+ * leaving a stale registry behind (Mission 9 sequence 5 flag). The
+ * existing record's identity (recordId, asOf) is preserved when one
+ * exists; recordedAt is the restore time. The caller strict-validates
+ * the derived record with the models parser before applying.
+ */
+export function deriveFamilyWealthRecord(payload, existingRecord, now = new Date()) {
+    const recordedAt = now.toISOString();
+    const existingAsOf = typeof existingRecord?.asOf === 'string' && Number.isFinite(Date.parse(existingRecord.asOf))
+        ? existingRecord.asOf : null;
+    return {
+        format: 'pfo-family-wealth-record-v1',
+        version: 1,
+        recordId: typeof existingRecord?.recordId === 'string' && existingRecord.recordId.trim()
+            ? existingRecord.recordId : `family-${randomUUID()}`,
+        recordedAt,
+        asOf: existingAsOf && existingAsOf <= recordedAt ? existingAsOf : recordedAt,
+        currency: CURRENCY,
+        members: payload.familyMembers,
+        institutions: payload.familyInstitutions,
+        accounts: payload.familyAccounts,
+        manualHoldings: payload.familyManualHoldings,
+        liabilities: payload.familyLiabilities,
+    };
+}
+
 /** SQLite persistence stores a complete validated workspace snapshot atomically. */
 export class WorkspaceDatabase {
     #database; #databasePath;
@@ -903,7 +1013,10 @@ export class WorkspaceDatabase {
             ledgerReconciliationFindingCount: validated.ledgerReconciliationFindings.length,
             investmentLedgerImportOutcomeCount: validated.investmentLedgerImportOutcomes.length,
             investmentLedgerImportSessionCount: (validated.investmentLedgerImportSessions ?? []).length,
-            ledgerReconciliationRunCount: (validated.ledgerReconciliationRuns ?? []).length };
+            ledgerReconciliationRunCount: (validated.ledgerReconciliationRuns ?? []).length,
+            accountConnectionCount: validated.accountConnections?.connections.length ?? null,
+            accountSyncRunCount: validated.accountSyncHistory?.runs.length ?? null,
+            dashboardImportHistoryEntryCount: validated.dashboardImportHistory?.length ?? null };
     }
     getFamilyWealth() {
         const row = this.#database.prepare('SELECT payload_json, updated_at FROM family_wealth_record WHERE singleton = 1').get();
@@ -970,6 +1083,68 @@ export class WorkspaceDatabase {
         } catch (error) { this.#database.exec('ROLLBACK'); throw error; }
         return { updatedAt, accountLinkCount: accountLinks.length,
             linkedCount: accountLinks.filter((link) => link?.status === 'linked').length };
+    }
+    /**
+     * Restore a complete validated workspace payload atomically
+     * (Mission 9 sequence 8): the workspace snapshot, the canonical
+     * family-wealth record derived from its registry collections
+     * (liabilities included) and the account-links record are written
+     * in one transaction, so a failure rolls back all three and the
+     * previous state survives untouched. Restore is an explicit
+     * operator-confirmed replace: account links become exactly the
+     * backup's collection (tombstones included), bypassing the
+     * extend-only merge that guards ordinary saves against stale
+     * browsers. Optional collections absent from the backup are
+     * preserved from the stored snapshot, matching the established
+     * older-backup semantics. The caller strict-validates
+     * `familyRecord` with the models parser before calling.
+     */
+    restoreWorkspace(payload, familyRecord, expectedUpdatedAt = null) {
+        const validated = validateWorkspacePayload(payload);
+        if (!familyRecord || typeof familyRecord !== 'object' || Array.isArray(familyRecord)
+            || familyRecord.format !== 'pfo-family-wealth-record-v1' || familyRecord.version !== 1) {
+            throw new WorkspaceValidationError('Restore requires a validated pfo-family-wealth-record-v1 document derived from the backup registry.');
+        }
+        if (expectedUpdatedAt !== null && (typeof expectedUpdatedAt !== 'string' || !Number.isFinite(Date.parse(expectedUpdatedAt)))) throw new WorkspaceValidationError('Expected database version must be null or a valid saved timestamp.');
+        let updatedAt = new Date().toISOString();
+        this.#database.exec('BEGIN IMMEDIATE');
+        try {
+            const current = this.#database.prepare('SELECT payload_json, updated_at FROM workspace_snapshot WHERE singleton = 1').get();
+            if ((current?.updated_at ?? null) !== expectedUpdatedAt) throw new WorkspaceConflictError('The SQLite workspace changed since this browser last read it. Review the latest snapshot before restoring over it.');
+            if (current?.updated_at && updatedAt <= current.updated_at) updatedAt = new Date(Date.parse(current.updated_at) + 1).toISOString();
+            const restored = { ...validated };
+            if (current) {
+                let stored = null;
+                try { stored = JSON.parse(current.payload_json); } catch { stored = null; }
+                if (stored) {
+                    for (const key of WORKSPACE_OPTIONAL_COLLECTION_KEYS) {
+                        if (restored[key] === undefined && stored[key] !== undefined) restored[key] = stored[key];
+                    }
+                }
+            }
+            // Re-validate after preservation so nothing unvalidated is stored.
+            const finalPayload = validateWorkspacePayload(restored);
+            const serialized = JSON.stringify(finalPayload);
+            if (Buffer.byteLength(serialized, 'utf8') > 10 * 1024 * 1024) throw new WorkspaceValidationError('The restored workspace exceeds the 10 MiB database request limit.');
+            this.#database.prepare(`INSERT INTO workspace_snapshot (singleton, schema_version, currency, payload_json, updated_at)
+                VALUES (1, ?, ?, ?, ?) ON CONFLICT(singleton) DO UPDATE SET schema_version = excluded.schema_version,
+                currency = excluded.currency, payload_json = excluded.payload_json, updated_at = excluded.updated_at`)
+                .run(SCHEMA_VERSION, CURRENCY, serialized, updatedAt);
+            this.#database.prepare(`INSERT INTO family_wealth_record (singleton, payload_json, updated_at)
+                VALUES (1, ?, ?) ON CONFLICT(singleton) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at`)
+                .run(JSON.stringify(familyRecord), updatedAt);
+            this.#database.prepare(`INSERT INTO account_links_record (singleton, payload_json, updated_at)
+                VALUES (1, ?, ?) ON CONFLICT(singleton) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at`)
+                .run(JSON.stringify(finalPayload.accountLinks), updatedAt);
+            this.#secureFilePermissions(); this.#database.exec('COMMIT');
+            return {
+                updatedAt, schemaVersion: SCHEMA_VERSION,
+                collectionCounts: workspaceCollectionCounts(finalPayload),
+                familyMemberCount: familyRecord.members.length,
+                familyLiabilityCount: Array.isArray(familyRecord.liabilities) ? familyRecord.liabilities.length : null,
+                accountLinkCount: finalPayload.accountLinks.length,
+            };
+        } catch (error) { this.#database.exec('ROLLBACK'); throw error; }
     }
     async createOnlineBackup() {
         if (!this.getWorkspace()) throw new Error('No committed SQLite workspace exists to back up.');
@@ -1073,7 +1248,16 @@ export class WorkspaceDatabase {
                         : { investmentLedgerImportSessions: payload.investmentLedgerImportSessions.length }),
                     ...(payload.ledgerReconciliationRuns === undefined
                         ? {}
-                        : { ledgerReconciliationRuns: payload.ledgerReconciliationRuns.length })
+                        : { ledgerReconciliationRuns: payload.ledgerReconciliationRuns.length }),
+                    ...(payload.accountConnections === undefined
+                        ? {}
+                        : { accountConnections: payload.accountConnections.connections.length }),
+                    ...(payload.accountSyncHistory === undefined
+                        ? {}
+                        : { accountSyncHistory: payload.accountSyncHistory.runs.length }),
+                    ...(payload.dashboardImportHistory === undefined
+                        ? {}
+                        : { dashboardImportHistory: payload.dashboardImportHistory.length })
                 }
             };
         } catch (error) {

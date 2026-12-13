@@ -1,4 +1,5 @@
-import { summarizeValidatedBackup, validateBackupPayload } from './backup.js';
+import { BACKUP_EXCLUDED_COLLECTIONS, summarizeValidatedBackup, validateBackupPayload } from './backup.js';
+import { parseAccountConnectionCollection, parseAccountSyncHistory, serializeAccountConnectionCollection, serializeAccountSyncHistory } from './account-connections.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { validateInvestmentCashCollections } from './investment-cash-ledger.js';
 import { validateInvestmentAllocationCollections } from './investment-allocation.js';
@@ -42,7 +43,7 @@ import { createFireScenarioReport, renderFireScenarioReportHtml } from './report
 import { calculateRequiredFireContribution } from './calculators-runtime/RequiredFireContribution.js';
 import { calculateGoalProgress } from './calculators-runtime/GoalProgress.js';
 import { initializeCashFlowTracker } from './cashflow.js';
-import { createImportEvent, recordImportEvent } from './import-history.js';
+import { createImportEvent, IMPORT_HISTORY_KEY, readImportHistory, recordImportEvent } from './import-history.js';
 import { initializeTaxEstimator } from './tax-estimator.js';
 import { initializeLoanAmortizationCalculator } from './loan-amortization.js';
 import { initializeInvestmentPerformanceCalculator } from './investment-performance.js';
@@ -97,6 +98,11 @@ const LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE = 'pfo-os.ledger-reconcil
 const INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY = 'pfo-os.investment-ledger-import-outcomes.v1';
 const INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY = 'pfo-os.investment-ledger-import-sessions.v1';
 const LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE = 'pfo-os.ledger-reconciliation-runs.v1';
+// Mission 9 sequence 8: account connections, sync history and the
+// dashboard import history joined the workspace backup as optional
+// v16 collections instead of being silently omitted from it.
+const ACCOUNT_CONNECTIONS_STORAGE_NAMESPACE = 'pfo-os.account-connections.v1';
+const ACCOUNT_SYNC_HISTORY_STORAGE_NAMESPACE = 'pfo-os.account-sync-history.v1';
 const DATABASE_AUTO_SAVE_KEY = 'pfo-os.sqlite-auto-save.v1';
 const CURRENCY = 'INR';
 const COLORS = ['#176b4d', '#4d8b70', '#9dbb9f', '#c4a15d', '#7898b6', '#a18cb5', '#d18b70', '#7c8a82'];
@@ -1303,9 +1309,17 @@ async function hydrateLedgerCollectionsFromDatabase() {
             pendingReview: localStorage.getItem(LEDGER_PENDING_REVIEW_STORAGE_KEY) === null,
             reconciliationHistory: localStorage.getItem(LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY) === null,
             corporateActions: localStorage.getItem(INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY) === null,
+            // Mission 9 sequence 8 hydration parity: the remaining
+            // server-authoritative ledger collections hydrate absent
+            // mirrors the same way instead of reading as empty.
+            correctionProposals: localStorage.getItem(LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE) === null,
+            reconciliationFindings: localStorage.getItem(LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE) === null,
+            importOutcomes: localStorage.getItem(INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY) === null,
+            importSessions: localStorage.getItem(INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY) === null,
+            reconciliationRuns: localStorage.getItem(LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE) === null,
         };
     } catch { return; }
-    if (!absent.templates && !absent.pendingReview && !absent.reconciliationHistory && !absent.corporateActions) return;
+    if (!Object.values(absent).some(Boolean)) return;
     const failures = [];
     try {
         const response = await fetch('./api/v1/ledger/collections', { headers: { Accept: 'application/json' } });
@@ -1322,6 +1336,16 @@ async function hydrateLedgerCollectionsFromDatabase() {
         if (absent.pendingReview) hydrate('pending review', (value) => persistLedgerPendingReviewQueue({ ledgerPendingReviewQueue: value }), result.pendingReviewItems ?? []);
         if (absent.reconciliationHistory) hydrate('reconciliation history', (value) => persistLedgerReconciliationHistory({ ledgerReconciliationHistory: value }), result.reconciliationEntries ?? []);
         if (absent.corporateActions) hydrate('corporate-action evidence', (value) => persistInvestmentCorporateActions({ investmentCorporateActions: value }), result.investmentCorporateActions ?? []);
+        if (absent.correctionProposals || absent.reconciliationFindings || absent.importOutcomes || absent.importSessions || absent.reconciliationRuns) {
+            hydrate('ledger workspace collections', (value) => persistLedgerWorkspaceCollections(localStorage, value), {
+                ...readLedgerWorkspaceCollections(localStorage),
+                ...(absent.correctionProposals ? { ledgerCorrectionProposals: result.ledgerCorrectionProposals ?? [] } : {}),
+                ...(absent.reconciliationFindings ? { ledgerReconciliationFindings: result.ledgerReconciliationFindings ?? [] } : {}),
+                ...(absent.importOutcomes ? { investmentLedgerImportOutcomes: result.investmentLedgerImportOutcomes ?? [] } : {}),
+                ...(absent.importSessions ? { investmentLedgerImportSessions: result.investmentLedgerImportSessions ?? [] } : {}),
+                ...(absent.reconciliationRuns ? { ledgerReconciliationRuns: result.ledgerReconciliationRuns ?? [] } : {}),
+            });
+        }
     } catch (error) {
         failures.push(error instanceof Error ? error.message : String(error));
     }
@@ -2113,6 +2137,36 @@ function showToast(message) {
     toastTimer = setTimeout(() => toast.classList.remove('visible'), 2800);
 }
 
+/**
+ * Read the optional sequence-8 collections (account connections,
+ * sync history, dashboard import history) for a backup payload.
+ * Absent storage omits the key; present-but-corrupt storage throws so
+ * export/save pause instead of silently dropping the collection.
+ */
+function readOptionalBackupCollections() {
+    const collections = {};
+    const connectionsRaw = localStorage.getItem(ACCOUNT_CONNECTIONS_STORAGE_NAMESPACE);
+    if (connectionsRaw !== null) collections.accountConnections = parseAccountConnectionCollection(connectionsRaw);
+    const syncRaw = localStorage.getItem(ACCOUNT_SYNC_HISTORY_STORAGE_NAMESPACE);
+    if (syncRaw !== null) collections.accountSyncHistory = parseAccountSyncHistory(syncRaw);
+    const importHistory = readImportHistory(localStorage);
+    if (!importHistory.ok) throw new Error('Dashboard import history could not be validated; it was left untouched.');
+    if (localStorage.getItem(IMPORT_HISTORY_KEY) !== null) collections.dashboardImportHistory = importHistory.entries;
+    return collections;
+}
+
+function persistOptionalBackupCollections(backup) {
+    if (backup.includesAccountConnections) {
+        localStorage.setItem(ACCOUNT_CONNECTIONS_STORAGE_NAMESPACE, serializeAccountConnectionCollection(backup.accountConnections));
+    }
+    if (backup.includesAccountSyncHistory) {
+        localStorage.setItem(ACCOUNT_SYNC_HISTORY_STORAGE_NAMESPACE, serializeAccountSyncHistory(backup.accountSyncHistory));
+    }
+    if (backup.includesDashboardImportHistory) {
+        localStorage.setItem(IMPORT_HISTORY_KEY, JSON.stringify(backup.dashboardImportHistory));
+    }
+}
+
 async function exportData() {
     const isPrivateExport = workspace === 'private' && isPrivateWorkspaceAllowed(window.location.hostname);
     if (isPrivateExport && (!privateStorageHealthy || !goalsStorageHealthy || !historicalStorageHealthy || !investmentStorageHealthy || !investmentCashStorageHealthy || !investmentAllocationStorageHealthy || !investmentConcentrationStorageHealthy || !investmentExposureStorageHealthy || !investmentExposurePolicyStorageHealthy || !investmentDrawdownSnapshotStorageHealthy || !investmentDrawdownCalendarStorageHealthy || !investmentStatementEvidenceStorageHealthy || !familyRegistryStorageHealthy || !ledgerCollectionsStorageHealthy)) {
@@ -2172,10 +2226,22 @@ async function exportData() {
             Object.assign(payload, readInvestmentCorporateActions());
             Object.assign(payload, await resolveCanonicalAccountLinks());
             if (!ledgerCollectionsStorageHealthy) throw new Error('Ledger import templates, pending-review queue or reconciliation history storage could not be validated.');
+            Object.assign(payload, readOptionalBackupCollections());
+            payload.excludedCollections = BACKUP_EXCLUDED_COLLECTIONS;
         } catch (error) {
             showToast(error instanceof Error ? 'Full workspace export paused: ' + error.message : 'Full workspace data could not be validated; nothing was exported.');
             return;
         }
+    }
+    // Export self-validation (Mission 9 sequence 8): the file must
+    // pass the same validator restore uses, so a cross-collection
+    // inconsistency can never produce an unrestorable "successful"
+    // backup.
+    try {
+        validateBackupPayload(payload, CURRENCY);
+    } catch (error) {
+        showToast(error instanceof Error ? 'Export paused: the assembled backup failed validation and was not downloaded. ' + error.message : 'Export paused: the assembled backup failed validation and was not downloaded.');
+        return;
     }
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -2188,7 +2254,7 @@ async function exportData() {
     // Keep the object URL alive briefly so the browser can begin consuming the download.
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     showToast(isPrivateExport
-        ? 'Full workspace backup exported to this device, including records, goals, cash flow, budgets, and ' + payload.historicalSnapshots.length + ' historical snapshots.'
+        ? 'Full workspace backup exported to this device and self-validated, including records, goals, cash flow, budgets, and ' + payload.historicalSnapshots.length + ' historical snapshots. Not included: ' + BACKUP_EXCLUDED_COLLECTIONS.map((entry) => entry.collection).join(', ') + ' (reasons recorded in the file).'
         : 'Sample financial records exported to this device.');
 }
 
@@ -2604,7 +2670,12 @@ async function buildDatabaseWorkspacePayload() {
         ...accountLinks,
         // Mission 9, workstream E: persist the same validated log and
         // import-outcome collections as JSON backup/restore.
-        ...readLedgerWorkspaceCollections(localStorage)
+        ...readLedgerWorkspaceCollections(localStorage),
+        // Mission 9 sequence 8: connections/sync/import-history ride
+        // along so SQLite save/restore round-trips them; exclusions
+        // are disclosed in the payload metadata.
+        ...readOptionalBackupCollections(),
+        excludedCollections: BACKUP_EXCLUDED_COLLECTIONS
     };
     // Run the same backup validator used by file restore before sending anything to the server.
     validateBackupPayload(payload, CURRENCY);
@@ -2625,7 +2696,7 @@ function updateDatabaseAutoSaveButton() {
 
 // Unreadable browser values count as existing data: recovery must never assume they are disposable.
 function hasBrowserWorkspaceData() {
-    const keys = [STORAGE_KEY, GOALS_STORAGE_KEY, 'pfo-os.cash-flow.v1', 'pfo-os.cash-flow-budgets.v1', HISTORICAL_STORAGE_KEY, ...Object.values(INVESTMENT_STORAGE_KEYS), ...Object.values(INVESTMENT_CASH_STORAGE_KEYS), INVESTMENT_ALLOCATION_STORAGE_KEY, INVESTMENT_CONCENTRATION_STORAGE_KEY, INVESTMENT_EXPOSURE_STORAGE_KEY, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, FAMILY_REGISTRY_STORAGE_KEY, LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, LEDGER_PENDING_REVIEW_STORAGE_KEY, LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY, ACCOUNT_LINKS_STORAGE_KEY, LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE, LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE, INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY, INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY, LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE];
+    const keys = [STORAGE_KEY, GOALS_STORAGE_KEY, 'pfo-os.cash-flow.v1', 'pfo-os.cash-flow-budgets.v1', HISTORICAL_STORAGE_KEY, ...Object.values(INVESTMENT_STORAGE_KEYS), ...Object.values(INVESTMENT_CASH_STORAGE_KEYS), INVESTMENT_ALLOCATION_STORAGE_KEY, INVESTMENT_CONCENTRATION_STORAGE_KEY, INVESTMENT_EXPOSURE_STORAGE_KEY, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, FAMILY_REGISTRY_STORAGE_KEY, LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, LEDGER_PENDING_REVIEW_STORAGE_KEY, LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY, ACCOUNT_LINKS_STORAGE_KEY, LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE, LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE, INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY, INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY, LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE, ACCOUNT_CONNECTIONS_STORAGE_NAMESPACE, ACCOUNT_SYNC_HISTORY_STORAGE_NAMESPACE, IMPORT_HISTORY_KEY];
     try {
         return keys.some((key) => {
             const raw = localStorage.getItem(key);
@@ -2938,6 +3009,90 @@ async function restoreWorkspaceFromDatabase() {
     }
 }
 
+/**
+ * Build the complete schema-v16 payload for the server restore
+ * endpoint from a validated backup, or null when the backup is not a
+ * complete v16 workspace (older backups restore locally and migrate;
+ * the server records then reconcile on the next save).
+ */
+function buildServerRestorePayload(backup, validatedRecords, parsed) {
+    if (!backup.includesCashFlow || !backup.includesInvestmentLedger || !backup.includesFamilyRegistry
+        || !backup.includesInvestmentCorporateActions || !backup.includesAccountLinks) return null;
+    const payload = {
+        schemaVersion: 16, currency: CURRENCY,
+        exportedAt: typeof parsed.exportedAt === 'string' ? parsed.exportedAt : new Date().toISOString(),
+        records: validatedRecords, goals: backup.goals, cashFlowEntries: backup.cashFlowEntries,
+        budgets: backup.budgets, historicalSnapshots: backup.historicalSnapshots,
+        investmentAccounts: backup.investmentAccounts, investmentInstruments: backup.investmentInstruments,
+        investmentTransactions: backup.investmentTransactions, investmentValuations: backup.investmentValuations,
+        investmentCashAccounts: backup.investmentCashAccounts, investmentCashMovements: backup.investmentCashMovements,
+        investmentCashTransfers: backup.investmentCashTransfers, investmentCashStatements: backup.investmentCashStatements,
+        investmentAllocationPolicies: backup.investmentAllocationPolicies ?? [],
+        investmentConcentrationPolicies: backup.investmentConcentrationPolicies ?? [],
+        investmentExposureClassifications: backup.investmentExposureClassifications ?? [],
+        investmentExposurePolicies: backup.investmentExposurePolicies ?? [],
+        investmentDrawdownSnapshots: backup.investmentDrawdownSnapshots ?? [],
+        investmentDrawdownCalendars: backup.investmentDrawdownCalendars ?? [],
+        investmentStatementEvidence: backup.investmentStatementEvidence ?? [],
+        familyMembers: backup.familyMembers, familyInstitutions: backup.familyInstitutions,
+        familyAccounts: backup.familyAccounts, familyManualHoldings: backup.familyManualHoldings,
+        familyLiabilities: backup.familyLiabilities,
+        ledgerImportTemplates: backup.ledgerImportTemplates ?? [],
+        ledgerPendingReviewQueue: backup.ledgerPendingReviewQueue ?? [],
+        ledgerReconciliationHistory: backup.ledgerReconciliationHistory ?? [],
+        investmentCorporateActions: backup.investmentCorporateActions,
+        accountLinks: backup.accountLinks,
+        ledgerCorrectionProposals: backup.ledgerCorrectionProposals,
+        ledgerReconciliationFindings: backup.ledgerReconciliationFindings,
+        investmentLedgerImportOutcomes: backup.investmentLedgerImportOutcomes,
+    };
+    for (const key of ['investmentLedgerImportSessions', 'ledgerReconciliationRuns', 'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'excludedCollections']) {
+        if (backup[key] !== undefined) payload[key] = backup[key];
+    }
+    return payload;
+}
+
+/**
+ * Restore the server records (workspace snapshot, canonical family
+ * record, account links) through the atomic server endpoint before
+ * the browser mirrors are replaced. Returns { state: 'restored',
+ * preRestoreBackup } on success, { state: 'unavailable' } when the
+ * local server cannot be reached (explicit local-only fallback), and
+ * throws when the server is reachable but refuses — the caller then
+ * aborts the whole restore with nothing changed.
+ */
+async function attemptServerRestore(payload) {
+    let statusResponse;
+    try {
+        statusResponse = await fetch('./api/v1/database/status', { headers: { Accept: 'application/json' } });
+    } catch {
+        return { state: 'unavailable' };
+    }
+    if (!statusResponse.ok) return { state: 'unavailable' };
+    const status = await statusResponse.json();
+    const response = await fetch('./api/v1/database/restore', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ payload, expectedUpdatedAt: status.updatedAt ?? null })
+    });
+    const result = await response.json();
+    if (!response.ok) {
+        throw new Error((result.error || 'The server restore was refused.') + ' Nothing was imported.');
+    }
+    databaseLastKnownUpdatedAt = result.updatedAt ?? null;
+    // Server restore advances the SQLite workspace version outside
+    // saveWorkspaceToDatabase; announce it like the other
+    // server-backed workspaces so save concurrency tokens stay in sync.
+    if (typeof result.updatedAt === 'string') {
+        window.dispatchEvent(new CustomEvent('pfo:database-updated', {
+            detail: { updatedAt: result.updatedAt },
+        }));
+    }
+    databaseRecoveryRequired = false;
+    databaseWriteConflict = false;
+    return { state: 'restored', preRestoreBackup: result.preRestoreBackup ?? null };
+}
+
 function importData(file, options = {}) {
     if (!isPrivateWorkspaceAllowed(window.location.hostname)) {
         showLocalWorkspaceRequired();
@@ -2951,7 +3106,7 @@ function importData(file, options = {}) {
         return;
     }
     const reader = new FileReader();
-    reader.addEventListener('load', () => {
+    reader.addEventListener('load', async () => {
         try {
             const parsed = JSON.parse(String(reader.result));
             const backup = validateBackupPayload(parsed, CURRENCY);
@@ -3191,6 +3346,13 @@ function importData(file, options = {}) {
             else previewLines.push('Investment ledger import sessions: not included in this backup; existing sessions are preserved.');
             if (preview.includesLedgerReconciliationRuns) previewLines.push('Ledger reconciliation runs: ' + preview.ledgerReconciliationRunCount);
             else previewLines.push('Ledger reconciliation runs: not included in this backup; existing runs are preserved.');
+            if (preview.includesAccountConnections) previewLines.push('Account connections: ' + preview.accountConnectionCount + ' (configuration only; no credential material)');
+            else previewLines.push('Account connections: not included in this backup; existing connections are preserved.');
+            if (preview.includesAccountSyncHistory) previewLines.push('Account sync history runs: ' + preview.accountSyncRunCount);
+            else previewLines.push('Account sync history: not included in this backup; existing sync history is preserved.');
+            if (preview.includesDashboardImportHistory) previewLines.push('Dashboard import history entries: ' + preview.dashboardImportHistoryEntryCount);
+            else previewLines.push('Dashboard import history: not included in this backup; existing history is preserved.');
+            if (preview.excludedCollections) previewLines.push('Not carried by this backup: ' + preview.excludedCollections.map((entry) => entry.collection).join(', ') + '.');
             if (preview.includesHistoricalSnapshots) previewLines.push('Historical snapshots: ' + preview.historicalSnapshotCount);
             else previewLines.push('Historical snapshots: not included (existing history will be preserved)');
             if (preview.includesCashFlow) {
@@ -3251,6 +3413,23 @@ function importData(file, options = {}) {
                 return;
             }
 
+            // Mission 9 sequence 8: a complete v16 backup also
+            // restores the canonical server records atomically before
+            // the browser mirrors are replaced. A reachable server
+            // refusing aborts the whole restore; an unreachable server
+            // is an explicit local-only fallback named in the result.
+            let serverRestoreNote = '';
+            const serverPayload = buildServerRestorePayload(backup, validatedRecords, parsed);
+            if (serverPayload) {
+                const serverRestore = await attemptServerRestore(serverPayload);
+                serverRestoreNote = serverRestore.state === 'restored'
+                    ? ' Server workspace, family record and account links were restored atomically'
+                        + (serverRestore.preRestoreBackup ? ' (previous database preserved as ' + serverRestore.preRestoreBackup + ').' : '.')
+                    : ' The local server was unreachable, so only this browser was restored; server records were not updated and will reconcile on the next database save.';
+            } else if (backup.includesFamilyRegistry) {
+                serverRestoreNote = ' This older backup restored browser data only; server family/links records were not updated and will reconcile on the next database save.';
+            }
+
             if (backup.includesCashFlow) {
                 const storageKeys = [STORAGE_KEY, GOALS_STORAGE_KEY, 'pfo-os.cash-flow.v1', 'pfo-os.cash-flow-budgets.v1', HISTORICAL_STORAGE_KEY, ...(backup.includesInvestmentLedger ? Object.values(INVESTMENT_STORAGE_KEYS) : []),
                     ...(backup.includesInvestmentCashLedger ? Object.values(INVESTMENT_CASH_STORAGE_KEYS) : []),
@@ -3271,7 +3450,10 @@ function importData(file, options = {}) {
                     ...(backup.includesLedgerReconciliationFindings ? [LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE] : []),
                     ...(backup.includesInvestmentLedgerImportOutcomes ? [INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY] : []),
                     ...(backup.includesInvestmentLedgerImportSessions ? [INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY] : []),
-                    ...(backup.includesLedgerReconciliationRuns ? [LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE] : [])];
+                    ...(backup.includesLedgerReconciliationRuns ? [LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE] : []),
+                    ...(backup.includesAccountConnections ? [ACCOUNT_CONNECTIONS_STORAGE_NAMESPACE] : []),
+                    ...(backup.includesAccountSyncHistory ? [ACCOUNT_SYNC_HISTORY_STORAGE_NAMESPACE] : []),
+                    ...(backup.includesDashboardImportHistory ? [IMPORT_HISTORY_KEY] : [])];
                 let previousValues;
                 try {
                     previousValues = storageKeys.map((key) => [key, localStorage.getItem(key)]);
@@ -3302,6 +3484,7 @@ function importData(file, options = {}) {
                     if (backup.includesInvestmentCorporateActions) persistInvestmentCorporateActions(backup);
                     if (backup.includesAccountLinks) persistAccountLinks(backup);
                     if (backup.includesLedgerCorrectionProposals && backup.includesLedgerReconciliationFindings && backup.includesInvestmentLedgerImportOutcomes) persistLedgerWorkspaceCollections(localStorage, backup);
+                    persistOptionalBackupCollections(backup);
                 } catch (error) {
                     const restored = previousValues.map(([key, value]) => restoreStorageValue(key, value)).every(Boolean);
                     if (!restored) {
@@ -3360,7 +3543,7 @@ function importData(file, options = {}) {
                 showToast('Restored full workspace' + sourceSuffix + ': ' + records.length + ' records, ' + savedGoals.length
                     + ' goals, ' + backup.cashFlowEntries.length + ' cash-flow transactions, ' + backup.budgets.length + ' budgets'
                     + (backup.includesHistoricalSnapshots ? ', ' + backup.historicalSnapshots.length + ' historical snapshots' : '')
-                    + (backup.includesInvestmentLedger ? ', ' + backup.investmentAccounts.length + ' investment accounts, ' + backup.investmentInstruments.length + ' instruments, ' + backup.investmentTransactions.length + ' investment transactions, and ' + backup.investmentValuations.length + ' valuations.' : '. Investment ledger data was preserved because this older backup did not include it.'));
+                    + (backup.includesInvestmentLedger ? ', ' + backup.investmentAccounts.length + ' investment accounts, ' + backup.investmentInstruments.length + ' instruments, ' + backup.investmentTransactions.length + ' investment transactions, and ' + backup.investmentValuations.length + ' valuations.' : '. Investment ledger data was preserved because this older backup did not include it.') + serverRestoreNote);
                 recordDashboardImport('workspace-backup', file.name, true, 'Restored full workspace: ' + records.length + ' records, ' + savedGoals.length + ' goals.');
                 return;
             }

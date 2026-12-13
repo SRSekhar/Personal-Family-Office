@@ -592,6 +592,8 @@ describe('ledger persistence repository', () => {
             ledgerCorrectionProposals: before.ledgerCorrectionProposals,
             ledgerReconciliationFindings: before.ledgerReconciliationFindings,
             ledgerReconciliationRuns: before.ledgerReconciliationRuns,
+            investmentLedgerImportOutcomes: before.investmentLedgerImportOutcomes,
+            investmentLedgerImportSessions: before.investmentLedgerImportSessions,
             updatedAt: entry.updatedAt,
         });
     });

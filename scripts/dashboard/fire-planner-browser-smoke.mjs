@@ -3440,6 +3440,28 @@ try {
     delete legacyV6Backup.investmentExposurePolicies;
     delete legacyV6Backup.investmentDrawdownSnapshots;
     delete legacyV6Backup.investmentDrawdownCalendars;
+    // A genuine v6 backup carries no post-v6 collections; unknown
+    // top-level keys are refused by name since Mission 9 sequence 8,
+    // so the downgraded fixture must drop every newer collection.
+    delete legacyV6Backup.investmentStatementEvidence;
+    delete legacyV6Backup.familyMembers;
+    delete legacyV6Backup.familyInstitutions;
+    delete legacyV6Backup.familyAccounts;
+    delete legacyV6Backup.familyManualHoldings;
+    delete legacyV6Backup.familyLiabilities;
+    delete legacyV6Backup.ledgerImportTemplates;
+    delete legacyV6Backup.ledgerPendingReviewQueue;
+    delete legacyV6Backup.ledgerReconciliationHistory;
+    delete legacyV6Backup.investmentCorporateActions;
+    delete legacyV6Backup.accountLinks;
+    delete legacyV6Backup.ledgerCorrectionProposals;
+    delete legacyV6Backup.ledgerReconciliationFindings;
+    delete legacyV6Backup.investmentLedgerImportOutcomes;
+    delete legacyV6Backup.investmentLedgerImportSessions;
+    delete legacyV6Backup.ledgerReconciliationRuns;
+    delete legacyV6Backup.accountConnections;
+    delete legacyV6Backup.accountSyncHistory;
+    delete legacyV6Backup.dashboardImportHistory;
     const legacyV6BackupPath = join(temporaryDirectory, 'pfo-os-legacy-v6-backup.json');
     await writeFile(legacyV6BackupPath, JSON.stringify(legacyV6Backup));
 
@@ -3447,6 +3469,30 @@ try {
     invalidLegacyPolicyBackup.schemaVersion = 9;
     delete invalidLegacyPolicyBackup.investmentExposurePolicies;
     delete invalidLegacyPolicyBackup.exposurePoliciesMigratedFromV9;
+    // Same downgrade discipline for the v9 fixture: drop every
+    // post-v9 collection so the refusal under test is the orphaned
+    // exposure-policy group reference, not an unrecognised key.
+    delete invalidLegacyPolicyBackup.investmentDrawdownSnapshots;
+    delete invalidLegacyPolicyBackup.investmentDrawdownCalendars;
+    delete invalidLegacyPolicyBackup.investmentStatementEvidence;
+    delete invalidLegacyPolicyBackup.familyMembers;
+    delete invalidLegacyPolicyBackup.familyInstitutions;
+    delete invalidLegacyPolicyBackup.familyAccounts;
+    delete invalidLegacyPolicyBackup.familyManualHoldings;
+    delete invalidLegacyPolicyBackup.familyLiabilities;
+    delete invalidLegacyPolicyBackup.ledgerImportTemplates;
+    delete invalidLegacyPolicyBackup.ledgerPendingReviewQueue;
+    delete invalidLegacyPolicyBackup.ledgerReconciliationHistory;
+    delete invalidLegacyPolicyBackup.investmentCorporateActions;
+    delete invalidLegacyPolicyBackup.accountLinks;
+    delete invalidLegacyPolicyBackup.ledgerCorrectionProposals;
+    delete invalidLegacyPolicyBackup.ledgerReconciliationFindings;
+    delete invalidLegacyPolicyBackup.investmentLedgerImportOutcomes;
+    delete invalidLegacyPolicyBackup.investmentLedgerImportSessions;
+    delete invalidLegacyPolicyBackup.ledgerReconciliationRuns;
+    delete invalidLegacyPolicyBackup.accountConnections;
+    delete invalidLegacyPolicyBackup.accountSyncHistory;
+    delete invalidLegacyPolicyBackup.dashboardImportHistory;
     invalidLegacyPolicyBackup.investmentExposureClassifications[0].allocations[0].groupId = 'different-group';
     const invalidLegacyPolicyBackupPath = join(temporaryDirectory, 'pfo-os-invalid-legacy-policy-backup.json');
     await writeFile(invalidLegacyPolicyBackupPath, JSON.stringify(invalidLegacyPolicyBackup));
@@ -3547,8 +3593,8 @@ try {
         'the dashboard should report the verified online SQLite backup filename');
     assert.match(onlineBackupStatus, new RegExp(`${expectedBackupRecordCount} records across ${expectedBackupCollectionCount} collections`, 'i'),
         'the online backup UI should report the record and collection totals from the verified backup response');
-    assert.equal(expectedBackupCollectionCount, 35,
-        'the verified online backup must cover all 35 schema-v16 workspace collections (33 required plus optional investmentLedgerImportSessions and ledgerReconciliationRuns; see collectionCounts in scripts/dashboard/workspace-database.mjs and the required list in validateWorkspacePayload)');
+    assert.equal(expectedBackupCollectionCount, 36,
+        'the verified online backup must cover 36 schema-v16 workspace collections in this smoke (33 required plus optional investmentLedgerImportSessions, ledgerReconciliationRuns and dashboardImportHistory, which the imports above populate; accountConnections and accountSyncHistory are absent because this smoke never records a connection — see collectionCounts in scripts/dashboard/workspace-database.mjs and the required list in validateWorkspacePayload)');
     assert.match(onlineBackupStatus, /\.backups/i,
         'the online backup UI should report the private backup directory');
     process.stdout.write('PASS: dashboard creates and verifies a native online SQLite backup file.\\n');
@@ -3789,7 +3835,13 @@ try {
 
     // Simulate browser workspace data being cleared while the durable SQLite snapshot remains.
     await page.evaluate(() => {
-        for (const key of ['pfo-os.dashboard.private.v1', 'pfo-os.dashboard.goals.v1', 'pfo-os.cash-flow.v1', 'pfo-os.cash-flow-budgets.v1', 'pfo-os.historical-snapshots.v1', 'pfo-os.investment-accounts.v1', 'pfo-os.investment-instruments.v1', 'pfo-os.investment-transactions.v1', 'pfo-os.investment-valuations.v1', 'pfo-os.investment-cash-accounts.v1', 'pfo-os.investment-cash-movements.v1', 'pfo-os.investment-cash-transfers.v1', 'pfo-os.investment-cash-statements.v1', 'pfo-os.investment-exposure-classifications.v1', 'pfo-os.investment-allocation-policies.v1', 'pfo-os.investment-concentration-policies.v1', 'pfo-os.' + 'investment-exposure-policies.v1', 'pfo-os.investment-drawdown-snapshots.v1', 'pfo-os.investment-drawdown-calendars.v1', 'pfo-os.investment-statement-evidence.v1', 'pfo-os.family-registry.v1', 'pfo-os.ledger-import-templates.v1', 'pfo-os.ledger-pending-review.v1', 'pfo-os.ledger-reconciliation-history.v1']) {
+        for (const key of ['pfo-os.dashboard.private.v1', 'pfo-os.dashboard.goals.v1', 'pfo-os.cash-flow.v1', 'pfo-os.cash-flow-budgets.v1', 'pfo-os.historical-snapshots.v1', 'pfo-os.investment-accounts.v1', 'pfo-os.investment-instruments.v1', 'pfo-os.investment-transactions.v1', 'pfo-os.investment-valuations.v1', 'pfo-os.investment-cash-accounts.v1', 'pfo-os.investment-cash-movements.v1', 'pfo-os.investment-cash-transfers.v1', 'pfo-os.investment-cash-statements.v1', 'pfo-os.investment-exposure-classifications.v1', 'pfo-os.investment-allocation-policies.v1', 'pfo-os.investment-concentration-policies.v1', 'pfo-os.' + 'investment-exposure-policies.v1', 'pfo-os.investment-drawdown-snapshots.v1', 'pfo-os.investment-drawdown-calendars.v1', 'pfo-os.investment-statement-evidence.v1', 'pfo-os.family-registry.v1', 'pfo-os.ledger-import-templates.v1', 'pfo-os.ledger-pending-review.v1', 'pfo-os.ledger-reconciliation-history.v1',
+            // Every key hasBrowserWorkspaceData checks must clear, including
+            // the sequence-8 collections (import history is non-empty here).
+            'pfo-os.investment-corporate-actions.v1', 'pfo-os.account-links.v1', 'pfo-ledger-correction-proposals-v1',
+            'pfo-os.ledger-reconciliation-findings-log.v1', 'pfo-os.investment-ledger-import-outcomes.v1',
+            'pfo-os.investment-ledger-import-sessions.v1', 'pfo-os.ledger-reconciliation-runs.v1',
+            'pfo-os.account-connections.v1', 'pfo-os.account-sync-history.v1', 'pfo-os.import-history.v1']) {
             globalThis.localStorage.removeItem(key);
         }
     });

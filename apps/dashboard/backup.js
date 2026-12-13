@@ -18,6 +18,98 @@ import { validateInvestmentCorporateActions } from './investment-corporate-actio
 import { validateLedgerReconciliationHistory } from './ledger-reconciliation-history.js';
 import { validateAccountLinkCollection } from './account-linking.js';
 import { validateLedgerWorkspaceCollections } from './ledger-workspace-collections.js';
+import { parseAccountConnectionCollection, parseAccountSyncHistory } from './account-connections.js';
+import { isValidImportEvent, MAX_IMPORT_HISTORY_ENTRIES } from './import-history.js';
+
+/**
+ * Collections a workspace backup deliberately does not carry, with the
+ * reason. Export writes this list into the payload metadata and names
+ * it to the operator, so "full workspace backup" never silently omits
+ * state: everything else the dashboard stores is in the payload.
+ * Account connections, sync history and dashboard import history
+ * joined the payload as optional v16 collections in Mission 9
+ * sequence 8; connection records carry only opaque credential-store
+ * handles, never credential material.
+ */
+export const BACKUP_EXCLUDED_COLLECTIONS = [
+    { collection: 'sqliteAutoSavePreference', reason: 'browser-local preference, not workspace data' },
+    { collection: 'operatorAuthConfiguration', reason: 'server configuration and credentials are never written into a backup file' },
+    { collection: 'serverAuditLog', reason: 'append-only server audit trail stays on the server' },
+    { collection: 'backtestingDatasetsAndRuns', reason: 'covered by the separate managed backtesting backup bundle' },
+    { collection: 'onlineSqliteBackupFiles', reason: 'backup files themselves are not nested inside a workspace backup' }
+];
+
+/** Every top-level key a backup payload may carry, by schema version. */
+const BACKUP_BASE_KEYS = ['schemaVersion', 'currency', 'exportedAt', 'records', 'excludedCollections'];
+const BACKUP_VERSION_KEYS = {
+    2: ['goals'],
+    3: ['cashFlowEntries', 'budgets'],
+    4: ['historicalSnapshots'],
+    5: ['investmentAccounts', 'investmentInstruments', 'investmentTransactions', 'investmentValuations'],
+    6: ['investmentCashAccounts', 'investmentCashMovements', 'investmentCashTransfers', 'investmentCashStatements'],
+    7: ['investmentAllocationPolicies', 'allocationPoliciesMigratedFromV6'],
+    8: ['investmentConcentrationPolicies', 'concentrationPoliciesMigratedFromV7'],
+    9: ['investmentExposureClassifications', 'exposureClassificationsMigratedFromV8'],
+    10: ['investmentExposurePolicies', 'exposurePoliciesMigratedFromV9'],
+    11: ['investmentDrawdownSnapshots'],
+    12: ['investmentDrawdownCalendars'],
+    13: ['investmentStatementEvidence'],
+    14: ['familyMembers', 'familyInstitutions', 'familyAccounts', 'familyManualHoldings', 'familyLiabilities'],
+    15: ['ledgerImportTemplates', 'ledgerPendingReviewQueue', 'ledgerReconciliationHistory'],
+    // investmentLedgerImportSessions, ledgerReconciliationRuns and the
+    // sequence-8 collections are optional in v16: backups written
+    // before they existed omit them and remain valid, and restore
+    // preserves the existing values instead of wiping them.
+    16: ['investmentCorporateActions', 'accountLinks', 'ledgerCorrectionProposals', 'ledgerReconciliationFindings',
+        'investmentLedgerImportOutcomes', 'investmentLedgerImportSessions', 'ledgerReconciliationRuns',
+        'accountConnections', 'accountSyncHistory', 'dashboardImportHistory']
+};
+
+function knownBackupKeys(schemaVersion) {
+    const keys = new Set(BACKUP_BASE_KEYS);
+    for (let version = 2; version <= schemaVersion; version += 1) {
+        for (const key of BACKUP_VERSION_KEYS[version] ?? []) keys.add(key);
+    }
+    return keys;
+}
+
+function validateExcludedCollectionsMetadata(value) {
+    if (value === undefined) return undefined;
+    if (!Array.isArray(value) || value.some((entry) => !entry || typeof entry !== 'object' || Array.isArray(entry)
+        || typeof entry.collection !== 'string' || entry.collection.trim() === ''
+        || typeof entry.reason !== 'string' || entry.reason.trim() === ''
+        || Object.keys(entry).some((key) => !['collection', 'reason'].includes(key)))) {
+        throw new Error('The backup excludedCollections metadata is invalid. No records were imported.');
+    }
+    return value.map((entry) => ({ collection: entry.collection, reason: entry.reason }));
+}
+
+function validateOptionalConnectionCollection(value, label, parse, allowedKeys) {
+    if (value === undefined) return undefined;
+    if (!value || typeof value !== 'object' || Array.isArray(value)
+        || Object.keys(value).some((key) => !allowedKeys.includes(key))) {
+        throw new Error(`The backup ${label} collection is invalid. No records were imported.`);
+    }
+    try {
+        return parse(JSON.stringify(value));
+    } catch (error) {
+        throw new Error(`The backup ${label} collection is invalid: ${error instanceof Error ? error.message : String(error)} No records were imported.`, { cause: error });
+    }
+}
+
+function validateOptionalImportHistory(value) {
+    if (value === undefined) return undefined;
+    if (!Array.isArray(value) || value.length > MAX_IMPORT_HISTORY_ENTRIES
+        || value.some((entry) => !isValidImportEvent(entry))) {
+        throw new Error('The backup dashboard import history is invalid. No records were imported.');
+    }
+    const ids = new Set();
+    for (const entry of value) {
+        if (ids.has(entry.id)) throw new Error('The backup dashboard import history contains a duplicate entry id. No records were imported.');
+        ids.add(entry.id);
+    }
+    return value;
+}
 
 // Mission 9, workstream D: validate account links against the
 // family registry and investment ledger, and return the validated
@@ -56,6 +148,15 @@ export function validateBackupPayload(payload, expectedCurrency) {
         throw new Error('Unsupported backup format.');
     }
     if (payload.currency !== expectedCurrency) throw new Error(`Backup currency must be ${expectedCurrency}; this file uses ${String(payload.currency ?? 'no currency')}. No records were imported.`);
+    // Unknown top-level keys are refused, never silently dropped: a
+    // key this build does not recognise may carry collections a newer
+    // build wrote, and restoring without them would lose data while
+    // reporting success.
+    const unknownKeys = Object.keys(payload).filter((key) => !knownBackupKeys(payload.schemaVersion).has(key));
+    if (unknownKeys.length > 0) {
+        throw new Error(`The backup contains unrecognised top-level keys (${unknownKeys.join(', ')}). It may have been written by a newer version. No records were imported.`);
+    }
+    const excludedCollections = validateExcludedCollectionsMetadata(payload.excludedCollections);
     const records = payload.records.map((item) => {
         if (!item || typeof item.name !== 'string' || item.name.trim() === '' || typeof item.category !== 'string' || item.category.trim() === ''
             || !['asset', 'liability'].includes(item.type) || !Number.isFinite(item.value) || item.value < 0) throw new Error('The backup contains an invalid financial record.');
@@ -112,7 +213,26 @@ export function validateBackupPayload(payload, expectedCurrency) {
         accountLinks: validateAccountLinkCollectionWithReferences(payload.accountLinks, familyRegistry, investmentLedger),
         ...validateLedgerWorkspaceCollections(payload)
     } : null;
+    // Mission 9 sequence 8: account connections, sync history and
+    // dashboard import history are optional v16 collections. Absent
+    // (older backup) preserves existing values on restore; present is
+    // validated per record with the same validators storage uses.
+    const accountConnections = payload.schemaVersion === 16
+        ? validateOptionalConnectionCollection(payload.accountConnections, 'account connections', parseAccountConnectionCollection,
+            ['schemaVersion', 'createdAt', 'connectionCount', 'connections'])
+        : undefined;
+    const accountSyncHistory = payload.schemaVersion === 16
+        ? validateOptionalConnectionCollection(payload.accountSyncHistory, 'account sync history', parseAccountSyncHistory,
+            ['schemaVersion', 'createdAt', 'runCount', 'runs'])
+        : undefined;
+    const dashboardImportHistory = payload.schemaVersion === 16
+        ? validateOptionalImportHistory(payload.dashboardImportHistory)
+        : undefined;
     return {
+        ...(excludedCollections === undefined ? {} : { excludedCollections }),
+        ...(accountConnections === undefined ? {} : { accountConnections }),
+        ...(accountSyncHistory === undefined ? {} : { accountSyncHistory }),
+        ...(dashboardImportHistory === undefined ? {} : { dashboardImportHistory }),
         records, goals, cashFlowEntries, budgets, historicalSnapshots, ...(investmentLedger ?? {}), ...(cashLedger ?? {}), ...(allocationPolicies ?? {}), ...(concentrationPolicies ?? {}), ...(exposureClassifications ?? {}), ...(exposurePolicies ?? {}), ...(drawdownSnapshots ?? {}), ...(drawdownCalendars ?? {}), ...(statementEvidence ?? {}), ...(familyRegistry ?? {}), ...(ledgerTemplates ?? {}), ...(ledgerPendingReview ?? {}), ...(ledgerReconciliationHistory ?? {}), ...(v16Collections ?? {}),
         includesGoals: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].includes(payload.schemaVersion), includesCashFlow, includesHistoricalSnapshots,
         ...(investmentLedger ? { includesInvestmentLedger: true } : {}),
@@ -133,7 +253,10 @@ export function validateBackupPayload(payload, expectedCurrency) {
         // backups: the flag reflects presence in the payload, so an
         // older backup preserves existing sessions instead of wiping them.
         ...(v16Collections && v16Collections.investmentLedgerImportSessions !== undefined ? { includesInvestmentLedgerImportSessions: true } : {}),
-        ...(v16Collections && v16Collections.ledgerReconciliationRuns !== undefined ? { includesLedgerReconciliationRuns: true } : {})
+        ...(v16Collections && v16Collections.ledgerReconciliationRuns !== undefined ? { includesLedgerReconciliationRuns: true } : {}),
+        ...(accountConnections !== undefined ? { includesAccountConnections: true } : {}),
+        ...(accountSyncHistory !== undefined ? { includesAccountSyncHistory: true } : {}),
+        ...(dashboardImportHistory !== undefined ? { includesDashboardImportHistory: true } : {})
     };
 }
 
@@ -215,6 +338,16 @@ export function summarizeValidatedBackup(backup) {
         ...(backup.includesLedgerReconciliationRuns === true ? { includesLedgerReconciliationRuns: true,
             ledgerReconciliationRunCount: backup.ledgerReconciliationRuns.length
         } : {}),
+        ...(backup.includesAccountConnections === true ? { includesAccountConnections: true,
+            accountConnectionCount: backup.accountConnections.connections.length
+        } : {}),
+        ...(backup.includesAccountSyncHistory === true ? { includesAccountSyncHistory: true,
+            accountSyncRunCount: backup.accountSyncHistory.runs.length
+        } : {}),
+        ...(backup.includesDashboardImportHistory === true ? { includesDashboardImportHistory: true,
+            dashboardImportHistoryEntryCount: backup.dashboardImportHistory.length
+        } : {}),
+        ...(Array.isArray(backup.excludedCollections) ? { excludedCollections: backup.excludedCollections } : {}),
         ...(backup.includesInvestmentLedger === true ? {
             includesInvestmentLedger: true, investmentAccountCount: backup.investmentAccounts.length,
             investmentInstrumentCount: backup.investmentInstruments.length, investmentTransactionCount: backup.investmentTransactions.length,
