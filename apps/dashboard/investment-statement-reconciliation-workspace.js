@@ -557,19 +557,35 @@ function initialize() {
             }
             await refreshState();
             const selected = [];
+            const failures = [];
             let created = 0;
             for (const statement of evidence) {
-                const saved = await api('/api/v1/ledger/reconciliation/run', {
-                    method: 'POST',
-                    body: JSON.stringify({
-                        statementId: statement.id,
-                        checkedBy: operator,
-                        recordedAtCutoff: cutoff.value,
-                        expectedUpdatedAt: lastKnownUpdatedAt,
-                    }),
-                });
-                selected.push(saved.run);
-                if (saved.created) created += 1;
+                // One statement that cannot run (e.g. a holdings
+                // projection blocked by an unmodelled corporate
+                // action) must not block the others: failures are
+                // named explicitly below, successes still persist
+                // and render.
+                try {
+                    const saved = await api('/api/v1/ledger/reconciliation/run', {
+                        method: 'POST',
+                        body: JSON.stringify({
+                            statementId: statement.id,
+                            checkedBy: operator,
+                            recordedAtCutoff: cutoff.value,
+                            expectedUpdatedAt: lastKnownUpdatedAt,
+                        }),
+                    });
+                    selected.push(saved.run);
+                    if (saved.created) created += 1;
+                } catch (error) {
+                    failures.push(
+                        `Statement "${statement.id}" could not be reconciled: ` +
+                            (error instanceof Error ? error.message : 'unknown error'),
+                    );
+                }
+            }
+            if (selected.length === 0) {
+                throw new Error(failures.join(' '));
             }
             await refreshMirrorsFromServer();
             await refreshState();
@@ -606,10 +622,12 @@ function initialize() {
             );
             window.dispatchEvent(new Event('pfo:workspace-updated'));
             setStatus(
-                created === 0
+                (created === 0
                     ? 'Reconciliation complete: identical evidence and ledger returned the existing persisted run(s); nothing was duplicated and the ledger was not changed.'
-                    : `Reconciliation complete: ${created} new persisted run(s) recorded. Matched, unmatched and discrepant rows are inspectable above; generate a correction proposal from any row needing attention. The ledger was not changed.`,
+                    : `Reconciliation complete: ${created} new persisted run(s) recorded. Matched, unmatched and discrepant rows are inspectable above; generate a correction proposal from any row needing attention. The ledger was not changed.`) +
+                    (failures.length === 0 ? '' : ' ' + failures.join(' ')),
             );
+            if (failures.length > 0) showError(failures.join(' '));
         } catch (error) {
             showError(
                 (error instanceof Error ? error.message : 'Statement reconciliation failed.') +

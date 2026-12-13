@@ -1365,10 +1365,16 @@ export async function runStatementReconciliation(database, body, expectedUpdated
             investmentInstruments: payload.investmentInstruments,
             investmentTransactions: payload.investmentTransactions,
             investmentValuations: payload.investmentValuations,
-            corporateActions: resolveStoredCorporateActionsForPortfolio(
-                payload.investmentCorporateActions ?? [],
-                new Date(statement.statementAsOf),
-            ),
+            // Corporate actions only affect holdings projections.
+            // Resolving them for a transactions statement would let
+            // an unmodelled-but-valid action (e.g. rights, CORP-006)
+            // brick reconciliation that never consumes it.
+            corporateActions: statement.kind === 'holdings'
+                ? resolveStoredCorporateActionsForPortfolio(
+                    payload.investmentCorporateActions ?? [],
+                    new Date(statement.statementAsOf),
+                )
+                : [],
             recordedAtCutoff,
         });
     } catch (error) {

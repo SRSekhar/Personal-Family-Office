@@ -853,6 +853,28 @@ describe('reconciliation and correction lifecycle (Mission 9, sequence 3)', () =
         return { database, path, updatedAt: saved.updatedAt };
     }
 
+    it('reconciles a transactions statement despite a valid unmodelled corporate action', async () => {
+        const { database, updatedAt } = await reconDatabase();
+        const payload = database.getWorkspace().payload;
+        payload.investmentCorporateActions = [{
+            id: 'ca-rights-1', eventId: 'ca-event-rights-1', instrumentId: 'instrument-1',
+            type: 'rights', effectiveAt: '2026-01-08T00:00:00.000Z',
+            availableAt: '2026-01-08T00:00:00.000Z', recordedAt: '2026-01-08T00:00:00.000Z',
+            sourceKind: 'exchange', sourceEvidenceId: 'SYN-RIGHTS-1',
+            validationStatus: 'valid', evidenceKind: 'verified',
+            history: [
+                { action: 'created', at: '2026-01-08T00:00:00.000Z', by: 'operator' },
+                { action: 'confirmed', at: '2026-01-08T00:00:00.000Z', by: 'operator' },
+            ],
+        }];
+        const saved = database.saveWorkspace(payload, updatedAt);
+        const run = await runStatementReconciliation(
+            database, { statementId: 'statement-1', checkedBy: 'operator' }, saved.updatedAt,
+        );
+        expect(run.created).toBe(true);
+        expect(run.run.counts.matched).toBe(1);
+    });
+
     it('traces a discrepancy from statement evidence to a resolved re-run', async () => {
         const { database, path, updatedAt } = await reconDatabase();
         const first = await runStatementReconciliation(
