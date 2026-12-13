@@ -28,11 +28,25 @@
  * size caps, strict model parsing, BEGIN IMMEDIATE + rollback,
  * optimistic concurrency), so the pattern is pinned on the new routes
  * themselves, not only on the older ones that share the helpers.
+ *
+ * Mission 9, K adds: the CSP no longer allows `style-src
+ * 'unsafe-inline'` (the three report style hashes are pinned to the
+ * rendered output and the live page carries no inline style
+ * attributes); sec-fetch-site is hardened for mutating methods
+ * (present must be `same-origin`, absent stays allowed for
+ * non-browser API callers, GET rules unchanged); the newer-version
+ * guard is covered at the HTTP PUT layer (v17 and v15 rejected, v16
+ * accepted, committed snapshot untouched); the Mission 9 audit events
+ * (corporate-action create/transition, workspace restore) are defined
+ * with their exact values and recorded identifier-only and
+ * append-only; and repeated failed logins each produce an audit
+ * event, so credential probing is observable (there is no lockout by
+ * design — IPM-08 §6A; see SECURITY.md).
  */
 /* global fetch */
 import { Buffer } from 'node:buffer';
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
@@ -45,9 +59,12 @@ import { URL } from 'node:url';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { createDashboardServer } from './serve.mjs';
+import { CONTENT_SECURITY_POLICY, createDashboardServer, DASHBOARD_STYLE_HASHES } from './serve.mjs';
 import { isOperatorAuthorized, verifyOperatorToken } from './operator-auth.mjs';
-import { createAuditLogger } from './server-audit.mjs';
+import { AUDIT_EVENTS, createAuditLogger } from './server-audit.mjs';
+import { renderInvestmentDrawdownReportHtml } from '../../apps/dashboard/investment-drawdown-report.js';
+import { renderInvestmentPeriodComparisonHtml } from '../../apps/dashboard/investment-period-comparison-report.js';
+import { renderFinancialReportHtml } from '../../apps/dashboard/financial-report.js';
 import { createServerLogger } from './server-log.mjs';
 import { BacktestDatasetWorkspace } from '../../packages/backtesting/dist/index.js';
 import { Currency } from '../../packages/models/dist/index.js';
@@ -732,4 +749,245 @@ describe('security: backup integrity', () => {
             copied.close();
         }
     }, 30000);
+});
+
+describe('security: Mission 9, K — CSP, origin checks, version guard, audit events', () => {
+    it('serves a CSP without unsafe-inline styles and pins the three report style hashes', async () => {
+        const root = await createRoot();
+        const origin = await startServer(root);
+        const response = await fetch(`${origin}/`);
+        expect(response.status).toBe(200);
+        const csp = response.headers.get('content-security-policy');
+        expect(csp).toBe(CONTENT_SECURITY_POLICY);
+        expect(csp).not.toContain("'unsafe-inline'");
+        for (const hash of Object.values(DASHBOARD_STYLE_HASHES)) {
+            expect(csp).toContain(`'sha256-${hash}'`);
+        }
+        // The live page carries no inline style attributes at all: the
+        // two report-preview iframes use a CSS class and the allocation
+        // bar styles through the CSSOM (element.style.*), which the
+        // CSP style-src directive does not govern.
+        const [html, app] = await Promise.all([
+            readFile(new URL('../../apps/dashboard/index.html', import.meta.url), 'utf8'),
+            readFile(new URL('../../apps/dashboard/app.js', import.meta.url), 'utf8')
+        ]);
+        expect(html).not.toContain('style="');
+        expect(app).not.toContain('style="');
+    });
+
+    it('pins each report style hash to the rendered report output', async () => {
+        // The hashes are recomputed from the rendered <style> content,
+        // so any edit to the report CSS fails this test until the CSP
+        // hash in serve.mjs is updated to match. The fixtures are the
+        // minimal valid inputs each renderer accepts.
+        const drawdown = renderInvestmentDrawdownReportHtml({
+            analysis: {
+                status: 'unavailable', maximumDrawdown: null, points: [], completeness: [], currency: 'INR',
+                startAt: '2026-01-01T00:00:00.000Z', endAt: '2026-01-31T00:00:00.000Z',
+                recordedAtCutoff: '2026-01-31T00:00:00.000Z', scope: 'portfolio',
+                coverageStartAt: null, coverageEndAt: null, reason: 'No data',
+                observationCount: 0, flowBoundaryCount: 0
+            },
+            scope: 'portfolio', currency: 'INR', startAt: '2026-01-01T00:00:00.000Z',
+            endAt: '2026-01-31T00:00:00.000Z', recordedAtCutoff: '2026-01-31T00:00:00.000Z',
+            generatedAt: '2026-02-01T00:00:00.000Z'
+        });
+        const period = {
+            label: 'P1', status: 'unavailable', reason: 'No data',
+            startAt: '2026-01-01T00:00:00.000Z', endAt: '2026-01-15T00:00:00.000Z',
+            calendarId: 'cal-1', calendarVersion: 1, observationCount: 0, flowBoundaryCount: 0,
+            overlapsPrevious: false, periodReturn: null, maximumDrawdown: null,
+            coverageStartAt: null, coverageEndAt: null, peakAt: null, troughAt: null,
+            recoveryAt: null, recovered: null
+        };
+        const comparison = renderInvestmentPeriodComparisonHtml({
+            comparison: {
+                status: 'partially-unavailable', scope: 'portfolio', currency: 'INR',
+                methodology: 'TWR_CHAIN_LINKED_FLOW_ADJUSTED_V1',
+                recordedAtCutoff: '2026-01-31T00:00:00.000Z',
+                periods: [period, { ...period, label: 'P2', startAt: '2026-01-16T00:00:00.000Z', endAt: '2026-01-31T00:00:00.000Z' }]
+            },
+            generatedAt: '2026-02-01T00:00:00.000Z'
+        });
+        const financial = renderFinancialReportHtml({
+            records: [], currency: 'INR', generatedAt: new Date('2026-02-01T00:00:00.000Z')
+        });
+        const styleHash = (html) => {
+            const match = /<style>([\s\S]*?)<\/style>/.exec(html);
+            expect(match).not.toBeNull();
+            return createHash('sha256').update(match[1], 'utf8').digest('base64');
+        };
+        expect(styleHash(drawdown)).toBe(DASHBOARD_STYLE_HASHES.investmentDrawdownReport);
+        expect(styleHash(comparison)).toBe(DASHBOARD_STYLE_HASHES.investmentPeriodComparison);
+        expect(styleHash(financial)).toBe(DASHBOARD_STYLE_HASHES.financialReport);
+    });
+
+    it('rejects mutating requests whose sec-fetch-site is not same-origin, and keeps GET rules unchanged', async () => {
+        const root = await createRoot();
+        const origin = await startServer(root, { databasePath: join(root, '..', 'sec-k-origin.sqlite') });
+        const payload = validWorkspacePayload();
+        const save = await fetch(`${origin}/api/v1/workspace`, {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ payload, expectedUpdatedAt: null })
+        });
+        expect(save.status).toBe(200);
+        const committed = await (await fetch(`${origin}/api/v1/workspace`)).json();
+
+        // Re-read the snapshot before each PUT: a successful save
+        // advances updatedAt, and a stale expectedUpdatedAt is a 409.
+        const put = async (headers) => {
+            const current = await (await fetch(`${origin}/api/v1/workspace`)).json();
+            return fetch(`${origin}/api/v1/workspace`, {
+                method: 'PUT', headers: { 'Content-Type': 'application/json', ...headers },
+                body: JSON.stringify({ payload, expectedUpdatedAt: current.updatedAt })
+            });
+        };
+
+        // The dashboard itself is always same-origin: a mutating
+        // request from the live page carries sec-fetch-site:
+        // same-origin and still saves.
+        const sameOrigin = await put({ 'sec-fetch-site': 'same-origin' });
+        expect(sameOrigin.status).toBe(200);
+
+        // A present sec-fetch-site that is anything else fails closed
+        // for mutations: same-site names a different loopback origin
+        // (another local app), cross-site is a cross-site browser
+        // request, and an unknown value is not a same-origin fetch.
+        for (const fetchSite of ['same-site', 'cross-site', 'none', 'bogus']) {
+            const rejected = await put({ 'sec-fetch-site': fetchSite });
+            expect(rejected.status).toBe(403);
+            expect((await rejected.json()).error).toContain('only from this local dashboard origin');
+            const after = await (await fetch(`${origin}/api/v1/workspace`)).json();
+            expect(after.payload).toEqual(committed.payload);
+        }
+
+        // Absent: a non-browser API caller (curl, scripts, the HTTP
+        // journey) sends neither sec-fetch-site nor Origin and must
+        // keep working; it is governed by the loopback binding plus
+        // the operator gate, not by this header.
+        const absent = await put({});
+        expect(absent.status).toBe(200);
+
+        // GET rules unchanged: a same-site read is allowed and a
+        // cross-site read is rejected, exactly as before.
+        const getSameSite = await fetch(`${origin}/api/v1/workspace`, {
+            headers: { 'sec-fetch-site': 'same-site' }
+        });
+        expect(getSameSite.status).toBe(200);
+        const getCrossSite = await fetch(`${origin}/api/v1/workspace`, {
+            headers: { 'sec-fetch-site': 'cross-site' }
+        });
+        expect(getCrossSite.status).toBe(403);
+    });
+
+    it('rejects a same-site login POST while a same-origin login still succeeds', async () => {
+        const root = await createRoot();
+        const origin = await startServer(root, { operatorAuth: { enabled: true, token: OPERATOR_TOKEN } });
+        const login = (headers) => fetch(`${origin}/api/v1/auth/login`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json', ...headers },
+            body: JSON.stringify({ token: OPERATOR_TOKEN })
+        });
+        const sameSite = await login({ 'sec-fetch-site': 'same-site' });
+        expect(sameSite.status).toBe(403);
+        expect(sameSite.headers.getSetCookie()).toHaveLength(0);
+        const good = await login({ 'sec-fetch-site': 'same-origin' });
+        expect(good.status).toBe(200);
+        expect(good.headers.getSetCookie().join(' ')).toContain('HttpOnly');
+    });
+
+    it('rejects newer (v17) and older (v15) workspace PUTs with 400 and leaves the committed snapshot untouched', async () => {
+        const root = await createRoot();
+        const origin = await startServer(root, { databasePath: join(root, '..', 'sec-k-version.sqlite') });
+        const payload = validWorkspacePayload();
+        const save = await fetch(`${origin}/api/v1/workspace`, {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ payload, expectedUpdatedAt: null })
+        });
+        expect(save.status).toBe(200);
+        const committed = await (await fetch(`${origin}/api/v1/workspace`)).json();
+        const putVersion = (schemaVersion) => fetch(`${origin}/api/v1/workspace`, {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ payload: { ...payload, schemaVersion }, expectedUpdatedAt: committed.updatedAt })
+        });
+        const newer = await putVersion(17);
+        expect(newer.status).toBe(400);
+        const older = await putVersion(15);
+        expect(older.status).toBe(400);
+        const after = await (await fetch(`${origin}/api/v1/workspace`)).json();
+        expect(after).toEqual(committed);
+        // The v16 control still saves.
+        const control = await putVersion(16);
+        expect(control.status).toBe(200);
+    });
+
+    it('defines the Mission 9 audit events and records them identifier-only and append-only', async () => {
+        expect(AUDIT_EVENTS.LEDGER_CORPORATE_ACTION_CREATE).toBe('ledger.corporate-action.create');
+        expect(AUDIT_EVENTS.LEDGER_CORPORATE_ACTION_TRANSITION).toBe('ledger.corporate-action.transition');
+        expect(AUDIT_EVENTS.WORKSPACE_RESTORE).toBe('workspace.restore');
+        const root = await createRoot();
+        const auditPath = join(root, '..', 'audit-k.log');
+        const auditLogger = createAuditLogger({ filePath: auditPath });
+        auditLogger.record(AUDIT_EVENTS.LEDGER_CORPORATE_ACTION_CREATE, {
+            recordId: 'ca-1', eventId: 'evt-1', action: 'create', status: 'valid',
+            updatedAt: '2026-12-06T00:00:00.000Z'
+        });
+        auditLogger.record(AUDIT_EVENTS.LEDGER_CORPORATE_ACTION_TRANSITION, {
+            recordId: 'ca-1', eventId: 'evt-1', action: 'validate', status: 'valid',
+            updatedAt: '2026-12-06T00:01:00.000Z'
+        });
+        auditLogger.record(AUDIT_EVENTS.WORKSPACE_RESTORE, {
+            schemaVersion: 16, recordCount: 12, updatedAt: '2026-12-06T00:02:00.000Z',
+            preRestoreBackup: 'workspace-backup-2026-12-06.sqlite'
+        });
+        const firstLines = (await readFile(auditPath, 'utf8')).trim().split('\n');
+        expect(firstLines).toHaveLength(3);
+        const events = firstLines.map((line) => JSON.parse(line));
+        expect(events.map((event) => event.event)).toEqual([
+            'ledger.corporate-action.create', 'ledger.corporate-action.transition', 'workspace.restore'
+        ]);
+        // Identifier-only: each line carries exactly the documented
+        // identifier fields (plus ts/event) and no payload, body or
+        // token material.
+        expect(Object.keys(events[0]).sort()).toEqual(
+            ['action', 'event', 'eventId', 'recordId', 'status', 'ts', 'updatedAt']
+        );
+        expect(Object.keys(events[2]).sort()).toEqual(
+            ['event', 'preRestoreBackup', 'recordCount', 'schemaVersion', 'ts', 'updatedAt']
+        );
+        // Append-only: a fourth record leaves the first three lines
+        // byte-identical.
+        auditLogger.record(AUDIT_EVENTS.LOGIN_FAILURE, { reason: 'invalid token' });
+        const later = (await readFile(auditPath, 'utf8')).trim().split('\n');
+        expect(later).toHaveLength(4);
+        expect(later.slice(0, 3)).toEqual(firstLines);
+    });
+
+    it('records one audit event per failed login, so credential probing is observable (no lockout by design)', async () => {
+        const root = await createRoot();
+        const auditPath = join(root, '..', 'audit-k-login.log');
+        const auditLogger = createAuditLogger({ filePath: auditPath });
+        const origin = await startServer(root, {
+            operatorAuth: { enabled: true, token: OPERATOR_TOKEN },
+            auditLogger
+        });
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+            const failed = await fetch(`${origin}/api/v1/auth/login`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ token: `wrong-token-${attempt}-0123456789abcdef` })
+            });
+            expect(failed.status).toBe(401);
+        }
+        const auditText = await readFile(auditPath, 'utf8');
+        const failures = auditText.trim().split('\n').map((line) => JSON.parse(line))
+            .filter((event) => event.event === 'auth.login.failure');
+        expect(failures).toHaveLength(3);
+        // A correct login still succeeds afterwards: there is no
+        // lockout (IPM-08 §6A records "no lockout (and none was
+        // added)" as a design decision; see SECURITY.md).
+        const good = await fetch(`${origin}/api/v1/auth/login`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token: OPERATOR_TOKEN })
+        });
+        expect(good.status).toBe(200);
+    });
 });

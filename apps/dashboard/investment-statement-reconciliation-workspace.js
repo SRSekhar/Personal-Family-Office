@@ -506,7 +506,6 @@ function initialize() {
             latestRuns = [];
             $('#investment-statement-result-panel').hidden = true;
             window.dispatchEvent(new Event('pfo:workspace-updated'));
-            render();
             setStatus(
                 incoming.length +
                     ' statement evidence document(s) saved. Ledger transactions and positions were not changed. Save the workspace to SQLite, then run reconciliation.',

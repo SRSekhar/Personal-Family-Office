@@ -95,7 +95,7 @@ export function initializeInvestmentPeriodComparisonWorkspace(dependencies) {
             .map((item) => '<option value="' + String(item.id).replaceAll('&', '&amp;').replaceAll('"', '&quot;')
                 .replaceAll('<', '&lt;').replaceAll('>', '&gt;') + '">' +
                 String(item.name).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;') +
-                ' (' + item.currency + ')</option>').join('');
+                ' (' + String(item.currency).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;') + ')</option>').join('');
         account.value = selected;
     }
 

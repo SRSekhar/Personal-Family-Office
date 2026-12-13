@@ -137,7 +137,7 @@ export function initializeInvestmentDrawdownSnapshotWorkspace(dependencies) {
         account.innerHTML = '<option value="">Select investment account</option>' + accounts
             .map((item) => '<option value="' + escapeHtml(item.id) + '">' +
                 escapeHtml(item.name) +
-                ' (' + item.currency + ')</option>').join('');
+                ' (' + escapeHtml(item.currency) + ')</option>').join('');
         account.value = selected;
     }
 
@@ -146,8 +146,8 @@ export function initializeInvestmentDrawdownSnapshotWorkspace(dependencies) {
         const current = snapshots.filter((item) => !superseded.has(item.id))
             .sort((a, b) => b.effectiveAt.localeCompare(a.effectiveAt));
         history.innerHTML = current.length ? current.map((item) =>
-            '<tr><td>' + item.effectiveAt + '</td><td>' + item.kind + '</td><td>' +
-            (item.scope === 'account' ? 'Account' : 'Portfolio') + '</td><td>' + item.currency +
+            '<tr><td>' + escapeHtml(item.effectiveAt) + '</td><td>' + escapeHtml(item.kind) + '</td><td>' +
+            (item.scope === 'account' ? 'Account' : 'Portfolio') + '</td><td>' + escapeHtml(item.currency) +
             '</td><td class="align-right">' + item.components.length + '</td><td class="align-right">' +
             new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(item.totalValue.amount) +
             '</td><td>' + (item.complete ? 'Complete' : 'Incomplete') + '</td></tr>'
@@ -170,8 +170,15 @@ export function initializeInvestmentDrawdownSnapshotWorkspace(dependencies) {
             });
             if (flows.status === 'unavailable') throw new Error(flows.reason);
             const matching = flows.flows.filter((item) => item.effectiveAt === effectiveAt.value);
+            // Security (Mission 9, K): the flow id is ledger data and
+            // must be escaped in the option label exactly as it is in
+            // the value attribute. An unescaped id here was a stored
+            // markup-injection vector: a crafted flow id rendered
+            // through this select would execute in the dashboard
+            // origin. Classification, amount and currency are escaped
+            // the same way so the sink has one rule, not four.
             flowId.innerHTML += matching.map((item) => '<option value="' + escapeHtml(item.id) + '">' +
-                item.classification + ' · ' + item.id + ' · ' + item.amount.amount + ' ' + item.amount.currency +
+                escapeHtml(item.classification) + ' · ' + escapeHtml(item.id) + ' · ' + escapeHtml(item.amount.amount) + ' ' + escapeHtml(item.amount.currency) +
                 '</option>').join('');
             if (!matching.length) show(error, 'No authoritative external flow exists at this exact timestamp and recorded-at cutoff.');
             else show(error, '');

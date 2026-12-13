@@ -622,7 +622,7 @@ function renderSavedGoals() {
             : result.monthlyContributionNeeded === null
                 ? (result.isOverdue ? 'Target date passed; shortfall remains.' : 'Target date is today; shortfall remains.')
                 : 'Approx. ' + money(result.monthlyContributionNeeded) + ' per month needed (no returns assumed).';
-        const priorityText = goal.priority ? ` · ${goal.priority} priority` : '';
+        const priorityText = goal.priority ? ` · ${escapeHtml(goal.priority)} priority` : '';
         const monthlyText = goal.monthlyContributionPaise > 0
             ? ` · ${escapeHtml(money(goal.monthlyContributionPaise / 100))} per month planned`
             : '';
@@ -2025,10 +2025,21 @@ function renderAllocation(totalAssets) {
         container.innerHTML = '<div class="empty-chart"><strong>No assets to allocate yet</strong><span>Add an asset to see the breakdown.</span></div>';
         return;
     }
-    const segments = entries.map(([category, value], index) =>
-        `<span class="allocation-segment" title="${escapeHtml(category)}: ${money(value)}" style="width:${(value / totalAssets * 100).toFixed(4)}%;background:${COLORS[index % COLORS.length]}"></span>`).join('');
-    const legend = entries.map(([category, value], index) => `<div class="legend-item"><span class="legend-dot" style="background:${COLORS[index % COLORS.length]}"></span><span class="legend-name" title="${escapeHtml(category)}">${escapeHtml(category)}</span><span class="legend-value">${(value / totalAssets * 100).toFixed(1)}%</span></div>`).join('');
+    // Mission 9, K: segment width and dot/segment colors are applied
+    // through the CSSOM (element.style.*) rather than inline style
+    // attributes, so style-src can drop 'unsafe-inline'. CSSOM
+    // assignments are not governed by the CSP style-src directive.
+    const segments = entries.map(([category, value]) =>
+        `<span class="allocation-segment" title="${escapeHtml(category)}: ${money(value)}"></span>`).join('');
+    const legend = entries.map(([category, value]) => `<div class="legend-item"><span class="legend-dot"></span><span class="legend-name" title="${escapeHtml(category)}">${escapeHtml(category)}</span><span class="legend-value">${(value / totalAssets * 100).toFixed(1)}%</span></div>`).join('');
     container.innerHTML = `<div class="allocation-total"><strong>${money(totalAssets)}</strong><span>${entries.length} categories</span></div><div class="allocation-bar" role="img" aria-label="Asset allocation: ${escapeHtml(entries.map(([category, value]) => `${category} ${(value / totalAssets * 100).toFixed(1)} percent`).join(', '))}">${segments}</div><div class="allocation-legend">${legend}</div>`;
+    container.querySelectorAll('.allocation-segment').forEach((element, index) => {
+        element.style.width = (entries[index][1] / totalAssets * 100).toFixed(4) + '%';
+        element.style.background = COLORS[index % COLORS.length];
+    });
+    container.querySelectorAll('.legend-dot').forEach((element, index) => {
+        element.style.background = COLORS[index % COLORS.length];
+    });
     const concentration = analyzeDiversification({
         currency: CURRENCY,
         totalValue: { amount: totalAssets, currency: CURRENCY },
@@ -2067,7 +2078,7 @@ function renderRecords() {
         return `<tr>
 <td><div class="record-name"><span class="record-icon ${asset ? '' : 'liability'}">${asset ? '↗' : '↙'}</span><span class="record-title">${escapeHtml(item.name)}<small>${asset ? 'Owned asset' : 'Outstanding liability'}</small></span></div></td>
 <td>${escapeHtml(item.category)}</td>
-<td><span class="type-pill ${item.type}">${asset ? 'Asset' : 'Liability'}</span></td>
+<td><span class="type-pill ${escapeHtml(item.type)}">${asset ? 'Asset' : 'Liability'}</span></td>
 <td class="record-value">${money(item.value)}</td>
 <td><div class="row-actions"><button class="row-action" data-edit="${escapeHtml(item.id)}" type="button" aria-label="Edit ${escapeHtml(item.name)}">Edit</button><button class="row-action" data-delete="${escapeHtml(item.id)}" type="button" aria-label="Delete ${escapeHtml(item.name)}">×</button></div></td>
 </tr>`;

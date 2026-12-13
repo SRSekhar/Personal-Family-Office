@@ -360,3 +360,9 @@
 .pager-button[disabled]{background:#eaf3ed;border-color:#dfe6df;color:#176b4d}
 .pager-gap{color:#98a49b;font-size:11px;padding:0 2px}
 @media(max-width:680px){.family-row{flex-direction:column}.family-row .button{align-self:flex-start}}
+
+/* Standalone-report preview iframes (Mission 9, K): moved from inline
+style attributes so style-src can drop 'unsafe-inline'. The drawdown
+preview is taller than the period-comparison preview. */
+.report-preview{width:100%;min-height:560px;border:1px solid #d6e0da;border-radius:10px;background:#fff}
+.report-preview-tall{min-height:720px}
