@@ -1547,7 +1547,7 @@
                         <p id="investment-portfolio-snapshot-incomplete" class="form-note" hidden></p>
                         <div id="investment-portfolio-snapshot-allocations"></div>
                         <h4>By member</h4>
-                        <div class="table-wrap"><table><thead><tr><th>Member</th><th>Holdings (verified)</th><th>Cash</th><th>Liabilities</th><th>Net worth (verified)</th></tr></thead><tbody id="investment-portfolio-snapshot-members-rows"></tbody></table></div>
+                        <div class="table-wrap"><table><thead><tr><th>Member</th><th>Holdings (verified)</th><th>Cash</th><th>Liabilities (verified)</th><th>Liabilities (estimated)</th><th>Net worth (verified)</th></tr></thead><tbody id="investment-portfolio-snapshot-members-rows"></tbody></table></div>
                         <h4>Excluded from this snapshot</h4>
                         <div class="table-wrap"><table><thead><tr><th>Kind</th><th>Item</th><th>Reason</th></tr></thead><tbody id="investment-portfolio-snapshot-excluded-rows"></tbody></table></div>
                         <h4>Notes and limitations</h4>
@@ -1649,7 +1649,7 @@
                 </section>
                 <section class="account-linking" id="account-linking" aria-labelledby="account-linking-heading">
                     <div class="section-heading"><div><p class="eyebrow">FAMILY · LEDGER</p><h3 id="account-linking-heading">Account linking</h3>
-                        <p class="form-note">Link a ledger (investment) account to a family account so the portfolio snapshot can consolidate its positions and cash under the right member and institution. Links are never matched by similar names: pick both accounts and confirm. One family account may link to many ledger accounts; one ledger account links to at most one family account, so nothing is ever counted twice. Linked accounts must share a currency. Unlinking keeps the record as a tombstone with its history — nothing is deleted. Links live only in this browser and the workspace backup; they are not part of the server family record.</p></div></div>
+                        <p class="form-note">Link a ledger (investment) account to a family account so the portfolio snapshot can consolidate its positions and cash under the right member and institution. Links are never matched by similar names: pick both accounts and confirm. One family account may link to many ledger accounts; one ledger account links to at most one family account, so nothing is ever counted twice. Linked accounts must share a currency. Each family account belongs to one member at 100% — fractional or joint ownership shares are not supported yet. Unlinking keeps the record as a tombstone with its history — nothing is deleted. Links are saved in the local database (and carried in the workspace backup), so they survive a server restart.</p></div></div>
                     <div class="notice" id="account-linking-demo-note"><span class="notice-icon">✳</span><div><strong>Private workspace only</strong><p>Account links are household financial configuration. They are available only in the local private workspace.</p></div></div>
                     <p class="validation-message" id="account-linking-error" role="alert" hidden></p>
                     <p class="form-note" id="account-linking-status" role="status" aria-live="polite"></p>
@@ -1663,7 +1663,7 @@
                     </form>
                     <h4>Stored links</h4>
                     <p id="account-linking-summary" class="form-note" aria-live="polite"></p>
-                    <div class="table-wrap"><table><thead><tr><th>Family account</th><th>Ledger account</th><th>Status</th><th>Linked</th><th>History</th><th>Action</th></tr></thead><tbody id="account-linking-rows"></tbody></table></div>
+                    <div class="table-wrap"><table><thead><tr><th>Family account</th><th>Owner</th><th>Ownership basis</th><th>Ledger account</th><th>Status</th><th>Linked</th><th>History</th><th>Action</th></tr></thead><tbody id="account-linking-rows"></tbody></table></div>
                     <div id="account-linking-dangling" hidden>
                         <h4>Links to accounts that no longer exist</h4>
                         <p class="form-note">These links point at a family or ledger account that has been deleted. They are never applied or silently dropped: the portfolio snapshot refuses to build until they are resolved. Unlinking keeps the record as a tombstone for audit.</p>
@@ -1782,7 +1782,7 @@
 
             <section class="panel" id="family-setup" aria-labelledby="family-setup-heading">
                 <div class="panel-header"><div><p class="eyebrow">THE HOUSEHOLD</p><h2 id="family-setup-heading">Family setup</h2></div><span class="panel-tag" id="family-setup-status" aria-live="polite">Loading…</span></div>
-                <p class="financial-health-intro">The people, institutions, accounts and manually valued holdings of the family. Saved as one record in the local SQLite database, so it survives a server restart. Nothing here is a market price: manual holdings carry their valuation basis (verified or estimate) and source.</p>
+                <p class="financial-health-intro">The people, institutions, accounts, manually valued holdings and liabilities of the family. Saved as one record in the local SQLite database, so it survives a server restart. Nothing here is a market price: manual holdings and liabilities carry their basis (verified or estimate), and estimates are never presented as verified. Each account belongs to one member at 100% — fractional or joint ownership shares are not supported yet.</p>
                 <p id="family-setup-loading" aria-live="polite">Loading the saved family record…</p>
                 <p class="validation-message" id="family-setup-error" role="alert" hidden></p>
                 <p class="cash-flow-message" id="family-setup-message" aria-live="polite" hidden></p>
@@ -1794,7 +1794,11 @@
                         <div><strong id="family-setup-holdings">—</strong><span>Manual holdings</span></div>
                         <div><strong id="family-setup-verified">—</strong><span>Verified manual value</span></div>
                         <div><strong id="family-setup-estimate">—</strong><span>Estimated manual value</span></div>
+                        <div><strong id="family-setup-liabilities">—</strong><span>Liabilities</span></div>
+                        <div><strong id="family-setup-liabilities-verified">—</strong><span>Verified liabilities</span></div>
+                        <div><strong id="family-setup-liabilities-estimate">—</strong><span>Estimated liabilities</span></div>
                     </div>
+                    <p class="form-note" id="family-setup-liabilities-note" hidden></p>
                     <p class="form-note">Registry as-of date: <span id="family-setup-as-of">—</span>. Change it below; it must not be in the future or before an existing holding valuation date.</p>
                     <div class="field-grid">
                         <label class="field-label" for="family-setup-asof">As-of date<input id="family-setup-asof" type="date"></label>
@@ -1857,7 +1861,21 @@
                         </div>
                         <div class="dialog-actions"><button class="button button-primary button-small" type="submit">Add holding</button></div>
                     </form>
-                    <p class="form-note">Removal is guarded: a member with accounts or holdings, an institution with accounts, or an account with holdings cannot be removed until those links are gone. Nothing is deleted from history — removing a registry entry only stops it being used for new records.</p>
+                    <h3>Liabilities</h3>
+                    <div id="family-liabilities-list" aria-live="polite"></div>
+                    <p class="empty-state" id="family-liabilities-empty" hidden>No liabilities recorded — add loans or card balances below. They are saved in the family record and subtracted in the portfolio snapshot net worth.</p>
+                    <form id="family-liability-form" class="cash-flow-form">
+                        <div class="field-grid">
+                            <label class="field-label" for="family-liability-member">Owner<select id="family-liability-member" name="memberId" required></select></label>
+                            <label class="field-label" for="family-liability-account">Account (optional)<select id="family-liability-account" name="accountId"></select></label>
+                            <label class="field-label" for="family-liability-institution">Institution (optional)<select id="family-liability-institution" name="institutionId"></select></label>
+                            <label class="field-label" for="family-liability-description">Description<input id="family-liability-description" name="description" type="text" maxlength="200" required placeholder="e.g. Home loan"></label>
+                            <label class="field-label" for="family-liability-amount">Amount outstanding (₹)<input id="family-liability-amount" name="amountRupees" type="text" inputmode="decimal" required placeholder="e.g. 1450000.00"></label>
+                            <label class="field-label" for="family-liability-basis">Basis<select id="family-liability-basis" name="basis"><option value="verified">Verified</option><option value="manual-estimate">Estimate</option></select></label>
+                        </div>
+                        <div class="dialog-actions"><button class="button button-primary button-small" type="submit">Add liability</button></div>
+                    </form>
+                    <p class="form-note">Removal is guarded: a member with accounts, holdings or liabilities, an institution with accounts or liabilities, or an account with holdings or liabilities cannot be removed until those links are gone. Nothing is deleted from history — removing a registry entry only stops it being used for new records.</p>
                 </div>
             </section>
 

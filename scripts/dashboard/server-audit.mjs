@@ -53,6 +53,10 @@ export const AUDIT_EVENTS = Object.freeze({
     LEDGER_CORRECTION_PROPOSAL_TRANSITION: 'ledger.correction-proposal.transition',
     LEDGER_CORRECTION_PROPOSAL_APPLY: 'ledger.correction-proposal.apply',
     LEDGER_CORRECTION_PROPOSAL_IMPORT: 'ledger.correction-proposal.import',
+    // Mission 9, sequence 5: family wealth + account links
+    // (identifiers/counts only, never payloads).
+    FAMILY_WEALTH_SAVE: 'family-wealth.save',
+    ACCOUNT_LINKS_SAVE: 'account-links.save',
     BACKTEST_BACKUP: 'backtest.backup',
     BACKTEST_RESTORE: 'backtest.restore',
 });

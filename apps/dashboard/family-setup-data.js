@@ -1,7 +1,8 @@
 /**
  * Family setup (Mission 7): pure data layer for the family-wealth
- * registry — members, institutions, accounts and manually valued
- * holdings.
+ * registry — members, institutions, accounts, manually valued
+ * holdings and liabilities (Mission 9 sequence 5: liabilities live
+ * in the canonical server record, not only in the browser mirror).
  *
  * Every function is pure: it validates first and returns either
  * `{ record }` with a new record (the input is never mutated) or
@@ -37,6 +38,7 @@ export function emptyFamilyWealthRecord({ recordId, asOf }) {
         institutions: [],
         accounts: [],
         manualHoldings: [],
+        liabilities: [],
     };
 }
 
@@ -146,12 +148,44 @@ export function addManualHolding(record, { id, memberId, accountId, assetClass, 
     return { record: next };
 }
 
+export function addLiability(record, { memberId, accountId, institutionId, description, amountRupees, basis }) {
+    const descriptionError = validateRequiredString(description, 'Liability description');
+    if (descriptionError) return fail(descriptionError);
+    const { paise, error: amountError } = parseRupeesToPaise(amountRupees, 'Liability amount');
+    if (amountError) return fail(amountError);
+    const basisError = validateSelect(basis, VALUATION_BASES, 'Liability basis');
+    if (basisError) return fail(basisError);
+    if (!record.members.some((member) => member.id === memberId)) return fail('Liability owner must be a member of the family.');
+    if (accountId !== undefined && accountId !== '' && !record.accounts.some((account) => account.id === accountId)) {
+        return fail('Liability account must be one of the family accounts.');
+    }
+    if (institutionId !== undefined && institutionId !== '' && !record.institutions.some((institution) => institution.id === institutionId)) {
+        return fail('Liability institution must be one of the family institutions.');
+    }
+    const next = clone(record);
+    // Records saved before liabilities entered the server record have
+    // no liabilities key; the first liability added creates it, and
+    // from then on the server list (even when emptied) is authoritative.
+    next.liabilities = [...(next.liabilities ?? []), {
+        memberId,
+        ...(accountId ? { accountId } : {}),
+        ...(institutionId ? { institutionId } : {}),
+        description: description.trim(),
+        amountMinorUnits: paise,
+        basis,
+    }];
+    return { record: next };
+}
+
 export function removeMember(record, memberId) {
     if (record.accounts.some((account) => account.memberId === memberId)) {
         return fail('This member still owns accounts. Remove or reassign those accounts first.');
     }
     if (record.manualHoldings.some((holding) => holding.memberId === memberId)) {
         return fail('This member still has manual holdings. Remove those holdings first.');
+    }
+    if ((record.liabilities ?? []).some((liability) => liability.memberId === memberId)) {
+        return fail('This member still has liabilities. Remove those liabilities first.');
     }
     if (!record.members.some((member) => member.id === memberId)) return fail('Unknown member.');
     const next = clone(record);
@@ -163,6 +197,9 @@ export function removeInstitution(record, institutionId) {
     if (record.accounts.some((account) => account.institutionId === institutionId)) {
         return fail('This institution still has accounts. Remove those accounts first.');
     }
+    if ((record.liabilities ?? []).some((liability) => liability.institutionId === institutionId)) {
+        return fail('This institution still has liabilities. Remove those liabilities first.');
+    }
     if (!record.institutions.some((institution) => institution.id === institutionId)) return fail('Unknown institution.');
     const next = clone(record);
     next.institutions = next.institutions.filter((institution) => institution.id !== institutionId);
@@ -172,6 +209,9 @@ export function removeInstitution(record, institutionId) {
 export function removeAccount(record, accountId) {
     if (record.manualHoldings.some((holding) => holding.accountId === accountId)) {
         return fail('This account still has manual holdings. Remove those holdings first.');
+    }
+    if ((record.liabilities ?? []).some((liability) => liability.accountId === accountId)) {
+        return fail('This account still has liabilities. Remove those liabilities first.');
     }
     if (!record.accounts.some((account) => account.id === accountId)) return fail('Unknown account.');
     const next = clone(record);
@@ -183,6 +223,22 @@ export function removeManualHolding(record, holdingId) {
     if (!record.manualHoldings.some((holding) => holding.id === holdingId)) return fail('Unknown holding.');
     const next = clone(record);
     next.manualHoldings = next.manualHoldings.filter((holding) => holding.id !== holdingId);
+    return { record: next };
+}
+
+/**
+ * Liabilities carry no id of their own, so removal is by position in
+ * the list the operator is looking at. The (possibly now empty) list
+ * stays present on the record: an explicit empty list is what stops
+ * a stale browser mirror resurrecting a removed liability.
+ */
+export function removeLiability(record, index) {
+    const liabilities = record.liabilities ?? [];
+    if (!Number.isInteger(index) || index < 0 || index >= liabilities.length) {
+        return fail('Unknown liability.');
+    }
+    const next = clone(record);
+    next.liabilities = liabilities.filter((_, itemIndex) => itemIndex !== index);
     return { record: next };
 }
 
@@ -201,7 +257,7 @@ export function setRegistryAsOf(record, asOf) {
     return { record: next };
 }
 
-/** Counts and manual-holding totals, split verified vs estimate. */
+/** Counts and manual-holding/liability totals, split verified vs estimate. */
 export function summarizeFamilyWealth(record) {
     if (!record || typeof record !== 'object') throw new TypeError('Family-wealth record is required.');
     let verifiedPaise = 0;
@@ -210,14 +266,27 @@ export function summarizeFamilyWealth(record) {
         if (holding.valuationBasis === 'verified') verifiedPaise += holding.valueMinorUnits;
         else estimatePaise += holding.valueMinorUnits;
     }
+    let liabilitiesVerifiedPaise = 0;
+    let liabilitiesEstimatePaise = 0;
+    for (const liability of record.liabilities ?? []) {
+        if (liability.basis === 'verified') liabilitiesVerifiedPaise += liability.amountMinorUnits;
+        else liabilitiesEstimatePaise += liability.amountMinorUnits;
+    }
     return {
         memberCount: record.members.length,
         institutionCount: record.institutions.length,
         accountCount: record.accounts.length,
         manualHoldingCount: record.manualHoldings.length,
+        liabilityCount: (record.liabilities ?? []).length,
+        // Absent key = older record: liabilities were not recorded
+        // here, which the UI must say rather than showing a false 0.
+        liabilitiesRecorded: Array.isArray(record.liabilities),
         verifiedPaise,
         estimatePaise,
         manualTotalPaise: verifiedPaise + estimatePaise,
+        liabilitiesVerifiedPaise,
+        liabilitiesEstimatePaise,
+        liabilitiesTotalPaise: liabilitiesVerifiedPaise + liabilitiesEstimatePaise,
         asOf: record.asOf,
         currency: record.currency,
     };

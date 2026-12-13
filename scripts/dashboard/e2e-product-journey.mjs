@@ -451,6 +451,17 @@ try {
     await page.locator('#family-holding-form button[type="submit"]').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#family-holdings-list')?.textContent.includes('E2E test flat'));
     assert.match(await page.locator('#family-setup-verified').innerText(), /₹50,00,000\.00/);
+    // Mission 9 sequence 5: a liability recorded in Family setup is
+    // saved in the canonical server record. Estimated basis, so the
+    // verified snapshot net worth in step 5B is unchanged; the
+    // estimated-liabilities line there must show it.
+    await page.locator('#family-liability-member').selectOption({ index: 1 });
+    await page.locator('#family-liability-description').fill('E2E home loan');
+    await page.locator('#family-liability-amount').fill('10000');
+    await page.locator('#family-liability-basis').selectOption('manual-estimate');
+    await page.locator('#family-liability-form button[type="submit"]').click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#family-liabilities-list')?.textContent.includes('E2E home loan'));
+    assert.match(await page.locator('#family-setup-liabilities-estimate').innerText(), /₹10,000\.00/);
     await page.locator('#family-setup-save').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#family-setup-status')?.textContent.includes('Saved to the local database'));
     await page.reload({ waitUntil: 'load' });
@@ -463,6 +474,8 @@ try {
         null, { timeout: 10000 });
     assert.match(await page.locator('#family-holdings-list').innerText(), /E2E test flat/,
         'the family record must survive a server restart on the same database');
+    assert.match(await page.locator('#family-liabilities-list').innerText(), /E2E home loan/,
+        'liabilities must survive a server restart in the canonical family record');
     assertNoPageErrors(pageErrors, 'family setup');
 
     // 2B. Seed the ledger from the family account ids step 2 created,
@@ -554,6 +567,16 @@ try {
     }
     assert.match(await page.locator('#account-linking-summary').innerText(), /2 linked account\(s\)/,
         'both seeded ledger accounts must be linked before the snapshot');
+    // Mission 9 sequence 5: the operator sees whose account is
+    // linked and on what basis, and links are saved server-side.
+    assert.match(await page.locator('#account-linking-rows').innerText(), /E2E Self/,
+        'the linking table must show the family account owner');
+    assert.match(await page.locator('#account-linking-rows').innerText(), /actual ownership/,
+        'the linking table must show the ownership basis');
+    await page.waitForFunction(
+        () => globalThis.document.querySelector('#account-linking-summary')?.textContent.includes('saved in the local database'),
+        null, { timeout: 10000 },
+    );
     assertNoPageErrors(pageErrors, 'account linking');
 
     // 3. Asset entry through the add-record dialog.
@@ -719,6 +742,8 @@ try {
         snapshotError?.trim() || `Expected verified net worth ${EXPECTED_SNAPSHOT_NET_WORTH}, received: ${snapshotNetWorth}`,
     );
     assert.match(await page.locator('#investment-portfolio-snapshot-source').innerText(), /server family record/);
+    assert.match(await page.locator('#investment-portfolio-snapshot-holdings-value').innerText(), /Liabilities \(estimated\): ₹10,000\.00/,
+        'the liability recorded in Family setup must reach the snapshot from the server record');
     assert.match(await page.locator('#investment-portfolio-snapshot-excluded-rows').innerText(), /E2E test flat/);
     // Regression: allocation weights are fractions (0.3098), and
     // formatPercent expects a fraction (and rounds to one decimal, so

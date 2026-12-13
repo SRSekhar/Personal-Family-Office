@@ -820,6 +820,20 @@ export class WorkspaceDatabase {
                 payload_json TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );`);
+            // Account links (Mission 9 sequence 5): same singleton
+            // pattern, so links survive restart and browser-origin
+            // change without touching the schema-v16 workspace
+            // payload. The workspace payload still carries its
+            // `accountLinks` copy for backup portability; the two
+            // are reconciled by the append-only merge in
+            // `apps/dashboard/account-linking.js`, never by silent
+            // overwrite. The collection is strictly validated by
+            // the server route before it is stored.
+            this.#database.exec(`CREATE TABLE IF NOT EXISTS account_links_record (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                payload_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );`);
             this.#secureFilePermissions();
         } catch (error) { this.#database.close(); throw error; }
     }
@@ -923,7 +937,39 @@ export class WorkspaceDatabase {
         } catch (error) { this.#database.exec('ROLLBACK'); throw error; }
         return { updatedAt, memberCount: record.members.length, institutionCount: record.institutions.length,
             accountCount: record.accounts.length, manualHoldingCount: record.manualHoldings.length,
+            liabilityCount: Array.isArray(record.liabilities) ? record.liabilities.length : null,
             asOf: record.asOf, currency: record.currency };
+    }
+    getAccountLinks() {
+        const row = this.#database.prepare('SELECT payload_json, updated_at FROM account_links_record WHERE singleton = 1').get();
+        if (!row) return null;
+        let parsed; try { parsed = JSON.parse(row.payload_json); }
+        catch { throw new Error('The saved account-links record is unreadable. The database was not modified.'); }
+        if (!Array.isArray(parsed)) {
+            throw new Error('The saved account-links record has an unsupported format. The database was not modified.');
+        }
+        return { accountLinks: parsed, updatedAt: row.updated_at };
+    }
+    saveAccountLinks(accountLinks, expectedUpdatedAt = null) {
+        if (!Array.isArray(accountLinks)) {
+            throw new WorkspaceValidationError('Account links must be a validated collection array.');
+        }
+        if (expectedUpdatedAt !== null && (typeof expectedUpdatedAt !== 'string' || !Number.isFinite(Date.parse(expectedUpdatedAt)))) throw new WorkspaceValidationError('Expected database version must be null or a valid saved timestamp.');
+        const serialized = JSON.stringify(accountLinks);
+        if (Buffer.byteLength(serialized, 'utf8') > 10 * 1024 * 1024) throw new WorkspaceValidationError('The account-links record exceeds the 10 MiB database request limit.');
+        let updatedAt = new Date().toISOString();
+        this.#database.exec('BEGIN IMMEDIATE');
+        try {
+            const current = this.#database.prepare('SELECT updated_at FROM account_links_record WHERE singleton = 1').get();
+            if ((current?.updated_at ?? null) !== expectedUpdatedAt) throw new WorkspaceConflictError('The account-links record changed since this browser last read it. Refresh and review the latest links before saving again.');
+            if (current?.updated_at && updatedAt <= current.updated_at) updatedAt = new Date(Date.parse(current.updated_at) + 1).toISOString();
+            this.#database.prepare(`INSERT INTO account_links_record (singleton, payload_json, updated_at)
+                VALUES (1, ?, ?) ON CONFLICT(singleton) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at`)
+                .run(serialized, updatedAt);
+            this.#secureFilePermissions(); this.#database.exec('COMMIT');
+        } catch (error) { this.#database.exec('ROLLBACK'); throw error; }
+        return { updatedAt, accountLinkCount: accountLinks.length,
+            linkedCount: accountLinks.filter((link) => link?.status === 'linked').length };
     }
     async createOnlineBackup() {
         if (!this.getWorkspace()) throw new Error('No committed SQLite workspace exists to back up.');
@@ -962,6 +1008,23 @@ export class WorkspaceDatabase {
                     if (!familyParsed || typeof familyParsed !== 'object' || Array.isArray(familyParsed)
                         || familyParsed.format !== 'pfo-family-wealth-record-v1' || familyParsed.version !== 1) {
                         throw new Error('SQLite backup family-wealth record has an unsupported format.');
+                    }
+                }
+            }
+            // Same rule for the account-links record (Mission 9
+            // sequence 5): present-but-unreadable fails verification.
+            const linksTable = verificationDatabase.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'account_links_record'").get();
+            if (linksTable) {
+                const linksRow = verificationDatabase.prepare('SELECT payload_json FROM account_links_record WHERE singleton = 1').get();
+                if (linksRow) {
+                    let linksParsed;
+                    try {
+                        linksParsed = JSON.parse(linksRow.payload_json);
+                    } catch {
+                        throw new Error('SQLite backup account-links record is unreadable.');
+                    }
+                    if (!Array.isArray(linksParsed)) {
+                        throw new Error('SQLite backup account-links record has an unsupported format.');
                     }
                 }
             }

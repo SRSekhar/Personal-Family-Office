@@ -13,12 +13,13 @@
  * the included items.
  *
  * Family data comes from the server family record first
- * (`GET /api/v1/family-wealth` — the live UI-managed record); when
- * no server record exists, the localStorage family registry
- * (populated only by backup restore) is used instead, and the view
- * states which source was used. Liabilities come from the registry
- * only: the server record carries none. The two stores are never
- * merged silently.
+ * (`GET /api/v1/family-wealth` — the live UI-managed record,
+ * liabilities included since Mission 9 sequence 5); when no server
+ * record exists, the localStorage family registry (populated only
+ * by backup restore) is used instead, and the view states which
+ * source was used. Only a server record written before liabilities
+ * entered it falls back to mirrored liabilities. The two stores are
+ * never merged silently.
  *
  * The analytics and reports modules are generated runtime copies
  * (see `scripts/dashboard/prepare-calculators.mjs`); they are loaded
@@ -32,8 +33,10 @@ import { buildPortfolioSnapshotInput } from './investment-portfolio-snapshot.js'
 import { partitionStoredCorporateActionsForPortfolio, readStoredCorporateActions, unappliedCorporateActionListWarnings } from './investment-corporate-actions.js';
 import {
     ACCOUNT_LINKS_STORAGE_KEY,
+    mergeAccountLinkCollections,
     validateAccountLinkCollection,
 } from './account-linking.js';
+import { familyRegistryCollectionsFromServerRecord } from './family-registry.js';
 import { formatInrPaise, formatPercent } from './ux-toolkit.js';
 
 const LEDGER_KEYS = {
@@ -86,26 +89,46 @@ function readClassifications() {
     return readJsonArray(CLASSIFICATIONS_KEY);
 }
 
-// Links always come from localStorage, even when the family data
-// came from the server record: links live only in localStorage +
-// the workspace backup, never in the server record (Mission 9,
-// workstream D). An unreadable or invalid link collection is a
-// friendly error, never a page error.
-function readLinks() {
+// Links resolve from the canonical server record merged with the
+// localStorage mirror (Mission 9 sequence 5): the mirror alone is
+// origin-scoped, so after a server restart on a new port it is
+// absent while the server record holds the links. The append-only
+// merge keeps every tombstone from both sides; an unreachable
+// server falls back to the mirror. An unreadable or invalid link
+// collection is a friendly error, never a page error.
+async function readLinks() {
     const raw = localStorage.getItem(ACCOUNT_LINKS_STORAGE_KEY);
-    if (raw === null) return [];
-    let parsed;
-    try {
-        parsed = JSON.parse(raw);
-    } catch (error) {
-        throw new Error('Saved account links are not valid JSON. Fix them in Account linking or restore a backup.', { cause: error });
+    let mirrored = [];
+    if (raw !== null) {
+        try {
+            mirrored = JSON.parse(raw);
+        } catch (error) {
+            throw new Error('Saved account links are not valid JSON. Fix them in Account linking or restore a backup.', { cause: error });
+        }
+        try {
+            validateAccountLinkCollection(mirrored);
+        } catch (error) {
+            throw new Error(`Saved account links are invalid: ${error instanceof Error ? error.message : 'unknown error'}. Fix them in Account linking or restore a backup.`, { cause: error });
+        }
     }
+    let response;
     try {
-        validateAccountLinkCollection(parsed);
-    } catch (error) {
-        throw new Error(`Saved account links are invalid: ${error instanceof Error ? error.message : 'unknown error'}. Fix them in Account linking or restore a backup.`, { cause: error });
+        response = await fetch('/api/v1/account-links', { headers: { Accept: 'application/json' } });
+    } catch {
+        return mirrored;
     }
-    return parsed;
+    if (!response.ok) {
+        throw new Error(`The server account links could not be read (HTTP ${response.status}); the snapshot was not built from a stale link mirror.`);
+    }
+    const stored = await response.json().catch(() => null);
+    if (stored === null) {
+        throw new Error('The server account links could not be read; the snapshot was not built from a stale link mirror.');
+    }
+    const merged = mergeAccountLinkCollections(mirrored, stored.accountLinks ?? []);
+    try {
+        localStorage.setItem(ACCOUNT_LINKS_STORAGE_KEY, JSON.stringify(merged));
+    } catch { /* mirror refresh is best effort; the merged set is used either way */ }
+    return merged;
 }
 
 async function readRegistry() {
@@ -117,16 +140,20 @@ async function readRegistry() {
             if (record === null || typeof record !== 'object') {
                 throw new Error('The server family record is not an object.');
             }
+            // Canonical resolution, same as payload assembly: the
+            // server record (liabilities included) is authoritative;
+            // only an older record without a liabilities key falls
+            // back to the mirrored liabilities. Validation is strict
+            // either way — a dangling liability fails the build with
+            // its reason instead of being silently dropped.
+            let mirror = null;
+            try {
+                const mirrorRaw = localStorage.getItem(REGISTRY_KEY);
+                mirror = mirrorRaw === null ? null : JSON.parse(mirrorRaw);
+            } catch { mirror = null; }
             return {
                 source: 'server family record (the live UI-managed record)',
-                registry: {
-                    familyMembers: record.members ?? [],
-                    familyInstitutions: record.institutions ?? [],
-                    familyAccounts: record.accounts ?? [],
-                    familyManualHoldings: record.manualHoldings ?? [],
-                    // The server record carries no liabilities.
-                    familyLiabilities: [],
-                },
+                registry: familyRegistryCollectionsFromServerRecord(record, mirror),
             };
         }
         if (response.status !== 404) {
@@ -223,7 +250,8 @@ function renderSnapshot(snapshot, excluded, notes, source) {
         `Holdings (verified): ${formatMetric(family.holdingsVerifiedValue)} · ` +
         `Manual assets (verified): ${formatInrPaise(family.manualAssetsVerifiedValueMinorUnits)} · ` +
         `Cash: ${formatMetric(family.cash)} · ` +
-        `Liabilities (verified): ${formatInrPaise(family.liabilitiesVerifiedMinorUnits)}`;
+        `Liabilities (verified): ${formatInrPaise(family.liabilitiesVerifiedMinorUnits)} · ` +
+        `Liabilities (estimated): ${formatInrPaise(family.liabilitiesEstimatedMinorUnits ?? 0)}`;
     const incomplete = family.incompleteReasons ?? [];
     $('#investment-portfolio-snapshot-incomplete').textContent =
         incomplete.length === 0
@@ -256,7 +284,7 @@ function renderSnapshot(snapshot, excluded, notes, source) {
     if (snapshot.familyWealth.members.length === 0) {
         const row = document.createElement('tr');
         const cell = document.createElement('td');
-        cell.colSpan = 5;
+        cell.colSpan = 6;
         cell.textContent = 'No members are included in this snapshot.';
         row.append(cell);
         membersBody.append(row);
@@ -268,6 +296,7 @@ function renderSnapshot(snapshot, excluded, notes, source) {
             formatMetric(member.holdingsVerifiedValue),
             formatMetric(member.cash),
             formatInrPaise(member.liabilitiesVerifiedMinorUnits),
+            formatInrPaise(member.liabilitiesEstimatedMinorUnits ?? 0),
             formatMetric(member.netWorthVerified),
         ]) {
             const cell = document.createElement('td');
@@ -351,7 +380,7 @@ async function buildSnapshot() {
             cashLedger: readCashLedger(),
             classifications: readClassifications(),
             corporateActions,
-            links: readLinks(),
+            links: await readLinks(),
         },
         {
             assetClassForInvestmentType: models.assetClassForInvestmentType,

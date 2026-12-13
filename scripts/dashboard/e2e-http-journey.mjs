@@ -102,6 +102,11 @@ const FAMILY_RECORD = {
         valuationBasis: 'verified', valuationSource: 'Synthetic test deed',
         asOf: '2026-11-30T00:00:00.000Z', recordedAt: '2026-12-01T00:00:00.000Z',
     }],
+    // Mission 9 sequence 5: liabilities in the canonical server record.
+    liabilities: [{
+        memberId: 'member-self', accountId: 'acct-savings', institutionId: 'inst-synthetic',
+        description: 'HTTP home loan', amountMinorUnits: 145000000, basis: 'verified',
+    }],
 };
 
 const WORKSPACE_PAYLOAD = {
@@ -304,9 +309,14 @@ try {
     assert.equal(familySave.status, 200);
     assert.equal(familySave.body.memberCount, 1);
     assert.equal(familySave.body.manualHoldingCount, 1);
+    assert.equal(familySave.body.liabilityCount, 1);
     const familyRead = await call(origin, 'api/v1/family-wealth');
     assert.equal(familyRead.status, 200);
     assert.deepEqual(familyRead.body.record, FAMILY_RECORD);
+    const brokenLiability = { ...FAMILY_RECORD, liabilities: [{ ...FAMILY_RECORD.liabilities[0], memberId: 'member-ghost' }] };
+    const rejectedLiability = await call(origin, 'api/v1/family-wealth',
+        { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ record: brokenLiability, expectedUpdatedAt: familyRead.body.updatedAt }) });
+    assert.equal(rejectedLiability.status, 400, 'a liability referencing an unknown member must be refused');
     const broken = { ...FAMILY_RECORD, accounts: [{ ...FAMILY_RECORD.accounts[0], memberId: 'member-ghost' }] };
     const rejected = await call(origin, 'api/v1/family-wealth',
         { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ record: broken, expectedUpdatedAt: familyRead.body.updatedAt }) });
@@ -315,6 +325,39 @@ try {
     const stale = await call(origin, 'api/v1/family-wealth',
         { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ record: FAMILY_RECORD, expectedUpdatedAt: '2020-01-01T00:00:00.000Z' }) });
     assert.equal(stale.status, 409);
+
+    // 2b. Account links server record (Mission 9 sequence 5): saved
+    // before any workspace snapshot exists, duplicate pairs refused,
+    // tombstones preserved by the extend-only merge.
+    const linksEmpty = await call(origin, 'api/v1/account-links');
+    assert.equal(linksEmpty.status, 200);
+    assert.deepEqual(linksEmpty.body, { accountLinks: [], updatedAt: null });
+    const httpLink = {
+        id: '11111111-1111-4111-8111-111111111111', familyAccountId: 'acct-savings',
+        investmentAccountId: 'http-acct-1', linkedAt: '2026-12-01T00:00:00.000Z',
+        linkedBy: 'HTTP journey', status: 'linked',
+        history: [{ at: '2026-12-01T00:00:00.000Z', by: 'HTTP journey', action: 'linked' }],
+    };
+    const linksSave = await call(origin, 'api/v1/account-links',
+        { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accountLinks: [httpLink], expectedUpdatedAt: null }) });
+    assert.equal(linksSave.status, 200);
+    assert.equal(linksSave.body.linkedCount, 1);
+    const duplicatePair = await call(origin, 'api/v1/account-links',
+        { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accountLinks: [{ ...httpLink, id: '22222222-2222-4222-8222-222222222222' }], expectedUpdatedAt: linksSave.body.updatedAt }) });
+    assert.equal(duplicatePair.status, 400, 'a second record for the same pair must be refused');
+    const httpTombstone = {
+        ...httpLink, status: 'unlinked',
+        history: [...httpLink.history, { at: '2026-12-01T01:00:00.000Z', by: 'HTTP journey', action: 'unlinked' }],
+    };
+    const linksUnlink = await call(origin, 'api/v1/account-links',
+        { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accountLinks: [httpTombstone], expectedUpdatedAt: linksSave.body.updatedAt }) });
+    assert.equal(linksUnlink.status, 200);
+    assert.equal(linksUnlink.body.linkedCount, 0);
+    const linksStaleSave = await call(origin, 'api/v1/account-links',
+        { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accountLinks: [], expectedUpdatedAt: linksUnlink.body.updatedAt }) });
+    assert.equal(linksStaleSave.status, 200);
+    assert.deepEqual(linksStaleSave.body.accountLinks, [httpTombstone],
+        'an empty collection from a new origin must not drop the tombstone');
 
     // 3. Workspace round-trip, status, integrity, verified backup.
     assert.equal((await call(origin, 'api/v1/workspace')).status, 404);
@@ -736,6 +779,13 @@ try {
     assert.equal(familyAfterRestart.status, 200);
     assert.deepEqual(familyAfterRestart.body.record, FAMILY_RECORD,
         'the family record must survive a server restart on the same database');
+    assert.equal(familyAfterRestart.body.record.liabilities[0].amountMinorUnits, 145000000,
+        'liabilities must survive a server restart in the canonical record');
+    const linksAfterRestart = await call(origin, 'api/v1/account-links');
+    assert.equal(linksAfterRestart.status, 200);
+    assert.equal(linksAfterRestart.body.accountLinks.length, 1,
+        'the account-link tombstone must survive a server restart');
+    assert.equal(linksAfterRestart.body.accountLinks[0].status, 'unlinked');
     const workspaceAfterRestart = await call(origin, 'api/v1/workspace');
     assert.equal(workspaceAfterRestart.status, 200);
     assert.equal(workspaceAfterRestart.body.payload.investmentCorporateActions.length, 5,

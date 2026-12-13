@@ -116,6 +116,14 @@ describe('unlink / relink transitions', () => {
             by: 'Ananya',
             action: 'linked',
         });
+        // Regression: a re-linked link must pass its own validation
+        // and round-trip, or it can never be saved anywhere.
+        expect(() => {
+            validateAccountLink(relinked);
+        }).not.toThrow();
+        expect(parseAccountLinkCollection(serializeAccountLinkCollection([relinked]))).toEqual([
+            relinked,
+        ]);
     });
 
     it('rejects unlinking an already-unlinked link and re-linking a linked link', () => {

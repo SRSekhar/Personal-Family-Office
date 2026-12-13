@@ -4,13 +4,15 @@ import { validateBackupPayload } from '../backup.js';
 import { familyRegistryCollectionsFromServerRecord } from '../family-registry.js';
 
 // The server family record is canonical for members, institutions,
-// accounts, and manual holdings. The browser registry mirror is
-// origin-scoped: a mirror written before a server restart on a new
-// port is absent on the new origin, while the server record and any
-// account links created there are present. Payload assembly resolves
-// the registry from the server record (preserving mirror-only
-// liabilities) so strict dangling-reference validation sees the
-// accounts that plainly exist — without weakening it.
+// accounts, manual holdings and (Mission 9 sequence 5) liabilities.
+// The browser registry mirror is origin-scoped: a mirror written
+// before a server restart on a new port is absent on the new origin,
+// while the server record and any account links created there are
+// present. Payload assembly resolves the registry from the server
+// record so strict dangling-reference validation sees the accounts
+// that plainly exist — without weakening it. Only a record written
+// before liabilities entered the server record (key absent) falls
+// back to mirrored liabilities.
 const serverRecord = {
     members: [{ id: 'member-1', name: 'Self', relationship: 'self' }],
     institutions: [{ id: 'institution-1', name: 'Synthetic Bank', kind: 'bank' }],
@@ -57,16 +59,42 @@ const link = {
 };
 
 describe('familyRegistryCollectionsFromServerRecord', () => {
-    it('maps the canonical server record and preserves mirror-only liabilities', () => {
-        const registry = familyRegistryCollectionsFromServerRecord(serverRecord, {
+    it('maps the canonical server record and preserves mirror liabilities only for older records', () => {
+        const mirror = {
             ...emptyRegistry,
             familyLiabilities: [{
                 memberId: 'member-1', description: 'Synthetic loan',
                 amountMinorUnits: 100000, basis: 'verified',
             }],
-        });
+        };
+        // Older record (no liabilities key): mirror liabilities survive.
+        const registry = familyRegistryCollectionsFromServerRecord(serverRecord, mirror);
         expect(registry.familyAccounts.map((account) => account.id)).toEqual(['family-account-1']);
         expect(registry.familyLiabilities).toHaveLength(1);
+        // Record with liabilities: the server list is authoritative,
+        // even when it is empty — a stale mirror cannot resurrect a
+        // deleted liability, and a new origin with no mirror still
+        // resolves the liabilities from the server record.
+        const withLiabilities = {
+            ...serverRecord,
+            liabilities: [{
+                memberId: 'member-1', accountId: 'family-account-1',
+                institutionId: 'institution-1', description: 'Server loan',
+                amountMinorUnits: 200000, basis: 'manual-estimate',
+            }],
+        };
+        expect(familyRegistryCollectionsFromServerRecord(withLiabilities, mirror).familyLiabilities)
+            .toEqual(withLiabilities.liabilities);
+        expect(familyRegistryCollectionsFromServerRecord(withLiabilities, emptyRegistry).familyLiabilities)
+            .toEqual(withLiabilities.liabilities);
+        expect(familyRegistryCollectionsFromServerRecord(
+            { ...serverRecord, liabilities: [] }, mirror,
+        ).familyLiabilities).toEqual([]);
+        // Malformed server liabilities fail closed, never dropped.
+        expect(() => familyRegistryCollectionsFromServerRecord(
+            { ...serverRecord, liabilities: [{ memberId: 'member-missing', description: 'X', amountMinorUnits: 1, basis: 'verified' }] },
+            emptyRegistry,
+        )).toThrow('Family liability references an unknown member.');
     });
 
     it('rejects a non-object record and dangling account references', () => {

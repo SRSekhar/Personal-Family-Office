@@ -28,10 +28,12 @@ import {
     updateLedgerTemplate,
     applyCorrectionProposal,
     generateCorrectionProposal,
+    getAccountLinks,
     getReconciliationState,
     importCorrectionProposalLog,
     listCorrectionProposals,
     runStatementReconciliation,
+    saveAccountLinks,
     transitionCorrectionProposal,
 } from './ledger-persistence.mjs';
 import { BACKTEST_RUN_BODY_LIMIT_BYTES, buildBacktestRunInput } from './backtesting-run.mjs';
@@ -798,7 +800,16 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     try {
                         const stored = database.getWorkspace();
                         if (stored && body.expectedUpdatedAt === stored.updatedAt) {
-                            for (const key of ['ledgerImportTemplates', 'ledgerPendingReviewQueue', 'ledgerReconciliationHistory', 'investmentLedgerImportSessions', 'ledgerCorrectionProposals', 'ledgerReconciliationFindings', 'ledgerReconciliationRuns']) {
+                            // Mission 9 sequence 5 adds the family
+                            // registry collections and account links:
+                            // a browser on a new origin assembles
+                            // empty mirrors, and saving those would
+                            // wipe liabilities/links the server
+                            // record holds. A non-empty incoming
+                            // array always wins; preserved links
+                            // still face strict reference validation
+                            // in the save below.
+                            for (const key of ['ledgerImportTemplates', 'ledgerPendingReviewQueue', 'ledgerReconciliationHistory', 'investmentLedgerImportSessions', 'ledgerCorrectionProposals', 'ledgerReconciliationFindings', 'ledgerReconciliationRuns', 'familyMembers', 'familyInstitutions', 'familyAccounts', 'familyManualHoldings', 'familyLiabilities', 'accountLinks']) {
                                 if ((body.payload[key] === undefined || (Array.isArray(body.payload[key]) && body.payload[key].length === 0))
                                     && Array.isArray(stored.payload[key]) && stored.payload[key].length > 0) {
                                     body.payload[key] = stored.payload[key];
@@ -853,7 +864,12 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     // build fails this route, not server startup.
                     const { parseFamilyWealthRecord } = await import('../../packages/models/dist/index.js');
                     const record = parseFamilyWealthRecord(JSON.stringify(body.record));
-                    sendJson(response, 200, database.saveFamilyWealth(record, body.expectedUpdatedAt));
+                    const saved = database.saveFamilyWealth(record, body.expectedUpdatedAt);
+                    audit.record(AUDIT_EVENTS.FAMILY_WEALTH_SAVE, {
+                        updatedAt: saved.updatedAt, memberCount: saved.memberCount,
+                        accountCount: saved.accountCount, liabilityCount: saved.liabilityCount,
+                    }, requestId);
+                    sendJson(response, 200, saved);
                 } catch (error) {
                     const status = error instanceof WorkspaceConflictError ? 409
                         : error instanceof WorkspaceValidationError ? 400
@@ -863,6 +879,49 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                         error: status === 500
                             ? 'The family-wealth record could not be saved to SQLite. The previous database record was preserved.'
                             : error instanceof Error ? error.message : 'The family-wealth request is invalid.'
+                    });
+                }
+                return;
+            }
+            if (pathname === '/api/v1/account-links' && request.method === 'GET') {
+                try {
+                    sendJson(response, 200, getAccountLinks(database));
+                } catch {
+                    sendJson(response, 500, { error: 'The saved account links could not be validated. No database data was changed.' });
+                }
+                return;
+            }
+            if (pathname === '/api/v1/account-links' && request.method === 'PUT') {
+                if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                    sendJson(response, 415, { error: 'Content-Type must be application/json.' });
+                    return;
+                }
+                try {
+                    const body = await readJsonRequest(request);
+                    if (!body || typeof body !== 'object' || !Object.hasOwn(body, 'accountLinks')
+                        || !Object.hasOwn(body, 'expectedUpdatedAt')
+                        || !(body.expectedUpdatedAt === null || (typeof body.expectedUpdatedAt === 'string' && Number.isFinite(Date.parse(body.expectedUpdatedAt))))) {
+                        sendJson(response, 400, { error: 'Request must include the account link collection and its last-read database timestamp (or null when no record exists).' });
+                        return;
+                    }
+                    // Strict collection validation + extend-only merge
+                    // in the repository; a stale browser cannot drop
+                    // a tombstone another tab recorded.
+                    const saved = saveAccountLinks(database, body.accountLinks, body.expectedUpdatedAt);
+                    audit.record(AUDIT_EVENTS.ACCOUNT_LINKS_SAVE, {
+                        updatedAt: saved.updatedAt, accountLinkCount: saved.accountLinkCount,
+                        linkedCount: saved.linkedCount,
+                    }, requestId);
+                    sendJson(response, 200, saved);
+                } catch (error) {
+                    const status = error instanceof WorkspaceConflictError ? 409
+                        : error instanceof WorkspaceValidationError ? 400
+                            : error instanceof RangeError ? 400
+                                : Number.isInteger(error?.statusCode) ? error.statusCode : 500;
+                    sendJson(response, status, {
+                        error: status === 500
+                            ? 'The account links could not be saved to SQLite. The previous database record was preserved.'
+                            : error instanceof Error ? error.message : 'The account-links request is invalid.'
                     });
                 }
                 return;

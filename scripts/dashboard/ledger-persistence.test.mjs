@@ -25,10 +25,12 @@ import {
     updateLedgerTemplate,
     applyCorrectionProposal,
     generateCorrectionProposal,
+    getAccountLinks,
     getReconciliationState,
     importCorrectionProposalLog,
     listCorrectionProposals,
     runStatementReconciliation,
+    saveAccountLinks,
     transitionCorrectionProposal,
 } from './ledger-persistence.mjs';
 
@@ -1202,5 +1204,123 @@ describe('reconciliation and correction lifecycle (Mission 9, sequence 3)', () =
         );
         expect(again.added).toBe(0);
         expect((await listCorrectionProposals(database)).proposals).toHaveLength(1);
+    });
+});
+
+describe('account links server record (Mission 9 sequence 5)', () => {
+    const link = (overrides = {}) => ({
+        id: '11111111-1111-4111-8111-111111111111',
+        familyAccountId: 'family-account-1',
+        investmentAccountId: 'account-1',
+        linkedAt: '2026-12-12T00:00:00.000Z',
+        linkedBy: 'operator',
+        status: 'linked',
+        history: [{ at: '2026-12-12T00:00:00.000Z', by: 'operator', action: 'linked' }],
+        ...overrides,
+    });
+    const tombstone = () => ({
+        ...link(),
+        status: 'unlinked',
+        history: [
+            { at: '2026-12-12T00:00:00.000Z', by: 'operator', action: 'linked' },
+            { at: '2026-12-12T01:00:00.000Z', by: 'operator', action: 'unlinked' },
+        ],
+    });
+
+    it('starts empty, persists across restart, and keeps tombstones', async () => {
+        const { database, path } = await createDatabase();
+        expect(getAccountLinks(database)).toEqual({ accountLinks: [], updatedAt: null });
+        const saved = saveAccountLinks(database, [link()], null);
+        expect(saved.accountLinkCount).toBe(1);
+        expect(saved.linkedCount).toBe(1);
+        const unlinked = saveAccountLinks(database, [tombstone()], saved.updatedAt);
+        expect(unlinked.linkedCount).toBe(0);
+        expect(unlinked.accountLinks[0].status).toBe('unlinked');
+        expect(unlinked.accountLinks[0].history).toHaveLength(2);
+        database.close();
+        const reopened = new WorkspaceDatabase(path);
+        databases.push(reopened);
+        const read = getAccountLinks(reopened);
+        expect(read.accountLinks).toEqual([tombstone()]);
+        expect(read.updatedAt).toBe(unlinked.updatedAt);
+    });
+
+    it('is extend-only: a stale save cannot drop a tombstone or transition', async () => {
+        const { database } = await createDatabase();
+        const saved = saveAccountLinks(database, [tombstone()], null);
+        // A stale browser that only ever saw the linked state saves
+        // it back; the stored tombstone history wins by merge.
+        const stale = saveAccountLinks(database, [link()], saved.updatedAt);
+        expect(stale.accountLinks).toEqual([tombstone()]);
+        // An empty collection from a new origin drops nothing.
+        const emptied = saveAccountLinks(database, [], stale.updatedAt);
+        expect(emptied.accountLinks).toEqual([tombstone()]);
+    });
+
+    it('rejects duplicate pairs, duplicate ledger accounts and malformed links', async () => {
+        const { database } = await createDatabase();
+        const samePair = link({ id: '22222222-2222-4222-8222-222222222222' });
+        expect(() => saveAccountLinks(database, [link(), samePair], null))
+            .toThrow('already have a link record');
+        const sameLedger = link({
+            id: '22222222-2222-4222-8222-222222222222', familyAccountId: 'family-account-2',
+        });
+        expect(() => saveAccountLinks(database, [link(), sameLedger], null))
+            .toThrow('already linked to a family account');
+        expect(() => saveAccountLinks(database, [{ id: 'not-a-uuid' }], null)).toThrow(Error);
+        expect(() => saveAccountLinks(database, 'links', null)).toThrow('must be an array');
+        expect(getAccountLinks(database).accountLinks).toEqual([]);
+    });
+
+    it('validates family references against the server family record', async () => {
+        const { database } = await createDatabase();
+        database.saveFamilyWealth({
+            format: 'pfo-family-wealth-record-v1', version: 1, recordId: 'family-1',
+            recordedAt: '2026-12-12T00:00:00.000Z', asOf: '2026-12-12T00:00:00.000Z',
+            currency: 'INR',
+            members: [{ id: 'member-1', name: 'Self' }],
+            institutions: [{ id: 'institution-1', name: 'Bank', kind: 'bank' }],
+            accounts: [{
+                id: 'family-account-1', name: 'Savings', memberId: 'member-1',
+                institutionId: 'institution-1', type: 'Other', currency: 'INR',
+                ownershipBasis: 'actual', fractionalSharesAllowed: false,
+            }],
+            manualHoldings: [],
+            liabilities: [{
+                memberId: 'member-1', description: 'Home loan',
+                amountMinorUnits: 145000000, basis: 'verified',
+            }],
+        }, null);
+        expect(saveAccountLinks(database, [link()], null).linkedCount).toBe(1);
+        const dangling = link({
+            id: '22222222-2222-4222-8222-222222222222',
+            familyAccountId: 'family-account-missing', investmentAccountId: 'account-2',
+        });
+        expect(() => saveAccountLinks(database, [dangling], getAccountLinks(database).updatedAt))
+            .toThrow('references unknown family account "family-account-missing"');
+        // The same pair as an unlinked tombstone is audit history and
+        // is preserved, so resolving a dangling link always works.
+        const danglingTombstone = {
+            ...dangling, status: 'unlinked',
+            history: [
+                ...dangling.history,
+                { at: '2026-12-12T01:00:00.000Z', by: 'operator', action: 'unlinked' },
+            ],
+        };
+        const saved = saveAccountLinks(
+            database, [danglingTombstone], getAccountLinks(database).updatedAt,
+        );
+        expect(saved.accountLinkCount).toBe(2);
+        expect(saved.linkedCount).toBe(1);
+    });
+
+    it('enforces optimistic concurrency', async () => {
+        const { database } = await createDatabase();
+        const saved = saveAccountLinks(database, [link()], null);
+        expect(() => saveAccountLinks(database, [tombstone()], null))
+            .toThrow(WorkspaceConflictError);
+        expect(() => saveAccountLinks(database, [tombstone()], '2026-01-01T00:00:00.000Z'))
+            .toThrow(WorkspaceConflictError);
+        expect(saveAccountLinks(database, [tombstone()], saved.updatedAt).linkedCount).toBe(0);
     });
 });
