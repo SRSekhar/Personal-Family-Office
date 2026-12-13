@@ -43,6 +43,10 @@ export const AUDIT_EVENTS = Object.freeze({
     // surface; detail carries identifiers only, never payloads).
     LEDGER_CORPORATE_ACTION_CREATE: 'ledger.corporate-action.create',
     LEDGER_CORPORATE_ACTION_TRANSITION: 'ledger.corporate-action.transition',
+    // Mission 9, sequence 2: import sessions (identifiers/counts only).
+    LEDGER_IMPORT_SESSION_CREATE: 'ledger.import-session.create',
+    LEDGER_IMPORT_SESSION_COMMIT: 'ledger.import-session.commit',
+    LEDGER_IMPORT_SESSION_RESUME: 'ledger.import-session.resume',
     BACKTEST_BACKUP: 'backtest.backup',
     BACKTEST_RESTORE: 'backtest.restore',
 });

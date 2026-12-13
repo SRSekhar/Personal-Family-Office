@@ -31,6 +31,7 @@ export * from './investments/InvestmentTransactionType.js';
 export * from './investments/InvestmentLedger.js';
 export * from './investments/InvestmentLedgerImportExport.js';
 export * from './investments/InvestmentLedgerImportRecovery.js';
+export * from './investments/InvestmentLedgerImportSession.js';
 export * from './investments/InvestmentStatementImport.js';
 export * from './investments/LedgerCorrectionProposal.js';
 export * from './investments/LedgerImportTemplate.js';
