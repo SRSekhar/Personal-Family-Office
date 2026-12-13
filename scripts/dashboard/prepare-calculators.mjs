@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import { access, copyFile, mkdir, writeFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { access, copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import process from 'node:process';
 
@@ -176,8 +176,37 @@ await mkdir(resolve(coreDestination, 'domain'), { recursive: true });
 await mkdir(resolve(coreDestination, 'errors'), { recursive: true });
 await mkdir(resolve(coreDestination, 'guard'), { recursive: true });
 await mkdir(resolve(coreDestination, 'result'), { recursive: true });
+// Copied dist files import workspace packages by bare specifier
+// (`@pfo/models`, `@pfo/core`, ...). The browser resolves those via
+// the dashboard import map, but Node cannot: nothing declares the
+// `@pfo/*` packages for apps/dashboard, so pnpm creates no
+// node_modules links and any Node-side import of the runtime graph
+// (tests, server tooling) fails with ERR_MODULE_NOT_FOUND on a fresh
+// checkout. Rewrite bare specifiers to the relative generated-shim
+// paths (the same targets the import map names) so the runtime is
+// self-contained in both environments.
+const bareSpecifierTargets = new Map([
+    ['@pfo/models', resolve(modelsDestination, 'index.js')],
+    ['@pfo/core', resolve(coreDestination, 'index.js')],
+    ['@pfo/calculators', resolve(destination, 'InvestmentPerformanceMath.js')],
+    ['@pfo/analytics', resolve(analyticsDestination, 'PortfolioSnapshot.js')],
+]);
 for (const [from, to] of copies) {
     await copyFile(from, to);
+    const original = await readFile(to, 'utf8');
+    let rewritten = original;
+    for (const [specifier, target] of bareSpecifierTargets) {
+        const relativeTarget = relative(dirname(to), target).split(sep).join('/');
+        const importPath = relativeTarget.startsWith('.')
+            ? relativeTarget
+            : `./${relativeTarget}`;
+        rewritten = rewritten
+            .split(`from '${specifier}'`).join(`from '${importPath}'`)
+            .split(`from "${specifier}"`).join(`from "${importPath}"`);
+    }
+    if (rewritten !== original) {
+        await writeFile(to, rewritten, 'utf8');
+    }
 }
 for (const [to, content] of [...shims, ...generated]) {
     await writeFile(to, content, 'utf8');
