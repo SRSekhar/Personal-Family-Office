@@ -94,6 +94,15 @@ export interface LedgerCorrectionProposal {
      * Absent exactly for `flag-for-review` proposals.
      */
     readonly candidate?: InvestmentTransactionInput;
+    /**
+     * Ledger transaction the proposal was generated against (the
+     * mismatched/flagged transaction), when one exists. Immutable:
+     * apply refuses if this transaction is missing or its fingerprint
+     * no longer matches `basisFingerprint` (stale proposal guard).
+     */
+    readonly basisTransactionId?: string;
+    /** Fingerprint of the basis transaction at generation time. */
+    readonly basisFingerprint?: string;
     /** Ledger transaction id created by applying this proposal. */
     readonly appliedTransactionId?: string;
     /** Canonical timestamp of the application. */
@@ -111,6 +120,8 @@ export interface CreateLedgerCorrectionProposalInput {
     readonly action: LedgerCorrectionProposalAction;
     readonly reason: string;
     readonly candidate?: InvestmentTransactionInput;
+    readonly basisTransactionId?: string;
+    readonly basisFingerprint?: string;
     readonly note?: string;
 }
 
@@ -188,6 +199,17 @@ export function createLedgerCorrectionProposal(
             'Correction proposal flag-for-review must not carry a candidate transaction.',
         );
     }
+    const basisTransactionId = input.basisTransactionId === undefined
+        ? undefined
+        : requireNonEmptyString(input.basisTransactionId, 'Correction proposal basisTransactionId');
+    const basisFingerprint = input.basisFingerprint === undefined
+        ? undefined
+        : requireNonEmptyString(input.basisFingerprint, 'Correction proposal basisFingerprint');
+    if ((basisTransactionId === undefined) !== (basisFingerprint === undefined)) {
+        throw new RangeError(
+            'Correction proposal basisTransactionId and basisFingerprint must be provided together.',
+        );
+    }
     return {
         proposalId,
         createdAt,
@@ -198,6 +220,7 @@ export function createLedgerCorrectionProposal(
         status: 'proposed',
         reason,
         ...(candidate === undefined ? {} : { candidate }),
+        ...(basisTransactionId === undefined ? {} : { basisTransactionId, basisFingerprint: basisFingerprint as string }),
         history: [
             {
                 at: createdAt,
@@ -370,12 +393,13 @@ export function applyLedgerCorrectionProposal(
             : { allowSuspectedDuplicates: options.allowSuspectedDuplicates }),
         ...(options.reviewedBy === undefined ? {} : { reviewedBy: options.reviewedBy }),
     });
-    if (result.accepted.length !== 1 || result.rejected.length !== 0) {
+    const acceptedAll = [...result.accepted, ...result.acceptedWithReview];
+    if (acceptedAll.length !== 1 || result.rejected.length !== 0) {
         throw new RangeError(
             `Correction proposal "${proposal.proposalId}" candidate was not accepted by the ledger import gate: ${result.rejected[0]?.reason ?? 'unknown reason'}.`,
         );
     }
-    const accepted = result.accepted[0] as InvestmentTransaction;
+    const accepted = acceptedAll[0] as InvestmentTransaction;
     const appliedAt = requireCanonicalTimestamp(
         options.importedAt,
         'Correction proposal appliedAt',
@@ -454,6 +478,8 @@ export function validateLedgerCorrectionProposal(value: unknown): void {
                 'status',
                 'reason',
                 'candidate',
+                'basisTransactionId',
+                'basisFingerprint',
                 'appliedTransactionId',
                 'appliedAt',
                 'history',
@@ -486,6 +512,15 @@ export function validateLedgerCorrectionProposal(value: unknown): void {
         throw new RangeError('Correction proposal status is not supported.');
     }
     requireNonEmptyString(value['reason'], 'Correction proposal reason');
+    if ((value['basisTransactionId'] === undefined) !== (value['basisFingerprint'] === undefined)) {
+        throw new RangeError(
+            'Correction proposal basisTransactionId and basisFingerprint must be provided together.',
+        );
+    }
+    if (value['basisTransactionId'] !== undefined) {
+        requireNonEmptyString(value['basisTransactionId'], 'Correction proposal basisTransactionId');
+        requireNonEmptyString(value['basisFingerprint'], 'Correction proposal basisFingerprint');
+    }
     const candidate = value['candidate'];
     if (value['action'] === 'add-transaction') {
         if (candidate === undefined) {

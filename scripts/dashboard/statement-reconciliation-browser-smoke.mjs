@@ -89,6 +89,12 @@ try {
     await page.waitForFunction(() => globalThis.document.querySelector('#investment-statement-status')?.textContent.includes('saved.'));
     assert.equal(await page.locator('#investment-statement-evidence-rows tr').count(), 1,
         'the immutable statement evidence should appear in the saved evidence table');
+    // Reconciliation is server-backed: the workspace (evidence +
+    // ledger) must be saved to SQLite first, and the run records
+    // who checked it.
+    await page.locator('#investment-statement-checked-by').fill('Browser Smoke Operator');
+    await page.locator('#database-save-button').click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('Complete private workspace saved'));
     await page.locator('#investment-statement-run').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#investment-statement-result-summary')?.textContent.includes('1 reconciled'));
     assert.match(await page.locator('#investment-statement-result-rows').innerText(), /matched/);

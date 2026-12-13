@@ -1,23 +1,98 @@
+/**
+ * Broker statement reconciliation workspace (Mission 9, sequence 3):
+ * server-persisted reconciliation runs and finding rows.
+ *
+ * The server is the authority: it runs the statement engine against
+ * the SQLite workspace, persists each run (matched / unmatched /
+ * mismatch / ambiguous / duplicate rows with expected-vs-actual
+ * integer paise), appends the history entry, and generates
+ * correction proposals from findings. This workspace only imports
+ * normalized evidence into the browser mirror (saved to SQLite with
+ * the workspace), renders persisted runs, and asks the server to
+ * generate proposals. No matching rule is re-implemented here, and
+ * running reconciliation never alters the ledger.
+ *
+ * Private-workspace only: controls are disabled in demo mode with a
+ * clear notice, no fetch is made, and mirrors are hydrated from the
+ * server so a stale browser copy cannot win at workspace save.
+ */
 import {
-    investmentStatementReconciliationReportToCsv, reconcileInvestmentStatementEvidence,
-    validateInvestmentStatementEvidence
+    investmentStatementReconciliationReportToCsv,
+    validateInvestmentStatementEvidence,
 } from './investment-statement-reconciliation.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 
 const EVIDENCE_KEY = 'pfo-os.investment-statement-evidence.v1';
+const RUNS_NAMESPACE = 'pfo-os.ledger-reconciliation-runs.v1';
+const PROPOSALS_NAMESPACE = 'pfo-ledger-correction-proposals-v1';
+const HISTORY_NAMESPACE = 'pfo-os.ledger-reconciliation-history.v1';
+const TRANSACTIONS_NAMESPACE = 'pfo-os.investment-transactions.v1';
 const LEDGER_KEYS = {
     investmentAccounts: 'pfo-os.investment-accounts.v1',
     investmentInstruments: 'pfo-os.investment-instruments.v1',
-    investmentTransactions: 'pfo-os.investment-transactions.v1',
-    investmentValuations: 'pfo-os.investment-valuations.v1'
+    investmentTransactions: TRANSACTIONS_NAMESPACE,
+    investmentValuations: 'pfo-os.investment-valuations.v1',
 };
 const $ = (selector) => document.querySelector(selector);
-let latestReport = null;
-let latestReportSignature = null;
+
+let lastKnownUpdatedAt = null;
+let runs = [];
+let proposals = [];
+let latestRuns = [];
+let rendering = false;
 
 function privateWorkspace() {
     return $('#workspace-label')?.textContent.includes('PRIVATE') === true;
 }
+
+function showError(message) {
+    $('#investment-statement-error').textContent = message;
+    $('#investment-statement-error').hidden = false;
+}
+
+function clearError() {
+    $('#investment-statement-error').hidden = true;
+}
+
+function setStatus(message) {
+    $('#investment-statement-status').textContent = message;
+}
+
+function checkedBy() {
+    const name = $('#investment-statement-checked-by').value.trim();
+    if (name === '') {
+        throw new Error(
+            'Enter your name in "Checked by" — every persisted run and generated proposal records who checked it.',
+        );
+    }
+    return name;
+}
+
+async function api(path, options = {}) {
+    const response = await fetch(path, {
+        headers: {
+            Accept: 'application/json',
+            ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+        },
+        ...options,
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+        throw new Error(
+            result.error || `Statement reconciliation request failed (HTTP ${response.status}).`,
+        );
+    }
+    if (result.updatedAt !== undefined) {
+        lastKnownUpdatedAt = result.updatedAt;
+        // Run/generate advance the SQLite workspace version; keep
+        // app.js's save concurrency token in sync.
+        window.dispatchEvent(new CustomEvent('pfo:database-updated', {
+            detail: { updatedAt: result.updatedAt },
+        }));
+    }
+    return result;
+}
+
 function readLedger() {
     const collections = {};
     for (const [name, key] of Object.entries(LEDGER_KEYS)) {
@@ -28,16 +103,69 @@ function readLedger() {
     }
     return validateInvestmentLedgerCollections(collections);
 }
+
 function readEvidence(ledger) {
     const raw = localStorage.getItem(EVIDENCE_KEY);
     const evidence = raw === null ? [] : JSON.parse(raw);
-    if (!Array.isArray(evidence)) throw new Error('Saved investment statement evidence is not a collection.');
-    return validateInvestmentStatementEvidence({ ...ledger, investmentStatementEvidence: evidence });
+    if (!Array.isArray(evidence)) {
+        throw new Error('Saved investment statement evidence is not a collection.');
+    }
+    return validateInvestmentStatementEvidence({
+        ...ledger,
+        investmentStatementEvidence: evidence,
+    });
 }
-function sourceSignature(ledger, evidence, cutoff) {
-    return JSON.stringify({ ledger, evidence, cutoff });
+
+function hydrateMirrors(state) {
+    runs = Array.isArray(state.runs) ? state.runs : [];
+    proposals = Array.isArray(state.proposals) ? state.proposals : [];
+    localStorage.setItem(RUNS_NAMESPACE, JSON.stringify(runs));
+    if (state.proposalLog) {
+        localStorage.setItem(PROPOSALS_NAMESPACE, JSON.stringify(state.proposalLog));
+    } else {
+        localStorage.removeItem(PROPOSALS_NAMESPACE);
+    }
 }
-function downloadCsv(report) {
+
+async function refreshMirrorsFromServer() {
+    const workspace = await api('/api/v1/workspace');
+    const payload = workspace.payload ?? workspace;
+    if (Array.isArray(payload.investmentTransactions)) {
+        localStorage.setItem(TRANSACTIONS_NAMESPACE, JSON.stringify(payload.investmentTransactions));
+    }
+    if (Array.isArray(payload.ledgerReconciliationHistory)) {
+        localStorage.setItem(HISTORY_NAMESPACE, JSON.stringify(payload.ledgerReconciliationHistory));
+    }
+    if (Array.isArray(payload.ledgerReconciliationRuns)) {
+        localStorage.setItem(RUNS_NAMESPACE, JSON.stringify(payload.ledgerReconciliationRuns));
+    }
+    if (Array.isArray(payload.ledgerCorrectionProposals)) {
+        if (payload.ledgerCorrectionProposals.length === 0) {
+            localStorage.removeItem(PROPOSALS_NAMESPACE);
+        } else {
+            localStorage.setItem(
+                PROPOSALS_NAMESPACE,
+                JSON.stringify(payload.ledgerCorrectionProposals[0]),
+            );
+        }
+    }
+    if (workspace.updatedAt !== undefined) lastKnownUpdatedAt = workspace.updatedAt;
+}
+
+function downloadCsv(selectedRuns) {
+    const report = {
+        recordedAtCutoff: selectedRuns[0]?.recordedAtCutoff ?? new Date().toISOString(),
+        reports: selectedRuns.map((run) => ({
+            statementId: run.statementId,
+            kind: run.kind,
+            accountId: run.accountId,
+            currency: run.currency,
+            statementAsOf: run.statementAsOf,
+            status: run.status,
+            rows: run.rows,
+        })),
+        summary: { statementCount: selectedRuns.length, reconciled: 0, differences: 0, incomplete: 0 },
+    };
     const csv = investmentStatementReconciliationReportToCsv(report);
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
     const anchor = document.createElement('a');
@@ -48,13 +176,21 @@ function downloadCsv(report) {
     anchor.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
 function renderEvidence(evidence) {
     const body = $('#investment-statement-evidence-rows');
     body.replaceChildren();
     for (const item of evidence.slice().sort((a, b) => b.recordedAt.localeCompare(a.recordedAt))) {
         const row = document.createElement('tr');
-        for (const value of [item.kind, item.sourceName, item.statementReference ?? '—', item.accountId,
-            item.statementAsOf, String(item.rows.length), item.recordedAt]) {
+        for (const value of [
+            item.kind,
+            item.sourceName,
+            item.statementReference ?? '—',
+            item.accountId,
+            item.statementAsOf,
+            String(item.rows.length),
+            item.recordedAt,
+        ]) {
             const cell = document.createElement('td');
             cell.textContent = value;
             row.append(cell);
@@ -70,54 +206,254 @@ function renderEvidence(evidence) {
         body.append(row);
     }
 }
-function renderReport(report) {
+
+function paiseLabel(value) {
+    return value === undefined || value === null ? '—' : `${value} paise`;
+}
+
+function expectedLabel(row) {
+    if (row.expectedPaise !== undefined) {
+        const quantity =
+            row.expectedQuantity === undefined ? '' : ` · qty ${row.expectedQuantity}`;
+        const unit =
+            row.expectedUnitPricePaise === undefined
+                ? ''
+                : ` · unit ${row.expectedUnitPricePaise} paise`;
+        return paiseLabel(row.expectedPaise) + quantity + unit;
+    }
+    if (row.statementQuantity !== undefined) {
+        return row.statementQuantity === null ? '—' : `qty ${row.statementQuantity}`;
+    }
+    return '—';
+}
+
+function actualLabel(row) {
+    if (row.actualPaise !== undefined) {
+        const quantity = row.actualQuantity === undefined ? '' : ` · qty ${row.actualQuantity}`;
+        const unit =
+            row.actualUnitPricePaise === undefined
+                ? ''
+                : ` · unit ${paiseLabel(row.actualUnitPricePaise)}`;
+        return paiseLabel(row.actualPaise) + quantity + unit;
+    }
+    if (row.ledgerQuantity !== undefined) return `qty ${row.ledgerQuantity}`;
+    return '—';
+}
+
+function proposalForRow(run, row) {
+    const identity = row.sourceRowId
+        ? `row:${row.sourceRowId}`
+        : row.transactionId
+          ? `transaction:${row.transactionId}`
+          : `instrument:${row.instrumentId}`;
+    const sourceReference = `run:${run.runId}:${identity}`;
+    return proposals.find((proposal) => proposal.sourceReference === sourceReference);
+}
+
+async function generateProposal(run, row) {
+    const body = {
+        createdBy: checkedBy(),
+        expectedUpdatedAt: lastKnownUpdatedAt,
+        ...(row.sourceRowId ? { sourceRowId: row.sourceRowId } : {}),
+        ...(!row.sourceRowId && row.transactionId ? { transactionId: row.transactionId } : {}),
+        ...(!row.sourceRowId && !row.transactionId && row.instrumentId
+            ? { instrumentId: row.instrumentId }
+            : {}),
+    };
+    const saved = await api(
+        `/api/v1/ledger/reconciliation/runs/${encodeURIComponent(run.runId)}/proposals`,
+        { method: 'POST', body: JSON.stringify(body) },
+    );
+    await refreshMirrorsFromServer();
+    await refreshState();
+    renderRuns(latestRuns);
+    window.dispatchEvent(new Event('pfo:workspace-updated'));
+    setStatus(
+        saved.created
+            ? `Correction proposal "${saved.proposal.proposalId}" generated (${saved.proposal.action}, ${saved.proposal.status}). Review, approve and apply it in Correction proposals — the ledger has not changed yet.`
+            : `Correction proposal "${saved.proposal.proposalId}" already exists for this finding (${saved.proposal.status}); nothing was duplicated.`,
+    );
+}
+
+function renderRuns(selectedRuns) {
+    latestRuns = selectedRuns;
     const body = $('#investment-statement-result-rows');
     body.replaceChildren();
+    const reconciled = selectedRuns.filter((run) => run.status === 'reconciled').length;
+    const differences = selectedRuns.filter((run) => run.status === 'difference').length;
+    const incomplete = selectedRuns.length - reconciled - differences;
     $('#investment-statement-result-summary').textContent =
-        report.summary.statementCount + ' statements · ' + report.summary.reconciled + ' reconciled · '
-        + report.summary.differences + ' with differences · ' + report.summary.incomplete + ' incomplete';
-    for (const item of report.reports) {
-        for (const rowData of item.rows) {
+        selectedRuns.length +
+        ' statements · ' +
+        reconciled +
+        ' reconciled · ' +
+        differences +
+        ' with differences · ' +
+        incomplete +
+        ' incomplete';
+    for (const run of selectedRuns) {
+        for (const rowData of run.rows) {
             const row = document.createElement('tr');
-            const values = [item.kind, item.statementId, rowData.sourceRowId ?? rowData.transactionId ?? '—',
-                rowData.instrumentId ?? '—', rowData.statementQuantity ?? '—', rowData.ledgerQuantity ?? '—',
-                rowData.status, rowData.reason ?? '—'];
+            const values = [
+                run.kind,
+                run.statementId,
+                rowData.sourceRowId ?? rowData.transactionId ?? '—',
+                rowData.instrumentId ?? '—',
+                expectedLabel(rowData),
+                actualLabel(rowData),
+                rowData.status,
+                rowData.reason ??
+                    (rowData.status === 'matched'
+                        ? 'Matched — no attention needed.'
+                        : 'Needs attention.'),
+            ];
             for (const value of values) {
                 const cell = document.createElement('td');
                 cell.textContent = String(value);
                 row.append(cell);
             }
+            const action = document.createElement('td');
+            if (rowData.status === 'matched') {
+                action.textContent = '—';
+            } else {
+                const existing = proposalForRow(run, rowData);
+                if (existing) {
+                    action.textContent = `${existing.proposalId} (${existing.status}) `;
+                }
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'button button-secondary button-small';
+                button.textContent = existing ? 'Generate again' : 'Generate proposal';
+                button.dataset.investmentStatementGenerate = run.runId;
+                button.addEventListener('click', () => {
+                    clearError();
+                    generateProposal(run, rowData).catch((error) =>
+                        showError(
+                            error instanceof Error
+                                ? error.message
+                                : 'The correction proposal could not be generated.',
+                        ),
+                    );
+                });
+                action.append(button);
+            }
+            row.append(action);
             body.append(row);
         }
     }
-    $('#investment-statement-result-panel').hidden = false;
-    $('#investment-statement-export-csv').disabled = report.reports.length === 0;
-}
-function render() {
-    const panel = $('#investment-statement-reconciliation');
-    if (!panel) return;
-    const enabled = privateWorkspace();
-    $('#investment-statement-demo-note').hidden = enabled;
-    panel.querySelectorAll('input, textarea, button').forEach((control) => { control.disabled = !enabled; });
-    if (!enabled) {
-        $('#investment-statement-error').hidden = true;
-        $('#investment-statement-evidence-rows').replaceChildren();
-        $('#investment-statement-result-panel').hidden = true;
-        latestReport = null;
-        latestReportSignature = null;
-        return;
+    if (selectedRuns.length === 0) {
+        const row = document.createElement('tr');
+        const cell = document.createElement('td');
+        cell.colSpan = 9;
+        cell.textContent =
+            'No reconciliation run selected yet. Run reconciliation above, or inspect a persisted run below.';
+        row.append(cell);
+        body.append(row);
     }
+    $('#investment-statement-result-panel').hidden = false;
+    $('#investment-statement-export-csv').disabled = selectedRuns.length === 0;
+}
+
+function renderRunHistory() {
+    const body = $('#investment-statement-run-rows');
+    body.replaceChildren();
+    const sorted = [...runs].sort((a, b) => b.generatedAt.localeCompare(a.generatedAt));
+    for (const run of sorted) {
+        const row = document.createElement('tr');
+        const attention = run.rows.length - run.counts.matched;
+        for (const value of [
+            run.runId,
+            run.statementId,
+            run.sourceName,
+            run.checkedBy,
+            run.generatedAt.slice(0, 19).replace('T', ' '),
+            run.status,
+            String(run.counts.matched),
+            String(attention),
+        ]) {
+            const cell = document.createElement('td');
+            cell.textContent = value;
+            row.append(cell);
+        }
+        const action = document.createElement('td');
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'button button-secondary button-small';
+        button.textContent = 'Inspect';
+        button.dataset.investmentStatementInspect = run.runId;
+        button.addEventListener('click', () => {
+            clearError();
+            renderRuns([run]);
+            setStatus(
+                `Persisted run "${run.runId}" for statement "${run.statementId}" (${run.status}): ${run.counts.matched} matched, ${run.rows.length - run.counts.matched} needing attention. Findings are inspectable above; generate a proposal from any non-matched row.`,
+            );
+        });
+        action.append(button);
+        row.append(action);
+        body.append(row);
+    }
+    if (sorted.length === 0) {
+        const row = document.createElement('tr');
+        const cell = document.createElement('td');
+        cell.colSpan = 9;
+        cell.textContent =
+            'No persisted reconciliation runs yet. Import statement evidence, save the workspace to SQLite, then run reconciliation.';
+        row.append(cell);
+        body.append(row);
+    }
+    $('#investment-statement-runs-summary').textContent =
+        sorted.length === 0
+            ? 'No persisted reconciliation runs yet.'
+            : `${sorted.length} persisted run(s) · ${sorted.filter((run) => run.status === 'reconciled').length} reconciled · ${sorted.filter((run) => run.status !== 'reconciled').length} with unresolved findings. Runs are retained as evidence and survive restart.`;
+}
+
+async function refreshState() {
+    const state = await api('/api/v1/ledger/reconciliation');
+    hydrateMirrors(state);
+    renderRunHistory();
+    return state;
+}
+
+async function render() {
+    const panel = $('#investment-statement-reconciliation');
+    if (!panel || rendering) return;
+    rendering = true;
     try {
+        const enabled = privateWorkspace();
+        $('#investment-statement-demo-note').hidden = enabled;
+        panel.querySelectorAll('input, textarea, button').forEach((control) => {
+            control.disabled = !enabled;
+        });
+        if (!enabled) {
+            clearError();
+            $('#investment-statement-evidence-rows').replaceChildren();
+            $('#investment-statement-run-rows').replaceChildren();
+            $('#investment-statement-runs-summary').textContent = '';
+            $('#investment-statement-result-panel').hidden = true;
+            latestRuns = [];
+            return;
+        }
         const ledger = readLedger();
         const evidence = readEvidence(ledger).investmentStatementEvidence;
         renderEvidence(evidence);
-        $('#investment-statement-error').hidden = true;
+        await refreshState();
+        if (latestRuns.length > 0) {
+            const refreshed = latestRuns
+                .map((run) => runs.find((item) => item.runId === run.runId) ?? run)
+                .filter(Boolean);
+            renderRuns(refreshed);
+        }
+        clearError();
     } catch (error) {
-        $('#investment-statement-error').textContent = error instanceof Error ? error.message : 'Statement evidence could not be validated.';
-        $('#investment-statement-error').hidden = false;
-        $('#investment-statement-evidence-rows').replaceChildren();
+        showError(
+            (error instanceof Error ? error.message : 'Statement evidence could not be validated.') +
+                ' Nothing was changed. If no workspace has been saved to SQLite yet, save it first from the overview.',
+        );
+    } finally {
+        rendering = false;
     }
 }
+
 function initialize() {
     const panel = $('#investment-statement-reconciliation');
     if (!panel) return;
@@ -127,85 +463,197 @@ function initialize() {
         const file = event.currentTarget.files?.[0];
         if (!file) return;
         if (file.size > 10 * 1024 * 1024) {
-            $('#investment-statement-error').textContent = 'Statement JSON exceeds the 10 MiB import limit.';
-            $('#investment-statement-error').hidden = false;
+            showError('Statement JSON exceeds the 10 MiB import limit.');
             return;
         }
-        try { $('#investment-statement-json').value = await file.text(); }
-        catch { $('#investment-statement-error').textContent = 'The selected statement file could not be read.'; $('#investment-statement-error').hidden = false; }
+        try {
+            $('#investment-statement-json').value = await file.text();
+        } catch {
+            showError('The selected statement file could not be read.');
+        }
     });
     $('#investment-statement-evidence-form').addEventListener('submit', (event) => {
         event.preventDefault();
         try {
-            if (!privateWorkspace()) throw new Error('Statement evidence is available only in the local private workspace.');
+            if (!privateWorkspace()) {
+                throw new Error('Statement evidence is available only in the local private workspace.');
+            }
             const ledger = readLedger();
             const current = readEvidence(ledger).investmentStatementEvidence;
             const parsed = JSON.parse($('#investment-statement-json').value);
             const incoming = Array.isArray(parsed) ? parsed : [parsed];
             const validated = validateInvestmentStatementEvidence({
-                ...ledger, investmentStatementEvidence: [...current, ...incoming]
+                ...ledger,
+                investmentStatementEvidence: [...current, ...incoming],
             }).investmentStatementEvidence;
             const previous = localStorage.getItem(EVIDENCE_KEY);
-            try { localStorage.setItem(EVIDENCE_KEY, JSON.stringify(validated)); }
-            catch (error) {
-                try { if (previous === null) localStorage.removeItem(EVIDENCE_KEY); else localStorage.setItem(EVIDENCE_KEY, previous); }
-                catch { throw new Error('Statement evidence save failed and browser-storage rollback was incomplete. Stop editing and recover the workspace.', { cause: error }); }
+            try {
+                localStorage.setItem(EVIDENCE_KEY, JSON.stringify(validated));
+            } catch (error) {
+                try {
+                    if (previous === null) localStorage.removeItem(EVIDENCE_KEY);
+                    else localStorage.setItem(EVIDENCE_KEY, previous);
+                } catch {
+                    throw new Error(
+                        'Statement evidence save failed and browser-storage rollback was incomplete. Stop editing and recover the workspace.',
+                        { cause: error },
+                    );
+                }
                 throw error;
             }
             $('#investment-statement-json').value = '';
             $('#investment-statement-file').value = '';
-            latestReport = null;
-            latestReportSignature = null;
+            latestRuns = [];
             $('#investment-statement-result-panel').hidden = true;
             window.dispatchEvent(new Event('pfo:workspace-updated'));
             render();
-            $('#investment-statement-status').textContent = incoming.length + ' statement evidence document(s) saved. Ledger transactions and positions were not changed.';
+            setStatus(
+                incoming.length +
+                    ' statement evidence document(s) saved. Ledger transactions and positions were not changed. Save the workspace to SQLite, then run reconciliation.',
+            );
         } catch (error) {
-            $('#investment-statement-error').textContent = error instanceof Error ? error.message : 'Statement evidence import failed.';
-            $('#investment-statement-error').hidden = false;
+            showError(error instanceof Error ? error.message : 'Statement evidence import failed.');
         }
     });
-    $('#investment-statement-run').addEventListener('click', () => {
+    $('#investment-statement-run').addEventListener('click', async () => {
         try {
-            if (!privateWorkspace()) throw new Error('Reconciliation is available only in the local private workspace.');
+            if (!privateWorkspace()) {
+                throw new Error('Reconciliation is available only in the local private workspace.');
+            }
+            clearError();
+            const operator = checkedBy();
             const ledger = readLedger();
             const evidence = readEvidence(ledger).investmentStatementEvidence;
-            const report = reconcileInvestmentStatementEvidence({
-                ...ledger, investmentStatementEvidence: evidence, recordedAtCutoff: cutoff.value
-            });
-            latestReport = report;
-            latestReportSignature = sourceSignature(ledger, evidence, cutoff.value);
-            renderReport(report);
-            window.dispatchEvent(new CustomEvent('pfo:reconciliation-run-completed', {
-                detail: { report },
-            }));
-            $('#investment-statement-error').hidden = true;
+            if (evidence.length === 0) {
+                throw new Error('Import statement evidence before running reconciliation.');
+            }
+            // The server reconciles against the saved SQLite ledger
+            // and evidence. If the browser mirror holds records the
+            // server does not, running now would silently reconcile
+            // against stale data — fail closed and ask for a save.
+            const workspace = await api('/api/v1/workspace');
+            const serverPayload = workspace.payload ?? workspace;
+            const mirrorAhead = [];
+            for (const [collection, mirrorRecords] of [
+                ['investmentAccounts', ledger.investmentAccounts],
+                ['investmentInstruments', ledger.investmentInstruments],
+                ['investmentTransactions', ledger.investmentTransactions],
+                ['investmentStatementEvidence', evidence],
+            ]) {
+                const serverIds = new Set(
+                    (Array.isArray(serverPayload[collection]) ? serverPayload[collection] : [])
+                        .map((record) => record.id),
+                );
+                for (const record of mirrorRecords) {
+                    if (!serverIds.has(record.id)) mirrorAhead.push(`${collection}:${record.id}`);
+                }
+            }
+            if (mirrorAhead.length > 0) {
+                throw new Error(
+                    'The browser workspace has unsaved records the server does not (' +
+                        mirrorAhead.join(', ') +
+                        '). Save the workspace to SQLite first, then run reconciliation.',
+                );
+            }
+            await refreshState();
+            const selected = [];
+            const failures = [];
+            let created = 0;
+            for (const statement of evidence) {
+                // One statement that cannot run (e.g. a holdings
+                // projection blocked by an unmodelled corporate
+                // action) must not block the others: failures are
+                // named explicitly below, successes still persist
+                // and render.
+                try {
+                    const saved = await api('/api/v1/ledger/reconciliation/run', {
+                        method: 'POST',
+                        body: JSON.stringify({
+                            statementId: statement.id,
+                            checkedBy: operator,
+                            recordedAtCutoff: cutoff.value,
+                            expectedUpdatedAt: lastKnownUpdatedAt,
+                        }),
+                    });
+                    selected.push(saved.run);
+                    if (saved.created) created += 1;
+                } catch (error) {
+                    failures.push(
+                        `Statement "${statement.id}" could not be reconciled: ` +
+                            (error instanceof Error ? error.message : 'unknown error'),
+                    );
+                }
+            }
+            if (selected.length === 0) {
+                throw new Error(failures.join(' '));
+            }
+            await refreshMirrorsFromServer();
+            await refreshState();
+            renderRuns(selected);
+            window.dispatchEvent(
+                new CustomEvent('pfo:reconciliation-run-completed', {
+                    detail: {
+                        runIds: selected.map((run) => run.runId),
+                        report: {
+                            recordedAtCutoff: cutoff.value,
+                            reports: selected.map((run) => ({
+                                statementId: run.statementId,
+                                kind: run.kind,
+                                accountId: run.accountId,
+                                currency: run.currency,
+                                statementAsOf: run.statementAsOf,
+                                status: run.status,
+                                rows: run.rows,
+                            })),
+                            summary: {
+                                statementCount: selected.length,
+                                reconciled: selected.filter((run) => run.status === 'reconciled')
+                                    .length,
+                                differences: selected.filter((run) => run.status === 'difference')
+                                    .length,
+                                incomplete: selected.filter(
+                                    (run) =>
+                                        run.status !== 'reconciled' && run.status !== 'difference',
+                                ).length,
+                            },
+                        },
+                    },
+                }),
+            );
+            window.dispatchEvent(new Event('pfo:workspace-updated'));
+            setStatus(
+                (created === 0
+                    ? 'Reconciliation complete: identical evidence and ledger returned the existing persisted run(s); nothing was duplicated and the ledger was not changed.'
+                    : `Reconciliation complete: ${created} new persisted run(s) recorded. Matched, unmatched and discrepant rows are inspectable above; generate a correction proposal from any row needing attention. The ledger was not changed.`) +
+                    (failures.length === 0 ? '' : ' ' + failures.join(' ')),
+            );
+            if (failures.length > 0) showError(failures.join(' '));
         } catch (error) {
-            latestReport = null;
-            $('#investment-statement-error').textContent = error instanceof Error ? error.message : 'Statement reconciliation failed.';
-            $('#investment-statement-error').hidden = false;
-            $('#investment-statement-result-panel').hidden = true;
+            showError(
+                (error instanceof Error ? error.message : 'Statement reconciliation failed.') +
+                    ' If the statement is not on the server yet, save the workspace to SQLite first, then run again.',
+            );
         }
+    });
+    $('#investment-statement-refresh').addEventListener('click', () => {
+        clearError();
+        render().catch((error) =>
+            showError(error instanceof Error ? error.message : 'Persisted runs could not be refreshed.'),
+        );
     });
     $('#investment-statement-export-csv').addEventListener('click', () => {
-        if (!privateWorkspace() || !latestReport) return;
+        if (!privateWorkspace() || latestRuns.length === 0) return;
         try {
-            const ledger = readLedger();
-            const evidence = readEvidence(ledger).investmentStatementEvidence;
-            if (sourceSignature(ledger, evidence, cutoff.value) !== latestReportSignature) throw new Error('Statement or ledger data changed after analysis. Run reconciliation again before exporting.');
-            downloadCsv(latestReport);
+            downloadCsv(latestRuns);
         } catch (error) {
-            $('#investment-statement-error').textContent = error instanceof Error ? error.message : 'The reconciliation export is stale.';
-            $('#investment-statement-error').hidden = false;
+            showError(error instanceof Error ? error.message : 'The reconciliation export failed.');
         }
     });
     window.addEventListener('pfo:workspace-updated', () => {
-        latestReport = null;
-        latestReportSignature = null;
-        $('#investment-statement-result-panel').hidden = true;
         render();
     });
     render();
 }
-if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initialize, { once: true });
-else initialize();
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initialize, { once: true });
+} else initialize();

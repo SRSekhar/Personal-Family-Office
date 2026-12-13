@@ -40,7 +40,12 @@
 // real server (plain node) and these tests fail with
 // ERR_MODULE_NOT_FOUND (CI run 46648928300). The dist is built before
 // tests run (`pnpm test` builds first), so this is never stale here.
+import { createHash } from 'node:crypto';
 import { Identifier } from '../../packages/core/dist/index.js';
+import { reconcileInvestmentStatement } from '../../apps/dashboard/investment-statement-reconciliation.js';
+import { resolveStoredCorporateActionsForPortfolio } from '../../apps/dashboard/investment-corporate-actions.js';
+import { validateLedgerWorkspaceCollections } from '../../apps/dashboard/ledger-workspace-collections.js';
+import { extendLedgerCorrectionProposalLog } from '../../apps/dashboard/ledger-correction-proposals.js';
 
 const WORKSPACE_SOURCE_NAME = 'pfo-os-workspace';
 
@@ -112,6 +117,7 @@ function emptyWorkspacePayload() {
         ledgerReconciliationFindings: [],
         investmentLedgerImportOutcomes: [],
         investmentLedgerImportSessions: [],
+        ledgerReconciliationRuns: [],
     };
 }
 
@@ -187,6 +193,9 @@ export function getLedgerCollections(database) {
         pendingReviewItems: payload.ledgerPendingReviewQueue,
         reconciliationEntries: payload.ledgerReconciliationHistory,
         investmentCorporateActions: payload.investmentCorporateActions,
+        ledgerCorrectionProposals: payload.ledgerCorrectionProposals ?? [],
+        ledgerReconciliationFindings: payload.ledgerReconciliationFindings ?? [],
+        ledgerReconciliationRuns: payload.ledgerReconciliationRuns ?? [],
         updatedAt,
     };
 }
@@ -1172,4 +1181,633 @@ export async function resumeImportSession(database, sessionId, options, expected
               recordedAt: options.recordedAt,
           };
     return commitImportSessionInternal(database, sessionId, options, expectedUpdatedAt, reupload);
+}
+
+// ------------------------------------------- reconciliation loop (Mission 9, sequence 3)
+//
+// Persisted statement-reconciliation runs and the correction-proposal
+// lifecycle, closing the loop in-product: run -> inspectable finding
+// rows -> generated proposal -> review -> apply through the import
+// gate -> re-run. The server is the authority; the dashboard renders
+// what these functions return and never re-derives a financial rule.
+//
+// Identity/idempotency: a run is identified by the statement plus the
+// SHA-256 digest of its canonical result, so re-running identical
+// evidence against an unchanged ledger returns the existing run
+// instead of duplicating it (and its history entry). A changed
+// result is a new run. A proposal is identified by its source
+// reference (run + row); regenerating for the same finding returns
+// the existing non-terminal proposal. Applying is terminal, so a
+// repeated apply cannot duplicate the transaction.
+//
+// Stale guard: a proposal generated against a ledger transaction
+// binds to that transaction's id and business fingerprint; apply
+// refuses if the basis transaction is missing or changed. An
+// add-transaction proposal additionally refuses if its candidate id,
+// account-scoped external reference, or exact business fingerprint
+// already exists in the ledger (the statement row was satisfied by
+// another path). Refusals leave the proposal approved and the ledger
+// untouched; nothing is ever auto-altered or deleted.
+
+const RECONCILIATION_RUN_BODY_KEYS = ['statementId', 'checkedBy', 'recordedAtCutoff'];
+const PROPOSAL_GENERATE_KEYS = ['createdBy', 'sourceRowId', 'transactionId', 'instrumentId', 'note'];
+const PROPOSAL_TRANSITION_KEYS = ['by', 'note'];
+const PROPOSAL_APPLY_KEYS = ['appliedBy', 'note', 'allowSuspectedDuplicates', 'reviewedBy'];
+const PROPOSAL_IMPORT_KEYS = ['log'];
+const RUN_ROW_KEYS = [
+    'sourceRowId', 'transactionId', 'instrumentId', 'status', 'reason',
+    'differences', 'candidateTransactionIds', 'expectedPaise', 'actualPaise',
+    'expectedQuantity', 'actualQuantity', 'expectedUnitPricePaise',
+    'actualUnitPricePaise', 'statementQuantity', 'ledgerQuantity', 'difference',
+];
+
+function sha256Hex(text) {
+    return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+function validatedLedgerCollections(payload) {
+    return validateLedgerWorkspaceCollections({
+        ledgerCorrectionProposals: payload.ledgerCorrectionProposals ?? [],
+        ledgerReconciliationFindings: payload.ledgerReconciliationFindings ?? [],
+        investmentLedgerImportOutcomes: payload.investmentLedgerImportOutcomes ?? [],
+        ...(payload.investmentLedgerImportSessions === undefined
+            ? {}
+            : { investmentLedgerImportSessions: payload.investmentLedgerImportSessions }),
+        ...(payload.ledgerReconciliationRuns === undefined
+            ? {}
+            : { ledgerReconciliationRuns: payload.ledgerReconciliationRuns }),
+    });
+}
+
+function readReconciliationRuns(payload) {
+    return validatedLedgerCollections(payload).ledgerReconciliationRuns ?? [];
+}
+
+function readStoredProposalLog(payload) {
+    const collection = validatedLedgerCollections(payload).ledgerCorrectionProposals;
+    return collection.length === 0 ? null : collection[0];
+}
+
+function readProposalLog(models, payload) {
+    const stored = readStoredProposalLog(payload);
+    return stored === null ? null : models.parseLedgerCorrectionProposalLogData(stored);
+}
+
+function serializeProposalLog(models, log) {
+    return JSON.parse(models.serializeLedgerCorrectionProposalLog(log));
+}
+
+function proposalLogWithProposals(models, baseLog, proposals) {
+    const counts = { proposed: 0, approved: 0, applied: 0, rejected: 0, withdrawn: 0 };
+    for (const proposal of proposals) counts[proposal.status] += 1;
+    const log = {
+        schemaVersion: 1,
+        sourceName: baseLog?.sourceName ?? WORKSPACE_SOURCE_NAME,
+        createdAt: baseLog?.createdAt ?? new Date().toISOString(),
+        proposalCount: proposals.length,
+        proposedCount: counts.proposed,
+        approvedCount: counts.approved,
+        appliedCount: counts.applied,
+        rejectedCount: counts.rejected,
+        withdrawnCount: counts.withdrawn,
+        proposals,
+    };
+    // Round-trip through the canonical serializer so counts, candidate
+    // records and lifecycle history are all re-validated before save.
+    return models.parseLedgerCorrectionProposalLog(models.serializeLedgerCorrectionProposalLog(log));
+}
+
+function storedProposal(models, log, proposalId) {
+    return serializeProposalLog(models, log).proposals.find(
+        (proposal) => proposal.proposalId === proposalId,
+    );
+}
+
+function findProposal(models, payload, proposalId) {
+    const log = readProposalLog(models, payload);
+    const proposal = log?.proposals.find((item) => item.proposalId === proposalId);
+    if (!log || !proposal) {
+        throw new LedgerNotFoundError(`Ledger correction proposal "${proposalId}" does not exist.`);
+    }
+    return { log, proposal };
+}
+
+/** Persisted reconciliation runs plus the correction-proposal log. */
+export async function getReconciliationState(database) {
+    const { payload, updatedAt } = readSnapshot(database);
+    const storedLog = readStoredProposalLog(payload);
+    return {
+        runs: readReconciliationRuns(payload),
+        proposalLog: storedLog,
+        proposals: storedLog?.proposals ?? [],
+        updatedAt,
+    };
+}
+
+/** Correction proposals only (stored/paise form), for the review workspace. */
+export async function listCorrectionProposals(database) {
+    const { proposalLog, proposals, updatedAt } = await getReconciliationState(database);
+    return { proposalLog, proposals, updatedAt };
+}
+
+function normalizeRunCounts(report) {
+    return {
+        matched: report.counts.matched ?? 0,
+        unmatchedStatement: report.counts.unmatchedStatement ?? 0,
+        unmatchedLedger: report.counts.unmatchedLedger ?? 0,
+        mismatched: report.counts.mismatched ?? 0,
+        ambiguous: report.counts.ambiguous ?? 0,
+        duplicates: report.counts.duplicates ?? 0,
+    };
+}
+
+function sanitizeRunRow(row) {
+    const sanitized = {};
+    for (const key of RUN_ROW_KEYS) {
+        if (row[key] !== undefined) sanitized[key] = row[key];
+    }
+    return sanitized;
+}
+
+/**
+ * Run one stored statement against the ledger and persist the result
+ * (finding rows, counts, digest) plus its reconciliation-history
+ * entry in one atomic save. Identical evidence + unchanged ledger
+ * returns the existing run with `created: false` and writes nothing.
+ */
+export async function runStatementReconciliation(database, body, expectedUpdatedAt) {
+    rejectUnknownKeys(body, RECONCILIATION_RUN_BODY_KEYS, 'Ledger reconciliation run');
+    const models = await loadModels();
+    const { payload, updatedAt } = readSnapshot(database);
+    const statementId = requireNonEmptyString(body.statementId, 'Ledger reconciliation run statementId');
+    const checkedBy = requireNonEmptyString(body.checkedBy, 'Ledger reconciliation run checkedBy');
+    const statement = (payload.investmentStatementEvidence ?? []).find(
+        (item) => item.id === statementId,
+    );
+    if (!statement) {
+        throw new LedgerNotFoundError(`Statement evidence "${statementId}" does not exist.`);
+    }
+    let recordedAtCutoff;
+    if (body.recordedAtCutoff === undefined) {
+        recordedAtCutoff = new Date().toISOString();
+    } else {
+        const parsed = new Date(body.recordedAtCutoff);
+        if (typeof body.recordedAtCutoff !== 'string' || !Number.isFinite(parsed.getTime())) {
+            throw new RangeError('Ledger reconciliation run recordedAtCutoff must be a valid timestamp.');
+        }
+        recordedAtCutoff = parsed.toISOString();
+    }
+    let report;
+    try {
+        report = reconcileInvestmentStatement({
+            statement,
+            investmentAccounts: payload.investmentAccounts,
+            investmentInstruments: payload.investmentInstruments,
+            investmentTransactions: payload.investmentTransactions,
+            investmentValuations: payload.investmentValuations,
+            // Corporate actions only affect holdings projections.
+            // Resolving them for a transactions statement would let
+            // an unmodelled-but-valid action (e.g. rights, CORP-006)
+            // brick reconciliation that never consumes it.
+            corporateActions: statement.kind === 'holdings'
+                ? resolveStoredCorporateActionsForPortfolio(
+                    payload.investmentCorporateActions ?? [],
+                    new Date(statement.statementAsOf),
+                )
+                : [],
+            recordedAtCutoff,
+        });
+    } catch (error) {
+        throw new RangeError(
+            error instanceof Error ? error.message : 'Statement reconciliation failed.',
+            { cause: error },
+        );
+    }
+    if (report.status === 'unavailable') {
+        throw new RangeError(report.reason ?? 'Statement reconciliation is unavailable at the selected cutoff.');
+    }
+    const rows = report.rows.map(sanitizeRunRow);
+    const counts = normalizeRunCounts(report);
+    const canonicalResult = JSON.stringify({
+        statementId: report.statementId,
+        kind: report.kind,
+        accountId: report.accountId,
+        currency: report.currency,
+        statementAsOf: report.statementAsOf,
+        status: report.status,
+        counts,
+        rows,
+    });
+    const reportDigest = sha256Hex(canonicalResult);
+    const runId = `recon-run-${sha256Hex(`${statementId}\n${reportDigest}`).slice(0, 24)}`;
+    const runs = readReconciliationRuns(payload);
+    const existing = runs.find((run) => run.runId === runId);
+    if (existing) {
+        return { run: existing, created: false, updatedAt };
+    }
+    const generatedAt = new Date();
+    const run = {
+        schemaVersion: 1,
+        runId,
+        statementId,
+        kind: report.kind,
+        accountId: report.accountId,
+        currency: report.currency,
+        sourceName: statement.sourceName,
+        ...(statement.statementReference === undefined
+            ? {}
+            : { statementReference: statement.statementReference }),
+        periodStart: statement.periodStart,
+        periodEnd: statement.periodEnd,
+        statementAsOf: report.statementAsOf,
+        recordedAtCutoff,
+        generatedAt: generatedAt.toISOString(),
+        checkedBy,
+        status: report.status,
+        counts,
+        rows,
+        reportDigest,
+    };
+    const mismatchCount = counts.mismatched;
+    const unmatchedCount = counts.unmatchedStatement + counts.unmatchedLedger;
+    const ambiguousCount = counts.ambiguous + counts.duplicates;
+    const entry = models.createLedgerReconciliationHistoryEntry({
+        entryId: runId,
+        reportKind: 'statement-comparison',
+        asOf: new Date(report.statementAsOf),
+        generatedAt,
+        sourceName: statement.sourceName,
+        status: report.status === 'reconciled' ? 'reconciled' : 'differences-found',
+        transactionCount: rows.length,
+        findingCount: mismatchCount + unmatchedCount + ambiguousCount,
+        mismatchCount,
+        unmatchedCount,
+        ambiguousCount,
+        reportText: canonicalResult,
+    });
+    const history = models.appendLedgerReconciliationHistoryEntry(
+        reconciliationHistory(payload.ledgerReconciliationHistory),
+        entry,
+    );
+    const saved = saveLedgerCollections(
+        database,
+        {
+            ...payload,
+            ledgerReconciliationRuns: [...runs, run],
+            ledgerReconciliationHistory: [...history.entries],
+        },
+        expectedUpdatedAt,
+    );
+    return { run, created: true, updatedAt: saved.updatedAt };
+}
+
+function paiseText(value) {
+    return value === undefined || value === null ? 'unavailable' : `${value} paise`;
+}
+
+function proposalReason(run, row) {
+    const parts = [
+        `Statement reconciliation run ${run.runId} (${run.sourceName}, statement ${run.statementId}) found ${row.status}`,
+    ];
+    if (row.sourceRowId) parts.push(`for statement row ${row.sourceRowId}`);
+    if (row.transactionId) parts.push(`against ledger transaction ${row.transactionId}`);
+    if (row.instrumentId) parts.push(`for instrument ${row.instrumentId}`);
+    let reason = parts.join(' ') + '.';
+    if (row.reason) reason += ` ${row.reason}`;
+    if (row.differences?.length) reason += ` Differing fields: ${row.differences.join(', ')}.`;
+    if (row.expectedPaise !== undefined || row.actualPaise !== undefined) {
+        reason += ` Expected ${paiseText(row.expectedPaise)}, ledger ${paiseText(row.actualPaise)}.`;
+    }
+    if (row.candidateTransactionIds?.length) {
+        reason += ` Candidate ledger transactions: ${row.candidateTransactionIds.join(', ')}.`;
+    }
+    return reason;
+}
+
+/**
+ * Generate (or return the existing non-terminal) correction proposal
+ * for one finding row of a persisted run. An unmatched statement
+ * transaction row becomes an add-transaction proposal carrying
+ * exactly the evidenced event in integer paise; every other finding
+ * is flag-for-review — no compensating amount is invented.
+ */
+export async function generateCorrectionProposal(database, runId, body, expectedUpdatedAt) {
+    rejectUnknownKeys(body, PROPOSAL_GENERATE_KEYS, 'Ledger correction proposal generation');
+    const models = await loadModels();
+    const { payload, updatedAt } = readSnapshot(database);
+    const createdBy = requireNonEmptyString(body.createdBy, 'Ledger correction proposal createdBy');
+    const run = readReconciliationRuns(payload).find((item) => item.runId === runId);
+    if (!run) {
+        throw new LedgerNotFoundError(`Ledger reconciliation run "${runId}" does not exist.`);
+    }
+    const selectors = ['sourceRowId', 'transactionId', 'instrumentId'].filter(
+        (key) => body[key] !== undefined,
+    );
+    if (selectors.length === 0) {
+        throw new RangeError(
+            'Ledger correction proposal generation requires sourceRowId, transactionId or instrumentId to identify the finding row.',
+        );
+    }
+    for (const key of selectors) requireNonEmptyString(body[key], `Ledger correction proposal ${key}`);
+    const matches = run.rows.filter((row) =>
+        selectors.every((key) => row[key] === body[key]),
+    );
+    if (matches.length === 0) {
+        throw new LedgerNotFoundError(
+            `Ledger reconciliation run "${runId}" has no finding row matching the supplied identity.`,
+        );
+    }
+    if (matches.length > 1) {
+        throw new RangeError(
+            `Ledger reconciliation run "${runId}" has ${matches.length} rows matching the supplied identity; identify the row more precisely.`,
+        );
+    }
+    const row = matches[0];
+    if (row.status === 'matched') {
+        throw new RangeError('A matched reconciliation row needs no correction proposal.');
+    }
+    const rowIdentity = row.sourceRowId
+        ? `row:${row.sourceRowId}`
+        : row.transactionId
+          ? `transaction:${row.transactionId}`
+          : `instrument:${row.instrumentId}`;
+    const sourceReference = `run:${run.runId}:${rowIdentity}`;
+    const existingLog = readProposalLog(models, payload);
+    const existing = existingLog?.proposals.find(
+        (proposal) =>
+            proposal.sourceReference === sourceReference
+            && !['rejected', 'applied', 'withdrawn'].includes(proposal.status),
+    );
+    if (existing) {
+        return {
+            proposal: storedProposal(models, existingLog, existing.proposalId),
+            created: false,
+            updatedAt,
+        };
+    }
+    const priorCount = (existingLog?.proposals ?? []).filter(
+        (proposal) => proposal.sourceReference === sourceReference,
+    ).length;
+    const proposalId = `proposal-${sha256Hex(`${sourceReference}\n${priorCount}`).slice(0, 24)}`;
+    const createdAt = new Date();
+    let proposal;
+    if (run.kind === 'transactions' && row.status === 'unmatched-statement' && row.sourceRowId) {
+        const statement = (payload.investmentStatementEvidence ?? []).find(
+            (item) => item.id === run.statementId,
+        );
+        const statementRow = statement?.rows.find((item) => item.sourceRowId === row.sourceRowId);
+        if (!statement || !statementRow) {
+            throw new RangeError(
+                `Statement evidence for run "${run.runId}" no longer contains row "${row.sourceRowId}"; re-run reconciliation before generating a proposal.`,
+            );
+        }
+        const candidateId = `recon-tx-${sha256Hex(`${run.statementId}\n${row.sourceRowId}`).slice(0, 24)}`;
+        const record = {
+            id: candidateId,
+            accountId: run.accountId,
+            instrumentId: statementRow.instrumentId,
+            type: statementRow.type,
+            date: statementRow.effectiveAt,
+            recordedAt: createdAt.toISOString(),
+            ...(statementRow.quantity === undefined ? {} : { quantity: statementRow.quantity }),
+            ...(statementRow.unitPrice === undefined
+                ? {}
+                : { unitPricePaise: Math.round(statementRow.unitPrice.amount * 100) }),
+            cashAmountPaise: Math.round(statementRow.cashAmount.amount * 100),
+            currency: statementRow.cashAmount.currency,
+            ...(statementRow.externalReference === undefined
+                ? {}
+                : { externalReference: statementRow.externalReference }),
+            notes: `Created from statement reconciliation run ${run.runId}, statement ${run.statementId} (${run.sourceName}), source row ${row.sourceRowId}.`,
+        };
+        const candidate = models.investmentTransactionRecordToInput(record);
+        assertCandidateReferences(payload, candidate);
+        proposal = models.createLedgerCorrectionProposal({
+            proposalId,
+            createdAt,
+            createdBy,
+            sourceKind: 'reconciliation-finding',
+            sourceReference,
+            action: 'add-transaction',
+            reason: proposalReason(run, row),
+            candidate,
+            ...(body.note === undefined ? {} : { note: body.note }),
+        });
+    } else {
+        let basis = {};
+        if (row.transactionId) {
+            const basisRecord = payload.investmentTransactions.find(
+                (item) => item.id === row.transactionId,
+            );
+            if (!basisRecord) {
+                throw new RangeError(
+                    `Ledger transaction "${row.transactionId}" from run "${run.runId}" no longer exists; re-run reconciliation before generating a proposal.`,
+                );
+            }
+            basis = {
+                basisTransactionId: row.transactionId,
+                basisFingerprint: models.investmentTransactionFingerprint(
+                    payloadTransactionToInput(models, basisRecord),
+                ),
+            };
+        }
+        proposal = models.createLedgerCorrectionProposal({
+            proposalId,
+            createdAt,
+            createdBy,
+            sourceKind: 'reconciliation-finding',
+            sourceReference,
+            action: 'flag-for-review',
+            reason: proposalReason(run, row),
+            ...basis,
+            ...(body.note === undefined ? {} : { note: body.note }),
+        });
+    }
+    const nextLog = proposalLogWithProposals(models, existingLog, [
+        ...(existingLog?.proposals ?? []),
+        proposal,
+    ]);
+    const saved = saveLedgerCollections(
+        database,
+        { ...payload, ledgerCorrectionProposals: [serializeProposalLog(models, nextLog)] },
+        expectedUpdatedAt,
+    );
+    return {
+        proposal: storedProposal(models, nextLog, proposal.proposalId),
+        created: true,
+        updatedAt: saved.updatedAt,
+    };
+}
+
+const PROPOSAL_TRANSITIONS = {
+    approve: 'approveLedgerCorrectionProposal',
+    reject: 'rejectLedgerCorrectionProposal',
+    withdraw: 'withdrawLedgerCorrectionProposal',
+};
+
+/** Approve, reject or withdraw one proposal; reviewer identity is recorded in its history. */
+export async function transitionCorrectionProposal(database, proposalId, action, options, expectedUpdatedAt) {
+    if (!Object.hasOwn(PROPOSAL_TRANSITIONS, action)) {
+        throw new RangeError(`Ledger correction proposal action "${action}" is not supported.`);
+    }
+    rejectUnknownKeys(options, PROPOSAL_TRANSITION_KEYS, 'Ledger correction proposal transition');
+    const models = await loadModels();
+    const { payload } = readSnapshot(database);
+    const { log, proposal } = findProposal(models, payload, proposalId);
+    const transitioned = models[PROPOSAL_TRANSITIONS[action]](proposal, {
+        by: requireNonEmptyString(options.by, 'Ledger correction proposal transition by'),
+        at: new Date(),
+        ...(options.note === undefined ? {} : { note: options.note }),
+    });
+    const nextLog = proposalLogWithProposals(
+        models,
+        log,
+        log.proposals.map((item) => (item.proposalId === proposalId ? transitioned : item)),
+    );
+    const saved = saveLedgerCollections(
+        database,
+        { ...payload, ledgerCorrectionProposals: [serializeProposalLog(models, nextLog)] },
+        expectedUpdatedAt,
+    );
+    return {
+        proposal: storedProposal(models, nextLog, proposalId),
+        updatedAt: saved.updatedAt,
+    };
+}
+
+function assertProposalNotStale(models, payload, proposal) {
+    const ledgerTransactions = payload.investmentTransactions.map((record) =>
+        payloadTransactionToInput(models, record),
+    );
+    if (proposal.basisTransactionId !== undefined) {
+        const basis = ledgerTransactions.find(
+            (item) => item.id.toString() === proposal.basisTransactionId,
+        );
+        if (!basis) {
+            throw new RangeError(
+                `Correction proposal "${proposal.proposalId}" is stale: basis transaction "${proposal.basisTransactionId}" no longer exists. The proposal remains approved and the ledger was not changed; re-run reconciliation and generate a fresh proposal.`,
+            );
+        }
+        if (models.investmentTransactionFingerprint(basis) !== proposal.basisFingerprint) {
+            throw new RangeError(
+                `Correction proposal "${proposal.proposalId}" is stale: basis transaction "${proposal.basisTransactionId}" changed after the proposal was generated. The proposal remains approved and the ledger was not changed; re-run reconciliation and generate a fresh proposal.`,
+            );
+        }
+    }
+    if (proposal.candidate !== undefined) {
+        const candidate = new models.InvestmentTransaction(proposal.candidate);
+        const candidateId = candidate.id.toString();
+        if (ledgerTransactions.some((item) => item.id.toString() === candidateId)) {
+            throw new RangeError(
+                `Correction proposal "${proposal.proposalId}" is stale: candidate transaction "${candidateId}" already exists in the ledger. The proposal remains approved and nothing was duplicated.`,
+            );
+        }
+        if (
+            candidate.externalReference !== undefined
+            && ledgerTransactions.some(
+                (item) =>
+                    item.accountId === candidate.accountId
+                    && item.externalReference === candidate.externalReference,
+            )
+        ) {
+            throw new RangeError(
+                `Correction proposal "${proposal.proposalId}" is stale: external reference "${candidate.externalReference}" already exists in account "${candidate.accountId}". The proposal remains approved and nothing was duplicated.`,
+            );
+        }
+        const fingerprint = models.investmentTransactionFingerprint(candidate);
+        if (
+            ledgerTransactions.some(
+                (item) => models.investmentTransactionFingerprint(item) === fingerprint,
+            )
+        ) {
+            throw new RangeError(
+                `Correction proposal "${proposal.proposalId}" is stale: an identical ledger transaction already satisfies this statement row. The proposal remains approved and nothing was duplicated.`,
+            );
+        }
+    }
+}
+
+/**
+ * Apply an approved add-transaction proposal through the import gate,
+ * saving the new transaction and the applied proposal atomically.
+ * The original ledger history is preserved; apply only appends.
+ */
+export async function applyCorrectionProposal(database, proposalId, options, expectedUpdatedAt) {
+    rejectUnknownKeys(options, PROPOSAL_APPLY_KEYS, 'Ledger correction proposal apply');
+    const models = await loadModels();
+    const { payload } = readSnapshot(database);
+    const { log, proposal } = findProposal(models, payload, proposalId);
+    const appliedBy = requireNonEmptyString(options.appliedBy, 'Ledger correction proposal appliedBy');
+    if (proposal.status === 'approved') {
+        assertProposalNotStale(models, payload, proposal);
+        if (proposal.candidate !== undefined) assertCandidateReferences(payload, proposal.candidate);
+    }
+    const appliedAt = new Date();
+    const result = models.applyLedgerCorrectionProposal(payloadLedger(models, payload), proposal, {
+        sourceName: WORKSPACE_SOURCE_NAME,
+        importedAt: appliedAt,
+        appliedBy,
+        ...(options.note === undefined ? {} : { note: options.note }),
+        ...(options.allowSuspectedDuplicates === undefined
+            ? {}
+            : { allowSuspectedDuplicates: options.allowSuspectedDuplicates }),
+        ...(options.reviewedBy === undefined ? {} : { reviewedBy: options.reviewedBy }),
+    });
+    const nextLog = proposalLogWithProposals(
+        models,
+        log,
+        log.proposals.map((item) => (item.proposalId === proposalId ? result.proposal : item)),
+    );
+    const exported = models.exportInvestmentLedgerToJson(result.ledger, {
+        sourceName: WORKSPACE_SOURCE_NAME,
+        exportedAt: appliedAt,
+    });
+    const saved = saveLedgerCollections(
+        database,
+        {
+            ...payload,
+            investmentTransactions: exported.transactions.map(paiseRecordToPayloadRecord),
+            ledgerCorrectionProposals: [serializeProposalLog(models, nextLog)],
+        },
+        expectedUpdatedAt,
+    );
+    return {
+        proposal: storedProposal(models, nextLog, proposalId),
+        appliedTransactionId: result.appliedTransactionId,
+        updatedAt: saved.updatedAt,
+    };
+}
+
+/**
+ * Import an externally produced proposal log server-side, preserving
+ * the existing extend rule: stored proposals and their history can
+ * only be extended, never dropped or rewritten.
+ */
+export async function importCorrectionProposalLog(database, body, expectedUpdatedAt) {
+    rejectUnknownKeys(body, PROPOSAL_IMPORT_KEYS, 'Ledger correction proposal import');
+    const models = await loadModels();
+    const { payload } = readSnapshot(database);
+    if (!body.log || typeof body.log !== 'object' || Array.isArray(body.log)) {
+        throw new RangeError('Ledger correction proposal import requires a proposal log object.');
+    }
+    // Canonical validation first (provider-sync proposals included),
+    // then the dashboard extend rule against the stored log.
+    models.parseLedgerCorrectionProposalLogData(body.log);
+    const stored = readStoredProposalLog(payload);
+    let merged;
+    try {
+        merged = extendLedgerCorrectionProposalLog(stored, body.log);
+    } catch (error) {
+        throw new RangeError(
+            error instanceof Error ? error.message : 'Correction proposal log import was refused.',
+            { cause: error },
+        );
+    }
+    const added = merged.proposals.length - (stored?.proposals.length ?? 0);
+    const saved = saveLedgerCollections(
+        database,
+        { ...payload, ledgerCorrectionProposals: [merged] },
+        expectedUpdatedAt,
+    );
+    return { proposalLog: merged, proposals: merged.proposals, added, updatedAt: saved.updatedAt };
 }

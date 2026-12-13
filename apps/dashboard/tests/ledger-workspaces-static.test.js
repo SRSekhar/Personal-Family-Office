@@ -173,3 +173,67 @@ describe('portfolio snapshot runtime closure', () => {
         expect(preparation).toContain("export { Guard } from './guard/Guard.js'");
     });
 });
+
+describe('statement reconciliation workspace integrity (Mission 9, sequence 3)', () => {
+    it('resolves every referenced control and talks only to the reconciliation endpoints', async () => {
+        const [html, workspace] = await Promise.all([
+            readDashboardFile('index.html'),
+            readDashboardFile('investment-statement-reconciliation-workspace.js'),
+        ]);
+        expect(html).toContain('id="investment-statement-reconciliation"');
+        expect(html).toContain(
+            '<script type="module" src="./investment-statement-reconciliation-workspace.js"></script>',
+        );
+        expect(workspace).toContain("from './investment-statement-reconciliation.js'");
+        expect(workspace).toContain("from './investment-ledger.js'");
+        const ids = new Set(
+            [...html.matchAll(/\bid=["']([^"']+)["']/g)].map((match) => match[1]),
+        );
+        const missing = referencedIds(workspace).filter((id) => !ids.has(id));
+        expect(missing, 'statement workspace selectors must exist in HTML').toEqual([]);
+        expect(workspace).toContain('function privateWorkspace()');
+        expect(workspace).toContain("$('#investment-statement-demo-note').hidden = enabled");
+        expect(workspace).toContain('/api/v1/ledger/reconciliation/run');
+        expect(workspace).toContain('/proposals');
+        // Server is the authority: no client-side matching engine.
+        expect(workspace).not.toContain('reconcileInvestmentStatementEvidence');
+        expect(workspace).not.toContain('reconcileInvestmentStatement(');
+    });
+});
+
+describe('correction proposals workspace integrity (Mission 9, sequence 3)', () => {
+    it('loads the private workspace and resolves every referenced dashboard control', async () => {
+        await assertWorkspaceIntegrity({
+            section: 'ledger-correction-proposals',
+            script: 'ledger-correction-proposals-workspace.js',
+            workspaceFile: 'ledger-correction-proposals-workspace.js',
+            imports: ['./ledger-correction-proposals.js'],
+        });
+    });
+
+    it('reviews and applies only through the server endpoints', async () => {
+        const workspace = await readDashboardFile('ledger-correction-proposals-workspace.js');
+        expect(workspace).toContain('/api/v1/ledger/correction-proposals');
+        expect(workspace).toContain('/apply');
+        expect(workspace).toContain('/import');
+        expect(workspace).not.toContain('approveLedgerCorrectionProposalData');
+        expect(workspace).not.toContain('extendLedgerCorrectionProposalLog');
+    });
+});
+
+describe('server-backed workspace version announcements', () => {
+    it('recon workspaces announce database updates and app.js adopts the token', async () => {
+        const statement = await readDashboardFile(
+            'investment-statement-reconciliation-workspace.js',
+        );
+        const proposals = await readDashboardFile('ledger-correction-proposals-workspace.js');
+        const app = await readDashboardFile('app.js');
+        expect(statement).toContain("new CustomEvent('pfo:database-updated'");
+        expect(proposals).toContain("new CustomEvent('pfo:database-updated'");
+        expect(app).toContain("window.addEventListener('pfo:database-updated'");
+        expect(app).toContain('databaseLastKnownUpdatedAt = event.detail.updatedAt');
+        // Unsaved-mirror guard: reconciliation fails closed instead of
+        // running against a stale server ledger.
+        expect(statement).toContain('Save the workspace to SQLite first, then run reconciliation.');
+    });
+});

@@ -389,3 +389,78 @@ describe('correction proposal log', () => {
         }).toThrow('entries after a terminal action');
     });
 });
+
+describe('basis binding and suspected-duplicate apply (Mission 9, sequence 3)', () => {
+    it('binds a proposal to its basis transaction and round-trips it', () => {
+        const flagged = createLedgerCorrectionProposal({
+            proposalId: 'proposal-basis',
+            createdAt,
+            createdBy: 'operator',
+            sourceKind: 'reconciliation-finding',
+            sourceReference: 'run:recon-run-1:row:row-1',
+            action: 'flag-for-review',
+            reason: 'Amount differs from the statement.',
+            basisTransactionId: 'tx-1',
+            basisFingerprint: '["account-1","instrument-1"]',
+        });
+        expect(flagged.basisTransactionId).toBe('tx-1');
+        const log = appendLedgerCorrectionProposalToLog(
+            createLedgerCorrectionProposalLog({ sourceName: 'Synthetic proposals', createdAt }),
+            flagged,
+        );
+        const parsed = parseLedgerCorrectionProposalLog(serializeLedgerCorrectionProposalLog(log));
+        expect(parsed.proposals[0]?.basisTransactionId).toBe('tx-1');
+        expect(parsed.proposals[0]?.basisFingerprint).toBe('["account-1","instrument-1"]');
+    });
+
+    it('refuses a basis id without its fingerprint and vice versa', () => {
+        expect(() =>
+            createLedgerCorrectionProposal({
+                proposalId: 'proposal-basis',
+                createdAt,
+                createdBy: 'operator',
+                sourceKind: 'reconciliation-finding',
+                sourceReference: 'run:recon-run-1:row:row-1',
+                action: 'flag-for-review',
+                reason: 'Amount differs.',
+                basisTransactionId: 'tx-1',
+            }),
+        ).toThrow('must be provided together');
+        expect(() => {
+            validateLedgerCorrectionProposal({
+                ...proposal(),
+                basisFingerprint: 'fingerprint-without-id',
+            });
+        }).toThrow('must be provided together');
+    });
+
+    it('applies a suspected duplicate accepted with explicit review', () => {
+        const existing = new InvestmentTransaction({
+            ...candidate(),
+            id: Identifier.create('tx-existing'),
+            externalReference: 'div-1',
+        });
+        const ledger = new InvestmentLedger([existing]);
+        const approved = approveLedgerCorrectionProposal(proposal(), {
+            by: 'reviewer',
+            at: approvedAt,
+        });
+        expect(() =>
+            applyLedgerCorrectionProposal(ledger, approved, {
+                sourceName: 'Synthetic proposals',
+                importedAt,
+                appliedBy: 'reviewer',
+            }),
+        ).toThrow('not accepted by the ledger import gate');
+        const result = applyLedgerCorrectionProposal(ledger, approved, {
+            sourceName: 'Synthetic proposals',
+            importedAt,
+            appliedBy: 'reviewer',
+            allowSuspectedDuplicates: true,
+            reviewedBy: 'reviewer',
+        });
+        expect(result.proposal.status).toBe('applied');
+        expect(result.appliedTransactionId).toBe('stmt:account-1:DIV-1');
+        expect(result.ledger.transactions).toHaveLength(2);
+    });
+});
