@@ -3,11 +3,13 @@ import { describe, expect, it } from 'vitest';
 import {
     addAccount,
     addInstitution,
+    addLiability,
     addManualHolding,
     addMember,
     emptyFamilyWealthRecord,
     removeAccount,
     removeInstitution,
+    removeLiability,
     removeMember,
     setRegistryAsOf,
     summarizeFamilyWealth,
@@ -30,7 +32,7 @@ describe('family-setup record building', () => {
         const record = baseRecord();
         expect(record).toMatchObject({
             format: 'pfo-family-wealth-record-v1', version: 1, currency: 'INR',
-            members: [], institutions: [], accounts: [], manualHoldings: [],
+            members: [], institutions: [], accounts: [], manualHoldings: [], liabilities: [],
         });
         expect(() => emptyFamilyWealthRecord({ recordId: 'x', asOf: '2026-02-30' })).toThrow('real calendar date');
     });
@@ -125,6 +127,84 @@ describe('family-setup record building', () => {
         const moved = setRegistryAsOf(record, '2026-11-30');
         expect(moved.error).toBeUndefined();
         expect(moved.record.asOf).toBe('2026-11-30T00:00:00.000Z');
+    });
+
+    it('adds and removes liabilities in whole paise with verified/estimate split', () => {
+        let record = withMemberAndInstitution(baseRecord());
+        const account = addAccount(record, {
+            id: 'a-1', name: 'Savings', memberId: 'm-self', institutionId: 'i-hdfc',
+            type: 'Other', ownershipBasis: 'actual', fractionalSharesAllowed: false,
+        });
+        record = account.record;
+        const loan = addLiability(record, {
+            memberId: 'm-self', accountId: 'a-1', institutionId: 'i-hdfc',
+            description: 'Home loan', amountRupees: '14,50,000.00', basis: 'verified',
+        });
+        expect(loan.error).toBeUndefined();
+        expect(loan.record.liabilities[0]).toEqual({
+            memberId: 'm-self', accountId: 'a-1', institutionId: 'i-hdfc',
+            description: 'Home loan', amountMinorUnits: 145000000, basis: 'verified',
+        });
+        const card = addLiability(loan.record, {
+            memberId: 'm-self', description: 'Credit card',
+            amountRupees: '25,000', basis: 'manual-estimate',
+        });
+        expect(card.error).toBeUndefined();
+        record = card.record;
+        expect(summarizeFamilyWealth(record)).toMatchObject({
+            liabilityCount: 2, liabilitiesRecorded: true,
+            liabilitiesVerifiedPaise: 145000000, liabilitiesEstimatePaise: 2500000,
+            liabilitiesTotalPaise: 147500000,
+        });
+        // Referential and amount guards.
+        expect(addLiability(record, {
+            memberId: 'm-ghost', description: 'X', amountRupees: '1', basis: 'verified',
+        }).error).toMatch('must be a member');
+        expect(addLiability(record, {
+            memberId: 'm-self', accountId: 'a-ghost', description: 'X',
+            amountRupees: '1', basis: 'verified',
+        }).error).toMatch('must be one of the family accounts');
+        expect(addLiability(record, {
+            memberId: 'm-self', institutionId: 'i-ghost', description: 'X',
+            amountRupees: '1', basis: 'verified',
+        }).error).toMatch('must be one of the family institutions');
+        expect(addLiability(record, {
+            memberId: 'm-self', description: 'X', amountRupees: '10.005', basis: 'verified',
+        }).error).toMatch('at most two decimal places');
+        expect(addLiability(record, {
+            memberId: 'm-self', description: 'X', amountRupees: '1', basis: 'guessed',
+        }).error).toMatch('must be one of');
+        // Removal guards: member/institution/account with liabilities stay.
+        expect(removeMember(record, 'm-self').error).toMatch('still owns accounts');
+        const otherInstitution = addInstitution(record, { id: 'i-other', name: 'Other Bank', kind: 'bank' });
+        const institutionLoan = addLiability(otherInstitution.record, {
+            memberId: 'm-self', institutionId: 'i-other', description: 'Personal loan',
+            amountRupees: '1', basis: 'verified',
+        });
+        expect(removeInstitution(institutionLoan.record, 'i-other').error).toMatch('still has liabilities');
+        const noAccountLiability = removeLiability(record, 0);
+        expect(noAccountLiability.error).toBeUndefined();
+        const accountRemoved = removeAccount(noAccountLiability.record, 'a-1');
+        expect(accountRemoved.error).toBeUndefined();
+        expect(removeMember(accountRemoved.record, 'm-self').error).toMatch('still has liabilities');
+        const emptied = removeLiability(noAccountLiability.record, 0);
+        expect(emptied.error).toBeUndefined();
+        // The empty list stays present: explicit, never resurrected.
+        expect(emptied.record.liabilities).toEqual([]);
+        expect(removeLiability(emptied.record, 0).error).toMatch('Unknown liability');
+        // Older record without the key: summary says not recorded,
+        // and the first added liability creates the key.
+        const older = baseRecord();
+        delete older.liabilities;
+        expect(summarizeFamilyWealth(older)).toMatchObject({
+            liabilityCount: 0, liabilitiesRecorded: false,
+        });
+        const migrated = addLiability(
+            withMemberAndInstitution(older),
+            { memberId: 'm-self', description: 'Loan', amountRupees: '1', basis: 'verified' },
+        );
+        expect(migrated.error).toBeUndefined();
+        expect(migrated.record.liabilities).toHaveLength(1);
     });
 
     it('never mutates its input record', () => {

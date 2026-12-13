@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
     createAccountLink,
     findDanglingAccountLinks,
+    mergeAccountLinkCollections,
     parseAccountLinkCollection,
     relinkAccountLink,
     resolveAccountLinks,
@@ -94,6 +95,11 @@ describe('unlink / relink transitions', () => {
         expect(relinked.linkedAt).toBe('2026-12-07T09:00:00.000Z');
         expect(relinked.linkedBy).toBe('Ananya');
         expect(relinked.history).toHaveLength(3);
+        // Regression: a re-linked link must pass its own validation
+        // and round-trip, or it can never be saved anywhere.
+        expect(() => validateAccountLink(relinked)).not.toThrow();
+        expect(parseAccountLinkCollection(serializeAccountLinkCollection([relinked])))
+            .toEqual([relinked]);
     });
 
     it('rejects unlinking an already-unlinked link and re-linking a linked link', () => {
@@ -228,5 +234,62 @@ describe('collection serialization', () => {
         expect(parseAccountLinkCollection(serializeAccountLinkCollection(links))).toEqual(links);
         expect(() => parseAccountLinkCollection('not json')).toThrowError(Error);
         expect(() => parseAccountLinkCollection('x'.repeat(10 * 1024 * 1024 + 1))).toThrowError(Error);
+    });
+});
+
+describe('mergeAccountLinkCollections', () => {
+    it('unions links from both sides and keeps tombstones', () => {
+        const linked = makeLink();
+        const other = createAccountLink({
+            id: LINK_ID_2, familyAccountId: FAMILY_ACCT_2,
+            investmentAccountId: LEDGER_ACCT_2, linkedAt: LINKED_AT, linkedBy: 'Sekhar',
+        });
+        const tombstone = unlinkAccountLink(other, {
+            by: 'Sekhar', at: '2026-12-07T11:30:00.000Z',
+        });
+        const merged = mergeAccountLinkCollections([linked], [tombstone]);
+        expect(merged).toHaveLength(2);
+        expect(merged.find((link) => link.id === LINK_ID_2).status).toBe('unlinked');
+        expect(mergeAccountLinkCollections([], [])).toEqual([]);
+        expect(mergeAccountLinkCollections([linked], [])).toEqual([linked]);
+        expect(mergeAccountLinkCollections([], [linked])).toEqual([linked]);
+    });
+
+    it('takes the longer history when one side extends the other', () => {
+        const linked = makeLink();
+        const unlinked = unlinkAccountLink(linked, {
+            by: 'Sekhar', at: '2026-12-07T11:30:00.000Z',
+        });
+        const relinked = relinkAccountLink(unlinked, {
+            by: 'Sekhar', at: '2026-12-08T11:30:00.000Z',
+        });
+        expect(mergeAccountLinkCollections([linked], [unlinked])).toEqual([unlinked]);
+        expect(mergeAccountLinkCollections([unlinked], [linked])).toEqual([unlinked]);
+        expect(mergeAccountLinkCollections([relinked], [unlinked])).toEqual([relinked]);
+        expect(mergeAccountLinkCollections([linked], [linked])).toEqual([linked]);
+    });
+
+    it('refuses divergent histories, different pairs and duplicate pairs', () => {
+        const linked = makeLink();
+        const unlinkedByA = unlinkAccountLink(linked, {
+            by: 'Asha', at: '2026-12-07T11:30:00.000Z',
+        });
+        const unlinkedByB = unlinkAccountLink(linked, {
+            by: 'Ravi', at: '2026-12-07T12:30:00.000Z',
+        });
+        expect(() => mergeAccountLinkCollections([unlinkedByA], [unlinkedByB]))
+            .toThrow('divergent histories');
+        const differentPair = createAccountLink({
+            id: LINK_ID, familyAccountId: FAMILY_ACCT_2,
+            investmentAccountId: LEDGER_ACCT, linkedAt: LINKED_AT, linkedBy: 'Sekhar',
+        });
+        expect(() => mergeAccountLinkCollections([linked], [differentPair]))
+            .toThrow('different account pairs');
+        const samePairOtherId = createAccountLink({
+            id: LINK_ID_2, familyAccountId: FAMILY_ACCT,
+            investmentAccountId: LEDGER_ACCT, linkedAt: LINKED_AT, linkedBy: 'Sekhar',
+        });
+        expect(() => mergeAccountLinkCollections([linked], [samePairOtherId]))
+            .toThrow('already have a link record');
     });
 });

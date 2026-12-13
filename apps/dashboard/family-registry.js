@@ -282,15 +282,22 @@ export function validateFamilyRegistryCollections(input) {
 /**
  * Build validated registry collections from the canonical server
  * family record. The server record is the source of truth for
- * members, institutions, accounts, and manual holdings; liabilities
- * exist only in the browser registry mirror, so they are preserved
- * from the existing mirror rather than overwritten. This matters
- * across browser origins: localStorage is origin-scoped, so a mirror
- * written before a server restart on a new port is absent on the new
- * origin even though the server record (and any links created there)
- * are present. Payload assembly must therefore resolve the registry
+ * members, institutions, accounts, manual holdings and — since
+ * Mission 9 sequence 5 — liabilities. This matters across browser
+ * origins: localStorage is origin-scoped, so a mirror written before
+ * a server restart on a new port is absent on the new origin even
+ * though the server record (and any links created there) are
+ * present. Payload assembly must therefore resolve the registry
  * from the server record, not from the mirror alone — while keeping
  * dangling-reference validation exactly as strict.
+ *
+ * Liabilities: when the server record carries a `liabilities` array
+ * (including an empty one) it is authoritative and the mirror is
+ * ignored, so a deleted liability cannot be resurrected by a stale
+ * mirror. Only a record written before liabilities entered the
+ * server record (key absent) falls back to the mirrored liabilities,
+ * preserving them until the next Family setup save writes them into
+ * the record.
  */
 export function familyRegistryCollectionsFromServerRecord(record, existingRegistry) {
     if (!record || typeof record !== 'object') {
@@ -301,6 +308,8 @@ export function familyRegistryCollectionsFromServerRecord(record, existingRegist
         familyInstitutions: record.institutions ?? [],
         familyAccounts: record.accounts ?? [],
         familyManualHoldings: record.manualHoldings ?? [],
-        familyLiabilities: existingRegistry?.familyLiabilities ?? [],
+        familyLiabilities: Array.isArray(record.liabilities)
+            ? record.liabilities
+            : existingRegistry?.familyLiabilities ?? [],
     });
 }

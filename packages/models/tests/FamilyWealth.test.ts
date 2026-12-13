@@ -207,6 +207,119 @@ describe('FamilyWealthStore record', () => {
         expect(parsed.manualHoldings[0]?.valuationBasis).toBe('manual-estimate');
     });
 
+    it('round-trips liabilities and keeps an absent liabilities key absent', () => {
+        const withLiabilities = buildFamilyWealthRecord(
+            {
+                ...registry(),
+                liabilities: [
+                    {
+                        memberId: 'member-1',
+                        accountId: 'acct-1',
+                        institutionId: 'inst-1',
+                        description: 'Home loan',
+                        amountMinorUnits: 1_450_000_00,
+                        basis: 'verified',
+                    },
+                    {
+                        memberId: 'member-2',
+                        description: 'Credit card',
+                        amountMinorUnits: 25_000_00,
+                        basis: 'manual-estimate',
+                    },
+                ],
+            },
+            'record-1',
+            new Date('2026-11-30T10:00:00.000Z'),
+        );
+        const parsed = parseFamilyWealthRecord(serializeFamilyWealthRecord(withLiabilities));
+        expect(parsed.liabilities).toHaveLength(2);
+        expect(parsed.liabilities?.[0]?.amountMinorUnits).toBe(1_450_000_00);
+        expect(registryFromFamilyWealthRecord(withLiabilities).liabilities).toHaveLength(2);
+
+        // Older record without the key: parses, stays absent, and
+        // re-serializes byte-identically (no silent shape change).
+        const older = buildFamilyWealthRecord(
+            registry(),
+            'record-1',
+            new Date('2026-11-30T10:00:00.000Z'),
+        );
+        expect('liabilities' in older).toBe(false);
+        const olderText = serializeFamilyWealthRecord(older);
+        expect(olderText).not.toContain('liabilities');
+        const olderParsed = parseFamilyWealthRecord(olderText);
+        expect('liabilities' in olderParsed).toBe(false);
+        expect(serializeFamilyWealthRecord(olderParsed)).toBe(olderText);
+
+        // A present-but-empty list is authoritative and preserved.
+        const emptied = parseFamilyWealthRecord(
+            JSON.stringify({ ...older, liabilities: [] }),
+        );
+        expect(emptied.liabilities).toEqual([]);
+        expect(serializeFamilyWealthRecord(emptied)).toContain('"liabilities":[]');
+    });
+
+    it('rejects malformed liabilities and dangling liability references', () => {
+        const base = buildFamilyWealthRecord(
+            registry(),
+            'record-1',
+            new Date('2026-11-30T10:00:00.000Z'),
+        );
+        const liability = {
+            memberId: 'member-1',
+            description: 'Home loan',
+            amountMinorUnits: 100_00,
+            basis: 'verified',
+        };
+        expect(() =>
+            parseFamilyWealthRecord(JSON.stringify({ ...base, liabilities: 'none' })),
+        ).toThrow(/liabilities must be an array/);
+        expect(() =>
+            parseFamilyWealthRecord(
+                JSON.stringify({ ...base, liabilities: [{ ...liability, surprise: 1 }] }),
+            ),
+        ).toThrow(/unknown field/);
+        expect(() =>
+            parseFamilyWealthRecord(
+                JSON.stringify({ ...base, liabilities: [{ ...liability, amountMinorUnits: -1 }] }),
+            ),
+        ).toThrow(RangeError);
+        expect(() =>
+            parseFamilyWealthRecord(
+                JSON.stringify({ ...base, liabilities: [{ ...liability, amountMinorUnits: 1.5 }] }),
+            ),
+        ).toThrow(RangeError);
+        expect(() =>
+            parseFamilyWealthRecord(
+                JSON.stringify({ ...base, liabilities: [{ ...liability, basis: 'guessed' }] }),
+            ),
+        ).toThrow(/basis is not supported/);
+        expect(() =>
+            parseFamilyWealthRecord(
+                JSON.stringify({ ...base, liabilities: [{ ...liability, memberId: 'member-99' }] }),
+            ),
+        ).toThrow(/unknown member/);
+        expect(() =>
+            parseFamilyWealthRecord(
+                JSON.stringify({ ...base, liabilities: [{ ...liability, accountId: 'acct-99' }] }),
+            ),
+        ).toThrow(/unknown account/);
+        expect(() =>
+            parseFamilyWealthRecord(
+                JSON.stringify({
+                    ...base,
+                    liabilities: [{ ...liability, institutionId: 'inst-99' }],
+                }),
+            ),
+        ).toThrow(/unknown institution/);
+        expect(() =>
+            buildFamilyWealthRecord(
+                { ...registry(), liabilities: [{ ...liability, memberId: 'member-99' }] },
+                'record-1',
+                new Date('2026-11-30T10:00:00.000Z'),
+            ),
+        ).toThrow(/unknown member/);
+    });
+
     it('rebuilds live registry objects from a record', () => {
         const record = buildFamilyWealthRecord(
             registry(),

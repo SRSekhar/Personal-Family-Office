@@ -10,11 +10,17 @@
  * The seam:
  *
  * - `FamilyWealthRecord` is the whole registry as plain JSON: members,
- *   institutions, accounts and manual holdings, plus the as-of date and
- *   currency. `serializeFamilyWealthRecord()` / `parseFamilyWealthRecord()`
- *   are the only way in and out of that shape, and both validate
- *   fail-closed (unknown fields rejected, duplicate ids rejected, every
- *   reference checked, ownership/valuation basis required).
+ *   institutions, accounts, manual holdings and (since Mission 9
+ *   sequence 5) liabilities, plus the as-of date and currency.
+ *   Liabilities are an optional field: records written before they
+ *   moved into the canonical server record carry no `liabilities`
+ *   key, parse unchanged, and re-serialize byte-identically; when the
+ *   key is present — even as an empty array — it is authoritative and
+ *   every entry is validated strictly. `serializeFamilyWealthRecord()`
+ *   / `parseFamilyWealthRecord()` are the only way in and out of that
+ *   shape, and both validate fail-closed (unknown fields rejected,
+ *   duplicate ids rejected, every reference checked, ownership/
+ *   valuation basis required).
  * - `FamilyWealthStore` is the interface: `save`, `load`, `listIds`,
  *   `verify`. A store is append-only in spirit — there is no update,
  *   delete, prune or expire API. Saving a record under an id that
@@ -84,6 +90,15 @@ export interface FamilyWealthRecordManualHolding {
     readonly recordedAt: string;
 }
 
+export interface FamilyWealthRecordLiability {
+    readonly memberId: string;
+    readonly accountId?: string | undefined;
+    readonly institutionId?: string | undefined;
+    readonly description: string;
+    readonly amountMinorUnits: number;
+    readonly basis: string;
+}
+
 export interface FamilyWealthRecord {
     readonly format: typeof FAMILY_WEALTH_RECORD_FORMAT;
     readonly version: typeof FAMILY_WEALTH_RECORD_VERSION;
@@ -95,6 +110,14 @@ export interface FamilyWealthRecord {
     readonly institutions: readonly FamilyWealthRecordInstitution[];
     readonly accounts: readonly FamilyWealthRecordAccount[];
     readonly manualHoldings: readonly FamilyWealthRecordManualHolding[];
+    /**
+     * Optional for backward compatibility: absent in records written
+     * before liabilities entered the canonical server record. Absence
+     * means "not recorded here" (callers may fall back to a legacy
+     * mirror); a present array — including an empty one — is the
+     * authoritative liability list.
+     */
+    readonly liabilities?: readonly FamilyWealthRecordLiability[] | undefined;
 }
 
 export interface FamilyWealthStoreVerification {
@@ -123,6 +146,8 @@ export interface FamilyWealthRegistry {
     readonly institutions: readonly FamilyInstitution[];
     readonly accounts: readonly FamilyAccount[];
     readonly manualHoldings: readonly ManualAssetHolding[];
+    /** Plain liability records; absent means "not recorded here", as on the record. */
+    readonly liabilities?: readonly FamilyWealthRecordLiability[] | undefined;
     readonly asOf: Date;
     readonly currency: Currency;
 }
@@ -288,6 +313,43 @@ export function buildFamilyWealthRecord(
             );
         }
     }
+    // Liabilities carry no id of their own (a loan is identified by
+    // member, description and amount; two identical rows are two
+    // loans), so there is no uniqueness check — references and basis
+    // are still strict, exactly as in the dashboard registry mirror.
+    const liabilities = registry.liabilities?.map((liability, index) => {
+        const label = `Family liability ${String(index)}`;
+        const memberId = requireNonEmptyString(liability.memberId, `${label} memberId`);
+        if (!memberIdSet.has(memberId)) {
+            throw new RangeError(`${label} references unknown member '${memberId}'.`);
+        }
+        const accountId = requireOptionalNonEmptyString(liability.accountId, `${label} accountId`);
+        if (accountId !== undefined && !accountIdSet.has(accountId)) {
+            throw new RangeError(`${label} references unknown account '${accountId}'.`);
+        }
+        const institutionId = requireOptionalNonEmptyString(
+            liability.institutionId,
+            `${label} institutionId`,
+        );
+        if (institutionId !== undefined && !institutionIdSet.has(institutionId)) {
+            throw new RangeError(`${label} references unknown institution '${institutionId}'.`);
+        }
+        const basis = requireNonEmptyString(liability.basis, `${label} basis`);
+        if (!isValuationBasis(basis)) {
+            throw new RangeError(`${label} basis is not supported.`);
+        }
+        return {
+            memberId,
+            ...(accountId !== undefined ? { accountId } : {}),
+            ...(institutionId !== undefined ? { institutionId } : {}),
+            description: requireNonEmptyString(liability.description, `${label} description`),
+            amountMinorUnits: requireNonNegativeSafeInteger(
+                liability.amountMinorUnits,
+                `${label} amountMinorUnits`,
+            ),
+            basis,
+        };
+    });
 
     return {
         format: FAMILY_WEALTH_RECORD_FORMAT,
@@ -334,6 +396,7 @@ export function buildFamilyWealthRecord(
             asOf: holding.asOf.toISOString(),
             recordedAt: holding.recordedAt.toISOString(),
         })),
+        ...(liabilities !== undefined ? { liabilities } : {}),
     };
 }
 
@@ -378,6 +441,7 @@ export function parseFamilyWealthRecord(text: string): FamilyWealthRecord {
             'institutions',
             'accounts',
             'manualHoldings',
+            'liabilities',
         ],
         'Family wealth record',
     );
@@ -660,6 +724,66 @@ export function parseFamilyWealthRecord(text: string): FamilyWealthRecord {
         };
     });
 
+    // Liabilities are optional (absent in older records); when the
+    // key is present it must be a strictly validated array — a
+    // malformed liability list is refused, never dropped or repaired.
+    const liabilities =
+        parsed['liabilities'] === undefined
+            ? undefined
+            : requireStringArray(parsed['liabilities'], 'Family wealth record liabilities').map(
+                  (raw, index) => {
+                      if (!isRecord(raw)) {
+                          throw new RangeError(
+                              `Family wealth record liability ${String(index)} must be an object.`,
+                          );
+                      }
+                      rejectUnknownKeys(
+                          raw,
+                          [
+                              'memberId',
+                              'accountId',
+                              'institutionId',
+                              'description',
+                              'amountMinorUnits',
+                              'basis',
+                          ],
+                          `Family wealth record liability ${String(index)}`,
+                      );
+                      const basis = requireNonEmptyString(
+                          raw['basis'],
+                          `Family wealth record liability ${String(index)} basis`,
+                      );
+                      if (!isValuationBasis(basis)) {
+                          throw new RangeError(
+                              `Family wealth record liability ${String(index)} basis is not supported.`,
+                          );
+                      }
+                      return {
+                          memberId: requireNonEmptyString(
+                              raw['memberId'],
+                              `Family wealth record liability ${String(index)} memberId`,
+                          ),
+                          accountId: requireOptionalNonEmptyString(
+                              raw['accountId'],
+                              `Family wealth record liability ${String(index)} accountId`,
+                          ),
+                          institutionId: requireOptionalNonEmptyString(
+                              raw['institutionId'],
+                              `Family wealth record liability ${String(index)} institutionId`,
+                          ),
+                          description: requireNonEmptyString(
+                              raw['description'],
+                              `Family wealth record liability ${String(index)} description`,
+                          ),
+                          amountMinorUnits: requireNonNegativeSafeInteger(
+                              raw['amountMinorUnits'],
+                              `Family wealth record liability ${String(index)} amountMinorUnits`,
+                          ),
+                          basis,
+                      };
+                  },
+              );
+
     assertUniqueIds(
         members.map((member) => member.id),
         'member',
@@ -703,6 +827,23 @@ export function parseFamilyWealthRecord(text: string): FamilyWealthRecord {
             );
         }
     }
+    for (const [index, liability] of (liabilities ?? []).entries()) {
+        if (!memberIds.has(liability.memberId)) {
+            throw new RangeError(
+                `Family wealth record liability ${String(index)} references unknown member '${liability.memberId}'.`,
+            );
+        }
+        if (liability.accountId !== undefined && !accountIds.has(liability.accountId)) {
+            throw new RangeError(
+                `Family wealth record liability ${String(index)} references unknown account '${liability.accountId}'.`,
+            );
+        }
+        if (liability.institutionId !== undefined && !institutionIds.has(liability.institutionId)) {
+            throw new RangeError(
+                `Family wealth record liability ${String(index)} references unknown institution '${liability.institutionId}'.`,
+            );
+        }
+    }
 
     return {
         format: FAMILY_WEALTH_RECORD_FORMAT,
@@ -715,6 +856,7 @@ export function parseFamilyWealthRecord(text: string): FamilyWealthRecord {
         institutions,
         accounts,
         manualHoldings,
+        ...(liabilities !== undefined ? { liabilities } : {}),
     };
 }
 
@@ -795,6 +937,7 @@ export function registryFromFamilyWealthRecord(
                 recordedAt: new Date(holding.recordedAt),
             });
         }),
+        ...(parsed.liabilities !== undefined ? { liabilities: parsed.liabilities } : {}),
     };
 }
 

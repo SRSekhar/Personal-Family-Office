@@ -46,6 +46,10 @@ import { reconcileInvestmentStatement } from '../../apps/dashboard/investment-st
 import { partitionStoredCorporateActionsForPortfolio } from '../../apps/dashboard/investment-corporate-actions.js';
 import { validateLedgerWorkspaceCollections } from '../../apps/dashboard/ledger-workspace-collections.js';
 import { extendLedgerCorrectionProposalLog } from '../../apps/dashboard/ledger-correction-proposals.js';
+import {
+    mergeAccountLinkCollections,
+    validateAccountLinkCollection,
+} from '../../apps/dashboard/account-linking.js';
 
 const WORKSPACE_SOURCE_NAME = 'pfo-os-workspace';
 
@@ -1836,4 +1840,59 @@ export async function importCorrectionProposalLog(database, body, expectedUpdate
         expectedUpdatedAt,
     );
     return { proposalLog: merged, proposals: merged.proposals, added, updatedAt: saved.updatedAt };
+}
+
+// ----------------------------------------------------------- account links
+
+/**
+ * Account links (Mission 9 sequence 5): the canonical server record
+ * for the explicit family↔ledger account join. Links used to live
+ * only in browser localStorage and the workspace payload, so a
+ * server restart on a new port (a new browser origin) orphaned
+ * them. They now persist in their own singleton table, like the
+ * family-wealth record; the workspace payload keeps its copy for
+ * backup portability and the two are reconciled by the append-only
+ * merge, never by silent overwrite.
+ *
+ * Writes are extend-only: the incoming collection is merged with
+ * the stored one, so a stale browser can never drop a tombstone or
+ * a transition another tab recorded. Divergent histories refuse.
+ * Family-account references are validated against the canonical
+ * server family record when one exists; ledger-account references
+ * are validated by the workspace payload validator at workspace
+ * save/export (the ledger itself is browser-mirrored until then),
+ * and by the linking view at link time.
+ */
+export function getAccountLinks(database) {
+    const stored = database.getAccountLinks();
+    if (!stored) return { accountLinks: [], updatedAt: null };
+    validateAccountLinkCollection(stored.accountLinks);
+    return stored;
+}
+
+export function saveAccountLinks(database, accountLinks, expectedUpdatedAt) {
+    validateAccountLinkCollection(accountLinks);
+    const family = database.getFamilyWealth();
+    if (family) {
+        const familyAccountIds = new Set((family.record.accounts ?? []).map((account) => account.id));
+        for (const link of accountLinks) {
+            if (link.status === 'linked' && !familyAccountIds.has(link.familyAccountId)) {
+                throw new RangeError(
+                    `Account link "${link.id}" references unknown family account "${link.familyAccountId}".`,
+                );
+            }
+        }
+    }
+    const stored = database.getAccountLinks();
+    let merged;
+    try {
+        merged = mergeAccountLinkCollections(stored?.accountLinks ?? [], accountLinks);
+    } catch (error) {
+        throw new RangeError(
+            error instanceof Error ? error.message : 'Account links merge was refused.',
+            { cause: error },
+        );
+    }
+    const saved = database.saveAccountLinks(merged, expectedUpdatedAt);
+    return { accountLinks: merged, ...saved };
 }

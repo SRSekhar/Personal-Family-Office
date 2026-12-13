@@ -15,7 +15,7 @@ import { validateLedgerReconciliationHistory } from './ledger-reconciliation-his
 import { validateInvestmentCorporateActions } from './investment-corporate-actions.js';
 import { validateLedgerCorrectionProposalLogData } from './ledger-correction-proposals.js';
 import { validateLedgerReconciliationFindingsLogData } from './ledger-reconciliation-findings-log.js';
-import { validateAccountLinkCollection } from './account-linking.js';
+import { mergeAccountLinkCollections, validateAccountLinkCollection } from './account-linking.js';
 import { persistLedgerWorkspaceCollections, readLedgerWorkspaceCollections } from './ledger-workspace-collections.js';
 import { initializeInvestmentDrawdownCalendarWorkspace } from './investment-drawdown-calendar-workspace.js';
 import { initializeInvestmentDrawdownSnapshotWorkspace } from './investment-drawdown-snapshot-workspace.js';
@@ -1087,8 +1087,9 @@ function persistFamilyRegistryCollections(registry) {
  * account links created on the new origin are present — assembling
  * the payload from the empty mirror then fails strict
  * dangling-reference validation for links whose family accounts
- * plainly exist. Liabilities exist only in the mirror and are
- * preserved. A missing server record (404) or an unreachable server
+ * plainly exist. Liabilities are part of the server record; only a
+ * record written before they entered it falls back to the mirror.
+ * A missing server record (404) or an unreachable server
  * falls back to the mirror; a server error or an invalid record
  * fails closed rather than exporting a stale registry.
  */
@@ -1219,6 +1220,41 @@ function persistAccountLinks(collections) {
     }
     ledgerCollectionsStorageHealthy = true;
     return { accountLinks: links };
+}
+
+/**
+ * Resolve account links for a workspace payload from the canonical
+ * server record merged with the browser mirror (Mission 9 sequence
+ * 5). The mirror alone is origin-scoped, so links created before a
+ * server restart on a new port are absent afterwards; the server
+ * record alone could miss a link recorded locally while the server
+ * was unreachable. The append-only merge keeps every tombstone and
+ * transition from both sides and refuses divergent histories.
+ * An unreachable server falls back to the mirror; a server error or
+ * an invalid/divergent collection fails closed rather than
+ * exporting a stale link set. The merged collection refreshes the
+ * mirror on the current origin.
+ */
+async function resolveCanonicalAccountLinks() {
+    const mirrored = readAccountLinks();
+    if (!ledgerCollectionsStorageHealthy) return mirrored;
+    let response;
+    try {
+        response = await fetch('./api/v1/account-links', { headers: { Accept: 'application/json' } });
+    } catch {
+        return mirrored;
+    }
+    if (!response.ok) {
+        throw new Error(`The server account links could not be read (HTTP ${response.status}); the workspace payload was not assembled from a stale link mirror.`);
+    }
+    let stored;
+    try {
+        stored = await response.json();
+    } catch {
+        throw new Error('The server account links could not be read; the workspace payload was not assembled from a stale link mirror.');
+    }
+    const merged = mergeAccountLinkCollections(mirrored.accountLinks, stored.accountLinks ?? []);
+    return persistAccountLinks({ accountLinks: merged });
 }
 
 // Mission 9 (C1): corporate-action evidence reader/writer, mirroring
@@ -2134,7 +2170,7 @@ async function exportData() {
             Object.assign(payload, readLedgerPendingReviewQueue());
             Object.assign(payload, readLedgerReconciliationHistory());
             Object.assign(payload, readInvestmentCorporateActions());
-            Object.assign(payload, readAccountLinks());
+            Object.assign(payload, await resolveCanonicalAccountLinks());
             if (!ledgerCollectionsStorageHealthy) throw new Error('Ledger import templates, pending-review queue or reconciliation history storage could not be validated.');
         } catch (error) {
             showToast(error instanceof Error ? 'Full workspace export paused: ' + error.message : 'Full workspace data could not be validated; nothing was exported.');
@@ -2540,7 +2576,7 @@ async function buildDatabaseWorkspacePayload() {
     const ledgerPendingReviewQueue = readLedgerPendingReviewQueue();
     const ledgerReconciliationHistory = readLedgerReconciliationHistory();
     const investmentCorporateActions = readInvestmentCorporateActions();
-    const accountLinks = readAccountLinks();
+    const accountLinks = await resolveCanonicalAccountLinks();
     if (!ledgerCollectionsStorageHealthy) throw new Error('Ledger collections validation failed; database save is paused.');
     const payload = {
         schemaVersion: 16,

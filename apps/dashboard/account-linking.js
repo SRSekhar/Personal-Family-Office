@@ -11,9 +11,13 @@
  * by similar names — the user confirms every link in the Account
  * linking view. Cardinality is 1 family : N ledger; one ledger
  * account links to at most one family account (the double-counting
- * guard). Unlink is a tombstone, never a delete. Links live only in
- * localStorage (`pfo-os.account-links.v1`) and the workspace backup
- * (schema v16, `accountLinks`).
+ * guard). Unlink is a tombstone, never a delete. Links live in
+ * localStorage (`pfo-os.account-links.v1`), the workspace backup
+ * (schema v16, `accountLinks`) and — since Mission 9 sequence 5 —
+ * the canonical server record (`GET/PUT /api/v1/account-links`), so
+ * they survive a browser-origin change. The mirror and the server
+ * record are reconciled with `mergeAccountLinkCollections`, never
+ * by silently overwriting one with the other.
  */
 export const ACCOUNT_LINKS_STORAGE_KEY = 'pfo-os.account-links.v1';
 export const ACCOUNT_LINKS_MAX_BYTES = 10 * 1024 * 1024;
@@ -199,6 +203,50 @@ export function parseAccountLinkCollection(text) {
     return parsed;
 }
 
+function historyIsPrefix(prefix, history) {
+    return prefix.length <= history.length
+        && prefix.every((entry, index) => JSON.stringify(entry) === JSON.stringify(history[index]));
+}
+
+/**
+ * Merge two link collections (browser mirror and server record)
+ * without losing a tombstone or a transition. Link history is
+ * append-only, so for a link present on both sides the longer
+ * history wins when the shorter is its exact prefix; divergent
+ * histories for the same id are a conflict and refuse the merge
+ * rather than picking a winner. Links present on only one side are
+ * kept. The merged collection is fully validated, so a pair recorded
+ * under two different ids on the two sides also refuses.
+ */
+export function mergeAccountLinkCollections(left, right) {
+    validateAccountLinkCollection(left);
+    validateAccountLinkCollection(right);
+    const byId = new Map(left.map((link) => [link.id, link]));
+    for (const link of right) {
+        const existing = byId.get(link.id);
+        if (existing === undefined) {
+            byId.set(link.id, link);
+            continue;
+        }
+        if (existing.familyAccountId !== link.familyAccountId
+            || existing.investmentAccountId !== link.investmentAccountId) {
+            throw new Error(
+                `Account link "${link.id}" records different account pairs in the browser and on the server; the collections were not merged. Resolve the conflict from a backup.`,
+            );
+        }
+        if (historyIsPrefix(existing.history, link.history)) {
+            byId.set(link.id, link);
+        } else if (!historyIsPrefix(link.history, existing.history)) {
+            throw new Error(
+                `Account link "${link.id}" has divergent histories in the browser and on the server; the collections were not merged. Resolve the conflict from a backup.`,
+            );
+        }
+    }
+    const merged = [...byId.values()];
+    validateAccountLinkCollection(merged);
+    return merged;
+}
+
 function transition(link, status, { by, at, note } = {}) {
     const transitionBy = requireText(by, 'Account link transition by');
     const transitionAt = requireDate(at, 'Account link transition at');
@@ -227,11 +275,16 @@ function validateHistory(value, link) {
         throw new Error('Account link history must be a non-empty array.');
     }
     const first = value[0];
-    if (first.action !== 'linked' || first.at !== link.linkedAt || first.by !== link.linkedBy) {
-        throw new Error('Account link history must start with a linked entry matching linkedAt and linkedBy.');
+    // `linkedAt`/`linkedBy` name the LATEST linked entry (a re-link
+    // moves them), so the first entry is only required to be a
+    // linked entry; the latest-entry match is checked below.
+    // Requiring the first entry to match made every re-linked link
+    // fail its own validation (Mission 9 sequence 5 regression).
+    if (first.action !== 'linked') {
+        throw new Error('Account link history must start with a linked entry.');
     }
     let status = 'linked';
-    let previousAt = new Date(link.linkedAt).getTime();
+    let previousAt = Number.NEGATIVE_INFINITY;
     let latestLinkedAt = link.linkedAt;
     let latestLinkedBy = link.linkedBy;
     for (const raw of value) {

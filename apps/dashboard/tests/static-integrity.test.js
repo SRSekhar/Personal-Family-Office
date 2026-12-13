@@ -910,10 +910,11 @@ describe('account linking workspace integrity', () => {
         );
     });
 
-    it('wires the snapshot to read links from localStorage', async () => {
+    it('wires the snapshot to resolve links from the server record merged with localStorage', async () => {
         const workspace = await readDashboardFile('investment-portfolio-snapshot-workspace.js');
         expect(workspace).toContain("from './account-linking.js'");
-        expect(workspace).toContain('links: readLinks()');
+        expect(workspace).toContain('links: await readLinks()');
+        expect(workspace).toContain("fetch('/api/v1/account-links'");
         expect(workspace).toContain("localStorage.getItem(ACCOUNT_LINKS_STORAGE_KEY)");
     });
 
@@ -926,6 +927,23 @@ describe('account linking workspace integrity', () => {
         const familySetup = await readDashboardFile('family-setup.js');
         expect(familySetup).toContain('Linked ledger account: ');
         expect(familySetup).toContain('linkedLedgerAccountNames');
+    });
+
+    it('syncs links with the canonical server record and shows owner and basis', async () => {
+        // Mission 9 sequence 5: links persist server-side; the
+        // mirror/server reconciliation is the append-only merge,
+        // and the operator sees whose account is being linked.
+        const [html, workspace, app] = await Promise.all([
+            readDashboardFile('index.html'),
+            readDashboardFile('account-linking-workspace.js'),
+            readDashboardFile('app.js'),
+        ]);
+        expect(workspace).toContain("fetch('/api/v1/account-links'");
+        expect(workspace).toContain('mergeAccountLinkCollections');
+        expect(workspace).toContain('familyAccountLabel');
+        expect(html).toContain('<th>Owner</th><th>Ownership basis</th>');
+        expect(html).toContain('fractional or joint ownership shares are not supported');
+        expect(app).toContain('resolveCanonicalAccountLinks');
     });
 });
 

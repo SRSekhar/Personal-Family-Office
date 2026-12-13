@@ -3,11 +3,18 @@
  * for the explicit join between ledger (investment) accounts and
  * family-registry accounts.
  *
- * Links live only in localStorage (`pfo-os.account-links.v1`) and the
- * workspace backup (schema v16, `accountLinks`); there is no server
- * endpoint and no extension of the family-wealth record. The
- * portfolio snapshot reads the same localStorage collection, so a
- * link created here changes the consolidated view immediately.
+ * Links persist in the canonical server record
+ * (`GET/PUT /api/v1/account-links`, Mission 9 sequence 5), mirrored
+ * in localStorage (`pfo-os.account-links.v1`) and carried in the
+ * workspace backup (schema v16, `accountLinks`). The portfolio
+ * snapshot reads the localStorage collection, so a link created
+ * here changes the consolidated view immediately; the mirror and
+ * the server record are reconciled on every render with the
+ * append-only merge, so links survive a server restart on a new
+ * port (a new browser origin) and a link recorded while the server
+ * was unreachable is adopted on the next successful sync instead
+ * of being overwritten. A sync failure is shown explicitly and the
+ * local record is kept.
  *
  * Links are NEVER matched by similar names. The user picks both
  * accounts from the two lists and confirms the link; the form
@@ -33,6 +40,7 @@ import {
     ACCOUNT_LINKS_STORAGE_KEY,
     createAccountLink,
     findDanglingAccountLinks,
+    mergeAccountLinkCollections,
     parseAccountLinkCollection,
     relinkAccountLink,
     resolveAccountLinks,
@@ -84,6 +92,77 @@ function saveStoredLinks(links) {
     }
 }
 
+/**
+ * Reconcile the browser mirror with the canonical server record.
+ * Returns the merged collection (also written back to the mirror)
+ * and whether the server now holds it. The merge is append-only:
+ * neither side can drop a tombstone or transition the other holds,
+ * and divergent histories surface as an error with both records
+ * left untouched. When the merged collection differs from the
+ * server's, it is saved back with optimistic concurrency; a 409
+ * (another tab synced first) re-reads and merges once more.
+ */
+async function syncLinksWithServer() {
+    const mirrored = readStoredLinks();
+    let response;
+    try {
+        response = await fetch('/api/v1/account-links', { headers: { Accept: 'application/json' } });
+    } catch {
+        return { links: mirrored, synced: false, syncError: 'the local server could not be reached' };
+    }
+    if (!response.ok) {
+        return { links: mirrored, synced: false, syncError: `the server account links could not be read (HTTP ${response.status})` };
+    }
+    let stored;
+    try {
+        stored = await response.json();
+    } catch {
+        return { links: mirrored, synced: false, syncError: 'the server account links could not be read' };
+    }
+    let merged = mergeAccountLinkCollections(mirrored, stored.accountLinks ?? []);
+    saveStoredLinks(merged);
+    if (JSON.stringify(merged) === JSON.stringify(stored.accountLinks ?? [])) {
+        return { links: merged, synced: true, syncError: null };
+    }
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+        let saveResponse;
+        try {
+            saveResponse = await fetch('/api/v1/account-links', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ accountLinks: merged, expectedUpdatedAt: stored.updatedAt ?? null }),
+            });
+        } catch {
+            return { links: merged, synced: false, syncError: 'the local server could not be reached' };
+        }
+        if (saveResponse.ok) {
+            const saved = await saveResponse.json().catch(() => null);
+            if (saved && Array.isArray(saved.accountLinks)) {
+                saveStoredLinks(saved.accountLinks);
+                return { links: saved.accountLinks, synced: true, syncError: null };
+            }
+            return { links: merged, synced: true, syncError: null };
+        }
+        if (saveResponse.status === 409 && attempt === 0) {
+            const reread = await fetch('/api/v1/account-links', { headers: { Accept: 'application/json' } })
+                .then((rereadResponse) => (rereadResponse.ok ? rereadResponse.json() : null))
+                .catch(() => null);
+            if (reread === null) break;
+            stored = reread;
+            merged = mergeAccountLinkCollections(merged, stored.accountLinks ?? []);
+            saveStoredLinks(merged);
+            continue;
+        }
+        const body = await saveResponse.json().catch(() => ({}));
+        return {
+            links: merged,
+            synced: false,
+            syncError: body.error ?? `the server refused the links (HTTP ${saveResponse.status})`,
+        };
+    }
+    return { links: merged, synced: false, syncError: 'the account-links record changed in another tab' };
+}
+
 function readJsonArray(key) {
     const raw = localStorage.getItem(key);
     if (raw === null) return [];
@@ -124,6 +203,7 @@ async function readFamilyAccounts() {
             return {
                 source: 'server family record',
                 accounts: record.accounts ?? [],
+                members: record.members ?? [],
             };
         }
         if (response.status !== 404) {
@@ -143,6 +223,7 @@ async function readFamilyAccounts() {
     return {
         source: 'localStorage family registry',
         accounts: stored.familyAccounts,
+        members: stored.familyMembers,
     };
 }
 
@@ -174,7 +255,12 @@ function accountLabel(account) {
     return `${account.name} — ${account.id} (${account.currency})`;
 }
 
-function fillSelect(select, accounts, emptyLabel) {
+function familyAccountLabel(account, membersById) {
+    const owner = membersById.get(account.memberId);
+    return `${accountLabel(account)} · owner ${owner === undefined ? account.memberId : owner.name} · ${account.ownershipBasis} ownership`;
+}
+
+function fillSelect(select, accounts, emptyLabel, label = accountLabel) {
     select.replaceChildren();
     if (accounts.length === 0) {
         const option = document.createElement('option');
@@ -186,20 +272,21 @@ function fillSelect(select, accounts, emptyLabel) {
     for (const account of accounts) {
         const option = document.createElement('option');
         option.value = account.id;
-        option.textContent = accountLabel(account);
+        option.textContent = label(account);
         select.append(option);
     }
 }
 
-function renderLinks(links, familyAccounts, ledgerAccounts) {
+function renderLinks(links, familyAccounts, ledgerAccounts, members = []) {
     const body = $('#account-linking-rows');
     body.replaceChildren();
     const familyById = new Map(familyAccounts.map((account) => [account.id, account]));
     const ledgerById = new Map(ledgerAccounts.map((account) => [account.id, account]));
+    const membersById = new Map(members.map((member) => [member.id, member]));
     if (links.length === 0) {
         const row = document.createElement('tr');
         const cell = document.createElement('td');
-        cell.colSpan = 6;
+        cell.colSpan = 8;
         cell.textContent = 'No account links have been recorded yet. Link a ledger account to a family account above.';
         row.append(cell);
         body.append(row);
@@ -209,10 +296,17 @@ function renderLinks(links, familyAccounts, ledgerAccounts) {
         const row = document.createElement('tr');
         const familyAccount = familyById.get(link.familyAccountId);
         const ledgerAccount = ledgerById.get(link.investmentAccountId);
+        const owner = familyAccount === undefined ? undefined : membersById.get(familyAccount.memberId);
         for (const value of [
             familyAccount === undefined
                 ? `${link.familyAccountId} (unknown family account — see below)`
                 : accountLabel(familyAccount),
+            familyAccount === undefined
+                ? 'Unavailable — family account no longer exists'
+                : owner === undefined ? familyAccount.memberId : owner.name,
+            familyAccount === undefined
+                ? 'Unavailable'
+                : `${familyAccount.ownershipBasis} ownership (100% — fractional shares of ownership are not supported)`,
             ledgerAccount === undefined
                 ? `${link.investmentAccountId} (unknown ledger account — see below)`
                 : accountLabel(ledgerAccount),
@@ -320,9 +414,12 @@ function renderDangling(links, familyAccounts, ledgerAccounts) {
     }
 }
 
+let renderSequence = 0;
+
 async function render() {
     const panel = $('#account-linking');
     if (!panel) return;
+    const sequence = ++renderSequence;
     const enabled = privateWorkspace();
     $('#account-linking-demo-note').hidden = enabled;
     panel.querySelectorAll('input, textarea, select, button').forEach((control) => {
@@ -338,17 +435,20 @@ async function render() {
         return;
     }
     try {
-        const links = readStoredLinks();
-        const { accounts: familyAccounts, source } = await readFamilyAccounts();
+        const { links, synced, syncError } = await syncLinksWithServer();
+        const { accounts: familyAccounts, members, source } = await readFamilyAccounts();
         const ledgerAccounts = readLedgerAccounts();
+        if (sequence !== renderSequence) return;
         const { linkedLedgerAccountIds } = resolveAccountLinks(links);
         const unlinkedLedgerAccounts = ledgerAccounts.filter(
             (account) => !linkedLedgerAccountIds.has(account.id),
         );
+        const membersById = new Map(members.map((member) => [member.id, member]));
         fillSelect(
             $('#account-linking-family-account'),
             familyAccounts,
             'No family accounts yet — set up the family in Family setup first.',
+            (account) => familyAccountLabel(account, membersById),
         );
         fillSelect(
             $('#account-linking-ledger-account'),
@@ -359,8 +459,11 @@ async function render() {
         $('#account-linking-summary').textContent =
             `${linkedCount} linked account(s) · ${links.length - linkedCount} unlinked (tombstoned) · ` +
             `${familyAccounts.length} family account(s) from the ${source} · ` +
-            `${ledgerAccounts.length} ledger account(s).`;
-        renderLinks(links, familyAccounts, ledgerAccounts);
+            `${ledgerAccounts.length} ledger account(s). ` +
+            (synced
+                ? 'Links are saved in the local database.'
+                : `Links are saved in this browser only — ${syncError}; they will sync when the server accepts them.`);
+        renderLinks(links, familyAccounts, ledgerAccounts, members);
         renderDangling(links, familyAccounts, ledgerAccounts);
         $('#account-linking-error').hidden = true;
     } catch (error) {

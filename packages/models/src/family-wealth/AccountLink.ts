@@ -396,13 +396,16 @@ function validateHistory(value: unknown, link: AccountLink): void {
         throw new RangeError('Account link history must be a non-empty array.');
     }
     const first = value[0] as AccountLinkAuditEntry;
-    if (first.action !== 'linked' || first.at !== link.linkedAt || first.by !== link.linkedBy) {
-        throw new RangeError(
-            'Account link history must start with a linked entry matching linkedAt and linkedBy.',
-        );
+    // `linkedAt`/`linkedBy` name the LATEST linked entry (a re-link
+    // moves them), so the first entry is only required to be a
+    // linked entry; the latest-entry match is checked below.
+    // Requiring the first entry to match made every re-linked link
+    // fail its own validation (Mission 9 sequence 5 regression).
+    if (first.action !== 'linked') {
+        throw new RangeError('Account link history must start with a linked entry.');
     }
     let status: AccountLinkStatus = 'linked';
-    let previousAt = new Date(link.linkedAt).getTime();
+    let previousAt = Number.NEGATIVE_INFINITY;
     let latestLinkedAt = link.linkedAt;
     let latestLinkedBy = link.linkedBy;
     for (const raw of value as readonly unknown[]) {

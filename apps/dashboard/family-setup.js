@@ -1,24 +1,26 @@
 /**
  * Family setup (Mission 7): the family-wealth registry UI.
  *
- * Members, institutions, accounts and manually valued holdings are
- * edited locally with the validated rules in `family-setup-data.js`
- * and saved as one record to the loopback server
- * (`PUT /api/v1/family-wealth`). Nothing is saved until the operator
- * presses Save; a 409 means another tab saved first, so the view
- * reloads the latest record instead of overwriting it. The record
- * survives server restart — it lives in the same SQLite database as
- * the workspace snapshot.
+ * Members, institutions, accounts, manually valued holdings and
+ * liabilities are edited locally with the validated rules in
+ * `family-setup-data.js` and saved as one record to the loopback
+ * server (`PUT /api/v1/family-wealth`). Nothing is saved until the
+ * operator presses Save; a 409 means another tab saved first, so the
+ * view reloads the latest record instead of overwriting it. The
+ * record survives server restart — it lives in the same SQLite
+ * database as the workspace snapshot.
  */
 
 import {
     addAccount,
     addInstitution,
+    addLiability,
     addManualHolding,
     addMember,
     emptyFamilyWealthRecord,
     removeAccount,
     removeInstitution,
+    removeLiability,
     removeManualHolding,
     removeMember,
     setRegistryAsOf,
@@ -126,6 +128,15 @@ function renderSummary() {
     setText('#family-setup-holdings', String(summary.manualHoldingCount));
     setText('#family-setup-verified', formatInrPaise(summary.verifiedPaise));
     setText('#family-setup-estimate', formatInrPaise(summary.estimatePaise));
+    setText('#family-setup-liabilities', summary.liabilitiesRecorded ? String(summary.liabilityCount) : 'Not recorded');
+    setText('#family-setup-liabilities-verified', summary.liabilitiesRecorded ? formatInrPaise(summary.liabilitiesVerifiedPaise) : 'Unavailable');
+    setText('#family-setup-liabilities-estimate', summary.liabilitiesRecorded ? formatInrPaise(summary.liabilitiesEstimatePaise) : 'Unavailable');
+    const liabilitiesNote = $('#family-setup-liabilities-note');
+    if (liabilitiesNote) {
+        liabilitiesNote.hidden = summary.liabilitiesRecorded;
+        liabilitiesNote.textContent = summary.liabilitiesRecorded ? ''
+            : 'This saved record predates liabilities in the family record, so no liability total is shown rather than a false zero. Add a liability below (or save) to record liabilities in the database; any liabilities held only in this browser are listed below for review first.';
+    }
     setText('#family-setup-as-of', summary.asOf.slice(0, 10));
     const asOfInput = $('#family-setup-asof');
     if (asOfInput && document.activeElement !== asOfInput) asOfInput.value = summary.asOf.slice(0, 10);
@@ -178,6 +189,9 @@ function renderAll() {
     fillSelect($('#family-account-institution'), record.institutions.map((institution) => ({ value: institution.id, label: institution.name })), 'Choose an institution');
     fillSelect($('#family-holding-member'), record.members.map((member) => ({ value: member.id, label: member.name })), 'Choose a member');
     fillSelect($('#family-holding-account'), [{ value: '', label: 'No account — held directly' }, ...record.accounts.map((account) => ({ value: account.id, label: account.name }))], 'Choose an account');
+    fillSelect($('#family-liability-member'), record.members.map((member) => ({ value: member.id, label: member.name })), 'Choose a member');
+    fillSelect($('#family-liability-account'), [{ value: '', label: 'No account' }, ...record.accounts.map((account) => ({ value: account.id, label: account.name }))], 'Choose an account');
+    fillSelect($('#family-liability-institution'), [{ value: '', label: 'No institution' }, ...record.institutions.map((institution) => ({ value: institution.id, label: institution.name }))], 'Choose an institution');
     renderList('#family-members-list', '#family-members-empty', record.members,
         (member) => '<div><strong>' + escapeHtml(member.name) + '</strong>'
             + (member.relationship ? ' <span>' + escapeHtml(member.relationship) + '</span>' : '')
@@ -201,6 +215,16 @@ function renderAll() {
             + ' · Owner: ' + escapeHtml(memberName(holding.memberId))
             + (holding.accountId ? ' · ' + escapeHtml(accountName(holding.accountId)) : '') + '</p></div>',
         (id) => removeManualHolding(record, id));
+    // Liabilities have no id; the list position is the removal key.
+    renderList('#family-liabilities-list', '#family-liabilities-empty',
+        (record.liabilities ?? []).map((liability, index) => ({ ...liability, id: index })),
+        (liability) => '<div><strong>' + escapeHtml(liability.description) + '</strong>'
+            + '<p>' + formatInrPaise(liability.amountMinorUnits) + ' · ' + escapeHtml(liability.basis)
+            + ' · Owner: ' + escapeHtml(memberName(liability.memberId))
+            + (liability.accountId ? ' · ' + escapeHtml(accountName(liability.accountId)) : '')
+            + (liability.institutionId ? ' · ' + escapeHtml(institutionName(liability.institutionId)) : '')
+            + '</p></div>',
+        (index) => removeLiability(record, index));
 }
 
 function bindForm(formId, handler) {
@@ -265,6 +289,27 @@ async function loadRecord() {
         record = stored.record;
         expectedUpdatedAt = stored.updatedAt;
         dirty = false;
+        // Migration (Mission 9 sequence 5): a record saved before
+        // liabilities entered the server record has no liabilities
+        // key, and any liabilities exist only in this browser's
+        // registry mirror. Seed them into the record for review and
+        // mark it dirty, so the next Save writes them into the
+        // canonical record instead of leaving them origin-scoped.
+        // Mirror liabilities that no longer resolve against this
+        // record are not seeded; payload assembly fails closed on
+        // them until they are resolved, exactly as before.
+        if (!Array.isArray(record.liabilities)) {
+            try {
+                const mirror = JSON.parse(localStorage.getItem('pfo-os.family-registry.v1') ?? 'null');
+                const mirrored = mirror?.familyLiabilities;
+                if (Array.isArray(mirrored) && mirrored.length > 0) {
+                    const candidate = { ...record, liabilities: mirrored };
+                    familyRegistryCollectionsFromServerRecord(candidate, null);
+                    record = candidate;
+                    dirty = true;
+                }
+            } catch { /* unresolvable mirror liabilities stay unseeded */ }
+        }
     } else {
         setViewState({
             loading: $('#family-setup-loading'), empty: null,
@@ -301,6 +346,14 @@ bindForm('#family-holding-form', (data) => addManualHolding(record, {
     valueRupees: data.get('valueRupees'), ownershipBasis: data.get('ownershipBasis'),
     valuationBasis: data.get('valuationBasis'), valuationSource: data.get('valuationSource'),
     asOf: data.get('asOf'),
+}));
+bindForm('#family-liability-form', (data) => addLiability(record, {
+    memberId: data.get('memberId'),
+    accountId: data.get('accountId') || undefined,
+    institutionId: data.get('institutionId') || undefined,
+    description: data.get('description'),
+    amountRupees: data.get('amountRupees'),
+    basis: data.get('basis'),
 }));
 
 const asOfInput = $('#family-setup-asof');
@@ -361,9 +414,9 @@ if (saveButton) {
         // workspace backup payload is assembled from localStorage mirrors
         // and validates account-link references against the mirrored
         // family accounts, so the mirror must carry the accounts the
-        // server record holds. Liabilities exist only in the mirror
-        // (the server record carries none), so preserve any mirrored
-        // liabilities instead of overwriting them.
+        // server record holds. Liabilities are part of the server
+        // record now; only a record that still has no liabilities key
+        // falls back to preserving mirrored liabilities.
         try {
             const existing = JSON.parse(localStorage.getItem('pfo-os.family-registry.v1') ?? 'null');
             const registry = familyRegistryCollectionsFromServerRecord(record, existing);
