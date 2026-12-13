@@ -5,6 +5,8 @@ import {
     ledgerImportCandidateDetail,
     ledgerImportCountsLine,
     ledgerImportHistoryRow,
+    ledgerImportMirrorAheadCount,
+    ledgerImportMirrorAheadOfServer,
     ledgerImportOutcomeLines,
     ledgerImportRowCandidate,
     ledgerImportRowEligible,
@@ -169,5 +171,36 @@ describe('ledger import projections', () => {
             remainingEligibleCount: 2,
             resumable: true,
         });
+    });
+});
+
+describe('ledgerImportMirrorAheadOfServer', () => {
+    const mirror = {
+        investmentAccounts: [{ id: 'acct-1' }],
+        investmentInstruments: [{ id: 'inst-1' }],
+        investmentTransactions: [{ id: 'tx-1' }, { id: 'tx-2' }],
+    };
+
+    it('reports every mirror record missing from an unsaved server payload', () => {
+        const missing = ledgerImportMirrorAheadOfServer(mirror, {});
+        expect(missing).toEqual({
+            investmentAccounts: ['acct-1'],
+            investmentInstruments: ['inst-1'],
+            investmentTransactions: ['tx-1', 'tx-2'],
+        });
+        expect(ledgerImportMirrorAheadCount(missing)).toBe(4);
+    });
+
+    it('is empty once the mirror ledger is saved to the server payload', () => {
+        const missing = ledgerImportMirrorAheadOfServer(mirror, mirror);
+        expect(ledgerImportMirrorAheadCount(missing)).toBe(0);
+    });
+
+    it('tolerates missing collections on either side', () => {
+        expect(ledgerImportMirrorAheadCount(
+            ledgerImportMirrorAheadOfServer({}, undefined),
+        )).toBe(0);
+        expect(ledgerImportMirrorAheadOfServer(mirror, undefined)
+            .investmentTransactions).toEqual(['tx-1', 'tx-2']);
     });
 });

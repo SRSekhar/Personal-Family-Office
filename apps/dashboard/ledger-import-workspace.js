@@ -32,6 +32,8 @@ import {
     ledgerImportCandidateDetail,
     ledgerImportCountsLine,
     ledgerImportHistoryRow,
+    ledgerImportMirrorAheadCount,
+    ledgerImportMirrorAheadOfServer,
     ledgerImportOutcomeLines,
     ledgerImportRowCandidate,
     ledgerImportRowEligible,
@@ -40,6 +42,11 @@ import {
 import { validateLedgerImportTemplates } from './ledger-import-templates.js';
 
 const TEMPLATES_STORAGE_KEY = 'pfo-os.ledger-import-templates.v1';
+const LEDGER_MIRROR_KEYS = {
+    investmentAccounts: 'pfo-os.investment-accounts.v1',
+    investmentInstruments: 'pfo-os.investment-instruments.v1',
+    investmentTransactions: LEDGER_TRANSACTIONS_STORAGE_KEY,
+};
 const MAX_IMPORT_BYTES = 10 * 1024 * 1024;
 const $ = (selector) => document.querySelector(selector);
 
@@ -392,7 +399,53 @@ function commitOptions() {
     return options;
 }
 
+/**
+ * Fail closed when the browser ledger mirror is ahead of the
+ * server workspace payload. Preview/commit classify duplicates
+ * against the payload ledger only; unsaved mirror transactions
+ * would make duplicates of them look valid, and refreshing the
+ * mirrors after commit would drop them. The fix is one explicit
+ * workspace save, never a silent guess.
+ */
+async function assertMirrorSavedToServer() {
+    const mirror = {};
+    for (const [collection, key] of Object.entries(LEDGER_MIRROR_KEYS)) {
+        const raw = localStorage.getItem(key);
+        mirror[collection] = raw === null ? [] : JSON.parse(raw);
+    }
+    const response = await fetch('/api/v1/workspace', {
+        headers: { Accept: 'application/json' },
+    });
+    let payload = {};
+    if (response.ok) {
+        const workspace = await response.json().catch(() => ({}));
+        payload = workspace.payload ?? workspace;
+        if (workspace.updatedAt !== undefined) {
+            lastKnownUpdatedAt = workspace.updatedAt;
+        }
+    } else if (response.status !== 404) {
+        throw new Error(
+            `The saved workspace could not be read (HTTP ${response.status}). `
+            + 'Nothing was previewed or committed.',
+        );
+    }
+    const missing = ledgerImportMirrorAheadOfServer(mirror, payload);
+    const count = ledgerImportMirrorAheadCount(missing);
+    if (count > 0) {
+        throw new Error(
+            `This browser ledger has ${count} account/instrument/transaction `
+            + 'record(s) that are not saved to SQLite yet. Import preview and '
+            + 'commit classify duplicates against the saved ledger only, so '
+            + 'continuing could accept duplicates of unsaved transactions. '
+            + 'Save the private workspace to SQLite first (overview → '
+            + '"Save private workspace to SQLite"), then preview again. '
+            + 'Nothing was previewed or committed.',
+        );
+    }
+}
+
 async function previewContent({ sourceName, format, content, mapping }) {
+    await assertMirrorSavedToServer();
     const body = {
         sessionId: crypto.randomUUID(),
         sourceName,
@@ -491,6 +544,7 @@ function initialize() {
             }
             if (currentSession === null) throw new Error('Preview or inspect an import session first.');
             clearError();
+            await assertMirrorSavedToServer();
             const options = commitOptions();
             if (options.approvedRowIndexes.length === 0) {
                 throw new Error('Approve at least one row before committing. Invalid and duplicate rows can never be approved.');

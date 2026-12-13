@@ -151,3 +151,36 @@ export function ledgerImportHistoryRow(summary) {
         outcomeReportCount: summary.outcomeReportCount,
     };
 }
+
+/**
+ * Ledger records present in the browser mirror but absent from the
+ * server workspace payload. The server is the import authority: it
+ * classifies duplicates against the payload ledger only, so a
+ * mirror that is ahead of SQLite (ledger edited or seeded locally,
+ * never saved) would silently misclassify duplicates of unsaved
+ * transactions as valid. Callers must fail closed and ask for a
+ * workspace save first. Returns missing ids per collection.
+ */
+export function ledgerImportMirrorAheadOfServer(mirror, payload) {
+    const missing = {};
+    for (const collection of [
+        'investmentAccounts',
+        'investmentInstruments',
+        'investmentTransactions',
+    ]) {
+        const serverIds = new Set(
+            (Array.isArray(payload?.[collection]) ? payload[collection] : [])
+                .map((record) => record?.id),
+        );
+        missing[collection] = (Array.isArray(mirror?.[collection])
+            ? mirror[collection]
+            : [])
+            .map((record) => record?.id)
+            .filter((id) => typeof id === 'string' && !serverIds.has(id));
+    }
+    return missing;
+}
+
+export function ledgerImportMirrorAheadCount(missing) {
+    return Object.values(missing).reduce((total, ids) => total + ids.length, 0);
+}

@@ -1061,6 +1061,11 @@ try {
     // The invalid row and the duplicate of committed e2e-tx-3 are
     // never committable. Workspace mode resets on reload, so the
     // private-workspace guard runs again (step 2C pattern).
+    // The import server classifies duplicates against the saved
+    // SQLite ledger, so the seeded mirror ledger must be saved
+    // first — previewing against an unsaved ledger fails closed.
+    await page.locator('#database-save-button').click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('Complete private workspace saved'));
     await page.goto(baseUrl + '#ledger-import', { waitUntil: 'load' });
     if (await page.locator('#switch-private-button').isVisible()) {
         await page.locator('#switch-private-button').click();
