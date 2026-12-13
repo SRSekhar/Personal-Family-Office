@@ -3440,6 +3440,28 @@ try {
     delete legacyV6Backup.investmentExposurePolicies;
     delete legacyV6Backup.investmentDrawdownSnapshots;
     delete legacyV6Backup.investmentDrawdownCalendars;
+    // A genuine v6 backup carries no post-v6 collections; unknown
+    // top-level keys are refused by name since Mission 9 sequence 8,
+    // so the downgraded fixture must drop every newer collection.
+    delete legacyV6Backup.investmentStatementEvidence;
+    delete legacyV6Backup.familyMembers;
+    delete legacyV6Backup.familyInstitutions;
+    delete legacyV6Backup.familyAccounts;
+    delete legacyV6Backup.familyManualHoldings;
+    delete legacyV6Backup.familyLiabilities;
+    delete legacyV6Backup.ledgerImportTemplates;
+    delete legacyV6Backup.ledgerPendingReviewQueue;
+    delete legacyV6Backup.ledgerReconciliationHistory;
+    delete legacyV6Backup.investmentCorporateActions;
+    delete legacyV6Backup.accountLinks;
+    delete legacyV6Backup.ledgerCorrectionProposals;
+    delete legacyV6Backup.ledgerReconciliationFindings;
+    delete legacyV6Backup.investmentLedgerImportOutcomes;
+    delete legacyV6Backup.investmentLedgerImportSessions;
+    delete legacyV6Backup.ledgerReconciliationRuns;
+    delete legacyV6Backup.accountConnections;
+    delete legacyV6Backup.accountSyncHistory;
+    delete legacyV6Backup.dashboardImportHistory;
     const legacyV6BackupPath = join(temporaryDirectory, 'pfo-os-legacy-v6-backup.json');
     await writeFile(legacyV6BackupPath, JSON.stringify(legacyV6Backup));
 
@@ -3447,6 +3469,30 @@ try {
     invalidLegacyPolicyBackup.schemaVersion = 9;
     delete invalidLegacyPolicyBackup.investmentExposurePolicies;
     delete invalidLegacyPolicyBackup.exposurePoliciesMigratedFromV9;
+    // Same downgrade discipline for the v9 fixture: drop every
+    // post-v9 collection so the refusal under test is the orphaned
+    // exposure-policy group reference, not an unrecognised key.
+    delete invalidLegacyPolicyBackup.investmentDrawdownSnapshots;
+    delete invalidLegacyPolicyBackup.investmentDrawdownCalendars;
+    delete invalidLegacyPolicyBackup.investmentStatementEvidence;
+    delete invalidLegacyPolicyBackup.familyMembers;
+    delete invalidLegacyPolicyBackup.familyInstitutions;
+    delete invalidLegacyPolicyBackup.familyAccounts;
+    delete invalidLegacyPolicyBackup.familyManualHoldings;
+    delete invalidLegacyPolicyBackup.familyLiabilities;
+    delete invalidLegacyPolicyBackup.ledgerImportTemplates;
+    delete invalidLegacyPolicyBackup.ledgerPendingReviewQueue;
+    delete invalidLegacyPolicyBackup.ledgerReconciliationHistory;
+    delete invalidLegacyPolicyBackup.investmentCorporateActions;
+    delete invalidLegacyPolicyBackup.accountLinks;
+    delete invalidLegacyPolicyBackup.ledgerCorrectionProposals;
+    delete invalidLegacyPolicyBackup.ledgerReconciliationFindings;
+    delete invalidLegacyPolicyBackup.investmentLedgerImportOutcomes;
+    delete invalidLegacyPolicyBackup.investmentLedgerImportSessions;
+    delete invalidLegacyPolicyBackup.ledgerReconciliationRuns;
+    delete invalidLegacyPolicyBackup.accountConnections;
+    delete invalidLegacyPolicyBackup.accountSyncHistory;
+    delete invalidLegacyPolicyBackup.dashboardImportHistory;
     invalidLegacyPolicyBackup.investmentExposureClassifications[0].allocations[0].groupId = 'different-group';
     const invalidLegacyPolicyBackupPath = join(temporaryDirectory, 'pfo-os-invalid-legacy-policy-backup.json');
     await writeFile(invalidLegacyPolicyBackupPath, JSON.stringify(invalidLegacyPolicyBackup));
