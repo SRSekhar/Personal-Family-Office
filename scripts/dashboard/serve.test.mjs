@@ -11,7 +11,7 @@ import { setTimeout } from 'node:timers/promises';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { createDashboardServer, findMissingRuntimeModules, parsePort, startDashboardServer } from './serve.mjs';
+import { createDashboardServer, DASHBOARD_STYLE_HASHES, findMissingRuntimeModules, parsePort, startDashboardServer } from './serve.mjs';
 import { BacktestDatasetWorkspace, BacktestRunWorkspace, createPaperPortfolio, runSimulation } from '../../packages/backtesting/dist/index.js';
 import { Currency } from '../../packages/models/dist/index.js';
 import { createPaperPortfolioStore } from './paper-portfolio.mjs';
@@ -71,7 +71,17 @@ describe('local dashboard preview server', () => {
         expect(response.headers.get('cache-control')).toBe('no-store');
         expect(response.headers.get('x-content-type-options')).toBe('nosniff');
         expect(response.headers.get('content-security-policy')).toContain("default-src 'self'");
-        expect(response.headers.get('content-security-policy')).toContain("style-src 'self' 'unsafe-inline'");
+        // Mission 9, K: the CSP deliberately no longer allows
+        // style-src 'unsafe-inline'. The live page carries no inline
+        // style attributes; the only authorised styles are the three
+        // constant report style blocks, pinned by SHA-256 hash. This
+        // supersedes the previous assertion, which pinned the weaker
+        // policy — the contract is stricter now, not weaker.
+        expect(response.headers.get('content-security-policy')).not.toContain("'unsafe-inline'");
+        expect(response.headers.get('content-security-policy')).toContain("style-src 'self'");
+        for (const hash of Object.values(DASHBOARD_STYLE_HASHES)) {
+            expect(response.headers.get('content-security-policy')).toContain(`'sha256-${hash}'`);
+        }
         expect(await response.text()).toContain('Local PFO');
     });
 

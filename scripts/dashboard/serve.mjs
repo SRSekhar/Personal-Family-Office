@@ -110,11 +110,43 @@ const contentTypes = new Map([
     ['.svg', 'image/svg+xml']
 ]);
 
+// SHA-256 (base64) of the constant <style> blocks in the three
+// standalone reports that render inside a CSP-governed context.
+// Exported so the hash-pinning test can recompute them from the
+// rendered output; see the securityHeaders comment below.
+export const DASHBOARD_STYLE_HASHES = Object.freeze({
+    investmentDrawdownReport: '+2olsgnCPaUO68zUp7h35NnCQTDO7XVSRFTjM7iht4A=',
+    investmentPeriodComparison: 'pCzkYzlXaW/+nGTheWk60mnYAXJXHS0s9qjPIpAO1no=',
+    financialReport: 'PFrbCxHdCWlGyyyotGW6z/QiMylttqypLhVis1pO65A=',
+});
+
+export const CONTENT_SECURITY_POLICY =
+    "default-src 'self'; "
+    + "script-src 'self' 'sha256-CVgZw6EK9/ZpRgQJlBP5qK0YKcYRn9Oo17GAyLVDIWo='; "
+    + `style-src 'self' 'sha256-${DASHBOARD_STYLE_HASHES.investmentDrawdownReport}' `
+    + `'sha256-${DASHBOARD_STYLE_HASHES.investmentPeriodComparison}' `
+    + `'sha256-${DASHBOARD_STYLE_HASHES.financialReport}'; `
+    + "img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+
 const securityHeaders = {
     'Cache-Control': 'no-store',
     // The static import map in index.html is inline. Authorize only its exact
     // SHA-256 content rather than weakening script-src with unsafe-inline.
-    'Content-Security-Policy': "default-src 'self'; script-src 'self' 'sha256-CVgZw6EK9/ZpRgQJlBP5qK0YKcYRn9Oo17GAyLVDIWo='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+    // style-src carries no 'unsafe-inline' either: inline style attributes
+    // were removed from the live page (see index.html and the allocation
+    // bar in apps/dashboard/app.js, which styles through the CSSOM). The
+    // three hashes above authorize the constant <style> blocks of the
+    // standalone reports that render inside a CSP-governed context: the
+    // two srcdoc previews (investment drawdown report, investment period
+    // comparison) and the print window (financial report). srcdoc and
+    // about:blank windows inherit this page's CSP, so without the hashes
+    // those previews would render unstyled. Every other standalone report
+    // is a download (Blob or attachment) and opens from disk with no
+    // server CSP. The blocks are constant strings in their builders; the
+    // hash-pinning test in server-security.test.mjs recomputes them from
+    // the rendered output, so editing the CSS fails loudly instead of
+    // silently un-styling a preview.
+    'Content-Security-Policy': CONTENT_SECURITY_POLICY,
     'Referrer-Policy': 'no-referrer',
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY'
@@ -180,7 +212,25 @@ function isSafeLocalApiRequest(request) {
                 || parsedOrigin.host !== host.host) return false;
         } catch { return false; }
     }
-    return request.headers['sec-fetch-site'] !== 'cross-site';
+    // Mission 9, K: sec-fetch-site is the only CSRF signal for browser
+    // callers, and it is absent for non-browser API clients (curl,
+    // scripts), which must keep working — absence alone is not a
+    // rejection. A cross-site value is rejected for every method. For
+    // state-changing methods a present value must be exactly
+    // 'same-origin': the dashboard itself is always same-origin, a
+    // same-site value names a different loopback origin (another local
+    // app), and a browser cannot send a POST without an Origin header,
+    // so a mutating request with no Origin and no sec-fetch-site is a
+    // non-browser caller governed by the loopback binding plus the
+    // operator gate instead. An unknown value fails closed for
+    // mutations. GET/HEAD keep the previous rule: safe methods are
+    // not a CSRF vector, and the Origin check above still applies
+    // whenever an Origin is present.
+    const fetchSite = request.headers['sec-fetch-site'];
+    if (fetchSite === 'cross-site') return false;
+    const method = typeof request.method === 'string' ? request.method.toUpperCase() : 'GET';
+    if (method !== 'GET' && method !== 'HEAD' && fetchSite !== undefined && fetchSite !== 'same-origin') return false;
+    return true;
 }
 
 async function readJsonRequest(request, limit = 10 * 1024 * 1024) {

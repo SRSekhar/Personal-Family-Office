@@ -213,7 +213,6 @@ function renderRecords(records) {
                         stored.map((entry) => (entry.id === record.id ? updated : entry)),
                     );
                     window.dispatchEvent(new Event('pfo:workspace-updated'));
-                    render();
                     $('#investment-corporate-actions-status').textContent =
                         `Evidence "${record.id}" is now ${updated.validationStatus}. No ledger record was changed.`;
                 } catch (error) {
@@ -500,7 +499,6 @@ function initialize() {
             $('#investment-corporate-actions-json').value = '';
             $('#investment-corporate-actions-file').value = '';
             window.dispatchEvent(new Event('pfo:workspace-updated'));
-            render();
             $('#investment-corporate-actions-status').textContent =
                 added === 0
                     ? 'Every record in the pasted evidence is already stored; nothing new was recorded.'
@@ -568,7 +566,6 @@ function initialize() {
             // or identical evidence is refused here instead of stored.
             saveStoredRecords([...stored, record]);
             window.dispatchEvent(new Event('pfo:workspace-updated'));
-            render();
             $('#investment-corporate-actions-status').textContent =
                 `Evidence "${record.id}" recorded for event "${record.eventId}" and awaiting review. No ledger record was changed.`;
         } catch (error) {
