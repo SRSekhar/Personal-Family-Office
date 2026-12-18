@@ -102,7 +102,7 @@ describe('calculateFireReadiness', () => {
             ...overrides
         };
 
-        expect(() => calculateFireReadiness(input as Parameters<typeof calculateFireReadiness>[0]))
+        expect(() => calculateFireReadiness(input))
             .toThrow(RangeError);
     });
 
