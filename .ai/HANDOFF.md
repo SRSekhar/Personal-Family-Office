@@ -1,3 +1,47 @@
+# Handoff — 2026-12-18 (Mission 9 product completion merged; main `325cbabb`)
+
+**Read this section first. Everything below it is dated history.**
+
+**Current state (2026-12-18, live-verified):** main head
+`325cbabb` (PR #540), zero open PRs. Workspace schema v16 (33 required +
+5 optional collections). Mission 9 merged so far: #513 family-setup
+hardening, #514 schema v16 scaffolding (`fd955b45`), #515 corporate
+actions (`5d9984dd`), #521 baseline cleanup (`2f63ba31`), #523 Sprint 1
+initializer hardening (`71db9bc2`), #522 family account linking
+(`c5c90e21`), #526 ledger-collections backup persistence (`4c0dd1a2`).
+Start from [.ai/START_HERE.md](START_HERE.md).
+
+**Merged 2026-12-13** (each verified under `TZ=Asia/Calcutta` with full
+suite, typecheck, lint, HTTP journey, and merged only on green CI on the
+exact head including browser-journey step 28): increments 1–9 as
+PR #527–#535, then double-render sweep #537 and dependency/license-pin
+fix #540. Increment 10 is this documentation refresh:
+
+| # | Commit | Increment | Suite |
+|---|--------|-----------|-------|
+| 1 | `37056bf1` | #526 restore defect fix + v16 per-record validation | 250 / 2813 |
+| 2 | `ada2a5b4` | Import session endpoints + restart-safe persistence | 251 / 2830 |
+| 3 | `f8e7ff5a` | Dashboard Ledger import workspace | 252 / 2843 |
+| 4 | `7166592b` | Reconciliation/correction loop closed | 252 / 2866 |
+| 5 | `53cbe184` | Corporate-actions hardening | 252 / 2885 |
+| 6 | `c2ecbc81` | Family wealth: liabilities + links server records | 252 / 2897 |
+| 7 | `56f9a038` | S7 lifecycle + provenance + reporting dedupe | 253 / 2969 |
+| 8 | `650bb600` | Backup/restore acceptance | 254 / 2977 |
+| 9 | `a154a8d6` | Security hardening + product acceptance | 255 / 2985 |
+| 10 | (this docs commit) | Documentation refresh | — |
+
+**Exact next task:** owner rulings on the pending decisions (BACKLOG top
+section / decision sheet items 1–7); queue implementation in ruling
+order, fail-closed paths holding meanwhile. Standing merge discipline
+unchanged: fresh branch from current main, PR, merge only on green CI on
+the exact head (browser-journey step 28 arbitrates; it has both a flake
+history and a record of real defects — never weaken assertions on a
+hypothesis), verify main after each merge.
+
+---
+
+## Historical handoffs (superseded; kept for the record)
+
 # Handoff — 2026-11-30 (24h mission FINAL: cycles 1–5 complete, main `353638cf`)
 
 **Mission status (2026-11-30 ~22:10 IST / 16:40 UTC):** the 24-hour autonomous mission is complete. Main head `353638cfafd9ee448c5a464d65a5aee90793aaf3` (merge of PR #494). Mission starting main was `0ef67113` (merge of #464); ending main is `353638cf`. Full suite on main, re-verified locally on the exact head: **153 files / 1762 tests passed** (was 124 / 1292 at mission start; +29 files, +470 tests). Open PRs: 0. The mission authorization (PR create/merge without per-action approval) expires ~2026-12-01 03:09 UTC / ~08:39 IST — after expiry, re-confirm before merging or pushing unsupervised rather than assuming the waiver continues.

@@ -1,5 +1,8 @@
 # Ledger import templates, spreadsheet import & pending review — operator note (Mission 7, 2026-12-01)
 
+> **Current state (2026-12-12):** import templates now execute through the dashboard Ledger import workspace (statement CSV mapping, preview, partial commit, resume). Spreadsheet (`.xlsx`) upload is not accepted in the dashboard; export CSV first. See README.md and `.ai/PROJECT_STATE.md` (top section).
+
+
 ## What it is
 
 The Workflow B path grows three operator-facing pieces on top of the

@@ -1,5 +1,8 @@
 # Ledger reconciliation findings log — operator note (cycle 4, 2026-11-30)
 
+> **Current state (2026-12-12):** reconciliation findings are also persisted as server reconciliation runs (`ledgerReconciliationRuns`) with correction-proposal generation from findings. See README.md and `.ai/PROJECT_STATE.md` (top section).
+
+
 ## What it is
 
 The findings log is the durable, append-only record of periodic

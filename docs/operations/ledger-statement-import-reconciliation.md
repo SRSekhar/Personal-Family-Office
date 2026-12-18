@@ -1,5 +1,8 @@
 # Ledger statement import & reconciliation — operator note (Mission 6, 2026-11-30)
 
+> **Current state (2026-12-12):** this Mission 6 note describes the domain path. The product workflow is now wired end to end: the dashboard Ledger import workspace (preview, partial commit, resume, history) and server-backed statement reconciliation with persisted runs and correction proposals generated from findings. See README.md and `.ai/PROJECT_STATE.md` (top section).
+
+
 ## What it is
 
 The complete Workflow B path for the investment ledger: a broker or
