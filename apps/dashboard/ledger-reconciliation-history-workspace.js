@@ -214,7 +214,6 @@ async function recordLatestRun() {
     }
     saveStoredEntries(entries);
     window.dispatchEvent(new Event('pfo:workspace-updated'));
-    render();
     $('#ledger-reconciliation-history-status').textContent =
         recorded === 0
             ? 'Every statement in the latest run is already recorded; nothing new was added.'
@@ -343,7 +342,6 @@ function initialize() {
                 saveStoredEntries([...entries, entry]);
                 $('#ledger-reconciliation-history-record-form').reset();
                 window.dispatchEvent(new Event('pfo:workspace-updated'));
-                render();
                 $('#ledger-reconciliation-history-status').textContent =
                     `Reconciliation run "${entry.entryId}" recorded (${entry.status}, ${entry.findingCount} finding(s)).`;
             } catch (error) {

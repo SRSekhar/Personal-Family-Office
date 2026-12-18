@@ -195,7 +195,6 @@ function renderConnections(collection) {
                     );
                     saveStoredConnections(next);
                     window.dispatchEvent(new Event('pfo:workspace-updated'));
-                    render();
                     $('#account-connections-status').textContent =
                         `Connection "${connection.connectionId}" is now ${state}.`;
                 } catch (error) {
@@ -368,7 +367,6 @@ function initialize() {
             saveStoredConnections(updated);
             $('#account-connections-create-form').reset();
             window.dispatchEvent(new Event('pfo:workspace-updated'));
-            render();
             $('#account-connections-status').textContent =
                 `Connection "${connection.connectionId}" recorded as disconnected. No live provider session was opened.`;
         } catch (error) {
@@ -412,7 +410,6 @@ function initialize() {
             $('#account-connections-json').value = '';
             $('#account-connections-file').value = '';
             window.dispatchEvent(new Event('pfo:workspace-updated'));
-            render();
             $('#account-connections-status').textContent =
                 fresh.length === 0
                     ? 'Every connection in the pasted collection is already stored; nothing new was recorded.'
@@ -461,7 +458,6 @@ function initialize() {
             $('#account-sync-history-json').value = '';
             $('#account-sync-history-file').value = '';
             window.dispatchEvent(new Event('pfo:workspace-updated'));
-            render();
             $('#account-connections-status').textContent =
                 'Sync history imported. Runs are append-only: nothing stored was dropped or rewritten.';
         } catch (error) {
@@ -550,7 +546,6 @@ function initialize() {
             }
             $('#account-sync-run-form').reset();
             window.dispatchEvent(new Event('pfo:workspace-updated'));
-            render();
             $('#account-connections-status').textContent =
                 `Sync run "${run.runId}" recorded (${run.status}). The connection's last-sync pointer was updated; no live sync was performed.`;
         } catch (error) {

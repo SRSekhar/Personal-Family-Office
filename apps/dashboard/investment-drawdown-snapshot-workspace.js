@@ -296,7 +296,6 @@ export function initializeInvestmentDrawdownSnapshotWorkspace(dependencies) {
             const current = dependencies.readSnapshots().investmentDrawdownSnapshots;
             const validated = dependencies.persistSnapshots([...current, ...created], collections);
             window.dispatchEvent(new Event('pfo:workspace-updated'));
-            render();
             form.reset();
             cutoff.value = new Date().toISOString();
             render();
