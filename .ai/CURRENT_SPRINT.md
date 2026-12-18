@@ -1,3 +1,53 @@
+# Verified project status — 2026-12-18
+
+**Repository:** `SRSekhar/Personal-Family-Office`  
+**Verified main HEAD:** `7d1dc2d1c9760c35b0b4839de788f9992d9dbc44`  
+**Mission 9 implementation:** increments 1–9 merged; this close-out records the verified state and remaining owner decisions.  
+**Open pull requests:** 0.  
+**Latest main checks:** CI `50249856426`, Secret Scan `50249856434`, and Deploy PFO OS Dashboard `50249856367` all completed successfully on the exact main HEAD above.
+
+## Mission 9 delivery — merged
+
+- **#527** — schema-v16 ledger workspace collection validation and restore regression fix.
+- **#528** — restart-safe import sessions, partial commit, checksum-bound resume, idempotent repeat commit.
+- **#529** — private dashboard import workflow, row-level preview/review, partial commit, resume and history.
+- **#530** — server-backed reconciliation findings and correction proposal lifecycle; approve/reject/withdraw/apply with stale-basis protection and audit events.
+- **#531** — corporate-action projection hardening; unsupported actions remain visible and unapplied; dividend double-count warnings.
+- **#532** — canonical family wealth liabilities and account-link server records; ownership/basis display and duplicate/double-count protections.
+- **#533** — transaction lifecycle vocabulary, source provenance, per-account cash trace, import-status reporting and canonical FIFO analysis.
+- **#534** — backup self-validation, v16 collection coverage, atomic SQLite restore of workspace/family/account-links records, stale-write protection and audit.
+- **#535** — CSP hardening, same-origin protection for mutating browser requests, reviewed HTML-sink scanning and stored-injection fix.
+- **#537** — dashboard double-render cleanup with a generalized static regression test; also pins Vite 8.3.7 for the reported security advisory.
+
+## Current verification and known failed automation
+
+- Main CI, Secret Scan and dashboard deployment are green on the verified HEAD.
+- PR #538 (grouped development dependency updates) was closed without merge after CI failed at **Inspect packed dependency license artifacts**; downstream audit/build/test steps were skipped. It is intentionally not represented as merged or complete. Reassess the package-license evidence before retrying the grouped update; do not bypass the license gate.
+- No open PRs or open repository issues were returned by the repository queries at verification time.
+
+## Remaining owner decisions / operational boundaries
+
+These are not silently treated as completed engineering tasks:
+
+1. **Market-data rights/provider:** no licensed market-data provider has been activated. NSE data remains restricted absent permission or a suitable licensed vendor; do not use restricted exchange data for systematic backtesting.
+2. **Broker and account integrations:** account-connection/sync records are provenance and workflow scaffolding, not a live broker integration. Kite remains fixture-only; no live credentials or provider calls were verified.
+3. **AI provider:** local deterministic/advisory behavior remains the safe default. Bedrock/Claude is not activated; provider, model, endpoint, credentials and cost require an explicit owner decision.
+4. **Hosting and multi-user:** the validated SQLite workflow is local/loopback. Cloud persistence, hosted multi-user tenancy and automatic external synchronization are not delivered.
+5. **Financial policy decisions:** fractional ownership, fractional corporate-action entitlements, symbol identity continuity, execution/fill assumptions, lot/tick rules, short-sale/borrow rules, and walk-forward acceptance thresholds must remain explicit and fail-closed until approved.
+6. **Data governance:** database files are not encrypted by the local SQLite feature; protect the device/filesystem and maintain separate backups. Retention/deletion and restore activation policies must not be inferred.
+7. **Commercial/legal:** public repository visibility is not a reuse license; the repository's licensing and product boundary remain under review.
+8. **Repository controls:** branch-protection configuration has not been verified by the available connector and must not be claimed enabled.
+
+## Safety invariants
+
+No live orders, transfers, money movement, credential activation, invented holdings/prices, unlicensed data use, destructive financial-record deletion, or silent correction of ledger history. Corrections require explicit review/approval and retain audit provenance. Keep all monetary calculations in integer paise and fail closed on unsupported precision.
+
+## Next work
+
+Treat Mission 9's defined engineering scope as delivered. The next cycle should be driven by owner decisions above, a separately reviewed licensed-data/provider integration, and real-user acceptance of backup/restore and ledger workflows. Do not create speculative PRs to mark unresolved legal, licensing, or financial-policy decisions as complete.
+
+---
+
 ## Mission 6 — Integration & Release board (2026-11-30, Agent 1)
 
 Starting state (verified 2026-11-30 ~22:35 IST, re-checked by the coordinator):
