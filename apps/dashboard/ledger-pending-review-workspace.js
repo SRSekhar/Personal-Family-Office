@@ -215,7 +215,6 @@ function renderQueue(items) {
                             ),
                         );
                         window.dispatchEvent(new Event('pfo:workspace-updated'));
-                        render();
                         $('#ledger-pending-review-status').textContent =
                             `Item "${item.itemId}" ${updatedItem.status}. No ledger record was changed.`;
                     } catch (error) {
@@ -316,7 +315,6 @@ function initialize() {
             $('#ledger-pending-review-json').value = '';
             $('#ledger-pending-review-file').value = '';
             window.dispatchEvent(new Event('pfo:workspace-updated'));
-            render();
             $('#ledger-pending-review-status').textContent =
                 fresh.length === 0
                     ? 'Every item in the pasted queue is already stored; nothing new was recorded.'
@@ -368,7 +366,6 @@ function initialize() {
                 throw error;
             }
             window.dispatchEvent(new Event('pfo:workspace-updated'));
-            render();
             const rejectedNote =
                 result.rejected.length === 0
                     ? ''

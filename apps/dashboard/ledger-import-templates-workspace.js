@@ -345,6 +345,7 @@ function initialize() {
                 throw new Error('Enter your name in “Created by”.');
             }
             let updated;
+            let statusMessage;
             if (editingId !== '') {
                 const existing = stored.find((item) => item.templateId === editingId);
                 if (existing === undefined) {
@@ -365,7 +366,7 @@ function initialize() {
                 if (description === '') delete superseded.description;
                 else superseded.description = description;
                 updated = stored.map((item) => (item.templateId === editingId ? superseded : item));
-                $('#ledger-import-templates-status').textContent =
+                statusMessage =
                     `Template "${editingId}" superseded. Earlier imports keep referring to the template they used.`;
             } else {
                 const template = {
@@ -380,13 +381,14 @@ function initialize() {
                     createdBy,
                 };
                 updated = [...stored, template];
-                $('#ledger-import-templates-status').textContent =
-                    `Template "${template.templateId}" recorded.`;
+                statusMessage = `Template "${template.templateId}" recorded.`;
             }
             saveStoredTemplates(updated);
             clearForm();
+            // Status is set after dispatch: the workspace-updated
+            // listener renders, and renders must not clobber it.
             window.dispatchEvent(new Event('pfo:workspace-updated'));
-            render();
+            $('#ledger-import-templates-status').textContent = statusMessage;
         } catch (error) {
             showError(
                 error instanceof Error ? error.message : 'The import template could not be saved.',
@@ -431,7 +433,6 @@ function initialize() {
             $('#ledger-import-templates-json').value = '';
             $('#ledger-import-templates-file').value = '';
             window.dispatchEvent(new Event('pfo:workspace-updated'));
-            render();
             $('#ledger-import-templates-status').textContent =
                 fresh.length === 0
                     ? 'Every template in the pasted collection is already stored; nothing new was recorded.'

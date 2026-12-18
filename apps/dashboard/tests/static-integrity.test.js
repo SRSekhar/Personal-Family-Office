@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 
 const dashboardRoot = new URL('../', import.meta.url);
@@ -908,6 +908,24 @@ describe('account linking workspace integrity', () => {
         expect(workspace).not.toMatch(
             /dispatchEvent\(new Event\('pfo:workspace-updated'\)\);\s*\n\s*render\(\);/,
         );
+    });
+
+    it('never dispatches workspace-updated and then renders directly, in any dashboard module', async () => {
+        // Generalized double-render pin (owner-approved sweep,
+        // 2026-12-18): every workspace re-renders on
+        // pfo:workspace-updated, so a handler that also calls
+        // render() directly renders twice and the second render can
+        // clobber status or form state set after dispatch. Status
+        // text is set after dispatch; renders never write it.
+        const names = (await readdir(dashboardRoot)).filter((name) => name.endsWith('.js'));
+        const offenders = [];
+        for (const name of names) {
+            const source = await readDashboardFile(name);
+            if (/dispatchEvent\(new Event\('pfo:workspace-updated'\)\);\s*\n\s*render\(\);/.test(source)) {
+                offenders.push(name);
+            }
+        }
+        expect(offenders, 'dispatch-then-direct-render sites').toEqual([]);
     });
 
     it('wires the snapshot to resolve links from the server record merged with localStorage', async () => {

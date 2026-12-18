@@ -206,7 +206,6 @@ function initialize() {
             $('#ledger-reconciliation-findings-log-json').value = '';
             $('#ledger-reconciliation-findings-log-file').value = '';
             window.dispatchEvent(new Event('pfo:workspace-updated'));
-            render();
             $('#ledger-reconciliation-findings-log-status').textContent =
                 added === 0
                     ? 'The pasted log matches the stored log; nothing new was recorded.'
