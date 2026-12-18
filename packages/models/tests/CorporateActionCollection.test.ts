@@ -116,12 +116,12 @@ describe('createStoredCorporateAction', () => {
     it('rejects bonus as a stored type and forbids numerics on unmodelled types', () => {
         expect(() =>
             createStoredCorporateAction(
-                splitInput({ type: 'bonus', factor: undefined }) as never,
+                splitInput({ type: 'bonus', factor: undefined }),
             ),
         ).toThrow(/projection-only in v1/);
         expect(() =>
             createStoredCorporateAction(
-                splitInput({ type: 'rights' }) as never,
+                splitInput({ type: 'rights' }),
             ),
         ).toThrow(/must not carry a numeric field/);
     });

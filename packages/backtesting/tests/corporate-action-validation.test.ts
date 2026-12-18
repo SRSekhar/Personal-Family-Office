@@ -119,7 +119,7 @@ describe('corporate-action evidence validation reporting', () => {
     it('records contract failures as contract-violation defects', () => {
         const { factor: _factor, ...splitWithoutFactor } = makeEvent();
         expect(codes(validateCorporateActionEvidenceSet(
-            [splitWithoutFactor as CorporateActionEvidence], { asOf: AS_OF }
+            [splitWithoutFactor], { asOf: AS_OF }
         ))).toContain('contract-violation');
         expect(codes(validateCorporateActionEvidenceSet(
             [makeDividend({ factor: 2 })], { asOf: AS_OF }

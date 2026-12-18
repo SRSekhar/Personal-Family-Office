@@ -78,7 +78,7 @@ describe('compareFireReadinessScenarios', () => {
             { id: 'same', name: 'Second', input: baseInput }
         ]]
     ])('rejects %s', (_description, scenarios) => {
-        expect(() => compareFireReadinessScenarios(scenarios as FireReadinessScenario[]))
+        expect(() => compareFireReadinessScenarios(scenarios))
             .toThrow(RangeError);
     });
 

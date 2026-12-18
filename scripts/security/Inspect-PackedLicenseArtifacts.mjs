@@ -17,16 +17,14 @@ import process from 'node:process';
 // check is deliberately fail-closed and does not derive versions from the
 // lockfile (a flagged package disappearing silently would weaken it).
 const packages = [
-    // glob tracks the version resolved by rimraf: 14.0.7 was picked up
-    // by the 2026-12-01 bump past GHSA-qxr8-q827-836c (CVE-2026-137196,
-    // fixed in 14.0.6), which moved the lockfile off 14.0.3.
-    ['glob', '14.0.7'],
-    ['lru-cache', '11.5.3'],
+    // glob tracks the version resolved by rimraf: 15.0.5 came with the
+    // rimraf 6.1.5 bump (Dependabot PR #538), which also dropped lru-cache
+    // and minipass from the tree, so their pins were removed with it.
+    ['glob', '15.0.5'],
     ['minimatch', '11.0.9'],
-    ['minipass', '7.1.3'],
     ['package-json-from-dist', '1.0.1'],
-    ['path-scurry', '3.0.0'],
-    ['rimraf', '6.1.4'],
+    ['path-scurry', '4.1.2'],
+    ['rimraf', '6.1.5'],
     ['lightningcss', '1.33.0'],
     ['lightningcss-linux-x64-gnu', '1.33.0']
 ];
