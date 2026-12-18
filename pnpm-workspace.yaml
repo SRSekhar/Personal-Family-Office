@@ -6,3 +6,8 @@ packages:
 # esbuild is required by the Vitest/Vite toolchain; keep the allowlist narrow.
 allowBuilds:
   esbuild: true
+
+# Security override: vite <8.3.7 is affected by GHSA-p4f5-76q4-ffq7 (critical, published 2026-12-16).
+# Remove once the Vitest toolchain resolves vite >=8.3.7 without the override.
+overrides:
+  vite: 8.3.7
