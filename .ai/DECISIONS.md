@@ -247,6 +247,175 @@ Consequences
 - Legacy backup imports preserve existing policy history only when its references remain valid; incompatible imports are rejected before workspace writes.
 - Liquidity and drawdown remain separate gated capabilities with their own data and metric contracts.
 
+## DEC-0015
+
+Title
+
+Optional v16 Collections for Additive Workspace Data
+
+Status
+
+Accepted — implemented across the Mission 9 stack (merged 2026-12-13, PR #527–#535): `investmentLedgerImportSessions`,
+`ledgerReconciliationRuns`, `accountConnections`, `accountSyncHistory`,
+`dashboardImportHistory`.
+
+Decision
+
+New workspace collections that older backups cannot contain are added as
+optional keys within schema v16 instead of bumping the schema version.
+When present, a collection faces strict per-record validation on every
+path (backup validator, SQLite save, dashboard mirror, restore); when
+absent, older payloads remain valid and byte-stable, restore preserves
+existing values, and workspace saves preserve-merge stored values so a
+stale or empty browser mirror cannot clobber server data. Unknown
+top-level keys are refused by name, so a backup from a newer build fails
+closed instead of restoring partially while reporting success.
+
+Consequences
+
+- Additive features ship without invalidating existing backups or forcing
+  a migration.
+- Every optional collection must wire the full discipline: validation,
+  export, restore preview/rollback, preserve-merge, hydration.
+- A future schema bump is reserved for changes that alter required
+  collections or record semantics.
+
+---
+
+## DEC-0016
+
+Title
+
+Unmodelled Corporate Actions Surface Explicitly as Unapplied
+
+Status
+
+Accepted — implemented in the Mission 9 stack (merged 2026-12-13, PR #527–#535).
+
+Decision
+
+A valid corporate-action record whose economics are not modelled (rights,
+merger, spin-off, delisting, symbol change) no longer fails every
+portfolio projection. Resolution partitions evidence: modelled split and
+dividend actions apply; valid unmodelled actions become explicit
+`unapplied` entries with operator-language reasons, flagged on the
+affected positions in portfolio, overview, analysis, snapshot notes, and
+the corporate-actions workspace. Unrelated instruments are unaffected.
+Direct application of an unmodelled record still refuses (CORP-006),
+ambiguous corrections still fail closed, and parking an applicable action
+as unapplied is refused. No economics are invented; bonus remains
+projection-only per schema decision S2 until the owner adopts a stored
+type and cost-basis rule.
+
+Consequences
+
+- Confirming a rights issue or symbol change is safe: the position shows
+  exactly what was not applied and why.
+- Figures for an affected position are knowingly incomplete and labelled
+  as such, never silently wrong.
+- Modelling each action type remains an owner decision (bonus first).
+
+---
+
+## DEC-0017
+
+Title
+
+Dividend Double-Count Guard Is a Warning, Never an Adjustment
+
+Status
+
+Accepted — implemented in the Mission 9 stack (merged 2026-12-13, PR #527–#535).
+
+Decision
+
+When a corporate-action dividend credit and a ledger `Dividend`
+transaction for the same account and instrument have exactly equal
+whole-paise amounts and the transaction is dated from 7 days before to 45
+days after the action's effective date, projections emit a
+`possibleDividendDoubleCounts` warning naming the event, transaction,
+amount, and both dates. Neither record is removed or adjusted; both remain
+in dividend income until the owner resolves which record stands.
+
+Consequences
+
+- The −7d/+45d exact-paise window is a documented heuristic: a genuine
+  second dividend of identical amount inside the window warns (false
+  positive by design), and a duplicate outside the window does not.
+- Resolution is a per-occurrence owner decision; no automatic deletion or
+  voiding exists.
+
+---
+
+## DEC-0018
+
+Title
+
+S7 Transaction Vocabulary Implemented: Transfer, Deposit, Withdrawal
+
+Status
+
+Accepted — schema decision S7 implemented end to end in the Mission 9
+stack (merged 2026-12-13, PR #527–#535).
+
+Decision
+
+`Transfer`, `Deposit`, and `Withdrawal` are first-class investment
+transaction types alongside `Purchase`, `Sale`, `Dividend`, `Interest`,
+`Fee`, and `Tax`. There is no `Other` type. A Transfer is one event:
+destination account required, different from source, same currency, zero
+cash, lots move oldest-first at existing unit costs, no realised gain.
+Deposit and Withdrawal are cash-only movements (no instrument), never
+income or expense; linked to a cash account they are external investor
+flows for XIRR. Every transaction may carry optional provenance
+(`manual`, `import-session`, `reconciliation-proposal`, `provider-sync`,
+`pending-review`) stamped at the committing boundary; legacy records
+without provenance display "Not recorded" and are never guessed.
+
+Consequences
+
+- Ledger export format is v2 (17 CSV columns); v1 import remains accepted.
+- Cash traceability is per-account with statement checkpoints, so
+  offsetting errors cannot reconcile cleanly in aggregate.
+- Recording the same funding as both a Deposit and an
+  ExternalContribution breaks statement reconciliation and makes XIRR
+  unavailable, by design.
+
+---
+
+## DEC-0019
+
+Title
+
+CSP Without Unsafe-Inline Styles, Hash-Pinned Report Styles
+
+Status
+
+Accepted — implemented in the Mission 9 stack (merged 2026-12-13, PR #527–#535).
+
+Decision
+
+The dashboard Content-Security-Policy is `style-src 'self'` plus SHA-256
+hashes for the only constant `<style>` blocks that render inside a
+CSP-governed context (drawdown and period-comparison srcdoc previews,
+financial-report print window). `style-src 'unsafe-inline'` is removed;
+`script-src` remains `'self'` plus the import-map hash. A hash-pinning
+test recomputes each hash from rendered report output, so editing report
+CSS fails loudly instead of silently un-styling a preview. State-changing
+requests with a present `sec-fetch-site` header must be exactly
+`same-origin`. A scanner test pins every dashboard HTML sink: adding an
+unreviewed `innerHTML`-class sink fails until its fragments are proven
+escaped.
+
+Consequences
+
+- Inline style attributes are eliminated from the live page (classes and
+  CSSOM instead); standalone Blob-download reports are outside server CSP.
+- Authentication defaults are unchanged (gate off by default, no Secure
+  flag, no lockout) — recorded owner decisions, documented in SECURITY.md.
+
+---
+
 ## Future Decisions
 
 Every significant architectural or product decision shall be recorded here before implementation.

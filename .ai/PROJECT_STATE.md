@@ -1,5 +1,94 @@
 # Project State
 
+## Mission 9 product completion — current state (2026-12-18)
+
+**Read this section first. Everything below it is dated history** (cycle-5 /
+schema-v13 figures and older are superseded).
+
+- **Main head `325cbabb`** (PR #540, dev-dependency bumps + license-pin
+  update), **zero open PRs** at last live verification (2026-12-18).
+  Mission 9 started from main `862ac5a7` (2026-12-06); the ten-increment
+  product-completion stack merged 2026-12-13 as PR #527–#535, followed by
+  the double-render sweep (#537, merge `7d1dc2d1`) and the
+  dependency/license-pin fix (#540, merge `325cbabb`). Full suite on main:
+  255 files / 2991 tests (IST); browser journey (CI step 28) green.
+- **Merged to main during Mission 9:** family-setup hardening (#513),
+  workspace schema v16 scaffolding (#514, merge `fd955b45`), corporate
+  actions (#515, merge `5d9984dd` — stored evidence, split/dividend
+  application, review, backup), baseline cleanup (#521 superseding #512,
+  merge `2f63ba31`), Sprint 1 bootstrap initializer hardening (#523, merge
+  `71db9bc2`), family account linking (#522, merge `c5c90e21`), dependabot
+  updates, and #526 (main `4c0dd1a2`).
+- **Workspace schema is v16**: 33 required collections plus 5 optional
+  collections (`investmentLedgerImportSessions`,
+  `ledgerReconciliationRuns`, `accountConnections`, `accountSyncHistory`,
+  `dashboardImportHistory`). Optional collections follow the
+  optional-v16-collection pattern (DEC-0015): present → strict per-record
+  validation everywhere; absent → older backups stay valid and existing
+  values are preserved. Schema decisions S1–S12:
+  `docs/mission9/shared-schema-decisions.md`.
+- **Merged to main** — the ten-increment stack landed in order
+  2026-12-13 (increments 1–9 as PR #527–#535; this documentation refresh
+  is increment 10). Each increment was verified locally under
+  `TZ=Asia/Calcutta` (full suite, typecheck, lint, HTTP journey) and merged
+  only on green CI on the exact head, including browser-journey step 28:
+  1. `37056bf1` — restore fix for the #526 defect (restore never persisted
+     three v16 collections while reporting success) + per-record
+     validation. Suite 250 files / 2813 tests.
+  2. `ada2a5b4` — import session endpoints + restart-safe session
+     persistence (partial commit, checksum-bound resume). 251 / 2830.
+  3. `f8e7ff5a` — dashboard Ledger import workspace (upload, preview,
+     duplicate distinction, rejected-row correction, resume, history).
+     252 / 2843.
+  4. `7166592b` — reconciliation/correction loop closed (persisted runs,
+     proposal generation/review/apply with stale-basis guard, double-match
+     fix, integer paise). 252 / 2866.
+  5. `53cbe184` — corporate-actions hardening (unmodelled actions surfaced
+     explicitly unapplied instead of bricking projections, dividend
+     double-count warning, symbol-change evidence). 252 / 2885.
+  6. `c2ecbc81` — family wealth completion (liabilities in the canonical
+     server record, account-links server endpoint, owner/basis display;
+     re-link validation defect fixed). 252 / 2897.
+  7. `56f9a038` — transaction lifecycle (S7 Transfer/Deposit/Withdrawal,
+     provenance, cash trace) + reporting dedupe (dashboard delegates to
+     canonical package analytics). 253 / 2969.
+  8. `650bb600` — backup/restore acceptance (export self-validation,
+     disclosed exclusions, atomic server restore endpoint, round-trip
+     identity proof). 254 / 2977.
+  9. `a154a8d6` — security hardening (CSP without `unsafe-inline` styles,
+     sec-fetch-site strictness, html-sinks pin) + product acceptance.
+     255 / 2985.
+  10. This documentation refresh (increment 10).
+- **Workflows as built on the stack:** family setup with server-canonical
+  registry and liabilities; explicit account linking with tombstones and
+  duplicate guards (no name matching, no double-counting); ledger import
+  with preview, per-row approval, partial commit, explicit outcome
+  reports, restart-safe resume, and history; statement reconciliation
+  with persisted findings and a correction-proposal lifecycle
+  (generate → review → approve/reject → apply → re-reconcile, originals
+  never modified); corporate actions with split/dividend application and
+  explicit unapplied surfacing for unmodelled types; family wealth and
+  net-worth reporting with disclosed exclusions and unavailable states;
+  backup/restore with self-validating export and atomic server restore.
+- **Honesty boundaries unchanged:** Kite is read-only and never called
+  (fixture-only in effect); AI is a local stub / config-only hosted
+  providers / Ollama loopback, advisory only; NSE-sourced data is
+  `restricted` and refused for simulation without documented permission or
+  a licence; no live trading, money movement, or paid external APIs.
+- **Owner decisions pending** (see BACKLOG top section): amount-discrepancy
+  correction method; bonus/rights/merger/spin-off/delisting economics;
+  symbol-change identity continuity; fractional/joint ownership;
+  sub-paise settlement; authentication D-1/D-3–D-6; parallel-agents
+  workflow probe; licensed market-data provider; AI provider/cost; broker
+  read-only credentials.
+- **Exact next step:** owner rulings on the pending decisions above
+  (decision sheet items 1–7); implementation queues in ruling order.
+  Fail-closed paths hold meanwhile. See HANDOFF top section.
+
+---
+
+## Historical entries (superseded; kept for the record)
+
 ## 24h mission cycle 5 — PRs #489–#494 merged (2026-11-30)
 
 - Main head `353638cf` (merge of #494). Cycle 5 merged #489–#494 (auth session + login form D-2, versioned-store disk persistence, findings log in backup bundle v2, security fixes C5-1–C5-4, per-real-account cash splitting + paper-portfolio snapshot round-trip, dataset content-digest gate verification + walk-forward ranking groundwork). Full suite on main: **153 files / 1762 tests passed** (was 148 / 1656 at cycle-5 start; 124 / 1292 at mission start `0ef67113`). Open PRs: 0. Known open items: F4 workflow pinning blocked by the App lacking `workflows` permission; retention/licensing and restore-activation proposals still Proposed (D1–D8 open); authenticated-dashboard decisions D-1–D-6 open (D-2 implemented); walk-forward stability-threshold proposal Proposed, NOT approved (D1–D7 open); live AI provider decisions still open; FIRE-planner smoke flake has not recurred since run 46355421535.

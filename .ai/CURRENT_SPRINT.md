@@ -1,3 +1,50 @@
+## Mission 9 — Product completion board (2026-12-18, complete)
+
+**Read this section first. Everything below it is dated history** (the
+Mission 6 board and older are superseded).
+
+Starting state was main `4c0dd1a2` (PR #526). Current main: `325cbabb`
+(PR #540), zero open PRs at last live verification (2026-12-18). Workspace
+schema v16 (33 required + 5 optional collections). Full suite on main:
+255 files / 2991 tests.
+
+Mission 9 mandate: complete the product workflows end to end — import with
+partial commit and restart-safe resume, reconciliation/correction loop,
+corporate actions, family wealth, transaction lifecycle, reporting,
+backup/restore, security — each verified as a user workflow, not merely as
+models or components. Work proceeded as a sequential local stack (shared
+dashboard files make parallel increments collide), each increment fully
+verified locally under `TZ=Asia/Calcutta`, then merged in order
+2026-12-13, each only on green CI on the exact head including
+browser-journey step 28.
+
+| # | Increment | Local commit | Suite (IST) | Status |
+|---|-----------|--------------|-------------|--------|
+| 1 | #526 restore defect fix + v16 validation | `37056bf1` | 250 / 2813 | Merged PR #527 |
+| 2 | Import session endpoints + persistence | `ada2a5b4` | 251 / 2830 | Merged PR #528 |
+| 3 | Dashboard Ledger import workspace | `f8e7ff5a` | 252 / 2843 | Merged PR #529 |
+| 4 | Reconciliation/correction loop | `7166592b` | 252 / 2866 | Merged PR #530 |
+| 5 | Corporate-actions hardening | `53cbe184` | 252 / 2885 | Merged PR #531 |
+| 6 | Family wealth completion | `c2ecbc81` | 252 / 2897 | Merged PR #532 |
+| 7 | S7 lifecycle + provenance + reporting | `56f9a038` | 253 / 2969 | Merged PR #533 |
+| 8 | Backup/restore acceptance | `650bb600` | 254 / 2977 | Merged PR #534 |
+| 9 | Security hardening + acceptance | `a154a8d6` | 255 / 2985 | Merged PR #535 |
+| 10 | Documentation refresh | (this commit) | — | This PR |
+
+Follow-ups merged after the stack: double-render sweep (#537, merge
+`7d1dc2d1`) and dev-dependency bumps + license-pin update (#540, merge
+`325cbabb`; FIRE collection-count tripwire now 36, license pins 7).
+Next: owner rulings on pending decisions (BACKLOG top section).
+
+Standing boundaries: synthetic data only; no live trading or money
+movement; no unlicensed market data (NSE restricted); no invented
+financial facts; fail closed; integer-paise INR; dashboard loopback-only;
+AI advisory only; never weaken validation/auth/integrity checks.
+
+---
+
+## Historical boards (superseded; kept for the record)
+
 ## Mission 6 — Integration & Release board (2026-11-30, Agent 1)
 
 Starting state (verified 2026-11-30 ~22:35 IST, re-checked by the coordinator):

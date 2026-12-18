@@ -1,3 +1,44 @@
+## 2026-12-13 — Mission 9 product completion stack merged (PR #527–#535)
+
+Ten increments implemented and verified locally under `TZ=Asia/Calcutta`
+(typecheck, lint, HTTP journey), then merged in order 2026-12-13, each
+only on green CI on the exact head including browser-journey step 28:
+increments 1–9 as PR #527–#535, followed by the double-render sweep
+(#537) and dev-dependency/license-pin fix (#540, main `325cbabb`).
+Full suite on main: 255 files / 2991 tests.
+
+- Restore fix: restoring a backup now persists the v16 ledger correction
+  proposals, reconciliation findings, and import outcome collections
+  (previously reported success without persisting them), with per-record
+  validation on every path.
+- Ledger import: persisted import sessions with preview, per-row
+  approval, partial commit, explicit outcome reports, checksum-bound
+  restart-safe resume, rejected-row correction, and import history in a
+  new dashboard Ledger import workspace.
+- Reconciliation/correction loop: persisted reconciliation runs,
+  correction proposals generated from findings, review/approve/reject/
+  apply with stale-basis guard and audit trail; double-match defect fixed;
+  integer paise throughout.
+- Corporate actions: unmodelled actions (rights, merger, spin-off,
+  delisting, symbol change) surface explicitly as unapplied instead of
+  breaking projections; dividend double-count warning; symbol-change
+  evidence recording.
+- Family wealth: liabilities in the canonical server record, account-links
+  server endpoint with extend-only merge, owner/basis display; re-link
+  validation defect fixed.
+- Transaction lifecycle: Transfer/Deposit/Withdrawal types (S7),
+  transaction provenance, per-account cash trace; dashboard portfolio
+  analysis delegates to canonical package analytics.
+- Backup/restore: export self-validation, disclosed exclusions, unknown
+  keys refused by name, atomic server restore of workspace + family +
+  links records, round-trip identity acceptance tests.
+- Security: CSP without `unsafe-inline` styles (hash-pinned report
+  styles), `sec-fetch-site` strictness on state-changing requests,
+  html-sinks scanner pin.
+- Documentation: `.ai/START_HERE.md` added; project-state, handoff,
+  sprint, and backlog tops refreshed; decision records DEC-0015–DEC-0019;
+  README and backup/recovery guide updated to schema v16 workflows.
+
 ## 2026-12-12 — Sprint 1: bootstrap prerequisite validation and wrapper exit-code fix
 
 - `scripts/build/Initialize-PFO.ps1` already existed as the bootstrap entry point (root `bootstrap.ps1` is the legacy delegating wrapper); this change hardens it rather than replacing it. New `scripts/internal/Prerequisites.ps1` validates the tool prerequisites declared in `package.json` — Node.js against the `engines.node` range and pnpm against the `packageManager` pin — and reports the running PowerShell version in every mode. `-Doctor` fails (non-zero exit) on unmet prerequisites; initialization and `-Validate` warn and continue, preserving their structure-only contract. A pnpm version mismatch only warns because Corepack downloads the pinned release.

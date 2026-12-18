@@ -1,3 +1,77 @@
+## 2026-12-18 — Mission 9 product completion merged; owner decisions pending
+
+**Read this section first. Everything below it is dated history**
+(Mission 8.1 and older entries are superseded where they conflict; e.g.
+"corporate-action storage (pass-through only)" and "no UI linking ledger
+account ids to family account ids" were closed by merged #515/#522).
+
+Main `325cbabb`, zero open PRs at last live verification (2026-12-18).
+The ten-increment stack merged in order 2026-12-13: increments 1–9 as
+PR #527–#535 (restore fix, import sessions, import workspace,
+reconciliation loop, corporate-actions hardening, family wealth, S7
+lifecycle/reporting, backup acceptance, security), followed by the
+double-render sweep (#537) and dev-dependency/license-pin fix (#540);
+this documentation refresh is increment 10. Suite on main: 255 files /
+2991 tests; browser journey (CI step 28) green.
+
+- [x] **Approval batch (owner):** stack merged in order, green CI each.
+- [ ] **Amount-discrepancy correction method (owner decision):** mismatch /
+  unmatched-ledger / ambiguous findings generate flag-for-review proposals
+  only. How an amount discrepancy should be corrected — edit vs
+  compensating entry vs reversal — is a material accounting decision;
+  nothing is invented meanwhile.
+- [ ] **Corporate-action economics (owner decision):** bonus (stored type +
+  explicit cost-basis rule + fractional-entitlement settlement), then
+  rights, merger, spin-off, delisting. Until decided, confirmed records
+  surface explicitly as unapplied on the affected position.
+- [ ] **Symbol-change identity continuity (owner decision):** recording is
+  implemented and explicitly unapplied. Recommendation: identity continuity
+  keyed on instrument id, symbol as a dated attribute.
+- [ ] **Dividend double-count resolution (owner, per occurrence):** warning
+  only; owner decides which record stands. No automatic resolution.
+- [ ] **Fractional/joint ownership (owner decision):** one account = one
+  member at 100% today, surfaced in the UI. Recommendation: explicit
+  ownership shares in basis points summing to 10000, residuals named.
+- [ ] **Sub-paise / fractional settlement (owner decision):** splits,
+  dividends, and bonus entitlements refuse with residuals named; no
+  rounding invented.
+- [ ] **Authentication decisions D-1, D-3–D-6 (owner):** operator-auth gate
+  off by default, no Secure flag, no lockout — recorded decisions,
+  documented in SECURITY.md; revisit only explicitly.
+- [ ] **Parallel-agents workflow (owner):** 0/167 worker runs succeeded;
+  preflight gateway-probe cancelled before agents start. Decisive action:
+  read the probe-step log for run #167 (401/403 → rotate the gateway key
+  and confirm the model variable; timeout/hang → runner reachability;
+  completed-but-cancelled → GitHub-side). Workflow-file changes need the
+  GitHub App Workflows permission (maintainer-side) or the owner-side
+  push route. Recommendation recorded: stop the scheduler, keep manual
+  dispatch.
+- [ ] **Licensed market-data provider / NSE permission (owner):** NSE
+  bhavcopy stays `restricted`; no simulation use without documented
+  permission or a suitable licence.
+- [ ] **AI provider/model/cost (owner):** local stub default, hosted
+  providers config-only, Ollama loopback only; no paid provider activated.
+- [ ] **Broker read-only credentials (owner):** Kite implemented read-only,
+  never called; activation needs owner-supplied credentials and explicit
+  approval. No live trading under any current decision.
+- [ ] **Older double-render sweep:** dispatch+direct-render sites remain in
+  account-connections (5), pending-review (3), import-templates (2),
+  reconciliation-history (2), drawdown-snapshot (1), findings-log (1)
+  workspaces. Newer workspaces are guarded; sweep is a focused follow-up.
+- [ ] **Known limitations carried forward:** statement evidence enters as
+  hand-authored JSON (deriving it from an import session is future
+  integration); historical import outcome-report bodies have no
+  by-session read endpoint; `.xlsx` statement upload is refused with
+  export-as-CSV guidance (no spreadsheet route); correction-proposal CSV
+  lacks destination/provenance columns (JSON carries them); asset-class /
+  drawdown views carry unapplied-CA flags in data without a warning line;
+  workspace-mode persistence (refresh resets to demo) remains a recorded
+  product decision.
+
+---
+
+## Historical entries (superseded; kept for the record)
+
 ## 2026-12-01 — Mission 8.1, integration status (coordinator, PR #508 MERGED 2026-12-01 ~21:02 IST, merge commit `ee2e6a74`; docs follow-up)
 
 - [x] P0 FIRE smoke fix (S1, `m8.1/fire-smoke` 6258ffab, integrated): stale `/25 collections/i` assertion (description said 20) replaced with a derivation from the backup response — the authoritative count is 28 (`collectionCounts` keys == `validateWorkspacePayload` required list, no product defect); 28 as a tripwire; regression test asserts backup collection keys equal the payload's own collections (mutation-checked both directions); README + local backup/recovery guide updated v13/20 → v15/28; full suite 242 / 2635 under IST on branch.
