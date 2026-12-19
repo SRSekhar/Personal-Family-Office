@@ -1,5 +1,41 @@
 # Project State
 
+## Mission 10 + maximum-execution next wave — current state (2026-12-19)
+
+**Read this section first. Everything below it is dated history.**
+
+- **Merged to main (live-verified):** Mission 9 closed with increment 10
+  documentation (PR #541, main `8d5d1079`). Mission 10 (Financial
+  Intelligence & Decision Support) workstreams **A–J** then merged as
+  PR #542–#551, followed by the independent review-fix PR #552. The
+  maximum-execution next wave merged as PR #553–#562: **P** reporting/
+  intelligence wiring, **M** security hardening, **N** database/ops,
+  **O** import/reconciliation evidence (#557; #556 closed superseded),
+  **Q** insurance/estate/obligations/alerts, **L** property/illiquid
+  assets, **K** goals/budget/cashflow, **R** instrument classification,
+  and **F persistence** (shared-ownership records in backup, workspace
+  UI and consolidation). Main head before this documentation refresh:
+  `0d84d6fa`; CI and Secret Scan green on every merged head, including
+  FIRE browser smoke (step 24) and browser product journey (step 28).
+  Rights/merger/spin-off/delisting corporate-action economics remain
+  explicitly unapplied pending owner decisions.
+- **Maximum-execution mode (owner mandate 2026-12-19):** continue through
+  the roadmap in dependency order without waiting for routine approval;
+  merge green PRs autonomously where repository policy permits; never
+  bypass CI, branch protection, or security scans; escalate only material
+  financial assumptions, destructive operations, paid commitments, live
+  trading, or irreversible changes. Approval cards remain a platform gate.
+- **Owner decisions still open (fail-closed meanwhile):** tax-rule
+  confirmation (shipped defaults are labelled assumptions), bonus
+  zero-cost basis confirmation, FIRE planner prefills, E sector/cap classification feed
+  consumption, amount-discrepancy
+  correction method, fractional ownership persistence, sub-paise
+  settlement, authentication defaults, parallel-agents workflow probe log,
+  licensed market-data provider / NSE permission, broker read-only access.
+- Workspace schema remains **v16** (33 required + 12 optional collections);
+  FIRE online-backup tripwire 37; license-artifact pins 7. No paid
+  providers, broker connections, live trading, or unlicensed market data.
+
 ## Mission 9 product completion — current state (2026-12-18)
 
 **Read this section first. Everything below it is dated history** (cycle-5 /

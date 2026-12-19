@@ -27,7 +27,10 @@ them.
 9. [../docs/mission9/shared-schema-decisions.md](../docs/mission9/shared-schema-decisions.md)
    — Mission 9 schema decisions S1–S12 (governing for workspace schema,
    corporate actions, account linking, import, transaction vocabulary).
-10. [../ARCHITECTURE.md](../ARCHITECTURE.md) and
+10. [../docs/mission10/integrity-audit.md](../docs/mission10/integrity-audit.md)
+    — Mission 10 integrity audit; merged-vs-queued workstream state is in
+    PROJECT_STATE.md's top section.
+11. [../ARCHITECTURE.md](../ARCHITECTURE.md) and
     [../CONTRIBUTING.md](../CONTRIBUTING.md) when relevant.
 
 Trust code and tests over any document, including this one. If a document
