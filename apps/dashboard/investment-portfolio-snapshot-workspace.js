@@ -402,6 +402,9 @@ async function buildSnapshot() {
     const snapshot = analytics.buildPortfolioSnapshot(input);
     latestSnapshot = snapshot;
     latestAsOf = asOfDate;
+    window.dispatchEvent(new CustomEvent('pfo:portfolio-snapshot-built', {
+        detail: { snapshot, asOf: asOfDate },
+    }));
     renderSnapshot(snapshot, excluded, notes, source);
     $('#investment-portfolio-snapshot-status').textContent =
         `Snapshot built for ${asOfDate}. ` +

@@ -77,6 +77,16 @@ const copies = [
         resolve(reportSource, 'PortfolioSnapshotReport.js'),
         resolve(reportDestination, 'PortfolioSnapshotReport.js'),
     ],
+    // Monthly family-office report (Mission 10 H, wired in P):
+    // composition plus its family-wealth validation dependency.
+    [
+        resolve(reportSource, 'MonthlyFamilyOfficeReport.js'),
+        resolve(reportDestination, 'MonthlyFamilyOfficeReport.js'),
+    ],
+    [
+        resolve(reportSource, 'FamilyWealthReport.js'),
+        resolve(reportDestination, 'FamilyWealthReport.js'),
+    ],
     // Models and core dist files the snapshot graph needs, copied
     // preserving directory structure so their relative imports keep
     // working. Only the files the snapshot closure imports are
