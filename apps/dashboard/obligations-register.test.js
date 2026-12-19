@@ -3,6 +3,9 @@ import {
     addMonthsClamped,
     deriveLocalAlerts,
     deriveObligationsCalendar,
+    latestValuationAlertInputs,
+    removeInsurancePolicy,
+    upsertInsurancePolicy,
     summarizeInsuranceRegister,
     validateEstateNominations,
     validateFamilyObligations,
@@ -113,5 +116,31 @@ describe('local alerts', () => {
             policyCount: 3, activePolicyCount: 2, totalSumAssuredPaise: 2000000000,
             annualPremiumPaise: 1200000 + 1200000, policiesWithoutNominee: 1,
         });
+    });
+
+    it('edits and deletes policies by id, refusing unknown ids', () => {
+        const edited = upsertInsurancePolicy([policy], { ...policy, premiumPaise: 1500000 });
+        expect(edited).toHaveLength(1);
+        expect(edited[0].premiumPaise).toBe(1500000);
+        const added = upsertInsurancePolicy(edited, { ...policy, id: 'pol-9' });
+        expect(added.map((item) => item.id)).toEqual(['pol-1', 'pol-9']);
+        expect(removeInsurancePolicy(added, 'pol-1').map((item) => item.id)).toEqual(['pol-9']);
+        expect(() => removeInsurancePolicy(added, 'nope')).toThrow(/No insurance policy/);
+    });
+
+    it('feeds latest ledger valuations into stale alerts', () => {
+        const inputs = latestValuationAlertInputs([
+            { instrumentId: 'a', asOf: '2026-01-01T00:00:00.000Z', recordedAt: '2026-01-02T00:00:00.000Z' },
+            { instrumentId: 'a', asOf: '2026-10-01T00:00:00.000Z', recordedAt: '2026-10-02T00:00:00.000Z' },
+            { instrumentId: 'b', asOf: '2026-12-15T00:00:00.000Z', recordedAt: '2026-12-16T00:00:00.000Z' },
+            { instrumentId: 'c', asOf: 'not-a-date' },
+        ], [{ id: 'a', name: 'Stock A' }, { id: 'b', name: 'Fund B' }]);
+        expect(inputs).toEqual([
+            { label: 'Fund B', asOfDate: '2026-12-15' },
+            { label: 'Stock A', asOfDate: '2026-10-01' },
+        ]);
+        const alerts = deriveLocalAlerts({ valuations: inputs }, { asOfDate: '2026-12-19' });
+        expect(alerts.filter((alert) => alert.type === 'stale-valuation')
+            .map((alert) => alert.label)).toEqual(['Stock A valuation is 79 days old']);
     });
 });

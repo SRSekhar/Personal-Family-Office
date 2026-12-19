@@ -34,6 +34,9 @@ function render() {
             asOfDate, recordedAtCutoff: asOfDate,
             ...partitionedCorporateActions(asOfDate),
         });
+        const classificationsRaw = localStorage.getItem('pfo-os.instrument-classifications.v1');
+        const classifications = classificationsRaw === null ? [] : JSON.parse(classificationsRaw);
+        if (!Array.isArray(classifications)) throw new Error('Saved instrument classifications are not a collection.');
         const expensesRaw = $('#portfolio-risk-expenses')?.value;
         const expenses = expensesRaw ? Math.round(Number(expensesRaw) * 100) : undefined;
         const currencies = [...new Set(positions.map((p) => p.currency))].sort();
@@ -41,7 +44,7 @@ function render() {
             ? '<p class="form-note">No open positions. Record transactions and valuations to see risk and concentration.</p>'
             : currencies.map((currency) => '<h4>' + escape(currency) + '</h4>' + renderPortfolioRiskHtml(
                 analyzePortfolioRisk(positions.filter((p) => p.currency === currency), ledger.investmentInstruments, asOfDate,
-                    expenses > 0 ? { monthlyExpensesMinorUnits: expenses } : {}), currency)).join('');
+                    { classifications, ...(expenses > 0 ? { monthlyExpensesMinorUnits: expenses } : {}) }), currency)).join('');
     } catch (error) {
         container.innerHTML = '<p class="validation-message" role="alert"></p>';
         container.firstChild.textContent = error.message;

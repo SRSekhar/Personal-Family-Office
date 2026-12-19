@@ -13,6 +13,9 @@ import {
     INSURANCE_POLICIES_STORAGE_NAMESPACE,
     deriveLocalAlerts,
     deriveObligationsCalendar,
+    latestValuationAlertInputs,
+    removeInsurancePolicy,
+    upsertInsurancePolicy,
     readRegisterCollection,
     summarizeInsuranceRegister,
     validateEstateNominations,
@@ -75,12 +78,7 @@ function render() {
     root.querySelector('#obligations-register-summary').textContent =
         `${summary.activePolicyCount} active policies · cover ${rupees(summary.totalSumAssuredPaise)} · `
         + `annualised premium ${rupees(summary.annualPremiumPaise)} · ${summary.policiesWithoutNominee} without a nominee recorded`;
-    listInto(root.querySelector('#insurance-policy-rows'), state.insurancePolicies.map((policy) =>
-        `${policy.policyName} (${policy.insurer}, ${policy.policyType}, ${policy.status}) — cover ${rupees(policy.sumAssuredPaise)}, `
-        + `premium ${rupees(policy.premiumPaise)} ${policy.premiumFrequency}, next ${policy.nextPremiumDate}`
-        + `${policy.maturityDate ? `, matures ${policy.maturityDate}` : ''}${policy.renewalDate ? `, renews ${policy.renewalDate}` : ''}`
-        + `, nominees: ${policy.nominees.length ? policy.nominees.map((n) => `${n.name} ${(n.shareBasisPoints / 100).toFixed(2)}%`).join(', ') : 'none recorded'}`),
-    'No insurance policies recorded yet.');
+    renderPolicyRows(root, state.insurancePolicies);
     listInto(root.querySelector('#estate-nomination-rows'), state.estateNominations.map((nomination) =>
         `${nomination.assetLabel}${nomination.accountReference ? ` (${nomination.accountReference})` : ''} — `
         + `${nomination.nomineeName} ${(nomination.shareBasisPoints / 100).toFixed(2)}%`
@@ -93,12 +91,55 @@ function render() {
     listInto(root.querySelector('#obligations-calendar-rows'), calendar.map((event) =>
         `${event.date} · ${event.kind} · ${event.label} · ${rupees(event.amountPaise)}`),
     'No obligations due in the next 90 days from recorded dates.');
-    const alerts = deriveLocalAlerts(state, { asOfDate: asOf });
+    const alerts = deriveLocalAlerts({ ...state, valuations: ledgerValuationAlertInputs() }, { asOfDate: asOf });
     listInto(root.querySelector('#obligations-alert-rows'), alerts.map((alert) =>
         `${alert.severity.toUpperCase()} · ${alert.type}${alert.date ? ` · ${alert.date}` : ''} · ${alert.label}`
         + `${alert.amountPaise ? ` · ${rupees(alert.amountPaise)}` : ''}`),
     'No local alerts from recorded dates.');
     message.textContent = ESTATE_METADATA_DISCLAIMER;
+}
+
+let editingPolicyId = null;
+
+function renderPolicyRows(root, policies) {
+    const host = root.querySelector('#insurance-policy-rows');
+    host.replaceChildren();
+    if (policies.length === 0) {
+        const item = document.createElement('li');
+        item.textContent = 'No insurance policies recorded yet.';
+        host.append(item);
+        return;
+    }
+    for (const policy of policies) {
+        const item = document.createElement('li');
+        const text = document.createElement('span');
+        text.textContent = `${policy.policyName} (${policy.insurer}, ${policy.policyType}, ${policy.status}) — cover ${rupees(policy.sumAssuredPaise)}, `
+            + `premium ${rupees(policy.premiumPaise)} ${policy.premiumFrequency}, next ${policy.nextPremiumDate}`
+            + `${policy.maturityDate ? `, matures ${policy.maturityDate}` : ''}${policy.renewalDate ? `, renews ${policy.renewalDate}` : ''}`
+            + `, nominees: ${policy.nominees.length ? policy.nominees.map((n) => `${n.name} ${(n.shareBasisPoints / 100).toFixed(2)}%`).join(', ') : 'none recorded'} `;
+        item.append(text);
+        for (const [action, label] of [['edit', 'Edit'], ['delete', 'Delete']]) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = label;
+            button.dataset.policyAction = action;
+            button.dataset.policyId = policy.id;
+            item.append(button);
+        }
+        host.append(item);
+    }
+}
+
+function ledgerValuationAlertInputs() {
+    try {
+        const valuations = JSON.parse(localStorage.getItem('pfo-os.investment-valuations.v1') ?? '[]');
+        const instruments = JSON.parse(localStorage.getItem('pfo-os.investment-instruments.v1') ?? '[]');
+        return latestValuationAlertInputs(
+            Array.isArray(valuations) ? valuations : [],
+            Array.isArray(instruments) ? instruments : []);
+    } catch {
+        return [];
+    }
 }
 
 function field(root, id) {
@@ -117,9 +158,9 @@ function newId(prefix) {
 
 function wire(root) {
     const message = root.querySelector('#obligations-register-message');
-    const guard = (action) => () => {
+    const guard = (action) => (event) => {
         try {
-            action();
+            action(event);
         } catch (error) {
             message.textContent = error instanceof Error ? error.message : 'The record could not be saved.';
         }
@@ -127,8 +168,10 @@ function wire(root) {
     root.querySelector('#insurance-policy-add').addEventListener('click', guard(() => {
         const nomineeName = field(root, 'insurance-nominee-name');
         const state = readAll();
-        saveCollection('insurancePolicies', [...state.insurancePolicies, {
-            id: newId('policy'),
+        const existing = editingPolicyId === null ? null
+            : state.insurancePolicies.find((policy) => policy.id === editingPolicyId);
+        saveCollection('insurancePolicies', upsertInsurancePolicy(state.insurancePolicies, {
+            id: existing?.id ?? newId('policy'),
             policyType: field(root, 'insurance-policy-type'),
             insurer: field(root, 'insurance-insurer'),
             policyName: field(root, 'insurance-policy-name'),
@@ -139,9 +182,43 @@ function wire(root) {
             nextPremiumDate: field(root, 'insurance-next-premium-date'),
             ...(field(root, 'insurance-maturity-date') ? { maturityDate: field(root, 'insurance-maturity-date') } : {}),
             ...(field(root, 'insurance-renewal-date') ? { renewalDate: field(root, 'insurance-renewal-date') } : {}),
-            status: 'active',
-            nominees: nomineeName ? [{ name: nomineeName, shareBasisPoints: 10000 }] : [],
-        }]);
+            status: existing?.status ?? 'active',
+            // Editing preserves recorded nominee shares unless a single
+            // 100% nominee is re-entered in the form.
+            nominees: nomineeName ? [{ name: nomineeName, shareBasisPoints: 10000 }]
+                : existing?.nominees ?? [],
+        }));
+        editingPolicyId = null;
+        root.querySelector('#insurance-policy-add').textContent = 'Add policy';
+    }));
+    root.querySelector('#insurance-policy-rows').addEventListener('click', guard((event) => {
+        const button = event.target.closest('[data-policy-action]');
+        if (!button) return;
+        const state = readAll();
+        const policy = state.insurancePolicies.find((item) => item.id === button.dataset.policyId);
+        if (!policy) throw new Error('That policy is no longer recorded.');
+        if (button.dataset.policyAction === 'delete') {
+            if (editingPolicyId === policy.id) editingPolicyId = null;
+            saveCollection('insurancePolicies', removeInsurancePolicy(state.insurancePolicies, policy.id));
+            return;
+        }
+        editingPolicyId = policy.id;
+        const set = (id, value) => { root.querySelector(`#${id}`).value = value ?? ''; };
+        set('insurance-policy-name', policy.policyName);
+        set('insurance-insurer', policy.insurer);
+        set('insurance-policy-type', policy.policyType);
+        set('insurance-insured-label', policy.insuredLabel);
+        set('insurance-sum-assured', policy.sumAssuredPaise / 100);
+        set('insurance-premium', policy.premiumPaise / 100);
+        set('insurance-premium-frequency', policy.premiumFrequency);
+        set('insurance-next-premium-date', policy.nextPremiumDate);
+        set('insurance-maturity-date', policy.maturityDate);
+        set('insurance-renewal-date', policy.renewalDate);
+        set('insurance-nominee-name',
+            policy.nominees.length === 1 && policy.nominees[0].shareBasisPoints === 10000
+                ? policy.nominees[0].name : '');
+        root.querySelector('#insurance-policy-add').textContent = 'Save policy changes';
+        message.textContent = `Editing ${policy.policyName} — nominee shares are preserved unless a single 100% nominee is entered.`;
     }));
     root.querySelector('#estate-nomination-add').addEventListener('click', guard(() => {
         const state = readAll();

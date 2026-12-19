@@ -5,7 +5,10 @@ import {
     familyWealthProvider,
     filterTransactionsForDrillDown,
     fireProvider,
+    monthlyCashMovements,
+    monthlyFireProgress,
     monthlyReportProvider,
+    ownerDecisionsFromAlerts,
     performanceProvider,
     researchProvider,
     riskProvider,
@@ -127,5 +130,32 @@ describe('intelligence provider mappers (workstream P)', () => {
         expect(monthly.map((t) => t.id)).toEqual(['1', '2']);
         expect(drillDownFilter('nope')).toBeNull();
         expect(transactions).toHaveLength(3);
+    });
+
+    it('monthly sections: funding cash movements, alert decisions, FIRE run', () => {
+        const transactions = [
+            { type: 'Deposit', date: '2026-12-03', cashAmount: { amount: 50000, currency: 'INR' } },
+            { type: 'Withdrawal', date: '2026-12-20', cashAmount: { amount: -10000, currency: 'INR' } },
+            { type: 'Purchase', date: '2026-12-05', cashAmount: { amount: -40000, currency: 'INR' } },
+            { type: 'Deposit', date: '2026-11-03', cashAmount: { amount: 50000, currency: 'INR' } },
+        ];
+        expect(monthlyCashMovements(transactions, '2026-12')).toMatchObject({
+            contributionsMinorUnits: 5_000_000,
+            withdrawalsMinorUnits: 1_000_000,
+            netMinorUnits: 4_000_000,
+        });
+        expect(monthlyCashMovements([], '2026-12')).toBeNull();
+        expect(monthlyCashMovements(transactions, 'Dec')).toBeNull();
+        expect(ownerDecisionsFromAlerts([
+            { severity: 'high', type: 'overdue', date: '2026-12-01', label: 'EMI overdue', sourceId: 'o1' },
+        ])).toEqual([{ id: 'alert-o1-overdue', title: 'high · overdue · 2026-12-01', detail: 'EMI overdue' }]);
+        expect(ownerDecisionsFromAlerts([])).toEqual([]);
+        expect(monthlyFireProgress({
+            investableAssetsPaise: 250_000_000, targetCorpusTodayPaise: 1_000_000_000,
+            assumptionsNote: 'Simulation with owner assumptions.',
+        })).toMatchObject({ progressFraction: 0.25 });
+        expect(monthlyFireProgress(null)).toBeNull();
+        expect(monthlyFireProgress({ investableAssetsPaise: 1, targetCorpusTodayPaise: 0,
+            assumptionsNote: 'x' })).toBeNull();
     });
 });

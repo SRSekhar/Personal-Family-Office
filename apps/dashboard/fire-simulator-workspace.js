@@ -139,6 +139,14 @@ function run(mode) {
         renderTable(results, ['Age', 'Phase', 'Balance', 'Target corpus'],
             result.rows.filter((_, i) => i % 5 === 0 || i === result.rows.length - 1)
                 .map((r) => [r.ageYears.toFixed(0), r.phase, rupees(r.balancePaise), rupees(r.targetCorpusPaise)]));
+        window.dispatchEvent(new CustomEvent('pfo:fire-simulation-run', {
+            detail: {
+                investableAssetsPaise: result.investableAssetsPaise,
+                targetCorpusTodayPaise: result.targetCorpusTodayPaise,
+                assumptionsNote: 'FIRE simulator run this session with owner-supplied assumptions; '
+                    + 'a simulation, not a guarantee.',
+            },
+        }));
         line(results, result.disclaimer);
         results.hidden = false;
     } catch (error) {

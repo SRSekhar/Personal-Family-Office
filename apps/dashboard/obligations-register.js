@@ -396,3 +396,52 @@ export function summarizeInsuranceRegister(insurancePolicies = []) {
         policiesWithoutNominee: active.filter((policy) => policy.nominees.length === 0).length,
     };
 }
+
+/** Insert or replace one policy by id; the whole collection revalidates. */
+export function upsertInsurancePolicy(insurancePolicies, policy) {
+    const policies = validateInsurancePolicies(insurancePolicies) ?? [];
+    const [validated] = validateInsurancePolicies([policy]);
+    const next = policies.some((item) => item.id === validated.id)
+        ? policies.map((item) => (item.id === validated.id ? validated : item))
+        : [...policies, validated];
+    return validateInsurancePolicies(next);
+}
+
+/** Remove one policy by id; an unknown id is refused, never a silent no-op. */
+export function removeInsurancePolicy(insurancePolicies, policyId) {
+    const policies = validateInsurancePolicies(insurancePolicies) ?? [];
+    if (!policies.some((item) => item.id === policyId)) {
+        throw new Error(`No insurance policy with id '${policyId}' is recorded.`);
+    }
+    return validateInsurancePolicies(policies.filter((item) => item.id !== policyId));
+}
+
+/**
+ * Latest recorded valuation per ledger instrument, shaped for
+ * deriveLocalAlerts' stale-valuation input. Instruments with no
+ * valuation are absent (nothing is dated by guesswork); the label
+ * carries the instrument name when known.
+ */
+export function latestValuationAlertInputs(valuations = [], instruments = []) {
+    const nameById = new Map(instruments.map((item) => [item.id, item.name]));
+    const latestByInstrument = new Map();
+    for (const valuation of valuations) {
+        if (!valuation || typeof valuation.instrumentId !== 'string'
+            || typeof valuation.asOf !== 'string') continue;
+        const asOfDate = valuation.asOf.slice(0, 10);
+        if (!isValidCalendarDate(asOfDate)) continue;
+        const existing = latestByInstrument.get(valuation.instrumentId);
+        if (!existing || asOfDate > existing.asOfDate
+            || (asOfDate === existing.asOfDate
+                && String(valuation.recordedAt ?? '') > existing.recordedAt)) {
+            latestByInstrument.set(valuation.instrumentId, {
+                label: nameById.get(valuation.instrumentId) ?? valuation.instrumentId,
+                asOfDate,
+                recordedAt: String(valuation.recordedAt ?? ''),
+            });
+        }
+    }
+    return [...latestByInstrument.values()]
+        .map(({ label, asOfDate }) => ({ label, asOfDate }))
+        .sort((a, b) => a.label.localeCompare(b.label));
+}

@@ -1,11 +1,14 @@
 import { summarizePortfolioRisk } from './analytics-runtime/PortfolioRiskSummary.js';
+import { resolveInstrumentClassification, toRiskHoldingClassification, validateInstrumentClassifications } from './instrument-classification.js';
 
 /**
  * Mission 10 Workstream E — dashboard mapping + rendering for the
- * canonical portfolio risk summary. Sector and market-cap band are not
- * recorded on ledger instruments, so they stay unclassified here and
- * the summary reports that explicitly instead of inferring them.
- * Fund/ETF asset class is likewise not inferred. Cash accounts are
+ * canonical portfolio risk summary. Sector, market-cap band and
+ * fund/ETF asset class come only from the instrument classification
+ * master (workstream R) when recorded; absent dimensions stay
+ * unclassified and the summary reports that explicitly instead of
+ * inferring them. A classification fills only absent fields: the
+ * ledger instrument type keeps precedence for the bucket. Cash accounts are
  * not among open positions, so liquidity/emergency cover render as
  * unavailable rather than a structural ₹0.
  */
@@ -19,7 +22,9 @@ const BUCKET_BY_TYPE = {
 };
 const STALE_AFTER_MS = 30 * 24 * 60 * 60 * 1000;
 
-export function riskHoldingsFromPositions(positions, instruments, asOfDate) {
+export function riskHoldingsFromPositions(positions, instruments, asOfDate, classifications = []) {
+    const validated = validateInstrumentClassifications(classifications, { instruments });
+    const asOfDay = asOfDate.toISOString().slice(0, 10);
     const typeById = new Map(instruments.map((i) => [i.id, i.type]));
     const byInstrument = new Map();
     for (const p of positions) {
@@ -32,12 +37,17 @@ export function riskHoldingsFromPositions(positions, instruments, asOfDate) {
             continue;
         }
         const type = typeById.get(p.instrumentId);
+        const classified = validated.length === 0 ? {}
+            : toRiskHoldingClassification(resolveInstrumentClassification(validated, p.instrumentId, asOfDay));
         const stale = p.valuationAsOf && asOfDate - new Date(p.valuationAsOf) > STALE_AFTER_MS;
         byInstrument.set(p.instrumentId, {
             instrumentId: p.instrumentId,
             label: p.instrumentName,
             kind: type === 'Equity' ? 'stock' : (type === 'MutualFund' || type === 'ETF') ? 'fund' : 'other',
-            ...(BUCKET_BY_TYPE[type] ? { bucket: BUCKET_BY_TYPE[type] } : {}),
+            ...(BUCKET_BY_TYPE[type] ? { bucket: BUCKET_BY_TYPE[type] }
+                : classified.bucket ? { bucket: classified.bucket } : {}),
+            ...(classified.sector ? { sector: classified.sector } : {}),
+            ...(classified.capBand ? { capBand: classified.capBand } : {}),
             valueMinorUnits: p.marketValue === null ? null : Math.round(p.marketValue * 100),
             valuationStatus: p.marketValue === null ? 'unavailable' : stale ? 'stale' : p.valuationSourceType === 'manual' ? 'estimated' : 'verified',
         });
@@ -83,8 +93,9 @@ export function renderPortfolioRiskHtml(summary, currency = 'INR') {
 }
 
 export function analyzePortfolioRisk(positions, instruments, asOfDate, options = {}) {
+    const { classifications = [], ...summaryOptions } = options;
     // Positions carry no cash accounts, so liquidity is not recorded
     // here: unavailable, never a structural ₹0 emergency warning. A
     // caller that supplies recorded cash may override explicitly.
-    return summarizePortfolioRisk({ holdings: riskHoldingsFromPositions(positions, instruments, asOfDate), liquidityRecorded: false, ...options });
+    return summarizePortfolioRisk({ holdings: riskHoldingsFromPositions(positions, instruments, asOfDate, classifications), liquidityRecorded: false, ...summaryOptions });
 }
