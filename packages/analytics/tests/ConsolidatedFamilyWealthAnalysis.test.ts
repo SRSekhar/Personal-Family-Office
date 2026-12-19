@@ -176,3 +176,49 @@ describe('summarizeLoanRepayment', () => {
         expect(summary.assumptions).toMatch(/Not a lender statement/);
     });
 });
+
+describe('beneficial-vs-legal-title split (gap wave T)', () => {
+    it('reports actual and beneficial separately and sums to the shared total', () => {
+        const withBeneficial: ConsolidatedFamilyWealthRecords = {
+            ...records,
+            sharedAssets: [
+                ...records.sharedAssets,
+                {
+                    id: 'asset-beneficial-1',
+                    description: 'Shares held beneficially (synthetic fixture)',
+                    assetClass: 'equity',
+                    valueMinorUnits: 20_000_000,
+                    ownershipBasis: 'beneficial',
+                    valuationBasis: 'verified',
+                    valuationSource: 'demat statement (synthetic fixture)',
+                    asOf: '2026-12-01T00:00:00.000Z',
+                    recordedAt: '2026-12-01T00:00:00.000Z',
+                    illiquid: false,
+                    shares: [
+                        { memberId: 'self', basisPoints: 2500 },
+                        { memberId: 'spouse', basisPoints: 7500 },
+                    ],
+                },
+            ],
+        };
+        const result = analyzeConsolidatedFamilyWealth(['self', 'spouse'], withBeneficial);
+        const split = result.family.ownershipSplit;
+        // Actual (legal title): FD verified 10,000,000; home estimated 800,000,000.
+        expect(split.actual.sharedAssetsVerifiedMinorUnits).toBe(10_000_000);
+        expect(split.actual.sharedAssetsEstimatedMinorUnits).toBe(800_000_000);
+        // Beneficial: verified 20,000,000, never merged into actual.
+        expect(split.beneficial.sharedAssetsVerifiedMinorUnits).toBe(20_000_000);
+        expect(split.beneficial.sharedAssetsEstimatedMinorUnits).toBe(0);
+        expect(split.actual.sharedAssetsVerifiedMinorUnits
+            + split.beneficial.sharedAssetsVerifiedMinorUnits)
+            .toBe(result.family.sharedAssetsVerifiedMinorUnits);
+        // Member split allocates by shares.
+        const self = result.members.find((m) => m.memberId === 'self');
+        expect(self?.ownershipSplit.beneficial.sharedAssetsVerifiedMinorUnits).toBe(5_000_000);
+        expect(self?.ownershipSplit.actual.sharedAssetsVerifiedMinorUnits).toBe(10_000_000);
+        // Liabilities disclosed un-split (no basis recorded).
+        expect(result.family.liabilitiesOwnershipBasisNotRecorded.verifiedMinorUnits)
+            .toBe(result.family.sharedLiabilitiesVerifiedMinorUnits);
+        expect(result.limitations.join(' ')).toMatch(/legal title/);
+    });
+});

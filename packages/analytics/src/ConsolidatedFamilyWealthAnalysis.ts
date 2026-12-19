@@ -32,6 +32,25 @@ import {
 
 export const CONSOLIDATED_FAMILY_WEALTH_VERSION = 'consolidated-family-wealth-v1';
 
+export interface ConsolidatedOwnershipSplitEntry {
+    /** Family/member share of shared assets held on this ownership basis. */
+    readonly sharedAssetsVerifiedMinorUnits: number;
+    readonly sharedAssetsEstimatedMinorUnits: number;
+}
+
+/**
+ * Beneficial-vs-legal-title split (gap wave T). `actual` is legal
+ * title; `beneficial` is beneficial ownership. The two are never
+ * merged into one headline: each basis subtotal is reported
+ * separately and actual + beneficial equals the shared-asset total.
+ * Shared liabilities carry no ownership basis in the record model, so
+ * they are disclosed un-split rather than assigned a basis.
+ */
+export interface ConsolidatedOwnershipSplit {
+    readonly actual: ConsolidatedOwnershipSplitEntry;
+    readonly beneficial: ConsolidatedOwnershipSplitEntry;
+}
+
 export interface ConsolidatedMemberResult {
     readonly memberId: string;
     readonly sharedAssetsVerifiedMinorUnits: number;
@@ -44,6 +63,7 @@ export interface ConsolidatedMemberResult {
     readonly netWorthVerifiedMinorUnits: number;
     /** Verified net worth plus estimated shared assets minus estimated shared liabilities. */
     readonly netWorthIncludingEstimatesMinorUnits: number;
+    readonly ownershipSplit: ConsolidatedOwnershipSplit;
 }
 
 export interface ConsolidatedFamilyResult {
@@ -60,6 +80,12 @@ export interface ConsolidatedFamilyResult {
     readonly residualLiabilitiesMinorUnits: number;
     readonly residualOwnerLabels: readonly string[];
     /** Family share of illiquid uncertainty band; null when no illiquid asset is present. */
+    readonly ownershipSplit: ConsolidatedOwnershipSplit;
+    /** Shared liabilities have no recorded ownership basis; disclosed un-split. */
+    readonly liabilitiesOwnershipBasisNotRecorded: {
+        readonly verifiedMinorUnits: number;
+        readonly estimatedMinorUnits: number;
+    };
     readonly illiquidUncertainty: {
         readonly lowMinorUnits: number;
         readonly recordedMinorUnits: number;
@@ -108,6 +134,10 @@ export function summarizeLoanRepayment(loan: Loan, firstPaymentDate: Date): Loan
 interface MemberAccumulator {
     sharedAssetsVerified: number;
     sharedAssetsEstimated: number;
+    actualAssetsVerified: number;
+    actualAssetsEstimated: number;
+    beneficialAssetsVerified: number;
+    beneficialAssetsEstimated: number;
     receivable: number;
     sharedLiabilitiesVerified: number;
     sharedLiabilitiesEstimated: number;
@@ -142,6 +172,10 @@ export function analyzeConsolidatedFamilyWealth(
         members.set(id, {
             sharedAssetsVerified: 0,
             sharedAssetsEstimated: 0,
+            actualAssetsVerified: 0,
+            actualAssetsEstimated: 0,
+            beneficialAssetsVerified: 0,
+            beneficialAssetsEstimated: 0,
             receivable: 0,
             sharedLiabilitiesVerified: 0,
             sharedLiabilitiesEstimated: 0,
@@ -180,7 +214,13 @@ export function analyzeConsolidatedFamilyWealth(
             if (ownerId === RESIDUAL_OWNER_ID) {
                 residualAssets += amount;
             } else {
-                addByBasis(requireMember(ownerId, `Shared asset '${asset.id}'`), 'asset', asset.valuationBasis, amount);
+                const acc = requireMember(ownerId, `Shared asset '${asset.id}'`);
+                addByBasis(acc, 'asset', asset.valuationBasis, amount);
+                if (asset.ownershipBasis === 'actual') {
+                    if (asset.valuationBasis === 'verified') {acc.actualAssetsVerified += amount;}
+                    else {acc.actualAssetsEstimated += amount;}
+                } else if (asset.valuationBasis === 'verified') {acc.beneficialAssetsVerified += amount;}
+                else {acc.beneficialAssetsEstimated += amount;}
             }
         }
         if (asset.illiquid && asset.uncertainty) {
@@ -241,6 +281,16 @@ export function analyzeConsolidatedFamilyWealth(
             netWorthVerifiedMinorUnits: netWorthVerified,
             netWorthIncludingEstimatesMinorUnits:
                 netWorthVerified + acc.sharedAssetsEstimated - acc.sharedLiabilitiesEstimated,
+            ownershipSplit: {
+                actual: {
+                    sharedAssetsVerifiedMinorUnits: acc.actualAssetsVerified,
+                    sharedAssetsEstimatedMinorUnits: acc.actualAssetsEstimated,
+                },
+                beneficial: {
+                    sharedAssetsVerifiedMinorUnits: acc.beneficialAssetsVerified,
+                    sharedAssetsEstimatedMinorUnits: acc.beneficialAssetsEstimated,
+                },
+            },
         };
     });
 
@@ -270,6 +320,20 @@ export function analyzeConsolidatedFamilyWealth(
             residualAssetsMinorUnits: residualAssets,
             residualLiabilitiesMinorUnits: residualLiabilities,
             residualOwnerLabels: [...residualLabels].sort(),
+            ownershipSplit: {
+                actual: {
+                    sharedAssetsVerifiedMinorUnits: sum((m) => m.ownershipSplit.actual.sharedAssetsVerifiedMinorUnits),
+                    sharedAssetsEstimatedMinorUnits: sum((m) => m.ownershipSplit.actual.sharedAssetsEstimatedMinorUnits),
+                },
+                beneficial: {
+                    sharedAssetsVerifiedMinorUnits: sum((m) => m.ownershipSplit.beneficial.sharedAssetsVerifiedMinorUnits),
+                    sharedAssetsEstimatedMinorUnits: sum((m) => m.ownershipSplit.beneficial.sharedAssetsEstimatedMinorUnits),
+                },
+            },
+            liabilitiesOwnershipBasisNotRecorded: {
+                verifiedMinorUnits: familyLiabilitiesVerified,
+                estimatedMinorUnits: familyLiabilitiesEstimated,
+            },
             illiquidUncertainty: hasIlliquid
                 ? {
                       lowMinorUnits: illiquidLow,
@@ -282,6 +346,7 @@ export function analyzeConsolidatedFamilyWealth(
             'Consolidated family net worth counts only members\' allocated shares of shared assets and liabilities; named residual (external co-owner) shares are disclosed separately and never counted.',
             'Inter-family balances are included in individual member net worth and excluded from consolidated family net worth, where they net to zero; the sum of individual net worths therefore equals consolidated net worth exactly.',
             'Verified totals exclude manual estimates. Illiquid values carry a disclosed uncertainty band; the recorded value is not adjusted by the band.',
+            'Ownership split: actual is legal title and beneficial is beneficial ownership; the two bases are reported separately and never merged. Shared liabilities carry no ownership basis and are disclosed un-split.',
             'This view covers shared assets/liabilities and inter-family balances only; combine with analyzeFamilyWealth for ledger holdings, cash and manual assets. No FX conversion is performed.',
         ],
     };

@@ -130,6 +130,8 @@ function render() {
         }
         const family = result.family;
         summary.append(el('p', `Family: verified ${formatInrPaise(family.netWorthVerifiedMinorUnits)}; including estimates ${formatInrPaise(family.netWorthIncludingEstimatesMinorUnits)}. Inter-family ${formatInrPaise(family.interFamilyExcludedMinorUnits)} excluded from consolidation (nets to zero). External co-owner shares disclosed, not counted: assets ${formatInrPaise(family.residualAssetsMinorUnits)}, liabilities ${formatInrPaise(family.residualLiabilitiesMinorUnits)}${family.residualOwnerLabels.length ? ` (${family.residualOwnerLabels.join(', ')})` : ''}.`));
+        const split = family.ownershipSplit;
+        summary.append(el('p', `Ownership split (assets, verified / including estimates): legal title (actual) ${formatInrPaise(split.actual.assetsVerifiedMinorUnits)} / ${formatInrPaise(split.actual.assetsVerifiedMinorUnits + split.actual.assetsEstimatedMinorUnits)}; beneficial ${formatInrPaise(split.beneficial.assetsVerifiedMinorUnits)} / ${formatInrPaise(split.beneficial.assetsVerifiedMinorUnits + split.beneficial.assetsEstimatedMinorUnits)}; basis not recorded ${formatInrPaise(split.unspecified.assetsVerifiedMinorUnits)} / ${formatInrPaise(split.unspecified.assetsVerifiedMinorUnits + split.unspecified.assetsEstimatedMinorUnits)}. Shared liabilities ${formatInrPaise(family.liabilitiesOwnershipBasisNotRecorded.verifiedMinorUnits)} verified carry no ownership basis and are not split.`));
         if (family.illiquidUncertainty) {
             summary.append(el('p', `Illiquid uncertainty (family share): ${formatInrPaise(family.illiquidUncertainty.lowMinorUnits)}–${formatInrPaise(family.illiquidUncertainty.highMinorUnits)} around recorded ${formatInrPaise(family.illiquidUncertainty.recordedMinorUnits)}.`));
         }
@@ -179,7 +181,7 @@ function onSubmit(event) {
                         id, description,
                         assetClass: $('#shared-ownership-asset-class').value.trim() || 'Other',
                         valueMinorUnits: amountPaise,
-                        ownershipBasis: $('#shared-ownership-ownership-basis')?.value ?? 'actual', valuationBasis,
+                        ownershipBasis: $('#shared-ownership-ownership-basis')?.value === 'beneficial' ? 'beneficial' : 'actual', valuationBasis,
                         valuationSource: evidence, asOf, recordedAt: new Date().toISOString(),
                         illiquid,
                         ...(illiquid || (low && high) ? {

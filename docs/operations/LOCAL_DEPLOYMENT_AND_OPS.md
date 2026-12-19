@@ -119,6 +119,11 @@ backups are found — wire that into your monitor of choice.
 4. Rollback = stop, restore the pre-upgrade backup/export into the
    previous build. There is no in-place downgrade migration; a newer
    schema is refused by older builds rather than partially read.
+   Prove that refusal + rollback path any time (temp dirs only):
+
+   ```sh
+   node scripts/ops/future-schema-rollback-drill.mjs --json
+   ```
 
 ## Corruption response
 

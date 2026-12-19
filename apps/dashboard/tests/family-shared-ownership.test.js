@@ -142,3 +142,34 @@ describe('consolidatedFamilyWealthRecords backup collection', () => {
             minimalV16({ consolidatedFamilyWealthRecords: bad }), 'INR')).toThrow(/consolidated family wealth/i);
     });
 });
+
+describe('beneficial-vs-legal-title split mirror (gap wave T)', () => {
+    it('separates actual, beneficial and unspecified assets', () => {
+        const withBeneficial = structuredClone(records);
+        withBeneficial.sharedAssets.push({
+            id: 'asset-beneficial', description: 'Shares held beneficially (synthetic)',
+            assetClass: 'Equity', valueMinorUnits: 20000000, ownershipBasis: 'beneficial',
+            valuationBasis: 'verified', valuationSource: 'demat statement (synthetic)',
+            asOf: '2026-12-01T00:00:00.000Z', recordedAt: '2026-12-01T00:00:00.000Z',
+            illiquid: false,
+            shares: [{ memberId: 'self', basisPoints: 2500 }, { memberId: 'spouse', basisPoints: 7500 }],
+        });
+        const result = consolidateFamilyNetWorth({
+            memberIds: ['self', 'spouse'],
+            manualHoldings: [{
+                id: 'manual-1', memberId: 'self', description: 'Gold (synthetic)',
+                valueMinorUnits: 10000000, valuationBasis: 'verified',
+            }],
+            records: withBeneficial,
+        });
+        const split = result.family.ownershipSplit;
+        // Home is estimated actual, family share 90% of 800,000,000.
+        expect(split.actual.assetsEstimatedMinorUnits).toBe(720000000);
+        expect(split.actual.assetsVerifiedMinorUnits).toBe(0);
+        expect(split.beneficial.assetsVerifiedMinorUnits).toBe(20000000);
+        // Manual gold carries no basis in this fixture: unspecified, not assumed actual.
+        expect(split.unspecified.assetsVerifiedMinorUnits).toBe(10000000);
+        expect(result.family.liabilitiesOwnershipBasisNotRecorded.verifiedMinorUnits)
+            .toBe(30000000);
+    });
+});
