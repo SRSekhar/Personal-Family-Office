@@ -66,6 +66,7 @@
                 <a class="nav-item" href="#historical-snapshots"><span class="nav-icon">↗</span> History</a>
                 <span class="nav-group" aria-hidden="true">Investments</span>
                 <a class="nav-item" href="#investment-portfolio-overview"><span class="nav-icon">▦</span> Portfolio overview</a>
+                <a class="nav-item" href="#consolidated-performance"><span class="nav-icon">↗</span> Consolidated performance</a>
                 <a class="nav-item" href="#asset-class-mutual-funds"><span class="nav-icon">◐</span> Mutual funds</a>
                 <a class="nav-item" href="#asset-class-indian-equities"><span class="nav-icon">▲</span> Indian equities</a>
                 <a class="nav-item" href="#asset-class-fixed-income-retirement"><span class="nav-icon">▣</span> Fixed income &amp; retirement</a>
@@ -926,6 +927,14 @@
                 <div id="investment-consolidated-summaries" class="investment-portfolio-summaries" aria-live="polite"></div>
                 <div id="investment-consolidated-accounts" aria-live="polite"></div>
                 <p class="form-note">Net gain combines realised and unrealised price gains, dividends and interest, less recorded fees and taxes. It is not XIRR or a tax calculation. Total return on open cost is net gain divided by open cost basis — a descriptive ratio, not a time-weighted return. XIRR is the annualised money-weighted return from explicit investor cash flows and a complete terminal value (reconciled cash plus valued holdings); when cash cannot be reconciled or a holding lacks a valuation, XIRR stays unavailable. Maximum drawdown is not computed for the real ledger: it needs a dated series of portfolio values, and the ledger records valuations only as manual observations; drawdown is available for paper portfolios, which replay dated valuations. Total portfolio value is holdings market value plus reconciled cash, shown only when both are known.</p>
+            </section>
+            <section class="panel" id="consolidated-performance" aria-labelledby="consolidated-performance-heading">
+                <div class="panel-header"><div><p class="eyebrow">CONSOLIDATED PERFORMANCE</p><h2 id="consolidated-performance-heading">Consolidated performance</h2></div><span class="panel-tag">Local data · integer paise</span></div>
+                <p class="form-note">Invested amount, current value, realised/unrealised gains, absolute return, XIRR and valuation quality from your recorded ledger only. Figures that cannot be computed are shown unavailable with the reason — never estimated. Time-weighted return needs historical valuation snapshots and stays unavailable until they are recorded.</p>
+                <label class="field-label" for="consolidated-performance-as-of">As-of date<input id="consolidated-performance-as-of" type="date"></label>
+                <button class="button button-secondary button-small" id="consolidated-performance-refresh" type="button">Refresh performance</button>
+                <p class="validation-message" id="consolidated-performance-error" role="alert" hidden></p>
+                <div id="consolidated-performance-results" aria-live="polite"></div>
             </section>
             <section class="panel" id="investment-ledger" aria-labelledby="investment-ledger-heading">
                 <div class="section-heading"><div><p class="eyebrow">PORTFOLIO MANAGEMENT</p><h2 id="investment-ledger-heading">Investment ledger</h2><p class="form-note">Track investment accounts, instruments, transactions and manually recorded valuations. Ledger entries are append-only; correct mistakes with an offsetting event.</p></div></div>

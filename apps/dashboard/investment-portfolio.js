@@ -77,17 +77,17 @@ function toDate(value, label) {
  * trade cash reconciles exactly, and differ by at most the
  * one-paisa reconciliation tolerance otherwise.
  */
-export function analyzeInvestmentPortfolio({ accounts, instruments, transactions, valuations, asOfDate, recordedAtCutoff = asOfDate, corporateActions = [], unappliedCorporateActions = [] }) {
-    if (![accounts, instruments, transactions, valuations].every(Array.isArray)) throw new TypeError('All investment ledger collections must be arrays.');
-    if (!Array.isArray(corporateActions)) throw new TypeError('Corporate actions must be an array.');
-    if (!Array.isArray(unappliedCorporateActions)) throw new TypeError('Unapplied corporate actions must be an array.');
-    if (!(asOfDate instanceof Date) || !Number.isFinite(asOfDate.getTime())) throw new RangeError('A valid portfolio as-of date is required.');
-    if (!(recordedAtCutoff instanceof Date) || !Number.isFinite(recordedAtCutoff.getTime())) throw new RangeError('A valid portfolio recorded-at cutoff is required.');
-
-    // Structural refs: the engine reads only identity, name and
-    // currency for accounts/instruments, so no entity fields are
-    // invented here. Transactions are constructed as model
-    // entities so their invariants are enforced by the model.
+/**
+ * Adapt plain dashboard ledger collections to the canonical
+ * analytics ledger-analysis input (Mission 10, workstream A:
+ * shared by the portfolio view and consolidated performance so
+ * both engines see identical entities). Structural refs: the
+ * engine reads only identity, name and currency for
+ * accounts/instruments, so no entity fields are invented here.
+ * Transactions are constructed as model entities so their
+ * invariants are enforced by the model.
+ */
+export function toLedgerAnalysisInput({ accounts, instruments, transactions, valuations, asOfDate, recordedAtCutoff = asOfDate, corporateActions = [], unappliedCorporateActions = [] }) {
     const accountEntities = accounts.map((account) => ({
         id: Identifier.create(account.id), currency: account.currency,
     }));
@@ -140,7 +140,7 @@ export function analyzeInvestmentPortfolio({ accounts, instruments, transactions
         ...(action.evidenceId === undefined ? {} : { evidenceId: action.evidenceId }),
     }));
 
-    const positions = analyzeInvestmentLedger({
+    return {
         accounts: accountEntities,
         instruments: instrumentEntities,
         transactions: transactionEntities,
@@ -149,6 +149,21 @@ export function analyzeInvestmentPortfolio({ accounts, instruments, transactions
         recordedAtCutoff,
         corporateActions: actions,
         unappliedCorporateActions,
+    };
+}
+
+export function analyzeInvestmentPortfolio({ accounts, instruments, transactions, valuations, asOfDate, recordedAtCutoff = asOfDate, corporateActions = [], unappliedCorporateActions = [] }) {
+    if (![accounts, instruments, transactions, valuations].every(Array.isArray)) throw new TypeError('All investment ledger collections must be arrays.');
+    if (!Array.isArray(corporateActions)) throw new TypeError('Corporate actions must be an array.');
+    if (!Array.isArray(unappliedCorporateActions)) throw new TypeError('Unapplied corporate actions must be an array.');
+    if (!(asOfDate instanceof Date) || !Number.isFinite(asOfDate.getTime())) throw new RangeError('A valid portfolio as-of date is required.');
+    if (!(recordedAtCutoff instanceof Date) || !Number.isFinite(recordedAtCutoff.getTime())) throw new RangeError('A valid portfolio recorded-at cutoff is required.');
+
+    const positions = analyzeInvestmentLedger({
+        ...toLedgerAnalysisInput({
+            accounts, instruments, transactions, valuations, asOfDate, recordedAtCutoff,
+            corporateActions, unappliedCorporateActions,
+        }),
     });
     const accountNameById = new Map(accounts.map((account) => [account.id, account.name]));
     return positions.map((position) => {

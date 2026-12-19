@@ -111,6 +111,19 @@ export type {
     PortfolioValuationEndpoints
 } from './PortfolioPerformance.js';
 
+export { analyzeConsolidatedPerformance } from './ConsolidatedPerformance.js';
+export type {
+    CashFlowBasis,
+    ConsolidatedPerformance,
+    ConsolidatedPerformanceInput,
+    ConsolidatedSnapshot,
+    ExternalCashFlow,
+    HistoricalValuationSnapshot,
+    PerformanceBreakdownRow,
+    ReturnFigure,
+    ValuationQuality
+} from './ConsolidatedPerformance.js';
+
 export { mapPortfolioPositions } from './PortfolioPositionMapper.js';
 export type {
     PortfolioPositionSelection,
