@@ -1,11 +1,13 @@
 import { validateLedgerCorrectionProposalLogData } from './ledger-correction-proposals.js';
 import { validateLedgerReconciliationFindingsLogData } from './ledger-reconciliation-findings-log.js';
+import { validateLedgerFindingEvidenceCollection } from './ledger-finding-evidence.js';
 
 export const LEDGER_CORRECTION_PROPOSALS_STORAGE_KEY = 'pfo-ledger-' + 'correction-proposals-v1';
 export const LEDGER_RECONCILIATION_FINDINGS_STORAGE_KEY = 'pfo-os.ledger-reconciliation-findings-log.v1';
 export const INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY = 'pfo-os.investment-ledger-import-outcomes.v1';
 export const INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY = 'pfo-os.investment-ledger-import-sessions.v1';
 export const LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE = 'pfo-os.ledger-reconciliation-runs.v1';
+export const LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE = 'pfo-os.ledger-finding-evidence.v1';
 
 const ROW_OUTCOMES = [
     'committed',
@@ -388,12 +390,19 @@ export function readLedgerWorkspaceCollections(storage) {
     const importSessions = rawSessions === null ? [] : validateImportSessionCollection(rawSessions);
     const rawRuns = parseStoredJson(storage, LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE, 'Ledger reconciliation runs');
     const reconciliationRuns = rawRuns === null ? [] : validateReconciliationRunCollection(rawRuns);
+    const rawEvidence = parseStoredJson(storage, LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE, 'Ledger finding evidence');
+    // Absence is preserved (unlike sessions/runs): the collection
+    // enters the payload only once the operator attaches evidence,
+    // so older payloads and the online-backup collection tripwire
+    // are unchanged until then.
+    const findingEvidence = rawEvidence === null ? undefined : validateLedgerFindingEvidenceCollection(rawEvidence);
     return {
         ledgerCorrectionProposals: correctionProposals,
         ledgerReconciliationFindings: reconciliationFindings,
         investmentLedgerImportOutcomes: importOutcomes,
         investmentLedgerImportSessions: importSessions,
         ledgerReconciliationRuns: reconciliationRuns,
+        ...(findingEvidence === undefined ? {} : { ledgerFindingEvidence: findingEvidence }),
     };
 }
 
@@ -435,12 +444,19 @@ export function validateLedgerWorkspaceCollections(backup) {
     const reconciliationRuns = backup.ledgerReconciliationRuns === undefined
         ? undefined
         : validateReconciliationRunCollection(backup.ledgerReconciliationRuns);
+    // Finding evidence attachments joined the v16 payload the same
+    // way (Mission 11 O): absent in older backups (preserved on
+    // restore), validated per record when present.
+    const findingEvidence = backup.ledgerFindingEvidence === undefined
+        ? undefined
+        : validateLedgerFindingEvidenceCollection(backup.ledgerFindingEvidence);
     return {
         ledgerCorrectionProposals: correctionProposals,
         ledgerReconciliationFindings: reconciliationFindings,
         investmentLedgerImportOutcomes: importOutcomes,
         ...(importSessions === undefined ? {} : { investmentLedgerImportSessions: importSessions }),
         ...(reconciliationRuns === undefined ? {} : { ledgerReconciliationRuns: reconciliationRuns }),
+        ...(findingEvidence === undefined ? {} : { ledgerFindingEvidence: findingEvidence }),
     };
 }
 
@@ -472,11 +488,16 @@ export function persistLedgerWorkspaceCollections(storage, backup) {
     if (reconciliationRuns !== undefined) {
         storage.setItem(LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE, JSON.stringify(reconciliationRuns));
     }
+    const findingEvidence = validated.ledgerFindingEvidence;
+    if (findingEvidence !== undefined) {
+        storage.setItem(LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE, JSON.stringify(findingEvidence));
+    }
     return {
         ledgerCorrectionProposals: correctionProposals,
         ledgerReconciliationFindings: reconciliationFindings,
         investmentLedgerImportOutcomes: importOutcomes,
         ...(importSessions === undefined ? {} : { investmentLedgerImportSessions: importSessions }),
         ...(reconciliationRuns === undefined ? {} : { ledgerReconciliationRuns: reconciliationRuns }),
+        ...(findingEvidence === undefined ? {} : { ledgerFindingEvidence: findingEvidence }),
     };
 }

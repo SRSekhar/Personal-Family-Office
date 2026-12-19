@@ -38,6 +38,7 @@
     <script type="module" src="./ledger-pending-review-workspace.js"></script>
     <script type="module" src="./investment-corporate-actions-workspace.js"></script>
     <script type="module" src="./ledger-reconciliation-history-workspace.js"></script>
+    <script type="module" src="./ledger-finding-evidence-workspace.js"></script>
     <script type="module" src="./investment-portfolio-snapshot-workspace.js"></script>
     <script type="module" src="./account-connections-workspace.js"></script>
     <script type="module" src="./account-linking-workspace.js"></script>
@@ -111,6 +112,7 @@
                 <a class="nav-item" href="#investment-corporate-actions"><span class="nav-icon">✂</span> Corporate actions</a>
                 <a class="nav-item" href="#investment-portfolio-snapshot"><span class="nav-icon">▦</span> Portfolio snapshot</a>
                 <a class="nav-item" href="#ledger-reconciliation-history"><span class="nav-icon">≣</span> Reconciliation history</a>
+                <a class="nav-item" href="#ledger-finding-evidence"><span class="nav-icon">▤</span> Finding evidence &amp; audit</a>
                 <a class="nav-item" href="#account-connections"><span class="nav-icon">⊕</span> Account connections</a>
                 <a class="nav-item" href="#account-linking"><span class="nav-icon">⇄</span> Account linking</a>
                 <a class="nav-item" href="#import-management"><span class="nav-icon">⇧</span> Import management</a>
@@ -1430,6 +1432,44 @@
                         <button class="button button-secondary button-small" id="ledger-reconciliation-findings-log-export-csv" type="button" disabled>Download findings log CSV</button>
                         <button class="button button-secondary button-small" id="ledger-reconciliation-findings-log-download-raw" type="button" disabled>Download stored text (as saved)</button></div>
                     <p class="form-note">Checks are produced outside this view — run a reconciliation check with the PFO reports package, append it to the log there, and paste the resulting log JSON above. Keep a backup of the log file: a stored log that fails validation cannot be repaired from this view.</p>
+                </section>
+                
+                <section class="ledger-finding-evidence" id="ledger-finding-evidence" aria-labelledby="ledger-finding-evidence-heading">
+                    <div class="section-heading"><div><p class="eyebrow">INVESTMENT LEDGER · STATEMENT EVIDENCE</p><h3 id="ledger-finding-evidence-heading">Finding evidence, discrepancies &amp; audit trail</h3>
+                        <p class="form-note">Attach statement-evidence metadata (document, page, row) to a reconciliation finding without changing the finding or the ledger. An amount discrepancy prepares both owner paths — correct the ledger to the statement, or accept the ledger amount with an explanation — and selects neither by default: planning fails closed until the owner explicitly chooses, and even then applying a correction stays with the correction-proposal review gate.</p></div></div>
+                    <div class="notice" id="ledger-finding-evidence-demo-note"><span class="notice-icon">✳</span><div><strong>Private workspace only</strong><p>Statement evidence is household financial history. Entry is available only in the local private workspace.</p></div></div>
+                    <p class="validation-message" id="ledger-finding-evidence-error" role="alert" hidden></p>
+                    <p class="form-note" id="ledger-finding-evidence-status" role="status" aria-live="polite"></p>
+                    <form id="ledger-finding-evidence-form" class="panel-card">
+                        <h4>Attach evidence to a finding</h4>
+                        <label class="field-label" for="ledger-finding-evidence-operator">Recorded by / owner name<input id="ledger-finding-evidence-operator" type="text" required placeholder="Your name, recorded on the attachment and any selection"></label>
+                        <label class="field-label" for="ledger-finding-evidence-attachment-id">Attachment id (optional)<input id="ledger-finding-evidence-attachment-id" type="text" placeholder="Generated when left blank"></label>
+                        <label class="field-label" for="ledger-finding-evidence-run-id">Reconciliation run id<input id="ledger-finding-evidence-run-id" type="text"></label>
+                        <label class="field-label" for="ledger-finding-evidence-check-id">Findings-log check id<input id="ledger-finding-evidence-check-id" type="text"></label>
+                        <label class="field-label" for="ledger-finding-evidence-statement-id">Statement evidence id<input id="ledger-finding-evidence-statement-id" type="text"></label>
+                        <label class="field-label" for="ledger-finding-evidence-source-row-id">Statement source row id<input id="ledger-finding-evidence-source-row-id" type="text"></label>
+                        <label class="field-label" for="ledger-finding-evidence-transaction-id">Ledger transaction id<input id="ledger-finding-evidence-transaction-id" type="text"></label>
+                        <label class="field-label" for="ledger-finding-evidence-finding-kind">Finding kind<input id="ledger-finding-evidence-finding-kind" type="text" placeholder="mismatch"></label>
+                        <label class="field-label" for="ledger-finding-evidence-source-name">Evidence source<input id="ledger-finding-evidence-source-name" type="text" required placeholder="Broker / bank / depository"></label>
+                        <label class="field-label" for="ledger-finding-evidence-statement-reference">Statement reference<input id="ledger-finding-evidence-statement-reference" type="text"></label>
+                        <label class="field-label" for="ledger-finding-evidence-document-label">Document label<input id="ledger-finding-evidence-document-label" type="text" required placeholder="December statement PDF"></label>
+                        <label class="field-label" for="ledger-finding-evidence-page">Page<input id="ledger-finding-evidence-page" type="number" min="1" step="1"></label>
+                        <label class="field-label" for="ledger-finding-evidence-row-label">Row label<input id="ledger-finding-evidence-row-label" type="text"></label>
+                        <label class="field-label" for="ledger-finding-evidence-expected-paise">Statement amount (integer paise, optional)<input id="ledger-finding-evidence-expected-paise" type="number" step="1"></label>
+                        <label class="field-label" for="ledger-finding-evidence-actual-paise">Ledger amount (integer paise, optional)<input id="ledger-finding-evidence-actual-paise" type="number" step="1"></label>
+                        <label class="field-label" for="ledger-finding-evidence-explanation">Owner explanation (required to accept the ledger amount)<input id="ledger-finding-evidence-explanation" type="text"></label>
+                        <label class="field-label" for="ledger-finding-evidence-note">Note<input id="ledger-finding-evidence-note" type="text"></label>
+                        <div class="button-row"><button class="button button-primary" type="submit">Attach evidence</button>
+                        <button class="button button-secondary button-small" id="ledger-finding-evidence-export-csv" type="button" disabled>Download evidence CSV</button></div>
+                    </form>
+                    <h4>Attached evidence</h4>
+                    <div class="table-wrap"><table><thead><tr><th>Attachment</th><th>Finding</th><th>Document</th><th>Discrepancy</th><th>Owner selection</th><th>Select / withdraw</th></tr></thead><tbody id="ledger-finding-evidence-rows"></tbody></table></div>
+                    <h4>Duplicate scan</h4>
+                    <p id="ledger-finding-evidence-duplicate-summary" class="form-note" aria-live="polite"></p>
+                    <div class="table-wrap"><table><thead><tr><th>Kind</th><th>Transactions</th><th>Why flagged</th></tr></thead><tbody id="ledger-finding-evidence-duplicate-rows"></tbody></table></div>
+                    <h4>Audit trail</h4>
+                    <p class="form-note">Import sessions, reconciliation runs and checks, correction proposals and evidence attachments in one chronological view. Derived on read from the append-only records; nothing here edits history.</p>
+                    <div class="table-wrap"><table><thead><tr><th>At</th><th>Source</th><th>Record</th><th>Action</th><th>Detail</th></tr></thead><tbody id="ledger-finding-evidence-audit-rows"></tbody></table></div>
                 </section>
                 <section class="ledger-correction-proposals" id="ledger-correction-proposals" aria-labelledby="ledger-correction-proposals-heading">
                     <div class="section-heading"><div><p class="eyebrow">INVESTMENT LEDGER · CORRECTIONS</p><h3 id="ledger-correction-proposals-heading">Correction proposals</h3>

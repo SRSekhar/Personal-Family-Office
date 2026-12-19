@@ -1,0 +1,291 @@
+import {
+    attachLedgerFindingEvidence,
+    buildLedgerAuditTrail,
+    detectLedgerDuplicateTransactions,
+    ledgerFindingEvidenceToCsv,
+    planLedgerAmountDiscrepancy,
+    selectLedgerDiscrepancyPath,
+    validateLedgerFindingEvidenceCollection,
+    withdrawLedgerDiscrepancySelection,
+    LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE,
+} from './ledger-finding-evidence.js';
+
+const $ = (selector) => document.querySelector(selector);
+const TRANSACTIONS_KEY = 'pfo-os.investment-transactions.v1';
+const RUNS_KEY = 'pfo-os.ledger-reconciliation-runs.v1';
+const SESSIONS_KEY = 'pfo-os.investment-ledger-import-sessions.v1';
+const PROPOSALS_KEY = 'pfo-ledger-correction-proposals-v1';
+const FINDINGS_KEY = 'pfo-os.ledger-reconciliation-findings-log.v1';
+
+function privateWorkspace() {
+    return $('#workspace-label')?.textContent.includes('PRIVATE') === true;
+}
+function readJson(key, fallback) {
+    try {
+        const raw = localStorage.getItem(key);
+        return raw === null ? fallback : JSON.parse(raw);
+    } catch {
+        return fallback;
+    }
+}
+function readCollection() {
+    const raw = localStorage.getItem(LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE);
+    if (raw === null) return [];
+    return validateLedgerFindingEvidenceCollection(JSON.parse(raw));
+}
+function persist(collection) {
+    localStorage.setItem(LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE, JSON.stringify(collection));
+    window.dispatchEvent(new Event('pfo:database-updated'));
+}
+function setError(message) {
+    const node = $('#ledger-finding-evidence-error');
+    node.hidden = message === '';
+    node.textContent = message;
+}
+function setStatus(message) {
+    $('#ledger-finding-evidence-status').textContent = message;
+}
+function cell(row, value) {
+    const node = document.createElement('td');
+    node.textContent = value === undefined || value === null || value === '' ? '—' : String(value);
+    row.append(node);
+    return node;
+}
+function download(filename, text, type) {
+    const url = URL.createObjectURL(new Blob([text], { type }));
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function renderAttachments(collection) {
+    const body = $('#ledger-finding-evidence-rows');
+    body.replaceChildren();
+    if (collection.length === 0) {
+        const row = document.createElement('tr');
+        const node = cell(row, 'No statement evidence has been attached to a finding yet.');
+        node.colSpan = 6;
+        body.append(row);
+        return;
+    }
+    for (const attachment of collection) {
+        const row = document.createElement('tr');
+        cell(row, attachment.attachmentId);
+        cell(row, attachment.findingRef.runId ?? attachment.findingRef.checkId ?? attachment.findingRef.statementId);
+        cell(row, attachment.evidence.documentLabel
+            + (attachment.evidence.page ? ' p.' + attachment.evidence.page : '')
+            + (attachment.evidence.rowLabel ? ' · ' + attachment.evidence.rowLabel : ''));
+        if (attachment.discrepancy === undefined) {
+            cell(row, 'No amount discrepancy');
+            cell(row, '—');
+        } else {
+            const plan = planLedgerAmountDiscrepancy(attachment);
+            cell(row, 'Statement ' + plan.expectedPaise + ' paise vs ledger '
+                + plan.actualPaise + ' paise (delta ' + plan.deltaPaise + ')');
+            cell(row, plan.status === 'owner-selection-required'
+                ? 'Owner selection required — no default path'
+                : 'Owner selected: ' + plan.ownerSelection + ' by ' + plan.selectedBy);
+        }
+        const actions = document.createElement('td');
+        if (attachment.discrepancy !== undefined) {
+            const select = document.createElement('select');
+            select.setAttribute('aria-label', 'Discrepancy path for ' + attachment.attachmentId);
+            const placeholder = document.createElement('option');
+            placeholder.value = '';
+            placeholder.textContent = 'Owner must choose…';
+            select.append(placeholder);
+            for (const [value, label] of [
+                ['correct-ledger-to-statement', 'Correct ledger to statement'],
+                ['accept-ledger-with-explanation', 'Accept ledger with explanation'],
+            ]) {
+                const option = document.createElement('option');
+                option.value = value;
+                option.textContent = label;
+                select.append(option);
+            }
+            const apply = document.createElement('button');
+            apply.type = 'button';
+            apply.className = 'button button-secondary button-small';
+            apply.textContent = attachment.discrepancy.ownerSelection === null ? 'Record selection' : 'Withdraw selection';
+            apply.addEventListener('click', () => {
+                try {
+                    setError('');
+                    const by = $('#ledger-finding-evidence-operator').value.trim();
+                    if (by === '') throw new Error('Enter the operator/owner name first; selections are attributed.');
+                    const now = new Date().toISOString();
+                    const next = attachment.discrepancy.ownerSelection === null
+                        ? selectLedgerDiscrepancyPath(
+                            readCollection(), attachment.attachmentId, select.value, by, now,
+                            $('#ledger-finding-evidence-explanation').value.trim() || undefined,
+                        )
+                        : withdrawLedgerDiscrepancySelection(readCollection(), attachment.attachmentId, by, now);
+                    persist(next);
+                    setStatus('Discrepancy selection updated for ' + attachment.attachmentId + '. Nothing was applied to the ledger.');
+                    render();
+                } catch (error) {
+                    setError(error instanceof Error ? error.message : String(error));
+                }
+            });
+            actions.append(select, apply);
+        }
+        row.append(actions);
+        body.append(row);
+    }
+}
+
+function renderDuplicates() {
+    const body = $('#ledger-finding-evidence-duplicate-rows');
+    body.replaceChildren();
+    let result;
+    try {
+        result = detectLedgerDuplicateTransactions(readJson(TRANSACTIONS_KEY, []));
+    } catch (error) {
+        const row = document.createElement('tr');
+        const node = cell(row, 'Duplicate scan unavailable: ' + (error instanceof Error ? error.message : String(error)));
+        node.colSpan = 3;
+        body.append(row);
+        return;
+    }
+    $('#ledger-finding-evidence-duplicate-summary').textContent =
+        'Scanned ' + result.scannedTransactions + ' ledger transactions: '
+        + result.counts.exactDuplicates + ' exact-duplicate group(s), '
+        + result.counts.referenceCollisions + ' reference collision(s), '
+        + result.counts.nearDuplicates + ' near-duplicate group(s). Detection only — nothing is deleted or merged.';
+    if (result.groups.length === 0) {
+        const row = document.createElement('tr');
+        const node = cell(row, 'No duplicate groups detected.');
+        node.colSpan = 3;
+        body.append(row);
+        return;
+    }
+    for (const group of result.groups) {
+        const row = document.createElement('tr');
+        cell(row, group.kind);
+        cell(row, group.transactionIds.join(', '));
+        cell(row, group.reason);
+        body.append(row);
+    }
+}
+
+function renderAuditTrail(collection) {
+    const body = $('#ledger-finding-evidence-audit-rows');
+    body.replaceChildren();
+    const trail = buildLedgerAuditTrail({
+        findingEvidence: collection,
+        reconciliationRuns: readJson(RUNS_KEY, []),
+        importSessions: readJson(SESSIONS_KEY, []),
+        correctionProposalLog: readJson(PROPOSALS_KEY, null),
+        findingsLog: readJson(FINDINGS_KEY, null),
+    });
+    if (trail.events.length === 0) {
+        const row = document.createElement('tr');
+        const node = cell(row, 'No audit events recorded yet.');
+        node.colSpan = 5;
+        body.append(row);
+        return;
+    }
+    for (const event of trail.events.slice(-200)) {
+        const row = document.createElement('tr');
+        cell(row, event.at);
+        cell(row, event.source);
+        cell(row, event.recordId);
+        cell(row, event.action);
+        cell(row, (event.by ? event.by + ' · ' : '') + event.detail);
+        body.append(row);
+    }
+}
+
+function render() {
+    const section = $('#ledger-finding-evidence');
+    if (!section) return;
+    const isPrivate = privateWorkspace();
+    $('#ledger-finding-evidence-demo-note').hidden = isPrivate;
+    $('#ledger-finding-evidence-form').hidden = !isPrivate;
+    if (!isPrivate) return;
+    try {
+        setError('');
+        const collection = readCollection();
+        renderAttachments(collection);
+        renderDuplicates();
+        renderAuditTrail(collection);
+        $('#ledger-finding-evidence-export-csv').disabled = collection.length === 0;
+    } catch (error) {
+        setError(error instanceof Error ? error.message : String(error));
+    }
+}
+
+function field(id) {
+    return document.getElementById(id).value.trim();
+}
+function optionalField(id) {
+    const value = field(id);
+    return value === '' ? undefined : value;
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    const form = $('#ledger-finding-evidence-form');
+    if (!form) return;
+    form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        try {
+            setError('');
+            if (!privateWorkspace()) throw new Error('Statement evidence entry is available only in the private workspace.');
+            const now = new Date().toISOString();
+            const expected = optionalField('ledger-finding-evidence-expected-paise');
+            const actual = optionalField('ledger-finding-evidence-actual-paise');
+            if ((expected === undefined) !== (actual === undefined)) {
+                throw new Error('Enter both statement and ledger paise, or neither.');
+            }
+            const page = optionalField('ledger-finding-evidence-page');
+            const next = attachLedgerFindingEvidence(readCollection(), {
+                attachmentId: field('ledger-finding-evidence-attachment-id')
+                    || 'EV-' + Date.now().toString(36).toUpperCase(),
+                createdAt: now,
+                findingRef: {
+                    runId: optionalField('ledger-finding-evidence-run-id'),
+                    checkId: optionalField('ledger-finding-evidence-check-id'),
+                    statementId: optionalField('ledger-finding-evidence-statement-id'),
+                    sourceRowId: optionalField('ledger-finding-evidence-source-row-id'),
+                    transactionId: optionalField('ledger-finding-evidence-transaction-id'),
+                    findingKind: optionalField('ledger-finding-evidence-finding-kind'),
+                },
+                evidence: {
+                    sourceName: field('ledger-finding-evidence-source-name'),
+                    statementReference: optionalField('ledger-finding-evidence-statement-reference'),
+                    documentLabel: field('ledger-finding-evidence-document-label'),
+                    page: page === undefined ? undefined : Number(page),
+                    rowLabel: optionalField('ledger-finding-evidence-row-label'),
+                    capturedAt: now,
+                    recordedBy: field('ledger-finding-evidence-operator'),
+                    note: optionalField('ledger-finding-evidence-note'),
+                },
+                ...(expected === undefined ? {} : {
+                    discrepancy: {
+                        expectedPaise: Number(expected),
+                        actualPaise: Number(actual),
+                        currency: 'INR',
+                    },
+                }),
+            });
+            persist(next);
+            setStatus('Evidence attached. The finding and ledger were not changed; any amount discrepancy still needs an explicit owner selection.');
+            form.reset();
+            render();
+        } catch (error) {
+            setError(error instanceof Error ? error.message : String(error));
+        }
+    });
+    $('#ledger-finding-evidence-export-csv').addEventListener('click', () => {
+        try {
+            download('ledger-finding-evidence.csv', ledgerFindingEvidenceToCsv(readCollection()), 'text/csv');
+        } catch (error) {
+            setError(error instanceof Error ? error.message : String(error));
+        }
+    });
+    window.addEventListener('pfo:workspace-updated', render);
+    render();
+});

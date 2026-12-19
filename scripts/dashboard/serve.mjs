@@ -919,7 +919,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                             // the recovery-required guard pauses saves
                             // when the browser is empty and the server
                             // is not.
-                            for (const key of ['ledgerImportTemplates', 'ledgerPendingReviewQueue', 'ledgerReconciliationHistory', 'investmentLedgerImportSessions', 'ledgerCorrectionProposals', 'ledgerReconciliationFindings', 'ledgerReconciliationRuns', 'familyMembers', 'familyInstitutions', 'familyAccounts', 'familyManualHoldings', 'familyLiabilities', 'accountLinks', 'investmentCorporateActions', 'investmentLedgerImportOutcomes']) {
+                            for (const key of ['ledgerImportTemplates', 'ledgerPendingReviewQueue', 'ledgerReconciliationHistory', 'investmentLedgerImportSessions', 'ledgerCorrectionProposals', 'ledgerReconciliationFindings', 'ledgerReconciliationRuns', 'ledgerFindingEvidence', 'familyMembers', 'familyInstitutions', 'familyAccounts', 'familyManualHoldings', 'familyLiabilities', 'accountLinks', 'investmentCorporateActions', 'investmentLedgerImportOutcomes']) {
                                 if ((body.payload[key] === undefined || (Array.isArray(body.payload[key]) && body.payload[key].length === 0))
                                     && Array.isArray(stored.payload[key]) && stored.payload[key].length > 0) {
                                     body.payload[key] = stored.payload[key];
