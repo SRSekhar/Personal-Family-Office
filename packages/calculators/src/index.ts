@@ -37,6 +37,25 @@ export type {
     RequiredFireContributionResult
 } from './RequiredFireContribution.js';
 
+export {
+    simulateFireLifecycle,
+    requiredMonthlyContributionForFire,
+    fireSensitivityTable,
+    compareFireSimulationScenarios,
+    simulateFireMonteCarlo,
+    validateFireSimulationInput,
+    FIRE_SIMULATION_DISCLAIMER
+} from './FireSimulator.js';
+export type {
+    FireEventKind,
+    FireSimulationEvent,
+    FireSimulationInput,
+    FireSimulationResult,
+    FireSimulationYearRow,
+    FireSensitivityRow,
+    FireMonteCarloResult
+} from './FireSimulator.js';
+
 export { calculateXirr } from './Xirr.js';
 export { analyzeInvestmentPerformanceMath } from './InvestmentPerformanceMath.js';
 export type { InvestmentPerformanceMathInput, InvestmentPerformanceMathResult } from './InvestmentPerformanceMath.js';

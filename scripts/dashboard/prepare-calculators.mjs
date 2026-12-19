@@ -23,6 +23,7 @@ const copies = [
         'FireReadiness.js',
         'FireScenarioComparison.js',
         'RequiredFireContribution.js',
+        'FireSimulator.js',
         'GoalProgress.js',
         'FinancialPlanning.js',
         'ProgressiveTaxMath.js',
