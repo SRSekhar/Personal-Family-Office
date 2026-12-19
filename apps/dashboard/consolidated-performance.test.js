@@ -36,4 +36,46 @@ describe('consolidatedPerformanceLines', () => {
         expect(lines['Time-weighted return']).toContain('needs snapshots');
         expect(lines['Valuation quality']).toContain('unavailable');
     });
+
+    it('renders mixed basis, funded-only cash and warnings', () => {
+        const lines = consolidatedPerformanceLines({
+            cashFlowBasis: 'mixed',
+            currency: 'INR',
+            investedPaise: 150000,
+            withdrawnPaise: 0,
+            netInvestedPaise: 150000,
+            currentValuePaise: 160000,
+            valuedCurrentValuePaise: 160000,
+            unvaluedOpenPositionCount: 0,
+            cashBalancePaise: 5000,
+            realizedGainPaise: 0,
+            unrealizedGainPaise: 10000,
+            dividendIncomePaise: 5000,
+            interestIncomePaise: 0,
+            feesPaise: 0,
+            taxesPaise: 0,
+            absoluteReturn: { value: 0.0667, unavailableReason: null },
+            xirr: { value: 0.0667, unavailableReason: null },
+            timeWeightedReturn: { value: null, unavailableReason: 'needs snapshots' },
+            valuationQuality: 'actual',
+            staleAfterDays: 30,
+            contributionCadence: {
+                contributionCount: 2,
+                distinctContributionMonths: 1,
+                averageMonthlyContributionPaise: 150000,
+            },
+            warnings: [
+                { kind: 'unfunded-account', message: 'No funding records for account b.' },
+                { kind: 'possible-dividend-double-count', message: 'Possible dividend double count.' },
+            ],
+        });
+        const byLabel = Object.fromEntries(lines);
+        expect(byLabel['Cash-flow basis']).toContain('Mixed per account');
+        expect(byLabel['Ledger cash']).toContain('funded accounts only');
+        expect(lines.filter(([label]) => label === 'Warning').map(([, value]) => value))
+            .toEqual([
+                'No funding records for account b.',
+                'Possible dividend double count.',
+            ]);
+    });
 });

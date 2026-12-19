@@ -68,6 +68,49 @@ describe('summarizePortfolioRisk', () => {
         expect(() => summarizePortfolioRisk({ holdings: [{ ...holdings[6] as PortfolioRiskHolding, valueMinorUnits: 5 }] })).toThrow(/unavailable/);
     });
 
+    it('same-name instruments stay distinct exposures keyed by instrumentId (HHI not merged)', () => {
+        const r = summarizePortfolioRisk({
+            holdings: [
+                { instrumentId: 'fund-1', label: 'Index Fund', kind: 'fund', valueMinorUnits: 500_000, valuationStatus: 'verified' },
+                { instrumentId: 'fund-2', label: 'Index Fund', kind: 'fund', valueMinorUnits: 500_000, valuationStatus: 'verified' },
+            ],
+        });
+        expect(r.instrumentExposure).toEqual([
+            { key: 'fund-1', label: 'Index Fund', valueMinorUnits: 500_000, share: 0.5 },
+            { key: 'fund-2', label: 'Index Fund', valueMinorUnits: 500_000, share: 0.5 },
+        ]);
+        // Two 50% positions: HHI 0.5, not one merged 100% position (1).
+        expect(r.concentrationIndex).toBeCloseTo(0.5);
+        expect(r.effectiveInstrumentCount).toBeCloseTo(2);
+        // Each fund breaches the 25% guardrail under its own id.
+        expect(r.warnings.filter((w) => w.code === 'single-fund').map((w) => w.subject))
+            .toEqual(['fund-1', 'fund-2']);
+    });
+
+    it('liquidity not recorded is unavailable, never a ₹0 emergency warning', () => {
+        const r = summarizePortfolioRisk({
+            holdings: [
+                { instrumentId: 'stk-a', label: 'Stock A', kind: 'stock', bucket: 'equity', valueMinorUnits: 500_000, valuationStatus: 'verified' },
+            ],
+            liquidityRecorded: false,
+            monthlyExpensesMinorUnits: 25_000,
+        });
+        expect(r.liquidMinorUnits).toBeNull();
+        expect(r.emergencyCoverMonths).toBeNull();
+        expect(r.emergencyCoverUnavailableReason).toMatch(/not recorded/);
+        expect(r.warnings.map((w) => w.code)).not.toContain('emergency-fund');
+        // A recorded zero still warns: complete holdings, no liquid holding.
+        const recordedZero = summarizePortfolioRisk({
+            holdings: [
+                { instrumentId: 'stk-a', label: 'Stock A', kind: 'stock', bucket: 'equity', valueMinorUnits: 500_000, valuationStatus: 'verified' },
+            ],
+            monthlyExpensesMinorUnits: 25_000,
+        });
+        expect(recordedZero.liquidMinorUnits).toBe(0);
+        expect(recordedZero.emergencyCoverMonths).toBe(0);
+        expect(recordedZero.warnings.map((w) => w.code)).toContain('emergency-fund');
+    });
+
     it('empty portfolio yields explicit zeros, no manufactured metrics', () => {
         const r = summarizePortfolioRisk({ holdings: [] });
         expect(r.valuedTotalMinorUnits).toBe(0);

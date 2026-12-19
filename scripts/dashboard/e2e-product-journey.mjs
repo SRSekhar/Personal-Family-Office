@@ -1322,7 +1322,14 @@ try {
     assert.match(await page.locator('#intelligence-summary').innerText(), /of 8 views ready/);
     assert.match(await page.locator('#intelligence-card-performance').innerText(), /Unavailable/);
     assert.match(await page.locator('#intelligence-card-performance').innerText(), /not connected yet/);
-    await page.evaluate(() => {
+    // Relative as-of (today, in the browser): a hard-coded date
+    // crosses the shell's 45-day staleness threshold and the basis
+    // label flips to Stale, failing this step deterministically.
+    const intelligenceAsOf = await page.evaluate(() => {
+        const now = new Date();
+        const asOf = now.getFullYear() + '-'
+            + String(now.getMonth() + 1).padStart(2, '0') + '-'
+            + String(now.getDate()).padStart(2, '0');
         globalThis.dispatchEvent(new globalThis.CustomEvent('pfo:intelligence-provider', {
             detail: {
                 slotId: 'performance',
@@ -1330,23 +1337,34 @@ try {
                     state: 'ready',
                     value: { kind: 'percent', amount: 0.123 },
                     basis: 'derived',
-                    asOf: '2026-12-19',
+                    asOf,
                     warnings: ['Synthetic journey warning.'],
                 },
             },
         }));
+        return asOf;
     });
     await page.waitForFunction(
         () => globalThis.document.querySelector('#intelligence-card-performance .intelligence-value')?.textContent === '12.3%',
     );
     const performanceCard = await page.locator('#intelligence-card-performance').innerText();
     assert.match(performanceCard, /Calculated from your records/);
-    assert.match(performanceCard, /As of 2026-12-19/);
+    assert.match(performanceCard, new RegExp('As of ' + intelligenceAsOf));
     assert.match(performanceCard, /Warning: Synthetic journey warning\./);
     assert.equal(
         await page.locator('#intelligence-card-performance .intelligence-drilldown').getAttribute('href'),
         '#investment-performance',
     );
+    // Provider figures are invalidated on workspace switch / ledger
+    // edit: after pfo:workspace-updated the synthetic figure must
+    // be gone, not persist into another workspace.
+    await page.evaluate(() => {
+        globalThis.dispatchEvent(new globalThis.Event('pfo:workspace-updated'));
+    });
+    await page.waitForFunction(
+        () => globalThis.document.querySelector('#intelligence-card-performance .intelligence-value')?.textContent === 'Unavailable',
+    );
+    assert.doesNotMatch(await page.locator('#intelligence-card-performance').innerText(), /12\.3%/);
     assertNoPageErrors(pageErrors, 'financial intelligence shell');
 
     // 6. FIRE planner from typed assumptions.

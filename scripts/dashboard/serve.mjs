@@ -79,10 +79,17 @@ const dashboardRoot = realpathSync(new URL('../../apps/dashboard/', import.meta.
 // committed: a preview server started before `pnpm build` and the
 // preparation step serves 404 for exactly these paths. The server names the
 // missing files on startup and in the 404 body instead of failing silently.
+// Every file `prepare-calculators.mjs` generates must be listed
+// here (a serve.test.mjs completeness pin cross-checks the two):
+// an unlisted module 404s silently, and a statically imported one
+// (ConsolidatedPerformance, via consolidated-performance.js) used
+// to take the whole app.js module graph down with it.
 export const EXPECTED_RUNTIME_MODULES = {
-    'calculators-runtime': ['CompoundGrowth.js', 'Cagr.js', 'FireReadiness.js', 'FireScenarioComparison.js', 'RequiredFireContribution.js', 'GoalProgress.js', 'ProgressiveTaxMath.js', 'LoanAmortizationMath.js', 'Xirr.js', 'InvestmentPerformanceMath.js', 'InvestmentDrawdownMath.js'],
-    'analytics-runtime': ['RiskAnalysis.js', 'DiversificationAnalysis.js', 'FinancialRatios.js', 'PortfolioRiskSummary.js'],
-    'reports-runtime': ['FireScenarioReport.js']
+    'calculators-runtime': ['CompoundGrowth.js', 'Cagr.js', 'FireReadiness.js', 'FireScenarioComparison.js', 'RequiredFireContribution.js', 'FireSimulator.js', 'GoalProgress.js', 'FinancialPlanning.js', 'ProgressiveTaxMath.js', 'LoanAmortizationMath.js', 'Xirr.js', 'InvestmentPerformanceMath.js', 'InvestmentDrawdownMath.js'],
+    'analytics-runtime': ['RiskAnalysis.js', 'DiversificationAnalysis.js', 'FinancialRatios.js', 'PortfolioRiskSummary.js', 'PortfolioSnapshot.js', 'FamilyWealthAnalysis.js', 'InvestmentPerformanceAnalysis.js', 'InvestmentLedgerAnalysis.js', 'ConsolidatedPerformance.js', 'TaxLotAnalysis.js'],
+    'reports-runtime': ['FireScenarioReport.js', 'PortfolioSnapshotReport.js', 'FinancialPlanningReport.js'],
+    'models-runtime': ['index.js', 'common/Currency.js', 'common/Money.js', 'common/NamedEntity.js', 'family-wealth/InvestmentTaxonomy.js', 'family-wealth/FamilyMember.js', 'family-wealth/FamilyInstitution.js', 'family-wealth/FamilyAccount.js', 'family-wealth/ManualAssetHolding.js', 'family-wealth/OwnershipBasis.js', 'investments/InvestmentType.js', 'investments/InvestmentTransactionType.js', 'investments/InvestmentAccountType.js', 'investments/InvestmentTransaction.js', 'investments/CorporateActionCollection.js'],
+    'core-runtime': ['index.js', 'domain/ValueObject.js', 'domain/Entity.js', 'domain/Identifier.js', 'guard/Guard.js', 'result/Result.js', 'errors/DomainError.js']
 };
 
 export function findMissingRuntimeModules(rootDirectory = dashboardRoot) {

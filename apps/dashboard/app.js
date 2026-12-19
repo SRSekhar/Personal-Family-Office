@@ -47,7 +47,6 @@ import { createImportEvent, IMPORT_HISTORY_KEY, readImportHistory, recordImportE
 import { initializeTaxEstimator } from './tax-estimator.js';
 import { initializeLoanAmortizationCalculator } from './loan-amortization.js';
 import { initializeInvestmentPerformanceCalculator } from './investment-performance.js';
-import { initializeConsolidatedPerformance } from './consolidated-performance.js';
 import { initializeGrowthProjectionCalculator } from './growth-projection.js';
 import { initializeCagrCalculator } from './cagr.js';
 import { initializeReturnRiskCalculator } from './return-risk.js';
@@ -3855,7 +3854,20 @@ initializeCashFlowTracker();
 initializeTaxEstimator();
 initializeLoanAmortizationCalculator();
 initializeInvestmentPerformanceCalculator();
-initializeConsolidatedPerformance();
+// Consolidated performance is loaded dynamically, not statically:
+// it imports the generated analytics-runtime/ConsolidatedPerformance.js,
+// and a missing generated module (server started before
+// prepare-calculators) must degrade this one panel to an explicit
+// unavailable note instead of failing the whole app.js module graph.
+import('./consolidated-performance.js')
+    .then(({ initializeConsolidatedPerformance }) => initializeConsolidatedPerformance())
+    .catch(() => {
+        const error = $('#consolidated-performance-error');
+        if (error) {
+            error.hidden = false;
+            error.textContent = 'Consolidated performance is unavailable: its generated runtime module could not be loaded. Run node scripts/dashboard/prepare-calculators.mjs and reload.';
+        }
+    });
 initializeInvestmentWorkspace();
 initializeGrowthProjectionCalculator();
 initializeCagrCalculator();

@@ -133,6 +133,22 @@ export interface PossibleDividendDoubleCount {
 }
 
 /**
+ * One dividend credited to a position by a corporate action
+ * (Mission 10 A fix): the cash the action paid into the account,
+ * exposed so performance consolidation can put it into funded
+ * cash or transaction-basis receipts exactly once instead of
+ * counting it only as income. `amountPaise` is the whole-paise
+ * credit actually applied to this position.
+ */
+export interface CorporateActionDividendCredit {
+    readonly eventId?: string;
+    readonly evidenceId?: string;
+    /** ISO effective date of the dividend corporate action. */
+    readonly date: string;
+    readonly amountPaise: number;
+}
+
+/**
  * Ledger-dividend dates that plausibly belong to a dividend
  * corporate action: the action's `effectiveAt` is typically the
  * ex-date while the ledger transaction records the payment/credit
@@ -217,6 +233,8 @@ export interface InvestmentLedgerPosition {
     readonly unappliedCorporateActions: readonly UnappliedCorporateAction[];
     /** Dividend credits that may duplicate a ledger Dividend transaction. */
     readonly possibleDividendDoubleCounts: readonly PossibleDividendDoubleCount[];
+    /** Dividend cash credited by corporate actions, in timeline order. */
+    readonly corporateActionDividendCredits: readonly CorporateActionDividendCredit[];
 }
 
 interface CostLot {
@@ -861,7 +879,13 @@ function toPositionResult(
         valuationSource: valuation?.sourceName ?? null,
         valuationSourceType: valuation?.sourceType ?? null,
         unappliedCorporateActions,
-        possibleDividendDoubleCounts: possibleDividendDoubleCounts(position)
+        possibleDividendDoubleCounts: possibleDividendDoubleCounts(position),
+        corporateActionDividendCredits: position.dividendCredits.map((credit) => ({
+            ...(credit.eventId === '' ? {} : { eventId: credit.eventId }),
+            ...(credit.evidenceId === undefined ? {} : { evidenceId: credit.evidenceId }),
+            date: new Date(credit.dateMs).toISOString(),
+            amountPaise: credit.creditPaise,
+        }))
     };
 }
 

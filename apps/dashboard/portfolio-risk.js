@@ -5,7 +5,9 @@ import { summarizePortfolioRisk } from './analytics-runtime/PortfolioRiskSummary
  * canonical portfolio risk summary. Sector and market-cap band are not
  * recorded on ledger instruments, so they stay unclassified here and
  * the summary reports that explicitly instead of inferring them.
- * Fund/ETF asset class is likewise not inferred.
+ * Fund/ETF asset class is likewise not inferred. Cash accounts are
+ * not among open positions, so liquidity/emergency cover render as
+ * unavailable rather than a structural ₹0.
  */
 const BUCKET_BY_TYPE = {
     Equity: 'equity',
@@ -51,7 +53,9 @@ export function renderPortfolioRiskHtml(summary, currency = 'INR') {
     if (summary.holdingCount === 0) return '<p class="form-note">No open positions. Record transactions and valuations to see risk and concentration.</p>';
     const warnFor = (subject) => summary.warnings.filter((w) => w.subject === subject)
         .map((w) => ' <span class="investment-reconciliation-warning">⚠ ' + escape(w.explanation) + '</span>').join('');
-    const rows = (list) => list.map((r) => '<tr><td>' + escape(r.key) + warnFor(r.key) + '</td><td class="align-right">' + money(r.valueMinorUnits, currency) + '</td><td class="align-right">' + pct(r.share) + '</td></tr>').join('');
+    // Instrument rows are keyed by instrumentId (same-name funds stay
+    // distinct) and display their label; warnings attach by key.
+    const rows = (list) => list.map((r) => '<tr><td>' + escape(r.label ?? r.key) + warnFor(r.key) + '</td><td class="align-right">' + money(r.valueMinorUnits, currency) + '</td><td class="align-right">' + pct(r.share) + '</td></tr>').join('');
     const parts = [];
     parts.push('<p class="form-note">Valued total ' + money(summary.valuedTotalMinorUnits, currency)
         + ' · stale ' + pct(summary.staleShare) + ' · estimated ' + pct(summary.estimatedShare)
@@ -65,8 +69,10 @@ export function renderPortfolioRiskHtml(summary, currency = 'INR') {
     parts.push(summary.capExposure.length
         ? '<h4>Market-cap exposure (equity)</h4><div class="table-wrap"><table><thead><tr><th>Cap band</th><th>Value</th><th>Share of classified</th></tr></thead><tbody>' + rows(summary.capExposure) + '</tbody></table></div>'
         : '<p class="form-note">Market-cap exposure unavailable: no cap-band classification is recorded for equity holdings. Small/micro-cap warnings need that classification.</p>');
-    parts.push('<p class="form-note">Liquidity: ' + money(summary.liquidMinorUnits, currency) + ' liquid'
-        + (summary.emergencyCoverMonths === null ? ' · emergency cover unavailable — ' + escape(summary.emergencyCoverUnavailableReason) : ' · covers ' + summary.emergencyCoverMonths.toFixed(1) + ' months of expenses') + warnFor('liquid cover') + '</p>');
+    parts.push(summary.liquidMinorUnits === null
+        ? '<p class="form-note">Liquidity unavailable — cash/liquid balances are not recorded among open positions, so no liquid total or emergency cover is shown (not zero).</p>'
+        : '<p class="form-note">Liquidity: ' + money(summary.liquidMinorUnits, currency) + ' liquid'
+            + (summary.emergencyCoverMonths === null ? ' · emergency cover unavailable — ' + escape(summary.emergencyCoverUnavailableReason) : ' · covers ' + summary.emergencyCoverMonths.toFixed(1) + ' months of expenses') + warnFor('liquid cover') + '</p>');
     parts.push(summary.maximumDrawdown === null
         ? '<p class="form-note">Drawdown/volatility unavailable — ' + escape(summary.historyUnavailableReason ?? '') + '</p>'
         : '<p class="form-note">Historical maximum drawdown ' + pct(summary.maximumDrawdown) + ' · annualized volatility ' + (summary.annualizedVolatility === null ? 'unavailable' : pct(summary.annualizedVolatility)) + ' (supplied history only, not a forecast)</p>');
@@ -77,5 +83,8 @@ export function renderPortfolioRiskHtml(summary, currency = 'INR') {
 }
 
 export function analyzePortfolioRisk(positions, instruments, asOfDate, options = {}) {
-    return summarizePortfolioRisk({ holdings: riskHoldingsFromPositions(positions, instruments, asOfDate), ...options });
+    // Positions carry no cash accounts, so liquidity is not recorded
+    // here: unavailable, never a structural ₹0 emergency warning. A
+    // caller that supplies recorded cash may override explicitly.
+    return summarizePortfolioRisk({ holdings: riskHoldingsFromPositions(positions, instruments, asOfDate), liquidityRecorded: false, ...options });
 }

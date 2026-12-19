@@ -16,9 +16,16 @@
  *   }));
  * or import { registerIntelligenceProvider } from this module.
  * Slot ids and the provider shape are documented in
- * financial-intelligence.js. Re-rendering follows the dashboard
- * convention: listen for `pfo:workspace-updated`, render once,
- * never dispatch-then-render (double-render pin).
+ * financial-intelligence.js. Provider figures are invalidated on
+ * every `pfo:workspace-updated` (workspace switch or ledger edit):
+ * a figure calculated from private records must never persist
+ * into the sample workspace or survive the edit that changed its
+ * inputs. Providers must therefore re-register after each
+ * workspace update (deferring past the dispatch, e.g. a microtask,
+ * so the invalidation cannot wipe the fresh figure); until they
+ * do, the card shows the honest unavailable state. Rendering
+ * follows the dashboard convention: render once per update, never
+ * dispatch-then-render (double-render pin).
  *
  * Rendering uses DOM APIs and textContent only — no innerHTML —
  * so provider text can never become markup.
@@ -121,6 +128,9 @@ window.addEventListener('pfo:intelligence-provider', (event) => {
         render();
     }
 });
-window.addEventListener('pfo:workspace-updated', render);
+window.addEventListener('pfo:workspace-updated', () => {
+    providers.clear();
+    render();
+});
 document.addEventListener('DOMContentLoaded', render);
 render();

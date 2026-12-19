@@ -11,6 +11,7 @@
 export {};
 export { analyzeInvestmentLedger, partitionStoredCorporateActionsForAnalysis, storedCorporateActionToLedgerAction } from './InvestmentLedgerAnalysis.js';
 export type {
+    CorporateActionDividendCredit,
     InvestmentCorporateAction,
     InvestmentLedgerAnalysisInput,
     InvestmentLedgerPosition,
@@ -131,6 +132,7 @@ export type {
     CashFlowBasis,
     ConsolidatedPerformance,
     ConsolidatedPerformanceInput,
+    ConsolidatedPerformanceWarning,
     ConsolidatedSnapshot,
     ExternalCashFlow,
     HistoricalValuationSnapshot,

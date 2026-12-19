@@ -35,6 +35,35 @@ describe('portfolio risk dashboard mapping', () => {
         expect(html).toContain('Drawdown/volatility unavailable');
     });
 
+    it('positions carry no cash: liquidity unavailable, no false ₹0 emergency warning', () => {
+        const summary = analyzePortfolioRisk(positions, instruments, asOf, { monthlyExpensesMinorUnits: 25_000 });
+        expect(summary.liquidMinorUnits).toBeNull();
+        expect(summary.emergencyCoverMonths).toBeNull();
+        expect(summary.warnings.map((w) => w.code)).not.toContain('emergency-fund');
+        const html = renderPortfolioRiskHtml(summary, 'INR');
+        expect(html).toContain('Liquidity unavailable');
+        expect(html).not.toContain('below the 3-month guardrail');
+        expect(html).not.toContain('covers 0.0 months');
+    });
+
+    it('same-name instruments render as distinct rows with their own warnings', () => {
+        const sameNameInstruments = [
+            { id: 'f1', name: 'Index Fund', type: 'MutualFund', currency: 'INR' },
+            { id: 'f2', name: 'Index Fund', type: 'MutualFund', currency: 'INR' },
+        ];
+        const sameNamePositions = [
+            { instrumentId: 'f1', instrumentName: 'Index Fund', quantity: 10, marketValue: 9000, valuationAsOf: '2026-12-18', valuationSourceType: 'provider' },
+            { instrumentId: 'f2', instrumentName: 'Index Fund', quantity: 10, marketValue: 1000, valuationAsOf: '2026-12-18', valuationSourceType: 'provider' },
+        ];
+        const summary = analyzePortfolioRisk(sameNamePositions, sameNameInstruments, asOf);
+        expect(summary.instrumentExposure.map((r) => [r.key, r.label, r.share]))
+            .toEqual([['f1', 'Index Fund', 0.9], ['f2', 'Index Fund', 0.1]]);
+        expect(summary.concentrationIndex).toBeCloseTo(0.82); // 0.9² + 0.1², not merged 1
+        const html = renderPortfolioRiskHtml(summary, 'INR');
+        expect(html.match(/Index Fund/g)).toHaveLength(4); // two rows + warning inline and in list
+        expect(html).toContain('single-fund guardrail');
+    });
+
     it('empty state is explicit', () => {
         const summary = analyzePortfolioRisk([], instruments, asOf);
         expect(renderPortfolioRiskHtml(summary)).toContain('No open positions');
