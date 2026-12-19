@@ -61,6 +61,7 @@ export * from './family-wealth/FamilyInstitution.js';
 export * from './family-wealth/FamilyAccount.js';
 export * from './family-wealth/AccountLink.js';
 export * from './family-wealth/ManualAssetHolding.js';
+export * from './family-wealth/SharedOwnership.js';
 export * from './family-wealth/AccountOrderPolicy.js';
 export * from './family-wealth/FamilyWealthStore.js';
 export * from './family-wealth/InvestmentTaxonomy.js';

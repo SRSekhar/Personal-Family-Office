@@ -82,6 +82,18 @@ export type {
     FamilyWealthPriorSnapshot,
     FamilyWealthSectorConcentration,
 } from './FamilyWealthAnalysis.js';
+export {
+    analyzeConsolidatedFamilyWealth,
+    summarizeLoanRepayment,
+    CONSOLIDATED_FAMILY_WEALTH_VERSION,
+} from './ConsolidatedFamilyWealthAnalysis.js';
+export type {
+    ConsolidatedFamilyResult,
+    ConsolidatedFamilyWealthAnalysis,
+    ConsolidatedMemberResult,
+    LoanRepaymentSummary,
+} from './ConsolidatedFamilyWealthAnalysis.js';
+
 export { compareToBenchmark } from './BenchmarkComparison.js';
 export type { BenchmarkComparison, BenchmarkComparisonInput } from './BenchmarkComparison.js';
 
