@@ -1035,3 +1035,22 @@ describe('dashboard FIFO delegation contract (Mission 9, sequence 6/7)', () => {
         expect(preparation).toContain('InvestmentTransaction.js');
     });
 });
+
+describe('financial intelligence shell contract (Mission 10, J)', () => {
+    it('wires nav, section and workspace script, rendering without innerHTML', async () => {
+        const html = await readDashboardFile('index.html');
+        expect(html).toContain('href="#financial-intelligence"');
+        expect(html).toContain('id="financial-intelligence"');
+        expect(html).toContain('id="intelligence-cards"');
+        expect(html).toContain('src="./financial-intelligence-workspace.js"');
+        const workspace = await readDashboardFile('financial-intelligence-workspace.js');
+        // Provider text must never become markup.
+        expect(workspace).not.toMatch(/\.innerHTML\s*=/);
+        expect(workspace).toContain("window.addEventListener('pfo:intelligence-provider'");
+        expect(workspace).toContain("window.addEventListener('pfo:workspace-updated', render)");
+        const helpers = await readDashboardFile('financial-intelligence.js');
+        // The shell calculates nothing: no analytics imports.
+        expect(helpers).not.toContain('analytics-runtime');
+        expect(helpers).not.toMatch(/from '@pfo\//);
+    });
+});
