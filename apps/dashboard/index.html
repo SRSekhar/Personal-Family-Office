@@ -44,6 +44,7 @@
     <script type="module" src="./family-setup.js"></script>
     <script type="module" src="./asset-class-views.js"></script>
     <script type="module" src="./audit-backup.js"></script>
+    <script type="module" src="./fire-simulator-workspace.js"></script>
 </head>
 <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -78,6 +79,7 @@
                 <a class="nav-item" href="#investment-performance"><span class="nav-icon">↗</span> Investment returns</a>
                 <span class="nav-group" aria-hidden="true">Planning</span>
                 <a class="nav-item" href="#fire-planner"><span class="nav-icon">◎</span> FIRE planner</a>
+                <a class="nav-item" href="#fire-simulator"><span class="nav-icon">◎</span> FIRE simulator</a>
                 <a class="nav-item" href="#goal-tracker"><span class="nav-icon">◷</span> Goal tracker</a>
                 <a class="nav-item" href="#cash-flow"><span class="nav-icon">₹</span> Cash flow</a>
                 <a class="nav-item" href="#loan-calculator"><span class="nav-icon">↘</span> Loan calculator</a>
@@ -301,6 +303,43 @@
 <p id="fire-compare-validation" class="fire-validation" role="alert" hidden></p>
 <div id="fire-compare-results" class="fire-compare-results" aria-live="polite" hidden><div class="table-scroll"><table><caption>Scenario results in the same order as entered</caption><thead><tr><th scope="col">Scenario and assumptions</th><th scope="col">Projected portfolio</th><th scope="col">Target corpus</th><th scope="col">Surplus / shortfall</th><th scope="col">Status</th></tr></thead><tbody id="fire-compare-body"></tbody></table></div><p class="fire-comparison-note">Scenarios are not ranked or recommended. Results are deterministic illustrations, not forecasts or guarantees.</p><div class="fire-actions"><button class="button button-secondary" id="fire-download-comparison-report" type="button">Download comparison report</button></div></div>
 </section>
+            </section>
+            <section class="panel fire-simulator-panel" id="fire-simulator" aria-labelledby="fire-simulator-heading">
+                <div class="panel-header"><div><p class="eyebrow">LIFECYCLE SIMULATION</p><h2 id="fire-simulator-heading">FIRE simulator</h2></div><span class="panel-tag">Simulation · INR · not a guarantee</span></div>
+                <p class="fire-planner-intro">Month-by-month accumulation and withdrawal simulation. Every assumption is yours: return, inflation, withdrawal rate and volatility start empty and must be chosen explicitly — nothing is silently assumed. Inputs are not saved.</p>
+                <form id="firesim-form">
+                  <div class="fire-input-grid">
+                    <label class="field-label" for="firesim-age">Current age<input id="firesim-age" type="number" min="0" max="120" step="1" required></label>
+                    <label class="field-label" for="firesim-investable">Investable assets (₹)<input id="firesim-investable" type="number" min="0" step="any" required value="0"></label>
+                    <label class="field-label" for="firesim-illiquid">Illiquid assets (₹)<input id="firesim-illiquid" type="number" min="0" step="any" required value="0"></label>
+                    <label class="field-label" for="firesim-liabilities">Liabilities (₹)<input id="firesim-liabilities" type="number" min="0" step="any" required value="0"></label>
+                    <label class="field-label" for="firesim-monthly">Monthly contribution / SIP (₹)<input id="firesim-monthly" type="number" min="0" step="any" required value="0"></label>
+                    <label class="field-label" for="firesim-growth">Annual contribution growth (%)<input id="firesim-growth" type="number" step="any" required value="0"></label>
+                    <label class="field-label" for="firesim-return">Expected annual return — your assumption (%)<input id="firesim-return" type="number" min="-99.99" step="any" required placeholder="Choose explicitly"></label>
+                    <label class="field-label" for="firesim-inflation">Annual inflation — your assumption (%)<input id="firesim-inflation" type="number" min="0" step="any" required placeholder="Choose explicitly"></label>
+                    <label class="field-label" for="firesim-expenses">Monthly expenses today (₹)<input id="firesim-expenses" type="number" min="0.01" step="any" required></label>
+                    <label class="field-label" for="firesim-withdrawal">Withdrawal rate — your assumption (%)<input id="firesim-withdrawal" type="number" min="0.01" max="100" step="any" required placeholder="Choose explicitly"></label>
+                    <label class="field-label" for="firesim-target-age">Target FI age<input id="firesim-target-age" type="number" min="1" step="1" required></label>
+                    <label class="field-label" for="firesim-life-age">Life expectancy age<input id="firesim-life-age" type="number" min="1" step="1" required></label>
+                    <label class="field-label" for="firesim-loan-emi">Loan EMI (₹/month, optional)<input id="firesim-loan-emi" type="number" min="0" step="any" value="0"></label>
+                    <label class="field-label" for="firesim-loan-start">Loan starts in (months)<input id="firesim-loan-start" type="number" min="0" step="1" value="0"></label>
+                    <label class="field-label" for="firesim-loan-months">Loan duration (months)<input id="firesim-loan-months" type="number" min="0" step="1" value="0"></label>
+                    <label class="field-label" for="firesim-purchase">Major purchase (₹, optional)<input id="firesim-purchase" type="number" min="0" step="any" value="0"></label>
+                    <label class="field-label" for="firesim-purchase-month">Purchase in (months)<input id="firesim-purchase-month" type="number" min="0" step="1" value="0"></label>
+                    <label class="field-label" for="firesim-property-sale">Property sale inflow (₹, optional)<input id="firesim-property-sale" type="number" min="0" step="any" value="0"></label>
+                    <label class="field-label" for="firesim-property-month">Property sale in (months)<input id="firesim-property-month" type="number" min="0" step="1" value="0"></label>
+                    <label class="field-label" for="firesim-chit">Chit contribution redirect (₹/month, optional)<input id="firesim-chit" type="number" min="0" step="any" value="0"></label>
+                    <label class="field-label" for="firesim-chit-start">Chit redirect starts in (months)<input id="firesim-chit-start" type="number" min="0" step="1" value="0"></label>
+                    <label class="field-label" for="firesim-chit-months">Chit redirect duration (months)<input id="firesim-chit-months" type="number" min="0" step="1" value="0"></label>
+                    <label class="field-label" for="firesim-mc-volatility">Monte Carlo volatility — your assumption (%)<input id="firesim-mc-volatility" type="number" min="0" step="any" placeholder="Only for Monte Carlo"></label>
+                    <label class="field-label" for="firesim-mc-trials">Monte Carlo trials<input id="firesim-mc-trials" type="number" min="1" max="5000" step="1" value="500"></label>
+                    <label class="field-label" for="firesim-mc-seed">Monte Carlo seed<input id="firesim-mc-seed" type="number" step="1" value="42"></label>
+                  </div>
+                  <p class="fire-assumptions-note">Simulation under your stated assumptions only — not a forecast, recommendation or guarantee. Taxes and fees excluded.</p>
+                  <div class="fire-actions"><button class="button button-primary" type="submit">Run simulation</button><button class="button button-secondary" id="firesim-sensitivity" type="button">Sensitivity table</button><button class="button button-secondary" id="firesim-montecarlo" type="button">Monte Carlo (seeded)</button></div>
+                  <p id="firesim-validation" role="alert" hidden></p>
+                </form>
+                <section id="firesim-results" class="fire-results" aria-live="polite" hidden></section>
             </section>
             <section class="panel goal-tracker-panel" id="goal-tracker" aria-labelledby="goal-tracker-heading">
                 <div class="panel-header"><div><p class="eyebrow">FINANCIAL MILESTONES</p><h2 id="goal-tracker-heading">Goal tracker</h2></div><span class="panel-tag">Saved locally · INR</span></div>
