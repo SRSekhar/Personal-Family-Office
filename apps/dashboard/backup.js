@@ -21,6 +21,7 @@ import { validateLedgerWorkspaceCollections } from './ledger-workspace-collectio
 import { parseAccountConnectionCollection, parseAccountSyncHistory } from './account-connections.js';
 import { isValidImportEvent, MAX_IMPORT_HISTORY_ENTRIES } from './import-history.js';
 import { validateEstateNominations, validateFamilyObligations, validateInsurancePolicies } from './obligations-register.js';
+import { validateIlliquidAssetCollection } from './illiquid-assets.js';
 
 /**
  * Collections a workspace backup deliberately does not carry, with the
@@ -64,7 +65,7 @@ const BACKUP_VERSION_KEYS = {
     16: ['investmentCorporateActions', 'accountLinks', 'ledgerCorrectionProposals', 'ledgerReconciliationFindings',
         'investmentLedgerImportOutcomes', 'investmentLedgerImportSessions', 'ledgerReconciliationRuns',
         'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'ledgerFindingEvidence',
-        'insurancePolicies', 'estateNominations', 'familyObligations']
+        'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets']
 };
 
 function knownBackupKeys(schemaVersion) {
@@ -236,6 +237,12 @@ export function validateBackupPayload(payload, expectedCurrency) {
     const insurancePolicies = payload.schemaVersion === 16 ? validateInsurancePolicies(payload.insurancePolicies) : undefined;
     const estateNominations = payload.schemaVersion === 16 ? validateEstateNominations(payload.estateNominations) : undefined;
     const familyObligations = payload.schemaVersion === 16 ? validateFamilyObligations(payload.familyObligations) : undefined;
+    // Mission 11 L: property/illiquid registry is an optional v16
+    // collection. Absent preserves existing values on restore;
+    // present is validated per record with the storage validator.
+    const illiquidAssets = payload.schemaVersion === 16 && payload.illiquidAssets !== undefined
+        ? validateIlliquidAssetCollection(payload.illiquidAssets)
+        : undefined;
     return {
         ...(excludedCollections === undefined ? {} : { excludedCollections }),
         ...(accountConnections === undefined ? {} : { accountConnections }),
@@ -244,6 +251,7 @@ export function validateBackupPayload(payload, expectedCurrency) {
         ...(insurancePolicies === undefined ? {} : { insurancePolicies }),
         ...(estateNominations === undefined ? {} : { estateNominations }),
         ...(familyObligations === undefined ? {} : { familyObligations }),
+        ...(illiquidAssets === undefined ? {} : { illiquidAssets }),
         records, goals, cashFlowEntries, budgets, historicalSnapshots, ...(investmentLedger ?? {}), ...(cashLedger ?? {}), ...(allocationPolicies ?? {}), ...(concentrationPolicies ?? {}), ...(exposureClassifications ?? {}), ...(exposurePolicies ?? {}), ...(drawdownSnapshots ?? {}), ...(drawdownCalendars ?? {}), ...(statementEvidence ?? {}), ...(familyRegistry ?? {}), ...(ledgerTemplates ?? {}), ...(ledgerPendingReview ?? {}), ...(ledgerReconciliationHistory ?? {}), ...(v16Collections ?? {}),
         includesGoals: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].includes(payload.schemaVersion), includesCashFlow, includesHistoricalSnapshots,
         ...(investmentLedger ? { includesInvestmentLedger: true } : {}),
@@ -271,7 +279,8 @@ export function validateBackupPayload(payload, expectedCurrency) {
         ...(dashboardImportHistory !== undefined ? { includesDashboardImportHistory: true } : {}),
         ...(insurancePolicies !== undefined ? { includesInsurancePolicies: true } : {}),
         ...(estateNominations !== undefined ? { includesEstateNominations: true } : {}),
-        ...(familyObligations !== undefined ? { includesFamilyObligations: true } : {})
+        ...(familyObligations !== undefined ? { includesFamilyObligations: true } : {}),
+        ...(illiquidAssets !== undefined ? { includesIlliquidAssets: true } : {})
     };
 }
 
@@ -373,6 +382,9 @@ export function summarizeValidatedBackup(backup) {
         } : {}),
         ...(backup.includesFamilyObligations === true ? { includesFamilyObligations: true,
             familyObligationCount: backup.familyObligations.length
+        } : {}),
+        ...(backup.includesIlliquidAssets === true ? { includesIlliquidAssets: true,
+            illiquidAssetCount: backup.illiquidAssets.length
         } : {}),
         ...(Array.isArray(backup.excludedCollections) ? { excludedCollections: backup.excludedCollections } : {}),
         ...(backup.includesInvestmentLedger === true ? {

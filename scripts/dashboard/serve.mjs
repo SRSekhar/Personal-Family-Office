@@ -925,7 +925,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                                     body.payload[key] = stored.payload[key];
                                 }
                             }
-                            for (const key of ['accountConnections', 'accountSyncHistory', 'dashboardImportHistory']) {
+                            for (const key of ['accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'illiquidAssets']) {
                                 const incoming = body.payload[key];
                                 const incomingEmpty = incoming === undefined
                                     || (Array.isArray(incoming) && incoming.length === 0)

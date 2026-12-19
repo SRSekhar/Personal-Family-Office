@@ -160,3 +160,16 @@ export type {
     TaxRuleSet,
     TaxUnrealizedLot,
 } from './TaxLotAnalysis.js';
+
+export {
+    analyzeIlliquidAssets,
+    ILLIQUID_ANALYSIS_VERSION,
+    ILLIQUID_DEFAULT_STALE_AFTER_DAYS,
+} from './IlliquidAssetAnalysis.js';
+export type {
+    IlliquidAnalysis,
+    IlliquidAnalysisOptions,
+    IlliquidAssetResult,
+    IlliquidKindTotal,
+    IlliquidLoanBalanceInput,
+} from './IlliquidAssetAnalysis.js';

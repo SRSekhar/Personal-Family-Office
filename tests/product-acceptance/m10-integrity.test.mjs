@@ -40,6 +40,8 @@ const OPTIONAL_V16 = [
     'investmentLedgerImportSessions', 'ledgerReconciliationRuns',
     'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'ledgerFindingEvidence',
     'insurancePolicies', 'estateNominations', 'familyObligations',
+    // Mission 11 L: property/illiquid registry.
+    'illiquidAssets',
 ];
 
 function minimalV16Payload() {
@@ -49,10 +51,10 @@ function minimalV16Payload() {
 }
 
 describe('backup/restore collection coverage (tripwires)', () => {
-    it('pins 33 required + 9 optional v16 collections', () => {
+    it('pins 33 required + 10 optional v16 collections', () => {
         expect(REQUIRED_V16).toHaveLength(33);
-        expect(OPTIONAL_V16).toHaveLength(9);
-        expect(new Set([...REQUIRED_V16, ...OPTIONAL_V16]).size).toBe(42);
+        expect(OPTIONAL_V16).toHaveLength(10);
+        expect(new Set([...REQUIRED_V16, ...OPTIONAL_V16]).size).toBe(43);
     });
 
     it('accepts a minimal complete v16 payload and preserves optional absence', () => {
@@ -87,7 +89,7 @@ describe('backup/restore collection coverage (tripwires)', () => {
         const smoke = readRepo('scripts/dashboard/fire-planner-browser-smoke.mjs');
         expect(smoke).toContain('expectedBackupCollectionCount, 36');
         // 33 required + sessions + runs + dashboardImportHistory populated by
-        // that smoke; connections/sync absent. If a workstream adds an
+        // that smoke; connections/sync/illiquidAssets absent (never populated there). If a workstream adds an
         // always-carried collection, this pin and the smoke must move together.
         expect(33 + 3).toBe(36);
     });

@@ -49,6 +49,7 @@ import {
     INSURANCE_POLICIES_STORAGE_NAMESPACE, readRegisterCollection,
     validateEstateNominations, validateFamilyObligations, validateInsurancePolicies,
 } from './obligations-register.js';
+import { ILLIQUID_ASSETS_STORAGE_NAMESPACE, readIlliquidAssets } from './illiquid-assets.js';
 import { initializeTaxEstimator } from './tax-estimator.js';
 import { initializeLoanAmortizationCalculator } from './loan-amortization.js';
 import { initializeInvestmentPerformanceCalculator } from './investment-performance.js';
@@ -2177,6 +2178,9 @@ function readOptionalBackupCollections() {
     if (estateNominations !== undefined) collections.estateNominations = estateNominations;
     const familyObligations = readRegisterCollection(localStorage, FAMILY_OBLIGATIONS_STORAGE_NAMESPACE, validateFamilyObligations);
     if (familyObligations !== undefined) collections.familyObligations = familyObligations;
+    const illiquidAssets = readIlliquidAssets(localStorage);
+    if (!illiquidAssets.ok) throw new Error('Property & illiquid-assets registry could not be validated; it was left untouched.');
+    if (illiquidAssets.present) collections.illiquidAssets = illiquidAssets.assets;
     return collections;
 }
 
@@ -2198,6 +2202,9 @@ function persistOptionalBackupCollections(backup) {
     }
     if (backup.includesFamilyObligations) {
         localStorage.setItem(FAMILY_OBLIGATIONS_STORAGE_NAMESPACE, JSON.stringify(backup.familyObligations));
+    }
+    if (backup.includesIlliquidAssets) {
+        localStorage.setItem(ILLIQUID_ASSETS_STORAGE_NAMESPACE, JSON.stringify(backup.illiquidAssets));
     }
 }
 
@@ -2730,7 +2737,7 @@ function updateDatabaseAutoSaveButton() {
 
 // Unreadable browser values count as existing data: recovery must never assume they are disposable.
 function hasBrowserWorkspaceData() {
-    const keys = [STORAGE_KEY, GOALS_STORAGE_KEY, 'pfo-os.cash-flow.v1', 'pfo-os.cash-flow-budgets.v1', HISTORICAL_STORAGE_KEY, ...Object.values(INVESTMENT_STORAGE_KEYS), ...Object.values(INVESTMENT_CASH_STORAGE_KEYS), INVESTMENT_ALLOCATION_STORAGE_KEY, INVESTMENT_CONCENTRATION_STORAGE_KEY, INVESTMENT_EXPOSURE_STORAGE_KEY, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, FAMILY_REGISTRY_STORAGE_KEY, LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, LEDGER_PENDING_REVIEW_STORAGE_KEY, LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY, ACCOUNT_LINKS_STORAGE_KEY, LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE, LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE, INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY, INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY, LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE, ACCOUNT_CONNECTIONS_STORAGE_NAMESPACE, ACCOUNT_SYNC_HISTORY_STORAGE_NAMESPACE, IMPORT_HISTORY_KEY, LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE, INSURANCE_POLICIES_STORAGE_NAMESPACE, ESTATE_NOMINATIONS_STORAGE_NAMESPACE, FAMILY_OBLIGATIONS_STORAGE_NAMESPACE];
+    const keys = [STORAGE_KEY, GOALS_STORAGE_KEY, 'pfo-os.cash-flow.v1', 'pfo-os.cash-flow-budgets.v1', HISTORICAL_STORAGE_KEY, ...Object.values(INVESTMENT_STORAGE_KEYS), ...Object.values(INVESTMENT_CASH_STORAGE_KEYS), INVESTMENT_ALLOCATION_STORAGE_KEY, INVESTMENT_CONCENTRATION_STORAGE_KEY, INVESTMENT_EXPOSURE_STORAGE_KEY, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, FAMILY_REGISTRY_STORAGE_KEY, LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, LEDGER_PENDING_REVIEW_STORAGE_KEY, LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY, ACCOUNT_LINKS_STORAGE_KEY, LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE, LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE, INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY, INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY, LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE, ACCOUNT_CONNECTIONS_STORAGE_NAMESPACE, ACCOUNT_SYNC_HISTORY_STORAGE_NAMESPACE, IMPORT_HISTORY_KEY, LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE, INSURANCE_POLICIES_STORAGE_NAMESPACE, ESTATE_NOMINATIONS_STORAGE_NAMESPACE, FAMILY_OBLIGATIONS_STORAGE_NAMESPACE, ILLIQUID_ASSETS_STORAGE_NAMESPACE];
     try {
         return keys.some((key) => {
             const raw = localStorage.getItem(key);
@@ -3080,7 +3087,7 @@ function buildServerRestorePayload(backup, validatedRecords, parsed) {
         ledgerReconciliationFindings: backup.ledgerReconciliationFindings,
         investmentLedgerImportOutcomes: backup.investmentLedgerImportOutcomes,
     };
-    for (const key of ['investmentLedgerImportSessions', 'ledgerReconciliationRuns', 'ledgerFindingEvidence', 'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'excludedCollections']) {
+    for (const key of ['investmentLedgerImportSessions', 'ledgerReconciliationRuns', 'ledgerFindingEvidence', 'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'excludedCollections']) {
         if (backup[key] !== undefined) payload[key] = backup[key];
     }
     return payload;
@@ -3400,6 +3407,8 @@ function importData(file, options = {}) {
             else previewLines.push('Estate nomination records: not included in this backup; existing records are preserved.');
             if (preview.includesFamilyObligations) previewLines.push('Family obligations: ' + preview.familyObligationCount);
             else previewLines.push('Family obligations: not included in this backup; existing obligations are preserved.');
+            if (preview.includesIlliquidAssets) previewLines.push('Property & illiquid assets: ' + preview.illiquidAssetCount);
+            else previewLines.push('Property & illiquid assets: not included in this backup; existing registry is preserved.');
             if (preview.excludedCollections) previewLines.push('Not carried by this backup: ' + preview.excludedCollections.map((entry) => entry.collection).join(', ') + '.');
             if (preview.includesHistoricalSnapshots) previewLines.push('Historical snapshots: ' + preview.historicalSnapshotCount);
             else previewLines.push('Historical snapshots: not included (existing history will be preserved)');
@@ -3505,7 +3514,8 @@ function importData(file, options = {}) {
                     ...(backup.includesDashboardImportHistory ? [IMPORT_HISTORY_KEY] : []),
                     ...(backup.includesInsurancePolicies ? [INSURANCE_POLICIES_STORAGE_NAMESPACE] : []),
                     ...(backup.includesEstateNominations ? [ESTATE_NOMINATIONS_STORAGE_NAMESPACE] : []),
-                    ...(backup.includesFamilyObligations ? [FAMILY_OBLIGATIONS_STORAGE_NAMESPACE] : [])];
+                    ...(backup.includesFamilyObligations ? [FAMILY_OBLIGATIONS_STORAGE_NAMESPACE] : []),
+                    ...(backup.includesIlliquidAssets ? [ILLIQUID_ASSETS_STORAGE_NAMESPACE] : [])];
                 let previousValues;
                 try {
                     previousValues = storageKeys.map((key) => [key, localStorage.getItem(key)]);

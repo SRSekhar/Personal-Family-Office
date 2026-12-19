@@ -111,6 +111,9 @@ function validateWorkspacePayload(payload) {
             ...(validated.familyObligations === undefined
                 ? {}
                 : { familyObligations: validated.familyObligations }),
+            ...(validated.illiquidAssets === undefined
+                ? {}
+                : { illiquidAssets: validated.illiquidAssets }),
             ...(validated.excludedCollections === undefined
                 ? {}
                 : { excludedCollections: validated.excludedCollections }),
@@ -834,7 +837,7 @@ export const WORKSPACE_COLLECTION_KEYS = ['records', 'goals', 'cashFlowEntries',
 /** Optional v16 collections: absent in older backups, preserved on restore. */
 export const WORKSPACE_OPTIONAL_COLLECTION_KEYS = ['investmentLedgerImportSessions', 'ledgerReconciliationRuns',
     'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'ledgerFindingEvidence',
-    'insurancePolicies', 'estateNominations', 'familyObligations'];
+    'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets'];
 
 /** Per-collection record counts; null when a collection is absent. */
 export function workspaceCollectionCounts(payload) {
@@ -1064,7 +1067,8 @@ export class WorkspaceDatabase {
             dashboardImportHistoryEntryCount: validated.dashboardImportHistory?.length ?? null,
             insurancePolicyCount: validated.insurancePolicies?.length ?? null,
             estateNominationCount: validated.estateNominations?.length ?? null,
-            familyObligationCount: validated.familyObligations?.length ?? null };
+            familyObligationCount: validated.familyObligations?.length ?? null,
+            illiquidAssetCount: validated.illiquidAssets?.length ?? null };
     }
     getFamilyWealth() {
         const row = this.#database.prepare('SELECT payload_json, updated_at FROM family_wealth_record WHERE singleton = 1').get();
@@ -1317,7 +1321,10 @@ export class WorkspaceDatabase {
                         : { estateNominations: payload.estateNominations.length }),
                     ...(payload.familyObligations === undefined
                         ? {}
-                        : { familyObligations: payload.familyObligations.length })
+                        : { familyObligations: payload.familyObligations.length }),
+                    ...(payload.illiquidAssets === undefined
+                        ? {}
+                        : { illiquidAssets: payload.illiquidAssets.length })
                 }
             };
         } catch (error) {

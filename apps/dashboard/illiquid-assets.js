@@ -1,0 +1,289 @@
+/**
+ * Property and illiquid assets — dashboard collection (Mission 11 L).
+ *
+ * Browser mirror of the canonical registry in
+ * `packages/models/src/family-wealth/IlliquidAssetRegistry.ts`: same
+ * record shape, same fail-closed rules (evidenced acquisition,
+ * bracketed valuation uncertainty, basis-point shares with named
+ * residual, no events before acquisition or after disposal). The
+ * backup payload carries the assets array as the optional v16
+ * collection `illiquidAssets`; absent in older backups, preserved on
+ * restore. Analysis of record is `analyzeIlliquidAssets` in
+ * `@pfo/analytics`; `summarizeIlliquidAssets` here is presentation
+ * arithmetic only (latest recorded valuation, cost basis, net income)
+ * and never substitutes cost for a missing valuation.
+ */
+
+export const ILLIQUID_ASSETS_STORAGE_NAMESPACE = 'pfo-os.illiquid-assets.v1';
+export const ILLIQUID_ASSET_KINDS = ['property', 'gold', 'vehicle', 'private-equity', 'other-illiquid'];
+
+const ASSET_KEYS = ['id', 'kind', 'name', 'currency', 'detailLabel', 'locationLabel',
+    'quantityLabel', 'ownershipBasis', 'shares', 'residualOwnerLabel', 'acquisition',
+    'improvements', 'linkedLoanIds', 'incomeExpenseEvents', 'valuations', 'depreciation', 'disposal'];
+
+function isRecord(value) {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function fail(message) {
+    throw new Error(`The illiquid-assets collection is invalid: ${message} No records were imported.`);
+}
+
+function requireText(value, label) {
+    if (typeof value !== 'string' || value.trim() === '') fail(`${label} must be a non-empty string.`);
+    return value.trim();
+}
+
+function requireMinorUnits(value, label, allowZero) {
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0
+        || (!allowZero && value === 0)) {
+        fail(`${label} must be a ${allowZero ? 'non-negative' : 'positive'} integer in minor units.`);
+    }
+    return value;
+}
+
+function requireIsoDate(value, label) {
+    const text = requireText(value, label);
+    if (!Number.isFinite(Date.parse(text)) || new Date(text).toISOString() !== text) {
+        fail(`${label} must be a canonical ISO-8601 timestamp.`);
+    }
+    return text;
+}
+
+function rejectUnknownKeys(record, allowed, label) {
+    for (const key of Object.keys(record)) {
+        if (!allowed.includes(key)) fail(`${label} has unknown field '${key}'.`);
+    }
+}
+
+function validateShares(asset, label) {
+    if (!Array.isArray(asset.shares) || asset.shares.length === 0) {
+        fail(`${label} shares must be a non-empty array.`);
+    }
+    const seen = new Set();
+    let total = 0;
+    for (const [index, share] of asset.shares.entries()) {
+        const shareLabel = `${label} shares[${index}]`;
+        if (!isRecord(share)) fail(`${shareLabel} must be an object.`);
+        rejectUnknownKeys(share, ['memberId', 'basisPoints'], shareLabel);
+        const memberId = requireText(share.memberId, `${shareLabel}.memberId`);
+        if (memberId === '__residual__') fail(`${shareLabel}.memberId is reserved.`);
+        if (seen.has(memberId)) fail(`${label} has duplicate shares for member '${memberId}'.`);
+        seen.add(memberId);
+        if (!Number.isSafeInteger(share.basisPoints) || share.basisPoints < 1
+            || share.basisPoints > 10000) {
+            fail(`${shareLabel}.basisPoints must be an integer from 1 through 10000.`);
+        }
+        total += share.basisPoints;
+    }
+    if (total > 10000) fail(`${label} shares sum to ${total} basis points, above 10000.`);
+    if (total < 10000) requireText(asset.residualOwnerLabel, `${label} residualOwnerLabel`);
+    else if (asset.residualOwnerLabel !== undefined) {
+        fail(`${label} residualOwnerLabel must be absent when shares sum to 10000.`);
+    }
+}
+
+function validateDatedCollection(items, label, acquisitionDate, disposalDate, validateItem) {
+    if (!Array.isArray(items)) fail(`${label} must be an array.`);
+    const seen = new Set();
+    for (const [index, item] of items.entries()) {
+        const itemLabel = `${label}[${index}]`;
+        if (!isRecord(item)) fail(`${itemLabel} must be an object.`);
+        const id = requireText(item.id, `${itemLabel}.id`);
+        if (seen.has(id)) fail(`${label} has duplicate id '${id}'.`);
+        seen.add(id);
+        validateItem(item, itemLabel);
+        const date = item.date ?? item.asOf;
+        if (date < acquisitionDate) fail(`${itemLabel} cannot predate acquisition.`);
+        if (disposalDate && date > disposalDate) fail(`${itemLabel} postdates disposal.`);
+    }
+}
+
+export function validateIlliquidAssetCollection(assets) {
+    if (!Array.isArray(assets)) fail('illiquidAssets must be an array.');
+    const seen = new Set();
+    for (const [index, asset] of assets.entries()) {
+        const label = `illiquidAssets[${index}]`;
+        if (!isRecord(asset)) fail(`${label} must be an object.`);
+        rejectUnknownKeys(asset, ASSET_KEYS, label);
+        const id = requireText(asset.id, `${label}.id`);
+        if (seen.has(id)) fail(`illiquidAssets has duplicate id '${id}'.`);
+        seen.add(id);
+        if (!ILLIQUID_ASSET_KINDS.includes(asset.kind)) {
+            fail(`${label}.kind must be one of ${ILLIQUID_ASSET_KINDS.join(', ')}.`);
+        }
+        requireText(asset.name, `${label}.name`);
+        if (!/^[A-Z]{3}$/.test(asset.currency ?? '')) {
+            fail(`${label}.currency must be a three-letter currency code.`);
+        }
+        for (const key of ['detailLabel', 'locationLabel', 'quantityLabel']) {
+            if (asset[key] !== undefined) requireText(asset[key], `${label}.${key}`);
+        }
+        if (!['actual', 'beneficial'].includes(asset.ownershipBasis)) {
+            fail(`${label}.ownershipBasis must be 'actual' or 'beneficial'.`);
+        }
+        validateShares(asset, label);
+        if (!isRecord(asset.acquisition)) fail(`${label}.acquisition must be an object.`);
+        rejectUnknownKeys(asset.acquisition,
+            ['date', 'purchaseCostMinorUnits', 'registrationCostMinorUnits',
+                'otherAcquisitionCostMinorUnits', 'evidence'], `${label}.acquisition`);
+        const acquisitionDate = requireIsoDate(asset.acquisition.date, `${label}.acquisition.date`);
+        requireMinorUnits(asset.acquisition.purchaseCostMinorUnits,
+            `${label}.acquisition.purchaseCostMinorUnits`, false);
+        requireMinorUnits(asset.acquisition.registrationCostMinorUnits,
+            `${label}.acquisition.registrationCostMinorUnits`, true);
+        requireMinorUnits(asset.acquisition.otherAcquisitionCostMinorUnits,
+            `${label}.acquisition.otherAcquisitionCostMinorUnits`, true);
+        requireText(asset.acquisition.evidence, `${label}.acquisition.evidence`);
+
+        let disposalDate = null;
+        if (asset.disposal !== undefined) {
+            if (!isRecord(asset.disposal)) fail(`${label}.disposal must be an object.`);
+            rejectUnknownKeys(asset.disposal,
+                ['date', 'proceedsMinorUnits', 'disposalCostMinorUnits', 'evidence'],
+                `${label}.disposal`);
+            disposalDate = requireIsoDate(asset.disposal.date, `${label}.disposal.date`);
+            if (disposalDate < acquisitionDate) fail(`${label}.disposal cannot predate acquisition.`);
+            requireMinorUnits(asset.disposal.proceedsMinorUnits, `${label}.disposal.proceedsMinorUnits`, true);
+            requireMinorUnits(asset.disposal.disposalCostMinorUnits, `${label}.disposal.disposalCostMinorUnits`, true);
+            requireText(asset.disposal.evidence, `${label}.disposal.evidence`);
+        }
+
+        validateDatedCollection(asset.improvements, `${label}.improvements`,
+            acquisitionDate, disposalDate, (item, itemLabel) => {
+                rejectUnknownKeys(item,
+                    ['id', 'date', 'amountMinorUnits', 'description', 'evidence', 'capitalised'],
+                    itemLabel);
+                requireIsoDate(item.date, `${itemLabel}.date`);
+                requireMinorUnits(item.amountMinorUnits, `${itemLabel}.amountMinorUnits`, false);
+                requireText(item.description, `${itemLabel}.description`);
+                requireText(item.evidence, `${itemLabel}.evidence`);
+                if (typeof item.capitalised !== 'boolean') {
+                    fail(`${itemLabel}.capitalised must be a boolean.`);
+                }
+            });
+        if (!Array.isArray(asset.linkedLoanIds)
+            || asset.linkedLoanIds.some((loanId) => typeof loanId !== 'string' || loanId.trim() === '')
+            || new Set(asset.linkedLoanIds).size !== asset.linkedLoanIds.length) {
+            fail(`${label}.linkedLoanIds must be an array of unique non-empty ids.`);
+        }
+        validateDatedCollection(asset.incomeExpenseEvents, `${label}.incomeExpenseEvents`,
+            acquisitionDate, disposalDate, (item, itemLabel) => {
+                rejectUnknownKeys(item,
+                    ['id', 'date', 'kind', 'amountMinorUnits', 'description', 'evidence'], itemLabel);
+                requireIsoDate(item.date, `${itemLabel}.date`);
+                if (!['rental-income', 'other-income', 'expense'].includes(item.kind)) {
+                    fail(`${itemLabel}.kind must be 'rental-income', 'other-income' or 'expense'.`);
+                }
+                requireMinorUnits(item.amountMinorUnits, `${itemLabel}.amountMinorUnits`, false);
+                requireText(item.description, `${itemLabel}.description`);
+                requireText(item.evidence, `${itemLabel}.evidence`);
+            });
+        validateDatedCollection(asset.valuations, `${label}.valuations`,
+            acquisitionDate, disposalDate, (item, itemLabel) => {
+                rejectUnknownKeys(item,
+                    ['id', 'asOf', 'recordedAt', 'valueMinorUnits', 'valuationBasis',
+                        'valuationSource', 'uncertainty'], itemLabel);
+                requireIsoDate(item.asOf, `${itemLabel}.asOf`);
+                const recordedAt = requireIsoDate(item.recordedAt, `${itemLabel}.recordedAt`);
+                if (recordedAt < item.asOf) {
+                    fail(`${itemLabel} cannot be recorded before its as-of date.`);
+                }
+                requireMinorUnits(item.valueMinorUnits, `${itemLabel}.valueMinorUnits`, true);
+                if (!['verified', 'manual-estimate'].includes(item.valuationBasis)) {
+                    fail(`${itemLabel}.valuationBasis must be 'verified' or 'manual-estimate'.`);
+                }
+                requireText(item.valuationSource, `${itemLabel}.valuationSource`);
+                if (!isRecord(item.uncertainty)) {
+                    fail(`${itemLabel}.uncertainty is required for illiquid valuations.`);
+                }
+                rejectUnknownKeys(item.uncertainty, ['lowMinorUnits', 'highMinorUnits'],
+                    `${itemLabel}.uncertainty`);
+                const low = requireMinorUnits(item.uncertainty.lowMinorUnits,
+                    `${itemLabel}.uncertainty.lowMinorUnits`, true);
+                const high = requireMinorUnits(item.uncertainty.highMinorUnits,
+                    `${itemLabel}.uncertainty.highMinorUnits`, true);
+                if (low > item.valueMinorUnits || high < item.valueMinorUnits) {
+                    fail(`${itemLabel}.uncertainty must bracket the recorded value.`);
+                }
+            });
+        if (asset.depreciation !== undefined) {
+            if (!isRecord(asset.depreciation)) fail(`${label}.depreciation must be an object.`);
+            rejectUnknownKeys(asset.depreciation,
+                ['method', 'startDate', 'usefulLifeYears', 'salvageValueMinorUnits', 'assumptionLabel'],
+                `${label}.depreciation`);
+            if (asset.depreciation.method !== 'straight-line') {
+                fail(`${label}.depreciation.method must be 'straight-line'.`);
+            }
+            const startDate = requireIsoDate(asset.depreciation.startDate,
+                `${label}.depreciation.startDate`);
+            if (startDate < acquisitionDate) {
+                fail(`${label}.depreciation cannot start before acquisition.`);
+            }
+            if (typeof asset.depreciation.usefulLifeYears !== 'number'
+                || !Number.isFinite(asset.depreciation.usefulLifeYears)
+                || asset.depreciation.usefulLifeYears <= 0
+                || asset.depreciation.usefulLifeYears > 200) {
+                fail(`${label}.depreciation.usefulLifeYears must be a number in (0, 200].`);
+            }
+            requireMinorUnits(asset.depreciation.salvageValueMinorUnits,
+                `${label}.depreciation.salvageValueMinorUnits`, true);
+            requireText(asset.depreciation.assumptionLabel, `${label}.depreciation.assumptionLabel`);
+        }
+    }
+    return assets;
+}
+
+export function readIlliquidAssets(storage) {
+    const raw = storage.getItem(ILLIQUID_ASSETS_STORAGE_NAMESPACE);
+    if (raw === null) return { ok: true, present: false, assets: [] };
+    try {
+        return { ok: true, present: true, assets: validateIlliquidAssetCollection(JSON.parse(raw)) };
+    } catch {
+        return { ok: false, present: true, assets: [] };
+    }
+}
+
+/** Presentation summary; canonical analysis lives in @pfo/analytics. */
+export function summarizeIlliquidAssets(assets, asOfIso) {
+    validateIlliquidAssetCollection(assets);
+    const rows = assets.map((asset) => {
+        const disposed = asset.disposal !== undefined && asset.disposal.date <= asOfIso;
+        const cutoff = disposed ? asset.disposal.date : asOfIso;
+        const costBasisMinorUnits = asset.acquisition.purchaseCostMinorUnits
+            + asset.acquisition.registrationCostMinorUnits
+            + asset.acquisition.otherAcquisitionCostMinorUnits
+            + asset.improvements
+                .filter((item) => item.capitalised && item.date <= cutoff)
+                .reduce((sum, item) => sum + item.amountMinorUnits, 0);
+        const latestValuation = asset.valuations
+            .filter((valuation) => valuation.asOf <= cutoff)
+            .sort((a, b) => (a.asOf < b.asOf ? -1 : a.asOf > b.asOf ? 1
+                : a.recordedAt < b.recordedAt ? -1 : 1))
+            .at(-1) ?? null;
+        const netIncomeMinorUnits = asset.incomeExpenseEvents
+            .filter((event) => event.date <= cutoff)
+            .reduce((sum, event) => sum + (event.kind === 'expense'
+                ? -event.amountMinorUnits : event.amountMinorUnits), 0);
+        return {
+            id: asset.id, kind: asset.kind, name: asset.name, currency: asset.currency,
+            disposed, costBasisMinorUnits, latestValuation,
+            valueMinorUnits: disposed ? null : latestValuation?.valueMinorUnits ?? null,
+            netIncomeMinorUnits,
+            linkedLoanIds: asset.linkedLoanIds,
+        };
+    });
+    const current = rows.filter((row) => !row.disposed);
+    return {
+        rows,
+        currentCount: current.length,
+        valuedCount: current.filter((row) => row.valueMinorUnits !== null).length,
+        verifiedValueMinorUnits: current
+            .filter((row) => row.latestValuation?.valuationBasis === 'verified')
+            .reduce((sum, row) => sum + (row.valueMinorUnits ?? 0), 0),
+        includingEstimatesValueMinorUnits: current
+            .reduce((sum, row) => sum + (row.valueMinorUnits ?? 0), 0),
+        costBasisMinorUnits: current.reduce((sum, row) => sum + row.costBasisMinorUnits, 0),
+        netIncomeMinorUnits: rows.reduce((sum, row) => sum + row.netIncomeMinorUnits, 0),
+    };
+}

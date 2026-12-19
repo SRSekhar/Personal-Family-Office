@@ -1,0 +1,85 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+    readIlliquidAssets,
+    summarizeIlliquidAssets,
+    validateIlliquidAssetCollection,
+    ILLIQUID_ASSETS_STORAGE_NAMESPACE,
+} from './illiquid-assets.js';
+import { summarizeValidatedBackup, validateBackupPayload } from './backup.js';
+
+const property = {
+    id: 'prop-1', kind: 'property', name: 'Synthetic flat', currency: 'INR',
+    ownershipBasis: 'actual',
+    shares: [{ memberId: 'self', basisPoints: 6000 }, { memberId: 'spouse', basisPoints: 4000 }],
+    acquisition: {
+        date: '2020-01-15T00:00:00.000Z', purchaseCostMinorUnits: 800_000_000,
+        registrationCostMinorUnits: 48_000_000, otherAcquisitionCostMinorUnits: 0,
+        evidence: 'Synthetic sale deed',
+    },
+    improvements: [], linkedLoanIds: ['loan-1'],
+    incomeExpenseEvents: [{
+        id: 'rent-1', date: '2026-12-01T00:00:00.000Z', kind: 'rental-income',
+        amountMinorUnits: 2_500_000, description: 'Rent', evidence: 'Receipt',
+    }],
+    valuations: [{
+        id: 'val-1', asOf: '2026-12-01T00:00:00.000Z', recordedAt: '2026-12-02T00:00:00.000Z',
+        valueMinorUnits: 1_100_000_000, valuationBasis: 'verified',
+        valuationSource: 'Synthetic valuation report',
+        uncertainty: { lowMinorUnits: 1_000_000_000, highMinorUnits: 1_200_000_000 },
+    }],
+};
+
+describe('illiquid-assets dashboard collection', () => {
+    it('validates and summarizes without substituting cost for value', () => {
+        const summary = summarizeIlliquidAssets([property], '2026-12-19T00:00:00.000Z');
+        expect(summary.verifiedValueMinorUnits).toBe(1_100_000_000);
+        expect(summary.costBasisMinorUnits).toBe(848_000_000);
+        expect(summary.netIncomeMinorUnits).toBe(2_500_000);
+        const unvalued = summarizeIlliquidAssets(
+            [{ ...property, valuations: [] }], '2026-12-19T00:00:00.000Z');
+        expect(unvalued.rows[0].valueMinorUnits).toBeNull();
+        expect(unvalued.verifiedValueMinorUnits).toBe(0);
+    });
+
+    it('refuses invalid records and corrupt storage fail-closed', () => {
+        expect(() => validateIlliquidAssetCollection([{ ...property, kind: 'crypto' }]))
+            .toThrow(/kind must be one of/);
+        expect(() => validateIlliquidAssetCollection([{
+            ...property,
+            valuations: [{ ...property.valuations[0], uncertainty: undefined }],
+        }])).toThrow(/uncertainty is required/);
+        const storage = {
+            getItem: (key) => (key === ILLIQUID_ASSETS_STORAGE_NAMESPACE ? '{broken' : null),
+        };
+        expect(readIlliquidAssets(storage)).toEqual({ ok: false, present: true, assets: [] });
+        expect(readIlliquidAssets({ getItem: () => null }))
+            .toEqual({ ok: true, present: false, assets: [] });
+    });
+
+    it('round-trips through the optional v16 backup collection; absence preserved', () => {
+        const required = ['records', 'goals', 'cashFlowEntries', 'budgets', 'historicalSnapshots',
+            'investmentAccounts', 'investmentInstruments', 'investmentTransactions',
+            'investmentValuations', 'investmentCashAccounts', 'investmentCashMovements',
+            'investmentCashTransfers', 'investmentCashStatements', 'investmentAllocationPolicies',
+            'investmentConcentrationPolicies', 'investmentExposureClassifications',
+            'investmentExposurePolicies', 'investmentDrawdownSnapshots',
+            'investmentDrawdownCalendars', 'investmentStatementEvidence', 'familyMembers',
+            'familyInstitutions', 'familyAccounts', 'familyManualHoldings', 'familyLiabilities',
+            'ledgerImportTemplates', 'ledgerPendingReviewQueue', 'ledgerReconciliationHistory',
+            'investmentCorporateActions', 'accountLinks', 'ledgerCorrectionProposals',
+            'ledgerReconciliationFindings', 'investmentLedgerImportOutcomes'];
+        const payload = { schemaVersion: 16, currency: 'INR', exportedAt: '2026-12-19T00:00:00.000Z' };
+        for (const key of required) payload[key] = [];
+        const absent = validateBackupPayload(payload, 'INR');
+        expect(absent.illiquidAssets).toBeUndefined();
+        expect(absent.includesIlliquidAssets).toBeUndefined();
+        const present = validateBackupPayload({ ...payload, illiquidAssets: [property] }, 'INR');
+        expect(present.includesIlliquidAssets).toBe(true);
+        expect(present.illiquidAssets).toEqual([property]);
+        expect(summarizeValidatedBackup(present).illiquidAssetCount).toBe(1);
+        expect(() => validateBackupPayload(
+            { ...payload, illiquidAssets: [{ ...property, kind: 'crypto' }] }, 'INR'))
+            .toThrow(/kind must be one of/);
+    });
+});
