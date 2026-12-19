@@ -42,6 +42,7 @@
     <script type="module" src="./investment-portfolio-snapshot-workspace.js"></script>
     <script type="module" src="./account-connections-workspace.js"></script>
     <script type="module" src="./account-linking-workspace.js"></script>
+    <script type="module" src="./obligations-register-workspace.js"></script>
     <script type="module" src="./mission6-views.js"></script>
     <script type="module" src="./ux-toolkit.js"></script>
     <script type="module" src="./family-setup.js"></script>
@@ -117,6 +118,7 @@
                 <a class="nav-item" href="#account-linking"><span class="nav-icon">⇄</span> Account linking</a>
                 <a class="nav-item" href="#import-management"><span class="nav-icon">⇧</span> Import management</a>
                 <span class="nav-group" aria-hidden="true">Operations</span>
+                <a class="nav-item" href="#obligations-register"><span class="nav-icon">▤</span> Insurance &amp; obligations</a>
                 <a class="nav-item" href="#reports"><span class="nav-icon">≣</span> Reports</a>
                 <a class="nav-item" href="#audit-backup"><span class="nav-icon">⛁</span> Audit &amp; backup</a>
                 <a class="nav-item" href="#settings"><span class="nav-icon">⚙</span> Settings &amp; data</a>
@@ -2116,6 +2118,54 @@
                 <div class="button-row"><button class="button button-secondary button-small" id="research-integrity" type="button">Check storage integrity</button></div>
                 <p class="financial-health-note" id="research-integrity-result" role="status" aria-live="polite"></p>
                 <p class="form-note">Run simulations from these datasets in <a href="#backtesting-runs">Simulation runs</a>, or open a simulated account in <a href="#paper-portfolio">Paper portfolio</a>. Results are historical research, not investment advice and not a prediction of future returns.</p>
+            </section>
+
+            <section class="panel" id="obligations-register" aria-labelledby="obligations-register-heading">
+                <h2 id="obligations-register-heading">Insurance, nominations &amp; obligations</h2>
+                <p>Record policies, nomination metadata and recurring obligations with dates you supply. Nothing is inferred; alerts are derived locally from recorded dates.</p>
+                <p id="obligations-register-summary"></p>
+                <h3>Local alerts</h3>
+                <ul id="obligations-alert-rows"></ul>
+                <h3>Obligations calendar (next 90 days)</h3>
+                <ul id="obligations-calendar-rows"></ul>
+                <h3>Insurance policies</h3>
+                <ul id="insurance-policy-rows"></ul>
+                <div>
+                    <label>Policy name <input id="insurance-policy-name" type="text"></label>
+                    <label>Insurer <input id="insurance-insurer" type="text"></label>
+                    <label>Type <select id="insurance-policy-type"><option>health</option><option>life</option><option>term-life</option><option>vehicle</option><option>home</option><option>travel</option><option>accident</option><option>disability</option><option>business</option><option>other</option></select></label>
+                    <label>Insured <input id="insurance-insured-label" type="text"></label>
+                    <label>Sum assured (₹) <input id="insurance-sum-assured" type="number" min="0"></label>
+                    <label>Premium (₹) <input id="insurance-premium" type="number" min="0"></label>
+                    <label>Frequency <select id="insurance-premium-frequency"><option>monthly</option><option>quarterly</option><option>half-yearly</option><option selected>annual</option><option>single</option></select></label>
+                    <label>Next premium date <input id="insurance-next-premium-date" type="date"></label>
+                    <label>Maturity date <input id="insurance-maturity-date" type="date"></label>
+                    <label>Renewal date <input id="insurance-renewal-date" type="date"></label>
+                    <label>Nominee (100%) <input id="insurance-nominee-name" type="text"></label>
+                    <button id="insurance-policy-add" type="button">Add policy</button>
+                </div>
+                <h3>Estate &amp; nomination metadata</h3>
+                <ul id="estate-nomination-rows"></ul>
+                <div>
+                    <label>Asset / account <input id="estate-asset-label" type="text"></label>
+                    <label>Account reference <input id="estate-account-reference" type="text"></label>
+                    <label>Nominee <input id="estate-nominee-name" type="text"></label>
+                    <label>Share % <input id="estate-share-percent" type="number" min="0" max="100"></label>
+                    <label>Will reference <input id="estate-will-reference" type="text"></label>
+                    <label>Recorded date <input id="estate-recorded-date" type="date"></label>
+                    <button id="estate-nomination-add" type="button">Add nomination record</button>
+                </div>
+                <h3>Add obligation</h3>
+                <div>
+                    <label>Kind <select id="obligation-kind"><option>premium</option><option>emi</option><option>sip</option><option>tax</option><option>renewal</option><option>other</option></select></label>
+                    <label>Label <input id="obligation-label" type="text"></label>
+                    <label>Amount (₹, optional) <input id="obligation-amount" type="number" min="0"></label>
+                    <label>Due date <input id="obligation-due-date" type="date"></label>
+                    <label>Recurrence <select id="obligation-recurrence"><option>none</option><option>monthly</option><option>quarterly</option><option>half-yearly</option><option>annual</option></select></label>
+                    <label>End date <input id="obligation-end-date" type="date"></label>
+                    <button id="family-obligation-add" type="button">Add obligation</button>
+                </div>
+                <p id="obligations-register-message" role="status"></p>
             </section>
 
             <section class="panel" id="reports" aria-labelledby="reports-heading">

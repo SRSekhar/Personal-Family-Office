@@ -39,6 +39,7 @@ const REQUIRED_V16 = [
 const OPTIONAL_V16 = [
     'investmentLedgerImportSessions', 'ledgerReconciliationRuns',
     'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'ledgerFindingEvidence',
+    'insurancePolicies', 'estateNominations', 'familyObligations',
 ];
 
 function minimalV16Payload() {
@@ -48,10 +49,10 @@ function minimalV16Payload() {
 }
 
 describe('backup/restore collection coverage (tripwires)', () => {
-    it('pins 33 required + 6 optional v16 collections', () => {
+    it('pins 33 required + 9 optional v16 collections', () => {
         expect(REQUIRED_V16).toHaveLength(33);
-        expect(OPTIONAL_V16).toHaveLength(6);
-        expect(new Set([...REQUIRED_V16, ...OPTIONAL_V16]).size).toBe(39);
+        expect(OPTIONAL_V16).toHaveLength(9);
+        expect(new Set([...REQUIRED_V16, ...OPTIONAL_V16]).size).toBe(42);
     });
 
     it('accepts a minimal complete v16 payload and preserves optional absence', () => {
