@@ -52,6 +52,7 @@ import {
     OPERATOR_SESSION_TTL_MS,
     buildOperatorSessionCookie,
     clearOperatorSessionCookie,
+    createLoginFailureThrottle,
     createOperatorSessionStore,
     isSessionAuthorized,
     parseOperatorSessionCookie,
@@ -156,7 +157,13 @@ const securityHeaders = {
     'Content-Security-Policy': CONTENT_SECURITY_POLICY,
     'Referrer-Policy': 'no-referrer',
     'X-Content-Type-Options': 'nosniff',
-    'X-Frame-Options': 'DENY'
+    'X-Frame-Options': 'DENY',
+    // The dashboard needs no device APIs; deny them outright, and keep
+    // responses/opener relationships same-origin (defense in depth
+    // alongside frame-ancestors and the loopback binding).
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
+    'Cross-Origin-Resource-Policy': 'same-origin',
+    'Cross-Origin-Opener-Policy': 'same-origin'
 };
 
 export function parsePort(value = process.env['PFO_DASHBOARD_PORT']) {
@@ -238,6 +245,13 @@ function isSafeLocalApiRequest(request) {
     const method = typeof request.method === 'string' ? request.method.toUpperCase() : 'GET';
     if (method !== 'GET' && method !== 'HEAD' && fetchSite !== undefined && fetchSite !== 'same-origin') return false;
     return true;
+}
+
+// Exact JSON media type, optionally with parameters (charset etc.).
+// A prefix check would also accept lookalikes such as
+// `application/jsonx`; those are not JSON requests and fail closed.
+function hasJsonContentType(request) {
+    return /^application\/json(?:\s*;.*)?$/iu.test(String(request.headers['content-type'] || '').trim());
 }
 
 async function readJsonRequest(request, limit = 10 * 1024 * 1024) {
@@ -332,6 +346,9 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
     // test hook; production servers use the 30-minute default.
     const operatorSessionTtlMs = options.operatorSessionTtlMs ?? OPERATOR_SESSION_TTL_MS;
     const operatorSessions = createOperatorSessionStore({ ttlMs: operatorSessionTtlMs });
+    const loginThrottle = createLoginFailureThrottle(
+        options.loginThrottle ?? {},
+    );
     let backtestWorkspace = options.backtestWorkspace ?? null;
     const backtestBackupDirectory = options.backtestBackupDirectory ?? null;
     const runBacktest = options.runBacktest ?? null;
@@ -464,9 +481,19 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     sendJson(response, 405, { error: 'Method not allowed.' });
                     return;
                 }
+                const retryAfter = loginThrottle.retryAfterSeconds();
+                if (retryAfter > 0) {
+                    // Throttled attempts are not audited individually:
+                    // the trip was audited once, and per-attempt lines
+                    // would let a local process flood the audit sink.
+                    sendJson(response, 429,
+                        { error: 'Too many failed sign-in attempts. Wait and try again.' },
+                        { 'Retry-After': String(retryAfter) });
+                    return;
+                }
                 let presented;
                 try {
-                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                    if (!hasJsonContentType(request)) {
                         throw new Error('Login requires a JSON body.');
                     }
                     const body = await readJsonRequest(request, 4 * 1024);
@@ -476,15 +503,24 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     }
                     presented = body.token;
                 } catch {
-                    audit.record(AUDIT_EVENTS.LOGIN_FAILURE, { reason: 'invalid credential' }, requestId);
+                    if (loginThrottle.recordFailure()) {
+                        audit.record(AUDIT_EVENTS.LOGIN_FAILURE, { reason: 'throttle tripped' }, requestId);
+                    } else {
+                        audit.record(AUDIT_EVENTS.LOGIN_FAILURE, { reason: 'invalid credential' }, requestId);
+                    }
                     sendJson(response, 401, { error: 'Operator authentication is required for this local API.' });
                     return;
                 }
                 if (!verifyOperatorToken(presented, operatorAuth)) {
-                    audit.record(AUDIT_EVENTS.LOGIN_FAILURE, { reason: 'invalid credential' }, requestId);
+                    if (loginThrottle.recordFailure()) {
+                        audit.record(AUDIT_EVENTS.LOGIN_FAILURE, { reason: 'throttle tripped' }, requestId);
+                    } else {
+                        audit.record(AUDIT_EVENTS.LOGIN_FAILURE, { reason: 'invalid credential' }, requestId);
+                    }
                     sendJson(response, 401, { error: 'Operator authentication is required for this local API.' });
                     return;
                 }
+                loginThrottle.recordSuccess();
                 const session = operatorSessions.create();
                 audit.record(AUDIT_EVENTS.LOGIN_SUCCESS, { method: 'session' }, requestId);
                 sendJson(response, 200,
@@ -535,7 +571,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 return;
             }
             if (pathname === '/api/v1/backtesting/import' && request.method === 'POST') {
-                if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
+                if (!hasJsonContentType(request)) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
                 try {
                     const body = await readJsonRequest(request, BACKTEST_IMPORT_BODY_LIMIT);
                     if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).sort().join(',') !== 'csvBase64,metadata'
@@ -550,7 +586,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
             }
             if (pathname === '/api/v1/backtesting/runs' && request.method === 'POST') {
                 if (!runBacktest) { sendJson(response, 503, { error: 'Simulation runs are not configured for this server instance.' }); return; }
-                if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
+                if (!hasJsonContentType(request)) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
                 try {
                     const body = await readJsonRequest(request, BACKTEST_RUN_BODY_LIMIT_BYTES);
                     const input = await buildBacktestRunInput(body, (id, version) => backtestWorkspace.loadDataset(id, version));
@@ -629,7 +665,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
             }
             if (pathname === '/api/v1/backtesting/paper-portfolios' && request.method === 'POST') {
                 if (!paperPortfolioStore) { sendJson(response, 503, { error: 'Paper portfolios are not configured for this server instance.' }); return; }
-                if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
+                if (!hasJsonContentType(request)) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
                 try {
                     const body = await readJsonRequest(request, PAPER_PORTFOLIO_BODY_LIMIT_BYTES);
                     const configuration = await buildPaperPortfolioConfiguration(body, (id, version) => backtestWorkspace.loadDataset(id, version));
@@ -673,7 +709,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     return;
                 }
                 if (request.method === 'POST') {
-                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
+                    if (!hasJsonContentType(request)) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
                     try {
                         const body = await readJsonRequest(request, PAPER_PORTFOLIO_BODY_LIMIT_BYTES);
                         const { paperAccountIds, realLedgerCurrencies, format } = validateConsolidatedFamilyRequest(body);
@@ -702,7 +738,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     return;
                 }
                 if (action === 'orders' && request.method === 'POST') {
-                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
+                    if (!hasJsonContentType(request)) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
                     try {
                         const body = await readJsonRequest(request, PAPER_PORTFOLIO_ACTION_BODY_LIMIT_BYTES);
                         const order = paperPortfolioStore.placeOrder(paperAccountId, validatePaperOrderInput(body));
@@ -714,7 +750,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     return;
                 }
                 if (action === 'cancel' && request.method === 'POST') {
-                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
+                    if (!hasJsonContentType(request)) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
                     try {
                         const body = await readJsonRequest(request, PAPER_PORTFOLIO_ACTION_BODY_LIMIT_BYTES);
                         const { orderId, cancelledAt } = validatePaperCancelInput(body);
@@ -727,7 +763,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     return;
                 }
                 if (action === 'advance' && request.method === 'POST') {
-                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
+                    if (!hasJsonContentType(request)) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
                     try {
                         const body = await readJsonRequest(request, PAPER_PORTFOLIO_ACTION_BODY_LIMIT_BYTES);
                         const { target } = validatePaperAdvanceInput(body);
@@ -759,7 +795,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
             }
             if (pathname === '/api/v1/backtesting/restore' && request.method === 'POST') {
                 if (!backtestBackupDirectory || !restoreBacktestBackup) { sendJson(response, 503, { error: 'Safe managed restore is not configured.' }); return; }
-                if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
+                if (!hasJsonContentType(request)) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
                 try {
                     const body = await readJsonRequest(request, 16 * 1024);
                     if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).join(',') !== 'backupId' || typeof body.backupId !== 'string' || !BACKTEST_BACKUP_ID.test(body.backupId)) {
@@ -835,7 +871,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 return;
             }
             if (pathname === '/api/v1/workspace' && request.method === 'PUT') {
-                if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                if (!hasJsonContentType(request)) {
                     sendJson(response, 415, { error: 'Content-Type must be application/json.' });
                     return;
                 }
@@ -917,7 +953,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 return;
             }
             if (pathname === '/api/v1/database/restore/validate' && request.method === 'POST') {
-                if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                if (!hasJsonContentType(request)) {
                     sendJson(response, 415, { error: 'Content-Type must be application/json.' });
                     return;
                 }
@@ -935,7 +971,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 return;
             }
             if (pathname === '/api/v1/database/restore' && request.method === 'POST') {
-                if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                if (!hasJsonContentType(request)) {
                     sendJson(response, 415, { error: 'Content-Type must be application/json.' });
                     return;
                 }
@@ -1005,7 +1041,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 return;
             }
             if (pathname === '/api/v1/family-wealth' && request.method === 'PUT') {
-                if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                if (!hasJsonContentType(request)) {
                     sendJson(response, 415, { error: 'Content-Type must be application/json.' });
                     return;
                 }
@@ -1051,7 +1087,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 return;
             }
             if (pathname === '/api/v1/account-links' && request.method === 'PUT') {
-                if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                if (!hasJsonContentType(request)) {
                     sendJson(response, 415, { error: 'Content-Type must be application/json.' });
                     return;
                 }
@@ -1142,7 +1178,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     return;
                 }
                 if (request.method === 'POST' && pathname === '/api/v1/ledger/templates') {
-                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                    if (!hasJsonContentType(request)) {
                         sendJson(response, 415, { error: 'Content-Type must be application/json.' });
                         return;
                     }
@@ -1162,7 +1198,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 }
                 const templateUpdate = pathname.match(/^\/api\/v1\/ledger\/templates\/([^/]+)$/);
                 if (request.method === 'PUT' && templateUpdate) {
-                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                    if (!hasJsonContentType(request)) {
                         sendJson(response, 415, { error: 'Content-Type must be application/json.' });
                         return;
                     }
@@ -1181,7 +1217,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     return;
                 }
                 if (request.method === 'POST' && pathname === '/api/v1/ledger/pending-review') {
-                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                    if (!hasJsonContentType(request)) {
                         sendJson(response, 415, { error: 'Content-Type must be application/json.' });
                         return;
                     }
@@ -1201,7 +1237,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 }
                 const pendingTransition = pathname.match(/^\/api\/v1\/ledger\/pending-review\/([^/]+)\/(approve|reject|withdraw)$/);
                 if (request.method === 'POST' && pendingTransition) {
-                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                    if (!hasJsonContentType(request)) {
                         sendJson(response, 415, { error: 'Content-Type must be application/json.' });
                         return;
                     }
@@ -1220,7 +1256,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     return;
                 }
                 if (request.method === 'POST' && pathname === '/api/v1/ledger/pending-review/commit') {
-                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                    if (!hasJsonContentType(request)) {
                         sendJson(response, 415, { error: 'Content-Type must be application/json.' });
                         return;
                     }
@@ -1258,7 +1294,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     return;
                 }
                 if (request.method === 'POST' && pathname === '/api/v1/ledger/corporate-actions') {
-                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                    if (!hasJsonContentType(request)) {
                         sendJson(response, 415, { error: 'Content-Type must be application/json.' });
                         return;
                     }
@@ -1278,7 +1314,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 }
                 const corporateActionTransition = pathname.match(/^\/api\/v1\/ledger\/corporate-actions\/([^/]+)\/(confirm|mark-ambiguous|mark-invalid)$/);
                 if (request.method === 'POST' && corporateActionTransition) {
-                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                    if (!hasJsonContentType(request)) {
                         sendJson(response, 415, { error: 'Content-Type must be application/json.' });
                         return;
                     }
@@ -1297,7 +1333,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     return;
                 }
                 if (request.method === 'POST' && pathname === '/api/v1/ledger/reconciliation-history') {
-                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                    if (!hasJsonContentType(request)) {
                         sendJson(response, 415, { error: 'Content-Type must be application/json.' });
                         return;
                     }
@@ -1325,7 +1361,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     return;
                 }
                 if (request.method === 'POST' && pathname === '/api/v1/ledger/import-sessions/preview') {
-                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                    if (!hasJsonContentType(request)) {
                         sendJson(response, 415, { error: 'Content-Type must be application/json.' });
                         return;
                     }
@@ -1355,7 +1391,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 }
                 const importSessionAction = pathname.match(/^\/api\/v1\/ledger\/import-sessions\/([^/]+)\/(commit|resume)$/);
                 if (request.method === 'POST' && importSessionAction) {
-                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                    if (!hasJsonContentType(request)) {
                         sendJson(response, 415, { error: 'Content-Type must be application/json.' });
                         return;
                     }
@@ -1392,7 +1428,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     return;
                 }
                 if (request.method === 'POST' && pathname === '/api/v1/ledger/reconciliation/run') {
-                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                    if (!hasJsonContentType(request)) {
                         sendJson(response, 415, { error: 'Content-Type must be application/json.' });
                         return;
                     }
@@ -1413,7 +1449,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 }
                 const reconciliationProposal = pathname.match(/^\/api\/v1\/ledger\/reconciliation\/runs\/([^/]+)\/proposals$/);
                 if (request.method === 'POST' && reconciliationProposal) {
-                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                    if (!hasJsonContentType(request)) {
                         sendJson(response, 415, { error: 'Content-Type must be application/json.' });
                         return;
                     }
@@ -1442,7 +1478,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     return;
                 }
                 if (request.method === 'POST' && pathname === '/api/v1/ledger/correction-proposals/import') {
-                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                    if (!hasJsonContentType(request)) {
                         sendJson(response, 415, { error: 'Content-Type must be application/json.' });
                         return;
                     }
@@ -1462,7 +1498,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 }
                 const correctionProposalTransition = pathname.match(/^\/api\/v1\/ledger\/correction-proposals\/([^/]+)\/(approve|reject|withdraw)$/);
                 if (request.method === 'POST' && correctionProposalTransition) {
-                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                    if (!hasJsonContentType(request)) {
                         sendJson(response, 415, { error: 'Content-Type must be application/json.' });
                         return;
                     }
@@ -1483,7 +1519,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 }
                 const correctionProposalApply = pathname.match(/^\/api\/v1\/ledger\/correction-proposals\/([^/]+)\/apply$/);
                 if (request.method === 'POST' && correctionProposalApply) {
-                    if (!String(request.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+                    if (!hasJsonContentType(request)) {
                         sendJson(response, 415, { error: 'Content-Type must be application/json.' });
                         return;
                     }
@@ -1516,6 +1552,19 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
             return;
         }
 
+        // Static files carry no household data and stay ungated by the
+        // operator token (design §5), but a non-loopback Host means a
+        // DNS-rebinding name resolved to this server; refuse it the
+        // same way API routes do instead of serving the dashboard.
+        const staticHost = request.headers.host;
+        let staticHostname;
+        try { staticHostname = new URL('http://' + staticHost).hostname; } catch { staticHostname = ''; }
+        if (!isLoopbackHostname(staticHostname)) {
+            response.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+            response.end(request.method === 'HEAD' ? undefined : 'Forbidden\n');
+            return;
+        }
+
         const relativePath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
         const requestedPath = resolve(root, relativePath);
         if (requestedPath !== root && !requestedPath.startsWith(`${root}${sep}`)) {
@@ -1525,6 +1574,13 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
         }
 
         const segments = relativePath.split(/[\\/]+/);
+        // Test files and fixtures are never dashboard assets; do not
+        // serve them even though they sit under the dashboard root.
+        if (segments.includes('tests') || relativePath.endsWith('.test.js')) {
+            response.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+            response.end(request.method === 'HEAD' ? undefined : 'Not found\n');
+            return;
+        }
         if (segments.some((segment) => segment.startsWith('.'))) {
             response.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
             response.end(request.method === 'HEAD' ? undefined : 'Not found\n');
@@ -1594,6 +1650,14 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
             }
         });
     });
+    // Explicit connection bounds instead of Node defaults: headers
+    // must complete promptly (slow-loris), idle keep-alive sockets
+    // close quickly, and total request time stays bounded while
+    // still allowing the largest local import/backup bodies.
+    server.headersTimeout = 30_000;
+    server.requestTimeout = 300_000;
+    server.keepAliveTimeout = 5_000;
+    server.maxConnections = 128;
     if (database || backtestWorkspace || runWorkspace) server.once('close', () => { database?.close(); backtestWorkspace?.close(); runWorkspace?.close(); });
     return server;
 }
