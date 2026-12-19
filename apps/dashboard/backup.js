@@ -7,6 +7,7 @@ import { validateInvestmentCashCollections } from './investment-cash-ledger.js';
 import { validateInvestmentAllocationCollections } from './investment-allocation.js';
 import { validateInvestmentConcentrationCollections } from './investment-concentration.js';
 import { validateInvestmentExposureClassifications } from './investment-exposure.js';
+import { validateInstrumentClassifications } from './instrument-classification.js';
 import { validateInvestmentExposurePolicyCollections } from './investment-exposure-policy.js';
 import { validateInvestmentDrawdownSnapshots } from './investment-drawdown-snapshots.js';
 import { validateInvestmentDrawdownCalendars } from './investment-drawdown-calendars.js';
@@ -65,7 +66,8 @@ const BACKUP_VERSION_KEYS = {
     16: ['investmentCorporateActions', 'accountLinks', 'ledgerCorrectionProposals', 'ledgerReconciliationFindings',
         'investmentLedgerImportOutcomes', 'investmentLedgerImportSessions', 'ledgerReconciliationRuns',
         'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'ledgerFindingEvidence',
-        'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets']
+        'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets',
+        'instrumentClassifications']
 };
 
 function knownBackupKeys(schemaVersion) {
@@ -244,6 +246,14 @@ export function validateBackupPayload(payload, expectedCurrency) {
     const illiquidAssets = payload.schemaVersion === 16 && payload.illiquidAssets !== undefined
         ? validateIlliquidAssetCollection(payload.illiquidAssets)
         : undefined;
+    // Mission 11 R: instrument classification master is an optional
+    // v16 collection. Absent preserves existing classifications on
+    // restore; present is validated per record against the ledger
+    // instruments in the same payload.
+    const instrumentClassifications = payload.schemaVersion === 16 && payload.instrumentClassifications !== undefined
+        ? validateInstrumentClassifications(payload.instrumentClassifications,
+            { instruments: investmentLedger.investmentInstruments })
+        : undefined;
     return {
         ...(excludedCollections === undefined ? {} : { excludedCollections }),
         ...(accountConnections === undefined ? {} : { accountConnections }),
@@ -253,6 +263,7 @@ export function validateBackupPayload(payload, expectedCurrency) {
         ...(estateNominations === undefined ? {} : { estateNominations }),
         ...(familyObligations === undefined ? {} : { familyObligations }),
         ...(illiquidAssets === undefined ? {} : { illiquidAssets }),
+        ...(instrumentClassifications === undefined ? {} : { instrumentClassifications }),
         records, goals, cashFlowEntries, budgets, historicalSnapshots, ...(investmentLedger ?? {}), ...(cashLedger ?? {}), ...(allocationPolicies ?? {}), ...(concentrationPolicies ?? {}), ...(exposureClassifications ?? {}), ...(exposurePolicies ?? {}), ...(drawdownSnapshots ?? {}), ...(drawdownCalendars ?? {}), ...(statementEvidence ?? {}), ...(familyRegistry ?? {}), ...(ledgerTemplates ?? {}), ...(ledgerPendingReview ?? {}), ...(ledgerReconciliationHistory ?? {}), ...(v16Collections ?? {}),
         includesGoals: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].includes(payload.schemaVersion), includesCashFlow, includesHistoricalSnapshots,
         ...(investmentLedger ? { includesInvestmentLedger: true } : {}),
@@ -281,7 +292,8 @@ export function validateBackupPayload(payload, expectedCurrency) {
         ...(insurancePolicies !== undefined ? { includesInsurancePolicies: true } : {}),
         ...(estateNominations !== undefined ? { includesEstateNominations: true } : {}),
         ...(familyObligations !== undefined ? { includesFamilyObligations: true } : {}),
-        ...(illiquidAssets !== undefined ? { includesIlliquidAssets: true } : {})
+        ...(illiquidAssets !== undefined ? { includesIlliquidAssets: true } : {}),
+        ...(instrumentClassifications !== undefined ? { includesInstrumentClassifications: true } : {})
     };
 }
 
@@ -386,6 +398,9 @@ export function summarizeValidatedBackup(backup) {
         } : {}),
         ...(backup.includesIlliquidAssets === true ? { includesIlliquidAssets: true,
             illiquidAssetCount: backup.illiquidAssets.length
+        } : {}),
+        ...(backup.includesInstrumentClassifications === true ? { includesInstrumentClassifications: true,
+            instrumentClassificationCount: backup.instrumentClassifications.length
         } : {}),
         ...(Array.isArray(backup.excludedCollections) ? { excludedCollections: backup.excludedCollections } : {}),
         ...(backup.includesInvestmentLedger === true ? {

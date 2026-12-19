@@ -5,6 +5,7 @@ import { validateInvestmentCashCollections } from './investment-cash-ledger.js';
 import { validateInvestmentAllocationCollections } from './investment-allocation.js';
 import { validateInvestmentConcentrationCollections } from './investment-concentration.js';
 import { validateInvestmentExposureClassifications } from './investment-exposure.js';
+import { validateInstrumentClassifications } from './instrument-classification.js';
 import { validateInvestmentExposurePolicyCollections } from './investment-exposure-policy.js';
 import { validateInvestmentDrawdownSnapshots } from './investment-drawdown-snapshots.js';
 import { validateInvestmentDrawdownCalendars } from './investment-drawdown-calendars.js';
@@ -83,6 +84,7 @@ const INVESTMENT_CASH_STORAGE_KEYS = {
 const INVESTMENT_ALLOCATION_STORAGE_KEY = 'pfo-os.investment-allocation-policies.v1';
 const INVESTMENT_CONCENTRATION_STORAGE_KEY = 'pfo-os.' + 'investment-concentration-policies.v1';
 const INVESTMENT_EXPOSURE_STORAGE_KEY = 'pfo-os.investment-exposure-classifications.v1';
+const INSTRUMENT_CLASSIFICATIONS_STORAGE_NAMESPACE = 'pfo-os.instrument-classifications.v1';
 const INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY = 'pfo-os.' + 'investment-exposure-policies.v1';
 const INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY = 'pfo-os.investment-drawdown-snapshots.v1';
 const INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY = 'pfo-os.investment-drawdown-calendars.v1';
@@ -2181,6 +2183,13 @@ function readOptionalBackupCollections() {
     const illiquidAssets = readIlliquidAssets(localStorage);
     if (!illiquidAssets.ok) throw new Error('Property & illiquid-assets registry could not be validated; it was left untouched.');
     if (illiquidAssets.present) collections.illiquidAssets = illiquidAssets.assets;
+    const classificationsRaw = localStorage.getItem(INSTRUMENT_CLASSIFICATIONS_STORAGE_NAMESPACE);
+    if (classificationsRaw !== null) {
+        const ledger = readInvestmentLedgerCollections();
+        if (!investmentStorageHealthy) throw new Error('Investment ledger storage could not be validated; instrument classifications were left untouched.');
+        collections.instrumentClassifications = validateInstrumentClassifications(
+            JSON.parse(classificationsRaw), { instruments: ledger.investmentInstruments });
+    }
     return collections;
 }
 
@@ -2205,6 +2214,9 @@ function persistOptionalBackupCollections(backup) {
     }
     if (backup.includesIlliquidAssets) {
         localStorage.setItem(ILLIQUID_ASSETS_STORAGE_NAMESPACE, JSON.stringify(backup.illiquidAssets));
+    }
+    if (backup.includesInstrumentClassifications) {
+        localStorage.setItem(INSTRUMENT_CLASSIFICATIONS_STORAGE_NAMESPACE, JSON.stringify(backup.instrumentClassifications));
     }
 }
 
@@ -3087,7 +3099,7 @@ function buildServerRestorePayload(backup, validatedRecords, parsed) {
         ledgerReconciliationFindings: backup.ledgerReconciliationFindings,
         investmentLedgerImportOutcomes: backup.investmentLedgerImportOutcomes,
     };
-    for (const key of ['investmentLedgerImportSessions', 'ledgerReconciliationRuns', 'ledgerFindingEvidence', 'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'excludedCollections']) {
+    for (const key of ['investmentLedgerImportSessions', 'ledgerReconciliationRuns', 'ledgerFindingEvidence', 'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'excludedCollections']) {
         if (backup[key] !== undefined) payload[key] = backup[key];
     }
     return payload;
@@ -3409,6 +3421,8 @@ function importData(file, options = {}) {
             else previewLines.push('Family obligations: not included in this backup; existing obligations are preserved.');
             if (preview.includesIlliquidAssets) previewLines.push('Property & illiquid assets: ' + preview.illiquidAssetCount);
             else previewLines.push('Property & illiquid assets: not included in this backup; existing registry is preserved.');
+            if (preview.includesInstrumentClassifications) previewLines.push('Instrument classifications: ' + preview.instrumentClassificationCount);
+            else previewLines.push('Instrument classifications: not included in this backup; existing classifications are preserved.');
             if (preview.excludedCollections) previewLines.push('Not carried by this backup: ' + preview.excludedCollections.map((entry) => entry.collection).join(', ') + '.');
             if (preview.includesHistoricalSnapshots) previewLines.push('Historical snapshots: ' + preview.historicalSnapshotCount);
             else previewLines.push('Historical snapshots: not included (existing history will be preserved)');
@@ -3515,7 +3529,8 @@ function importData(file, options = {}) {
                     ...(backup.includesInsurancePolicies ? [INSURANCE_POLICIES_STORAGE_NAMESPACE] : []),
                     ...(backup.includesEstateNominations ? [ESTATE_NOMINATIONS_STORAGE_NAMESPACE] : []),
                     ...(backup.includesFamilyObligations ? [FAMILY_OBLIGATIONS_STORAGE_NAMESPACE] : []),
-                    ...(backup.includesIlliquidAssets ? [ILLIQUID_ASSETS_STORAGE_NAMESPACE] : [])];
+                    ...(backup.includesIlliquidAssets ? [ILLIQUID_ASSETS_STORAGE_NAMESPACE] : []),
+                    ...(backup.includesInstrumentClassifications ? [INSTRUMENT_CLASSIFICATIONS_STORAGE_NAMESPACE] : [])];
                 let previousValues;
                 try {
                     previousValues = storageKeys.map((key) => [key, localStorage.getItem(key)]);

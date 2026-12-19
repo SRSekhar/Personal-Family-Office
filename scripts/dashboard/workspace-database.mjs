@@ -114,6 +114,9 @@ function validateWorkspacePayload(payload) {
             ...(validated.illiquidAssets === undefined
                 ? {}
                 : { illiquidAssets: validated.illiquidAssets }),
+            ...(validated.instrumentClassifications === undefined
+                ? {}
+                : { instrumentClassifications: validated.instrumentClassifications }),
             ...(validated.excludedCollections === undefined
                 ? {}
                 : { excludedCollections: validated.excludedCollections }),
@@ -837,7 +840,8 @@ export const WORKSPACE_COLLECTION_KEYS = ['records', 'goals', 'cashFlowEntries',
 /** Optional v16 collections: absent in older backups, preserved on restore. */
 export const WORKSPACE_OPTIONAL_COLLECTION_KEYS = ['investmentLedgerImportSessions', 'ledgerReconciliationRuns',
     'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'ledgerFindingEvidence',
-    'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets'];
+    'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets',
+    'instrumentClassifications'];
 
 /** Per-collection record counts; null when a collection is absent. */
 export function workspaceCollectionCounts(payload) {
@@ -1324,7 +1328,10 @@ export class WorkspaceDatabase {
                         : { familyObligations: payload.familyObligations.length }),
                     ...(payload.illiquidAssets === undefined
                         ? {}
-                        : { illiquidAssets: payload.illiquidAssets.length })
+                        : { illiquidAssets: payload.illiquidAssets.length }),
+                    ...(payload.instrumentClassifications === undefined
+                        ? {}
+                        : { instrumentClassifications: payload.instrumentClassifications.length })
                 }
             };
         } catch (error) {

@@ -175,3 +175,16 @@ export type {
     IlliquidKindTotal,
     IlliquidLoanBalanceInput,
 } from './IlliquidAssetAnalysis.js';
+
+export {
+    applyInstrumentClassificationsToRiskHoldings,
+    ASSET_CLASS_TO_RISK_BUCKET,
+    toRiskHoldingClassification,
+} from './InstrumentClassificationRisk.js';
+export type {
+    ClassifiableRiskHolding,
+    ClassifiedRiskHoldings,
+    ClassificationConflict,
+    RiskClassificationBucket,
+    RiskHoldingClassification,
+} from './InstrumentClassificationRisk.js';

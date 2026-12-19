@@ -42,6 +42,8 @@ const OPTIONAL_V16 = [
     'insurancePolicies', 'estateNominations', 'familyObligations',
     // Mission 11 L: property/illiquid registry.
     'illiquidAssets',
+    // Mission 11 R: instrument classification master.
+    'instrumentClassifications',
 ];
 
 function minimalV16Payload() {
@@ -51,10 +53,10 @@ function minimalV16Payload() {
 }
 
 describe('backup/restore collection coverage (tripwires)', () => {
-    it('pins 33 required + 10 optional v16 collections', () => {
+    it('pins 33 required + 11 optional v16 collections', () => {
         expect(REQUIRED_V16).toHaveLength(33);
-        expect(OPTIONAL_V16).toHaveLength(10);
-        expect(new Set([...REQUIRED_V16, ...OPTIONAL_V16]).size).toBe(43);
+        expect(OPTIONAL_V16).toHaveLength(11);
+        expect(new Set([...REQUIRED_V16, ...OPTIONAL_V16]).size).toBe(44);
     });
 
     it('accepts a minimal complete v16 payload and preserves optional absence', () => {
@@ -90,6 +92,7 @@ describe('backup/restore collection coverage (tripwires)', () => {
         expect(smoke).toContain('expectedBackupCollectionCount, 36');
         // 33 required + sessions + runs + dashboardImportHistory populated by
         // that smoke; connections/sync/illiquidAssets absent (never populated there). If a workstream adds an
+        // that smoke; connections/sync/instrumentClassifications absent (optional, unpopulated there). If a workstream adds an
         // always-carried collection, this pin and the smoke must move together.
         expect(33 + 3).toBe(36);
     });
