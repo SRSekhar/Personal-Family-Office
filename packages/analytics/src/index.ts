@@ -95,6 +95,8 @@ export type {
     ConsolidatedFamilyResult,
     ConsolidatedFamilyWealthAnalysis,
     ConsolidatedMemberResult,
+    ConsolidatedOwnershipSplit,
+    ConsolidatedOwnershipSplitEntry,
     LoanRepaymentSummary,
 } from './ConsolidatedFamilyWealthAnalysis.js';
 

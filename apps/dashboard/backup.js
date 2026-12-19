@@ -24,6 +24,7 @@ import { isValidImportEvent, MAX_IMPORT_HISTORY_ENTRIES } from './import-history
 import { validateEstateNominations, validateFamilyObligations, validateInsurancePolicies } from './obligations-register.js';
 import { validateIlliquidAssetCollection } from './illiquid-assets.js';
 import { parseConsolidatedFamilyWealthRecords } from './family-shared-ownership.js';
+import { parseAiResearchRecords } from './ai-research-records.js';
 
 /**
  * Collections a workspace backup deliberately does not carry, with the
@@ -68,7 +69,7 @@ const BACKUP_VERSION_KEYS = {
         'investmentLedgerImportOutcomes', 'investmentLedgerImportSessions', 'ledgerReconciliationRuns',
         'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'ledgerFindingEvidence',
         'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets',
-        'instrumentClassifications', 'consolidatedFamilyWealthRecords']
+        'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords']
 };
 
 function knownBackupKeys(schemaVersion) {
@@ -130,6 +131,14 @@ function validateOptionalConsolidatedFamilyWealth(value) {
         return parseConsolidatedFamilyWealthRecords(value);
     } catch (error) {
         throw new Error(`The backup consolidated family wealth records are invalid: ${error instanceof Error ? error.message : String(error)} No records were imported.`, { cause: error });
+    }
+}
+
+function validateOptionalAiResearchRecords(value) {
+    try {
+        return parseAiResearchRecords(value);
+    } catch (error) {
+        throw new Error(`The backup AI research records are invalid: ${error instanceof Error ? error.message : String(error)} No records were imported.`, { cause: error });
     }
 }
 
@@ -274,6 +283,12 @@ export function validateBackupPayload(payload, expectedCurrency) {
     const consolidatedFamilyWealthRecords = payload.schemaVersion === 16
         ? validateOptionalConsolidatedFamilyWealth(payload.consolidatedFamilyWealthRecords)
         : undefined;
+    // Gap wave T: persisted AI explanations/recommendations are an
+    // optional v16 collection. Absent preserves existing records;
+    // present is strict-validated (fabrication guard re-run).
+    const aiResearchRecords = payload.schemaVersion === 16 && payload.aiResearchRecords !== undefined
+        ? validateOptionalAiResearchRecords(payload.aiResearchRecords)
+        : undefined;
     return {
         ...(excludedCollections === undefined ? {} : { excludedCollections }),
         ...(accountConnections === undefined ? {} : { accountConnections }),
@@ -285,6 +300,7 @@ export function validateBackupPayload(payload, expectedCurrency) {
         ...(illiquidAssets === undefined ? {} : { illiquidAssets }),
         ...(instrumentClassifications === undefined ? {} : { instrumentClassifications }),
         ...(consolidatedFamilyWealthRecords === undefined ? {} : { consolidatedFamilyWealthRecords }),
+        ...(aiResearchRecords === undefined ? {} : { aiResearchRecords }),
         records, goals, cashFlowEntries, budgets, historicalSnapshots, ...(investmentLedger ?? {}), ...(cashLedger ?? {}), ...(allocationPolicies ?? {}), ...(concentrationPolicies ?? {}), ...(exposureClassifications ?? {}), ...(exposurePolicies ?? {}), ...(drawdownSnapshots ?? {}), ...(drawdownCalendars ?? {}), ...(statementEvidence ?? {}), ...(familyRegistry ?? {}), ...(ledgerTemplates ?? {}), ...(ledgerPendingReview ?? {}), ...(ledgerReconciliationHistory ?? {}), ...(v16Collections ?? {}),
         includesGoals: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].includes(payload.schemaVersion), includesCashFlow, includesHistoricalSnapshots,
         ...(investmentLedger ? { includesInvestmentLedger: true } : {}),
@@ -315,7 +331,8 @@ export function validateBackupPayload(payload, expectedCurrency) {
         ...(familyObligations !== undefined ? { includesFamilyObligations: true } : {}),
         ...(illiquidAssets !== undefined ? { includesIlliquidAssets: true } : {}),
         ...(instrumentClassifications !== undefined ? { includesInstrumentClassifications: true } : {}),
-        ...(consolidatedFamilyWealthRecords !== undefined ? { includesConsolidatedFamilyWealthRecords: true } : {})
+        ...(consolidatedFamilyWealthRecords !== undefined ? { includesConsolidatedFamilyWealthRecords: true } : {}),
+        ...(aiResearchRecords !== undefined ? { includesAiResearchRecords: true } : {})
     };
 }
 
@@ -428,6 +445,10 @@ export function summarizeValidatedBackup(backup) {
             sharedAssetCount: backup.consolidatedFamilyWealthRecords.sharedAssets.length,
             sharedLiabilityCount: backup.consolidatedFamilyWealthRecords.sharedLiabilities.length,
             interFamilyBalanceCount: backup.consolidatedFamilyWealthRecords.interFamilyBalances.length
+        } : {}),
+        ...(backup.includesAiResearchRecords === true ? { includesAiResearchRecords: true,
+            aiExplanationCount: backup.aiResearchRecords.explanations.length,
+            aiRecommendationCount: backup.aiResearchRecords.recommendations.length
         } : {}),
         ...(Array.isArray(backup.excludedCollections) ? { excludedCollections: backup.excludedCollections } : {}),
         ...(backup.includesInvestmentLedger === true ? {

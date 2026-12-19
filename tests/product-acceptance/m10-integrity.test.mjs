@@ -46,6 +46,8 @@ const OPTIONAL_V16 = [
     'instrumentClassifications',
     // Mission 10 F persistence: shared-ownership records.
     'consolidatedFamilyWealthRecords',
+    // Gap wave T: persisted AI explanations/recommendations.
+    'aiResearchRecords',
 ];
 
 function minimalV16Payload() {
@@ -55,10 +57,10 @@ function minimalV16Payload() {
 }
 
 describe('backup/restore collection coverage (tripwires)', () => {
-    it('pins 33 required + 12 optional v16 collections', () => {
+    it('pins 33 required + 13 optional v16 collections', () => {
         expect(REQUIRED_V16).toHaveLength(33);
-        expect(OPTIONAL_V16).toHaveLength(12);
-        expect(new Set([...REQUIRED_V16, ...OPTIONAL_V16]).size).toBe(45);
+        expect(OPTIONAL_V16).toHaveLength(13);
+        expect(new Set([...REQUIRED_V16, ...OPTIONAL_V16]).size).toBe(46);
     });
 
     it('accepts a minimal complete v16 payload and preserves optional absence', () => {

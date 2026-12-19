@@ -11,6 +11,8 @@ import {
     commitImportSession,
     createImportSession,
     getImportSession,
+    getImportSessionOutcomeReports,
+    LedgerIntegrityError,
     listImportSessions,
     resumeImportSession,
     commitPendingReviewItems,
@@ -847,6 +849,50 @@ describe('ledger import sessions', () => {
             .rejects.toThrow();
         expect(database.getWorkspace().payload.investmentTransactions).toEqual([]);
     });
+    it('serves outcome-report bodies by session and by committedAt (gap wave T)', async () => {
+        const { database, updatedAt } = await seededDatabase();
+        const created = await createImportSession(database, {
+            sessionId: 'session-1',
+            sourceName: 'synthetic-broker-export.json',
+            format: 'json',
+            content: importJson([candidateRecord({ id: 'tx-1' })]),
+        }, updatedAt);
+        // No commits yet: empty list, unknown session 404s.
+        expect((await getImportSessionOutcomeReports(database, 'session-1')).reports).toEqual([]);
+        await expect(getImportSessionOutcomeReports(database, 'missing'))
+            .rejects.toBeInstanceOf(LedgerNotFoundError);
+
+        const committed = await commitImportSession(database, 'session-1', {}, created.updatedAt);
+        const listed = await getImportSessionOutcomeReports(database, 'session-1');
+        expect(listed.reports).toHaveLength(1);
+        expect(listed.reports[0].rows.map((row) => row.outcome)).toEqual(['committed']);
+        expect(listed.reports[0].sessionChecksum).toBe(committed.session.sessionChecksum);
+
+        const single = await getImportSessionOutcomeReports(
+            database, 'session-1', listed.reports[0].committedAt);
+        expect(single.report).toEqual(listed.reports[0]);
+        await expect(getImportSessionOutcomeReports(
+            database, 'session-1', '2026-01-01T00:00:00.000Z'))
+            .rejects.toBeInstanceOf(LedgerNotFoundError);
+    });
+
+    it('refuses to serve outcome history when a referenced body is missing', async () => {
+        const { database, updatedAt } = await seededDatabase();
+        const created = await createImportSession(database, {
+            sessionId: 'session-1',
+            sourceName: 'synthetic-broker-export.json',
+            format: 'json',
+            content: importJson([candidateRecord({ id: 'tx-1' })]),
+        }, updatedAt);
+        await commitImportSession(database, 'session-1', {}, created.updatedAt);
+        // Tamper: drop the body, keep the session reference.
+        const snapshot = database.getWorkspace();
+        database.saveWorkspace(
+            { ...snapshot.payload, investmentLedgerImportOutcomes: [] }, snapshot.updatedAt);
+        await expect(getImportSessionOutcomeReports(database, 'session-1'))
+            .rejects.toBeInstanceOf(LedgerIntegrityError);
+    });
+
 });
 
 describe('reconciliation and correction lifecycle (Mission 9, sequence 3)', () => {

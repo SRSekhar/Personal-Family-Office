@@ -22,6 +22,7 @@ import {
     commitImportSession,
     createImportSession,
     getImportSession,
+    getImportSessionOutcomeReports,
     listImportSessions,
     resumeImportSession,
     transitionPendingReviewItem,
@@ -925,7 +926,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                                     body.payload[key] = stored.payload[key];
                                 }
                             }
-                            for (const key of ['accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'consolidatedFamilyWealthRecords']) {
+                            for (const key of ['accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords']) {
                                 const incoming = body.payload[key];
                                 const incomingEmpty = incoming === undefined
                                     || (Array.isArray(incoming) && incoming.length === 0)
@@ -933,7 +934,9 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                                     || (Array.isArray(incoming?.runs) && incoming.runs.length === 0)
                                     || (Array.isArray(incoming?.sharedAssets) && incoming.sharedAssets.length === 0
                                         && (incoming.sharedLiabilities?.length ?? 0) === 0
-                                        && (incoming.interFamilyBalances?.length ?? 0) === 0);
+                                        && (incoming.interFamilyBalances?.length ?? 0) === 0)
+                                    || (Array.isArray(incoming?.explanations) && incoming.explanations.length === 0
+                                        && (incoming.recommendations?.length ?? 0) === 0);
                                 if (incomingEmpty && stored.payload[key] !== undefined) {
                                     body.payload[key] = stored.payload[key];
                                 }
@@ -1380,6 +1383,19 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                         sendJson(response, 200, saved);
                     } catch (error) {
                         ledgerError(error, 'The ledger import session could not be saved to SQLite. The previous database snapshot was preserved.');
+                    }
+                    return;
+                }
+                const outcomeReportsRead = pathname.match(/^\/api\/v1\/ledger\/import-sessions\/([^/]+)\/outcome-reports(?:\/([^/]+))?$/);
+                if (request.method === 'GET' && outcomeReportsRead) {
+                    try {
+                        sendJson(response, 200, await getImportSessionOutcomeReports(
+                            database,
+                            decodeURIComponent(outcomeReportsRead[1]),
+                            outcomeReportsRead[2] === undefined ? null : decodeURIComponent(outcomeReportsRead[2]),
+                        ));
+                    } catch (error) {
+                        ledgerError(error, 'The saved import outcome reports could not be read. No database data was changed.');
                     }
                     return;
                 }

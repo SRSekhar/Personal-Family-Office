@@ -265,6 +265,12 @@ export function consolidateFamilyNetWorth({ memberIds, manualHoldings = [], reco
         members.set(id, {
             memberId: id, manualVerified: 0, manualEstimated: 0,
             sharedAssetsVerified: 0, sharedAssetsEstimated: 0, receivable: 0,
+            // Beneficial-vs-legal-title split (gap wave T): actual is
+            // legal title; beneficial is never merged into it. Manual
+            // holdings without a recorded basis stay unspecified.
+            actualAssetsVerified: 0, actualAssetsEstimated: 0,
+            beneficialAssetsVerified: 0, beneficialAssetsEstimated: 0,
+            unspecifiedAssetsVerified: 0, unspecifiedAssetsEstimated: 0,
             sharedLiabilitiesVerified: 0, sharedLiabilitiesEstimated: 0, payable: 0,
         });
     }
@@ -280,6 +286,10 @@ export function consolidateFamilyNetWorth({ memberIds, manualHoldings = [], reco
         manualIds.add(holding.id);
         if (holding.valuationBasis === 'verified') acc.manualVerified += holding.valueMinorUnits;
         else acc.manualEstimated += holding.valueMinorUnits;
+        const bucket = holding.ownershipBasis === 'actual' ? 'actual'
+            : holding.ownershipBasis === 'beneficial' ? 'beneficial' : 'unspecified';
+        if (holding.valuationBasis === 'verified') acc[`${bucket}AssetsVerified`] += holding.valueMinorUnits;
+        else acc[`${bucket}AssetsEstimated`] += holding.valueMinorUnits;
     }
     const excludedSharedAssets = [];
     let residualAssets = 0;
@@ -302,6 +312,9 @@ export function consolidateFamilyNetWorth({ memberIds, manualHoldings = [], reco
                 const acc = requireMember(ownerId, `Shared asset '${asset.id}'`);
                 if (asset.valuationBasis === 'verified') acc.sharedAssetsVerified += amount;
                 else acc.sharedAssetsEstimated += amount;
+                const bucket = asset.ownershipBasis === 'beneficial' ? 'beneficial' : 'actual';
+                if (asset.valuationBasis === 'verified') acc[`${bucket}AssetsVerified`] += amount;
+                else acc[`${bucket}AssetsEstimated`] += amount;
             }
         }
         if (asset.illiquid && asset.uncertainty) {
@@ -335,6 +348,11 @@ export function consolidateFamilyNetWorth({ memberIds, manualHoldings = [], reco
             - acc.sharedLiabilitiesVerified - acc.payable;
         return {
             ...acc,
+            ownershipSplit: {
+                actual: { assetsVerifiedMinorUnits: acc.actualAssetsVerified, assetsEstimatedMinorUnits: acc.actualAssetsEstimated },
+                beneficial: { assetsVerifiedMinorUnits: acc.beneficialAssetsVerified, assetsEstimatedMinorUnits: acc.beneficialAssetsEstimated },
+                unspecified: { assetsVerifiedMinorUnits: acc.unspecifiedAssetsVerified, assetsEstimatedMinorUnits: acc.unspecifiedAssetsEstimated },
+            },
             netWorthVerifiedMinorUnits: netWorthVerified,
             netWorthIncludingEstimatesMinorUnits: netWorthVerified
                 + acc.manualEstimated + acc.sharedAssetsEstimated - acc.sharedLiabilitiesEstimated,
@@ -361,6 +379,26 @@ export function consolidateFamilyNetWorth({ memberIds, manualHoldings = [], reco
             residualOwnerLabels: [...residualLabels],
             illiquidUncertainty: illiquid,
             excludedSharedAssets,
+            ownershipSplit: {
+                actual: {
+                    assetsVerifiedMinorUnits: sum((m) => m.ownershipSplit.actual.assetsVerifiedMinorUnits),
+                    assetsEstimatedMinorUnits: sum((m) => m.ownershipSplit.actual.assetsEstimatedMinorUnits),
+                },
+                beneficial: {
+                    assetsVerifiedMinorUnits: sum((m) => m.ownershipSplit.beneficial.assetsVerifiedMinorUnits),
+                    assetsEstimatedMinorUnits: sum((m) => m.ownershipSplit.beneficial.assetsEstimatedMinorUnits),
+                },
+                unspecified: {
+                    assetsVerifiedMinorUnits: sum((m) => m.ownershipSplit.unspecified.assetsVerifiedMinorUnits),
+                    assetsEstimatedMinorUnits: sum((m) => m.ownershipSplit.unspecified.assetsEstimatedMinorUnits),
+                },
+            },
+            // Shared liabilities carry no ownership basis: disclosed
+            // un-split rather than assigned legal/beneficial.
+            liabilitiesOwnershipBasisNotRecorded: {
+                verifiedMinorUnits: sum((m) => m.sharedLiabilitiesVerified),
+                estimatedMinorUnits: sum((m) => m.sharedLiabilitiesEstimated),
+            },
         },
     };
 }

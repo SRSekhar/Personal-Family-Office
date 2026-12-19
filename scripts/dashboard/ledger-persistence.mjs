@@ -1059,6 +1059,51 @@ export async function getImportSession(database, sessionId) {
     return { session, summary: importSessionSummary(session), updatedAt };
 }
 
+export class LedgerIntegrityError extends Error {
+    constructor(message) {
+        super(message);
+        this.name = 'LedgerIntegrityError';
+        this.statusCode = 409;
+    }
+}
+
+/**
+ * Outcome-report bodies for one import session (gap wave T): the
+ * session stores only {sessionChecksum, committedAt} references; the
+ * bodies live in investmentLedgerImportOutcomes. Each referenced body
+ * is re-validated (row counts, checksum) and must exist exactly once —
+ * a missing or duplicated body is an integrity failure, never a
+ * silently shortened list. Auth is the caller's operator-token gate,
+ * identical to every other /api/v1/ledger route.
+ */
+export async function getImportSessionOutcomeReports(database, sessionId, committedAt = null) {
+    const models = await loadModels();
+    const { payload, updatedAt } = readSnapshot(database);
+    const session = findImportSession(models, payload, sessionId);
+    const validated = validatedLedgerCollections(payload);
+    const bodies = validated.investmentLedgerImportOutcomes;
+    const reports = [];
+    for (const ref of session.outcomeReports) {
+        const matches = bodies.filter((body) =>
+            body.sessionChecksum === ref.sessionChecksum && body.committedAt === ref.committedAt);
+        if (matches.length !== 1) {
+            throw new LedgerIntegrityError(
+                `Import session "${sessionId}" references an outcome report committed at ${ref.committedAt} `
+                + `but ${matches.length} matching report bodies are stored; refusing to serve a partial or ambiguous outcome history.`);
+        }
+        reports.push(matches[0]);
+    }
+    if (committedAt !== null) {
+        const report = reports.find((body) => body.committedAt === committedAt);
+        if (!report) {
+            throw new LedgerNotFoundError(
+                `Ledger import session "${sessionId}" has no outcome report committed at ${committedAt}.`);
+        }
+        return { sessionId, report, updatedAt };
+    }
+    return { sessionId, reports, updatedAt };
+}
+
 async function commitImportSessionInternal(database, sessionId, options, expectedUpdatedAt, reupload) {
     const models = await loadModels();
     const { payload } = readSnapshot(database);

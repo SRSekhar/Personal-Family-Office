@@ -11,3 +11,4 @@ export * from './thesis.js';
 export * from './report.js';
 export * from './portfolio-explanation.js';
 export * from './advisory-recommendation.js';
+export * from './research-records.js';

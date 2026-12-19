@@ -1,6 +1,7 @@
 import { BACKUP_EXCLUDED_COLLECTIONS, summarizeValidatedBackup, validateBackupPayload } from './backup.js';
 import { parseAccountConnectionCollection, parseAccountSyncHistory, serializeAccountConnectionCollection, serializeAccountSyncHistory } from './account-connections.js';
 import { CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE, readConsolidatedFamilyWealthRecords, serializeConsolidatedFamilyWealthRecords } from './family-shared-ownership.js';
+import { AI_RESEARCH_RECORDS_STORAGE_NAMESPACE, parseAiResearchRecords, serializeAiResearchRecords } from './ai-research-records.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { validateInvestmentCashCollections } from './investment-cash-ledger.js';
 import { validateInvestmentAllocationCollections } from './investment-allocation.js';
@@ -2196,6 +2197,11 @@ function readOptionalBackupCollections() {
     // recorded), so the online-backup collection tripwire is 37.
     // Corrupt storage throws, pausing export/save instead of dropping it.
     collections.consolidatedFamilyWealthRecords = readConsolidatedFamilyWealthRecords(localStorage);
+    // Gap wave T: AI research records are optional and absent-preserved
+    // (not always carried), so the online-backup tripwire stays 37.
+    // Present-but-corrupt storage throws instead of dropping records.
+    const aiResearchRaw = localStorage.getItem(AI_RESEARCH_RECORDS_STORAGE_NAMESPACE);
+    if (aiResearchRaw !== null) collections.aiResearchRecords = parseAiResearchRecords(JSON.parse(aiResearchRaw));
     return collections;
 }
 
@@ -2227,6 +2233,10 @@ function persistOptionalBackupCollections(backup) {
     if (backup.includesConsolidatedFamilyWealthRecords) {
         localStorage.setItem(CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE,
             serializeConsolidatedFamilyWealthRecords(backup.consolidatedFamilyWealthRecords));
+    }
+    if (backup.includesAiResearchRecords) {
+        localStorage.setItem(AI_RESEARCH_RECORDS_STORAGE_NAMESPACE,
+            serializeAiResearchRecords(backup.aiResearchRecords));
     }
 }
 
@@ -3115,7 +3125,7 @@ function buildServerRestorePayload(backup, validatedRecords, parsed) {
         ledgerReconciliationFindings: backup.ledgerReconciliationFindings,
         investmentLedgerImportOutcomes: backup.investmentLedgerImportOutcomes,
     };
-    for (const key of ['investmentLedgerImportSessions', 'ledgerReconciliationRuns', 'ledgerFindingEvidence', 'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'excludedCollections']) {
+    for (const key of ['investmentLedgerImportSessions', 'ledgerReconciliationRuns', 'ledgerFindingEvidence', 'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'excludedCollections']) {
         if (backup[key] !== undefined) payload[key] = backup[key];
     }
     return payload;
@@ -3441,6 +3451,8 @@ function importData(file, options = {}) {
             else previewLines.push('Instrument classifications: not included in this backup; existing classifications are preserved.');
             if (preview.includesConsolidatedFamilyWealthRecords) previewLines.push('Shared-ownership records: ' + preview.sharedAssetCount + ' shared assets, ' + preview.sharedLiabilityCount + ' shared liabilities, ' + preview.interFamilyBalanceCount + ' inter-family balances');
             else previewLines.push('Shared-ownership records: not included in this backup; existing records are preserved.');
+            if (preview.includesAiResearchRecords) previewLines.push('AI research records (advisory only): ' + preview.aiExplanationCount + ' explanations, ' + preview.aiRecommendationCount + ' recommendations');
+            else previewLines.push('AI research records: not included in this backup; existing records are preserved.');
             if (preview.excludedCollections) previewLines.push('Not carried by this backup: ' + preview.excludedCollections.map((entry) => entry.collection).join(', ') + '.');
             if (preview.includesHistoricalSnapshots) previewLines.push('Historical snapshots: ' + preview.historicalSnapshotCount);
             else previewLines.push('Historical snapshots: not included (existing history will be preserved)');
@@ -3549,7 +3561,8 @@ function importData(file, options = {}) {
                     ...(backup.includesFamilyObligations ? [FAMILY_OBLIGATIONS_STORAGE_NAMESPACE] : []),
                     ...(backup.includesIlliquidAssets ? [ILLIQUID_ASSETS_STORAGE_NAMESPACE] : []),
                     ...(backup.includesInstrumentClassifications ? [INSTRUMENT_CLASSIFICATIONS_STORAGE_NAMESPACE] : []),
-                    ...(backup.includesConsolidatedFamilyWealthRecords ? [CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE] : [])];
+                    ...(backup.includesConsolidatedFamilyWealthRecords ? [CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE] : []),
+                    ...(backup.includesAiResearchRecords ? [AI_RESEARCH_RECORDS_STORAGE_NAMESPACE] : [])];
                 let previousValues;
                 try {
                     previousValues = storageKeys.map((key) => [key, localStorage.getItem(key)]);
