@@ -598,6 +598,28 @@
                 <div class="panel-header"><div><p class="eyebrow">PLAN · BUDGET · FORECAST</p><h2 id="planning-heading">Goals, budget &amp; cash-flow plan</h2></div></div>
                 <p class="cash-flow-intro">Goal progress from linked allocations, this month's budget versus recorded actuals, and a 12-month forecast from entries you tagged recurring. Required contributions are plain arithmetic with no return assumed; unavailable data is stated, never filled in.</p>
                 <ul id="planning-summary" aria-live="polite"></ul>
+                <div class="field-grid">
+                    <form id="planning-rule-form" class="panel-card">
+                        <h3>Record EMI / SIP forecast rule</h3>
+                        <label for="planning-rule-kind" class="field-label">Kind<select id="planning-rule-kind"><option value="emi">EMI</option><option value="sip">SIP</option></select></label>
+                        <label for="planning-rule-label" class="field-label">Label<input id="planning-rule-label" type="text" required placeholder="Home loan EMI"></label>
+                        <label for="planning-rule-amount" class="field-label">Monthly amount (₹, exact to paise)<input id="planning-rule-amount" type="number" min="0" step="0.01" required></label>
+                        <label for="planning-rule-start-month" class="field-label">Start month<input id="planning-rule-start-month" type="month" required></label>
+                        <div class="button-row"><button class="button button-primary button-small" type="submit">Record rule</button></div>
+                        <p class="form-note">Recorded as a recurring cash-flow entry in the start month, so it rides the workspace backup; the forecast treats EMI/SIP categories as their own kinds.</p>
+                    </form>
+                    <form id="planning-allocation-form" class="panel-card">
+                        <h3>Link allocation to a goal</h3>
+                        <label for="planning-allocation-goal" class="field-label">Goal<select id="planning-allocation-goal"></select></label>
+                        <label for="planning-allocation-source" class="field-label">Source id<input id="planning-allocation-source" type="text" required placeholder="savings-account"></label>
+                        <label for="planning-allocation-label" class="field-label">Source label<input id="planning-allocation-label" type="text" required placeholder="Savings account"></label>
+                        <label for="planning-allocation-amount" class="field-label">Allocated amount (₹, exact to paise)<input id="planning-allocation-amount" type="number" min="0" step="0.01" required></label>
+                        <div class="button-row"><button class="button button-primary button-small" type="submit">Save allocation</button></div>
+                        <ul id="planning-allocation-rows"></ul>
+                        <p class="form-note">Allocations replace any existing entry with the same source id on that goal. Cross-goal totals above a source balance fail closed in the plan.</p>
+                    </form>
+                </div>
+                <p class="validation-message" id="planning-message" role="status" hidden></p>
             </section>
 
             <section class="panel cash-flow-panel" id="cash-flow" aria-labelledby="cash-flow-heading">
@@ -1054,7 +1076,7 @@
                 </section>
                 <h3>Accounts</h3><div class="table-wrap"><table><thead><tr><th>Name</th><th>Institution</th><th>Type</th><th>Currency</th><th>Linked family account</th></tr></thead><tbody id="investment-account-rows"></tbody></table></div>
                 <h3>Instruments</h3><div class="table-wrap"><table><thead><tr><th>Name</th><th>Type</th><th>Symbol</th><th>Currency</th></tr></thead><tbody id="investment-instrument-rows"></tbody></table></div>
-                <h3>Transaction history</h3><div class="table-wrap"><table><thead><tr><th>Date</th><th>Instrument</th><th>Account</th><th>Type</th><th class="align-right">Cash movement</th><th>Source</th></tr></thead><tbody id="investment-transaction-rows"></tbody></table></div>
+                <h3>Transaction history</h3><p class="form-note" id="investment-transaction-filter-note" hidden></p><div class="button-row"><button class="button button-secondary button-small" id="investment-transaction-filter-clear" type="button" hidden>Clear drill-down filter</button></div><div class="table-wrap"><table><thead><tr><th>Date</th><th>Instrument</th><th>Account</th><th>Type</th><th class="align-right">Cash movement</th><th>Source</th></tr></thead><tbody id="investment-transaction-rows"></tbody></table></div>
                 <h3>Valuation history</h3><div class="table-wrap"><table><thead><tr><th>As of</th><th>Instrument</th><th class="align-right">Unit price</th><th>Source</th></tr></thead><tbody id="investment-valuation-rows"></tbody></table></div>
                 <section class="investment-cash-ledger" id="investment-cash-ledger" aria-labelledby="investment-cash-ledger-heading">
                     <div class="section-heading"><div><p class="eyebrow">CASH ACCOUNTING</p><h3 id="investment-cash-ledger-heading">Investment cash ledger</h3>
@@ -2167,7 +2189,32 @@
                 <p class="validation-message" id="illiquid-assets-error" role="alert" hidden></p>
                 <p class="form-note" id="illiquid-assets-totals" aria-live="polite"></p>
                 <div class="table-wrap"><table><thead><tr><th scope="col">Asset</th><th scope="col">Kind</th><th scope="col" class="align-right">Cost basis</th><th scope="col" class="align-right">Latest value</th><th scope="col">Valuation evidence &amp; range</th><th scope="col" class="align-right">Net income</th><th scope="col">Linked loans</th></tr></thead><tbody id="illiquid-assets-rows"></tbody></table></div>
-                <p class="empty-state" id="illiquid-assets-empty" hidden>No property or illiquid assets recorded yet. Records enter through a workspace backup carrying the illiquid-assets collection; each record needs evidenced acquisition and valuation details.</p>
+                <p class="empty-state" id="illiquid-assets-empty" hidden>No property or illiquid assets recorded yet. Add one below, or restore a workspace backup carrying the illiquid-assets collection; each record needs evidenced acquisition and valuation details.</p>
+                <form id="illiquid-assets-form" class="panel-card">
+                    <h3 id="illiquid-assets-form-heading">Add property / illiquid asset</h3>
+                    <label for="illiquid-asset-edit-select" class="field-label">Edit existing asset (optional)<select id="illiquid-asset-edit-select"><option value="">New asset</option></select></label>
+                    <label for="illiquid-asset-name" class="field-label">Name<input id="illiquid-asset-name" type="text" required></label>
+                    <label for="illiquid-asset-kind" class="field-label">Kind<select id="illiquid-asset-kind"><option value="property">Property</option><option value="gold">Gold</option><option value="vehicle">Vehicle</option><option value="private-equity">Private equity</option><option value="other-illiquid">Other illiquid</option></select></label>
+                    <label for="illiquid-asset-currency" class="field-label">Currency<input id="illiquid-asset-currency" type="text" value="INR" maxlength="3" required></label>
+                    <label for="illiquid-asset-location" class="field-label">Location (optional)<input id="illiquid-asset-location" type="text"></label>
+                    <label for="illiquid-asset-ownership-basis" class="field-label">Ownership basis<select id="illiquid-asset-ownership-basis"><option value="actual">Actual (legal title)</option><option value="beneficial">Beneficial</option></select></label>
+                    <label for="illiquid-asset-shares" class="field-label">Ownership shares (memberId:basisPoints, comma-separated)<input id="illiquid-asset-shares" type="text" placeholder="self:10000" required></label>
+                    <label for="illiquid-asset-residual" class="field-label">Remainder owner (required when shares sum below 10000)<input id="illiquid-asset-residual" type="text"></label>
+                    <label for="illiquid-asset-acquisition-date" class="field-label">Acquisition date<input id="illiquid-asset-acquisition-date" type="date" required></label>
+                    <label for="illiquid-asset-purchase-cost" class="field-label">Purchase cost (₹, exact to paise)<input id="illiquid-asset-purchase-cost" type="number" min="0" step="0.01" required></label>
+                    <label for="illiquid-asset-registration-cost" class="field-label">Registration cost (₹)<input id="illiquid-asset-registration-cost" type="number" min="0" step="0.01" value="0"></label>
+                    <label for="illiquid-asset-other-cost" class="field-label">Other acquisition cost (₹)<input id="illiquid-asset-other-cost" type="number" min="0" step="0.01" value="0"></label>
+                    <label for="illiquid-asset-evidence" class="field-label">Acquisition evidence<input id="illiquid-asset-evidence" type="text" required placeholder="Sale deed / invoice reference"></label>
+                    <h4>Valuation (optional — leave value blank to record none)</h4>
+                    <label for="illiquid-asset-valuation-value" class="field-label">Value (₹)<input id="illiquid-asset-valuation-value" type="number" min="0" step="0.01"></label>
+                    <label for="illiquid-asset-valuation-low" class="field-label">Uncertainty low (₹)<input id="illiquid-asset-valuation-low" type="number" min="0" step="0.01"></label>
+                    <label for="illiquid-asset-valuation-high" class="field-label">Uncertainty high (₹)<input id="illiquid-asset-valuation-high" type="number" min="0" step="0.01"></label>
+                    <label for="illiquid-asset-valuation-basis" class="field-label">Valuation basis<select id="illiquid-asset-valuation-basis"><option value="manual-estimate">Manual estimate — not verified</option><option value="verified">Verified (evidenced)</option></select></label>
+                    <label for="illiquid-asset-valuation-source" class="field-label">Valuation source<input id="illiquid-asset-valuation-source" type="text"></label>
+                    <label for="illiquid-asset-valuation-date" class="field-label">Valuation as-of date<input id="illiquid-asset-valuation-date" type="date"></label>
+                    <div class="button-row"><button class="button button-primary button-small" type="submit">Save asset</button></div>
+                    <p class="form-note">Editing preserves improvements, income/expense events, linked loans and valuation history; a filled valuation is appended, never overwritten.</p>
+                </form>
 <section class="panel" id="shared-ownership" aria-labelledby="shared-ownership-heading">
                 <div class="panel-header"><div><p class="eyebrow">JOINT &amp; ILLIQUID WEALTH</p><h2 id="shared-ownership-heading">Shared ownership &amp; inter-family balances</h2></div><span class="panel-tag">Basis-point shares · integer paise</span></div>
                 <p class="financial-health-intro">Record assets and liabilities owned jointly (shares in basis points, 10000 = 100%; any remainder must name its owner), illiquid valuations with an uncertainty range and evidence, and loans between family members. Inter-family balances count for each member but are excluded from consolidated family net worth, where they net to zero. Records are carried in workspace backups.</p>
@@ -2184,6 +2231,11 @@
                     <label class="field-label" for="shared-ownership-amount">Amount (₹, exact to paise)<input id="shared-ownership-amount" type="number" min="0" step="0.01" required></label>
                     <label class="field-label" for="shared-ownership-asset-class">Asset class (shared assets)<input id="shared-ownership-asset-class" type="text" placeholder="Real estate"></label>
                     <label class="field-label" for="shared-ownership-shares">Ownership shares (memberId:basisPoints, comma-separated)<input id="shared-ownership-shares" type="text" placeholder="self:6000, spouse:4000"></label>
+                    <label class="field-label" for="shared-ownership-ownership-basis">Ownership basis (shared assets)
+                        <select id="shared-ownership-ownership-basis">
+                            <option value="actual">Actual (legal title)</option>
+                            <option value="beneficial">Beneficial</option>
+                        </select></label>
                     <label class="field-label" for="shared-ownership-residual">Remainder owner (required when shares sum below 10000)<input id="shared-ownership-residual" type="text"></label>
                     <label class="field-label" for="shared-ownership-lender">Lender member id (inter-family)<input id="shared-ownership-lender" type="text"></label>
                     <label class="field-label" for="shared-ownership-borrower">Borrower member id (inter-family)<input id="shared-ownership-borrower" type="text"></label>

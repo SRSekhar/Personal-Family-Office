@@ -95,7 +95,7 @@ function render() {
             ? `; illiquid uncertainty ${formatInrPaise(asset.uncertainty.lowMinorUnits)}–${formatInrPaise(asset.uncertainty.highMinorUnits)}`
             : '';
         const residual = asset.residualOwnerLabel ? `; remainder: ${asset.residualOwnerLabel}` : '';
-        addItem(`Shared asset: ${asset.description} — ${formatInrPaise(asset.valueMinorUnits)} (${asset.valuationBasis}, ${asset.valuationSource}, as of ${asset.asOf.slice(0, 10)}); ${shares}${residual}${uncertainty}`,
+        addItem(`Shared asset: ${asset.description} — ${formatInrPaise(asset.valueMinorUnits)} (${asset.ownershipBasis} ownership, ${asset.valuationBasis}, ${asset.valuationSource}, as of ${asset.asOf.slice(0, 10)}); ${shares}${residual}${uncertainty}`,
             () => save({ ...records, sharedAssets: records.sharedAssets.filter((a) => a.id !== asset.id) }));
     }
     for (const liability of records.sharedLiabilities) {
@@ -179,7 +179,7 @@ function onSubmit(event) {
                         id, description,
                         assetClass: $('#shared-ownership-asset-class').value.trim() || 'Other',
                         valueMinorUnits: amountPaise,
-                        ownershipBasis: 'actual', valuationBasis,
+                        ownershipBasis: $('#shared-ownership-ownership-basis')?.value ?? 'actual', valuationBasis,
                         valuationSource: evidence, asOf, recordedAt: new Date().toISOString(),
                         illiquid,
                         ...(illiquid || (low && high) ? {

@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+    buildIlliquidAssetRecord,
     readIlliquidAssets,
+    upsertIlliquidAsset,
     summarizeIlliquidAssets,
     validateIlliquidAssetCollection,
     ILLIQUID_ASSETS_STORAGE_NAMESPACE,
@@ -81,5 +83,40 @@ describe('illiquid-assets dashboard collection', () => {
         expect(() => validateBackupPayload(
             { ...payload, illiquidAssets: [{ ...property, kind: 'crypto' }] }, 'INR'))
             .toThrow(/kind must be one of/);
+    });
+
+    it('builds a validated record from form input and edits preserving history', () => {
+        const created = buildIlliquidAssetRecord({
+            id: 'gold-1', name: 'Synthetic gold', kind: 'gold', currency: 'INR',
+            ownershipBasis: 'beneficial', sharesText: 'self:5000, spouse:5000',
+            acquisitionDate: '2024-04-01', purchaseCostMinorUnits: 50_000_000,
+            registrationCostMinorUnits: 0, otherAcquisitionCostMinorUnits: 0,
+            acquisitionEvidence: 'Synthetic invoice',
+            valuationValueMinorUnits: 60_000_000, valuationLowMinorUnits: 58_000_000,
+            valuationHighMinorUnits: 62_000_000, valuationBasis: 'manual-estimate',
+            valuationSource: 'Owner estimate', valuationAsOfDate: '2026-12-01',
+            valuationId: 'val-gold-1', recordedAt: '2026-12-19T00:00:00.000Z',
+        });
+        expect(created.ownershipBasis).toBe('beneficial');
+        expect(created.valuations).toHaveLength(1);
+        const edited = buildIlliquidAssetRecord({
+            name: 'Synthetic gold (renamed)', kind: 'gold', currency: 'INR',
+            ownershipBasis: 'beneficial', sharesText: 'self:10000',
+            acquisitionDate: '2024-04-01', purchaseCostMinorUnits: 50_000_000,
+            registrationCostMinorUnits: 0, otherAcquisitionCostMinorUnits: 0,
+            acquisitionEvidence: 'Synthetic invoice',
+            valuationValueMinorUnits: null,
+        }, { ...created, linkedLoanIds: ['loan-9'] });
+        expect(edited.id).toBe('gold-1');
+        expect(edited.valuations).toHaveLength(1); // history preserved, none appended
+        expect(edited.linkedLoanIds).toEqual(['loan-9']);
+        expect(upsertIlliquidAsset([created], edited)).toEqual([edited]);
+        expect(() => buildIlliquidAssetRecord({
+            id: 'x', name: 'X', kind: 'gold', currency: 'INR', ownershipBasis: 'actual',
+            sharesText: 'self:5000', acquisitionDate: '2024-04-01',
+            purchaseCostMinorUnits: 100, registrationCostMinorUnits: 0,
+            otherAcquisitionCostMinorUnits: 0, acquisitionEvidence: 'Invoice',
+            valuationValueMinorUnits: null,
+        })).toThrow(/residualOwnerLabel/);
     });
 });

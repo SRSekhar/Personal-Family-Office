@@ -68,4 +68,29 @@ describe('portfolio risk dashboard mapping', () => {
         const summary = analyzePortfolioRisk([], instruments, asOf);
         expect(renderPortfolioRiskHtml(summary)).toContain('No open positions');
     });
+
+    it('consumes classification master: sector/cap filled, fund bucket from classification only', () => {
+        const classifications = [
+            { id: 'c-a', instrumentId: 'a', assetClass: 'equity', sector: 'Banking', capBand: 'small',
+                provenance: 'user-entered', effectiveFrom: '2026-01-01', recordedAt: '2026-01-02T00:00:00.000Z' },
+            { id: 'c-f', instrumentId: 'f', assetClass: 'debt', sector: 'Government',
+                provenance: 'user-entered', effectiveFrom: '2026-01-01', recordedAt: '2026-01-02T00:00:00.000Z' },
+        ];
+        const holdings = riskHoldingsFromPositions(positions, instruments, asOf, classifications);
+        expect(holdings[0]).toMatchObject({ bucket: 'equity', sector: 'Banking', capBand: 'small' });
+        expect(holdings[1]).toMatchObject({ bucket: 'debt', sector: 'Government' });
+        const summary = analyzePortfolioRisk(positions, instruments, asOf, { classifications });
+        expect(summary.sectorExposure.map((r) => r.key)).toContain('Banking');
+        expect(summary.capExposure.map((r) => r.key)).toEqual(['small']);
+        const html = renderPortfolioRiskHtml(summary, 'INR');
+        expect(html).toContain('Sector exposure');
+        expect(html).not.toContain('Sector exposure unavailable');
+        // Future-effective classification does not leak into as-of.
+        const future = [{ ...classifications[0], effectiveFrom: '2027-01-01' }];
+        expect(riskHoldingsFromPositions(positions, instruments, asOf, future)[0].sector)
+            .toBeUndefined();
+        // Unknown instrument classification fails closed.
+        expect(() => riskHoldingsFromPositions(positions, instruments, asOf,
+            [{ ...classifications[0], instrumentId: 'nope' }])).toThrow(/unknown instrument/);
+    });
 });

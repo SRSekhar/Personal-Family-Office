@@ -25,7 +25,10 @@ import {
     familyWealthProvider,
     filterTransactionsForDrillDown,
     fireProvider,
+    monthlyCashMovements,
+    monthlyFireProgress,
     monthlyReportProvider,
+    ownerDecisionsFromAlerts,
     performanceProvider,
     researchProvider,
     riskProvider,
@@ -42,6 +45,7 @@ const KEYS = {
 
 let latestSnapshot = null;
 let latestReport = null;
+let latestFireRun = null;
 
 function register(slotId, provider) {
     window.dispatchEvent(new CustomEvent('pfo:intelligence-provider', {
@@ -58,6 +62,13 @@ function readLedger() {
         input[name] = value;
     }
     return validateInvestmentLedgerCollections(input);
+}
+
+function readClassifications() {
+    const raw = localStorage.getItem('pfo-os.instrument-classifications.v1');
+    const value = raw === null ? [] : JSON.parse(raw);
+    if (!Array.isArray(value)) throw new Error('Saved instrument classifications are not a collection.');
+    return value;
 }
 
 function isPrivate() {
@@ -117,6 +128,7 @@ function refreshLedgerProviders() {
                 analyzePortfolioRisk(
                     positions.filter((p) => p.currency === inr),
                     ledger.investmentInstruments, asOfDate,
+                    { classifications: readClassifications() },
                 ), asOfDate));
     } catch (error) {
         const reason = error instanceof Error ? error.message : 'Calculation failed.';
@@ -157,11 +169,36 @@ async function generateMonthlyReport() {
         const valuationDate = new Date(latestSnapshot.familyWealth.asOf);
         const period = periodInput?.value
             || valuationDate.toISOString().slice(0, 7);
+        let cashMovements = null;
+        let ownerDecisions = [];
+        try {
+            cashMovements = monthlyCashMovements(readLedger().investmentTransactions, period);
+        } catch { cashMovements = null; }
+        try {
+            const register = await import('./obligations-register.js');
+            const read = (namespace, validate) =>
+                register.readRegisterCollection(localStorage, namespace, validate) ?? [];
+            const state = {
+                insurancePolicies: read(register.INSURANCE_POLICIES_STORAGE_NAMESPACE,
+                    register.validateInsurancePolicies),
+                estateNominations: read(register.ESTATE_NOMINATIONS_STORAGE_NAMESPACE,
+                    register.validateEstateNominations),
+                familyObligations: read(register.FAMILY_OBLIGATIONS_STORAGE_NAMESPACE,
+                    register.validateFamilyObligations),
+            };
+            const alerts = register.deriveLocalAlerts(state, {
+                asOfDate: new Date().toISOString().slice(0, 10),
+            });
+            ownerDecisions = ownerDecisionsFromAlerts(alerts);
+        } catch { ownerDecisions = []; }
         latestReport = reports.createMonthlyFamilyOfficeReport({
             period,
             valuationDate,
             generatedAt: new Date(),
             analysis: latestSnapshot.familyWealth,
+            cashMovements,
+            fireProgress: monthlyFireProgress(latestFireRun),
+            ownerDecisions,
         });
         register('monthly-report', monthlyReportProvider(latestReport));
         const summary = $('#monthly-report-summary');
@@ -220,6 +257,9 @@ function handleDrillDown(event) {
 
 function initialize() {
     window.addEventListener('pfo:workspace-updated', refreshLedgerProviders);
+    window.addEventListener('pfo:fire-simulation-run', (event) => {
+        latestFireRun = event.detail ?? null;
+    });
     window.addEventListener('pfo:intelligence-drilldown', handleDrillDown);
     window.addEventListener('pfo:portfolio-snapshot-built', (event) => {
         latestSnapshot = event.detail?.snapshot ?? null;

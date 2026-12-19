@@ -254,3 +254,70 @@ export function filterTransactionsForDrillDown(transactions, filter) {
         return true;
     });
 }
+
+/**
+ * Monthly-report cash movements for one period from recorded ledger
+ * funding events only (Deposit = contribution, Withdrawal =
+ * withdrawal; integer paise, exact). Returns null when the ledger
+ * cannot support the section — no funding events recorded at all —
+ * so the report discloses it missing instead of showing zeros that
+ * look measured. Purchases/sales are internal movements, excluded
+ * and named in the scope note.
+ */
+export function monthlyCashMovements(transactions, period) {
+    if (!Array.isArray(transactions) || !/^\d{4}-(0[1-9]|1[0-2])$/.test(period ?? '')) return null;
+    const funding = transactions.filter((item) => ['Deposit', 'Withdrawal'].includes(item.type));
+    if (funding.length === 0) return null;
+    let contributionsMinorUnits = 0;
+    let withdrawalsMinorUnits = 0;
+    for (const item of funding) {
+        if (typeof item.date !== 'string' || item.date.slice(0, 7) !== period) continue;
+        const amount = item.cashAmount?.amount;
+        if (typeof amount !== 'number' || !Number.isFinite(amount)) return null;
+        const paise = Math.round(Math.abs(amount) * 100);
+        if (Math.abs(Math.abs(amount) * 100 - paise) > 1e-6) return null;
+        if (item.type === 'Deposit') contributionsMinorUnits += paise;
+        else withdrawalsMinorUnits += paise;
+    }
+    return {
+        contributionsMinorUnits,
+        withdrawalsMinorUnits,
+        netMinorUnits: contributionsMinorUnits - withdrawalsMinorUnits,
+        scopeNote: `Investment-account funding events (deposits/withdrawals) recorded in ${period}; `
+            + 'purchases and sales are internal movements and are excluded.',
+    };
+}
+
+/**
+ * Monthly-report owner decisions from derived local alerts
+ * (obligations register): each alert becomes one decision item.
+ * Empty stays empty — no decision is invented.
+ */
+export function ownerDecisionsFromAlerts(alerts, limit = 10) {
+    if (!Array.isArray(alerts)) return [];
+    return alerts.slice(0, limit).map((alert, index) => ({
+        id: `alert-${alert.sourceId ?? index}-${alert.type}`,
+        title: `${alert.severity} · ${alert.type}${alert.date ? ` · ${alert.date}` : ''}`,
+        detail: alert.label,
+    }));
+}
+
+/**
+ * Monthly-report FIRE progress from a simulator run this session.
+ * Null unless a run supplied both figures; assumptions travel with
+ * the section and it stays labelled a simulation.
+ */
+export function monthlyFireProgress(run) {
+    if (!isObject(run)
+        || !Number.isSafeInteger(run.investableAssetsPaise) || run.investableAssetsPaise < 0
+        || !Number.isSafeInteger(run.targetCorpusTodayPaise) || run.targetCorpusTodayPaise <= 0
+        || typeof run.assumptionsNote !== 'string' || run.assumptionsNote.trim() === '') {
+        return null;
+    }
+    return {
+        currentCorpusMinorUnits: run.investableAssetsPaise,
+        targetCorpusMinorUnits: run.targetCorpusTodayPaise,
+        progressFraction: run.investableAssetsPaise / run.targetCorpusTodayPaise,
+        assumptionsNote: run.assumptionsNote,
+    };
+}

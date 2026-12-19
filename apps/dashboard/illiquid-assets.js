@@ -287,3 +287,72 @@ export function summarizeIlliquidAssets(assets, asOfIso) {
         netIncomeMinorUnits: rows.reduce((sum, row) => sum + row.netIncomeMinorUnits, 0),
     };
 }
+
+/**
+ * Build one validated registry record from create/edit form input.
+ * Amounts arrive in integer paise (the form converts rupees exactly);
+ * editing preserves improvements, income/expense events, linked
+ * loans, depreciation and disposal, and appends a valuation only
+ * when the form supplies one. Nothing is defaulted or invented:
+ * shares, evidence and uncertainty must be entered explicitly.
+ */
+export function buildIlliquidAssetRecord(input, existing = null) {
+    const shares = String(input.sharesText ?? '').split(',').map((part) => part.trim())
+        .filter(Boolean).map((part) => {
+            const [memberId, basisPoints] = part.split(':').map((piece) => piece?.trim());
+            if (!memberId || !/^\d+$/.test(basisPoints ?? '')) {
+                fail(`shares entry '${part}' must look like memberId:basisPoints.`);
+            }
+            return { memberId, basisPoints: Number(basisPoints) };
+        });
+    const acquisitionDate = `${input.acquisitionDate}T00:00:00.000Z`;
+    const valuations = [...(existing?.valuations ?? [])];
+    if (input.valuationValueMinorUnits !== null && input.valuationValueMinorUnits !== undefined) {
+        valuations.push({
+            id: input.valuationId,
+            asOf: `${input.valuationAsOfDate}T00:00:00.000Z`,
+            recordedAt: input.recordedAt,
+            valueMinorUnits: input.valuationValueMinorUnits,
+            valuationBasis: input.valuationBasis,
+            valuationSource: input.valuationSource,
+            uncertainty: {
+                lowMinorUnits: input.valuationLowMinorUnits,
+                highMinorUnits: input.valuationHighMinorUnits,
+            },
+        });
+    }
+    const record = {
+        id: existing?.id ?? input.id,
+        kind: input.kind,
+        name: input.name,
+        currency: input.currency,
+        ...(input.locationLabel ? { locationLabel: input.locationLabel } : {}),
+        ownershipBasis: input.ownershipBasis,
+        shares,
+        ...(input.residualOwnerLabel ? { residualOwnerLabel: input.residualOwnerLabel } : {}),
+        acquisition: {
+            date: acquisitionDate,
+            purchaseCostMinorUnits: input.purchaseCostMinorUnits,
+            registrationCostMinorUnits: input.registrationCostMinorUnits,
+            otherAcquisitionCostMinorUnits: input.otherAcquisitionCostMinorUnits,
+            evidence: input.acquisitionEvidence,
+        },
+        improvements: existing?.improvements ?? [],
+        linkedLoanIds: existing?.linkedLoanIds ?? [],
+        incomeExpenseEvents: existing?.incomeExpenseEvents ?? [],
+        valuations,
+        ...(existing?.depreciation ? { depreciation: existing.depreciation } : {}),
+        ...(existing?.disposal ? { disposal: existing.disposal } : {}),
+    };
+    return validateIlliquidAssetCollection([record])[0];
+}
+
+/** Insert or replace one asset by id; the whole registry revalidates. */
+export function upsertIlliquidAsset(assets, record) {
+    const validated = validateIlliquidAssetCollection(assets);
+    const [checked] = validateIlliquidAssetCollection([record]);
+    const next = validated.some((item) => item.id === checked.id)
+        ? validated.map((item) => (item.id === checked.id ? checked : item))
+        : [...validated, checked];
+    return validateIlliquidAssetCollection(next);
+}

@@ -1,5 +1,5 @@
 import { analyzeBudgetVsActual, analyzeGoalPlans, forecastCashFlow } from './analytics-runtime/PlanningAnalysis.js';
-import { readSavedGoals } from './goals-storage.js';
+import { readSavedGoals, saveSavedGoals } from './goals-storage.js';
 
 // Goals / budget / cash-flow planning section (workstream K). All figures
 // delegate to the canonical analytics engine in integer paise. Saved goals
@@ -42,20 +42,87 @@ export function goalPlanInputs(goals) {
 export function recurringRulesFromEntries(entries) {
     const recurring = entries.filter((entry) => entry.recurring === true);
     if (recurring.length === 0) return { rules: [], basisMonth: null };
+    // Latest entry per recurring identity wins, so an EMI recorded
+    // this month does not silently drop last month's salary rule
+    // (the previous latest-month-only basis did exactly that).
+    const latestByIdentity = new Map();
+    for (const entry of recurring) {
+        const identity = `${entry.type}|${entry.category}|${entry.description}`;
+        const existing = latestByIdentity.get(identity);
+        if (!existing || entry.date > existing.date) latestByIdentity.set(identity, entry);
+    }
     const basisMonth = recurring.map((entry) => entry.date.slice(0, 7)).sort().at(-1);
     const rules = [];
-    for (const entry of recurring.filter((item) => item.date.slice(0, 7) === basisMonth)) {
+    for (const entry of latestByIdentity.values()) {
         const amountPaise = rupeesToPaiseExact(entry.amount);
         if (amountPaise === null || amountPaise <= 0) continue;
+        const category = String(entry.category).trim().toUpperCase();
         rules.push({
             id: `recurring:${entry.id}`,
             label: `${entry.category} — ${entry.description}`,
-            kind: entry.type,
+            kind: category === 'EMI' ? 'emi' : category === 'SIP' ? 'sip' : entry.type,
             amountPaise,
-            startMonth: basisMonth
+            startMonth: entry.date.slice(0, 7)
         });
     }
+    rules.sort((a, b) => a.label.localeCompare(b.label));
     return { rules, basisMonth };
+}
+
+/** Cash-flow entry recording an explicit EMI/SIP forecast rule. */
+export function forecastRuleEntry({ id, kind, label, amountRupees, startMonth }) {
+    if (!['emi', 'sip'].includes(kind)) throw new Error('Rule kind must be EMI or SIP.');
+    if (typeof label !== 'string' || label.trim() === '') throw new Error('Rule label is required.');
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(startMonth ?? '')) throw new Error('Start month must be YYYY-MM.');
+    const amountPaise = rupeesToPaiseExact(amountRupees);
+    if (amountPaise === null || amountPaise <= 0) {
+        throw new Error('Monthly amount must be positive and exact to paise.');
+    }
+    return {
+        id,
+        date: `${startMonth}-01`,
+        type: 'expense',
+        category: kind.toUpperCase(),
+        description: label.trim(),
+        amount: amountPaise / 100,
+        recurring: true
+    };
+}
+
+/** Add/replace one linked allocation on a goal; returns new goals array. */
+export function applyLinkedAllocation(goals, goalId, allocation) {
+    let found = false;
+    const next = goals.map((goal) => {
+        if (goal.id !== goalId) return goal;
+        found = true;
+        const existing = Array.isArray(goal.linkedAllocations) ? goal.linkedAllocations : [];
+        const linkedAllocations = existing.some((item) => item.sourceId === allocation.sourceId)
+            ? existing.map((item) => (item.sourceId === allocation.sourceId ? allocation : item))
+            : [...existing, allocation];
+        return { ...goal, linkedAllocations, updatedAt: new Date().toISOString() };
+    });
+    if (!found) throw new Error(`No saved goal with id '${goalId}'.`);
+    return next;
+}
+
+export function removeLinkedAllocation(goals, goalId, sourceId) {
+    let found = false;
+    const next = goals.map((goal) => {
+        if (goal.id !== goalId) return goal;
+        const existing = Array.isArray(goal.linkedAllocations) ? goal.linkedAllocations : [];
+        if (!existing.some((item) => item.sourceId === sourceId)) return goal;
+        found = true;
+        const linkedAllocations = existing.filter((item) => item.sourceId !== sourceId);
+        const rest = { ...goal };
+        delete rest.linkedAllocations;
+        return {
+            ...rest,
+            ...(linkedAllocations.length > 0 ? { linkedAllocations } : {}),
+            updatedAt: new Date().toISOString()
+        };
+    });
+    if (!found) throw new Error(`Goal '${goalId}' has no allocation from '${sourceId}'.`);
+    return next;
 }
 
 function readJsonArray(storage, key) {
@@ -121,13 +188,12 @@ function render(documentRef, storage) {
     const { rules, basisMonth } = recurringRulesFromEntries(entries);
     const forecast = forecastCashFlow({ startMonth: asOfMonth, monthCount: 12, rules });
     if (!forecast.available) {
-        lines.push('Cash-flow forecast: unavailable — tag recurring income/expenses in Cash flow to enable it.');
+        lines.push('Cash-flow forecast: unavailable — tag recurring income/expenses in Cash flow, or record an EMI/SIP rule below.');
     } else {
         const last = forecast.months.at(-1);
         lines.push(
-            `Forecast (rules from recurring-tagged ${basisMonth} entries, flat, no growth assumed): `
-            + `12-month net ${formatPaise(last.cumulativePaise)}. EMI/SIP rules are supported by the engine `
-            + 'when recorded explicitly.'
+            `Forecast (latest recurring-tagged entry per item, basis ${basisMonth}, flat, no growth assumed): `
+            + `12-month net ${formatPaise(last.cumulativePaise)}.`
         );
     }
 
@@ -135,6 +201,38 @@ function render(documentRef, storage) {
         const item = documentRef.createElement('li');
         item.textContent = line;
         host.append(item);
+    }
+    renderAllocationControls(documentRef, goals);
+}
+
+function renderAllocationControls(documentRef, goals) {
+    const select = documentRef.querySelector('#planning-allocation-goal');
+    const rows = documentRef.querySelector('#planning-allocation-rows');
+    if (!select || !rows) return;
+    const selected = select.value;
+    select.replaceChildren();
+    for (const goal of goals) {
+        const option = documentRef.createElement('option');
+        option.value = goal.id;
+        option.textContent = goal.name;
+        select.append(option);
+    }
+    if (goals.some((goal) => goal.id === selected)) select.value = selected;
+    rows.replaceChildren();
+    for (const goal of goals) {
+        for (const allocation of goal.linkedAllocations ?? []) {
+            const item = documentRef.createElement('li');
+            const text = documentRef.createElement('span');
+            text.textContent = `${goal.name}: ${allocation.label} (${allocation.sourceId}) `
+                + `${formatPaise(allocation.allocatedPaise)} `;
+            const button = documentRef.createElement('button');
+            button.type = 'button';
+            button.textContent = 'Remove';
+            button.dataset.allocationGoal = goal.id;
+            button.dataset.allocationSource = allocation.sourceId;
+            item.append(text, button);
+            rows.append(item);
+        }
     }
 }
 
@@ -152,6 +250,59 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
             }
         }
     };
+    const message = (text) => {
+        const box = document.querySelector('#planning-message');
+        if (box) { box.hidden = false; box.textContent = text; }
+    };
+    const guard = (action) => (event) => {
+        event.preventDefault();
+        try { action(event); } catch (error) {
+            message(error instanceof Error ? error.message : 'Could not save planning record.');
+        }
+    };
+    document.querySelector('#planning-rule-form')?.addEventListener('submit', guard((event) => {
+        const entry = forecastRuleEntry({
+            id: `rule-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+            kind: document.querySelector('#planning-rule-kind').value,
+            label: document.querySelector('#planning-rule-label').value,
+            amountRupees: Number(document.querySelector('#planning-rule-amount').value),
+            startMonth: document.querySelector('#planning-rule-start-month').value
+        });
+        const entries = readJsonArray(window.localStorage, 'pfo-os.cash-flow.v1');
+        window.localStorage.setItem('pfo-os.cash-flow.v1', JSON.stringify([...entries, entry]));
+        event.target.reset();
+        message(`Recorded ${entry.category} rule ${entry.description}; it is a recurring cash-flow entry from ${entry.date}.`);
+        window.dispatchEvent(new Event('pfo:workspace-updated'));
+    }));
+    document.querySelector('#planning-allocation-form')?.addEventListener('submit', guard((event) => {
+        const amountPaise = rupeesToPaiseExact(
+            Number(document.querySelector('#planning-allocation-amount').value));
+        if (amountPaise === null || amountPaise < 0) {
+            throw new Error('Allocated amount must be exact to paise.');
+        }
+        const goals = applyLinkedAllocation(readSavedGoals(window.localStorage),
+            document.querySelector('#planning-allocation-goal').value, {
+                sourceId: document.querySelector('#planning-allocation-source').value.trim(),
+                label: document.querySelector('#planning-allocation-label').value.trim(),
+                allocatedPaise: amountPaise
+            });
+        if (!saveSavedGoals(window.localStorage, goals)) {
+            throw new Error('Allocation failed goal validation and was not saved.');
+        }
+        event.target.reset();
+        message('Linked allocation saved.');
+        window.dispatchEvent(new Event('pfo:workspace-updated'));
+    }));
+    document.querySelector('#planning-allocation-rows')?.addEventListener('click', guard((event) => {
+        const button = event.target.closest('[data-allocation-goal]');
+        if (!button) return;
+        const goals = removeLinkedAllocation(readSavedGoals(window.localStorage),
+            button.dataset.allocationGoal, button.dataset.allocationSource);
+        if (!saveSavedGoals(window.localStorage, goals)) {
+            throw new Error('Allocation removal failed goal validation and was not saved.');
+        }
+        window.dispatchEvent(new Event('pfo:workspace-updated'));
+    }));
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', run);
     else run();
     window.addEventListener('pfo:workspace-updated', run);

@@ -29,6 +29,9 @@ const instrumentTypes = ['Equity', 'MutualFund', 'ETF', 'Bond', 'FixedDeposit', 
 const transactionTypes = ['Purchase', 'Sale', 'Dividend', 'Interest', 'Fee', 'Tax', 'Transfer', 'Deposit', 'Withdrawal'];
 const currencies = ['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'JPY', 'AUD', 'CAD', 'CHF'];
 const FAMILY_REGISTRY_STORAGE_KEY = 'pfo-os.family-registry.v1';
+// Intelligence drill-down filter (workstream P): when set, the
+// transaction history shows only the announced transaction ids.
+let drillDownFilter = null;
 const $ = (selector) => document.querySelector(selector);
 const escape = (value) => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 const money = (value, currency) => new Intl.NumberFormat('en-IN', { style: 'currency', currency, maximumFractionDigits: 2 }).format(value);
@@ -167,7 +170,18 @@ function render() {
     $('#investment-instrument-rows').innerHTML = ledger.investmentInstruments.map((item) => '<tr><td>' + escape(item.name) + '</td><td>' + escape(item.type) + '</td><td>' + escape(item.symbol ?? '—') + '</td><td>' + escape(item.currency) + '</td></tr>').join('');
     const instrumentById = new Map(ledger.investmentInstruments.map((item) => [item.id, item]));
     const accountById = new Map(ledger.investmentAccounts.map((item) => [item.id, item]));
-    $('#investment-transaction-rows').innerHTML = [...ledger.investmentTransactions].sort((a, b) => b.date.localeCompare(a.date)).map((item) => {
+    const visibleTransactions = drillDownFilter === null
+        ? ledger.investmentTransactions
+        : ledger.investmentTransactions.filter((item) => drillDownFilter.transactionIds.has(item.id));
+    const filterNote = $('#investment-transaction-filter-note');
+    if (filterNote) {
+        filterNote.hidden = drillDownFilter === null;
+        filterNote.textContent = drillDownFilter === null ? ''
+            : `Drill-down filter active: ${drillDownFilter.label} — showing ${visibleTransactions.length} of ${ledger.investmentTransactions.length} transactions.`;
+    }
+    const filterClear = $('#investment-transaction-filter-clear');
+    if (filterClear) filterClear.hidden = drillDownFilter === null;
+    $('#investment-transaction-rows').innerHTML = [...visibleTransactions].sort((a, b) => b.date.localeCompare(a.date)).map((item) => {
         const instrument = instrumentById.get(item.instrumentId);
         const account = accountById.get(item.accountId);
         const destination = item.destinationAccountId === undefined ? null : accountById.get(item.destinationAccountId);
@@ -210,6 +224,19 @@ export function initializeInvestmentWorkspace() {
     $('#investment-account-currency').innerHTML = currencyOptions;
     $('#investment-instrument-currency').innerHTML = currencyOptions;
     $('#investment-transaction-account').addEventListener('change', render);
+    window.addEventListener('pfo:intelligence-drilldown-filter', (event) => {
+        const detail = event.detail ?? {};
+        drillDownFilter = {
+            label: detail.filter?.label ?? detail.slotId ?? 'drill-down',
+            transactionIds: new Set(detail.transactionIds ?? []),
+        };
+        render();
+        document.querySelector('#investment-ledger')?.scrollIntoView({ behavior: 'smooth' });
+    });
+    $('#investment-transaction-filter-clear')?.addEventListener('click', () => {
+        drillDownFilter = null;
+        render();
+    });
     $('#investment-transaction-type').addEventListener('change', () => {
         const type = transactionSelect.value;
         const trade = ['Purchase', 'Sale'].includes(type);
