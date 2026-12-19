@@ -25,20 +25,42 @@ const base: FireSimulationInput = {
 };
 
 describe('simulateFireLifecycle', () => {
-    it('exact zero-return fixture: target ₹1.5cr reached in 150 months', () => {
-        const r = simulateFireLifecycle(base);
+    it('exact zero-return fixture: target ₹1.5cr reached in 150 months when target age allows', () => {
+        const r = simulateFireLifecycle({ ...base, targetAgeYears: 55 });
         expect(r.targetCorpusTodayPaise).toBe(1_50_00_000_00);
         expect(r.monthsToFinancialIndependence).toBe(150);
         expect(r.financialIndependenceAgeYears).toBe(52.5);
-        expect(r.reachedByTargetAge).toBe(false); // target age 50 = 120 months
-        expect(r.balanceAtTargetAgePaise).toBe(1_20_00_000_00);
+        expect(r.reachedByTargetAge).toBe(true);
+        expect(r.balanceAtTargetAgePaise).toBeGreaterThan(0);
         expect(r.netWorthPaise).toBe(40_00_000_00);
         expect(r.disclaimer).toContain('not a forecast');
     });
 
-    it('withdrawal phase depletes deterministically at zero return', () => {
-        // FI at 150mo with ₹1.5cr; withdraw ₹50k/mo -> 300 months -> age 77.5 depletion
+    it('never-FI plan: accumulation ends at target age, then withdrawal depletes', () => {
+        // ₹1L/mo for 120 months to target age 50 = ₹1.2cr < ₹1.5cr target,
+        // so FI is never reached. Contributions must stop at the target
+        // age (not run to life expectancy) and ₹50k/mo withdrawal from
+        // ₹1.2cr exhausts the balance 241 months later (age ~70.1).
         const r = simulateFireLifecycle(base);
+        expect(r.monthsToFinancialIndependence).toBeNull();
+        expect(r.financialIndependenceDate).toBeNull();
+        expect(r.reachedByTargetAge).toBe(false);
+        expect(r.balanceAtTargetAgePaise).toBe(1_20_00_000_00);
+        expect(r.totalContributionsPaise).toBe(1_20_00_000_00);
+        expect(r.totalWithdrawalsPaise).toBe(241 * 50_000_00);
+        expect(r.depletionAgeYears).toBeCloseTo(40 + 361 / 12, 10);
+        expect(r.balanceAtLifeExpectancyPaise).toBe(-50_000_00);
+        const postTargetRows = r.rows.filter((row) => row.monthsElapsed > 120);
+        expect(postTargetRows.length).toBeGreaterThan(0);
+        expect(postTargetRows.every((row) => row.phase === 'withdrawal')).toBe(true);
+        expect(postTargetRows.every((row) => row.contributionsPaise === 0)).toBe(true);
+        expect(postTargetRows.every((row) => row.withdrawalsPaise > 0)).toBe(true);
+    });
+
+    it('withdrawal phase depletes deterministically at zero return', () => {
+        // FI at 150mo with ₹1.5cr; withdraw ₹50k/mo -> 301st withdrawal
+        // takes the balance negative at month 451, age ~77.6.
+        const r = simulateFireLifecycle({ ...base, targetAgeYears: 55 });
         expect(r.depletionAgeYears).toBeGreaterThan(77);
         expect(r.depletionAgeYears).toBeLessThan(78.5);
     });
@@ -46,12 +68,17 @@ describe('simulateFireLifecycle', () => {
     it('contribution growth and events change outcome in expected direction', () => {
         const grown = simulateFireLifecycle({ ...base, annualContributionGrowthRate: 0.1 });
         expect(grown.monthsToFinancialIndependence).not.toBeNull();
-        expect(grown.monthsToFinancialIndependence ?? Infinity).toBeLessThan(150);
+        expect(grown.monthsToFinancialIndependence ?? Infinity).toBeLessThanOrEqual(120);
         const purchase = simulateFireLifecycle({
             ...base,
             events: [{ id: 'car', label: 'Car', kind: 'major-purchase', startMonth: 12, amountPaise: 12_00_000_00 }],
         });
-        expect(purchase.monthsToFinancialIndependence).toBe(162);
+        // ₹1.2cr of contributions minus the ₹12L purchase never reaches
+        // the ₹1.5cr target by the target age, and withdrawal after it
+        // only draws the balance down.
+        expect(purchase.monthsToFinancialIndependence).toBeNull();
+        expect(purchase.balanceAtTargetAgePaise).toBe(1_08_00_000_00);
+        expect(purchase.depletionAgeYears).not.toBeNull();
         const chit = simulateFireLifecycle({
             ...base,
             events: [{ id: 'chit', label: 'Chit redirect', kind: 'chit-redirect', startMonth: 0, amountPaise: 50_000_00, durationMonths: 100 }],
@@ -61,8 +88,11 @@ describe('simulateFireLifecycle', () => {
             ...base,
             events: [{ id: 'emi', label: 'Loan EMI', kind: 'loan-emi', startMonth: 0, amountPaise: 50_000_00, durationMonths: 120 }],
         });
-        expect(loan.monthsToFinancialIndependence).not.toBeNull();
-        expect(loan.monthsToFinancialIndependence ?? 0).toBeGreaterThan(150);
+        // Net +₹50k/mo to the target age = ₹60L, never FI; withdrawal
+        // of ₹50k/mo then depletes it at month 241 (age ~60.1).
+        expect(loan.monthsToFinancialIndependence).toBeNull();
+        expect(loan.balanceAtTargetAgePaise).toBe(60_00_000_00);
+        expect(loan.depletionAgeYears).toBeCloseTo(40 + 241 / 12, 10);
         const sale = simulateFireLifecycle({
             ...base,
             events: [{ id: 'flat', label: 'Property sale', kind: 'property-sale', startMonth: 0, amountPaise: 1_50_00_000_00 }],
@@ -117,5 +147,84 @@ describe('simulateFireLifecycle', () => {
             .toBe(simulateFireLifecycle(input).balanceAtLifeExpectancyPaise);
         expect(() => simulateFireMonteCarlo(input, { trials: 10, seed: 1, annualVolatility: -1 }))
             .toThrow(RangeError);
+    });
+
+    it('unknown event kind and one-off duration are refused, not ignored or repeated', () => {
+        expect(() => simulateFireLifecycle({
+            ...base,
+            events: [{
+                id: 'mystery', label: 'Mystery', kind: 'lottery-win',
+                startMonth: 0, amountPaise: 100,
+            } as unknown as NonNullable<FireSimulationInput['events']>[number]],
+        })).toThrow(/unknown kind/);
+        // A property sale with a 12-month duration must not silently
+        // credit the sale price twelve times.
+        expect(() => simulateFireLifecycle({
+            ...base,
+            events: [{
+                id: 'flat', label: 'Property sale', kind: 'property-sale',
+                startMonth: 0, amountPaise: 1_00_000_00, durationMonths: 12,
+            }],
+        })).toThrow(/durationMonths is not allowed for one-off/);
+        expect(() => simulateFireLifecycle({
+            ...base,
+            events: [{
+                id: 'gift', label: 'Gift', kind: 'one-off-inflow',
+                startMonth: 0, amountPaise: 100, durationMonths: 1,
+            }],
+        })).toThrow(/durationMonths is not allowed for one-off/);
+    });
+
+    it('Monte Carlo: a negative-balance plan never reports survivedShare 1', () => {
+        // No assets, no contributions: withdrawal from the target age
+        // drives every path negative immediately.
+        const broke: FireSimulationInput = { ...base, monthlyContributionPaise: 0 };
+        const deterministic = simulateFireLifecycle(broke);
+        expect(deterministic.monthsToFinancialIndependence).toBeNull();
+        expect(deterministic.depletionAgeYears).toBeCloseTo(40 + 121 / 12, 10);
+        expect(deterministic.balanceAtLifeExpectancyPaise).toBeLessThan(0);
+        const mc = simulateFireMonteCarlo(broke, { trials: 50, seed: 7, annualVolatility: 0.15 });
+        expect(mc.survivedShare).toBe(0);
+        expect(mc.medianBalanceAtLifeExpectancyPaise).toBeLessThan(0);
+        // Same for a plan driven negative during accumulation by an EMI
+        // larger than the contribution.
+        const emi = simulateFireMonteCarlo({
+            ...base,
+            events: [{
+                id: 'emi', label: 'Loan EMI', kind: 'loan-emi',
+                startMonth: 0, amountPaise: 2_00_000_00, durationMonths: 480,
+            }],
+        }, { trials: 50, seed: 7, annualVolatility: 0.15 });
+        expect(emi.survivedShare).toBe(0);
+    });
+
+    it('negative balance at the simulation cap is depletion, not survival', () => {
+        // Target age beyond the 1200-month cap: withdrawal never starts
+        // inside the run, but a negative ending balance still depletes.
+        const r = simulateFireLifecycle({
+            ...base,
+            currentAgeYears: 0,
+            targetAgeYears: 110,
+            lifeExpectancyAgeYears: 120,
+            monthlyContributionPaise: 0,
+            events: [{
+                id: 'debt', label: 'Debt', kind: 'one-off-outflow',
+                startMonth: 0, amountPaise: 1_00_000_00,
+            }],
+        });
+        expect(r.balanceAtLifeExpectancyPaise).toBeLessThan(0);
+        expect(r.depletionAgeYears).toBe(100);
+        const mc = simulateFireMonteCarlo({
+            ...base,
+            currentAgeYears: 0,
+            targetAgeYears: 110,
+            lifeExpectancyAgeYears: 120,
+            monthlyContributionPaise: 0,
+            events: [{
+                id: 'debt', label: 'Debt', kind: 'one-off-outflow',
+                startMonth: 0, amountPaise: 1_00_000_00,
+            }],
+        }, { trials: 10, seed: 3, annualVolatility: 0 });
+        expect(mc.survivedShare).toBe(0);
     });
 });

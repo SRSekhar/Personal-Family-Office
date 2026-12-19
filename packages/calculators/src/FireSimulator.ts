@@ -70,7 +70,12 @@ export interface FireSimulationResult {
     readonly reachedByTargetAge: boolean;
     readonly balanceAtTargetAgePaise: number;
     readonly targetCorpusAtTargetAgePaise: number;
-    /** Age at which the balance is exhausted in withdrawal, or null if it survives. */
+    /**
+     * Age at which the balance is exhausted (negative) in the withdrawal
+     * phase, or null if it never goes negative through life expectancy.
+     * Withdrawal starts at FI or at the target age, whichever is first,
+     * so a never-FI plan still gets a depletion age.
+     */
     readonly depletionAgeYears: number | null;
     readonly balanceAtLifeExpectancyPaise: number;
     readonly totalContributionsPaise: number;
@@ -134,10 +139,24 @@ export function validateFireSimulationInput(input: FireSimulationInput): FireSim
             throw new RangeError(`Event ${event.id}: startMonth must be a non-negative integer.`);
         }
         assertPaise(`Event ${event.id} amountPaise`, event.amountPaise, false);
-        if (event.kind === 'loan-emi' || event.kind === 'chit-redirect') {
+        // Widen to string so an unknown kind from an untyped caller is
+        // refused below instead of being silently ignored.
+        const kind: string = event.kind;
+        if (kind === 'loan-emi' || kind === 'chit-redirect') {
             if (!Number.isInteger(event.durationMonths) || (event.durationMonths ?? 0) <= 0) {
                 throw new RangeError(`Event ${event.id}: durationMonths must be a positive integer.`);
             }
+        } else if (kind === 'major-purchase' || kind === 'property-sale' ||
+            kind === 'one-off-inflow' || kind === 'one-off-outflow') {
+            // One-off events apply exactly once; a duration would silently
+            // repeat them monthly, so refuse it instead of guessing.
+            if (event.durationMonths !== undefined) {
+                throw new RangeError(
+                    `Event ${event.id}: durationMonths is not allowed for one-off kind ${kind}.`,
+                );
+            }
+        } else {
+            throw new RangeError(`Event ${event.id}: unknown kind ${kind}.`);
         }
     }
     return Object.freeze({ ...input, events: Object.freeze([...(input.events ?? [])]) });
@@ -169,6 +188,7 @@ function flowsForMonth(input: FireSimulationInput, month: number, accumulating: 
             case 'chit-redirect': if (accumulating) {contribution += event.amountPaise;} break;
             case 'major-purchase': case 'one-off-outflow': eventNet -= event.amountPaise; break;
             case 'property-sale': case 'one-off-inflow': eventNet += event.amountPaise; break;
+            default: throw new RangeError(`Event ${event.id}: unknown kind ${String(event.kind)}.`);
         }
     }
     return { contribution, eventNet };
@@ -197,16 +217,19 @@ function runLifecycle(
         depletionMonth: null,
     };
     let balanceAtTargetAge = balance;
+    let balanceAtTargetAgeCaptured = false;
     let totalContributions = 0;
     let totalWithdrawals = 0;
     const rows: FireSimulationYearRow[] = [];
     let yearContrib = 0; let yearWithdraw = 0; let yearEvents = 0;
 
     for (let month = 0; month < totalMonths; month += 1) {
-        // Contributions continue until FI is reached (target age is a
-        // milestone, not a contribution stop), so a projected FI date
-        // after the target age is still reported honestly.
-        const accumulating = state.monthsToFI === null;
+        // Accumulation ends at FI or at the target age, whichever comes
+        // first. A plan that never reaches FI therefore still enters
+        // withdrawal at the target age: contributions stop and expenses
+        // are drawn, so depletion is evaluated instead of contributions
+        // running to life expectancy and masking an exhausted balance.
+        const accumulating = state.monthsToFI === null && month < targetMonth;
         const { contribution, eventNet } = flowsForMonth(input, month, accumulating);
         balance = Math.round(balance * (1 + monthlyReturnAt(month))) + contribution + eventNet;
         totalContributions += contribution; yearContrib += contribution; yearEvents += eventNet;
@@ -217,8 +240,20 @@ function runLifecycle(
             balance -= withdrawal; totalWithdrawals += withdrawal; yearWithdraw += withdrawal;
         }
         if (state.monthsToFI === null && balance >= targetCorpusAt(input, month + 1)) {state.monthsToFI = month + 1;}
-        if (month + 1 === targetMonth) {balanceAtTargetAge = balance;}
-        if (state.depletionMonth === null && !accumulating && balance < 0) {state.depletionMonth = month + 1;}
+        if (month + 1 === targetMonth) {
+            balanceAtTargetAge = balance;
+            balanceAtTargetAgeCaptured = true;
+        }
+        // Depletion is a negative balance once withdrawal has started.
+        // A negative balance in the final simulated month also counts
+        // (e.g. the month cap ends the run before the target age), so a
+        // negative ending balance is never reported as surviving. A
+        // mid-accumulation dip below zero is not depletion: later
+        // contributions may still recover it before withdrawal starts.
+        if (state.depletionMonth === null && balance < 0 &&
+            (!accumulating || month + 1 === totalMonths)) {
+            state.depletionMonth = month + 1;
+        }
         if ((month + 1) % 12 === 0 || month + 1 === totalMonths) {
             rows.push({
                 ageYears: input.currentAgeYears + (month + 1) / 12,
@@ -233,6 +268,11 @@ function runLifecycle(
             yearContrib = 0; yearWithdraw = 0; yearEvents = 0;
         }
         if (state.depletionMonth !== null) {break;}
+    }
+    if (!balanceAtTargetAgeCaptured) {
+        // The run ended (depletion or the month cap) before the target
+        // age; report the ending balance rather than the opening one.
+        balanceAtTargetAge = balance;
     }
     if (!Number.isSafeInteger(balance)) {throw new RangeError('Simulation result outside supported numeric range.');}
     return {
@@ -396,7 +436,10 @@ export function simulateFireMonteCarlo(
         };
         const result = runLifecycle(input, () => Math.max(-0.99, monthlyMean + monthlyVol * normal()));
         finals.push(result.balanceAtLifeExpectancyPaise);
-        if (result.depletionAgeYears === null) {survived += 1;}
+        // Survival requires both no depletion and a non-negative ending
+        // balance; a negative balance must never count as survived even
+        // if no depletion month was recorded.
+        if (result.depletionAgeYears === null && result.balanceAtLifeExpectancyPaise >= 0) {survived += 1;}
     }
     finals.sort((a, b) => a - b);
     return {

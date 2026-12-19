@@ -1,0 +1,35 @@
+import { describe, expect, it } from 'vitest';
+
+import { requiredAssumptionNumber, requiredAssumptionPercent } from './fire-simulator-input.js';
+
+describe('FIRE simulator explicit assumptions', () => {
+    it('blank assumptions fail closed instead of silently becoming 0%', () => {
+        // Regression: the Sensitivity / Monte Carlo buttons bypass form
+        // required-validation, and Number('') === 0 turned blank return,
+        // inflation, withdrawal and volatility fields into 0%.
+        for (const blank of ['', '   ', null, undefined]) {
+            expect(() => requiredAssumptionPercent(blank, 'Expected annual return (%)')).toThrow(
+                /Expected annual return \(%\) is required/,
+            );
+            expect(() => requiredAssumptionNumber(blank, 'Current age')).toThrow(
+                /Current age is required/,
+            );
+        }
+        expect(() => requiredAssumptionPercent('', 'Monte Carlo volatility (%)')).toThrow(
+            /no default is assumed/,
+        );
+    });
+
+    it('explicit values, including an explicit 0, are honoured', () => {
+        expect(requiredAssumptionPercent('8', 'Expected annual return (%)')).toBe(0.08);
+        expect(requiredAssumptionPercent('0', 'Annual inflation (%)')).toBe(0);
+        expect(requiredAssumptionPercent(' -2.5 ', 'Expected annual return (%)')).toBe(-0.025);
+        expect(requiredAssumptionNumber('50', 'Target FI age')).toBe(50);
+    });
+
+    it('non-numeric assumptions are refused with the field named', () => {
+        expect(() => requiredAssumptionPercent('eight', 'Expected annual return (%)')).toThrow(
+            /Expected annual return \(%\) must be a number/,
+        );
+    });
+});

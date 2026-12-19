@@ -12,11 +12,21 @@ import {
     fireSensitivityTable,
     simulateFireMonteCarlo,
 } from './calculators-runtime/FireSimulator.js';
+import {
+    requiredAssumptionNumber,
+    requiredAssumptionPercent,
+} from './fire-simulator-input.js';
 
 const $ = (id) => document.getElementById(id);
 const rupees = (paise) => '₹' + Math.round(paise / 100).toLocaleString('en-IN');
 const toPaise = (id) => Math.round(Number($(id).value || 0) * 100);
-const pct = (id) => Number($(id).value) / 100;
+// Assumption fields start blank and must be entered explicitly: a blank
+// value fails closed here instead of silently becoming 0%. The
+// Sensitivity / Monte Carlo buttons bypass form required-validation,
+// so this guard is what enforces explicit assumptions on those paths.
+const requiredPct = (id, label) => requiredAssumptionPercent($(id).value, label);
+const requiredNumber = (id, label) => requiredAssumptionNumber($(id).value, label);
+const requiredPaise = (id, label) => Math.round(requiredNumber(id, label) * 100);
 
 function readInput() {
     const events = [];
@@ -37,18 +47,18 @@ function readInput() {
     add('chit-redirect', 'Chit contribution redirect', 'firesim-chit', 'firesim-chit-start', 'firesim-chit-months');
     return {
         asOfDate: new Date().toISOString().slice(0, 10),
-        currentAgeYears: Number($('firesim-age').value),
+        currentAgeYears: requiredNumber('firesim-age', 'Current age'),
         investableAssetsPaise: toPaise('firesim-investable'),
         illiquidAssetsPaise: toPaise('firesim-illiquid'),
         liabilitiesPaise: toPaise('firesim-liabilities'),
         monthlyContributionPaise: toPaise('firesim-monthly'),
-        annualContributionGrowthRate: pct('firesim-growth'),
-        expectedAnnualReturn: pct('firesim-return'),
-        annualInflationRate: pct('firesim-inflation'),
-        monthlyExpensesTodayPaise: toPaise('firesim-expenses'),
-        withdrawalRate: pct('firesim-withdrawal'),
-        targetAgeYears: Number($('firesim-target-age').value),
-        lifeExpectancyAgeYears: Number($('firesim-life-age').value),
+        annualContributionGrowthRate: requiredPct('firesim-growth', 'Annual contribution growth (%)'),
+        expectedAnnualReturn: requiredPct('firesim-return', 'Expected annual return (%)'),
+        annualInflationRate: requiredPct('firesim-inflation', 'Annual inflation (%)'),
+        monthlyExpensesTodayPaise: requiredPaise('firesim-expenses', 'Monthly expenses today (₹)'),
+        withdrawalRate: requiredPct('firesim-withdrawal', 'Withdrawal rate (%)'),
+        targetAgeYears: requiredNumber('firesim-target-age', 'Target FI age'),
+        lifeExpectancyAgeYears: requiredNumber('firesim-life-age', 'Life expectancy age'),
         events,
     };
 }
@@ -104,7 +114,7 @@ function run(mode) {
         line(results, `Net worth ${rupees(result.netWorthPaise)} · investable ${rupees(result.investableAssetsPaise)} · target corpus today ${rupees(result.targetCorpusTodayPaise)}`);
         line(results, result.financialIndependenceDate
             ? `Projected FI date ${result.financialIndependenceDate} at age ${result.financialIndependenceAgeYears.toFixed(1)} (${result.reachedByTargetAge ? 'by' : 'after'} target age ${input.targetAgeYears})`
-            : 'FI target not reached within the simulated horizon under these assumptions.');
+            : 'FI target not reached by the target age under these assumptions; withdrawal from the target age is shown below.');
         line(results, `Balance at target age ${rupees(result.balanceAtTargetAgePaise)} vs target corpus ${rupees(result.targetCorpusAtTargetAgePaise)}`);
         line(results, `Required starting monthly contribution for target age: ${rupees(requiredMonthlyContributionForFire(input))}`);
         line(results, result.depletionAgeYears
@@ -117,9 +127,9 @@ function run(mode) {
         }
         if (mode === 'montecarlo') {
             const mc = simulateFireMonteCarlo(input, {
-                trials: Number($('firesim-mc-trials').value),
-                seed: Number($('firesim-mc-seed').value),
-                annualVolatility: pct('firesim-mc-volatility'),
+                trials: requiredNumber('firesim-mc-trials', 'Monte Carlo trials'),
+                seed: requiredNumber('firesim-mc-seed', 'Monte Carlo seed'),
+                annualVolatility: requiredPct('firesim-mc-volatility', 'Monte Carlo volatility (%)'),
             });
             line(results, `Monte Carlo (${mc.trials} seeded paths, volatility ${(mc.annualVolatility * 100).toFixed(1)}% supplied by you): ` +
                 `${(mc.survivedShare * 100).toFixed(1)}% of simulated paths not depleted before life expectancy; ` +
