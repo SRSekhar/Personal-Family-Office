@@ -3464,6 +3464,7 @@ try {
     delete legacyV6Backup.accountConnections;
     delete legacyV6Backup.accountSyncHistory;
     delete legacyV6Backup.dashboardImportHistory;
+    delete legacyV6Backup.consolidatedFamilyWealthRecords;
     const legacyV6BackupPath = join(temporaryDirectory, 'pfo-os-legacy-v6-backup.json');
     await writeFile(legacyV6BackupPath, JSON.stringify(legacyV6Backup));
 
@@ -3495,6 +3496,7 @@ try {
     delete invalidLegacyPolicyBackup.accountConnections;
     delete invalidLegacyPolicyBackup.accountSyncHistory;
     delete invalidLegacyPolicyBackup.dashboardImportHistory;
+    delete invalidLegacyPolicyBackup.consolidatedFamilyWealthRecords;
     invalidLegacyPolicyBackup.investmentExposureClassifications[0].allocations[0].groupId = 'different-group';
     const invalidLegacyPolicyBackupPath = join(temporaryDirectory, 'pfo-os-invalid-legacy-policy-backup.json');
     await writeFile(invalidLegacyPolicyBackupPath, JSON.stringify(invalidLegacyPolicyBackup));
