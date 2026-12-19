@@ -46,6 +46,8 @@ export type {
 } from './CashFlowAnalysis.js';
 
 export { analyzeGoalProgress } from './GoalProgressAnalysis.js';
+export { analyzeBudgetVsActual, analyzeGoalPlans, forecastCashFlow } from './PlanningAnalysis.js';
+export type { BudgetVsActualResult, CashFlowForecastResult, CashFlowRule, GoalPlan, GoalPlansResult } from './PlanningAnalysis.js';
 export type { GoalProgressAnalysis, GoalProgressInput } from './GoalProgressAnalysis.js';
 
 export { analyzeInvestmentPerformance } from './InvestmentPerformanceAnalysis.js';
