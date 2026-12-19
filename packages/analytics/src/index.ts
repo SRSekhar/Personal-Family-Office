@@ -129,3 +129,17 @@ export type {
     PortfolioPositionSelection,
     PortfolioPositionSource,
 } from './PortfolioPositionMapper.js';
+export { analyzeTaxLots, ASSUMPTION_DEFAULT_TAX_RULE_SET } from './TaxLotAnalysis.js';
+export type {
+    TaxDisposal,
+    TaxGainsSummary,
+    TaxHoldingClassification,
+    TaxHoldingPeriodRule,
+    TaxLot,
+    TaxLotAnalysisInput,
+    TaxLotHistoryEvent,
+    TaxLotInstrumentRef,
+    TaxLotReport,
+    TaxRuleSet,
+    TaxUnrealizedLot,
+} from './TaxLotAnalysis.js';

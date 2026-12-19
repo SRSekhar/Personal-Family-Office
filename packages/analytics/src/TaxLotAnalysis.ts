@@ -1,0 +1,740 @@
+import type { Currency, InvestmentTransaction } from '@pfo/models';
+import { InvestmentTransactionType } from '@pfo/models';
+
+import type {
+    InvestmentCorporateAction,
+    InvestmentLedgerAccountRef,
+    InvestmentLedgerInstrumentRef,
+    InvestmentValuationObservation,
+    UnappliedCorporateAction,
+} from './InvestmentLedgerAnalysis.js';
+
+/**
+ * Mission 10, Workstream B — tax lots and capital gains.
+ *
+ * Deterministic, integer-paise tax-lot projection over the same
+ * immutable ledger events and corporate-action inputs the canonical
+ * FIFO engine (`analyzeInvestmentLedger`) consumes, with the same
+ * event ordering (date, recordedAt, transactions before actions,
+ * input order) and the same lot semantics: purchases open lots at
+ * unit price, sales consume oldest-first, transfers relocate lots
+ * oldest-first at existing unit costs booking no gain, splits scale
+ * quantity and unit cost preserving basis, bonuses add zero-cost
+ * lots, dividends are income. A consistency test pins realised
+ * gain and open cost basis to the canonical engine so the two
+ * cannot drift silently; this module adds lot identity, holding
+ * periods, short/long-term classification and audit history, which
+ * the position projection does not carry.
+ *
+ * Tax rules are CONFIGURABLE and VERSIONED. Nothing here asserts
+ * what any jurisdiction's law is: a rule set is data supplied by
+ * the caller, and the shipped default is explicitly an assumption
+ * requiring owner confirmation (see
+ * `ASSUMPTION_DEFAULT_TAX_RULE_SET`). Classification is therefore
+ * always reported together with the rule-set id, version and
+ * status that produced it.
+ *
+ * Money is integer paise throughout. A unit price or valuation
+ * that is not a whole number of paise fails closed (named
+ * transaction/instrument), never rounded — the same
+ * representability discipline as the canonical engine. Fees and
+ * taxes are NOT capitalised into lot cost, matching the canonical
+ * cost basis; that treatment is surfaced as a report assumption.
+ */
+
+export type TaxHoldingClassification = 'short-term' | 'long-term';
+
+export interface TaxHoldingPeriodRule {
+    /**
+     * Instrument type / asset-class key this rule applies to
+     * (matched against the instrument reference's `assetClass`),
+     * or `'*'` for the fallback rule. Exactly one `'*'` rule is
+     * required so classification never falls through silently.
+     */
+    readonly assetClass: string;
+    /**
+     * A disposal is long-term when the holding period in whole
+     * days is strictly greater than this threshold. The boundary
+     * convention is part of the rule data, not hidden code.
+     */
+    readonly longTermAfterDays: number;
+}
+
+export interface TaxRuleSet {
+    readonly id: string;
+    readonly version: string;
+    readonly jurisdiction: string;
+    readonly label: string;
+    /**
+     * `assumption-requires-owner-confirmation` until the owner
+     * confirms the rules against their actual tax position.
+     * Reports must display this status next to every classified
+     * figure.
+     */
+    readonly status: 'assumption-requires-owner-confirmation' | 'owner-confirmed';
+    readonly holdingPeriods: readonly TaxHoldingPeriodRule[];
+    /**
+     * Acquisition date assigned to bonus shares: the bonus action
+     * date, or the acquisition date of the lots that earned them.
+     * Jurisdictions differ; this is rule data, labelled as an
+     * assumption in every report.
+     */
+    readonly bonusAcquisitionDate: 'action-date' | 'original-lot-date';
+    /**
+     * Whether a transfer between the owner's own accounts
+     * preserves each lot's acquisition date and cost (no disposal)
+     * or is treated as a disposal and reacquisition. The canonical
+     * ledger books no gain on transfer; `preserve` matches it.
+     */
+    readonly transferTreatment: 'preserve-lot-identity' | 'disposal-and-reacquisition';
+}
+
+/**
+ * Shipped default rule set. These thresholds are PLACEHOLDER
+ * ASSUMPTIONS for classification plumbing, not a statement of
+ * Indian (or any) tax law: equity-like instruments use a 365-day
+ * threshold and everything else 730 days purely so the report can
+ * be exercised end to end. The owner must confirm or replace
+ * them; the status field forces that disclosure in every report.
+ */
+export const ASSUMPTION_DEFAULT_TAX_RULE_SET: TaxRuleSet = {
+    id: 'assumption-default',
+    version: '1',
+    jurisdiction: 'unspecified',
+    label: 'Assumption defaults — NOT confirmed tax law',
+    status: 'assumption-requires-owner-confirmation',
+    holdingPeriods: [
+        { assetClass: 'Equity', longTermAfterDays: 365 },
+        { assetClass: 'MutualFund', longTermAfterDays: 365 },
+        { assetClass: '*', longTermAfterDays: 730 },
+    ],
+    bonusAcquisitionDate: 'action-date',
+    transferTreatment: 'preserve-lot-identity',
+};
+
+export interface TaxLotInstrumentRef extends InvestmentLedgerInstrumentRef {
+    /** Instrument type / asset-class key for rule matching, when known. */
+    readonly assetClass?: string;
+}
+
+export interface TaxLotAnalysisInput {
+    readonly accounts: readonly InvestmentLedgerAccountRef[];
+    readonly instruments: readonly TaxLotInstrumentRef[];
+    readonly transactions: readonly InvestmentTransaction[];
+    readonly valuations: readonly InvestmentValuationObservation[];
+    readonly asOfDate: Date;
+    readonly recordedAtCutoff?: Date;
+    readonly corporateActions?: readonly InvestmentCorporateAction[];
+    readonly unappliedCorporateActions?: readonly UnappliedCorporateAction[];
+    /** Defaults to `ASSUMPTION_DEFAULT_TAX_RULE_SET`. */
+    readonly taxRules?: TaxRuleSet;
+}
+
+export interface TaxLotHistoryEvent {
+    readonly type:
+        | 'acquired'
+        | 'bonus-created'
+        | 'split-adjusted'
+        | 'transferred-out'
+        | 'transferred-in'
+        | 'partially-disposed'
+        | 'disposed';
+    readonly date: string;
+    readonly quantityDelta: number;
+    readonly unitCostPaise: number;
+    /** Transaction id or corporate-action event id that caused this. */
+    readonly sourceId: string;
+    readonly note: string;
+}
+
+export interface TaxLot {
+    readonly lotId: string;
+    readonly accountId: string;
+    readonly instrumentId: string;
+    readonly instrumentName: string;
+    readonly assetClass: string | null;
+    readonly currency: Currency;
+    readonly acquisitionDate: string;
+    readonly sourceTransactionId: string;
+    readonly originalQuantity: number;
+    readonly remainingQuantity: number;
+    readonly unitCostPaise: number;
+    readonly remainingCostBasisPaise: number;
+    readonly history: readonly TaxLotHistoryEvent[];
+}
+
+export interface TaxDisposal {
+    readonly disposalId: string;
+    readonly saleTransactionId: string;
+    readonly lotId: string;
+    readonly accountId: string;
+    readonly instrumentId: string;
+    readonly instrumentName: string;
+    readonly assetClass: string | null;
+    readonly acquisitionDate: string;
+    readonly disposalDate: string;
+    readonly holdingDays: number;
+    readonly classification: TaxHoldingClassification;
+    readonly quantity: number;
+    readonly proceedsPaise: number;
+    readonly costBasisPaise: number;
+    readonly gainPaise: number;
+}
+
+export interface TaxUnrealizedLot {
+    readonly lotId: string;
+    readonly accountId: string;
+    readonly instrumentId: string;
+    readonly instrumentName: string;
+    readonly acquisitionDate: string;
+    readonly holdingDays: number;
+    /** Classification if disposed on the as-of date. */
+    readonly classification: TaxHoldingClassification;
+    readonly quantity: number;
+    readonly costBasisPaise: number;
+    /** Null when no usable valuation exists — never invented. */
+    readonly marketValuePaise: number | null;
+    readonly unrealizedGainPaise: number | null;
+    readonly valuationAsOf: string | null;
+}
+
+export interface TaxGainsSummary {
+    readonly realizedShortTermPaise: number;
+    readonly realizedLongTermPaise: number;
+    readonly unrealizedShortTermPaise: number;
+    readonly unrealizedLongTermPaise: number;
+    /** Open lots with no valuation: excluded from unrealized totals. */
+    readonly unvaluedLotCount: number;
+    readonly dividendIncomePaise: number;
+}
+
+export interface TaxLotReport {
+    readonly asOfDate: string;
+    readonly ruleSet: {
+        readonly id: string;
+        readonly version: string;
+        readonly jurisdiction: string;
+        readonly label: string;
+        readonly status: TaxRuleSet['status'];
+    };
+    readonly lots: readonly TaxLot[];
+    readonly disposals: readonly TaxDisposal[];
+    readonly unrealized: readonly TaxUnrealizedLot[];
+    readonly summary: TaxGainsSummary;
+    readonly assumptions: readonly string[];
+    readonly warnings: readonly string[];
+}
+
+const QUANTITY_TOLERANCE = 1e-10;
+const PAISE_TOLERANCE = 1e-6;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+interface MutableLot {
+    lotId: string;
+    accountId: string;
+    instrumentId: string;
+    instrumentName: string;
+    assetClass: string | null;
+    currency: Currency;
+    acquisitionDate: Date;
+    sourceTransactionId: string;
+    originalQuantity: number;
+    remainingQuantity: number;
+    unitCostPaise: number;
+    history: TaxLotHistoryEvent[];
+}
+
+function wholePaise(rupees: number, what: string): number {
+    const paise = rupees * 100;
+    if (!Number.isFinite(paise) || Math.abs(paise - Math.round(paise)) > PAISE_TOLERANCE) {
+        throw new RangeError(
+            `${what} is not a whole number of paise (${String(rupees)} rupees); tax lots fail closed instead of rounding.`,
+        );
+    }
+    return Math.round(paise);
+}
+
+function holdingDays(from: Date, to: Date): number {
+    return Math.floor((to.getTime() - from.getTime()) / DAY_MS);
+}
+
+function validateRuleSet(rules: TaxRuleSet): void {
+    if (!rules.id.trim() || !rules.version.trim() || !rules.jurisdiction.trim()) {
+        throw new RangeError('Tax rule set requires id, version and jurisdiction.');
+    }
+    const fallbacks = rules.holdingPeriods.filter((rule) => rule.assetClass === '*');
+    if (fallbacks.length !== 1) {
+        throw new RangeError('Tax rule set requires exactly one fallback ("*") holding-period rule.');
+    }
+    const seen = new Set<string>();
+    for (const rule of rules.holdingPeriods) {
+        if (!rule.assetClass.trim() || seen.has(rule.assetClass)) {
+            throw new RangeError(`Tax holding-period rule asset class "${rule.assetClass}" is empty or duplicated.`);
+        }
+        seen.add(rule.assetClass);
+        if (!Number.isSafeInteger(rule.longTermAfterDays) || rule.longTermAfterDays < 0) {
+            throw new RangeError(
+                `Tax holding-period threshold for "${rule.assetClass}" must be a non-negative whole number of days.`,
+            );
+        }
+    }
+}
+
+function classify(rules: TaxRuleSet, assetClass: string | null, days: number): TaxHoldingClassification {
+    const rule = rules.holdingPeriods.find((entry) => entry.assetClass === assetClass)
+        ?? rules.holdingPeriods.find((entry) => entry.assetClass === '*');
+    // validateRuleSet guarantees the fallback exists.
+    return days > (rule as TaxHoldingPeriodRule).longTermAfterDays ? 'long-term' : 'short-term';
+}
+
+export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
+    const {
+        accounts,
+        instruments,
+        transactions,
+        valuations,
+        asOfDate,
+        recordedAtCutoff = asOfDate,
+        corporateActions = [],
+        unappliedCorporateActions = [],
+        taxRules = ASSUMPTION_DEFAULT_TAX_RULE_SET,
+    } = input;
+    if (!(asOfDate instanceof Date) || !Number.isFinite(asOfDate.getTime())) {
+        throw new RangeError('Tax lot analysis requires a valid as-of date.');
+    }
+    validateRuleSet(taxRules);
+
+    const accountById = new Map(accounts.map((a) => [a.id.toString(), a] as const));
+    const instrumentById = new Map(instruments.map((i) => [i.id.toString(), i] as const));
+    if (accountById.size !== accounts.length || instrumentById.size !== instruments.length) {
+        throw new RangeError('Tax lot analysis requires unique account and instrument ids.');
+    }
+
+    const lotsByPosition = new Map<string, MutableLot[]>();
+    const allLots: MutableLot[] = [];
+    const disposals: TaxDisposal[] = [];
+    const warnings: string[] = [];
+    let dividendIncomePaise = 0;
+    let lotSequence = 0;
+
+    const positionLots = (accountId: string, instrumentId: string): MutableLot[] => {
+        const key = `${accountId} ${instrumentId}`;
+        let lots = lotsByPosition.get(key);
+        if (lots === undefined) {
+            lots = [];
+            lotsByPosition.set(key, lots);
+        }
+        return lots;
+    };
+
+    const openQuantity = (lots: readonly MutableLot[]): number =>
+        lots.reduce((sum, lot) => sum + lot.remainingQuantity, 0);
+
+    type Event =
+        | { kind: 'transaction'; date: Date; recordedAt: Date; order: number; index: number; transaction: InvestmentTransaction }
+        | { kind: 'action'; date: Date; recordedAt: Date; order: number; index: number; action: InvestmentCorporateAction };
+    const events: Event[] = [
+        ...transactions.map((transaction, index) => ({
+            kind: 'transaction' as const, date: transaction.date,
+            recordedAt: transaction.recordedAt, order: 0, index, transaction,
+        })),
+        ...corporateActions.map((action, index) => ({
+            kind: 'action' as const, date: action.date,
+            recordedAt: action.recordedAt, order: 1, index, action,
+        })),
+    ].sort((a, b) => a.date.getTime() - b.date.getTime()
+        || a.recordedAt.getTime() - b.recordedAt.getTime()
+        || a.order - b.order || a.index - b.index);
+
+    const visible = (date: Date, recordedAt: Date): boolean =>
+        date.getTime() <= asOfDate.getTime() && recordedAt.getTime() <= recordedAtCutoff.getTime();
+
+    for (const event of events) {
+        if (event.kind === 'action') {
+            const { action } = event;
+            const instrument = instrumentById.get(action.instrumentId);
+            if (instrument === undefined) {
+                throw new RangeError(`Corporate action references unknown instrument "${action.instrumentId}".`);
+            }
+            if (!visible(action.date, action.recordedAt)) {continue;}
+            const sourceId = action.eventId ?? `corporate-action-${String(event.index)}`;
+            for (const lots of lotsByPosition.values()) {
+                const affected = lots.filter(
+                    (lot) => lot.instrumentId === action.instrumentId && lot.remainingQuantity > QUANTITY_TOLERANCE,
+                );
+                if (affected.length === 0) {continue;}
+                if (action.kind === 'dividend') {
+                    const perShare = action.amountPerShareMinorUnits as number;
+                    const qty = openQuantity(affected);
+                    const credit = qty * perShare;
+                    if (Math.abs(credit - Math.round(credit)) > PAISE_TOLERANCE) {
+                        throw new RangeError(
+                            `Dividend corporate action ${sourceId} credit is not a whole number of paise; refused.`,
+                        );
+                    }
+                    dividendIncomePaise += Math.round(credit);
+                } else if (action.kind === 'split') {
+                    const ratio = action.ratio as number;
+                    // Two-phase: validate every lot before mutating any.
+                    for (const lot of affected) {
+                        const newQty = lot.remainingQuantity * ratio;
+                        const newUnit = lot.unitCostPaise / ratio;
+                        if (Math.abs(newQty - Math.round(newQty)) > 1e-6
+                            || Math.abs(newUnit - Math.round(newUnit)) > PAISE_TOLERANCE) {
+                            throw new RangeError(
+                                `Split corporate action ${sourceId} does not restate lot ${lot.lotId} to whole shares and whole paise; refused without rounding.`,
+                            );
+                        }
+                    }
+                    for (const lot of affected) {
+                        const before = lot.remainingQuantity;
+                        lot.remainingQuantity = Math.round(before * ratio);
+                        lot.originalQuantity = Math.round(lot.originalQuantity * ratio);
+                        lot.unitCostPaise = Math.round(lot.unitCostPaise / ratio);
+                        lot.history.push({
+                            type: 'split-adjusted',
+                            date: action.date.toISOString(),
+                            quantityDelta: lot.remainingQuantity - before,
+                            unitCostPaise: lot.unitCostPaise,
+                            sourceId,
+                            note: `Split ratio ${String(ratio)}: quantity and unit cost restated, cost basis preserved.`,
+                        });
+                    }
+                } else {
+                    // Bonus: zero-cost lot per account position.
+                    const ratio = action.ratio as number;
+                    const byAccount = new Map<string, MutableLot[]>();
+                    for (const lot of affected) {
+                        const list = byAccount.get(lot.accountId) ?? [];
+                        list.push(lot);
+                        byAccount.set(lot.accountId, list);
+                    }
+                    for (const [accountId, accountLots] of byAccount) {
+                        const bonusQty = openQuantity(accountLots) * ratio;
+                        if (Math.abs(bonusQty - Math.round(bonusQty)) > 1e-6) {
+                            throw new RangeError(
+                                `Bonus corporate action ${sourceId} entitlement is not a whole number of shares; refused without rounding.`,
+                            );
+                        }
+                        const earliest = accountLots.reduce(
+                            (min, lot) => (lot.acquisitionDate < min ? lot.acquisitionDate : min),
+                            accountLots[0]?.acquisitionDate as Date,
+                        );
+                        const lot: MutableLot = {
+                            lotId: `${sourceId}#bonus-${String(++lotSequence)}`,
+                            accountId,
+                            instrumentId: action.instrumentId,
+                            instrumentName: instrument.name,
+                            assetClass: instrument.assetClass ?? null,
+                            currency: instrument.currency,
+                            acquisitionDate: taxRules.bonusAcquisitionDate === 'original-lot-date'
+                                ? earliest
+                                : action.date,
+                            sourceTransactionId: sourceId,
+                            originalQuantity: Math.round(bonusQty),
+                            remainingQuantity: Math.round(bonusQty),
+                            unitCostPaise: 0,
+                            history: [{
+                                type: 'bonus-created',
+                                date: action.date.toISOString(),
+                                quantityDelta: Math.round(bonusQty),
+                                unitCostPaise: 0,
+                                sourceId,
+                                note: `Bonus ratio ${String(ratio)} at zero cost; acquisition date per rule set (${taxRules.bonusAcquisitionDate}).`,
+                            }],
+                        };
+                        positionLots(accountId, action.instrumentId).push(lot);
+                        allLots.push(lot);
+                    }
+                }
+            }
+            continue;
+        }
+
+        const { transaction } = event;
+        const account = accountById.get(transaction.accountId);
+        if (account === undefined) {
+            throw new RangeError(`Investment transaction references unknown account "${transaction.accountId}".`);
+        }
+        if (transaction.type === InvestmentTransactionType.Deposit
+            || transaction.type === InvestmentTransactionType.Withdrawal) {
+            continue;
+        }
+        const instrument = instrumentById.get(transaction.instrumentId);
+        if (instrument === undefined) {
+            throw new RangeError(`Investment transaction references unknown instrument "${transaction.instrumentId}".`);
+        }
+        if (account.currency !== instrument.currency || transaction.currency !== instrument.currency) {
+            throw new RangeError('Investment account, instrument and transaction currencies must match; FX conversion is not performed.');
+        }
+        if (!visible(transaction.date, transaction.recordedAt)) {continue;}
+
+        const lots = positionLots(transaction.accountId, transaction.instrumentId);
+        const txId = transaction.id.toString();
+        switch (transaction.type) {
+            case InvestmentTransactionType.Purchase: {
+                const quantity = transaction.quantity as number;
+                const unitCostPaise = wholePaise(
+                    (transaction.unitPrice as { amount: number }).amount,
+                    `Purchase ${txId} unit price`,
+                );
+                const lot: MutableLot = {
+                    lotId: `${txId}#lot`,
+                    accountId: transaction.accountId,
+                    instrumentId: transaction.instrumentId,
+                    instrumentName: instrument.name,
+                    assetClass: instrument.assetClass ?? null,
+                    currency: instrument.currency,
+                    acquisitionDate: transaction.date,
+                    sourceTransactionId: txId,
+                    originalQuantity: quantity,
+                    remainingQuantity: quantity,
+                    unitCostPaise,
+                    history: [{
+                        type: 'acquired',
+                        date: transaction.date.toISOString(),
+                        quantityDelta: quantity,
+                        unitCostPaise,
+                        sourceId: txId,
+                        note: 'Acquired by purchase at unit price; fees/taxes not capitalised (canonical cost basis).',
+                    }],
+                };
+                lots.push(lot);
+                allLots.push(lot);
+                break;
+            }
+            case InvestmentTransactionType.Sale: {
+                let remaining = transaction.quantity as number;
+                const saleUnitPaise = wholePaise(
+                    (transaction.unitPrice as { amount: number }).amount,
+                    `Sale ${txId} unit price`,
+                );
+                if (openQuantity(lots) + QUANTITY_TOLERANCE < remaining) {
+                    throw new RangeError(
+                        `Sale ${txId} quantity ${String(remaining)} exceeds open quantity ${String(openQuantity(lots))} for instrument "${transaction.instrumentId}"; oversold positions fail closed.`,
+                    );
+                }
+                for (const lot of lots) {
+                    if (remaining <= QUANTITY_TOLERANCE) {break;}
+                    if (lot.remainingQuantity <= QUANTITY_TOLERANCE) {continue;}
+                    const slice = Math.min(lot.remainingQuantity, remaining);
+                    const proceeds = slice * saleUnitPaise;
+                    const cost = slice * lot.unitCostPaise;
+                    if (Math.abs(proceeds - Math.round(proceeds)) > PAISE_TOLERANCE
+                        || Math.abs(cost - Math.round(cost)) > PAISE_TOLERANCE) {
+                        throw new RangeError(
+                            `Sale ${txId} slice of lot ${lot.lotId} is not a whole number of paise; refused without rounding.`,
+                        );
+                    }
+                    const days = holdingDays(lot.acquisitionDate, transaction.date);
+                    disposals.push({
+                        disposalId: `${txId}#${lot.lotId}`,
+                        saleTransactionId: txId,
+                        lotId: lot.lotId,
+                        accountId: transaction.accountId,
+                        instrumentId: transaction.instrumentId,
+                        instrumentName: instrument.name,
+                        assetClass: instrument.assetClass ?? null,
+                        acquisitionDate: lot.acquisitionDate.toISOString(),
+                        disposalDate: transaction.date.toISOString(),
+                        holdingDays: days,
+                        classification: classify(taxRules, instrument.assetClass ?? null, days),
+                        quantity: slice,
+                        proceedsPaise: Math.round(proceeds),
+                        costBasisPaise: Math.round(cost),
+                        gainPaise: Math.round(proceeds) - Math.round(cost),
+                    });
+                    lot.remainingQuantity -= slice;
+                    remaining -= slice;
+                    lot.history.push({
+                        type: lot.remainingQuantity <= QUANTITY_TOLERANCE ? 'disposed' : 'partially-disposed',
+                        date: transaction.date.toISOString(),
+                        quantityDelta: -slice,
+                        unitCostPaise: lot.unitCostPaise,
+                        sourceId: txId,
+                        note: `FIFO disposal of ${String(slice)} units; holding ${String(days)} days.`,
+                    });
+                }
+                break;
+            }
+            case InvestmentTransactionType.Transfer: {
+                let remaining = transaction.quantity as number;
+                const destinationId = transaction.destinationAccountId as string;
+                if (!accountById.has(destinationId)) {
+                    throw new RangeError(`Investment transfer references unknown destination account "${destinationId}".`);
+                }
+                if (openQuantity(lots) + QUANTITY_TOLERANCE < remaining) {
+                    throw new RangeError(`Transfer ${txId} exceeds open quantity; refused.`);
+                }
+                const destinationLots = positionLots(destinationId, transaction.instrumentId);
+                for (const lot of [...lots]) {
+                    if (remaining <= QUANTITY_TOLERANCE) {break;}
+                    if (lot.remainingQuantity <= QUANTITY_TOLERANCE) {continue;}
+                    const slice = Math.min(lot.remainingQuantity, remaining);
+                    const wholeLot = slice >= lot.remainingQuantity - QUANTITY_TOLERANCE;
+                    lot.history.push({
+                        type: 'transferred-out',
+                        date: transaction.date.toISOString(),
+                        quantityDelta: -slice,
+                        unitCostPaise: lot.unitCostPaise,
+                        sourceId: txId,
+                        note: `Transferred to account ${destinationId}; treatment per rule set (${taxRules.transferTreatment}).`,
+                    });
+                    if (wholeLot && taxRules.transferTreatment === 'disposal-and-reacquisition') {
+                        // No market price exists on a transfer, so the
+                        // deemed disposal is at cost (zero gain) and
+                        // the holding period restarts at transfer.
+                        lot.acquisitionDate = transaction.date;
+                    }
+                    if (wholeLot) {
+                        lot.accountId = destinationId;
+                        lots.splice(lots.indexOf(lot), 1);
+                        destinationLots.push(lot);
+                        lot.history.push({
+                            type: 'transferred-in',
+                            date: transaction.date.toISOString(),
+                            quantityDelta: slice,
+                            unitCostPaise: lot.unitCostPaise,
+                            sourceId: txId,
+                            note: 'Lot identity, acquisition date and cost preserved across transfer.',
+                        });
+                    } else {
+                        lot.remainingQuantity -= slice;
+                        const moved: MutableLot = {
+                            ...lot,
+                            acquisitionDate: taxRules.transferTreatment === 'disposal-and-reacquisition'
+                                ? transaction.date
+                                : lot.acquisitionDate,
+                            lotId: `${lot.lotId}#transfer-${String(++lotSequence)}`,
+                            accountId: destinationId,
+                            originalQuantity: slice,
+                            remainingQuantity: slice,
+                            history: [...lot.history, {
+                                type: 'transferred-in',
+                                date: transaction.date.toISOString(),
+                                quantityDelta: slice,
+                                unitCostPaise: lot.unitCostPaise,
+                                sourceId: txId,
+                                note: 'Split from source lot on partial transfer; acquisition date and cost preserved.',
+                            }],
+                        };
+                        destinationLots.push(moved);
+                        allLots.push(moved);
+                    }
+                    remaining -= slice;
+                }
+                break;
+            }
+            case InvestmentTransactionType.Dividend:
+                dividendIncomePaise += wholePaise(transaction.cashAmount.amount, `Dividend ${txId} amount`);
+                break;
+            case InvestmentTransactionType.Interest:
+            case InvestmentTransactionType.Fee:
+            case InvestmentTransactionType.Tax:
+                break;
+            default: {
+                const exhaustive: never = transaction.type;
+                throw new RangeError(`Unsupported investment transaction type: ${String(exhaustive)}`);
+            }
+        }
+    }
+
+    for (const unapplied of unappliedCorporateActions) {
+        warnings.push(
+            `Unmodelled corporate action ${unapplied.type} (${unapplied.eventId}) on instrument ${unapplied.instrumentId} effective ${unapplied.effectiveAt} was not applied to tax lots: ${unapplied.reason} Gains for this instrument may be misstated until its economics are modelled or reviewed.`,
+        );
+    }
+
+    // Latest usable valuation per instrument.
+    const valuationByInstrument = new Map<string, InvestmentValuationObservation>();
+    for (const valuation of valuations) {
+        if (!visible(valuation.asOf, valuation.recordedAt)) {continue;}
+        const existing = valuationByInstrument.get(valuation.instrumentId);
+        if (existing === undefined
+            || valuation.asOf.getTime() > existing.asOf.getTime()
+            || (valuation.asOf.getTime() === existing.asOf.getTime()
+                && valuation.recordedAt.getTime() >= existing.recordedAt.getTime())) {
+            valuationByInstrument.set(valuation.instrumentId, valuation);
+        }
+    }
+
+    const openLots = allLots.filter((lot) => lot.remainingQuantity > QUANTITY_TOLERANCE);
+    const unrealized: TaxUnrealizedLot[] = openLots.map((lot) => {
+        const valuation = valuationByInstrument.get(lot.instrumentId);
+        const days = holdingDays(lot.acquisitionDate, asOfDate);
+        const costBasisPaise = Math.round(lot.remainingQuantity * lot.unitCostPaise);
+        if (valuation === undefined) {
+            return {
+                lotId: lot.lotId, accountId: lot.accountId, instrumentId: lot.instrumentId,
+                instrumentName: lot.instrumentName, acquisitionDate: lot.acquisitionDate.toISOString(),
+                holdingDays: days, classification: classify(taxRules, lot.assetClass, days),
+                quantity: lot.remainingQuantity, costBasisPaise,
+                marketValuePaise: null, unrealizedGainPaise: null, valuationAsOf: null,
+            };
+        }
+        const pricePaise = wholePaise(valuation.price.amount, `Valuation for instrument ${lot.instrumentId}`);
+        const marketValue = lot.remainingQuantity * pricePaise;
+        if (Math.abs(marketValue - Math.round(marketValue)) > PAISE_TOLERANCE) {
+            throw new RangeError(`Valuation of lot ${lot.lotId} is not a whole number of paise; refused.`);
+        }
+        return {
+            lotId: lot.lotId, accountId: lot.accountId, instrumentId: lot.instrumentId,
+            instrumentName: lot.instrumentName, acquisitionDate: lot.acquisitionDate.toISOString(),
+            holdingDays: days, classification: classify(taxRules, lot.assetClass, days),
+            quantity: lot.remainingQuantity, costBasisPaise,
+            marketValuePaise: Math.round(marketValue),
+            unrealizedGainPaise: Math.round(marketValue) - costBasisPaise,
+            valuationAsOf: valuation.asOf.toISOString(),
+        };
+    });
+
+    const unvalued = unrealized.filter((entry) => entry.unrealizedGainPaise === null);
+    if (unvalued.length > 0) {
+        warnings.push(
+            `${String(unvalued.length)} open lot(s) have no usable valuation as of ${asOfDate.toISOString()}; their unrealized gain is unavailable and excluded from totals, never estimated.`,
+        );
+    }
+    if (taxRules.status !== 'owner-confirmed') {
+        warnings.push(
+            `Tax rule set "${taxRules.id}" v${taxRules.version} is an assumption requiring owner confirmation; short/long-term classification must not be filed from this report until the owner confirms the rules.`,
+        );
+    }
+
+    const sum = (values: readonly number[]): number => values.reduce((a, b) => a + b, 0);
+    return {
+        asOfDate: asOfDate.toISOString(),
+        ruleSet: {
+            id: taxRules.id, version: taxRules.version, jurisdiction: taxRules.jurisdiction,
+            label: taxRules.label, status: taxRules.status,
+        },
+        lots: allLots.map((lot) => ({
+            lotId: lot.lotId, accountId: lot.accountId, instrumentId: lot.instrumentId,
+            instrumentName: lot.instrumentName, assetClass: lot.assetClass, currency: lot.currency,
+            acquisitionDate: lot.acquisitionDate.toISOString(),
+            sourceTransactionId: lot.sourceTransactionId,
+            originalQuantity: lot.originalQuantity, remainingQuantity: lot.remainingQuantity,
+            unitCostPaise: lot.unitCostPaise,
+            remainingCostBasisPaise: Math.round(lot.remainingQuantity * lot.unitCostPaise),
+            history: lot.history,
+        })),
+        disposals,
+        unrealized,
+        summary: {
+            realizedShortTermPaise: sum(disposals.filter((d) => d.classification === 'short-term').map((d) => d.gainPaise)),
+            realizedLongTermPaise: sum(disposals.filter((d) => d.classification === 'long-term').map((d) => d.gainPaise)),
+            unrealizedShortTermPaise: sum(unrealized.filter((u) => u.classification === 'short-term').map((u) => u.unrealizedGainPaise ?? 0)),
+            unrealizedLongTermPaise: sum(unrealized.filter((u) => u.classification === 'long-term').map((u) => u.unrealizedGainPaise ?? 0)),
+            unvaluedLotCount: unvalued.length,
+            dividendIncomePaise,
+        },
+        assumptions: [
+            `FIFO lot relief, matching the canonical ledger projection.`,
+            `Fees and taxes are not capitalised into lot cost basis (canonical treatment).`,
+            `Bonus shares carry zero cost; acquisition date rule: ${taxRules.bonusAcquisitionDate}.`,
+            `Transfers between own accounts: ${taxRules.transferTreatment}.`,
+            `Holding period is whole days from acquisition date to disposal/as-of date; long-term when strictly greater than the rule threshold for the instrument asset class.`,
+            `No indexation, grandfathering, loss carry-forward, or tax-rate computation is performed; this report classifies gains only.`,
+        ],
+        warnings,
+    };
+}
