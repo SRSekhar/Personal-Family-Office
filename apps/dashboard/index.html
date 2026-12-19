@@ -48,6 +48,7 @@
     <script type="module" src="./audit-backup.js"></script>
     <script type="module" src="./fire-simulator-workspace.js"></script>
     <script type="module" src="./financial-intelligence-workspace.js"></script>
+    <script type="module" src="./intelligence-providers-workspace.js"></script>
 </head>
 <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -191,6 +192,18 @@
                 <p class="financial-health-intro">Your performance, tax, risk, FIRE and family-wealth figures in one place. Every figure shows what it is based on, how fresh the data is, how it is calculated, and any warning that qualifies it — and links to the records behind it. A view that cannot be calculated yet says so; no figure is invented.</p>
                 <div class="notice" id="intelligence-demo-note" hidden><span class="notice-icon">✳</span><div><strong>Sample workspace</strong><p>These cards describe the sample data only until you switch to your private workspace.</p></div></div>
                 <div class="metric-grid intelligence-grid" id="intelligence-cards" aria-live="polite"></div>
+                <p class="form-note" id="intelligence-drilldown-note" aria-live="polite"></p>
+            </section>
+
+            <section class="panel monthly-report-panel" id="monthly-report" aria-labelledby="monthly-report-heading">
+                <div class="panel-header"><div><p class="eyebrow">FAMILY-OFFICE REPORTING</p><h2 id="monthly-report-heading">Monthly family-office report</h2></div><span class="panel-tag">Dated · missing data disclosed</span></div>
+                <p class="form-note">Composes the latest portfolio snapshot's family-wealth analysis. Build a snapshot first; sections without data are disclosed as missing, never filled in. HTML downloads print to PDF.</p>
+                <label class="field-label" for="monthly-report-period">Report month<input id="monthly-report-period" type="month"></label>
+                <button class="button button-secondary button-small" id="monthly-report-generate" type="button">Generate monthly report</button>
+                <button class="button button-secondary button-small" id="monthly-report-download-html" type="button" disabled>Download HTML / print PDF</button>
+                <button class="button button-secondary button-small" id="monthly-report-download-csv" type="button" disabled>Download CSV</button>
+                <p class="form-note" id="monthly-report-status" aria-live="polite">Build a portfolio snapshot, then generate the monthly report.</p>
+                <ul id="monthly-report-summary"></ul>
             </section>
 
             <section class="panel financial-ratios-panel" aria-label="Balance-sheet ratios">
