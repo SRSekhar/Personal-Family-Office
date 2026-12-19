@@ -65,6 +65,7 @@ export * from './family-wealth/SharedOwnership.js';
 export * from './family-wealth/AccountOrderPolicy.js';
 export * from './family-wealth/FamilyWealthStore.js';
 export * from './family-wealth/InvestmentTaxonomy.js';
+export * from './family-wealth/IlliquidAssetRegistry.js';
 
 export * from './snapshot/FinancialSnapshot.js';
 export * from './investments/InvestmentLedgerImportOutcomeCollection.js';

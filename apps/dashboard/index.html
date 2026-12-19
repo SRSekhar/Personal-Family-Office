@@ -51,6 +51,7 @@
     <script type="module" src="./fire-simulator-workspace.js"></script>
     <script type="module" src="./financial-intelligence-workspace.js"></script>
     <script type="module" src="./intelligence-providers-workspace.js"></script>
+    <script type="module" src="./illiquid-assets-workspace.js"></script>
 </head>
 <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -77,6 +78,7 @@
                 <a class="nav-item" href="#asset-class-fixed-income-retirement"><span class="nav-icon">▣</span> Fixed income &amp; retirement</a>
                 <a class="nav-item" href="#asset-class-real-estate"><span class="nav-icon">⌂</span> Real estate</a>
                 <a class="nav-item" href="#family-wealth"><span class="nav-icon">▣</span> Family wealth</a>
+                <a class="nav-item" href="#illiquid-assets"><span class="nav-icon">⌂</span> Property &amp; illiquid</a>
                 <a class="nav-item" href="#investment-ledger"><span class="nav-icon">▥</span> Investment ledger</a>
                 <a class="nav-item" href="#investment-cash-ledger"><span class="nav-icon">₹</span> Investment cash ledger</a>
                 <a class="nav-item" href="#investment-allocation-workspace"><span class="nav-icon">▦</span> Allocation targets</a>
@@ -2095,6 +2097,15 @@
                 <p class="empty-state" id="family-wealth-paper-empty" hidden>No paper portfolios exist in this server session. Create one in the <a href="#paper-portfolio">Paper portfolio</a> section.</p>
                 <div class="button-row"><button class="button button-primary button-small" id="family-wealth-open-consolidated" type="button">Open consolidated family holdings</button></div>
                 <p class="form-note">The consolidated family holdings view combines the real ledger and every paper portfolio per currency, with allocation by instrument, asset class and account. Family XIRR and drawdown are not computed: they would need a combined dated cash-flow series and a dated series of family values, which the inputs do not carry. Paper portfolios live in server memory only and are discarded when the server restarts.</p>
+            </section>
+
+            <section class="panel" id="illiquid-assets" aria-labelledby="illiquid-assets-heading">
+                <div class="panel-header"><div><p class="eyebrow">PROPERTY · GOLD · VEHICLES · PRIVATE EQUITY</p><h2 id="illiquid-assets-heading">Property &amp; illiquid assets</h2></div><span class="panel-tag" id="illiquid-assets-status" aria-live="polite">Loading…</span></div>
+                <p class="financial-health-intro">Each asset carries evidenced acquisition cost (including registration), capitalised improvements, linked loans, rental income and expenses, and a valuation history with an explicit uncertainty range. No value is fetched or invented: an asset with no recorded valuation shows as unavailable, and manual estimates are never counted as verified.</p>
+                <p class="validation-message" id="illiquid-assets-error" role="alert" hidden></p>
+                <p class="form-note" id="illiquid-assets-totals" aria-live="polite"></p>
+                <div class="table-wrap"><table><thead><tr><th scope="col">Asset</th><th scope="col">Kind</th><th scope="col" class="align-right">Cost basis</th><th scope="col" class="align-right">Latest value</th><th scope="col">Valuation evidence &amp; range</th><th scope="col" class="align-right">Net income</th><th scope="col">Linked loans</th></tr></thead><tbody id="illiquid-assets-rows"></tbody></table></div>
+                <p class="empty-state" id="illiquid-assets-empty" hidden>No property or illiquid assets recorded yet. Records enter through a workspace backup carrying the illiquid-assets collection; each record needs evidenced acquisition and valuation details.</p>
             </section>
 
             <section class="panel" id="import-management" aria-labelledby="import-management-heading">
