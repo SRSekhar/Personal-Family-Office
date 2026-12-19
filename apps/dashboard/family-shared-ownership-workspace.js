@@ -1,0 +1,222 @@
+/**
+ * Shared ownership workspace (Mission 10 F persistence): record shared
+ * assets/liabilities (basis-point shares, named residual, illiquid
+ * uncertainty) and inter-family balances, persisted in browser storage
+ * and carried by every workspace backup/save as the optional v16
+ * `consolidatedFamilyWealthRecords` collection. The consolidated view
+ * combines these with single-member manual holdings without double
+ * counting (see family-shared-ownership.js). Rendering is textContent
+ * only; no HTML sinks.
+ */
+
+import {
+    CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE,
+    consolidateFamilyNetWorth,
+    parseConsolidatedFamilyWealthRecords,
+    readConsolidatedFamilyWealthRecords,
+    serializeConsolidatedFamilyWealthRecords,
+} from './family-shared-ownership.js';
+import { formatInrPaise } from './ux-toolkit.js';
+
+const FAMILY_REGISTRY_STORAGE_KEY = 'pfo-os.family-registry.v1';
+const $ = (selector) => document.querySelector(selector);
+
+function registry() {
+    try {
+        const raw = localStorage.getItem(FAMILY_REGISTRY_STORAGE_KEY);
+        if (raw === null) return { familyMembers: [], familyManualHoldings: [] };
+        const parsed = JSON.parse(raw);
+        return {
+            familyMembers: Array.isArray(parsed.familyMembers) ? parsed.familyMembers : [],
+            familyManualHoldings: Array.isArray(parsed.familyManualHoldings) ? parsed.familyManualHoldings : [],
+        };
+    } catch {
+        return { familyMembers: [], familyManualHoldings: [] };
+    }
+}
+
+function el(tag, text) {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    return node;
+}
+
+function parseShares(text) {
+    // "memberId:6000, otherId:4000" — basis points, exact, never guessed.
+    return text.split(',').map((part) => {
+        const [memberId, basisPoints] = part.split(':').map((piece) => piece.trim());
+        return { memberId, basisPoints: Number(basisPoints) };
+    }).filter((share) => share.memberId);
+}
+
+function rupeesToPaise(text, label) {
+    const value = Number(text);
+    if (!Number.isFinite(value) || value < 0 || Math.round(value * 100) !== value * 100) {
+        throw new Error(`${label} must be a non-negative amount exact to the paise.`);
+    }
+    return Math.round(value * 100);
+}
+
+function render() {
+    const output = $('#shared-ownership-output');
+    const errorBox = $('#shared-ownership-error');
+    if (!output) return;
+    output.replaceChildren();
+    errorBox.hidden = true;
+    let records;
+    try {
+        records = readConsolidatedFamilyWealthRecords(localStorage);
+    } catch (error) {
+        errorBox.textContent = `Saved shared-ownership records could not be validated and were left untouched: ${error.message}`;
+        errorBox.hidden = false;
+        return;
+    }
+    const { familyMembers, familyManualHoldings } = registry();
+    const memberName = new Map(familyMembers.map((m) => [m.id, m.name ?? m.id]));
+
+    const list = el('ul');
+    const addItem = (text, onDelete) => {
+        const item = el('li', `${text} `);
+        const button = el('button', 'Remove');
+        button.type = 'button';
+        button.className = 'button button-small';
+        button.addEventListener('click', onDelete);
+        item.append(button);
+        list.append(item);
+    };
+    const save = (next) => {
+        localStorage.setItem(CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE,
+            serializeConsolidatedFamilyWealthRecords(next));
+        window.dispatchEvent(new Event('pfo:workspace-updated'));
+    };
+    for (const asset of records.sharedAssets) {
+        const shares = asset.shares.map((s) => `${memberName.get(s.memberId) ?? s.memberId} ${s.basisPoints / 100}%`).join(', ');
+        const uncertainty = asset.uncertainty
+            ? `; illiquid uncertainty ${formatInrPaise(asset.uncertainty.lowMinorUnits)}–${formatInrPaise(asset.uncertainty.highMinorUnits)}`
+            : '';
+        const residual = asset.residualOwnerLabel ? `; remainder: ${asset.residualOwnerLabel}` : '';
+        addItem(`Shared asset: ${asset.description} — ${formatInrPaise(asset.valueMinorUnits)} (${asset.valuationBasis}, ${asset.valuationSource}, as of ${asset.asOf.slice(0, 10)}); ${shares}${residual}${uncertainty}`,
+            () => save({ ...records, sharedAssets: records.sharedAssets.filter((a) => a.id !== asset.id) }));
+    }
+    for (const liability of records.sharedLiabilities) {
+        const shares = liability.shares.map((s) => `${memberName.get(s.memberId) ?? s.memberId} ${s.basisPoints / 100}%`).join(', ');
+        addItem(`Shared liability: ${liability.description} — ${formatInrPaise(liability.amountMinorUnits)} (${liability.valuationBasis}); ${shares}`,
+            () => save({ ...records, sharedLiabilities: records.sharedLiabilities.filter((l) => l.id !== liability.id) }));
+    }
+    for (const balance of records.interFamilyBalances) {
+        addItem(`Inter-family: ${memberName.get(balance.lenderMemberId) ?? balance.lenderMemberId} lent ${formatInrPaise(balance.amountMinorUnits)} to ${memberName.get(balance.borrowerMemberId) ?? balance.borrowerMemberId} — ${balance.description} (${balance.evidence}); excluded from consolidated family net worth`,
+            () => save({ ...records, interFamilyBalances: records.interFamilyBalances.filter((b) => b.id !== balance.id) }));
+    }
+    if (list.childElementCount === 0) {
+        output.append(el('p', 'No shared-ownership records yet. Add a shared asset, shared liability, or inter-family balance below.'));
+    } else {
+        output.append(list);
+    }
+
+    if (familyMembers.length === 0) {
+        output.append(el('p', 'Add family members in Family setup first; consolidated net worth needs member ids.'));
+        return;
+    }
+    try {
+        const result = consolidateFamilyNetWorth({
+            memberIds: familyMembers.map((m) => m.id),
+            manualHoldings: familyManualHoldings,
+            records,
+        });
+        const summary = el('div');
+        summary.append(el('h3', 'Consolidated family net worth (manual holdings + shared ownership)'));
+        for (const member of result.members) {
+            summary.append(el('p', `${memberName.get(member.memberId) ?? member.memberId}: verified ${formatInrPaise(member.netWorthVerifiedMinorUnits)}; including estimates ${formatInrPaise(member.netWorthIncludingEstimatesMinorUnits)} (inter-family receivable ${formatInrPaise(member.receivable)}, payable ${formatInrPaise(member.payable)})`));
+        }
+        const family = result.family;
+        summary.append(el('p', `Family: verified ${formatInrPaise(family.netWorthVerifiedMinorUnits)}; including estimates ${formatInrPaise(family.netWorthIncludingEstimatesMinorUnits)}. Inter-family ${formatInrPaise(family.interFamilyExcludedMinorUnits)} excluded from consolidation (nets to zero). External co-owner shares disclosed, not counted: assets ${formatInrPaise(family.residualAssetsMinorUnits)}, liabilities ${formatInrPaise(family.residualLiabilitiesMinorUnits)}${family.residualOwnerLabels.length ? ` (${family.residualOwnerLabels.join(', ')})` : ''}.`));
+        if (family.illiquidUncertainty) {
+            summary.append(el('p', `Illiquid uncertainty (family share): ${formatInrPaise(family.illiquidUncertainty.lowMinorUnits)}–${formatInrPaise(family.illiquidUncertainty.highMinorUnits)} around recorded ${formatInrPaise(family.illiquidUncertainty.recordedMinorUnits)}.`));
+        }
+        for (const excluded of family.excludedSharedAssets) {
+            summary.append(el('p', `Excluded to avoid double counting: ${excluded.description} — ${excluded.reason}`));
+        }
+        output.append(summary);
+    } catch (error) {
+        errorBox.textContent = `Consolidated net worth unavailable: ${error.message}`;
+        errorBox.hidden = false;
+    }
+}
+
+function onSubmit(event) {
+    event.preventDefault();
+    const errorBox = $('#shared-ownership-error');
+    try {
+        const records = readConsolidatedFamilyWealthRecords(localStorage);
+        const kind = $('#shared-ownership-kind').value;
+        const description = $('#shared-ownership-description').value.trim();
+        const amountPaise = rupeesToPaise($('#shared-ownership-amount').value, 'Amount');
+        const asOf = new Date($('#shared-ownership-as-of').value).toISOString();
+        const evidence = $('#shared-ownership-evidence').value.trim();
+        const id = `shared-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+        let next;
+        if (kind === 'inter-family') {
+            next = {
+                ...records,
+                interFamilyBalances: [...records.interFamilyBalances, {
+                    id,
+                    lenderMemberId: $('#shared-ownership-lender').value.trim(),
+                    borrowerMemberId: $('#shared-ownership-borrower').value.trim(),
+                    amountMinorUnits: amountPaise, description, evidence, asOf,
+                }],
+            };
+        } else {
+            const shares = parseShares($('#shared-ownership-shares').value);
+            const residualOwnerLabel = $('#shared-ownership-residual').value.trim() || undefined;
+            const valuationBasis = $('#shared-ownership-basis').value;
+            if (kind === 'shared-asset') {
+                const illiquid = $('#shared-ownership-illiquid').checked;
+                const low = $('#shared-ownership-uncertainty-low').value;
+                const high = $('#shared-ownership-uncertainty-high').value;
+                next = {
+                    ...records,
+                    sharedAssets: [...records.sharedAssets, {
+                        id, description,
+                        assetClass: $('#shared-ownership-asset-class').value.trim() || 'Other',
+                        valueMinorUnits: amountPaise,
+                        ownershipBasis: 'actual', valuationBasis,
+                        valuationSource: evidence, asOf, recordedAt: new Date().toISOString(),
+                        illiquid,
+                        ...(illiquid || (low && high) ? {
+                            uncertainty: {
+                                lowMinorUnits: rupeesToPaise(low, 'Uncertainty low'),
+                                highMinorUnits: rupeesToPaise(high, 'Uncertainty high'),
+                            },
+                        } : {}),
+                        shares,
+                        ...(residualOwnerLabel ? { residualOwnerLabel } : {}),
+                    }],
+                };
+            } else {
+                next = {
+                    ...records,
+                    sharedLiabilities: [...records.sharedLiabilities, {
+                        id, description, amountMinorUnits: amountPaise, valuationBasis,
+                        valuationSource: evidence, asOf, shares,
+                        ...(residualOwnerLabel ? { residualOwnerLabel } : {}),
+                    }],
+                };
+            }
+        }
+        // Strict validation before anything is stored.
+        parseConsolidatedFamilyWealthRecords(next);
+        localStorage.setItem(CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE,
+            serializeConsolidatedFamilyWealthRecords(next));
+        event.target.reset();
+        window.dispatchEvent(new Event('pfo:workspace-updated'));
+    } catch (error) {
+        errorBox.textContent = error.message;
+        errorBox.hidden = false;
+    }
+}
+
+if (typeof document !== 'undefined' && document.querySelector('#shared-ownership')) {
+    document.querySelector('#shared-ownership-form')?.addEventListener('submit', onSubmit);
+    window.addEventListener('pfo:workspace-updated', render);
+    render();
+}

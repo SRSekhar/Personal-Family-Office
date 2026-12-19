@@ -23,6 +23,7 @@ import { parseAccountConnectionCollection, parseAccountSyncHistory } from './acc
 import { isValidImportEvent, MAX_IMPORT_HISTORY_ENTRIES } from './import-history.js';
 import { validateEstateNominations, validateFamilyObligations, validateInsurancePolicies } from './obligations-register.js';
 import { validateIlliquidAssetCollection } from './illiquid-assets.js';
+import { parseConsolidatedFamilyWealthRecords } from './family-shared-ownership.js';
 
 /**
  * Collections a workspace backup deliberately does not carry, with the
@@ -67,7 +68,7 @@ const BACKUP_VERSION_KEYS = {
         'investmentLedgerImportOutcomes', 'investmentLedgerImportSessions', 'ledgerReconciliationRuns',
         'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'ledgerFindingEvidence',
         'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets',
-        'instrumentClassifications']
+        'instrumentClassifications', 'consolidatedFamilyWealthRecords']
 };
 
 function knownBackupKeys(schemaVersion) {
@@ -114,6 +115,22 @@ function validateOptionalImportHistory(value) {
         ids.add(entry.id);
     }
     return value;
+}
+
+/**
+ * Optional v16 collection (Mission 10 F persistence): shared-ownership,
+ * inter-family and illiquid-uncertainty records. Absent in older backups
+ * (restore preserves existing records); present is validated with the
+ * strict mirror of the models parser, so unknown fields/versions and
+ * invalid shares are refused rather than restored.
+ */
+function validateOptionalConsolidatedFamilyWealth(value) {
+    if (value === undefined) return undefined;
+    try {
+        return parseConsolidatedFamilyWealthRecords(value);
+    } catch (error) {
+        throw new Error(`The backup consolidated family wealth records are invalid: ${error instanceof Error ? error.message : String(error)} No records were imported.`, { cause: error });
+    }
 }
 
 // Mission 9, workstream D: validate account links against the
@@ -254,6 +271,9 @@ export function validateBackupPayload(payload, expectedCurrency) {
         ? validateInstrumentClassifications(payload.instrumentClassifications,
             { instruments: investmentLedger.investmentInstruments })
         : undefined;
+    const consolidatedFamilyWealthRecords = payload.schemaVersion === 16
+        ? validateOptionalConsolidatedFamilyWealth(payload.consolidatedFamilyWealthRecords)
+        : undefined;
     return {
         ...(excludedCollections === undefined ? {} : { excludedCollections }),
         ...(accountConnections === undefined ? {} : { accountConnections }),
@@ -264,6 +284,7 @@ export function validateBackupPayload(payload, expectedCurrency) {
         ...(familyObligations === undefined ? {} : { familyObligations }),
         ...(illiquidAssets === undefined ? {} : { illiquidAssets }),
         ...(instrumentClassifications === undefined ? {} : { instrumentClassifications }),
+        ...(consolidatedFamilyWealthRecords === undefined ? {} : { consolidatedFamilyWealthRecords }),
         records, goals, cashFlowEntries, budgets, historicalSnapshots, ...(investmentLedger ?? {}), ...(cashLedger ?? {}), ...(allocationPolicies ?? {}), ...(concentrationPolicies ?? {}), ...(exposureClassifications ?? {}), ...(exposurePolicies ?? {}), ...(drawdownSnapshots ?? {}), ...(drawdownCalendars ?? {}), ...(statementEvidence ?? {}), ...(familyRegistry ?? {}), ...(ledgerTemplates ?? {}), ...(ledgerPendingReview ?? {}), ...(ledgerReconciliationHistory ?? {}), ...(v16Collections ?? {}),
         includesGoals: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].includes(payload.schemaVersion), includesCashFlow, includesHistoricalSnapshots,
         ...(investmentLedger ? { includesInvestmentLedger: true } : {}),
@@ -293,7 +314,8 @@ export function validateBackupPayload(payload, expectedCurrency) {
         ...(estateNominations !== undefined ? { includesEstateNominations: true } : {}),
         ...(familyObligations !== undefined ? { includesFamilyObligations: true } : {}),
         ...(illiquidAssets !== undefined ? { includesIlliquidAssets: true } : {}),
-        ...(instrumentClassifications !== undefined ? { includesInstrumentClassifications: true } : {})
+        ...(instrumentClassifications !== undefined ? { includesInstrumentClassifications: true } : {}),
+        ...(consolidatedFamilyWealthRecords !== undefined ? { includesConsolidatedFamilyWealthRecords: true } : {})
     };
 }
 
@@ -401,6 +423,11 @@ export function summarizeValidatedBackup(backup) {
         } : {}),
         ...(backup.includesInstrumentClassifications === true ? { includesInstrumentClassifications: true,
             instrumentClassificationCount: backup.instrumentClassifications.length
+        } : {}),
+        ...(backup.includesConsolidatedFamilyWealthRecords === true ? { includesConsolidatedFamilyWealthRecords: true,
+            sharedAssetCount: backup.consolidatedFamilyWealthRecords.sharedAssets.length,
+            sharedLiabilityCount: backup.consolidatedFamilyWealthRecords.sharedLiabilities.length,
+            interFamilyBalanceCount: backup.consolidatedFamilyWealthRecords.interFamilyBalances.length
         } : {}),
         ...(Array.isArray(backup.excludedCollections) ? { excludedCollections: backup.excludedCollections } : {}),
         ...(backup.includesInvestmentLedger === true ? {

@@ -10,7 +10,7 @@ Base: main `8d5d1079` (verified live 2026-12-19). Synthetic fixtures only.
 | Provenance / audit | Transaction provenance stamped at commit boundaries (Mission 9 seq 6/7); audit JSONL identifier-only; correction history preserved | Covered |
 | Snapshot reproducibility | PortfolioSnapshot / drawdown snapshot tests; as-of CA reproducibility tests (seq 4) | Covered |
 | Backup/restore all collections | `scripts/dashboard/backup-restore-acceptance.test.mjs` round-trip deep equality; export self-validation; unknown-key refusal; disclosed exclusions | Covered; collection-count tripwires now pinned in m10-integrity |
-| FIRE tripwire 36 | `fire-planner-browser-smoke.mjs` exact-count assertion (33 required + sessions + runs + dashboardImportHistory) | Pinned; must move with any always-carried collection |
+| FIRE tripwire 37 | `fire-planner-browser-smoke.mjs` exact-count assertion (33 required + sessions + runs + dashboardImportHistory + consolidatedFamilyWealthRecords, always carried since Mission 10 F persistence wiring) | Pinned; must move with any always-carried collection |
 | License pins 7 | `scripts/security/Inspect-PackedLicenseArtifacts.mjs` fail-closed pins | Pinned; stale "nine pinned" report text fixed in this increment |
 | Migration rollback | Pre-migration v4 backup artifact; transactional migrations; restore safety backup + atomic transaction (seq 8); `workspace-database.test.mjs` | Covered for workspace DB; see gaps |
 | Duplicate import / repeated calculation | Import sessions already-committed idempotence; reconciliation content-addressed runs; correction apply refusal on repeat | Covered; XIRR/validation repeatability pinned here |

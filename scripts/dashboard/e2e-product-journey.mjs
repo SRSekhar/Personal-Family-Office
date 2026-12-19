@@ -109,7 +109,7 @@ const OPERATOR_TOKEN = 'e2e-product-journey-' + 'x'.repeat(32);
 const NAV_TARGETS = [
     '#overview', '#financial-intelligence', '#family-setup', '#net-worth-view', '#records', '#historical-snapshots',
     '#investment-portfolio-overview', '#asset-class-mutual-funds', '#asset-class-indian-equities',
-    '#asset-class-fixed-income-retirement', '#asset-class-real-estate', '#family-wealth',
+    '#asset-class-fixed-income-retirement', '#asset-class-real-estate', '#family-wealth', '#shared-ownership',
     '#investment-ledger', '#investment-cash-ledger', '#investment-allocation-workspace',
     '#investment-exposure-workspace', '#investment-exposure-policy-workspace',
     '#investment-drawdown-calendar', '#investment-period-comparison', '#investment-performance', '#tax-lots',
