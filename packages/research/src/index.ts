@@ -9,3 +9,5 @@ export * from './eligibility.js';
 export * from './peers.js';
 export * from './thesis.js';
 export * from './report.js';
+export * from './portfolio-explanation.js';
+export * from './advisory-recommendation.js';
