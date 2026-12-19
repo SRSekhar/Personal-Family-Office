@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { WorkspaceConflictError, WorkspaceDatabase, WorkspaceValidationError } from './workspace-database.mjs';
 import {
     LedgerNotFoundError,
@@ -35,6 +35,19 @@ import {
     saveAccountLinks,
     transitionCorrectionProposal,
 } from './ledger-persistence.mjs';
+
+// Load-sensitive timeout hardening (gap wave V): ledger-persistence
+// dynamically imports the built @pfo/models and @pfo/analytics dist
+// graphs on first use. Measured 2026-12-19 (IST, unloaded): the first
+// test in this file took 1231ms while every later test took <=79ms —
+// the difference is module loading, not assertion work. Under
+// full-suite parallel load that first-test load exceeded the default
+// 5s test timeout. Warm both dynamic imports in beforeAll so test
+// timeouts measure the tests; assertions and test timeouts unchanged.
+beforeAll(async () => {
+    await import('../../packages/models/dist/index.js');
+    await import('../../packages/analytics/dist/index.js');
+}, 60_000);
 
 const directories = [];
 const databases = [];

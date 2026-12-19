@@ -8,14 +8,23 @@
   documentation (PR #541, main `8d5d1079`). Mission 10 (Financial
   Intelligence & Decision Support) workstreams **A–J** then merged as
   PR #542–#551, followed by the independent review-fix PR #552. The
-  maximum-execution next wave merged as PR #553–#562: **P** reporting/
+  maximum-execution next wave merged as PR #553–#563 (docs refresh last): **P** reporting/
   intelligence wiring, **M** security hardening, **N** database/ops,
   **O** import/reconciliation evidence (#557; #556 closed superseded),
   **Q** insurance/estate/obligations/alerts, **L** property/illiquid
   assets, **K** goals/budget/cashflow, **R** instrument classification,
   and **F persistence** (shared-ownership records in backup, workspace
-  UI and consolidation). Main head before this documentation refresh:
-  `0d84d6fa`; CI and Secret Scan green on every merged head, including
+  UI and consolidation). Gap waves **S/T/U** then merged as PR
+  #564–#566: **S** UI/wiring completion (illiquid editor, EMI/SIP
+  forecast rules, allocation editing, policy edit/delete, stale-valuation
+  feed, beneficial-ownership selector, classification→risk wiring,
+  drill-down consumption, monthly-report sections), **T** AI-record
+  persistence, outcome-report endpoint, future-schema rollback drill and
+  beneficial/legal-title split, **U** AI explanation producer
+  (stub/Ollama-loopback only, fabrication guard), illiquid subcollection
+  editing, multi-nominee editing and classification-conflict surfacing.
+  Main head: `0e6dfab6` (PR #566 merge), zero open PRs at last live
+  verification; CI and Secret Scan green on every merged head, including
   FIRE browser smoke (step 24) and browser product journey (step 28).
   Rights/merger/spin-off/delisting corporate-action economics remain
   explicitly unapplied pending owner decisions.
@@ -27,12 +36,13 @@
   trading, or irreversible changes. Approval cards remain a platform gate.
 - **Owner decisions still open (fail-closed meanwhile):** tax-rule
   confirmation (shipped defaults are labelled assumptions), bonus
-  zero-cost basis confirmation, FIRE planner prefills, E sector/cap classification feed
-  consumption, amount-discrepancy
-  correction method, fractional ownership persistence, sub-paise
-  settlement, authentication defaults, parallel-agents workflow probe log,
-  licensed market-data provider / NSE permission, broker read-only access.
-- Workspace schema remains **v16** (33 required + 12 optional collections);
+  zero-cost basis confirmation, FIRE planner prefills, amount-discrepancy
+  correction method, sub-paise settlement, authentication defaults,
+  parallel-agents workflow probe log, payload-cap (10 MiB reached
+  around 35k transactions) raise-vs-normalise, backup
+  scheduling/encryption, licensed market-data provider / NSE
+  permission, broker read-only access, AI provider activation.
+- Workspace schema remains **v16** (33 required + 13 optional collections);
   FIRE online-backup tripwire 37; license-artifact pins 7. No paid
   providers, broker connections, live trading, or unlicensed market data.
 
