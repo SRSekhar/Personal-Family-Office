@@ -25,9 +25,11 @@ import { InvestmentTransaction, type InvestmentTransactionInput } from './Invest
  * - Actions: `add-transaction` carries a full candidate transaction
  *   (for example the missing statement row a comparison identified);
  *   `flag-for-review` carries no candidate and only records that a
- *   finding needs a human decision (for example an amount mismatch,
- *   where inventing a compensating amount would be a financial
- *   assumption). Only `add-transaction` proposals can be applied.
+ *   finding needs a human decision. Only `add-transaction` proposals
+ *   can be applied. An owner-selected amount discrepancy (ruling 1C)
+ *   is an add-transaction candidate linked to its basis transaction
+ *   via `correctionOfTransactionId`, carrying the exact signed paise
+ *   delta; the original event is preserved.
  * - Lifecycle, enforced by every transition function and by the
  *   validator: `proposed` → `approved` → `applied`, with `rejected`
  *   and `withdrawn` as terminal exits from `proposed` (or from
@@ -208,6 +210,12 @@ export function createLedgerCorrectionProposal(
     if ((basisTransactionId === undefined) !== (basisFingerprint === undefined)) {
         throw new RangeError(
             'Correction proposal basisTransactionId and basisFingerprint must be provided together.',
+        );
+    }
+    if (candidate?.correctionOfTransactionId !== undefined
+        && candidate.correctionOfTransactionId !== basisTransactionId) {
+        throw new RangeError(
+            'Correction proposal candidate correctionOfTransactionId must match the proposal basisTransactionId.',
         );
     }
     return {
@@ -543,6 +551,12 @@ export function validateLedgerCorrectionProposal(value: unknown): void {
         }
         const input = parseCandidate(candidate);
         new InvestmentTransaction(input);
+        if (input.correctionOfTransactionId !== undefined
+            && input.correctionOfTransactionId !== value['basisTransactionId']) {
+            throw new RangeError(
+                'Correction proposal candidate correctionOfTransactionId must match the proposal basisTransactionId.',
+            );
+        }
     } else if (candidate !== undefined) {
         throw new RangeError(
             'Correction proposal flag-for-review must not carry a candidate transaction.',

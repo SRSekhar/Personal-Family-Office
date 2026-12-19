@@ -166,10 +166,10 @@ const DIVIDEND_DOUBLE_COUNT_WINDOW_AFTER_MS = 45 * 24 * 60 * 60 * 1000;
  * `ratio` is the new (split) or additional (bonus) quantity per 1 unit
  * held, and must be positive. A split scales every open lot — quantity
  * × ratio, unit cost ÷ ratio — so the cost basis is preserved exactly.
- * A bonus adds a zero-cost lot for the additional quantity: a
- * labelled assumption (Mission 10), not an invented market value —
- * total cost basis is unchanged and average cost per share dilutes;
- * a fractional entitlement is refused. A dividend
+ * A bonus adds a zero-cost lot for the additional quantity: the
+ * owner-confirmed rule (ruling 2A, 2026-12-19; Mission 10), not an
+ * invented market value — total cost basis is unchanged and average
+ * cost per share dilutes; a fractional entitlement is refused. A dividend
  * credits `amountPerShareMinorUnits` paise per share held at the
  * action's date, as dividend income; the credit must be a whole
  * number of paise or the action is refused. Actions dated after the
@@ -598,10 +598,9 @@ export function analyzeInvestmentLedger({
  * number of paise, both within 1e-6 — and a dividend's credit must be
  * a whole number of paise. A failing action is refused with an error
  * naming the action (`eventId`, `instrumentId`) and exposing the
- * residual; nothing is rounded, dropped or partially applied. What
- * happens to a residual — who absorbs it — is an open owner
- * decision (sub-paise settlement policy); the product fails closed
- * until it is decided.
+ * residual; nothing is rounded, dropped or partially applied. The
+ * owner-confirmed sub-paise rule (ruling 5B, 2026-12-19) is to
+ * refuse: no residual is rounded away or absorbed.
  */
 function applyCorporateAction(
     action: InvestmentCorporateAction,
@@ -712,14 +711,14 @@ function applyCorporateAction(
         }
         return;
     }
-    // Bonus (labelled assumption, Mission 10): zero-cost lot for
-    // the additional quantity, so total cost basis is unchanged
-    // and average cost dilutes — no market value is invented. The
-    // additional quantity must be a whole number of shares (checked
-    // for every affected position before any lot is added): a
-    // fractional entitlement is refused with its residual, exactly
-    // like a split — fractional settlement is an open owner
-    // decision, never rounded away.
+    // Bonus (owner-confirmed rule, ruling 2A, 2026-12-19; Mission
+    // 10): zero-cost lot for the additional quantity, so total cost
+    // basis is unchanged and average cost dilutes — no market value
+    // is invented. The additional quantity must be a whole number
+    // of shares (checked for every affected position before any lot
+    // is added): a fractional entitlement is refused with its
+    // residual, exactly like a split — never rounded away
+    // (ruling 5B).
     const bonusRefusals: string[] = [];
     const bonusLots: Array<{ position: MutablePosition; quantity: number }> = [];
     for (const position of positions.values()) {

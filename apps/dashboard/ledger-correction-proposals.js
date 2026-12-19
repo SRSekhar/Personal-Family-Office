@@ -109,6 +109,9 @@ const CANDIDATE_KEYS = [
     'notes',
     'destinationAccountId',
     'provenance',
+    'provenanceSource',
+    'provenanceSourceId',
+    'correctionOfTransactionId',
 ];
 const HISTORY_KEYS = ['at', 'by', 'action', 'note'];
 
@@ -223,6 +226,36 @@ function validateCandidateRecord(value) {
         );
     }
     validateProvenance(value.provenance);
+    // Serialized candidates carry the canonical record form
+    // (provenanceSource/provenanceSourceId); live candidates may
+    // carry the provenance object. Both name the same origin.
+    if (value.provenanceSource !== undefined || value.provenanceSourceId !== undefined) {
+        validateProvenance({
+            source: value.provenanceSource,
+            ...(value.provenanceSourceId === undefined
+                ? {}
+                : { sourceId: value.provenanceSourceId }),
+        });
+    }
+    const candidateProvenanceSource = value.provenance?.source ?? value.provenanceSource;
+    if (value.correctionOfTransactionId !== undefined) {
+        requireNonEmptyString(
+            value.correctionOfTransactionId,
+            'Correction proposal candidate correctionOfTransactionId',
+        );
+        if (value.correctionOfTransactionId.trim() === value.id.trim()) {
+            throw new Error('Correction proposal candidate cannot correct itself.');
+        }
+        if (isTransfer) {
+            throw new Error('Correction proposal candidate transfer cannot be an amount correction.');
+        }
+        if (candidateProvenanceSource !== 'reconciliation-proposal') {
+            throw new Error(
+                'Correction proposal candidate correctionOfTransactionId requires reconciliation-proposal provenance naming the correction proposal.',
+            );
+        }
+    }
+    const isAmountCorrection = value.correctionOfTransactionId !== undefined;
     requireCanonicalTimestampString(value.date, 'Correction proposal candidate date');
     requireCanonicalTimestampString(value.recordedAt, 'Correction proposal candidate recordedAt');
     if (value.cashAccountLinkedAt !== undefined) {
@@ -313,18 +346,18 @@ function validateCandidateRecord(value) {
             'Correction proposal candidate non-trade transactions cannot specify quantity or unitPricePaise.',
         );
     }
-    if ((value.type === 'Fee' || value.type === 'Tax') && value.cashAmountPaise >= 0) {
+    if (!isAmountCorrection && (value.type === 'Fee' || value.type === 'Tax') && value.cashAmountPaise >= 0) {
         throw new Error('Correction proposal candidate fee and tax cash amounts must be negative.');
     }
-    if ((value.type === 'Dividend' || value.type === 'Interest') && value.cashAmountPaise <= 0) {
+    if (!isAmountCorrection && (value.type === 'Dividend' || value.type === 'Interest') && value.cashAmountPaise <= 0) {
         throw new Error(
             'Correction proposal candidate dividend and interest cash amounts must be positive.',
         );
     }
-    if (value.type === 'Deposit' && value.cashAmountPaise <= 0) {
+    if (!isAmountCorrection && value.type === 'Deposit' && value.cashAmountPaise <= 0) {
         throw new Error('Correction proposal candidate deposit cash amount must be positive.');
     }
-    if (value.type === 'Withdrawal' && value.cashAmountPaise >= 0) {
+    if (!isAmountCorrection && value.type === 'Withdrawal' && value.cashAmountPaise >= 0) {
         throw new Error('Correction proposal candidate withdrawal cash amount must be negative.');
     }
 }
@@ -433,6 +466,12 @@ export function validateLedgerCorrectionProposalData(value) {
             );
         }
         validateCandidateRecord(value.candidate);
+        if (value.candidate.correctionOfTransactionId !== undefined
+            && value.candidate.correctionOfTransactionId !== value.basisTransactionId) {
+            throw new Error(
+                'Correction proposal candidate correctionOfTransactionId must match the proposal basisTransactionId.',
+            );
+        }
     } else if (value.candidate !== undefined) {
         throw new Error(
             'Correction proposal flag-for-review must not carry a candidate transaction.',

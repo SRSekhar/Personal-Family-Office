@@ -243,7 +243,7 @@ const RECONCILIATION_RUN_KEYS = [
 ];
 const RECONCILIATION_RUN_ROW_KEYS = [
     'sourceRowId', 'transactionId', 'instrumentId', 'status', 'reason',
-    'differences', 'candidateTransactionIds', 'expectedPaise', 'actualPaise',
+    'differences', 'candidateTransactionIds', 'correctionTransactionIds', 'expectedPaise', 'actualPaise',
     'expectedQuantity', 'actualQuantity', 'expectedUnitPricePaise',
     'actualUnitPricePaise', 'statementQuantity', 'ledgerQuantity', 'difference',
 ];
@@ -307,10 +307,12 @@ function validateReconciliationRun(value) {
             && (!Array.isArray(row.differences) || row.differences.some((item) => typeof item !== 'string'))) {
             throw new Error('Ledger reconciliation run row differences must be an array of strings.');
         }
-        if (row.candidateTransactionIds !== undefined
-            && (!Array.isArray(row.candidateTransactionIds)
-                || row.candidateTransactionIds.some((item) => typeof item !== 'string' || item.trim() === ''))) {
-            throw new Error('Ledger reconciliation run row candidateTransactionIds must be non-empty strings.');
+        for (const key of ['candidateTransactionIds', 'correctionTransactionIds']) {
+            if (row[key] !== undefined
+                && (!Array.isArray(row[key])
+                    || row[key].some((item) => typeof item !== 'string' || item.trim() === ''))) {
+                throw new Error('Ledger reconciliation run row ' + key + ' must be non-empty strings.');
+            }
         }
         if (row.status === 'matched') counts.matched += 1;
         else if (row.status === 'unmatched-statement') counts.unmatchedStatement += 1;

@@ -59,7 +59,8 @@ function toDate(value, label) {
  * sort by (date, recordedAt), transactions before corporate
  * actions; a split scales every open lot (quantity x ratio, unit
  * cost / ratio) preserving cost basis, a bonus adds a zero-cost
- * lot, a dividend credits income on the open quantity, a Transfer
+ * lot (owner-confirmed rule 2A; fractional entitlements and
+ * sub-paise amounts are refused, ruling 5B), a dividend credits income on the open quantity, a Transfer
  * moves lots oldest-first between accounts at existing unit costs
  * booking no realised gain, and Deposit/Withdrawal are cash-only
  * funding events with no position. Representability refusals

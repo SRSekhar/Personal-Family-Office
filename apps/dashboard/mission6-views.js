@@ -650,7 +650,7 @@ async function renderSettings() {
             if (!status.operatorAuthEnabled) {
                 setText(
                     authStatus,
-                    'Operator authentication is off: the local API is loopback-only with no login. Owner decision D-1 (whether the operator-token gate is accepted) is still open — see docs/architecture/IPM-08-AUTHENTICATED-DASHBOARD.md.',
+                    'Operator authentication is off (opt-in, confirmed by owner ruling 6A on 2026-12-19): the local API is loopback-only with no login until the operator enables the gate — see docs/architecture/IPM-08-AUTHENTICATED-DASHBOARD.md.',
                 );
             } else {
                 try {

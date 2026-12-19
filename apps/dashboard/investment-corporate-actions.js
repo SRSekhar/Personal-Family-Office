@@ -20,8 +20,9 @@
  * workstream C). A bonus `factor` is the additional shares per 1
  * held (1 for a 1:1 bonus, so factor 1 is allowed, unlike a
  * split); bonus shares are applied as a zero-cost lot — the
- * documented basis assumption is that the original lots keep
- * their cost basis and total cost basis is unchanged. rights,
+ * owner-confirmed basis rule (ruling 2A, 2026-12-19) is that the
+ * original lots keep their cost basis and total cost basis is
+ * unchanged; a fractional entitlement is refused, never rounded. rights,
  * merger, spin-off and delisting are valid stored evidence but
  * their economics are not modelled, so they fail closed on
  * application (CORP-006). symbol-change records the previous and

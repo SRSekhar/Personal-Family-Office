@@ -29,11 +29,12 @@
  *   instrument resolves as-of a date (`resolveInstrumentSymbolAsOf`
  *   / `instrumentSymbolHistory`). It is therefore neither applied
  *   to quantities nor surfaced as unapplied.
- * - Bonus cost basis (Mission 10) is a labelled assumption, not an
- *   invented market value: applying a bonus adds a zero-cost lot
- *   for the additional shares, so total cost basis is unchanged and
- *   average cost per share dilutes. A fractional bonus entitlement
- *   is refused by the analytics projection, never rounded.
+ * - Bonus cost basis (Mission 10) is the owner-confirmed rule
+ *   (ruling 2A, 2026-12-19), not an invented market value: applying
+ *   a bonus adds a zero-cost lot for the additional shares, so total
+ *   cost basis is unchanged and average cost per share dilutes. A
+ *   fractional bonus entitlement is refused by the analytics
+ *   projection, never rounded.
  * - `validationStatus` is stored, not recomputed-only. `pending` is
  *   the initial state for an imported candidate; `valid` means the
  *   evidence set passed validation at confirmation time;

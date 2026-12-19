@@ -17,8 +17,9 @@
  * action-site representability guards (whole shares, whole paise,
  * 1e-6 tolerance) before the mirror applies anything. A bonus
  * factor is additional shares per 1 held (1 for a 1:1 bonus),
- * applied as a zero-cost lot: the original lots keep their cost
- * basis and total cost basis is unchanged. A valid symbol-change
+ * applied as a zero-cost lot (owner-confirmed rule, ruling 2A,
+ * 2026-12-19): the original lots keep their cost basis and total
+ * cost basis is unchanged; fractional entitlements are refused. A valid symbol-change
  * is shown as identity continuity applied — holdings stay keyed
  * by instrument, so nothing is renamed or moved — never as an
  * unapplied warning; rights, merger, spin-off and delisting keep
@@ -409,7 +410,7 @@ function renderPreview() {
                         line.textContent =
                             `${position.accountName}: ${String(position.quantity)} shares, cost basis ${formatMoney(position.costBasis, position.currency)}`
                             + ` → ${String(afterPosition?.quantity ?? 0)} shares, cost basis ${formatMoney(afterPosition?.costBasis ?? 0, position.currency)}.`
-                            + ' Bonus shares are a zero-cost lot: the original lots keep their cost basis,'
+                            + ' Bonus shares are a zero-cost lot (owner-confirmed rule): the original lots keep their cost basis,'
                             + ' so total cost basis is unchanged and average cost per share falls.'
                             + ' No ledger transaction was changed.';
                         results.append(line);
@@ -569,7 +570,7 @@ function initialize() {
         bonusNote.className = 'form-note';
         bonusNote.id = 'investment-corporate-actions-bonus-note';
         bonusNote.textContent =
-            'Bonus basis assumption: bonus shares are added as a zero-cost lot. '
+            'Bonus basis (owner-confirmed rule): bonus shares are added as a zero-cost lot. '
             + 'The factor is additional shares per 1 held (e.g. 1 for a 1:1 bonus); '
             + 'the original lots keep their cost basis, so total cost basis is '
             + 'unchanged and average cost per share falls.';

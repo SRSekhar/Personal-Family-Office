@@ -360,7 +360,7 @@ describe('analyzeInvestmentLedger corporate actions', () => {
         expect(positions[0]?.unrealizedGain?.amount).toBe(150);
     });
 
-    it('adds a zero-cost lot on a bonus and keeps the original cost basis', () => {
+    it('adds a zero-cost lot on a bonus and keeps the original cost basis (owner-confirmed rule 2A)', () => {
         const { ids, buy } = splitFixture();
         const positions = analyzeInvestmentLedger({
             accounts: [ids.account],
@@ -602,7 +602,7 @@ describe('analyzeInvestmentLedger stored corporate actions (Mission 9, S2/S5)', 
         expect(positions[0]?.quantity).toBe(10);
     });
 
-    it('refuses a split whose restated unit cost is not whole paise, naming the event', () => {
+    it('refuses a split whose restated unit cost is sub-paise, naming the event (owner-confirmed rule 5B)', () => {
         const ids = setup();
         const buy = transaction(
             ids,
@@ -686,7 +686,7 @@ describe('analyzeInvestmentLedger stored corporate actions (Mission 9, S2/S5)', 
         ).toThrow(/residual of .* shares/);
     });
 
-    it('refuses a dividend credit that is not a whole number of paise', () => {
+    it('refuses a sub-paise dividend credit instead of rounding it (owner-confirmed rule 5B)', () => {
         const ids = setup();
         const buy = transaction(
             ids,
@@ -1030,7 +1030,7 @@ describe('unmodelled corporate actions and dividend double-count guard (Mission 
         }
     });
 
-    it('refuses a fractional bonus entitlement instead of rounding it', () => {
+    it('refuses a fractional bonus entitlement instead of rounding it (owner-confirmed rules 2A/5B)', () => {
         const ids = setup();
         expect(() => analyzeInvestmentLedger({
             accounts: [ids.account],
@@ -1222,7 +1222,7 @@ describe('stored bonus and symbol continuity (Mission 10)', () => {
             asOfDate: new Date('2026-11-30T00:00:00.000Z'),
         });
         // Buy 10 @ ₹100, bonus 1:1 adds a zero-cost lot of 10
-        // (labelled assumption): qty 20, total cost basis still
+        // (owner-confirmed rule 2A): qty 20, total cost basis still
         // ₹1,000, average cost dilutes to ₹50; value 20 × ₹60.
         expect(held[0]?.quantity).toBe(20);
         expect(held[0]?.openLotCount).toBe(2);
@@ -1247,7 +1247,7 @@ describe('stored bonus and symbol continuity (Mission 10)', () => {
         expect(afterSell[0]?.realizedGain.amount).toBe(-300);
     });
 
-    it('refuses a fractional bonus entitlement via the stored path', () => {
+    it('refuses a fractional bonus entitlement via the stored path (owner-confirmed rules 2A/5B)', () => {
         const ids = setup();
         const { actions } = partitionStoredCorporateActionsForAnalysis(
             [storedBonus(ids, 0.15)],

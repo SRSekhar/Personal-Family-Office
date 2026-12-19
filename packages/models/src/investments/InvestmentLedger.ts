@@ -3,6 +3,7 @@ import type { Identifier } from '@pfo/core';
 import type { Currency } from '../common/Currency.js';
 import { Money } from '../common/Money.js';
 import { InvestmentTransaction, type InvestmentTransactionInput } from './InvestmentTransaction.js';
+import { InvestmentTransactionType } from './InvestmentTransactionType.js';
 
 /**
  * Duplicate detection for the immutable investment ledger.
@@ -293,6 +294,45 @@ function assertNoHardDuplicates(transactions: readonly InvestmentTransaction[]):
     }
 }
 
+function assertCorrectionLinks(transactions: readonly InvestmentTransaction[]): void {
+    const byId = new Map(
+        transactions.map((transaction) => [transaction.id.toString(), transaction]),
+    );
+    for (const transaction of transactions) {
+        const basisId = transaction.correctionOfTransactionId;
+        if (basisId === undefined) {
+            continue;
+        }
+        const basis = byId.get(basisId);
+        if (basis === undefined) {
+            throw new RangeError(
+                `Investment transaction "${transaction.id.toString()}" corrects unknown basis transaction "${basisId}".`,
+            );
+        }
+        const tradePair =
+            (basis.type === InvestmentTransactionType.Purchase ||
+                basis.type === InvestmentTransactionType.Sale) &&
+            (transaction.type === InvestmentTransactionType.Purchase ||
+                transaction.type === InvestmentTransactionType.Sale);
+        if (
+            transaction.accountId !== basis.accountId ||
+            transaction.instrumentId !== basis.instrumentId ||
+            transaction.currency !== basis.currency ||
+            transaction.date.getTime() !== basis.date.getTime() ||
+            (!tradePair && transaction.type !== basis.type)
+        ) {
+            throw new RangeError(
+                `Investment transaction "${transaction.id.toString()}" correction link to "${basisId}" must match the basis account, instrument, currency, event date and type (Purchase/Sale quantity corrections excepted).`,
+            );
+        }
+        if (basis.correctionOfTransactionId !== undefined) {
+            throw new RangeError(
+                `Investment transaction "${transaction.id.toString()}" cannot correct another correction transaction "${basisId}"; correct the original basis instead.`,
+            );
+        }
+    }
+}
+
 /**
  * Immutable, append-only collection of investment ledger events.
  *
@@ -309,6 +349,7 @@ export class InvestmentLedger {
 
     public constructor(transactions: readonly InvestmentTransaction[] = []) {
         assertNoHardDuplicates(transactions);
+        assertCorrectionLinks(transactions);
         this.transactions = [...transactions];
     }
 

@@ -11,9 +11,9 @@
  * append-only metadata records referencing a finding; they never
  * edit history and never commit a transaction.
  *
- * Amount discrepancies: the correction method is an owner decision
- * that is still pending (decision-sheet item 1). This module
- * therefore prepares BOTH paths and chooses neither:
+ * Amount discrepancies: owner ruling 1C (2026-12-19) chose a
+ * per-case UI choice. This module therefore prepares BOTH paths and
+ * chooses neither by default:
  *   - 'correct-ledger-to-statement': plan a correction proposal
  *     carrying the exact paise delta (statement − ledger);
  *   - 'accept-ledger-with-explanation': record the owner's
@@ -388,7 +388,7 @@ export function planLedgerAmountDiscrepancy(attachment) {
             actualPaise,
             deltaPaise,
             preparedPaths,
-            reason: 'The amount-discrepancy correction method is an owner decision; no path is selected by default and nothing is planned for application until the owner chooses.',
+            reason: 'Owner ruling 1C (2026-12-19): the discrepancy path is chosen per case with no default; nothing is planned for application until the owner chooses for this discrepancy.',
         };
     }
     const chosen = preparedPaths.find((item) => item.path === ownerSelection);

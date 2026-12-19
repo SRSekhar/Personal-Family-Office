@@ -967,6 +967,7 @@ function canonicalRowCells(transaction: InvestmentTransaction): string[] {
         csvTextCell(transaction.destinationAccountId ?? ''),
         csvTextCell(transaction.provenance?.source ?? ''),
         csvTextCell(transaction.provenance?.sourceId ?? ''),
+        csvTextCell(transaction.correctionOfTransactionId ?? ''),
     ];
 }
 
