@@ -27,7 +27,13 @@ export function isValidSavedGoal(goal) {
             || (typeof goal.annualContributionGrowthRate === 'number'
                 && Number.isFinite(goal.annualContributionGrowthRate) && goal.annualContributionGrowthRate >= 0))
         && (goal.ownerMemberId === undefined
-            || (typeof goal.ownerMemberId === 'string' && goal.ownerMemberId.trim() !== '' && goal.ownerMemberId.length <= 80)));
+            || (typeof goal.ownerMemberId === 'string' && goal.ownerMemberId.trim() !== '' && goal.ownerMemberId.length <= 80))
+        && (goal.linkedAllocations === undefined
+            || (Array.isArray(goal.linkedAllocations) && goal.linkedAllocations.length <= 50
+                && goal.linkedAllocations.every((allocation) => allocation
+                    && typeof allocation.sourceId === 'string' && allocation.sourceId.trim() !== '' && allocation.sourceId.length <= 80
+                    && typeof allocation.label === 'string' && allocation.label.trim() !== '' && allocation.label.length <= 80
+                    && Number.isInteger(allocation.allocatedPaise) && allocation.allocatedPaise >= 0))));
 }
 
 export function readSavedGoals(storage) {

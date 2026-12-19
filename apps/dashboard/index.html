@@ -23,6 +23,7 @@
     <script type="module" src="./backtesting-run-history.js"></script>
     <script type="module" src="./paper-portfolio.js"></script>
     <script type="module" src="./budget-overrun-insights.js"></script>
+    <script type="module" src="./planning-workspace.js"></script>
     <script type="module" src="./investment-csv-workspace.js"></script>
     <script type="module" src="./investment-concentration-workspace.js"></script>
     <script type="module" src="./investment-tax-lots-workspace.js"></script>
@@ -93,6 +94,7 @@
                 <a class="nav-item" href="#fire-planner"><span class="nav-icon">◎</span> FIRE planner</a>
                 <a class="nav-item" href="#fire-simulator"><span class="nav-icon">◎</span> FIRE simulator</a>
                 <a class="nav-item" href="#goal-tracker"><span class="nav-icon">◷</span> Goal tracker</a>
+                <a class="nav-item" href="#planning"><span class="nav-icon">◈</span> Goals &amp; budget plan</a>
                 <a class="nav-item" href="#cash-flow"><span class="nav-icon">₹</span> Cash flow</a>
                 <a class="nav-item" href="#loan-calculator"><span class="nav-icon">↘</span> Loan calculator</a>
                 <a class="nav-item" href="#return-risk-analysis"><span class="nav-icon">△</span> Return risk analysis</a>
@@ -588,6 +590,12 @@
                     </div>
                 </section>
             </section>
+            <section class="panel" id="planning" aria-labelledby="planning-heading">
+                <div class="panel-header"><div><p class="eyebrow">PLAN · BUDGET · FORECAST</p><h2 id="planning-heading">Goals, budget &amp; cash-flow plan</h2></div></div>
+                <p class="cash-flow-intro">Goal progress from linked allocations, this month's budget versus recorded actuals, and a 12-month forecast from entries you tagged recurring. Required contributions are plain arithmetic with no return assumed; unavailable data is stated, never filled in.</p>
+                <ul id="planning-summary" aria-live="polite"></ul>
+            </section>
+
             <section class="panel cash-flow-panel" id="cash-flow" aria-labelledby="cash-flow-heading">
                 <div class="panel-header">
                     <div><p class="eyebrow">MONEY IN · MONEY OUT</p><h2 id="cash-flow-heading">Income &amp; expenses</h2></div>

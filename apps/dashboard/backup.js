@@ -176,7 +176,8 @@ export function validateBackupPayload(payload, expectedCurrency) {
             ...(goal.priority !== undefined ? { priority: goal.priority } : {}),
             ...(goal.monthlyContributionPaise !== undefined ? { monthlyContributionPaise: goal.monthlyContributionPaise } : {}),
             ...(goal.annualContributionGrowthRate !== undefined ? { annualContributionGrowthRate: goal.annualContributionGrowthRate } : {}),
-            ...(goal.ownerMemberId !== undefined ? { ownerMemberId: goal.ownerMemberId } : {}) });
+            ...(goal.ownerMemberId !== undefined ? { ownerMemberId: goal.ownerMemberId } : {}),
+            ...(goal.linkedAllocations !== undefined ? { linkedAllocations: goal.linkedAllocations.map((allocation) => ({ sourceId: allocation.sourceId, label: allocation.label, allocatedPaise: allocation.allocatedPaise })) } : {}) });
     }
     const includesCashFlow = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].includes(payload.schemaVersion);
     const includesHistoricalSnapshots = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].includes(payload.schemaVersion);
