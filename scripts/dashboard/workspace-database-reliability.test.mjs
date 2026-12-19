@@ -1,0 +1,95 @@
+import { Buffer } from 'node:buffer';
+import { existsSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { WorkspaceCorruptionError, WorkspaceDatabase } from './workspace-database.mjs';
+import { buildReadinessStatus } from './server-health.mjs';
+
+const REQUIRED = [
+    'records', 'goals', 'cashFlowEntries', 'budgets', 'historicalSnapshots',
+    'investmentAccounts', 'investmentInstruments', 'investmentTransactions',
+    'investmentValuations', 'investmentCashAccounts', 'investmentCashMovements',
+    'investmentCashTransfers', 'investmentCashStatements', 'investmentAllocationPolicies',
+    'investmentConcentrationPolicies', 'investmentExposureClassifications',
+    'investmentExposurePolicies', 'investmentDrawdownSnapshots',
+    'investmentDrawdownCalendars', 'investmentStatementEvidence', 'familyMembers',
+    'familyInstitutions', 'familyAccounts', 'familyManualHoldings', 'familyLiabilities',
+    'ledgerImportTemplates', 'ledgerPendingReviewQueue', 'ledgerReconciliationHistory',
+    'investmentCorporateActions', 'accountLinks', 'ledgerCorrectionProposals',
+    'ledgerReconciliationFindings', 'investmentLedgerImportOutcomes',
+];
+
+function emptyPayload() {
+    const payload = { schemaVersion: 16, currency: 'INR', exportedAt: '2026-12-19T00:00:00.000Z' };
+    for (const key of REQUIRED) payload[key] = [];
+    payload.records = [{ id: 'rel-1', name: 'Synthetic', category: 'Cash', type: 'asset', value: 1000 }];
+    return payload;
+}
+
+describe('workspace database reliability', () => {
+    const directories = [];
+    function tempDir() {
+        const directory = mkdtempSync(join(tmpdir(), 'pfo-reliability-'));
+        directories.push(directory);
+        return directory;
+    }
+    afterEach(() => {
+        for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
+    });
+
+    it('fails closed with a recovery pointer on a non-database file and preserves it', () => {
+        const path = join(tempDir(), 'garbage.sqlite');
+        const garbage = Buffer.alloc(4096, 0x41);
+        writeFileSync(path, garbage);
+        expect(() => new WorkspaceDatabase(path)).toThrow(WorkspaceCorruptionError);
+        expect(() => new WorkspaceDatabase(path)).toThrow(/LOCAL_BACKUP_AND_RECOVERY\.md/u);
+        // Never reinitialised over the damaged file.
+        expect(readFileSync(path)).toEqual(garbage);
+    });
+
+    it('fails closed with a recovery pointer on a truncated database', () => {
+        const path = join(tempDir(), 'truncated.sqlite');
+        const database = new WorkspaceDatabase(path);
+        database.saveWorkspace(emptyPayload(), null);
+        database.close();
+        truncateSync(path, Math.floor(readFileSync(path).length / 2));
+        expect(() => new WorkspaceDatabase(path)).toThrow(WorkspaceCorruptionError);
+        expect(existsSync(path)).toBe(true);
+    });
+
+    it('close is idempotent and checkpoints the WAL into the main file', () => {
+        const path = join(tempDir(), 'ok.sqlite');
+        const database = new WorkspaceDatabase(path);
+        database.saveWorkspace(emptyPayload(), null);
+        database.close();
+        expect(() => database.close()).not.toThrow();
+        expect(existsSync(`${path}-wal`)).toBe(false);
+        const reopened = new WorkspaceDatabase(path);
+        try {
+            expect(reopened.getWorkspace().payload.records).toHaveLength(1);
+            expect(reopened.checkIntegrity()).toEqual({ ok: true, messages: ['ok'] });
+        } finally { reopened.close(); }
+    });
+
+    it('readiness reports not-ready when the integrity check fails', () => {
+        const status = buildReadinessStatus({
+            database: {
+                getStatus: () => ({ schemaVersion: 16, hasWorkspace: true }),
+                checkIntegrity: () => ({ ok: false, messages: ['*** corrupt ***'] }),
+            },
+        });
+        expect(status.ready).toBe(false);
+        expect(status.checks.database).toEqual({ ok: false, reason: 'Database integrity check failed.' });
+    });
+
+    it('readiness stays ready for a healthy database with integrity support', () => {
+        const status = buildReadinessStatus({
+            database: {
+                getStatus: () => ({ schemaVersion: 16, hasWorkspace: true }),
+                checkIntegrity: () => ({ ok: true, messages: ['ok'] }),
+            },
+        });
+        expect(status.ready).toBe(true);
+    });
+});
