@@ -26,6 +26,7 @@
     <script type="module" src="./investment-csv-workspace.js"></script>
     <script type="module" src="./investment-concentration-workspace.js"></script>
     <script type="module" src="./investment-tax-lots-workspace.js"></script>
+    <script type="module" src="./portfolio-risk-workspace.js"></script>
     <script type="module" src="./investment-exposure-workspace.js"></script>
     <script type="module" src="./investment-exposure-policy-workspace.js"></script>
     <script type="module" src="./investment-statement-reconciliation-workspace.js"></script>
@@ -76,6 +77,7 @@
                 <a class="nav-item" href="#investment-ledger"><span class="nav-icon">▥</span> Investment ledger</a>
                 <a class="nav-item" href="#investment-cash-ledger"><span class="nav-icon">₹</span> Investment cash ledger</a>
                 <a class="nav-item" href="#investment-allocation-workspace"><span class="nav-icon">▦</span> Allocation targets</a>
+                <a class="nav-item" href="#portfolio-risk"><span class="nav-icon">⚠</span> Risk &amp; concentration</a>
                 <a class="nav-item" href="#investment-exposure-workspace"><span class="nav-icon">◉</span> Look-through exposure</a>
                 <a class="nav-item" href="#investment-exposure-policy-workspace"><span class="nav-icon">⚑</span> Exposure limits</a>
                 <a class="nav-item" href="#investment-drawdown-calendar"><span class="nav-icon">↘</span> Portfolio drawdown</a>
@@ -1128,6 +1130,12 @@
                         <label class="field-label">As-of date<input id="investment-allocation-as-of" type="date"></label>
                     </div>
                     <div id="investment-allocation-analysis" class="investment-allocation-analysis" aria-live="polite"></div>
+                </section>
+                <section class="portfolio-risk" id="portfolio-risk" aria-labelledby="portfolio-risk-heading">
+                    <div class="section-heading"><div><p class="eyebrow">MISSION 10 · DECISION SUPPORT</p><h3 id="portfolio-risk-heading">Portfolio risk &amp; concentration</h3>
+                        <p class="form-note">Asset distribution, instrument/sector/cap exposure, liquidity and guardrail warnings from your recorded positions. Sector and cap band are shown only where classified — never inferred. Thresholds are illustrative guardrails, not advice.</p></div></div>
+                    <label class="field-label">Monthly expenses (optional, for emergency-fund cover)<input id="portfolio-risk-expenses" type="number" min="0" step="any"></label>
+                    <div id="portfolio-risk-content" aria-live="polite"></div>
                 </section>
                 <section class="investment-concentration-workspace" id="investment-concentration-workspace" aria-labelledby="investment-concentration-heading">
                     <div class="section-heading"><div><p class="eyebrow">USER-DEFINED RISK POLICY</p><h3 id="investment-concentration-heading">Concentration limits</h3>

@@ -1,0 +1,252 @@
+import { analyzeDiversification } from './DiversificationAnalysis.js';
+import { analyzeReturnSeries } from './RiskAnalysis.js';
+
+/**
+ * Mission 10 Workstream E — portfolio risk & concentration summary.
+ *
+ * One explainable summary over caller-supplied holdings. Asset class,
+ * sector and market-cap band are caller-supplied only; nothing is
+ * inferred from an instrument id, name or type. Holdings without a
+ * supplied classification are reported as unclassified / without-sector
+ * / without-cap-band, never silently bucketed. Valuations carry an
+ * explicit status; unavailable values are excluded from every weight
+ * and named, stale/estimated shares are disclosed next to the figures
+ * they affect. Thresholds are configurable; the defaults below are
+ * illustrative guardrails, not investment advice. Drawdown/volatility
+ * reuse the canonical return-series engine and are unavailable (with a
+ * reason) when dated history is insufficient. Money is integer minor
+ * units (paise for INR); weights are decimal fractions.
+ */
+
+export type RiskAssetBucket = 'equity' | 'debt' | 'real-estate' | 'cash' | 'other' | 'unclassified';
+export type RiskCapBand = 'large' | 'mid' | 'small' | 'micro';
+export type RiskInstrumentKind = 'stock' | 'fund' | 'other';
+export type RiskValuationStatus = 'verified' | 'estimated' | 'stale' | 'unavailable';
+
+export interface PortfolioRiskHolding {
+    readonly instrumentId: string;
+    readonly label: string;
+    readonly kind: RiskInstrumentKind;
+    /** Caller-supplied bucket; absent means unclassified. */
+    readonly bucket?: Exclude<RiskAssetBucket, 'unclassified'>;
+    /** Caller-supplied sector; absent means excluded from sector exposure. */
+    readonly sector?: string;
+    /** Caller-supplied market-cap band; absent means unknown, never inferred. */
+    readonly capBand?: RiskCapBand;
+    /** Integer minor units; null only when valuationStatus is 'unavailable'. */
+    readonly valueMinorUnits: number | null;
+    readonly valuationStatus: RiskValuationStatus;
+    /** Caller states this holding can be liquidated promptly (e.g. savings, liquid fund). */
+    readonly liquid?: boolean;
+}
+
+export interface PortfolioRiskThresholds {
+    /** Warn when one stock exceeds this share of valued holdings. Default 0.10. */
+    readonly singleStockShare?: number;
+    /** Warn when one fund exceeds this share. Default 0.25. */
+    readonly singleFundShare?: number;
+    /** Warn when one sector exceeds this share of sector-classified value. Default 0.30. */
+    readonly sectorShare?: number;
+    /** Warn when small+micro cap exceeds this share of cap-classified equity. Default 0.20. */
+    readonly smallMicroCapShare?: number;
+    /** Warn when equity exceeds this share of valued holdings. Default 0.90. */
+    readonly equityShare?: number;
+    /** Warn when liquid cover is below this many months of expenses. Default 3. */
+    readonly emergencyFundMonths?: number;
+}
+
+export const DEFAULT_PORTFOLIO_RISK_THRESHOLDS: Required<PortfolioRiskThresholds> = {
+    singleStockShare: 0.10,
+    singleFundShare: 0.25,
+    sectorShare: 0.30,
+    smallMicroCapShare: 0.20,
+    equityShare: 0.90,
+    emergencyFundMonths: 3,
+};
+
+export interface PortfolioRiskInput {
+    readonly holdings: readonly PortfolioRiskHolding[];
+    readonly thresholds?: PortfolioRiskThresholds;
+    /** Monthly household expenses, integer minor units; absent → emergency cover unavailable. */
+    readonly monthlyExpensesMinorUnits?: number;
+    /** Dated total portfolio values for drawdown/volatility; absent/short → unavailable with reason. */
+    readonly valueHistory?: ReadonlyArray<{ readonly date: string; readonly valueMinorUnits: number }>;
+    /** Periods per year for volatility annualisation. Default 12 (monthly history). */
+    readonly historyPeriodsPerYear?: number;
+}
+
+export interface RiskExposureRow {
+    readonly key: string;
+    readonly valueMinorUnits: number;
+    readonly share: number;
+}
+
+export interface PortfolioRiskWarning {
+    readonly code: 'single-stock' | 'single-fund' | 'sector' | 'small-micro-cap' | 'equity-share' | 'emergency-fund';
+    readonly subject: string;
+    readonly actual: number;
+    readonly threshold: number;
+    readonly explanation: string;
+}
+
+export interface PortfolioRiskSummary {
+    readonly valuedTotalMinorUnits: number;
+    readonly holdingCount: number;
+    readonly unavailableCount: number;
+    readonly unavailableLabels: readonly string[];
+    /** Share of valued total whose valuation is stale / estimated. */
+    readonly staleShare: number;
+    readonly estimatedShare: number;
+    readonly distribution: readonly RiskExposureRow[];
+    readonly instrumentExposure: readonly RiskExposureRow[];
+    readonly sectorExposure: readonly RiskExposureRow[];
+    readonly valueWithoutSectorMinorUnits: number;
+    readonly capExposure: readonly RiskExposureRow[];
+    readonly valueWithoutCapBandMinorUnits: number;
+    readonly concentrationIndex: number | null;
+    readonly effectiveInstrumentCount: number | null;
+    readonly liquidMinorUnits: number;
+    /** Months of expenses covered by liquid holdings; null when expenses not supplied. */
+    readonly emergencyCoverMonths: number | null;
+    readonly emergencyCoverUnavailableReason: string | null;
+    readonly maximumDrawdown: number | null;
+    readonly annualizedVolatility: number | null;
+    readonly historyUnavailableReason: string | null;
+    readonly warnings: readonly PortfolioRiskWarning[];
+    readonly thresholds: Required<PortfolioRiskThresholds>;
+    readonly notes: readonly string[];
+}
+
+const BUCKETS: readonly RiskAssetBucket[] = ['equity', 'debt', 'real-estate', 'cash', 'other', 'unclassified'];
+
+export function summarizePortfolioRisk(input: PortfolioRiskInput): PortfolioRiskSummary {
+    if (!Array.isArray(input.holdings)) { throw new TypeError('Holdings are required.'); }
+    const thresholds = { ...DEFAULT_PORTFOLIO_RISK_THRESHOLDS, ...(input.thresholds ?? {}) };
+    for (const [key, value] of Object.entries(thresholds)) {
+        if (!Number.isFinite(value) || value < 0) {throw new RangeError(`Threshold ${key} must be finite and non-negative.`);}
+    }
+    const seen = new Set<string>();
+    let total = 0, stale = 0, estimated = 0, liquid = 0;
+    const unavailableLabels: string[] = [];
+    const byBucket = new Map<string, number>(), byInstrument = new Map<string, number>();
+    const bySector = new Map<string, number>(), byCap = new Map<string, number>();
+    let withoutSector = 0, withoutCap = 0, capClassified = 0, smallMicro = 0;
+    const warnings: PortfolioRiskWarning[] = [];
+    const valued: PortfolioRiskHolding[] = [];
+
+    for (const h of input.holdings as readonly PortfolioRiskHolding[]) {
+        if (typeof h.instrumentId !== 'string' || h.instrumentId.trim() === '') {throw new TypeError('Every holding needs an instrument id.');}
+        if (seen.has(h.instrumentId)) {throw new RangeError(`Duplicate holding "${h.instrumentId}"; consolidate before summarising.`);}
+        seen.add(h.instrumentId);
+        if (h.valuationStatus === 'unavailable') {
+            if (h.valueMinorUnits !== null) {throw new RangeError(`Holding "${h.instrumentId}" is unavailable but carries a value.`);}
+            unavailableLabels.push(h.label);
+            continue;
+        }
+        if (!Number.isSafeInteger(h.valueMinorUnits) || (h.valueMinorUnits as number) < 0) {
+            throw new RangeError(`Holding "${h.instrumentId}" value must be non-negative integer minor units.`);
+        }
+        const v = h.valueMinorUnits as number;
+        valued.push(h);
+        total += v;
+        if (h.valuationStatus === 'stale') {stale += v;}
+        if (h.valuationStatus === 'estimated') {estimated += v;}
+        if (h.liquid === true || h.bucket === 'cash') {liquid += v;}
+        const bucket = h.bucket ?? 'unclassified';
+        byBucket.set(bucket, (byBucket.get(bucket) ?? 0) + v);
+        byInstrument.set(h.label, (byInstrument.get(h.label) ?? 0) + v);
+        if (h.sector) {bySector.set(h.sector, (bySector.get(h.sector) ?? 0) + v);} else {withoutSector += v;}
+        if (h.bucket === 'equity') {
+            if (h.capBand) {
+                byCap.set(h.capBand, (byCap.get(h.capBand) ?? 0) + v);
+                capClassified += v;
+                if (h.capBand === 'small' || h.capBand === 'micro') {smallMicro += v;}
+            } else {withoutCap += v;}
+        }
+    }
+
+    const share = (v: number): number => (total > 0 ? v / total : 0);
+    const rows = (m: Map<string, number>, denom: number): RiskExposureRow[] =>
+        [...m.entries()].map(([key, valueMinorUnits]) => ({ key, valueMinorUnits, share: denom > 0 ? valueMinorUnits / denom : 0 }))
+            .sort((a, b) => b.valueMinorUnits - a.valueMinorUnits || a.key.localeCompare(b.key));
+
+    const distribution = BUCKETS.flatMap((b) => { const v = byBucket.get(b); return v === undefined ? [] : [{ key: b, valueMinorUnits: v, share: share(v) }]; });
+    const instrumentExposure = rows(byInstrument, total);
+    const sectorTotal = total - withoutSector;
+    const sectorExposure = rows(bySector, sectorTotal);
+    const capExposure = rows(byCap, capClassified);
+
+    // Concentration via the canonical diversification engine.
+    let concentrationIndex: number | null = null, effectiveInstrumentCount: number | null = null;
+    if (total > 0 && instrumentExposure.length > 0) {
+        const d = analyzeDiversification({
+            currency: 'INR',
+            totalValue: { amount: total, currency: 'INR' },
+            allocations: instrumentExposure.map((r) => ({ category: r.key, value: { amount: r.valueMinorUnits, currency: 'INR' }, weight: r.share })),
+        } as unknown as Parameters<typeof analyzeDiversification>[0]); // structural Money shape; analyzeDiversification validates it
+        concentrationIndex = d.concentrationIndex;
+        effectiveInstrumentCount = d.effectiveCategoryCount;
+    }
+
+    const pct = (x: number): string => `${(x * 100).toFixed(1)}%`;
+    for (const h of valued) {
+        const s = share(h.valueMinorUnits as number);
+        if (h.kind === 'stock' && s > thresholds.singleStockShare) {warnings.push({ code: 'single-stock', subject: h.label, actual: s, threshold: thresholds.singleStockShare, explanation: `${h.label} is ${pct(s)} of valued holdings, above the ${pct(thresholds.singleStockShare)} single-stock guardrail.` });}
+        if (h.kind === 'fund' && s > thresholds.singleFundShare) {warnings.push({ code: 'single-fund', subject: h.label, actual: s, threshold: thresholds.singleFundShare, explanation: `${h.label} is ${pct(s)} of valued holdings, above the ${pct(thresholds.singleFundShare)} single-fund guardrail.` });}
+    }
+    for (const r of sectorExposure) {if (r.share > thresholds.sectorShare) {warnings.push({ code: 'sector', subject: r.key, actual: r.share, threshold: thresholds.sectorShare, explanation: `${r.key} sector is ${pct(r.share)} of sector-classified value, above the ${pct(thresholds.sectorShare)} guardrail.` });}}
+    if (capClassified > 0 && smallMicro / capClassified > thresholds.smallMicroCapShare) {warnings.push({ code: 'small-micro-cap', subject: 'small+micro cap', actual: smallMicro / capClassified, threshold: thresholds.smallMicroCapShare, explanation: `Small/micro-cap is ${pct(smallMicro / capClassified)} of cap-classified equity, above the ${pct(thresholds.smallMicroCapShare)} guardrail.` });}
+    const equityShare = share(byBucket.get('equity') ?? 0);
+    if (total > 0 && equityShare > thresholds.equityShare) {warnings.push({ code: 'equity-share', subject: 'equity', actual: equityShare, threshold: thresholds.equityShare, explanation: `Equity is ${pct(equityShare)} of valued holdings, above the ${pct(thresholds.equityShare)} guardrail.` });}
+
+    let emergencyCoverMonths: number | null = null, emergencyCoverUnavailableReason: string | null = null;
+    if (input.monthlyExpensesMinorUnits === undefined) {
+        emergencyCoverUnavailableReason = 'Monthly expenses not supplied; emergency-fund cover cannot be computed.';
+    } else {
+        if (!Number.isSafeInteger(input.monthlyExpensesMinorUnits) || input.monthlyExpensesMinorUnits <= 0) {throw new RangeError('Monthly expenses must be positive integer minor units.');}
+        emergencyCoverMonths = liquid / input.monthlyExpensesMinorUnits;
+        if (emergencyCoverMonths < thresholds.emergencyFundMonths) {warnings.push({ code: 'emergency-fund', subject: 'liquid cover', actual: emergencyCoverMonths, threshold: thresholds.emergencyFundMonths, explanation: `Liquid holdings cover ${emergencyCoverMonths.toFixed(1)} months of expenses, below the ${String(thresholds.emergencyFundMonths)}-month guardrail.` });}
+    }
+
+    let maximumDrawdown: number | null = null, annualizedVolatility: number | null = null, historyUnavailableReason: string | null = null;
+    const history = input.valueHistory ?? [];
+    if (history.length < 3) {
+        historyUnavailableReason = `Drawdown/volatility need at least 3 dated portfolio values; ${String(history.length)} supplied.`;
+    } else {
+        const observations = [];
+        for (let i = 1; i < history.length; i++) {
+            const prevEntry = history[i - 1], curEntry = history[i];
+            if (!prevEntry || !curEntry) {throw new RangeError('History entries are required.');}
+            const prev = prevEntry.valueMinorUnits, cur = curEntry.valueMinorUnits;
+            if (!Number.isSafeInteger(prev) || !Number.isSafeInteger(cur) || prev <= 0 || cur < 0) {throw new RangeError('History values must be integer minor units with positive predecessors.');}
+            observations.push({ date: curEntry.date, returnRate: cur / prev - 1 });
+        }
+        const risk = analyzeReturnSeries({ observations, periodsPerYear: input.historyPeriodsPerYear ?? 12 });
+        maximumDrawdown = risk.maximumDrawdown;
+        annualizedVolatility = risk.annualizedVolatility;
+        if (annualizedVolatility === null) {historyUnavailableReason = 'Volatility needs at least 2 return observations.';}
+    }
+
+    return {
+        valuedTotalMinorUnits: total,
+        holdingCount: input.holdings.length,
+        unavailableCount: unavailableLabels.length,
+        unavailableLabels,
+        staleShare: share(stale),
+        estimatedShare: share(estimated),
+        distribution, instrumentExposure, sectorExposure,
+        valueWithoutSectorMinorUnits: withoutSector,
+        capExposure,
+        valueWithoutCapBandMinorUnits: withoutCap,
+        concentrationIndex, effectiveInstrumentCount,
+        liquidMinorUnits: liquid,
+        emergencyCoverMonths, emergencyCoverUnavailableReason,
+        maximumDrawdown, annualizedVolatility, historyUnavailableReason,
+        warnings, thresholds,
+        notes: [
+            'Asset class, sector and cap band are caller-supplied only; unclassified value is shown, never inferred.',
+            'Unavailable valuations are excluded from all weights and named; stale/estimated shares disclose figure quality.',
+            'Thresholds are configurable guardrails, not investment advice. Drawdown/volatility describe supplied history only.',
+        ],
+    };
+}

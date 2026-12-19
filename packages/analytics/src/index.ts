@@ -29,6 +29,8 @@ export { analyzeDiversification } from './DiversificationAnalysis.js';
 export type { DiversificationAnalysisResult } from './DiversificationAnalysis.js';
 
 export { analyzeReturnSeries } from './RiskAnalysis.js';
+export { summarizePortfolioRisk, DEFAULT_PORTFOLIO_RISK_THRESHOLDS } from './PortfolioRiskSummary.js';
+export type { PortfolioRiskHolding, PortfolioRiskInput, PortfolioRiskSummary, PortfolioRiskThresholds, PortfolioRiskWarning, RiskExposureRow } from './PortfolioRiskSummary.js';
 export type { PeriodReturn, RiskAnalysisInput, RiskAnalysisResult } from './RiskAnalysis.js';
 
 export { analyzeCashFlow } from './CashFlowAnalysis.js';

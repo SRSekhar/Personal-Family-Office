@@ -81,7 +81,7 @@ const dashboardRoot = realpathSync(new URL('../../apps/dashboard/', import.meta.
 // missing files on startup and in the 404 body instead of failing silently.
 export const EXPECTED_RUNTIME_MODULES = {
     'calculators-runtime': ['CompoundGrowth.js', 'Cagr.js', 'FireReadiness.js', 'FireScenarioComparison.js', 'RequiredFireContribution.js', 'GoalProgress.js', 'ProgressiveTaxMath.js', 'LoanAmortizationMath.js', 'Xirr.js', 'InvestmentPerformanceMath.js', 'InvestmentDrawdownMath.js'],
-    'analytics-runtime': ['RiskAnalysis.js', 'DiversificationAnalysis.js', 'FinancialRatios.js'],
+    'analytics-runtime': ['RiskAnalysis.js', 'DiversificationAnalysis.js', 'FinancialRatios.js', 'PortfolioRiskSummary.js'],
     'reports-runtime': ['FireScenarioReport.js']
 };
 

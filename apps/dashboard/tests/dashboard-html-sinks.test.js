@@ -60,7 +60,9 @@ const SAFE_FORMATTERS = [
 const SAFE_RENDERERS = [
     'renderFinancialReportHtml',
     'renderInvestmentDrawdownReportHtml',
-    'renderInvestmentPeriodComparisonHtml'
+    'renderInvestmentPeriodComparisonHtml',
+    // Mission 10 E: escapes labels, explanations and reasons; figures via money/pct formatters.
+    'renderPortfolioRiskHtml'
 ];
 
 // file, whitespace-free snippet of the sink statement, reason.
@@ -171,7 +173,7 @@ const ALLOWLIST = [
 // 75 on the K base (fd955b45); 77 after Mission 9 seq-2..8 added the
 // transfer-destination select and one further reviewed sink — every
 // fragment in both is escaped or allowlisted above.
-const EXPECTED_SINK_COUNT = 77;
+const EXPECTED_SINK_COUNT = 80; // +3 Mission 10 E portfolio-risk workspace sinks, reviewed
 
 function isQuote(ch) {
     return ch === "'" || ch === '"' || ch === '`';
