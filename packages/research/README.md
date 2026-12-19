@@ -53,3 +53,19 @@ The local JSON repository is not encrypted and is intended for a single host pro
 - The AI provider layer lives in `@pfo/ai` and the versioned
   prompt registry in `@pfo/prompts`; see
   `docs/product/research-ai-architecture.md`.
+
+## Mission 10 additions (Workstream G)
+
+- Portfolio explanation (`portfolio-explanation.ts`): deterministic
+  facts (computed by canonical analytics, labelled
+  actual/estimated/stale/unavailable) are rendered without a model;
+  optional AI commentary must cite supplied facts as `[fact:<id>]`
+  and may not introduce any number absent from the facts/assumptions
+  — fabricated commentary is rejected. Provider boundaries are
+  preserved: local stub (labelled, no network), Ollama loopback
+  only, hosted providers configuration-only, credentials refused.
+- Advisory recommendations (`advisory-recommendation.ts`):
+  explainable, reviewable records (rationale citing deterministic
+  facts, assumptions, risks, expiry, draft → pending-review →
+  approved/rejected). Advisory only: there is no order/execution
+  field and parsing rejects records that smuggle one in.
