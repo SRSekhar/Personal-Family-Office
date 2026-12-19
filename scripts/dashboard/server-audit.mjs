@@ -88,10 +88,10 @@ export function createAuditLogger({
     function record(event, detail = {}, requestId = null) {
         const line =
             JSON.stringify({
+                ...detail,
                 ts: now(),
                 event,
                 ...(requestId ? { requestId } : {}),
-                ...detail,
             }) + '\n';
         if (fileReady) {
             try {
@@ -104,10 +104,10 @@ export function createAuditLogger({
         }
         if (output && typeof output.info === 'function') {
             output.info('audit.event', {
+                ...detail,
                 audit: true,
                 event,
                 ...(requestId ? { requestId } : {}),
-                ...detail,
             });
         }
     }

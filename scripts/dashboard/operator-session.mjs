@@ -43,7 +43,9 @@
  * - A failed login is the same generic 401 as the bearer gate, for a
  *   missing, malformed or wrong credential alike, and sets no cookie.
  *   Brute force is not a practical threat to a 32+ character random
- *   token, so there is no lockout (and none was added).
+ *   token, so there is no account lockout; a bounded failure
+ *   throttle (10 failures / 5 minutes, resets on success) only
+ *   stops unbounded guessing and audit-log flooding (Mission 11 M).
  * - Logout revokes the session server-side and clears the cookie.
  *   Logout is idempotent: it succeeds even when no session exists.
  */
@@ -129,13 +131,17 @@ export function createOperatorSessionStore({
 export function parseOperatorSessionCookie(request) {
     const header = request?.headers?.cookie;
     if (typeof header !== 'string') return null;
+    let found = null;
     for (const part of header.split(';')) {
         const trimmed = part.trim();
         if (!trimmed.startsWith(OPERATOR_SESSION_COOKIE_NAME + '=')) continue;
+        // Duplicate session cookies are ambiguous (cookie tossing from
+        // another loopback origin); fail closed instead of first-wins.
+        if (found !== null) return null;
         const value = trimmed.slice(OPERATOR_SESSION_COOKIE_NAME.length + 1).trim();
-        return SESSION_ID_PATTERN.test(value) ? value : null;
+        found = SESSION_ID_PATTERN.test(value) ? value : '';
     }
-    return null;
+    return found || null;
 }
 
 /**
@@ -163,4 +169,45 @@ export function buildOperatorSessionCookie(session, ttlMs = OPERATOR_SESSION_TTL
 /** `Set-Cookie` value clearing the session cookie (logout). */
 export function clearOperatorSessionCookie() {
     return `${OPERATOR_SESSION_COOKIE_NAME}=; HttpOnly; Path=/; SameSite=Strict; Max-Age=0`;
+}
+
+/** Login failures allowed per window before throttling (not a lockout). */
+export const OPERATOR_LOGIN_MAX_FAILURES = 10;
+export const OPERATOR_LOGIN_WINDOW_MS = 5 * 60 * 1000;
+
+/**
+ * Bounded in-memory login-failure throttle. Single-operator loopback
+ * server, so one global counter is the right scope: after
+ * `maxFailures` failures inside `windowMs`, further login attempts
+ * are refused until the oldest failure leaves the window. A success
+ * clears the counter. This bounds online guessing and audit-log
+ * flooding; it never locks the operator out permanently and does
+ * not change the token, session TTL, or any auth default (D-1).
+ */
+export function createLoginFailureThrottle({
+    maxFailures = OPERATOR_LOGIN_MAX_FAILURES,
+    windowMs = OPERATOR_LOGIN_WINDOW_MS,
+    now = () => Date.now(),
+} = {}) {
+    let failures = [];
+    function prune() {
+        const cutoff = now() - windowMs;
+        failures = failures.filter((at) => at > cutoff);
+    }
+    return {
+        /** Seconds to wait before another attempt, or 0 when allowed. */
+        retryAfterSeconds() {
+            prune();
+            if (failures.length < maxFailures) return 0;
+            return Math.max(1, Math.ceil((failures[0] + windowMs - now()) / 1000));
+        },
+        recordFailure() {
+            prune();
+            failures.push(now());
+            return failures.length >= maxFailures;
+        },
+        recordSuccess() {
+            failures = [];
+        },
+    };
 }

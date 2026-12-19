@@ -47,7 +47,7 @@ export function createServerLogger({
     now = () => new Date().toISOString(),
 } = {}) {
     function write(level, message, fields = {}) {
-        const event = { ts: now(), level, message, ...fields };
+        const event = { ...fields, ts: now(), level, message };
         output.write(JSON.stringify(event) + '\n');
     }
 

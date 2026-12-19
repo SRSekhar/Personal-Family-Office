@@ -219,7 +219,11 @@ Implementation (`scripts/dashboard/operator-session.mjs`, wired in
   malformed or wrong credential with the same generic 401 as the
   bearer gate, and sets no cookie on failure. Brute force against a
   32+ character random token is not a practical threat, so there is
-  no lockout (and none was added).
+  no account lockout. Mission 11 (workstream M) added a bounded
+  login-failure throttle (10 failures / 5 minutes → 429 with
+  Retry-After, reset on success, trip audited once) to bound online
+  guessing and audit-log flooding; it is not a lockout and changes
+  no auth default (D-1 remains the owner's decision).
 * **Session: a random id, server-side only.** On a successful login
   the server creates a session id of 32 random bytes (base64url) in
   an in-memory store and returns it in a cookie:
