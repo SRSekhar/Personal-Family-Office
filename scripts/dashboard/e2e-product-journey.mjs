@@ -241,7 +241,8 @@ const CA_DIVIDEND_CORRECTION = {
     amountPerShareMinorUnits: 600, validationStatus: 'pending', evidenceKind: 'verified',
     history: [{ action: 'created', at: '2026-11-26T00:00:00.000Z', by: 'E2E' }],
 };
-// A bonus record: projection-only in v1, so the import must refuse it.
+// A bonus record without its factor: bonus is applicable since Mission 10 C,
+// but a factorless bonus must fail closed (factor = additional shares per 1 held).
 const CA_BONUS_RECORD = {
     id: 'e2e-evidence-bonus-1', eventId: 'e2e-event-bonus-equity', instrumentId: 'e2e-instrument-equity',
     type: 'bonus', effectiveAt: '2026-11-25T00:00:00.000Z', availableAt: '2026-11-25T00:00:00.000Z',
@@ -951,11 +952,11 @@ try {
     assert.match(previewToday, /Split e2e-event-split-equity — e2e-instrument-equity/);
     assert.match(previewToday, /E2E Savings: 15 shares, cost basis ₹30,500\.00 → 30 shares, cost basis ₹30,500\.00\. Cost basis is preserved exactly; no ledger transaction was changed\./);
 
-    // JSON import fails closed on a bonus record (projection-only).
+    // JSON import fails closed on a bonus record with no factor.
     await page.locator('#investment-corporate-actions-json').fill(JSON.stringify([CA_BONUS_RECORD]));
     await page.locator('#investment-corporate-actions-import-form button[type="submit"]').click();
     await page.waitForFunction(() => !globalThis.document.querySelector('#investment-corporate-actions-error')?.hidden);
-    assert.match(await page.locator('#investment-corporate-actions-error').innerText(), /projection-only/);
+    assert.match(await page.locator('#investment-corporate-actions-error').innerText(), /type bonus requires factor/);
     assert.match(await page.locator('#investment-corporate-actions-summary').innerText(), /1 evidence record\(s\): 0 pending · 1 valid/);
 
     // Import a dividend, an unmodelled rights event and a
