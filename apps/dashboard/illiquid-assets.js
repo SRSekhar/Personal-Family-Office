@@ -356,3 +356,94 @@ export function upsertIlliquidAsset(assets, record) {
         : [...validated, checked];
     return validateIlliquidAssetCollection(next);
 }
+
+/**
+ * Subcollection editing (gap wave U): improvements, income/expense
+ * events, linked loans and disposal are editable in the UI. Every
+ * mutation revalidates the whole registry (dates within
+ * acquisition..disposal, evidence required, duplicates refused);
+ * unknown asset/item ids fail closed. Nothing is defaulted.
+ */
+function mutateIlliquidAsset(assets, assetId, mutate) {
+    const validated = validateIlliquidAssetCollection(assets);
+    const asset = validated.find((item) => item.id === assetId);
+    if (!asset) fail(`Illiquid asset '${assetId}' is not recorded.`);
+    const next = mutate(structuredClone(asset));
+    return validateIlliquidAssetCollection(
+        validated.map((item) => (item.id === assetId ? next : item)),
+    );
+}
+
+export function addIlliquidImprovement(assets, assetId, improvement) {
+    return mutateIlliquidAsset(assets, assetId, (asset) => ({
+        ...asset,
+        improvements: [...asset.improvements, {
+            id: improvement.id,
+            date: `${improvement.date}T00:00:00.000Z`,
+            amountMinorUnits: improvement.amountMinorUnits,
+            description: improvement.description,
+            evidence: improvement.evidence,
+            capitalised: improvement.capitalised === true,
+        }],
+    }));
+}
+
+export function removeIlliquidImprovement(assets, assetId, improvementId) {
+    return mutateIlliquidAsset(assets, assetId, (asset) => {
+        if (!asset.improvements.some((item) => item.id === improvementId)) {
+            fail(`Improvement '${improvementId}' is not recorded on this asset.`);
+        }
+        return { ...asset, improvements: asset.improvements.filter((item) => item.id !== improvementId) };
+    });
+}
+
+export function addIlliquidIncomeExpenseEvent(assets, assetId, event) {
+    return mutateIlliquidAsset(assets, assetId, (asset) => ({
+        ...asset,
+        incomeExpenseEvents: [...asset.incomeExpenseEvents, {
+            id: event.id,
+            date: `${event.date}T00:00:00.000Z`,
+            kind: event.kind,
+            amountMinorUnits: event.amountMinorUnits,
+            description: event.description,
+            evidence: event.evidence,
+        }],
+    }));
+}
+
+export function removeIlliquidIncomeExpenseEvent(assets, assetId, eventId) {
+    return mutateIlliquidAsset(assets, assetId, (asset) => {
+        if (!asset.incomeExpenseEvents.some((item) => item.id === eventId)) {
+            fail(`Income/expense event '${eventId}' is not recorded on this asset.`);
+        }
+        return { ...asset, incomeExpenseEvents: asset.incomeExpenseEvents.filter((item) => item.id !== eventId) };
+    });
+}
+
+/** Replace linked loan ids from comma-separated text; empty clears. */
+export function setIlliquidLinkedLoans(assets, assetId, loanIdsText) {
+    const linkedLoanIds = String(loanIdsText ?? '').split(',')
+        .map((part) => part.trim()).filter(Boolean);
+    return mutateIlliquidAsset(assets, assetId, (asset) => ({ ...asset, linkedLoanIds }));
+}
+
+/** Record (or replace) disposal; validated against all dated items. */
+export function setIlliquidDisposal(assets, assetId, disposal) {
+    return mutateIlliquidAsset(assets, assetId, (asset) => ({
+        ...asset,
+        disposal: {
+            date: `${disposal.date}T00:00:00.000Z`,
+            proceedsMinorUnits: disposal.proceedsMinorUnits,
+            disposalCostMinorUnits: disposal.disposalCostMinorUnits,
+            evidence: disposal.evidence,
+        },
+    }));
+}
+
+export function clearIlliquidDisposal(assets, assetId) {
+    return mutateIlliquidAsset(assets, assetId, (asset) => {
+        const rest = { ...asset };
+        delete rest.disposal;
+        return rest;
+    });
+}

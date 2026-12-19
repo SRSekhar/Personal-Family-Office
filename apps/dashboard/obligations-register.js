@@ -445,3 +445,30 @@ export function latestValuationAlertInputs(valuations = [], instruments = []) {
         .map(({ label, asOfDate }) => ({ label, asOfDate }))
         .sort((a, b) => a.label.localeCompare(b.label));
 }
+
+/**
+ * Multi-nominee share editing (gap wave U): one nominee per line as
+ * `Name | shareBasisPoints | relationship (optional)`. Shares are
+ * explicit basis points (10000 = 100%); the collection validator
+ * refuses totals over 10000. Empty text means no nominees recorded.
+ */
+export function parseNomineesText(text) {
+    const lines = String(text ?? '').split('\n').map((line) => line.trim()).filter(Boolean);
+    const nominees = lines.map((line) => {
+        const [name, share, relationship] = line.split('|').map((part) => part?.trim());
+        if (!name || !/^\d+$/.test(share ?? '')) {
+            throw new Error(`Nominee line '${line}' must look like Name | shareBasisPoints | relationship.`);
+        }
+        return {
+            name,
+            shareBasisPoints: Number(share),
+            ...(relationship ? { relationship } : {}),
+        };
+    });
+    return validateNominees(nominees, 'insurance policies');
+}
+
+export function formatNomineesText(nominees) {
+    return (nominees ?? []).map((nominee) => [nominee.name, nominee.shareBasisPoints,
+        ...(nominee.relationship ? [nominee.relationship] : [])].join(' | ')).join('\n');
+}

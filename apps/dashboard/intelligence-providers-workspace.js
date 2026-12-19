@@ -19,6 +19,7 @@ import {
 } from './investment-corporate-actions.js';
 import { buildTaxLotReport } from './investment-tax-lots.js';
 import { analyzePortfolioRisk } from './portfolio-risk.js';
+import { readAiResearchRecords } from './ai-research-records.js';
 import {
     corporateActionsProvider,
     drillDownFilter,
@@ -137,7 +138,17 @@ function refreshLedgerProviders() {
         }
     }
     register('fire', fireProvider(null));
-    register('research', researchProvider(null));
+    // G slot: latest persisted explanation, honestly empty until the
+    // producer appends one; corrupt records surface as an error.
+    try {
+        const latest = readAiResearchRecords(localStorage).explanations.at(-1) ?? null;
+        register('research', researchProvider(latest, latest?.asOf));
+    } catch (error) {
+        register('research', {
+            state: 'error',
+            reason: error instanceof Error ? error.message : 'Stored AI research records are invalid.',
+        });
+    }
     if (latestSnapshot === null) {
         register('family-wealth', familyWealthProvider(null));
         register('monthly-report', monthlyReportProvider(null));
