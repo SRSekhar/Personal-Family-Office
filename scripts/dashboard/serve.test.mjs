@@ -4,8 +4,9 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import process from 'node:process';
+import { URL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout } from 'node:timers/promises';
 
@@ -1176,13 +1177,39 @@ describe('generated dashboard runtime modules', () => {
         expect(await app.text()).toContain('localOnly');
     });
 
+    it('expects every runtime module prepare-calculators generates', async () => {
+        // Regression pin (Mission 10 review): FireSimulator,
+        // ConsolidatedPerformance and TaxLotAnalysis were generated
+        // but unlisted, so a missing ConsolidatedPerformance 404'd
+        // silently and killed the app.js module graph. Cross-check
+        // the preparation script so the lists cannot drift again.
+        const { EXPECTED_RUNTIME_MODULES } = await import('./serve.mjs');
+        const expected = new Set(Object.entries(EXPECTED_RUNTIME_MODULES)
+            .flatMap(([directory, names]) => names.map((name) => `${directory}/${name}`)));
+        for (const path of [
+            'calculators-runtime/FireSimulator.js',
+            'analytics-runtime/ConsolidatedPerformance.js',
+            'analytics-runtime/TaxLotAnalysis.js',
+        ]) expect(expected.has(path), path).toBe(true);
+        const preparation = await readFile(new URL('./prepare-calculators.mjs', import.meta.url), 'utf8');
+        const generated = new Set([...preparation.matchAll(/'([A-Za-z0-9_/-]+\.js)'/g)]
+            .map((match) => match[1].split('/').at(-1)));
+        const expectedBasenames = new Set([...expected].map((path) => path.split('/').at(-1)));
+        expect([...generated].filter((name) => !expectedBasenames.has(name))).toEqual([]);
+    });
+
     it('lists missing generated runtime modules and shrinks as they appear', async () => {
         const root = await createRoot();
         const missing = findMissingRuntimeModules(root);
         expect(missing).toContain('calculators-runtime/Cagr.js');
+        expect(missing).toContain('calculators-runtime/FireSimulator.js');
         expect(missing).toContain('analytics-runtime/RiskAnalysis.js');
         expect(missing).toContain('analytics-runtime/DiversificationAnalysis.js');
+        expect(missing).toContain('analytics-runtime/ConsolidatedPerformance.js');
+        expect(missing).toContain('analytics-runtime/TaxLotAnalysis.js');
         expect(missing).toContain('reports-runtime/FireScenarioReport.js');
+        expect(missing).toContain('models-runtime/index.js');
+        expect(missing).toContain('core-runtime/index.js');
         await mkdir(join(root, 'calculators-runtime'), { recursive: true });
         await writeFile(join(root, 'calculators-runtime', 'Cagr.js'), 'export const prepared = true;', 'utf8');
         expect(findMissingRuntimeModules(root)).not.toContain('calculators-runtime/Cagr.js');
@@ -2008,8 +2035,8 @@ describe('health, readiness, request logging and audit (Mission 7)', () => {
     async function createRuntimeModules(root) {
         const { EXPECTED_RUNTIME_MODULES } = await import('./serve.mjs');
         for (const [directory, names] of Object.entries(EXPECTED_RUNTIME_MODULES)) {
-            await mkdir(join(root, directory), { recursive: true });
             for (const name of names) {
+                await mkdir(join(root, directory, dirname(name)), { recursive: true });
                 await writeFile(join(root, directory, name), 'export const prepared = true;', 'utf8');
             }
         }

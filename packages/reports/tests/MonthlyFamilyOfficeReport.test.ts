@@ -221,6 +221,44 @@ describe('createMonthlyFamilyOfficeReport', () => {
             validateMonthlyFamilyOfficeReport({ ...report, riskAlerts: [] });
         }).toThrow(/Risk alerts do not match/);
     });
+
+    it('validator recomputes summary and missing data: tampering and disclosure deletion refused', () => {
+        const report = createMonthlyFamilyOfficeReport(
+            input({ cashMovements: null, fireProgress: null }),
+        );
+        expect(report.missingData.length).toBeGreaterThan(0);
+        // Fabricated executive summary must not validate or render.
+        const tamperedSummary = {
+            ...report,
+            executiveSummary: ['Verified net worth at the valuation date: INR 99,99,999.00.'],
+        };
+        expect(() => {
+            validateMonthlyFamilyOfficeReport(tamperedSummary);
+        }).toThrow(/executiveSummary does not match/);
+        expect(() => renderMonthlyFamilyOfficeReportHtml(tamperedSummary)).toThrow(
+            /executiveSummary does not match/,
+        );
+        // Deleting disclosures (all, or just one) is refused.
+        expect(() => {
+            validateMonthlyFamilyOfficeReport({ ...report, missingData: [] });
+        }).toThrow(/missingData does not match/);
+        expect(() => {
+            validateMonthlyFamilyOfficeReport({
+                ...report,
+                missingData: report.missingData.slice(1),
+            });
+        }).toThrow(/missingData does not match/);
+        expect(() =>
+            renderMonthlyFamilyOfficeReportCsv({ ...report, missingData: [] }),
+        ).toThrow(/missingData does not match/);
+        // The untampered report still validates and renders.
+        expect(() => {
+            validateMonthlyFamilyOfficeReport(report);
+        }).not.toThrow();
+        expect(renderMonthlyFamilyOfficeReportHtml(report)).toContain(
+            'Contributions and withdrawals for the period were not supplied.',
+        );
+    });
 });
 
 describe('renderers', () => {

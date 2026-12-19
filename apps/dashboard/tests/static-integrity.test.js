@@ -1047,10 +1047,43 @@ describe('financial intelligence shell contract (Mission 10, J)', () => {
         // Provider text must never become markup.
         expect(workspace).not.toMatch(/\.innerHTML\s*=/);
         expect(workspace).toContain("window.addEventListener('pfo:intelligence-provider'");
-        expect(workspace).toContain("window.addEventListener('pfo:workspace-updated', render)");
         const helpers = await readDashboardFile('financial-intelligence.js');
         // The shell calculates nothing: no analytics imports.
         expect(helpers).not.toContain('analytics-runtime');
         expect(helpers).not.toMatch(/from '@pfo\//);
+    });
+
+    it('invalidates provider figures on workspace switch / ledger edit', async () => {
+        // Regression pin (Mission 10 review): figures registered
+        // from private records persisted into the sample workspace
+        // because pfo:workspace-updated only re-rendered them.
+        const workspace = await readDashboardFile('financial-intelligence-workspace.js');
+        expect(workspace).toMatch(
+            /window\.addEventListener\('pfo:workspace-updated', \(\) => \{\s*providers\.clear\(\);\s*render\(\);\s*\}\);/,
+        );
+    });
+
+    it('listens for workspace updates on window in risk and performance panels', async () => {
+        // Regression pins (Mission 10 review): portfolio-risk
+        // listened on document while every dispatch is on window
+        // (dead listener), and consolidated performance had no
+        // update listener at all, so both kept stale/private
+        // figures after a workspace switch or ledger edit.
+        const risk = await readDashboardFile('portfolio-risk-workspace.js');
+        expect(risk).toContain("window.addEventListener('pfo:workspace-updated', render)");
+        expect(risk).not.toContain("document.addEventListener('pfo:workspace-updated'");
+        const performance = await readDashboardFile('consolidated-performance.js');
+        expect(performance).toContain("window.addEventListener('pfo:workspace-updated', render)");
+    });
+
+    it('loads consolidated performance dynamically so a missing runtime module cannot kill app.js', async () => {
+        // consolidated-performance.js statically imports the
+        // generated analytics-runtime/ConsolidatedPerformance.js;
+        // as a static app.js import, one missing generated file
+        // failed the entire dashboard module graph.
+        const app = await readDashboardFile('app.js');
+        expect(app).not.toContain("from './consolidated-performance.js'");
+        expect(app).toContain("import('./consolidated-performance.js')");
+        expect(app).toContain('consolidated-performance-error');
     });
 });

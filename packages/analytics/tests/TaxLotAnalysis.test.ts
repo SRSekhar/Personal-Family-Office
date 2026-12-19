@@ -147,6 +147,42 @@ describe('analyzeTaxLots (Mission 10 B)', () => {
             .toBe(20 * 6000 - 100000);
     });
 
+    it('fails closed: duplicate split refused instead of restating twice', () => {
+        const ids = setup();
+        const split = {
+            instrumentId: ids.instrumentId, kind: 'split' as const, ratio: 2,
+            date: new Date('2025-01-01'), recordedAt: new Date('2025-01-01'), eventId: 'split-1',
+        };
+        // Identical arguments twice would restate 10 shares to 40.
+        expect(() => base(ids, [
+            tx(ids, InvestmentTransactionType.Purchase, '2024-01-01', -1000, 10, 100),
+        ], { corporateActions: [split, { ...split, eventId: 'split-1-again' }] }))
+            .toThrow(/duplicates an earlier split/);
+        // A genuinely distinct second split (different date) still applies.
+        const report = base(ids, [
+            tx(ids, InvestmentTransactionType.Purchase, '2024-01-01', -1000, 10, 100),
+        ], {
+            corporateActions: [
+                split,
+                { ...split, date: new Date('2025-06-01'), recordedAt: new Date('2025-06-01'), eventId: 'split-2' },
+            ],
+        });
+        expect(report.lots[0]?.remainingQuantity).toBe(40);
+        expect(report.lots[0]?.unitCostPaise).toBe(2500);
+    });
+
+    it('fails closed: unknown corporate-action kind refused, never treated as bonus', () => {
+        const ids = setup();
+        expect(() => base(ids, [
+            tx(ids, InvestmentTransactionType.Purchase, '2024-01-01', -1000, 10, 100),
+        ], {
+            corporateActions: [{
+                instrumentId: ids.instrumentId, kind: 'rights', ratio: 1,
+                date: new Date('2025-01-01'), recordedAt: new Date('2025-01-01'), eventId: 'rights-1',
+            }],
+        })).toThrow(/kind must be 'split', 'bonus' or 'dividend'/);
+    });
+
     it('transfer preserves lot identity, acquisition date and cost; no gain', () => {
         const ids = setup();
         const report = base(ids, [

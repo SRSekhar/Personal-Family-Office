@@ -58,6 +58,72 @@ function fixture(): {
     return { account, instrument, accountId: accountId.toString(), instrumentId: instrumentId.toString(), txn, valuation };
 }
 
+function makeAccount(currency: Currency = Currency.INR): {
+    account: InvestmentAccount;
+    accountId: string;
+} {
+    const id = Identifier.create();
+    return {
+        account: new InvestmentAccount(
+            id, 'Brokerage', InvestmentAccountType.Brokerage, currency, 'Example Broker',
+        ),
+        accountId: id.toString(),
+    };
+}
+
+function makeInstrument(name: string): {
+    instrument: InvestmentInstrument;
+    instrumentId: string;
+} {
+    const id = Identifier.create();
+    return {
+        instrument: new InvestmentInstrument(
+            id, name, InvestmentType.Equity, Currency.INR,
+            { symbol: name.toUpperCase(), exchange: 'NSE' },
+        ),
+        instrumentId: id.toString(),
+    };
+}
+
+function makeTxn(options: {
+    accountId: string;
+    instrumentId: string;
+    type: InvestmentTransactionType;
+    date: string;
+    cash: number;
+    quantity?: number;
+    unitPrice?: number;
+    currency?: Currency;
+}): InvestmentTransaction {
+    const currency = options.currency ?? Currency.INR;
+    return new InvestmentTransaction({
+        id: Identifier.create(),
+        accountId: options.accountId,
+        instrumentId: options.instrumentId,
+        type: options.type,
+        date: new Date(options.date),
+        recordedAt: new Date(options.date),
+        cashAmount: new Money(options.cash, currency),
+        ...(options.quantity === undefined ? {} : { quantity: options.quantity }),
+        ...(options.unitPrice === undefined
+            ? {}
+            : { unitPrice: new Money(options.unitPrice, currency) }),
+    });
+}
+
+function makeValuation(
+    instrumentId: string, price: number, asOf: string,
+): InvestmentValuationObservation {
+    return {
+        instrumentId,
+        price: new Money(price, Currency.INR),
+        asOf: new Date(asOf),
+        recordedAt: new Date(asOf),
+        sourceType: 'provider',
+        sourceName: 'fixture',
+    };
+}
+
 describe('analyzeConsolidatedPerformance', () => {
     it('consolidates invested/current/realized/unrealized and returns in paise', () => {
         const f = fixture();
@@ -182,5 +248,252 @@ describe('analyzeConsolidatedPerformance', () => {
             averageMonthlyContributionPaise: 100_000,
         });
         expect(result.absoluteReturn.value).toBeCloseTo(0, 10);
+    });
+
+    it('decides cash-flow basis per account: one funded account does not flip an unfunded one', () => {
+        // Review probe: funded account ₹1000 -> ₹1100 (+10%),
+        // unfunded account ₹500 -> ₹500 (0%). True consolidated
+        // return is ₹100 on ₹1500 = +6.67%, not +10%.
+        const funded = makeAccount();
+        const unfunded = makeAccount();
+        const rising = makeInstrument('Rising');
+        const flat = makeInstrument('Flat');
+        const result = analyzeConsolidatedPerformance({
+            accounts: [funded.account, unfunded.account],
+            instruments: [rising.instrument, flat.instrument],
+            transactions: [
+                makeTxn({
+                    accountId: funded.accountId, instrumentId: '',
+                    type: InvestmentTransactionType.Deposit,
+                    date: '2024-01-01T00:00:00Z', cash: 1000,
+                }),
+                makeTxn({
+                    accountId: funded.accountId, instrumentId: rising.instrumentId,
+                    type: InvestmentTransactionType.Purchase,
+                    date: '2024-01-01T00:00:00Z', cash: -1000, quantity: 10, unitPrice: 100,
+                }),
+                makeTxn({
+                    accountId: unfunded.accountId, instrumentId: flat.instrumentId,
+                    type: InvestmentTransactionType.Purchase,
+                    date: '2024-01-01T00:00:00Z', cash: -500, quantity: 5, unitPrice: 100,
+                }),
+            ],
+            valuations: [
+                makeValuation(rising.instrumentId, 110, '2025-01-01T00:00:00Z'),
+                makeValuation(flat.instrumentId, 100, '2025-01-01T00:00:00Z'),
+            ],
+            asOfDate: new Date('2025-01-01T00:00:00Z'),
+        });
+        expect(result.cashFlowBasis).toBe('mixed');
+        expect(result.investedPaise).toBe(150_000);
+        expect(result.withdrawnPaise).toBe(0);
+        expect(result.cashBalancePaise).toBe(0);
+        expect(result.currentValuePaise).toBe(160_000);
+        expect(result.absoluteReturn.value).toBeCloseTo(100 / 1500, 10);
+        expect(result.xirr.value as number).toBeGreaterThan(0.06);
+        expect(result.xirr.value as number).toBeLessThan(0.07);
+        expect(result.warnings.map((warning) => warning.kind)).toEqual(['unfunded-account']);
+        expect(result.warnings[0]?.message).toContain(unfunded.accountId);
+    });
+
+    it('counts a corporate-action dividend exactly once on transaction basis', () => {
+        // Buy 10 @ ₹100; ₹5/share dividend (₹50 total) and the
+        // price falls to ₹95: holdings ₹950 + ₹50 received = 0%.
+        const f = fixture();
+        const result = analyzeConsolidatedPerformance({
+            accounts: [f.account],
+            instruments: [f.instrument],
+            transactions: [
+                f.txn(InvestmentTransactionType.Purchase, '2024-01-01T00:00:00Z', -1000, 10, 100),
+            ],
+            valuations: [f.valuation(95, '2025-01-01T00:00:00Z')],
+            corporateActions: [{
+                instrumentId: f.instrumentId,
+                kind: 'dividend',
+                amountPerShareMinorUnits: 500,
+                date: new Date('2024-06-01T00:00:00Z'),
+                recordedAt: new Date('2024-06-01T00:00:00Z'),
+                eventId: 'event-dividend-1',
+                evidenceId: 'evidence-dividend-1',
+            }],
+            asOfDate: new Date('2025-01-01T00:00:00Z'),
+        });
+        expect(result.cashFlowBasis).toBe('transaction');
+        expect(result.dividendIncomePaise).toBe(5_000);
+        expect(result.withdrawnPaise).toBe(5_000);
+        expect(result.cashBalancePaise).toBeNull();
+        expect(result.currentValuePaise).toBe(95_000);
+        expect(result.absoluteReturn.value).toBeCloseTo(0, 10);
+        expect(result.xirr.value as number).toBeCloseTo(0, 6);
+        expect(result.warnings).toEqual([]);
+        expect(result.externalCashFlows).toContainEqual({
+            date: '2024-06-01T00:00:00.000Z', amountPaise: 5_000, kind: 'receipt',
+        });
+    });
+
+    it('counts a corporate-action dividend exactly once in funded cash', () => {
+        const f = fixture();
+        const result = analyzeConsolidatedPerformance({
+            accounts: [f.account],
+            instruments: [f.instrument],
+            transactions: [
+                f.txn(InvestmentTransactionType.Deposit, '2024-01-01T00:00:00Z', 1000, undefined, undefined, ''),
+                f.txn(InvestmentTransactionType.Purchase, '2024-01-01T00:00:00Z', -1000, 10, 100),
+            ],
+            valuations: [f.valuation(95, '2025-01-01T00:00:00Z')],
+            corporateActions: [{
+                instrumentId: f.instrumentId,
+                kind: 'dividend',
+                amountPerShareMinorUnits: 500,
+                date: new Date('2024-06-01T00:00:00Z'),
+                recordedAt: new Date('2024-06-01T00:00:00Z'),
+                eventId: 'event-dividend-1',
+                evidenceId: 'evidence-dividend-1',
+            }],
+            asOfDate: new Date('2025-01-01T00:00:00Z'),
+        });
+        expect(result.cashFlowBasis).toBe('account-funding');
+        expect(result.dividendIncomePaise).toBe(5_000);
+        // In terminal cash once — not also a receipt.
+        expect(result.cashBalancePaise).toBe(5_000);
+        expect(result.withdrawnPaise).toBe(0);
+        expect(result.absoluteReturn.value).toBeCloseTo(0, 10);
+        expect(result.warnings).toEqual([]);
+    });
+
+    it('surfaces dividend double-count and unapplied corporate-action warnings', () => {
+        const f = fixture();
+        const ledgerDividend = f.txn(
+            InvestmentTransactionType.Dividend, '2024-06-20T00:00:00Z', 50,
+        );
+        const result = analyzeConsolidatedPerformance({
+            accounts: [f.account],
+            instruments: [f.instrument],
+            transactions: [
+                f.txn(InvestmentTransactionType.Purchase, '2024-01-01T00:00:00Z', -1000, 10, 100),
+                ledgerDividend,
+            ],
+            valuations: [f.valuation(95, '2025-01-01T00:00:00Z')],
+            corporateActions: [{
+                instrumentId: f.instrumentId,
+                kind: 'dividend',
+                amountPerShareMinorUnits: 500,
+                date: new Date('2024-06-01T00:00:00Z'),
+                recordedAt: new Date('2024-06-01T00:00:00Z'),
+                eventId: 'event-dividend-1',
+                evidenceId: 'evidence-dividend-1',
+            }],
+            unappliedCorporateActions: [{
+                eventId: 'event-rights-1',
+                evidenceId: 'evidence-rights-1',
+                instrumentId: f.instrumentId,
+                type: 'rights',
+                effectiveAt: '2024-07-01T00:00:00.000Z',
+                reason: 'Rights economics are not modelled (CORP-006).',
+            }],
+            asOfDate: new Date('2025-01-01T00:00:00Z'),
+        });
+        // Both dividend records remain included (ledger contract);
+        // the warning, not silent absorption, is the remedy.
+        expect(result.dividendIncomePaise).toBe(10_000);
+        expect(result.withdrawnPaise).toBe(10_000);
+        const doubleCount = result.warnings.find(
+            (warning) => warning.kind === 'possible-dividend-double-count',
+        );
+        expect(doubleCount).toMatchObject({
+            accountId: f.accountId,
+            instrumentId: f.instrumentId,
+            eventId: 'event-dividend-1',
+            transactionId: ledgerDividend.id.toString(),
+            amountPaise: 5_000,
+        });
+        expect(doubleCount?.message).toContain('remove one record');
+        const unapplied = result.warnings.find(
+            (warning) => warning.kind === 'unapplied-corporate-action',
+        );
+        expect(unapplied).toMatchObject({
+            instrumentId: f.instrumentId,
+            eventId: 'event-rights-1',
+        });
+        expect(unapplied?.message).toContain('CORP-006');
+    });
+
+    it('refuses returns when a funded account spent beyond recorded funding', () => {
+        const f = fixture();
+        const underfunded = analyzeConsolidatedPerformance({
+            accounts: [f.account],
+            instruments: [f.instrument],
+            transactions: [
+                f.txn(InvestmentTransactionType.Deposit, '2024-01-01T00:00:00Z', 100, undefined, undefined, ''),
+                f.txn(InvestmentTransactionType.Purchase, '2024-01-02T00:00:00Z', -200, 2, 100),
+            ],
+            valuations: [f.valuation(110, '2025-01-01T00:00:00Z')],
+            asOfDate: new Date('2025-01-01T00:00:00Z'),
+        });
+        expect(underfunded.cashBalancePaise).toBe(-10_000);
+        expect(underfunded.absoluteReturn.value).toBeNull();
+        expect(underfunded.xirr.value).toBeNull();
+        expect(underfunded.absoluteReturn.unavailableReason).toContain('contributions are understated');
+        expect(underfunded.warnings).toContainEqual(expect.objectContaining({
+            kind: 'negative-funded-cash',
+            accountId: f.accountId,
+            amountPaise: 10_000,
+        }));
+
+        // A withdrawal that takes cash negative is not missing
+        // funding: deposits covered the purchase, so the identity
+        // still holds and the return is formed.
+        const withdrawn = analyzeConsolidatedPerformance({
+            accounts: [f.account],
+            instruments: [f.instrument],
+            transactions: [
+                f.txn(InvestmentTransactionType.Deposit, '2024-01-01T00:00:00Z', 1000, undefined, undefined, ''),
+                f.txn(InvestmentTransactionType.Purchase, '2024-01-02T00:00:00Z', -1000, 10, 100),
+                f.txn(InvestmentTransactionType.Withdrawal, '2024-06-01T00:00:00Z', -50, undefined, undefined, ''),
+            ],
+            valuations: [f.valuation(110, '2025-01-01T00:00:00Z')],
+            asOfDate: new Date('2025-01-01T00:00:00Z'),
+        });
+        expect(withdrawn.cashBalancePaise).toBe(-5_000);
+        expect(withdrawn.absoluteReturn.value).toBeCloseTo(0.1, 10);
+        expect(withdrawn.warnings).toEqual([]);
+    });
+
+    it('refuses a foreign-currency flow even when it has no position', () => {
+        const f = fixture();
+        const usd = makeAccount(Currency.USD);
+        expect(() => analyzeConsolidatedPerformance({
+            accounts: [f.account, usd.account],
+            instruments: [f.instrument],
+            transactions: [
+                f.txn(InvestmentTransactionType.Purchase, '2024-01-01T00:00:00Z', -1000, 10, 100),
+                makeTxn({
+                    accountId: usd.accountId, instrumentId: '',
+                    type: InvestmentTransactionType.Deposit,
+                    date: '2024-01-01T00:00:00Z', cash: 100, currency: Currency.USD,
+                }),
+            ],
+            valuations: [f.valuation(100, '2025-01-01T00:00:00Z')],
+            asOfDate: new Date('2025-01-01T00:00:00Z'),
+        })).toThrow(/single currency \(found INR, USD\)/);
+    });
+
+    it('refuses an impossible time-weighted sub-period below -100%', () => {
+        const f = fixture();
+        const result = analyzeConsolidatedPerformance({
+            accounts: [f.account],
+            instruments: [f.instrument],
+            transactions: [f.txn(InvestmentTransactionType.Purchase, '2024-01-01T00:00:00Z', -1000, 10, 100)],
+            valuations: [f.valuation(100, '2025-01-01T00:00:00Z')],
+            asOfDate: new Date('2025-01-01T00:00:00Z'),
+            historicalSnapshots: [
+                { date: new Date('2024-01-01T00:00:00Z'), valuePaise: 100_000, netExternalFlowPaise: 100_000 },
+                // Ending value 0 after a 50k contribution implies a
+                // -150% sub-period: inconsistent snapshots/flows.
+                { date: new Date('2025-01-01T00:00:00Z'), valuePaise: 0, netExternalFlowPaise: 50_000 },
+            ],
+        });
+        expect(result.timeWeightedReturn.value).toBeNull();
+        expect(result.timeWeightedReturn.unavailableReason).toContain('below -100%');
     });
 });

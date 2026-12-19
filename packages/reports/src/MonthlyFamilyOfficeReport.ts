@@ -137,42 +137,7 @@ export function createMonthlyFamilyOfficeReport(
     validateOwnerDecisions(ownerDecisions);
 
     const analysis = input.analysis;
-    const missingData: string[] = [];
-    if (cashMovements === null) {
-        missingData.push('Contributions and withdrawals for the period were not supplied.');
-    }
-    if (fireProgress === null) {
-        missingData.push('FIRE progress was not supplied.');
-    }
-    if (analysis.changeSincePrior === null) {
-        missingData.push(
-            analysis.changeSincePriorUnavailableReason ??
-                'Net-worth movement since the prior snapshot is unavailable.',
-        );
-    }
-    if (analysis.allocationVerified === null) {
-        missingData.push(
-            analysis.allocationVerifiedUnavailableReason ??
-                'Verified asset allocation is unavailable.',
-        );
-    }
-    if (analysis.instrumentConcentration === null) {
-        missingData.push(
-            analysis.instrumentConcentrationUnavailableReason ??
-                'Instrument concentration is unavailable.',
-        );
-    }
-    if (analysis.sectorConcentration === null) {
-        missingData.push(
-            analysis.sectorConcentrationUnavailableReason ?? 'Sector concentration is unavailable.',
-        );
-    }
-    for (const reason of analysis.family.incompleteReasons) {
-        missingData.push(reason);
-    }
-    for (const limitation of analysis.limitations) {
-        missingData.push(limitation);
-    }
+    const missingData = buildMissingData(analysis, cashMovements, fireProgress);
 
     const report: MonthlyFamilyOfficeReportData = {
         schemaVersion: 1,
@@ -224,8 +189,14 @@ export function validateMonthlyFamilyOfficeReport(value: unknown): void {
         throw new RangeError('Report currency must match the analysis currency.');
     }
     validateRiskPolicy(report.riskPolicy);
+    if (report.cashMovements !== null && typeof report.cashMovements !== 'object') {
+        throw new RangeError('cashMovements must be an object or null.');
+    }
     if (report.cashMovements !== null) {
         validateCashMovements(report.cashMovements);
+    }
+    if (report.fireProgress !== null && typeof report.fireProgress !== 'object') {
+        throw new RangeError('fireProgress must be an object or null.');
     }
     if (report.fireProgress !== null) {
         validateFireProgress(report.fireProgress);
@@ -235,9 +206,77 @@ export function validateMonthlyFamilyOfficeReport(value: unknown): void {
     if (JSON.stringify(expectedAlerts) !== JSON.stringify(report.riskAlerts)) {
         throw new RangeError('Risk alerts do not match the concentration data and policy.');
     }
+    // Derived text is recomputed, never trusted: a tampered summary
+    // must not render fabricated figures, and missing-data
+    // disclosures must not be deletable from a deserialized report.
     if (!Array.isArray(report.missingData) || !Array.isArray(report.executiveSummary)) {
         throw new RangeError('missingData and executiveSummary must be lists.');
     }
+    const expectedMissingData = buildMissingData(
+        report.analysis,
+        report.cashMovements,
+        report.fireProgress,
+    );
+    if (JSON.stringify(expectedMissingData) !== JSON.stringify(report.missingData)) {
+        throw new RangeError(
+            'missingData does not match the analysis and supplied sections; disclosures cannot be added or removed.',
+        );
+    }
+    const expectedSummary = buildExecutiveSummary(
+        report.period,
+        report.analysis,
+        report.cashMovements,
+        report.fireProgress,
+    );
+    if (JSON.stringify(expectedSummary) !== JSON.stringify(report.executiveSummary)) {
+        throw new RangeError(
+            'executiveSummary does not match the analysis and supplied sections.',
+        );
+    }
+}
+
+function buildMissingData(
+    analysis: FamilyWealthAnalysis,
+    cashMovements: MonthlyReportCashMovements | null,
+    fireProgress: MonthlyReportFireProgress | null,
+): string[] {
+    const missingData: string[] = [];
+    if (cashMovements === null) {
+        missingData.push('Contributions and withdrawals for the period were not supplied.');
+    }
+    if (fireProgress === null) {
+        missingData.push('FIRE progress was not supplied.');
+    }
+    if (analysis.changeSincePrior === null) {
+        missingData.push(
+            analysis.changeSincePriorUnavailableReason ??
+                'Net-worth movement since the prior snapshot is unavailable.',
+        );
+    }
+    if (analysis.allocationVerified === null) {
+        missingData.push(
+            analysis.allocationVerifiedUnavailableReason ??
+                'Verified asset allocation is unavailable.',
+        );
+    }
+    if (analysis.instrumentConcentration === null) {
+        missingData.push(
+            analysis.instrumentConcentrationUnavailableReason ??
+                'Instrument concentration is unavailable.',
+        );
+    }
+    if (analysis.sectorConcentration === null) {
+        missingData.push(
+            analysis.sectorConcentrationUnavailableReason ?? 'Sector concentration is unavailable.',
+        );
+    }
+    for (const reason of analysis.family.incompleteReasons) {
+        missingData.push(reason);
+    }
+    for (const limitation of analysis.limitations) {
+        missingData.push(limitation);
+    }
+    return missingData;
 }
 
 function deriveRiskAlerts(

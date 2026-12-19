@@ -310,6 +310,39 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
         throw new RangeError('Tax lot analysis requires unique account and instrument ids.');
     }
 
+    // Same fail-closed corporate-action guards as the canonical
+    // ledger engine, checked before any lot is mutated: an unknown
+    // kind must never fall into the bonus branch, and an exact
+    // duplicate (e.g. the same split supplied twice) must be
+    // refused instead of restating lots twice.
+    const corporateActionKinds: ReadonlySet<string> = new Set(['split', 'bonus', 'dividend']);
+    const seenCorporateActions = new Set<string>();
+    for (const [index, action] of corporateActions.entries()) {
+        if (!corporateActionKinds.has(action.kind)) {
+            throw new RangeError(
+                `Corporate action ${String(index)} kind must be 'split', 'bonus' or 'dividend'.`,
+            );
+        }
+        if (!(action.date instanceof Date) || !Number.isFinite(action.date.getTime())
+            || !(action.recordedAt instanceof Date) || !Number.isFinite(action.recordedAt.getTime())) {
+            throw new RangeError(`Corporate action ${String(index)} dates must be valid.`);
+        }
+        const duplicateKey = JSON.stringify([
+            action.instrumentId,
+            action.kind,
+            action.date.getTime(),
+            action.recordedAt.getTime(),
+            action.ratio ?? null,
+            action.amountPerShareMinorUnits ?? null,
+        ]);
+        if (seenCorporateActions.has(duplicateKey)) {
+            throw new RangeError(
+                `Corporate action ${String(index)} duplicates an earlier ${action.kind} action for instrument "${action.instrumentId}" on the same date; identical corporate-action arguments must not be applied twice.`,
+            );
+        }
+        seenCorporateActions.add(duplicateKey);
+    }
+
     const lotsByPosition = new Map<string, MutableLot[]>();
     const allLots: MutableLot[] = [];
     const disposals: TaxDisposal[] = [];
@@ -401,7 +434,16 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                         });
                     }
                 } else {
-                    // Bonus: zero-cost lot per account position.
+                    // Bonus: zero-cost lot per account position. The
+                    // upfront kind check already refused unknown kinds;
+                    // re-check widened to string so an untrusted caller
+                    // can never reach the bonus branch by fall-through.
+                    const kind: string = action.kind;
+                    if (kind !== 'bonus') {
+                        throw new RangeError(
+                            `Corporate action kind must be 'split', 'bonus' or 'dividend'.`,
+                        );
+                    }
                     const ratio = action.ratio as number;
                     const byAccount = new Map<string, MutableLot[]>();
                     for (const lot of affected) {

@@ -67,6 +67,15 @@ export const DEFAULT_PORTFOLIO_RISK_THRESHOLDS: Required<PortfolioRiskThresholds
 export interface PortfolioRiskInput {
     readonly holdings: readonly PortfolioRiskHolding[];
     readonly thresholds?: PortfolioRiskThresholds;
+    /**
+     * Whether cash/liquid balances are recorded among `holdings`.
+     * Default true (the caller supplies complete holdings, so no
+     * liquid holding means a recorded zero). Set false when the
+     * holdings source cannot carry cash (e.g. open positions only):
+     * liquidity and emergency cover are then unavailable, never a
+     * fabricated ₹0 with a false emergency-fund warning.
+     */
+    readonly liquidityRecorded?: boolean;
     /** Monthly household expenses, integer minor units; absent → emergency cover unavailable. */
     readonly monthlyExpensesMinorUnits?: number;
     /** Dated total portfolio values for drawdown/volatility; absent/short → unavailable with reason. */
@@ -76,7 +85,10 @@ export interface PortfolioRiskInput {
 }
 
 export interface RiskExposureRow {
+    /** Identity key: instrumentId for instrument rows, bucket/sector/cap band otherwise. */
     readonly key: string;
+    /** Display label when it differs from the key (instrument rows); same-name instruments stay distinct rows. */
+    readonly label?: string;
     readonly valueMinorUnits: number;
     readonly share: number;
 }
@@ -105,8 +117,9 @@ export interface PortfolioRiskSummary {
     readonly valueWithoutCapBandMinorUnits: number;
     readonly concentrationIndex: number | null;
     readonly effectiveInstrumentCount: number | null;
-    readonly liquidMinorUnits: number;
-    /** Months of expenses covered by liquid holdings; null when expenses not supplied. */
+    /** Liquid total; null when cash/liquid balances are not recorded (liquidityRecorded: false), not zero. */
+    readonly liquidMinorUnits: number | null;
+    /** Months of expenses covered by liquid holdings; null when expenses or liquidity not supplied. */
     readonly emergencyCoverMonths: number | null;
     readonly emergencyCoverUnavailableReason: string | null;
     readonly maximumDrawdown: number | null;
@@ -128,7 +141,11 @@ export function summarizePortfolioRisk(input: PortfolioRiskInput): PortfolioRisk
     const seen = new Set<string>();
     let total = 0, stale = 0, estimated = 0, liquid = 0;
     const unavailableLabels: string[] = [];
-    const byBucket = new Map<string, number>(), byInstrument = new Map<string, number>();
+    const byBucket = new Map<string, number>();
+    // Keyed by instrumentId, never label: two distinct funds that
+    // share a display name are two exposures, and the HHI must not
+    // merge them into one 100% position.
+    const byInstrument = new Map<string, { label: string; valueMinorUnits: number }>();
     const bySector = new Map<string, number>(), byCap = new Map<string, number>();
     let withoutSector = 0, withoutCap = 0, capClassified = 0, smallMicro = 0;
     const warnings: PortfolioRiskWarning[] = [];
@@ -154,7 +171,8 @@ export function summarizePortfolioRisk(input: PortfolioRiskInput): PortfolioRisk
         if (h.liquid === true || h.bucket === 'cash') {liquid += v;}
         const bucket = h.bucket ?? 'unclassified';
         byBucket.set(bucket, (byBucket.get(bucket) ?? 0) + v);
-        byInstrument.set(h.label, (byInstrument.get(h.label) ?? 0) + v);
+        const instrumentRow = byInstrument.get(h.instrumentId);
+        if (instrumentRow) {instrumentRow.valueMinorUnits += v;} else {byInstrument.set(h.instrumentId, { label: h.label, valueMinorUnits: v });}
         if (h.sector) {bySector.set(h.sector, (bySector.get(h.sector) ?? 0) + v);} else {withoutSector += v;}
         if (h.bucket === 'equity') {
             if (h.capBand) {
@@ -171,7 +189,9 @@ export function summarizePortfolioRisk(input: PortfolioRiskInput): PortfolioRisk
             .sort((a, b) => b.valueMinorUnits - a.valueMinorUnits || a.key.localeCompare(b.key));
 
     const distribution = BUCKETS.flatMap((b) => { const v = byBucket.get(b); return v === undefined ? [] : [{ key: b, valueMinorUnits: v, share: share(v) }]; });
-    const instrumentExposure = rows(byInstrument, total);
+    const instrumentExposure: RiskExposureRow[] = [...byInstrument.entries()]
+        .map(([key, row]): RiskExposureRow => ({ key, label: row.label, valueMinorUnits: row.valueMinorUnits, share: share(row.valueMinorUnits) }))
+        .sort((a, b) => b.valueMinorUnits - a.valueMinorUnits || (a.label ?? a.key).localeCompare(b.label ?? b.key) || a.key.localeCompare(b.key));
     const sectorTotal = total - withoutSector;
     const sectorExposure = rows(bySector, sectorTotal);
     const capExposure = rows(byCap, capClassified);
@@ -191,8 +211,10 @@ export function summarizePortfolioRisk(input: PortfolioRiskInput): PortfolioRisk
     const pct = (x: number): string => `${(x * 100).toFixed(1)}%`;
     for (const h of valued) {
         const s = share(h.valueMinorUnits as number);
-        if (h.kind === 'stock' && s > thresholds.singleStockShare) {warnings.push({ code: 'single-stock', subject: h.label, actual: s, threshold: thresholds.singleStockShare, explanation: `${h.label} is ${pct(s)} of valued holdings, above the ${pct(thresholds.singleStockShare)} single-stock guardrail.` });}
-        if (h.kind === 'fund' && s > thresholds.singleFundShare) {warnings.push({ code: 'single-fund', subject: h.label, actual: s, threshold: thresholds.singleFundShare, explanation: `${h.label} is ${pct(s)} of valued holdings, above the ${pct(thresholds.singleFundShare)} single-fund guardrail.` });}
+        // Subject is the instrumentId so same-name instruments do not
+        // share each other's warnings; the label stays in the text.
+        if (h.kind === 'stock' && s > thresholds.singleStockShare) {warnings.push({ code: 'single-stock', subject: h.instrumentId, actual: s, threshold: thresholds.singleStockShare, explanation: `${h.label} is ${pct(s)} of valued holdings, above the ${pct(thresholds.singleStockShare)} single-stock guardrail.` });}
+        if (h.kind === 'fund' && s > thresholds.singleFundShare) {warnings.push({ code: 'single-fund', subject: h.instrumentId, actual: s, threshold: thresholds.singleFundShare, explanation: `${h.label} is ${pct(s)} of valued holdings, above the ${pct(thresholds.singleFundShare)} single-fund guardrail.` });}
     }
     for (const r of sectorExposure) {if (r.share > thresholds.sectorShare) {warnings.push({ code: 'sector', subject: r.key, actual: r.share, threshold: thresholds.sectorShare, explanation: `${r.key} sector is ${pct(r.share)} of sector-classified value, above the ${pct(thresholds.sectorShare)} guardrail.` });}}
     if (capClassified > 0 && smallMicro / capClassified > thresholds.smallMicroCapShare) {warnings.push({ code: 'small-micro-cap', subject: 'small+micro cap', actual: smallMicro / capClassified, threshold: thresholds.smallMicroCapShare, explanation: `Small/micro-cap is ${pct(smallMicro / capClassified)} of cap-classified equity, above the ${pct(thresholds.smallMicroCapShare)} guardrail.` });}
@@ -200,10 +222,18 @@ export function summarizePortfolioRisk(input: PortfolioRiskInput): PortfolioRisk
     if (total > 0 && equityShare > thresholds.equityShare) {warnings.push({ code: 'equity-share', subject: 'equity', actual: equityShare, threshold: thresholds.equityShare, explanation: `Equity is ${pct(equityShare)} of valued holdings, above the ${pct(thresholds.equityShare)} guardrail.` });}
 
     let emergencyCoverMonths: number | null = null, emergencyCoverUnavailableReason: string | null = null;
-    if (input.monthlyExpensesMinorUnits === undefined) {
+    const liquidityRecorded = input.liquidityRecorded !== false;
+    if (input.monthlyExpensesMinorUnits !== undefined
+        && (!Number.isSafeInteger(input.monthlyExpensesMinorUnits) || input.monthlyExpensesMinorUnits <= 0)) {
+        throw new RangeError('Monthly expenses must be positive integer minor units.');
+    }
+    if (!liquidityRecorded) {
+        // Cash is not in the supplied holdings: unavailable, not a
+        // recorded zero, and never an emergency-fund warning.
+        emergencyCoverUnavailableReason = 'Cash/liquid balances are not recorded in the supplied holdings; liquidity and emergency-fund cover are unavailable, not zero.';
+    } else if (input.monthlyExpensesMinorUnits === undefined) {
         emergencyCoverUnavailableReason = 'Monthly expenses not supplied; emergency-fund cover cannot be computed.';
     } else {
-        if (!Number.isSafeInteger(input.monthlyExpensesMinorUnits) || input.monthlyExpensesMinorUnits <= 0) {throw new RangeError('Monthly expenses must be positive integer minor units.');}
         emergencyCoverMonths = liquid / input.monthlyExpensesMinorUnits;
         if (emergencyCoverMonths < thresholds.emergencyFundMonths) {warnings.push({ code: 'emergency-fund', subject: 'liquid cover', actual: emergencyCoverMonths, threshold: thresholds.emergencyFundMonths, explanation: `Liquid holdings cover ${emergencyCoverMonths.toFixed(1)} months of expenses, below the ${String(thresholds.emergencyFundMonths)}-month guardrail.` });}
     }
@@ -239,7 +269,7 @@ export function summarizePortfolioRisk(input: PortfolioRiskInput): PortfolioRisk
         capExposure,
         valueWithoutCapBandMinorUnits: withoutCap,
         concentrationIndex, effectiveInstrumentCount,
-        liquidMinorUnits: liquid,
+        liquidMinorUnits: liquidityRecorded ? liquid : null,
         emergencyCoverMonths, emergencyCoverUnavailableReason,
         maximumDrawdown, annualizedVolatility, historyUnavailableReason,
         warnings, thresholds,

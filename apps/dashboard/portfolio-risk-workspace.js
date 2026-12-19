@@ -49,5 +49,8 @@ function render() {
 }
 
 document.addEventListener('DOMContentLoaded', render);
-document.addEventListener('pfo:workspace-updated', render);
+// Workspace updates are dispatched on window (app.js switchWorkspace
+// and every ledger edit); a document listener never fires for them,
+// which left stale/private risk figures on screen after a switch.
+window.addEventListener('pfo:workspace-updated', render);
 $('#portfolio-risk-expenses')?.addEventListener('change', render);

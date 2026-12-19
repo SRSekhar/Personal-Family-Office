@@ -30,7 +30,9 @@ export function consolidatedPerformanceLines(result) {
     return [
         ['Cash-flow basis', result.cashFlowBasis === 'account-funding'
             ? 'Account deposits/withdrawals'
-            : 'Purchases as contributions (no funding records)'],
+            : result.cashFlowBasis === 'mixed'
+                ? 'Mixed per account — deposits/withdrawals where funding is recorded, purchases as contributions elsewhere'
+                : 'Purchases as contributions (no funding records)'],
         ['Invested (gross contributions)', formatPaise(result.investedPaise, result.currency)],
         ['Withdrawn / receipts', formatPaise(result.withdrawnPaise, result.currency)],
         ['Net invested', formatPaise(result.netInvestedPaise, result.currency)],
@@ -40,7 +42,9 @@ export function consolidatedPerformanceLines(result) {
             : formatPaise(result.currentValuePaise, result.currency)],
         ['Ledger cash', result.cashBalancePaise === null
             ? 'Unavailable on transaction basis'
-            : formatPaise(result.cashBalancePaise, result.currency)],
+            : formatPaise(result.cashBalancePaise, result.currency)
+                + (result.cashFlowBasis === 'mixed' ? ' (funded accounts only)' : '')],
+        ...(result.warnings ?? []).map((warning) => ['Warning', warning.message]),
         ['Realised gain', formatPaise(result.realizedGainPaise, result.currency)],
         ['Unrealised gain', formatPaise(result.unrealizedGainPaise, result.currency)],
         ['Dividends + interest', formatPaise(result.dividendIncomePaise + result.interestIncomePaise, result.currency)],
@@ -156,13 +160,21 @@ function render() {
     }
 }
 
+let initialized = false;
+
 export function initializeConsolidatedPerformance() {
     const button = $('#consolidated-performance-refresh');
-    if (!button) return;
+    if (!button || initialized) return;
+    initialized = true;
     const dateInput = $('#consolidated-performance-as-of');
     if (dateInput && !dateInput.value) {
         dateInput.value = new Date().toISOString().slice(0, 10);
     }
     button.addEventListener('click', render);
+    // Re-render on every workspace switch / ledger edit: without
+    // this, private figures stayed on screen in the sample
+    // workspace and went stale after ledger changes. render()
+    // itself refuses to show figures outside the private workspace.
+    window.addEventListener('pfo:workspace-updated', render);
     render();
 }
