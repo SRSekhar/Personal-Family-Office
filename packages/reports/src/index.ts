@@ -155,3 +155,20 @@ export type {
     StatementLedgerComparisonRowKind,
     StatementLedgerComparisonStatus
 } from './StatementLedgerComparison.js';
+
+export {
+    createMonthlyFamilyOfficeReport,
+    MONTHLY_REPORT_DEFAULT_RISK_POLICY,
+    renderMonthlyFamilyOfficeReportCsv,
+    renderMonthlyFamilyOfficeReportHtml,
+    validateMonthlyFamilyOfficeReport,
+} from './MonthlyFamilyOfficeReport.js';
+export type {
+    MonthlyFamilyOfficeReportData,
+    MonthlyFamilyOfficeReportInput,
+    MonthlyReportCashMovements,
+    MonthlyReportFireProgress,
+    MonthlyReportOwnerDecision,
+    MonthlyReportRiskAlert,
+    MonthlyReportRiskPolicy,
+} from './MonthlyFamilyOfficeReport.js';
