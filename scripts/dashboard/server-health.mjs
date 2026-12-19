@@ -39,6 +39,17 @@ function checkDatabase(database) {
         if (!status || !Number.isFinite(status.schemaVersion)) {
             return { ok: false, reason: 'Database status could not be read.' };
         }
+        // Readiness must not claim "ready to serve data" for a damaged
+        // file: getStatus alone never parses the payload or scans the
+        // file. When the store exposes an integrity check, run it
+        // (full scan is cheap at the 10 MiB payload cap). The reason
+        // stays generic — no SQLite detail leaks to probe callers.
+        if (typeof database.checkIntegrity === 'function') {
+            const integrity = database.checkIntegrity();
+            if (!integrity || integrity.ok !== true) {
+                return { ok: false, reason: 'Database integrity check failed.' };
+            }
+        }
         return {
             ok: true,
             hasWorkspace: Boolean(status.hasWorkspace),

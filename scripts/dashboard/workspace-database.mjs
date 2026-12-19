@@ -15,6 +15,18 @@ export class WorkspaceConflictError extends Error {
         super(message); this.name = 'WorkspaceConflictError'; this.statusCode = 409;
     }
 }
+export class WorkspaceCorruptionError extends Error {
+    constructor(detail) {
+        super(`The local database could not be opened (${detail}). The server did not start and the database file was not modified. Preserve the database file and restore from a verified backup; see docs/operations/LOCAL_BACKUP_AND_RECOVERY.md.`);
+        this.name = 'WorkspaceCorruptionError';
+    }
+}
+const SQLITE_CORRUPTION_CODES = new Set(['ERR_SQLITE_ERROR']);
+function isSqliteCorruption(error) {
+    // node:sqlite surfaces SQLITE_NOTADB (26) / SQLITE_CORRUPT (11) /
+    // SQLITE_IOERR (10) as ERR_SQLITE_ERROR with a numeric errcode.
+    return error && SQLITE_CORRUPTION_CODES.has(error.code) && [10, 11, 26].includes(error.errcode);
+}
 export function resolveDatabasePath(env = process.env, home = homedir(), platform = process.platform) {
     if (typeof env.PFO_DATABASE_PATH === 'string' && env.PFO_DATABASE_PATH.trim()) return resolve(env.PFO_DATABASE_PATH.trim());
     if (platform === 'win32') {
@@ -898,12 +910,17 @@ export function deriveFamilyWealthRecord(payload, existingRecord, now = new Date
 
 /** SQLite persistence stores a complete validated workspace snapshot atomically. */
 export class WorkspaceDatabase {
-    #database; #databasePath;
+    #database; #databasePath; #closed = false;
     constructor(databasePath) {
         if (typeof databasePath !== 'string' || !databasePath.trim()) throw new TypeError('A SQLite database path is required.');
         const path = resolve(databasePath); this.#databasePath = path;
         mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-        this.#database = new DatabaseSync(path);
+        try {
+            this.#database = new DatabaseSync(path);
+        } catch (error) {
+            if (isSqliteCorruption(error)) throw new WorkspaceCorruptionError(error.message);
+            throw error;
+        }
         try {
             this.#secureFilePermissions();
             this.#database.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;');
@@ -945,7 +962,14 @@ export class WorkspaceDatabase {
                 updated_at TEXT NOT NULL
             );`);
             this.#secureFilePermissions();
-        } catch (error) { this.#database.close(); throw error; }
+        } catch (error) {
+            try { this.#database.close(); } catch { /* handle may already be unusable */ }
+            // A corrupt/truncated file must fail closed with a recovery
+            // pointer, never a raw SQLite error and never a silent
+            // reinitialisation over the damaged file.
+            if (isSqliteCorruption(error)) throw new WorkspaceCorruptionError(error.message);
+            throw error;
+        }
     }
     #secureFilePermissions() {
         if (process.platform === 'win32') return;
@@ -957,8 +981,16 @@ export class WorkspaceDatabase {
             currency: row?.currency ?? CURRENCY, updatedAt: row?.updated_at ?? null, payloadBytes: row?.payload_bytes ?? 0 };
     }
     checkIntegrity() {
-        const messages = this.#database.prepare('PRAGMA quick_check').all().map((row) => String(row.quick_check));
-        return { ok: messages.length === 1 && messages[0] === 'ok', messages };
+        // Full integrity_check (not quick_check): the workspace payload
+        // is capped at 10 MiB, so the thorough scan — including index
+        // content — is cheap, and quick_check can miss index corruption.
+        // foreign_key_check is included so a future FK-bearing table is
+        // covered without another call-site change.
+        const messages = this.#database.prepare('PRAGMA integrity_check').all().map((row) => String(row.integrity_check));
+        const foreignKeyViolations = this.#database.prepare('PRAGMA foreign_key_check').all()
+            .map((row) => `foreign key violation in ${String(row.table)} row ${String(row.rowid)}`);
+        const all = [...messages, ...foreignKeyViolations];
+        return { ok: messages.length === 1 && messages[0] === 'ok' && foreignKeyViolations.length === 0, messages: all };
     }
     getWorkspace() {
         const row = this.#database.prepare('SELECT payload_json, updated_at FROM workspace_snapshot WHERE singleton = 1').get();
@@ -1159,7 +1191,7 @@ export class WorkspaceDatabase {
         try {
             await sqliteBackup(this.#database, temporaryPath, { rate: 100 });
             verificationDatabase = new DatabaseSync(temporaryPath);
-            const messages = verificationDatabase.prepare('PRAGMA quick_check').all().map((row) => String(row.quick_check));
+            const messages = verificationDatabase.prepare('PRAGMA integrity_check').all().map((row) => String(row.integrity_check));
             if (messages.length !== 1 || messages[0] !== 'ok') throw new Error('SQLite backup integrity verification failed.');
             const row = verificationDatabase.prepare('SELECT schema_version, currency, payload_json, updated_at FROM workspace_snapshot WHERE singleton = 1').get();
             if (!row || row.schema_version !== SCHEMA_VERSION || row.currency !== CURRENCY) throw new Error('SQLite backup does not contain a schema-v16 workspace.');
@@ -1268,5 +1300,16 @@ export class WorkspaceDatabase {
             throw error;
         }
     }
-    close() { this.#database.close(); }
+    close() {
+        // Idempotent: server shutdown paths (signal handler, server
+        // 'close' listener, startup-failure cleanup) can race, and a
+        // throw here would mask the original shutdown reason. The WAL
+        // checkpoint is best-effort so a clean stop leaves a single
+        // self-contained database file; committed data is already
+        // durable under synchronous=FULL either way.
+        if (this.#closed) return;
+        this.#closed = true;
+        try { this.#database.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch { /* closing anyway */ }
+        try { this.#database.close(); } catch { /* already closed by SQLite */ }
+    }
 }
