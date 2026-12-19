@@ -86,10 +86,47 @@ export function renderPortfolioRiskHtml(summary, currency = 'INR') {
     parts.push(summary.maximumDrawdown === null
         ? '<p class="form-note">Drawdown/volatility unavailable — ' + escape(summary.historyUnavailableReason ?? '') + '</p>'
         : '<p class="form-note">Historical maximum drawdown ' + pct(summary.maximumDrawdown) + ' · annualized volatility ' + (summary.annualizedVolatility === null ? 'unavailable' : pct(summary.annualizedVolatility)) + ' (supplied history only, not a forecast)</p>');
+    if (summary.classificationConflicts?.length) parts.push('<h4>Classification conflicts</h4><ul>' + summary.classificationConflicts.map((c) => '<li>⚠ ' + escape(c.explanation) + '</li>').join('') + '</ul>');
     if (summary.warnings.length) parts.push('<h4>Warnings</h4><ul>' + summary.warnings.map((w) => '<li>⚠ ' + escape(w.explanation) + '</li>').join('') + '</ul>');
     else parts.push('<p class="form-note">No guardrail warnings at current thresholds.</p>');
     parts.push(summary.notes.map((n) => '<p class="form-note">' + escape(n) + '</p>').join(''));
     return parts.join('');
+}
+
+/**
+ * Classification-vs-ledger-type conflicts (gap wave U): where the
+ * classification master's bucket disagrees with the ledger
+ * instrument type's bucket, the ledger type keeps precedence for
+ * the figures and the conflict is surfaced by name — never applied
+ * silently and never hidden.
+ */
+export function classificationConflicts(positions, instruments, asOfDate, classifications = []) {
+    const validated = validateInstrumentClassifications(classifications, { instruments });
+    if (validated.length === 0) return [];
+    const asOfDay = asOfDate.toISOString().slice(0, 10);
+    const byId = new Map(instruments.map((i) => [i.id, i]));
+    const conflicts = [];
+    const seen = new Set();
+    for (const position of positions) {
+        if (!(position.quantity > 0) || seen.has(position.instrumentId)) continue;
+        seen.add(position.instrumentId);
+        const instrument = byId.get(position.instrumentId);
+        const ledgerBucket = BUCKET_BY_TYPE[instrument?.type];
+        if (!ledgerBucket) continue;
+        const classified = toRiskHoldingClassification(
+            resolveInstrumentClassification(validated, position.instrumentId, asOfDay));
+        if (classified.bucket && classified.bucket !== ledgerBucket) {
+            conflicts.push({
+                instrumentId: position.instrumentId,
+                label: position.instrumentName ?? instrument.name ?? position.instrumentId,
+                ledgerType: instrument.type,
+                ledgerBucket,
+                classificationBucket: classified.bucket,
+                explanation: `${position.instrumentName ?? instrument.name ?? position.instrumentId}: ledger type ${instrument.type} counts as ${ledgerBucket}, but its recorded classification says ${classified.bucket}. Figures use the ledger type; correct whichever record is wrong.`,
+            });
+        }
+    }
+    return conflicts;
 }
 
 export function analyzePortfolioRisk(positions, instruments, asOfDate, options = {}) {
@@ -97,5 +134,8 @@ export function analyzePortfolioRisk(positions, instruments, asOfDate, options =
     // Positions carry no cash accounts, so liquidity is not recorded
     // here: unavailable, never a structural ₹0 emergency warning. A
     // caller that supplies recorded cash may override explicitly.
-    return summarizePortfolioRisk({ holdings: riskHoldingsFromPositions(positions, instruments, asOfDate, classifications), liquidityRecorded: false, ...summaryOptions });
+    return {
+        ...summarizePortfolioRisk({ holdings: riskHoldingsFromPositions(positions, instruments, asOfDate, classifications), liquidityRecorded: false, ...summaryOptions }),
+        classificationConflicts: classificationConflicts(positions, instruments, asOfDate, classifications),
+    };
 }

@@ -13,7 +13,9 @@ import {
     INSURANCE_POLICIES_STORAGE_NAMESPACE,
     deriveLocalAlerts,
     deriveObligationsCalendar,
+    formatNomineesText,
     latestValuationAlertInputs,
+    parseNomineesText,
     removeInsurancePolicy,
     upsertInsurancePolicy,
     readRegisterCollection,
@@ -166,7 +168,7 @@ function wire(root) {
         }
     };
     root.querySelector('#insurance-policy-add').addEventListener('click', guard(() => {
-        const nomineeName = field(root, 'insurance-nominee-name');
+        const nomineesText = field(root, 'insurance-nominees');
         const state = readAll();
         const existing = editingPolicyId === null ? null
             : state.insurancePolicies.find((policy) => policy.id === editingPolicyId);
@@ -183,9 +185,9 @@ function wire(root) {
             ...(field(root, 'insurance-maturity-date') ? { maturityDate: field(root, 'insurance-maturity-date') } : {}),
             ...(field(root, 'insurance-renewal-date') ? { renewalDate: field(root, 'insurance-renewal-date') } : {}),
             status: existing?.status ?? 'active',
-            // Editing preserves recorded nominee shares unless a single
-            // 100% nominee is re-entered in the form.
-            nominees: nomineeName ? [{ name: nomineeName, shareBasisPoints: 10000 }]
+            // Multi-nominee shares edited as text; blank preserves
+            // recorded shares on edit, means none on a new policy.
+            nominees: nomineesText ? parseNomineesText(nomineesText)
                 : existing?.nominees ?? [],
         }));
         editingPolicyId = null;
@@ -214,11 +216,9 @@ function wire(root) {
         set('insurance-next-premium-date', policy.nextPremiumDate);
         set('insurance-maturity-date', policy.maturityDate);
         set('insurance-renewal-date', policy.renewalDate);
-        set('insurance-nominee-name',
-            policy.nominees.length === 1 && policy.nominees[0].shareBasisPoints === 10000
-                ? policy.nominees[0].name : '');
+        set('insurance-nominees', formatNomineesText(policy.nominees));
         root.querySelector('#insurance-policy-add').textContent = 'Save policy changes';
-        message.textContent = `Editing ${policy.policyName} — nominee shares are preserved unless a single 100% nominee is entered.`;
+        message.textContent = `Editing ${policy.policyName} — nominee shares are shown for editing (Name | basisPoints | relationship per line).`;
     }));
     root.querySelector('#estate-nomination-add').addEventListener('click', guard(() => {
         const state = readAll();

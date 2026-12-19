@@ -1,0 +1,110 @@
+/**
+ * AI explanation generation UI (gap wave U): private workspace only.
+ * Commentary comes from the local stub or a loopback Ollama server;
+ * the record persists via the T append helpers (fabrication guard
+ * re-run on save) and the intelligence research slot is refreshed.
+ */
+import { analyzeInvestmentPortfolio } from './investment-portfolio.js';
+import { validateInvestmentLedgerCollections } from './investment-ledger.js';
+import { partitionedCorporateActions } from './investment-corporate-actions.js';
+import { readAiResearchRecords } from './ai-research-records.js';
+import { generateAndPersistExplanation } from './ai-explanation-producer.js';
+
+const $ = (selector) => document.querySelector(selector);
+const KEYS = {
+    investmentAccounts: 'pfo-os.investment-accounts.v1',
+    investmentInstruments: 'pfo-os.investment-instruments.v1',
+    investmentTransactions: 'pfo-os.investment-transactions.v1',
+    investmentValuations: 'pfo-os.investment-valuations.v1',
+};
+
+function isPrivate() {
+    return $('#workspace-label')?.textContent.includes('PRIVATE') ?? false;
+}
+
+function renderLatest() {
+    const output = $('#ai-explanation-output');
+    const status = $('#ai-explanation-status');
+    if (!output || !status) return;
+    output.replaceChildren();
+    if (!isPrivate()) {
+        status.textContent = 'Switch to the private workspace to generate an explanation.';
+        return;
+    }
+    let records;
+    try {
+        records = readAiResearchRecords(window.localStorage);
+    } catch (error) {
+        status.textContent = `Stored AI research records are invalid and were left untouched: ${error.message}`;
+        return;
+    }
+    const latest = records.explanations.at(-1);
+    if (!latest) {
+        status.textContent = 'No explanation generated yet. Commentary cites your records and never places orders.';
+        return;
+    }
+    status.textContent = `Latest explanation ${latest.createdAt.slice(0, 10)} · provider ${latest.providerKind} · model ${latest.modelId} · advisory only`;
+    for (const text of [latest.deterministicSection, latest.commentary]) {
+        const paragraph = document.createElement('p');
+        paragraph.className = 'form-note';
+        paragraph.textContent = text;
+        output.append(paragraph);
+    }
+}
+
+async function onGenerate(event) {
+    event.preventDefault();
+    const status = $('#ai-explanation-status');
+    try {
+        if (!isPrivate()) throw new Error('Switch to the private workspace first.');
+        const input = {};
+        for (const [name, key] of Object.entries(KEYS)) {
+            const raw = window.localStorage.getItem(key);
+            const value = raw === null ? [] : JSON.parse(raw);
+            if (!Array.isArray(value)) throw new Error(`Saved ${name} data is not a collection.`);
+            input[name] = value;
+        }
+        const ledger = validateInvestmentLedgerCollections(input);
+        const asOfDate = new Date();
+        const positions = analyzeInvestmentPortfolio({
+            accounts: ledger.investmentAccounts,
+            instruments: ledger.investmentInstruments,
+            transactions: ledger.investmentTransactions,
+            valuations: ledger.investmentValuations,
+            asOfDate,
+            recordedAtCutoff: asOfDate,
+            ...partitionedCorporateActions(asOfDate),
+        });
+        const kind = $('#ai-explanation-provider')?.value ?? 'local';
+        const provider = kind === 'ollama'
+            ? {
+                kind,
+                endpoint: $('#ai-explanation-endpoint')?.value.trim(),
+                modelId: $('#ai-explanation-model')?.value.trim(),
+            }
+            : { kind: 'local' };
+        if (status) status.textContent = 'Generating…';
+        await generateAndPersistExplanation(window.localStorage, {
+            positions,
+            provider,
+            id: `explanation-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+            createdAt: new Date().toISOString(),
+        });
+        renderLatest();
+        window.dispatchEvent(new Event('pfo:workspace-updated'));
+    } catch (error) {
+        if (status) {
+            status.textContent = error instanceof Error ? error.message : 'Explanation could not be generated.';
+        }
+    }
+}
+
+if (typeof document !== 'undefined') {
+    document.querySelector('#ai-explanation-form')?.addEventListener('submit', onGenerate);
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', renderLatest);
+    } else {
+        renderLatest();
+    }
+    window.addEventListener('pfo:workspace-updated', renderLatest);
+}

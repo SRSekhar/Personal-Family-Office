@@ -5,7 +5,14 @@
  */
 import {
     ILLIQUID_ASSETS_STORAGE_NAMESPACE,
+    addIlliquidImprovement,
+    addIlliquidIncomeExpenseEvent,
     buildIlliquidAssetRecord,
+    clearIlliquidDisposal,
+    removeIlliquidImprovement,
+    removeIlliquidIncomeExpenseEvent,
+    setIlliquidDisposal,
+    setIlliquidLinkedLoans,
     readIlliquidAssets,
     summarizeIlliquidAssets,
     upsertIlliquidAsset,
@@ -34,6 +41,7 @@ function renderIlliquidAssets() {
         return;
     }
     if (error) error.hidden = true;
+    renderSubcollections(stored.assets);
     const summary = summarizeIlliquidAssets(stored.assets, new Date().toISOString());
     status.textContent = summary.currentCount === 0
         ? 'No illiquid assets recorded'
@@ -178,8 +186,130 @@ function onEditSelect(event) {
     set('illiquid-asset-evidence', asset.acquisition.evidence);
 }
 
+function renderSubcollections(assets) {
+    const select = document.querySelector('#illiquid-sub-asset');
+    const rows = document.querySelector('#illiquid-subcollection-rows');
+    if (!select || !rows) return;
+    const selected = select.value;
+    select.replaceChildren();
+    for (const asset of assets) {
+        const option = document.createElement('option');
+        option.value = asset.id;
+        option.textContent = asset.name;
+        select.append(option);
+    }
+    if (assets.some((asset) => asset.id === selected)) select.value = selected;
+    rows.replaceChildren();
+    const asset = assets.find((item) => item.id === select.value);
+    if (!asset) return;
+    const addRow = (text, action, itemId) => {
+        const row = document.createElement('p');
+        row.className = 'form-note';
+        row.textContent = text;
+        if (action) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'button button-secondary button-small';
+            button.textContent = 'Remove';
+            button.dataset.subAction = action;
+            button.dataset.itemId = itemId;
+            row.append(' ', button);
+        }
+        rows.append(row);
+    };
+    for (const item of asset.improvements) {
+        addRow(`Improvement ${item.date.slice(0, 10)} · ${formatPaise(item.amountMinorUnits)} · ${item.capitalised ? 'capitalised' : 'expensed'} · ${item.description} · ${item.evidence}`, 'improvement', item.id);
+    }
+    for (const item of asset.incomeExpenseEvents) {
+        addRow(`${item.kind} ${item.date.slice(0, 10)} · ${formatPaise(item.amountMinorUnits)} · ${item.description} · ${item.evidence}`, 'event', item.id);
+    }
+    addRow(`Linked loans: ${asset.linkedLoanIds.length ? asset.linkedLoanIds.join(', ') : 'none recorded'}`);
+    addRow(asset.disposal
+        ? `Disposed ${asset.disposal.date.slice(0, 10)} · proceeds ${formatPaise(asset.disposal.proceedsMinorUnits)} · cost ${formatPaise(asset.disposal.disposalCostMinorUnits)} · ${asset.disposal.evidence}`
+        : 'Not disposed');
+}
+
+function saveSubcollection(next, message) {
+    window.localStorage.setItem(ILLIQUID_ASSETS_STORAGE_NAMESPACE, JSON.stringify(next));
+    const status = document.querySelector('#illiquid-subcollection-status');
+    if (status) status.textContent = message;
+    window.dispatchEvent(new Event('pfo:workspace-updated'));
+}
+
+function onSubcollectionSubmit(event) {
+    event.preventDefault();
+    const status = document.querySelector('#illiquid-subcollection-status');
+    try {
+        const stored = readIlliquidAssets(window.localStorage);
+        if (!stored.ok) throw new Error('Stored registry is invalid and was left untouched.');
+        const assetId = textField('illiquid-sub-asset');
+        if (!assetId) throw new Error('Record an asset first, then add subcollection records.');
+        const kind = textField('illiquid-sub-kind');
+        const newItemId = `illiquid-item-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+        let next;
+        if (kind === 'improvement') {
+            next = addIlliquidImprovement(stored.assets, assetId, {
+                id: newItemId,
+                date: textField('illiquid-sub-date'),
+                amountMinorUnits: paiseField('illiquid-sub-amount', 'Improvement amount'),
+                description: textField('illiquid-sub-description'),
+                evidence: textField('illiquid-sub-evidence'),
+                capitalised: document.querySelector('#illiquid-sub-capitalised')?.checked === true,
+            });
+        } else if (['rental-income', 'other-income', 'expense'].includes(kind)) {
+            next = addIlliquidIncomeExpenseEvent(stored.assets, assetId, {
+                id: newItemId,
+                date: textField('illiquid-sub-date'),
+                kind,
+                amountMinorUnits: paiseField('illiquid-sub-amount', 'Event amount'),
+                description: textField('illiquid-sub-description'),
+                evidence: textField('illiquid-sub-evidence'),
+            });
+        } else if (kind === 'linked-loans') {
+            next = setIlliquidLinkedLoans(stored.assets, assetId, textField('illiquid-sub-loans'));
+        } else if (kind === 'disposal') {
+            next = setIlliquidDisposal(stored.assets, assetId, {
+                date: textField('illiquid-sub-date'),
+                proceedsMinorUnits: paiseField('illiquid-sub-amount', 'Disposal proceeds'),
+                disposalCostMinorUnits: paiseField('illiquid-sub-disposal-cost', 'Disposal cost'),
+                evidence: textField('illiquid-sub-evidence'),
+            });
+        } else if (kind === 'clear-disposal') {
+            next = clearIlliquidDisposal(stored.assets, assetId);
+        } else {
+            throw new Error(`Unknown subcollection record kind '${kind}'.`);
+        }
+        saveSubcollection(next, 'Record saved.');
+    } catch (failure) {
+        if (status) status.textContent = failure instanceof Error ? failure.message : 'The record could not be saved.';
+    }
+}
+
+function onSubcollectionRowsClick(event) {
+    const button = event.target.closest?.('[data-sub-action]');
+    if (!button) return;
+    const status = document.querySelector('#illiquid-subcollection-status');
+    try {
+        const stored = readIlliquidAssets(window.localStorage);
+        if (!stored.ok) throw new Error('Stored registry is invalid and was left untouched.');
+        const assetId = textField('illiquid-sub-asset');
+        const next = button.dataset.subAction === 'improvement'
+            ? removeIlliquidImprovement(stored.assets, assetId, button.dataset.itemId)
+            : removeIlliquidIncomeExpenseEvent(stored.assets, assetId, button.dataset.itemId);
+        saveSubcollection(next, 'Record removed.');
+    } catch (failure) {
+        if (status) status.textContent = failure instanceof Error ? failure.message : 'The record could not be removed.';
+    }
+}
+
 if (typeof document !== 'undefined') {
     document.querySelector('#illiquid-assets-form')?.addEventListener('submit', onSubmit);
+    document.querySelector('#illiquid-subcollection-form')?.addEventListener('submit', onSubcollectionSubmit);
+    document.querySelector('#illiquid-subcollection-rows')?.addEventListener('click', onSubcollectionRowsClick);
+    document.querySelector('#illiquid-sub-asset')?.addEventListener('change', () => {
+        const stored = readIlliquidAssets(window.localStorage);
+        if (stored.ok) renderSubcollections(stored.assets);
+    });
     document.querySelector('#illiquid-asset-edit-select')?.addEventListener('change', onEditSelect);
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', renderIlliquidAssets);
