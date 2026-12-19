@@ -25,6 +25,7 @@
     <script type="module" src="./budget-overrun-insights.js"></script>
     <script type="module" src="./investment-csv-workspace.js"></script>
     <script type="module" src="./investment-concentration-workspace.js"></script>
+    <script type="module" src="./investment-tax-lots-workspace.js"></script>
     <script type="module" src="./investment-exposure-workspace.js"></script>
     <script type="module" src="./investment-exposure-policy-workspace.js"></script>
     <script type="module" src="./investment-statement-reconciliation-workspace.js"></script>
@@ -80,6 +81,7 @@
                 <a class="nav-item" href="#investment-drawdown-calendar"><span class="nav-icon">↘</span> Portfolio drawdown</a>
                 <a class="nav-item" href="#investment-period-comparison"><span class="nav-icon">⇄</span> Historical comparison</a>
                 <a class="nav-item" href="#investment-performance"><span class="nav-icon">↗</span> Investment returns</a>
+                <a class="nav-item" href="#tax-lots"><span class="nav-icon">▤</span> Tax lots &amp; gains</a>
                 <span class="nav-group" aria-hidden="true">Planning</span>
                 <a class="nav-item" href="#fire-planner"><span class="nav-icon">◎</span> FIRE planner</a>
                 <a class="nav-item" href="#fire-simulator"><span class="nav-icon">◎</span> FIRE simulator</a>
@@ -440,6 +442,18 @@
                         </table>
                     </div>
                 </section>
+            </section>
+            <section class="panel tax-lots-panel" id="tax-lots" aria-labelledby="tax-lots-heading">
+                <div class="panel-header"><div><p class="eyebrow">CAPITAL GAINS · FIFO TAX LOTS</p><h2 id="tax-lots-heading">Tax lots &amp; capital gains</h2></div><span class="panel-tag">Derived from ledger · integer paise</span></div>
+                <p class="form-note">Transaction-level FIFO tax lots with realised and unrealised gains, corporate-action-adjusted cost, and short/long-term classification under a configurable, versioned rule set. Thresholds below are session assumptions, not confirmed tax law; classification is shown with its rule-set status and no tax payable is computed. Lots are derived from the ledger on every view — nothing extra is stored.</p>
+                <div class="notice"><span class="notice-icon">✳</span><div><strong>Private workspace only</strong><p>Tax figures derive from your local private ledger. Sample mode shows no tax figures.</p></div></div>
+                <p class="validation-message" id="tax-lots-error" role="alert" hidden></p>
+                <form id="tax-lots-form" class="panel-card">
+                    <label class="field-label" for="tax-lots-as-of">As-of date<input id="tax-lots-as-of" type="date"></label>
+                    <label class="field-label" for="tax-lots-equity-days">Equity / mutual-fund long-term after (days)<input id="tax-lots-equity-days" type="number" min="0" step="1" value="365"></label>
+                    <label class="field-label" for="tax-lots-other-days">Other instruments long-term after (days)<input id="tax-lots-other-days" type="number" min="0" step="1" value="730"></label>
+                </form>
+                <div id="tax-lots-output" aria-live="polite"></div>
             </section>
             <section class="panel investment-performance-panel" id="investment-performance" aria-labelledby="investment-performance-heading">
                 <div class="panel-header"><div><p class="eyebrow">INVESTOR-PERSPECTIVE CASH FLOWS</p><h2 id="investment-performance-heading">Investment performance calculator</h2></div><span class="panel-tag">Local calculation · INR</span></div>

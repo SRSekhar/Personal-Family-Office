@@ -112,7 +112,7 @@ const NAV_TARGETS = [
     '#asset-class-fixed-income-retirement', '#asset-class-real-estate', '#family-wealth',
     '#investment-ledger', '#investment-cash-ledger', '#investment-allocation-workspace',
     '#investment-exposure-workspace', '#investment-exposure-policy-workspace',
-    '#investment-drawdown-calendar', '#investment-period-comparison', '#investment-performance',
+    '#investment-drawdown-calendar', '#investment-period-comparison', '#investment-performance', '#tax-lots',
     '#fire-planner', '#goal-tracker', '#cash-flow', '#loan-calculator', '#return-risk-analysis',
     '#growth-projection', '#cagr-calculator', '#tax-estimator', '#research',
     '#backtesting-datasets', '#backtesting-runs', '#paper-portfolio',

@@ -67,6 +67,11 @@ const copies = [
         resolve(analyticsSource, 'ConsolidatedPerformance.js'),
         resolve(analyticsDestination, 'ConsolidatedPerformance.js'),
     ],
+    // Tax lots (Mission 10 B): canonical FIFO tax-lot engine.
+    [
+        resolve(analyticsSource, 'TaxLotAnalysis.js'),
+        resolve(analyticsDestination, 'TaxLotAnalysis.js'),
+    ],
     [
         resolve(reportSource, 'PortfolioSnapshotReport.js'),
         resolve(reportDestination, 'PortfolioSnapshotReport.js'),

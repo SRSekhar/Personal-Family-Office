@@ -1,0 +1,216 @@
+import { describe, expect, it } from 'vitest';
+import { Identifier } from '@pfo/core';
+import {
+    Currency,
+    InvestmentAccount,
+    InvestmentAccountType,
+    InvestmentInstrument,
+    InvestmentTransaction,
+    InvestmentTransactionType,
+    InvestmentType,
+    Money,
+} from '@pfo/models';
+
+import { analyzeInvestmentLedger } from '../src/InvestmentLedgerAnalysis.js';
+import {
+    analyzeTaxLots,
+    ASSUMPTION_DEFAULT_TAX_RULE_SET,
+    type TaxRuleSet,
+} from '../src/TaxLotAnalysis.js';
+
+function setup(): {
+    account: InvestmentAccount; account2: InvestmentAccount; instrument: InvestmentInstrument;
+    accountId: string; account2Id: string; instrumentId: string;
+} {
+    const accountId = Identifier.create();
+    const account2Id = Identifier.create();
+    const instrumentId = Identifier.create();
+    return {
+        account: new InvestmentAccount(accountId, 'Brokerage', InvestmentAccountType.Brokerage, Currency.INR, 'Example Broker'),
+        account2: new InvestmentAccount(account2Id, 'Brokerage 2', InvestmentAccountType.Brokerage, Currency.INR, 'Example Broker'),
+        instrument: new InvestmentInstrument(instrumentId, 'Example Equity', InvestmentType.Equity, Currency.INR, { symbol: 'EXAMPLE', exchange: 'NSE' }),
+        accountId: accountId.toString(),
+        account2Id: account2Id.toString(),
+        instrumentId: instrumentId.toString(),
+    };
+}
+
+type Ids = ReturnType<typeof setup>;
+
+function tx(ids: Ids, type: InvestmentTransactionType, date: string, cash: number,
+    quantity?: number, unitPrice?: number, extra: object = {}): InvestmentTransaction {
+    return new InvestmentTransaction({
+        id: Identifier.create(),
+        accountId: ids.accountId,
+        instrumentId: type === InvestmentTransactionType.Deposit ? '' : ids.instrumentId,
+        type,
+        date: new Date(date),
+        recordedAt: new Date(date),
+        cashAmount: new Money(cash, Currency.INR),
+        ...(quantity === undefined ? {} : { quantity }),
+        ...(unitPrice === undefined ? {} : { unitPrice: new Money(unitPrice, Currency.INR) }),
+        ...extra,
+    });
+}
+
+function base(ids: Ids, transactions: InvestmentTransaction[], extra: object = {}): ReturnType<typeof analyzeTaxLots> {
+    return analyzeTaxLots({
+        accounts: [ids.account, ids.account2],
+        instruments: [{ id: ids.instrument.id, name: 'Example Equity', currency: Currency.INR, assetClass: 'Equity' }],
+        transactions,
+        valuations: [],
+        asOfDate: new Date('2026-12-19T00:00:00.000Z'),
+        ...extra,
+    });
+}
+
+describe('analyzeTaxLots (Mission 10 B)', () => {
+    it('FIFO partial disposal with exact paise and short-term classification', () => {
+        const ids = setup();
+        const report = base(ids, [
+            tx(ids, InvestmentTransactionType.Purchase, '2026-01-01', -1000, 10, 100),
+            tx(ids, InvestmentTransactionType.Purchase, '2026-02-01', -1200, 10, 120),
+            tx(ids, InvestmentTransactionType.Sale, '2026-06-01', 2250, 15, 150),
+        ]);
+        expect(report.disposals).toHaveLength(2);
+        expect(report.disposals[0]).toMatchObject({ quantity: 10, proceedsPaise: 150000, costBasisPaise: 100000, gainPaise: 50000, classification: 'short-term' });
+        expect(report.disposals[1]).toMatchObject({ quantity: 5, gainPaise: 15000 });
+        expect(report.summary.realizedShortTermPaise).toBe(65000);
+        expect(report.lots[1]?.remainingQuantity).toBe(5);
+        expect(report.lots[1]?.remainingCostBasisPaise).toBe(60000);
+        expect(report.ruleSet.status).toBe('assumption-requires-owner-confirmation');
+        expect(report.warnings.join(' ')).toContain('assumption requiring owner confirmation');
+    });
+
+    it('long-term boundary is rule data: >365 days, configurable', () => {
+        const ids = setup();
+        const txs = [
+            tx(ids, InvestmentTransactionType.Purchase, '2024-01-01', -1000, 10, 100),
+            tx(ids, InvestmentTransactionType.Sale, '2025-01-01', 1500, 10, 150),
+        ];
+        // 2024 is a leap year: 366 days > 365 => long-term under defaults.
+        expect(base(ids, txs).disposals[0]?.classification).toBe('long-term');
+        const custom: TaxRuleSet = {
+            ...ASSUMPTION_DEFAULT_TAX_RULE_SET, id: 'custom', version: '2',
+            status: 'owner-confirmed',
+            holdingPeriods: [{ assetClass: '*', longTermAfterDays: 730 }],
+        };
+        const report = base(ids, txs, { taxRules: custom });
+        expect(report.disposals[0]?.classification).toBe('short-term');
+        expect(report.ruleSet).toMatchObject({ id: 'custom', version: '2', status: 'owner-confirmed' });
+    });
+
+    it('split restates quantity and unit cost preserving basis and acquisition date', () => {
+        const ids = setup();
+        const report = base(ids, [
+            tx(ids, InvestmentTransactionType.Purchase, '2024-01-01', -1000, 10, 100),
+            tx(ids, InvestmentTransactionType.Sale, '2026-01-10', 700, 10, 70),
+        ], {
+            corporateActions: [{
+                instrumentId: ids.instrumentId, kind: 'split', ratio: 2,
+                date: new Date('2025-01-01'), recordedAt: new Date('2025-01-01'), eventId: 'split-1',
+            }],
+        });
+        expect(report.disposals[0]).toMatchObject({
+            quantity: 10, proceedsPaise: 70000, costBasisPaise: 50000, gainPaise: 20000,
+            classification: 'long-term', acquisitionDate: '2024-01-01T00:00:00.000Z',
+        });
+        expect(report.lots[0]?.remainingQuantity).toBe(10);
+        expect(report.lots[0]?.unitCostPaise).toBe(5000);
+        expect(report.lots[0]?.history.map((h) => h.type)).toContain('split-adjusted');
+    });
+
+    it('bonus creates zero-cost lot; dividend is income; unapplied action warns', () => {
+        const ids = setup();
+        const report = base(ids, [
+            tx(ids, InvestmentTransactionType.Purchase, '2025-01-01', -1000, 10, 100),
+        ], {
+            corporateActions: [
+                { instrumentId: ids.instrumentId, kind: 'bonus', ratio: 1, date: new Date('2025-06-01'), recordedAt: new Date('2025-06-01'), eventId: 'bonus-1' },
+                { instrumentId: ids.instrumentId, kind: 'dividend', amountPerShareMinorUnits: 500, date: new Date('2025-07-01'), recordedAt: new Date('2025-07-01'), eventId: 'div-1' },
+            ],
+            unappliedCorporateActions: [{
+                eventId: 'rights-1', evidenceId: 'ev-1', instrumentId: ids.instrumentId,
+                type: 'rights', effectiveAt: '2025-08-01', reason: 'Rights economics not modelled.',
+            }],
+            valuations: [{
+                instrumentId: ids.instrumentId, price: new Money(60, Currency.INR),
+                asOf: new Date('2026-12-01'), recordedAt: new Date('2026-12-01'),
+                sourceType: 'manual', sourceName: 'fixture',
+            }],
+        });
+        const bonus = report.lots.find((lot) => lot.unitCostPaise === 0);
+        expect(bonus?.remainingQuantity).toBe(10);
+        expect(report.summary.dividendIncomePaise).toBe(10000); // 20 shares x 500 paise
+        expect(report.warnings.join(' ')).toContain('rights-1');
+        expect(report.summary.unrealizedShortTermPaise + report.summary.unrealizedLongTermPaise)
+            .toBe(20 * 6000 - 100000);
+    });
+
+    it('transfer preserves lot identity, acquisition date and cost; no gain', () => {
+        const ids = setup();
+        const report = base(ids, [
+            tx(ids, InvestmentTransactionType.Purchase, '2024-01-01', -1000, 10, 100),
+            tx(ids, InvestmentTransactionType.Transfer, '2025-06-01', 0, 4, undefined,
+                { destinationAccountId: ids.account2Id }),
+        ]);
+        expect(report.disposals).toHaveLength(0);
+        const moved = report.lots.find((lot) => lot.accountId === ids.account2Id);
+        expect(moved).toMatchObject({
+            remainingQuantity: 4, unitCostPaise: 10000,
+            acquisitionDate: '2024-01-01T00:00:00.000Z',
+        });
+        expect(moved?.history.map((h) => h.type)).toContain('transferred-in');
+    });
+
+    it('unvalued lots are unavailable, never estimated', () => {
+        const ids = setup();
+        const report = base(ids, [
+            tx(ids, InvestmentTransactionType.Purchase, '2026-01-01', -1000, 10, 100),
+        ]);
+        expect(report.unrealized[0]?.unrealizedGainPaise).toBeNull();
+        expect(report.summary.unvaluedLotCount).toBe(1);
+        expect(report.warnings.join(' ')).toContain('never estimated');
+    });
+
+    it('fails closed: oversell, sub-paise price, missing fallback rule', () => {
+        const ids = setup();
+        expect(() => base(ids, [
+            tx(ids, InvestmentTransactionType.Purchase, '2026-01-01', -1000, 10, 100),
+            tx(ids, InvestmentTransactionType.Sale, '2026-02-01', 1650, 11, 150),
+        ])).toThrow(/exceeds open quantity/);
+        expect(() => base(ids, [
+            tx(ids, InvestmentTransactionType.Purchase, '2026-01-01', -1000.05, 10, 100.005),
+        ])).toThrow(/whole number of paise/);
+        expect(() => base(ids, [], {
+            taxRules: { ...ASSUMPTION_DEFAULT_TAX_RULE_SET, holdingPeriods: [{ assetClass: 'Equity', longTermAfterDays: 365 }] },
+        })).toThrow(/fallback/);
+    });
+
+    it('consistency: realised gain and open basis match canonical FIFO engine', () => {
+        const ids = setup();
+        const transactions = [
+            tx(ids, InvestmentTransactionType.Purchase, '2024-01-01', -1000, 10, 100),
+            tx(ids, InvestmentTransactionType.Purchase, '2024-06-01', -1440, 12, 120),
+            tx(ids, InvestmentTransactionType.Sale, '2026-01-10', 2250, 15, 150),
+        ];
+        const actions = [{
+            instrumentId: ids.instrumentId, kind: 'split' as const, ratio: 2,
+            date: new Date('2025-01-01'), recordedAt: new Date('2025-01-01'), eventId: 'split-1',
+        }];
+        // Note: sale after split sells 15 of 44 restated shares.
+        const report = base(ids, transactions, { corporateActions: actions });
+        const positions = analyzeInvestmentLedger({
+            accounts: [ids.account, ids.account2],
+            instruments: [ids.instrument],
+            transactions,
+            valuations: [],
+            asOfDate: new Date('2026-12-19T00:00:00.000Z'),
+            corporateActions: actions,
+        });
+        const realized = report.summary.realizedShortTermPaise + report.summary.realizedLongTermPaise;
+        expect(realized).toBe(Math.round((positions[0]?.realizedGain.amount ?? 0) * 100));
+        const openBasis = report.lots.reduce((sum, lot) => sum + lot.remainingCostBasisPaise, 0);
+        expect(openBasis).toBe(Math.round((positions[0]?.costBasis.amount ?? 0) * 100));
+    });
+});
