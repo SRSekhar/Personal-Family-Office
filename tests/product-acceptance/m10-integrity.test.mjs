@@ -38,7 +38,7 @@ const REQUIRED_V16 = [
 /** Optional v16 collections: absent in older backups, preserved on restore. */
 const OPTIONAL_V16 = [
     'investmentLedgerImportSessions', 'ledgerReconciliationRuns',
-    'accountConnections', 'accountSyncHistory', 'dashboardImportHistory',
+    'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'ledgerFindingEvidence',
 ];
 
 function minimalV16Payload() {
@@ -48,10 +48,10 @@ function minimalV16Payload() {
 }
 
 describe('backup/restore collection coverage (tripwires)', () => {
-    it('pins 33 required + 5 optional v16 collections', () => {
+    it('pins 33 required + 6 optional v16 collections', () => {
         expect(REQUIRED_V16).toHaveLength(33);
-        expect(OPTIONAL_V16).toHaveLength(5);
-        expect(new Set([...REQUIRED_V16, ...OPTIONAL_V16]).size).toBe(38);
+        expect(OPTIONAL_V16).toHaveLength(6);
+        expect(new Set([...REQUIRED_V16, ...OPTIONAL_V16]).size).toBe(39);
     });
 
     it('accepts a minimal complete v16 payload and preserves optional absence', () => {

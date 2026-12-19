@@ -98,6 +98,7 @@ const LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE = 'pfo-os.ledger-reconcil
 const INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY = 'pfo-os.investment-ledger-import-outcomes.v1';
 const INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY = 'pfo-os.investment-ledger-import-sessions.v1';
 const LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE = 'pfo-os.ledger-reconciliation-runs.v1';
+const LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE = 'pfo-os.ledger-finding-evidence.v1';
 // Mission 9 sequence 8: account connections, sync history and the
 // dashboard import history joined the workspace backup as optional
 // v16 collections instead of being silently omitted from it.
@@ -1317,6 +1318,7 @@ async function hydrateLedgerCollectionsFromDatabase() {
             importOutcomes: localStorage.getItem(INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY) === null,
             importSessions: localStorage.getItem(INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY) === null,
             reconciliationRuns: localStorage.getItem(LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE) === null,
+            findingEvidence: localStorage.getItem(LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE) === null,
         };
     } catch { return; }
     if (!Object.values(absent).some(Boolean)) return;
@@ -1336,7 +1338,7 @@ async function hydrateLedgerCollectionsFromDatabase() {
         if (absent.pendingReview) hydrate('pending review', (value) => persistLedgerPendingReviewQueue({ ledgerPendingReviewQueue: value }), result.pendingReviewItems ?? []);
         if (absent.reconciliationHistory) hydrate('reconciliation history', (value) => persistLedgerReconciliationHistory({ ledgerReconciliationHistory: value }), result.reconciliationEntries ?? []);
         if (absent.corporateActions) hydrate('corporate-action evidence', (value) => persistInvestmentCorporateActions({ investmentCorporateActions: value }), result.investmentCorporateActions ?? []);
-        if (absent.correctionProposals || absent.reconciliationFindings || absent.importOutcomes || absent.importSessions || absent.reconciliationRuns) {
+        if (absent.correctionProposals || absent.reconciliationFindings || absent.importOutcomes || absent.importSessions || absent.reconciliationRuns || absent.findingEvidence) {
             hydrate('ledger workspace collections', (value) => persistLedgerWorkspaceCollections(localStorage, value), {
                 ...readLedgerWorkspaceCollections(localStorage),
                 ...(absent.correctionProposals ? { ledgerCorrectionProposals: result.ledgerCorrectionProposals ?? [] } : {}),
@@ -1344,6 +1346,7 @@ async function hydrateLedgerCollectionsFromDatabase() {
                 ...(absent.importOutcomes ? { investmentLedgerImportOutcomes: result.investmentLedgerImportOutcomes ?? [] } : {}),
                 ...(absent.importSessions ? { investmentLedgerImportSessions: result.investmentLedgerImportSessions ?? [] } : {}),
                 ...(absent.reconciliationRuns ? { ledgerReconciliationRuns: result.ledgerReconciliationRuns ?? [] } : {}),
+                ...(absent.findingEvidence && result.ledgerFindingEvidence !== undefined ? { ledgerFindingEvidence: result.ledgerFindingEvidence } : {}),
             });
         }
     } catch (error) {
@@ -2707,7 +2710,7 @@ function updateDatabaseAutoSaveButton() {
 
 // Unreadable browser values count as existing data: recovery must never assume they are disposable.
 function hasBrowserWorkspaceData() {
-    const keys = [STORAGE_KEY, GOALS_STORAGE_KEY, 'pfo-os.cash-flow.v1', 'pfo-os.cash-flow-budgets.v1', HISTORICAL_STORAGE_KEY, ...Object.values(INVESTMENT_STORAGE_KEYS), ...Object.values(INVESTMENT_CASH_STORAGE_KEYS), INVESTMENT_ALLOCATION_STORAGE_KEY, INVESTMENT_CONCENTRATION_STORAGE_KEY, INVESTMENT_EXPOSURE_STORAGE_KEY, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, FAMILY_REGISTRY_STORAGE_KEY, LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, LEDGER_PENDING_REVIEW_STORAGE_KEY, LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY, ACCOUNT_LINKS_STORAGE_KEY, LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE, LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE, INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY, INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY, LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE, ACCOUNT_CONNECTIONS_STORAGE_NAMESPACE, ACCOUNT_SYNC_HISTORY_STORAGE_NAMESPACE, IMPORT_HISTORY_KEY];
+    const keys = [STORAGE_KEY, GOALS_STORAGE_KEY, 'pfo-os.cash-flow.v1', 'pfo-os.cash-flow-budgets.v1', HISTORICAL_STORAGE_KEY, ...Object.values(INVESTMENT_STORAGE_KEYS), ...Object.values(INVESTMENT_CASH_STORAGE_KEYS), INVESTMENT_ALLOCATION_STORAGE_KEY, INVESTMENT_CONCENTRATION_STORAGE_KEY, INVESTMENT_EXPOSURE_STORAGE_KEY, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, FAMILY_REGISTRY_STORAGE_KEY, LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, LEDGER_PENDING_REVIEW_STORAGE_KEY, LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY, ACCOUNT_LINKS_STORAGE_KEY, LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE, LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE, INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY, INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY, LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE, LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE, ACCOUNT_CONNECTIONS_STORAGE_NAMESPACE, ACCOUNT_SYNC_HISTORY_STORAGE_NAMESPACE, IMPORT_HISTORY_KEY];
     try {
         return keys.some((key) => {
             const raw = localStorage.getItem(key);
@@ -3057,7 +3060,7 @@ function buildServerRestorePayload(backup, validatedRecords, parsed) {
         ledgerReconciliationFindings: backup.ledgerReconciliationFindings,
         investmentLedgerImportOutcomes: backup.investmentLedgerImportOutcomes,
     };
-    for (const key of ['investmentLedgerImportSessions', 'ledgerReconciliationRuns', 'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'excludedCollections']) {
+    for (const key of ['investmentLedgerImportSessions', 'ledgerReconciliationRuns', 'ledgerFindingEvidence', 'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'excludedCollections']) {
         if (backup[key] !== undefined) payload[key] = backup[key];
     }
     return payload;
@@ -3317,6 +3320,12 @@ function importData(file, options = {}) {
                 if (!Array.isArray(existingRuns)) throw new Error('This older backup does not include ledger reconciliation runs, and the existing runs could not be validated. The runs were preserved and no data was imported.');
                 ledgerCollectionsStorageHealthy = true;
             }
+            if (!backup.includesLedgerFindingEvidence) {
+                const existingRaw = localStorage.getItem(LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE);
+                const existingEvidence = existingRaw === null ? [] : JSON.parse(existingRaw);
+                if (!Array.isArray(existingEvidence)) throw new Error('This older backup does not include ledger finding evidence, and the existing evidence could not be validated. The evidence was preserved and no data was imported.');
+                ledgerCollectionsStorageHealthy = true;
+            }
             const validatedRecords = backup.records.map((item) => ({
                 ...item,
                 id: options.preserveRecordIds && typeof item.id === 'string' && item.id.trim()
@@ -3357,6 +3366,8 @@ function importData(file, options = {}) {
             else previewLines.push('Investment ledger import sessions: not included in this backup; existing sessions are preserved.');
             if (preview.includesLedgerReconciliationRuns) previewLines.push('Ledger reconciliation runs: ' + preview.ledgerReconciliationRunCount);
             else previewLines.push('Ledger reconciliation runs: not included in this backup; existing runs are preserved.');
+            if (preview.includesLedgerFindingEvidence) previewLines.push('Ledger finding evidence attachments: ' + preview.ledgerFindingEvidenceCount);
+            else previewLines.push('Ledger finding evidence: not included in this backup; existing evidence is preserved.');
             if (preview.includesAccountConnections) previewLines.push('Account connections: ' + preview.accountConnectionCount + ' (configuration only; no credential material)');
             else previewLines.push('Account connections: not included in this backup; existing connections are preserved.');
             if (preview.includesAccountSyncHistory) previewLines.push('Account sync history runs: ' + preview.accountSyncRunCount);
@@ -3462,6 +3473,7 @@ function importData(file, options = {}) {
                     ...(backup.includesInvestmentLedgerImportOutcomes ? [INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY] : []),
                     ...(backup.includesInvestmentLedgerImportSessions ? [INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY] : []),
                     ...(backup.includesLedgerReconciliationRuns ? [LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE] : []),
+                    ...(backup.includesLedgerFindingEvidence ? [LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE] : []),
                     ...(backup.includesAccountConnections ? [ACCOUNT_CONNECTIONS_STORAGE_NAMESPACE] : []),
                     ...(backup.includesAccountSyncHistory ? [ACCOUNT_SYNC_HISTORY_STORAGE_NAMESPACE] : []),
                     ...(backup.includesDashboardImportHistory ? [IMPORT_HISTORY_KEY] : [])];

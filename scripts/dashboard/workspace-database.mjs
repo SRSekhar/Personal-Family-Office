@@ -87,6 +87,9 @@ function validateWorkspacePayload(payload) {
             ...(validated.ledgerReconciliationRuns === undefined
                 ? {}
                 : { ledgerReconciliationRuns: validated.ledgerReconciliationRuns }),
+            ...(validated.ledgerFindingEvidence === undefined
+                ? {}
+                : { ledgerFindingEvidence: validated.ledgerFindingEvidence }),
             // Optional v16 collections (Mission 9 sequence 8): account
             // connections, sync history and dashboard import history.
             // Absence is preserved; presence is validated per record.
@@ -821,7 +824,7 @@ export const WORKSPACE_COLLECTION_KEYS = ['records', 'goals', 'cashFlowEntries',
 
 /** Optional v16 collections: absent in older backups, preserved on restore. */
 export const WORKSPACE_OPTIONAL_COLLECTION_KEYS = ['investmentLedgerImportSessions', 'ledgerReconciliationRuns',
-    'accountConnections', 'accountSyncHistory', 'dashboardImportHistory'];
+    'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'ledgerFindingEvidence'];
 
 /** Per-collection record counts; null when a collection is absent. */
 export function workspaceCollectionCounts(payload) {
@@ -1281,6 +1284,9 @@ export class WorkspaceDatabase {
                     ...(payload.ledgerReconciliationRuns === undefined
                         ? {}
                         : { ledgerReconciliationRuns: payload.ledgerReconciliationRuns.length }),
+                    ...(payload.ledgerFindingEvidence === undefined
+                        ? {}
+                        : { ledgerFindingEvidence: payload.ledgerFindingEvidence.length }),
                     ...(payload.accountConnections === undefined
                         ? {}
                         : { accountConnections: payload.accountConnections.connections.length }),

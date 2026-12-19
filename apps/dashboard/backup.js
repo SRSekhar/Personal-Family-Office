@@ -62,7 +62,7 @@ const BACKUP_VERSION_KEYS = {
     // preserves the existing values instead of wiping them.
     16: ['investmentCorporateActions', 'accountLinks', 'ledgerCorrectionProposals', 'ledgerReconciliationFindings',
         'investmentLedgerImportOutcomes', 'investmentLedgerImportSessions', 'ledgerReconciliationRuns',
-        'accountConnections', 'accountSyncHistory', 'dashboardImportHistory']
+        'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'ledgerFindingEvidence']
 };
 
 function knownBackupKeys(schemaVersion) {
@@ -254,6 +254,7 @@ export function validateBackupPayload(payload, expectedCurrency) {
         // older backup preserves existing sessions instead of wiping them.
         ...(v16Collections && v16Collections.investmentLedgerImportSessions !== undefined ? { includesInvestmentLedgerImportSessions: true } : {}),
         ...(v16Collections && v16Collections.ledgerReconciliationRuns !== undefined ? { includesLedgerReconciliationRuns: true } : {}),
+        ...(v16Collections && v16Collections.ledgerFindingEvidence !== undefined ? { includesLedgerFindingEvidence: true } : {}),
         ...(accountConnections !== undefined ? { includesAccountConnections: true } : {}),
         ...(accountSyncHistory !== undefined ? { includesAccountSyncHistory: true } : {}),
         ...(dashboardImportHistory !== undefined ? { includesDashboardImportHistory: true } : {})
@@ -337,6 +338,9 @@ export function summarizeValidatedBackup(backup) {
         } : {}),
         ...(backup.includesLedgerReconciliationRuns === true ? { includesLedgerReconciliationRuns: true,
             ledgerReconciliationRunCount: backup.ledgerReconciliationRuns.length
+        } : {}),
+        ...(backup.includesLedgerFindingEvidence === true ? { includesLedgerFindingEvidence: true,
+            ledgerFindingEvidenceCount: backup.ledgerFindingEvidence.length
         } : {}),
         ...(backup.includesAccountConnections === true ? { includesAccountConnections: true,
             accountConnectionCount: backup.accountConnections.connections.length
