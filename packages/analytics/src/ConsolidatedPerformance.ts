@@ -1,0 +1,556 @@
+import { analyzeInvestmentPerformanceMath } from '@pfo/calculators';
+import { InvestmentTransactionType } from '@pfo/models';
+
+import {
+    analyzeInvestmentLedger,
+    type InvestmentLedgerAnalysisInput,
+    type InvestmentLedgerPosition,
+} from './InvestmentLedgerAnalysis.js';
+
+/**
+ * Mission 10, workstream A: consolidated portfolio performance.
+ *
+ * One engine over the canonical ledger projection
+ * (`analyzeInvestmentLedger`) and the canonical XIRR math
+ * (`analyzeInvestmentPerformanceMath`). This module adds only the
+ * consolidation layer the product was missing: external cash-flow
+ * derivation with a disclosed basis, invested/current/realized/
+ * unrealized totals in integer paise, account / asset-class /
+ * instrument breakdowns, valuation-quality labels, time-weighted
+ * return from caller-supplied historical snapshots, reproducible
+ * as-of snapshots, and explicit unavailable states. A figure that
+ * cannot be computed from the supplied records is `null` with a
+ * reason — never estimated, never defaulted, never partial-as-total.
+ */
+
+export type ValuationQuality = 'actual' | 'estimated' | 'stale' | 'unavailable';
+
+export type CashFlowBasis = 'account-funding' | 'transaction';
+
+export interface HistoricalValuationSnapshot {
+    /** Valuation instant. */
+    readonly date: Date;
+    /** Total portfolio value (holdings + cash) in integer paise. */
+    readonly valuePaise: number;
+    /**
+     * Net external flow (contributions positive, withdrawals
+     * negative) that occurred AFTER the previous snapshot and on or
+     * before this one, in integer paise. Required for TWR: without
+     * it a value change cannot be separated from money moved in.
+     */
+    readonly netExternalFlowPaise: number;
+}
+
+export interface ConsolidatedPerformanceInput extends InvestmentLedgerAnalysisInput {
+    /**
+     * Caller-supplied asset class per instrument id (for example the
+     * instrument's InvestmentType). Instruments absent from the map
+     * are reported under `unclassified` — a class is never guessed.
+     */
+    readonly assetClassByInstrumentId?: Readonly<Record<string, string>>;
+    /**
+     * A valuation older than this many days before `asOfDate` is
+     * labelled `stale`. Defaults to 30; the value used is echoed in
+     * the result so the label is auditable.
+     */
+    readonly staleAfterDays?: number;
+    /** Historical snapshots for time-weighted return. */
+    readonly historicalSnapshots?: readonly HistoricalValuationSnapshot[];
+    /**
+     * Extra as-of dates at which to reproduce the consolidated
+     * snapshot (same engine, bitemporal cutoff = that date). Dates
+     * after `asOfDate` are refused.
+     */
+    readonly snapshotDates?: readonly Date[];
+}
+
+export interface PerformanceBreakdownRow {
+    readonly key: string;
+    readonly label: string;
+    readonly positionCount: number;
+    readonly openPositionCount: number;
+    readonly unvaluedOpenPositionCount: number;
+    readonly costBasisPaise: number;
+    /** Market value of valued open positions; see `currentValuePaise`. */
+    readonly valuedCurrentValuePaise: number;
+    /** Total current value, or null when any open position is unvalued. */
+    readonly currentValuePaise: number | null;
+    readonly realizedGainPaise: number;
+    /** Null when any open position is unvalued. */
+    readonly unrealizedGainPaise: number | null;
+    readonly dividendIncomePaise: number;
+    readonly interestIncomePaise: number;
+    readonly feesPaise: number;
+    readonly taxesPaise: number;
+    readonly valuationQuality: ValuationQuality;
+}
+
+export interface ExternalCashFlow {
+    readonly date: string;
+    /** Investor perspective: negative contribution, positive receipt. */
+    readonly amountPaise: number;
+    readonly kind: 'contribution' | 'receipt' | 'terminal-valuation';
+}
+
+export interface ReturnFigure {
+    /** Decimal fraction (0.1 = 10%), or null when unavailable. */
+    readonly value: number | null;
+    readonly unavailableReason: string | null;
+}
+
+export interface ConsolidatedSnapshot {
+    readonly asOfDate: string;
+    readonly costBasisPaise: number;
+    readonly currentValuePaise: number | null;
+    readonly valuedCurrentValuePaise: number;
+    readonly unvaluedOpenPositionCount: number;
+    readonly realizedGainPaise: number;
+    readonly unrealizedGainPaise: number | null;
+    readonly valuationQuality: ValuationQuality;
+}
+
+export interface ConsolidatedPerformance {
+    readonly asOfDate: string;
+    readonly currency: string;
+    readonly cashFlowBasis: CashFlowBasis;
+    readonly staleAfterDays: number;
+    /** Gross external contributions (positive paise). */
+    readonly investedPaise: number;
+    /** Gross external receipts excluding terminal valuation. */
+    readonly withdrawnPaise: number;
+    /** invested - withdrawn; may be negative after large withdrawals. */
+    readonly netInvestedPaise: number;
+    readonly costBasisPaise: number;
+    readonly currentValuePaise: number | null;
+    readonly valuedCurrentValuePaise: number;
+    readonly unvaluedOpenPositionCount: number;
+    /** Ledger cash balance (funding basis only; null otherwise). */
+    readonly cashBalancePaise: number | null;
+    readonly realizedGainPaise: number;
+    readonly unrealizedGainPaise: number | null;
+    readonly dividendIncomePaise: number;
+    readonly interestIncomePaise: number;
+    readonly feesPaise: number;
+    readonly taxesPaise: number;
+    /** (receipts + terminal - contributions) / contributions. */
+    readonly absoluteReturn: ReturnFigure;
+    /** Money-weighted annualised return (XIRR). */
+    readonly xirr: ReturnFigure;
+    /** Time-weighted return over the supplied historical snapshots. */
+    readonly timeWeightedReturn: ReturnFigure;
+    readonly valuationQuality: ValuationQuality;
+    readonly externalCashFlows: readonly ExternalCashFlow[];
+    /** Descriptive contribution cadence; no SIP is inferred. */
+    readonly contributionCadence: {
+        readonly contributionCount: number;
+        readonly distinctContributionMonths: number;
+        readonly averageMonthlyContributionPaise: number | null;
+    };
+    readonly byAccount: readonly PerformanceBreakdownRow[];
+    readonly byAssetClass: readonly PerformanceBreakdownRow[];
+    readonly byInstrument: readonly PerformanceBreakdownRow[];
+    readonly snapshots: readonly ConsolidatedSnapshot[];
+    readonly assumptionsAndLimitations: readonly string[];
+}
+
+const PAISE_TOLERANCE = 1e-6;
+const DAY_MS = 86_400_000;
+const QUALITY_RANK: Record<ValuationQuality, number> = {
+    actual: 0,
+    estimated: 1,
+    stale: 2,
+    unavailable: 3,
+};
+
+function toPaise(rupees: number, what: string): number {
+    const paise = rupees * 100;
+    const rounded = Math.round(paise);
+    if (!Number.isFinite(paise) || Math.abs(paise - rounded) > PAISE_TOLERANCE) {
+        throw new RangeError(
+            `${what} is not a whole number of paise; consolidated performance refuses to round it.`,
+        );
+    }
+    if (!Number.isSafeInteger(rounded)) {
+        throw new RangeError(`${what} exceeds the supported integer-paise range.`);
+    }
+    return rounded;
+}
+
+function positionQuality(
+    position: InvestmentLedgerPosition,
+    asOfMs: number,
+    staleAfterDays: number,
+): ValuationQuality {
+    if (position.quantity <= 0) {
+        return 'actual';
+    }
+    if (position.marketValue === null || position.valuationAsOf === null) {
+        return 'unavailable';
+    }
+    const ageDays = (asOfMs - Date.parse(position.valuationAsOf)) / DAY_MS;
+    if (ageDays > staleAfterDays) {
+        return 'stale';
+    }
+    return position.valuationSourceType === 'provider' ? 'actual' : 'estimated';
+}
+
+function worstQuality(qualities: readonly ValuationQuality[]): ValuationQuality {
+    let worst: ValuationQuality = 'actual';
+    for (const quality of qualities) {
+        if (QUALITY_RANK[quality] > QUALITY_RANK[worst]) {
+            worst = quality;
+        }
+    }
+    return worst;
+}
+
+function breakdown(
+    positions: readonly InvestmentLedgerPosition[],
+    keyOf: (position: InvestmentLedgerPosition) => { key: string; label: string },
+    asOfMs: number,
+    staleAfterDays: number,
+): PerformanceBreakdownRow[] {
+    const rows = new Map<string, {
+        label: string;
+        positions: InvestmentLedgerPosition[];
+    }>();
+    for (const position of positions) {
+        const { key, label } = keyOf(position);
+        const row = rows.get(key) ?? { label, positions: [] };
+        row.positions.push(position);
+        rows.set(key, row);
+    }
+    return [...rows.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, { label, positions: group }]) => {
+            const open = group.filter((p) => p.quantity > 0);
+            const unvalued = open.filter((p) => p.marketValue === null);
+            const valuedCurrentValuePaise = open.reduce(
+                (sum, p) => sum + (p.marketValue === null ? 0 : toPaise(p.marketValue.amount, 'Market value')),
+                0,
+            );
+            const costBasisPaise = group.reduce(
+                (sum, p) => sum + toPaise(p.costBasis.amount, 'Cost basis'),
+                0,
+            );
+            const openCostBasisPaise = open.reduce(
+                (sum, p) => sum + toPaise(p.costBasis.amount, 'Cost basis'),
+                0,
+            );
+            return {
+                key,
+                label,
+                positionCount: group.length,
+                openPositionCount: open.length,
+                unvaluedOpenPositionCount: unvalued.length,
+                costBasisPaise,
+                valuedCurrentValuePaise,
+                currentValuePaise: unvalued.length === 0 ? valuedCurrentValuePaise : null,
+                realizedGainPaise: group.reduce(
+                    (sum, p) => sum + toPaise(p.realizedGain.amount, 'Realized gain'),
+                    0,
+                ),
+                unrealizedGainPaise:
+                    unvalued.length === 0 ? valuedCurrentValuePaise - openCostBasisPaise : null,
+                dividendIncomePaise: group.reduce(
+                    (sum, p) => sum + toPaise(p.dividendIncome.amount, 'Dividend income'),
+                    0,
+                ),
+                interestIncomePaise: group.reduce(
+                    (sum, p) => sum + toPaise(p.interestIncome.amount, 'Interest income'),
+                    0,
+                ),
+                feesPaise: group.reduce((sum, p) => sum + toPaise(p.fees.amount, 'Fees'), 0),
+                taxesPaise: group.reduce((sum, p) => sum + toPaise(p.taxes.amount, 'Taxes'), 0),
+                valuationQuality: worstQuality(
+                    open.map((p) => positionQuality(p, asOfMs, staleAfterDays)),
+                ),
+            };
+        });
+}
+
+function snapshotOf(
+    positions: readonly InvestmentLedgerPosition[],
+    asOf: Date,
+    staleAfterDays: number,
+): ConsolidatedSnapshot {
+    const open = positions.filter((p) => p.quantity > 0);
+    const unvalued = open.filter((p) => p.marketValue === null);
+    const valuedCurrentValuePaise = open.reduce(
+        (sum, p) => sum + (p.marketValue === null ? 0 : toPaise(p.marketValue.amount, 'Market value')),
+        0,
+    );
+    const openCostBasisPaise = open.reduce(
+        (sum, p) => sum + toPaise(p.costBasis.amount, 'Cost basis'),
+        0,
+    );
+    return {
+        asOfDate: asOf.toISOString(),
+        costBasisPaise: positions.reduce(
+            (sum, p) => sum + toPaise(p.costBasis.amount, 'Cost basis'),
+            0,
+        ),
+        currentValuePaise: unvalued.length === 0 ? valuedCurrentValuePaise : null,
+        valuedCurrentValuePaise,
+        unvaluedOpenPositionCount: unvalued.length,
+        realizedGainPaise: positions.reduce(
+            (sum, p) => sum + toPaise(p.realizedGain.amount, 'Realized gain'),
+            0,
+        ),
+        unrealizedGainPaise:
+            unvalued.length === 0 ? valuedCurrentValuePaise - openCostBasisPaise : null,
+        valuationQuality: worstQuality(
+            open.map((p) => positionQuality(p, asOf.getTime(), staleAfterDays)),
+        ),
+    };
+}
+
+export function analyzeConsolidatedPerformance(
+    input: ConsolidatedPerformanceInput,
+): ConsolidatedPerformance {
+    const staleAfterDays = input.staleAfterDays ?? 30;
+    if (!Number.isFinite(staleAfterDays) || staleAfterDays < 0) {
+        throw new RangeError('staleAfterDays must be a non-negative finite number.');
+    }
+    const positions = analyzeInvestmentLedger(input);
+    const asOfMs = input.asOfDate.getTime();
+    const recordedAtCutoff = input.recordedAtCutoff ?? input.asOfDate;
+
+    const currencies = new Set(positions.map((p) => p.currency));
+    if (currencies.size > 1) {
+        throw new RangeError(
+            'Consolidated performance requires a single currency; FX conversion is not performed.',
+        );
+    }
+    const currency = positions[0]?.currency ?? input.accounts[0]?.currency ?? 'INR';
+
+    // External cash flows, with the basis disclosed. When the ledger
+    // records account funding (Deposit/Withdrawal), those are the
+    // only external flows and purchases/sales are internal. Without
+    // funding records, purchases are contributions and sale/dividend/
+    // interest receipts (net of fees/taxes) are receipts. Mixing the
+    // two bases would double-count, so exactly one is used.
+    const visible = input.transactions.filter(
+        (t) => t.date.getTime() <= asOfMs && t.recordedAt.getTime() <= recordedAtCutoff.getTime(),
+    );
+    const hasFunding = visible.some(
+        (t) =>
+            t.type === InvestmentTransactionType.Deposit ||
+            t.type === InvestmentTransactionType.Withdrawal,
+    );
+    const cashFlowBasis: CashFlowBasis = hasFunding ? 'account-funding' : 'transaction';
+
+    const flows: ExternalCashFlow[] = [];
+    let cashBalancePaise: number | null = null;
+    if (hasFunding) {
+        cashBalancePaise = 0;
+        for (const t of visible) {
+            const paise = toPaise(t.cashAmount.amount, 'Transaction cash amount');
+            cashBalancePaise += paise;
+            if (t.type === InvestmentTransactionType.Deposit) {
+                flows.push({ date: t.date.toISOString(), amountPaise: -Math.abs(paise), kind: 'contribution' });
+            } else if (t.type === InvestmentTransactionType.Withdrawal) {
+                flows.push({ date: t.date.toISOString(), amountPaise: Math.abs(paise), kind: 'receipt' });
+            }
+        }
+    } else {
+        for (const t of visible) {
+            const paise = toPaise(t.cashAmount.amount, 'Transaction cash amount');
+            if (t.type === InvestmentTransactionType.Transfer || paise === 0) {
+                continue;
+            }
+            // Ledger sign convention: purchases/fees/taxes negative,
+            // sales/dividends/interest positive. Investor perspective
+            // is the same sign: money out negative, money back positive.
+            flows.push({
+                date: t.date.toISOString(),
+                amountPaise: paise,
+                kind: paise < 0 ? 'contribution' : 'receipt',
+            });
+        }
+    }
+    flows.sort((a, b) => a.date.localeCompare(b.date));
+
+    const totals = snapshotOf(positions, input.asOfDate, staleAfterDays);
+    const investedPaise = flows
+        .filter((f) => f.kind === 'contribution')
+        .reduce((sum, f) => sum + Math.abs(f.amountPaise), 0);
+    const withdrawnPaise = flows
+        .filter((f) => f.kind === 'receipt')
+        .reduce((sum, f) => sum + f.amountPaise, 0);
+
+    const terminalPaise =
+        totals.currentValuePaise === null
+            ? null
+            : totals.currentValuePaise + (cashBalancePaise ?? 0);
+
+    let absoluteReturn: ReturnFigure;
+    let xirr: ReturnFigure;
+    if (terminalPaise === null) {
+        const reason =
+            'Current value is unavailable because at least one open position has no valuation on or before the as-of date; no return is formed from a partial total.';
+        absoluteReturn = { value: null, unavailableReason: reason };
+        xirr = { value: null, unavailableReason: reason };
+    } else if (investedPaise === 0) {
+        const reason = 'No external contributions are recorded, so no return denominator exists.';
+        absoluteReturn = { value: null, unavailableReason: reason };
+        xirr = { value: null, unavailableReason: reason };
+    } else {
+        absoluteReturn = {
+            value: (withdrawnPaise + terminalPaise - investedPaise) / investedPaise,
+            unavailableReason: null,
+        };
+        const xirrFlows = [
+            ...flows.map((f) => ({ amount: f.amountPaise / 100, date: new Date(f.date) })),
+            ...(terminalPaise === 0
+                ? []
+                : [{ amount: terminalPaise / 100, date: input.asOfDate }]),
+        ];
+        try {
+            const result = analyzeInvestmentPerformanceMath({ cashFlows: xirrFlows });
+            xirr = { value: result.annualizedMoneyWeightedReturn, unavailableReason: null };
+        } catch (error) {
+            xirr = {
+                value: null,
+                unavailableReason: `XIRR is unavailable for this cash-flow stream: ${error instanceof Error ? error.message : 'unsupported stream'}`,
+            };
+        }
+    }
+    if (terminalPaise !== null && terminalPaise !== 0) {
+        flows.push({
+            date: input.asOfDate.toISOString(),
+            amountPaise: terminalPaise,
+            kind: 'terminal-valuation',
+        });
+    }
+
+    // Time-weighted return: chain sub-period returns between
+    // snapshots, removing each period's net external flow from the
+    // ending value (flow assumed at period end — disclosed).
+    let timeWeightedReturn: ReturnFigure;
+    const history = [...(input.historicalSnapshots ?? [])].sort(
+        (a, b) => a.date.getTime() - b.date.getTime(),
+    );
+    if (history.length < 2) {
+        timeWeightedReturn = {
+            value: null,
+            unavailableReason:
+                'Time-weighted return needs at least two historical valuation snapshots with their net external flows; none are invented.',
+        };
+    } else {
+        let chained = 1;
+        let failure: string | null = null;
+        for (let i = 1; i < history.length; i += 1) {
+            const prev = history[i - 1] as HistoricalValuationSnapshot;
+            const curr = history[i] as HistoricalValuationSnapshot;
+            if (
+                !Number.isSafeInteger(prev.valuePaise) ||
+                !Number.isSafeInteger(curr.valuePaise) ||
+                !Number.isSafeInteger(curr.netExternalFlowPaise)
+            ) {
+                throw new RangeError('Historical snapshots must carry integer paise values.');
+            }
+            if (prev.valuePaise <= 0) {
+                failure = 'A historical snapshot has a non-positive value, so no sub-period return can be formed from it.';
+                break;
+            }
+            chained *= (curr.valuePaise - curr.netExternalFlowPaise) / prev.valuePaise;
+        }
+        timeWeightedReturn =
+            failure === null
+                ? { value: chained - 1, unavailableReason: null }
+                : { value: null, unavailableReason: failure };
+    }
+
+    const contributionMonths = new Set(
+        flows.filter((f) => f.kind === 'contribution').map((f) => f.date.slice(0, 7)),
+    );
+    const contributionCount = flows.filter((f) => f.kind === 'contribution').length;
+
+    const snapshots = [...(input.snapshotDates ?? [])]
+        .sort((a, b) => a.getTime() - b.getTime())
+        .map((date) => {
+            if (!(date instanceof Date) || !Number.isFinite(date.getTime())) {
+                throw new RangeError('Snapshot dates must be valid dates.');
+            }
+            if (date.getTime() > asOfMs) {
+                throw new RangeError('Snapshot dates must not be after the as-of date.');
+            }
+            return snapshotOf(
+                analyzeInvestmentLedger({ ...input, asOfDate: date, recordedAtCutoff: date }),
+                date,
+                staleAfterDays,
+            );
+        });
+
+    const assetClass = input.assetClassByInstrumentId ?? {};
+    return {
+        asOfDate: input.asOfDate.toISOString(),
+        currency,
+        cashFlowBasis,
+        staleAfterDays,
+        investedPaise,
+        withdrawnPaise,
+        netInvestedPaise: investedPaise - withdrawnPaise,
+        costBasisPaise: totals.costBasisPaise,
+        currentValuePaise: totals.currentValuePaise,
+        valuedCurrentValuePaise: totals.valuedCurrentValuePaise,
+        unvaluedOpenPositionCount: totals.unvaluedOpenPositionCount,
+        cashBalancePaise,
+        realizedGainPaise: totals.realizedGainPaise,
+        unrealizedGainPaise: totals.unrealizedGainPaise,
+        dividendIncomePaise: positions.reduce(
+            (sum, p) => sum + toPaise(p.dividendIncome.amount, 'Dividend income'),
+            0,
+        ),
+        interestIncomePaise: positions.reduce(
+            (sum, p) => sum + toPaise(p.interestIncome.amount, 'Interest income'),
+            0,
+        ),
+        feesPaise: positions.reduce((sum, p) => sum + toPaise(p.fees.amount, 'Fees'), 0),
+        taxesPaise: positions.reduce((sum, p) => sum + toPaise(p.taxes.amount, 'Taxes'), 0),
+        absoluteReturn,
+        xirr,
+        timeWeightedReturn,
+        valuationQuality: totals.valuationQuality,
+        externalCashFlows: Object.freeze(flows),
+        contributionCadence: {
+            contributionCount,
+            distinctContributionMonths: contributionMonths.size,
+            averageMonthlyContributionPaise:
+                contributionMonths.size === 0
+                    ? null
+                    : Math.round(investedPaise / contributionMonths.size),
+        },
+        byAccount: breakdown(
+            positions,
+            (p) => ({ key: p.accountId, label: p.accountId }),
+            asOfMs,
+            staleAfterDays,
+        ),
+        byAssetClass: breakdown(
+            positions,
+            (p) => {
+                const label = assetClass[p.instrumentId] ?? 'unclassified';
+                return { key: label, label };
+            },
+            asOfMs,
+            staleAfterDays,
+        ),
+        byInstrument: breakdown(
+            positions,
+            (p) => ({ key: p.instrumentId, label: p.instrumentName }),
+            asOfMs,
+            staleAfterDays,
+        ),
+        snapshots,
+        assumptionsAndLimitations: Object.freeze([
+            cashFlowBasis === 'account-funding'
+                ? 'External cash flows are account Deposits/Withdrawals; purchases and sales inside the account are internal movements. Terminal value is holdings market value plus ledger cash.'
+                : 'No Deposit/Withdrawal funding records exist, so purchases/fees/taxes are treated as contributions and sales/dividends/interest as receipts. Record funding events for account-level XIRR.',
+            `Valuation quality: provider valuations within ${String(staleAfterDays)} days are "actual", manual ones "estimated", older ones "stale", missing ones "unavailable". The portfolio label is the worst open-position label.`,
+            'XIRR is money-weighted and reflects contribution timing (SIP-aware); absolute return is (receipts + current value - contributions) / contributions and is not annualised. Time-weighted return chains snapshot sub-periods with each period\'s net external flow removed at period end.',
+            'All amounts are integer paise from the canonical FIFO ledger projection; sub-paise values are refused, never rounded. Historical figures describe supplied records only — not forecasts or advice.',
+        ]),
+    };
+}

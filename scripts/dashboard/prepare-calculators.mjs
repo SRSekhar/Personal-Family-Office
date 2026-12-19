@@ -62,6 +62,11 @@ const copies = [
         resolve(analyticsSource, 'InvestmentLedgerAnalysis.js'),
         resolve(analyticsDestination, 'InvestmentLedgerAnalysis.js'),
     ],
+    // Consolidated performance (Mission 10, workstream A).
+    [
+        resolve(analyticsSource, 'ConsolidatedPerformance.js'),
+        resolve(analyticsDestination, 'ConsolidatedPerformance.js'),
+    ],
     [
         resolve(reportSource, 'PortfolioSnapshotReport.js'),
         resolve(reportDestination, 'PortfolioSnapshotReport.js'),

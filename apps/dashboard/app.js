@@ -47,6 +47,7 @@ import { createImportEvent, IMPORT_HISTORY_KEY, readImportHistory, recordImportE
 import { initializeTaxEstimator } from './tax-estimator.js';
 import { initializeLoanAmortizationCalculator } from './loan-amortization.js';
 import { initializeInvestmentPerformanceCalculator } from './investment-performance.js';
+import { initializeConsolidatedPerformance } from './consolidated-performance.js';
 import { initializeGrowthProjectionCalculator } from './growth-projection.js';
 import { initializeCagrCalculator } from './cagr.js';
 import { initializeReturnRiskCalculator } from './return-risk.js';
@@ -3854,6 +3855,7 @@ initializeCashFlowTracker();
 initializeTaxEstimator();
 initializeLoanAmortizationCalculator();
 initializeInvestmentPerformanceCalculator();
+initializeConsolidatedPerformance();
 initializeInvestmentWorkspace();
 initializeGrowthProjectionCalculator();
 initializeCagrCalculator();
