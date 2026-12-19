@@ -73,7 +73,7 @@ describe('exportInvestmentLedgerToJson', () => {
         const data = exportInvestmentLedgerToJson(ledgerWithTwo(), { sourceName, exportedAt });
 
         expect(data.format).toBe('PFO-INVESTMENT-LEDGER');
-        expect(data.formatVersion).toBe(2);
+        expect(data.formatVersion).toBe(3);
         expect(data.sourceName).toBe(sourceName);
         expect(data.exportedAt).toBe('2026-11-30T04:00:00.000Z');
         expect(data.transactionCount).toBe(2);
@@ -111,6 +111,56 @@ describe('exportInvestmentLedgerToJson', () => {
         expect(() => exportInvestmentLedgerToJson(ledger, { sourceName, exportedAt })).toThrow(
             /whole number of paise/,
         );
+    });
+
+    it('round-trips an append-only amount correction linked to its basis (ruling 1C)', () => {
+        const correction = new InvestmentTransaction({
+            id: Identifier.create('tx-2-correction'),
+            accountId: 'account-1',
+            instrumentId: 'instrument-1',
+            type: InvestmentTransactionType.Dividend,
+            cashAmount: new Money(-10, Currency.INR),
+            date: new Date('2026-02-01T00:00:00.000Z'),
+            recordedAt: new Date('2026-02-02T00:00:00.000Z'),
+            externalReference: 'correction:proposal-1',
+            provenance: { source: 'reconciliation-proposal', sourceId: 'proposal-1' },
+            correctionOfTransactionId: 'tx-2',
+        });
+        const ledger = new InvestmentLedger([dividend('tx-2'), correction]);
+        const data = exportInvestmentLedgerToJson(ledger, { sourceName, exportedAt });
+        expect(data.formatVersion).toBe(3);
+        expect(data.transactions[1]).toMatchObject({
+            cashAmountPaise: -1000,
+            correctionOfTransactionId: 'tx-2',
+            provenanceSource: 'reconciliation-proposal',
+            provenanceSourceId: 'proposal-1',
+        });
+        const preview = previewInvestmentLedgerJsonImport(jsonText(ledger), {
+            sourceName,
+            parsedAt,
+        });
+        expect(preview.errorCount).toBe(0);
+        const committed = commitInvestmentLedgerImportPreview(new InvestmentLedger([]), preview, {
+            sourceName,
+            importedAt,
+        });
+        expect(committed.ledger.transactions).toHaveLength(2);
+        expect(committed.ledger.transactions[1]?.correctionOfTransactionId).toBe('tx-2');
+        // A correction without its basis, or without proposal
+        // provenance, fails closed; ordinary opposite-sign events too.
+        expect(() => new InvestmentLedger([correction])).toThrow(/unknown basis/);
+        expect(
+            () =>
+                new InvestmentTransaction({
+                    id: Identifier.create('tx-bad'),
+                    accountId: 'account-1',
+                    instrumentId: 'instrument-1',
+                    type: InvestmentTransactionType.Dividend,
+                    cashAmount: new Money(-10, Currency.INR),
+                    date: new Date('2026-02-01T00:00:00.000Z'),
+                    recordedAt: new Date('2026-02-02T00:00:00.000Z'),
+                }),
+        ).toThrow(/must be positive/);
     });
 });
 
@@ -352,7 +402,7 @@ describe('CSV round-trip', () => {
             { sourceName, parsedAt },
         );
         expect(extraFieldPreview.errorCount).toBe(1);
-        expect(extraFieldPreview.errors[0]?.reason).toMatch(/expected 17 fields, found 18/);
+        expect(extraFieldPreview.errors[0]?.reason).toMatch(/expected 18 fields, found 19/);
         expect(() =>
             previewInvestmentLedgerCsvImport('"unterminated', { sourceName, parsedAt }),
         ).toThrow(/unterminated quoted field/);
@@ -360,7 +410,7 @@ describe('CSV round-trip', () => {
         const shortRow = `${INVESTMENT_LEDGER_CSV_COLUMNS.join(',')}\r\n"tx-1","account-1"\r\n`;
         const preview = previewInvestmentLedgerCsvImport(shortRow, { sourceName, parsedAt });
         expect(preview.errorCount).toBe(1);
-        expect(preview.errors[0]?.reason).toMatch(/expected 17 fields, found 2/);
+        expect(preview.errors[0]?.reason).toMatch(/expected 18 fields, found 2/);
     });
 
     it('rejects non-integer paise text in CSV rows', () => {

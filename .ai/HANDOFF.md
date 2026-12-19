@@ -35,9 +35,8 @@
   financial assumptions, destructive operations, paid commitments, live
   trading, or irreversible changes. Approval cards remain a platform gate.
 - **Owner decisions still open (fail-closed meanwhile):** tax-rule
-  confirmation (shipped defaults are labelled assumptions), bonus
-  zero-cost basis confirmation, FIRE planner prefills, amount-discrepancy
-  correction method, sub-paise settlement, authentication defaults,
+  confirmation (shipped defaults are labelled assumptions), FIRE
+  planner prefills,
   parallel-agents workflow probe log, payload-cap (10 MiB reached
   around 35k transactions) raise-vs-normalise, backup
   scheduling/encryption, licensed market-data provider / NSE

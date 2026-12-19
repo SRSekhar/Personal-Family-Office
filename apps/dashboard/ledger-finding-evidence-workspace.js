@@ -124,13 +124,65 @@ function renderAttachments(collection) {
                         )
                         : withdrawLedgerDiscrepancySelection(readCollection(), attachment.attachmentId, by, now);
                     persist(next);
-                    setStatus('Discrepancy selection updated for ' + attachment.attachmentId + '. Nothing was applied to the ledger.');
+                    setStatus('Discrepancy selection updated for ' + attachment.attachmentId
+                        + '. Nothing was applied to the ledger'
+                        + (select.value === 'correct-ledger-to-statement'
+                            ? '; generate the correction proposal, then approve and apply it in Correction proposals.'
+                            : '.'));
                     render();
                 } catch (error) {
                     setError(error instanceof Error ? error.message : String(error));
                 }
             });
             actions.append(select, apply);
+            if (attachment.discrepancy.ownerSelection === 'correct-ledger-to-statement') {
+                const generate = document.createElement('button');
+                generate.type = 'button';
+                generate.className = 'button button-secondary button-small';
+                generate.textContent = 'Generate correction proposal';
+                generate.addEventListener('click', async () => {
+                    try {
+                        setError('');
+                        const current = readCollection().find(
+                            (item) => item.attachmentId === attachment.attachmentId,
+                        );
+                        if (!current) throw new Error('Evidence attachment was not found.');
+                        const workspaceResponse = await fetch('/api/v1/workspace');
+                        if (!workspaceResponse.ok) {
+                            throw new Error('Saved workspace could not be read; save the workspace before generating a correction proposal.');
+                        }
+                        const workspace = await workspaceResponse.json();
+                        const response = await fetch(
+                            '/api/v1/ledger/finding-evidence/'
+                                + encodeURIComponent(attachment.attachmentId)
+                                + '/correction-proposal',
+                            {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({
+                                    createdBy: current.discrepancy.selectedBy,
+                                    attachment: current,
+                                    expectedUpdatedAt: workspace.updatedAt ?? null,
+                                }),
+                            },
+                        );
+                        const result = await response.json().catch(() => ({}));
+                        if (!response.ok) {
+                            throw new Error(result.error ?? 'Correction proposal could not be generated.');
+                        }
+                        window.dispatchEvent(new CustomEvent('pfo:database-updated', {
+                            detail: { updatedAt: result.updatedAt },
+                        }));
+                        setStatus('Correction proposal ' + result.proposal.proposalId
+                            + ' generated for ' + attachment.attachmentId
+                            + '. The ledger is unchanged until the proposal is approved and applied in Correction proposals.');
+                        render();
+                    } catch (error) {
+                        setError(error instanceof Error ? error.message : String(error));
+                    }
+                });
+                actions.append(generate);
+            }
         }
         row.append(actions);
         body.append(row);

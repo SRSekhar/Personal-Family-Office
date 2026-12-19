@@ -33,7 +33,10 @@ Every figure is traceable to a supplied record and a valuation timestamp.
   optional `corporateActions` list (`split` | `bonus`, ratio = new or
   bonus quantity per 1 held). A split scales open lots (quantity ×
   ratio, unit cost ÷ ratio, cost basis preserved); a bonus adds a
-  zero-cost lot. Actions are merged into the event timeline by
+  zero-cost lot (owner-confirmed rule, ruling 2A, 2026-12-19: total
+  cost basis unchanged, average cost falls; a fractional
+  entitlement is refused, never rounded). Sub-paise amounts are
+  likewise refused, never rounded or absorbed (ruling 5B). Actions are merged into the event timeline by
   (date, recordedAt, transactions-before-actions, input order), skipped
   after the as-of date, and are no-ops on exited positions. Unknown
   instruments and non-positive ratios throw.

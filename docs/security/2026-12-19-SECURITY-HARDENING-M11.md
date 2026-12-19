@@ -1,7 +1,11 @@
 # Mission 11 M — Auth / privacy / security hardening audit
 
 Base: main `aa2b55d2`. Scope: non-decision hardening only. Auth
-defaults D-1/D-3–D-6 remain owner decisions and were not changed:
+defaults D-1/D-3–D-6 were not changed by this workstream (they were
+owner decisions at audit time; owner ruling 6A later on 2026-12-19
+confirmed the existing shape — gate opt-in, loopback-only, D-3/D-4
+not built, D-5 operator-managed; see
+`docs/architecture/IPM-08-AUTHENTICATED-DASHBOARD.md` §9B):
 the operator gate stays opt-in/off by default, sessions stay
 30-minute in-memory HttpOnly `SameSite=Strict`, static files stay
 ungated by the token, loopback-only binding unchanged, no mTLS /
@@ -58,11 +62,14 @@ Tests: `scripts/dashboard/security-hardening-m11.test.mjs` (6 tests).
 
 ## Decision-gated (documented, not implemented)
 
-- D-1: operator gate on by default — owner decision.
-- D-3/D-4: mTLS / OS-user or reverse-proxy auth — deferred by design.
+Resolved after this audit by owner ruling 6A (2026-12-19), which
+confirmed the existing defaults with no behaviour change:
+
+- D-1: operator gate stays opt-in / off by default — confirmed.
+- D-3/D-4: mTLS / OS-user or reverse-proxy auth — not built.
 - D-5: token generation/storage/rotation ownership — operator-managed.
 - D-6: any non-loopback access (would require TLS + `Secure` cookie
-  + separate review) — default no, enforced.
+  + separate review) — loopback-only confirmed, enforced.
 - Static-file token gating (design §5): would change the login UX
   contract; needs owner/design approval.
 - Audit-log retention/rotation and tamper-evidence (hash chaining):

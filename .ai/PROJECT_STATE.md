@@ -35,9 +35,8 @@
   financial assumptions, destructive operations, paid commitments, live
   trading, or irreversible changes. Approval cards remain a platform gate.
 - **Owner decisions still open (fail-closed meanwhile):** tax-rule
-  confirmation (shipped defaults are labelled assumptions), bonus
-  zero-cost basis confirmation, FIRE planner prefills, amount-discrepancy
-  correction method, sub-paise settlement, authentication defaults,
+  confirmation (shipped defaults are labelled assumptions), FIRE
+  planner prefills,
   parallel-agents workflow probe log, payload-cap (10 MiB reached
   around 35k transactions) raise-vs-normalise, backup
   scheduling/encryption, licensed market-data provider / NSE
@@ -121,10 +120,10 @@ schema-v13 figures and older are superseded).
   providers / Ollama loopback, advisory only; NSE-sourced data is
   `restricted` and refused for simulation without documented permission or
   a licence; no live trading, money movement, or paid external APIs.
-- **Owner decisions pending** (see BACKLOG top section): amount-discrepancy
-  correction method; bonus/rights/merger/spin-off/delisting economics;
+- **Owner decisions pending** (see BACKLOG top section):
+  rights/merger/spin-off/delisting economics;
   symbol-change identity continuity; fractional/joint ownership;
-  sub-paise settlement; authentication D-1/D-3–D-6; parallel-agents
+  parallel-agents
   workflow probe; licensed market-data provider; AI provider/cost; broker
   read-only credentials.
 - **Exact next step:** owner rulings on the pending decisions above

@@ -200,7 +200,7 @@ describe('fingerprint distinguishes Transfer destinations', () => {
     });
 });
 
-describe('canonical format v2 and v1 backward compatibility', () => {
+describe('canonical format v3 with v2/v1 backward compatibility', () => {
     function ledgerWithNewTypes(): InvestmentLedger {
         const ledger = new InvestmentLedger([]);
         const result = importInvestmentTransactions(
@@ -234,9 +234,10 @@ describe('canonical format v2 and v1 backward compatibility', () => {
         return result.ledger;
     }
 
-    it('exports v2 with destinationAccountId as the 15th CSV column and provenance columns appended', () => {
-        expect(INVESTMENT_LEDGER_EXPORT_FORMAT_VERSION).toBe(2);
-        expect(INVESTMENT_LEDGER_CSV_COLUMNS).toHaveLength(17);
+    it('exports v3 with destinationAccountId as the 15th CSV column and provenance/correction columns appended', () => {
+        expect(INVESTMENT_LEDGER_EXPORT_FORMAT_VERSION).toBe(3);
+        expect(INVESTMENT_LEDGER_CSV_COLUMNS).toHaveLength(18);
+        expect(INVESTMENT_LEDGER_CSV_COLUMNS[17]).toBe('correctionOfTransactionId');
         expect(INVESTMENT_LEDGER_CSV_COLUMNS[15]).toBe('provenanceSource');
         expect(INVESTMENT_LEDGER_CSV_COLUMNS[16]).toBe('provenanceSourceId');
         expect(INVESTMENT_LEDGER_CSV_COLUMNS[14]).toBe('destinationAccountId');
@@ -254,7 +255,7 @@ describe('canonical format v2 and v1 backward compatibility', () => {
         expect(lines[2]?.split(',')[2]).toBe('""');
     });
 
-    it('round-trips a v2 ledger identically through JSON and CSV', () => {
+    it('round-trips a v3 ledger identically through JSON and CSV', () => {
         const ledger = ledgerWithNewTypes();
         const json = serializeInvestmentLedgerJson(
             exportInvestmentLedgerToJson(ledger, { sourceName, exportedAt }),

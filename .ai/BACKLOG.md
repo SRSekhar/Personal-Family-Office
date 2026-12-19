@@ -33,9 +33,8 @@
   financial assumptions, destructive operations, paid commitments, live
   trading, or irreversible changes. Approval cards remain a platform gate.
 - **Owner decisions still open (fail-closed meanwhile):** tax-rule
-  confirmation (shipped defaults are labelled assumptions), bonus
-  zero-cost basis confirmation, FIRE planner prefills, amount-discrepancy
-  correction method, sub-paise settlement, authentication defaults,
+  confirmation (shipped defaults are labelled assumptions), FIRE
+  planner prefills,
   parallel-agents workflow probe log, payload-cap (10 MiB reached
   around 35k transactions) raise-vs-normalise, backup
   scheduling/encryption, licensed market-data provider / NSE
@@ -61,15 +60,17 @@ this documentation refresh is increment 10. Suite on main: 255 files /
 2991 tests; browser journey (CI step 28) green.
 
 - [x] **Approval batch (owner):** stack merged in order, green CI each.
-- [ ] **Amount-discrepancy correction method (owner decision):** mismatch /
-  unmatched-ledger / ambiguous findings generate flag-for-review proposals
-  only. How an amount discrepancy should be corrected — edit vs
-  compensating entry vs reversal — is a material accounting decision;
-  nothing is invented meanwhile.
-- [ ] **Corporate-action economics (owner decision):** bonus (stored type +
-  explicit cost-basis rule + fractional-entitlement settlement), then
-  rights, merger, spin-off, delisting. Until decided, confirmed records
-  surface explicitly as unapplied on the affected position.
+- [x] **Amount-discrepancy correction method (owner ruling 1C,
+  2026-12-19):** per-case UI choice, no default. Correct-to-statement
+  generates an applyable correction proposal (append-only same-type
+  delta linked via `correctionOfTransactionId`, original preserved;
+  trade quantity-only at same unit price; unit-price discrepancies
+  stay flag-for-review). Accept-ledger requires an explanation and
+  changes nothing. Unselected fails closed.
+- [ ] **Corporate-action economics (owner decision):** rights, merger,
+  spin-off, delisting. Until decided, confirmed records surface
+  explicitly as unapplied on the affected position. (Bonus settled:
+  zero-cost lot, owner ruling 2A, 2026-12-19.)
 - [ ] **Symbol-change identity continuity (owner decision):** recording is
   implemented and explicitly unapplied. Recommendation: identity continuity
   keyed on instrument id, symbol as a dated attribute.
@@ -78,12 +79,15 @@ this documentation refresh is increment 10. Suite on main: 255 files /
 - [ ] **Fractional/joint ownership (owner decision):** one account = one
   member at 100% today, surfaced in the UI. Recommendation: explicit
   ownership shares in basis points summing to 10000, residuals named.
-- [ ] **Sub-paise / fractional settlement (owner decision):** splits,
-  dividends, and bonus entitlements refuse with residuals named; no
-  rounding invented.
-- [ ] **Authentication decisions D-1, D-3–D-6 (owner):** operator-auth gate
-  off by default, no Secure flag, no lockout — recorded decisions,
-  documented in SECURITY.md; revisit only explicitly.
+- [x] **Sub-paise / fractional settlement (owner ruling 5B,
+  2026-12-19):** refuse confirmed — splits, dividends, and bonus
+  entitlements refuse with residuals named; no rounding invented.
+- [x] **Authentication decisions D-1, D-3–D-6 (owner ruling 6A,
+  2026-12-19):** operator-auth gate opt-in / off by default,
+  loopback-only confirmed; D-3/D-4 not built; D-5 operator-managed
+  as existing; no Secure flag, no lockout. Recorded in
+  `docs/architecture/IPM-08-AUTHENTICATED-DASHBOARD.md` §9B and
+  SECURITY.md; no auth behaviour/default changed.
 - [ ] **Parallel-agents workflow (owner):** 0/167 worker runs succeeded;
   preflight gateway-probe cancelled before agents start. Decisive action:
   read the probe-step log for run #167 (401/403 → rotate the gateway key

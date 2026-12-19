@@ -95,7 +95,10 @@ never weaken its assertions to make it pass.
   returns, costs, corporate-action economics, lot/tick rules). Missing or
   ambiguous information fails closed with an explicit unavailable state.
 - Integer-paise INR accounting; sub-paise amounts are refused, never
-  rounded silently.
+  rounded silently (owner-confirmed rule, ruling 5B, 2026-12-19).
+  Bonus shares are a zero-cost lot, total cost basis unchanged
+  (owner-confirmed rule, ruling 2A, 2026-12-19); fractional bonus
+  entitlements are refused, never rounded.
 - Dashboard is loopback-only. AI is advisory only: it never executes,
   mutates records, or receives private financial data through a paid
   external provider without explicit owner approval.

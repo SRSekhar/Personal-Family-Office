@@ -155,11 +155,20 @@ export function validateInvestmentLedgerCollections(input) {
         } else if (item.type !== 'Transfer' && (item.quantity !== undefined || item.unitPrice !== undefined)) {
             throw new Error('Non-trade transactions cannot include quantity or unit price.');
         }
-        if ((item.type === 'Fee' || item.type === 'Tax') && cashAmount.amount >= 0) throw new Error('Fee and tax cash amounts must be negative.');
-        if ((item.type === 'Dividend' || item.type === 'Interest') && cashAmount.amount <= 0) throw new Error('Dividend and interest cash amounts must be positive.');
-        if (item.type === 'Deposit' && cashAmount.amount <= 0) throw new Error('Deposit cash amount must be positive.');
-        if (item.type === 'Withdrawal' && cashAmount.amount >= 0) throw new Error('Withdrawal cash amount must be negative.');
         const provenance = validateProvenance(item.provenance);
+        const correctionOfTransactionId = optionalText(item.correctionOfTransactionId, 'Investment transaction correctionOfTransactionId');
+        if (correctionOfTransactionId !== undefined) {
+            if (correctionOfTransactionId === id) throw new Error('Investment transaction cannot correct itself.');
+            if (item.type === 'Transfer') throw new Error('Transfer transactions cannot be amount corrections.');
+            if (provenance?.source !== 'reconciliation-proposal') {
+                throw new Error('Investment transaction correctionOfTransactionId requires reconciliation-proposal provenance naming the correction proposal.');
+            }
+        }
+        const isAmountCorrection = correctionOfTransactionId !== undefined;
+        if (!isAmountCorrection && (item.type === 'Fee' || item.type === 'Tax') && cashAmount.amount >= 0) throw new Error('Fee and tax cash amounts must be negative.');
+        if (!isAmountCorrection && (item.type === 'Dividend' || item.type === 'Interest') && cashAmount.amount <= 0) throw new Error('Dividend and interest cash amounts must be positive.');
+        if (!isAmountCorrection && item.type === 'Deposit' && cashAmount.amount <= 0) throw new Error('Deposit cash amount must be positive.');
+        if (!isAmountCorrection && item.type === 'Withdrawal' && cashAmount.amount >= 0) throw new Error('Withdrawal cash amount must be negative.');
         const externalReference = optionalText(item.externalReference, 'External reference');
         if (item.notes !== undefined && typeof item.notes !== 'string') throw new Error('Investment transaction notes must be text.');
         return { id, accountId, instrumentId, type: item.type, cashAmount, date, recordedAt,
@@ -168,9 +177,25 @@ export function validateInvestmentLedgerCollections(input) {
             ...(externalReference === undefined ? {} : { externalReference }),
             ...(item.notes === undefined ? {} : { notes: item.notes }),
             ...(destinationAccountId === undefined ? {} : { destinationAccountId }),
-            ...(provenance === undefined ? {} : { provenance }) };
+            ...(provenance === undefined ? {} : { provenance }),
+            ...(correctionOfTransactionId === undefined ? {} : { correctionOfTransactionId }) };
     });
     unique(transactions, 'Investment transaction');
+    const transactionById = new Map(transactions.map((item) => [item.id, item]));
+    for (const item of transactions) {
+        if (item.correctionOfTransactionId === undefined) continue;
+        const basis = transactionById.get(item.correctionOfTransactionId);
+        if (!basis) throw new Error('Investment transaction "' + item.id + '" corrects unknown basis transaction "' + item.correctionOfTransactionId + '".');
+        const tradePair = ['Purchase', 'Sale'].includes(basis.type) && ['Purchase', 'Sale'].includes(item.type);
+        if (item.accountId !== basis.accountId || item.instrumentId !== basis.instrumentId
+            || item.cashAmount.currency !== basis.cashAmount.currency || item.date !== basis.date
+            || (!tradePair && item.type !== basis.type)) {
+            throw new Error('Investment transaction "' + item.id + '" correction link must match the basis account, instrument, currency, event date and type (Purchase/Sale quantity corrections excepted).');
+        }
+        if (basis.correctionOfTransactionId !== undefined) {
+            throw new Error('Investment transaction "' + item.id + '" cannot correct another correction transaction; correct the original basis instead.');
+        }
+    }
 
     const valuations = investmentValuations.map((item) => {
         const instrumentId = requireText(item?.instrumentId, 'Valuation instrument ID');

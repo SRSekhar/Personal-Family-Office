@@ -352,7 +352,7 @@ describe('investment portfolio mirror corporate actions (Mission 9 C1, S5)', () 
         })).toThrow(/cannot be applied: restated quantity .* leaves a residual of .* shares/i);
     });
 
-    it('refuses a split whose restated unit cost is not a whole number of paise', () => {
+    it('refuses a split whose restated unit cost is sub-paise (owner-confirmed rule 5B)', () => {
         // 8 shares @ ₹120 (the surviving lot) split 7-for-4: the
         // quantity restates to 14 whole shares, but the unit cost
         // restates to ₹120 / 1.75 = ₹68.5714..., not whole paise.
@@ -434,7 +434,7 @@ describe('unmodelled actions and dividend double-count guard (Mission 9, sequenc
         expect(positions[0].possibleDividendDoubleCounts).toEqual([]);
     });
 
-    it('refuses a fractional bonus entitlement instead of rounding it', () => {
+    it('refuses a fractional bonus entitlement instead of rounding it (owner-confirmed rules 2A/5B)', () => {
         expect(() => analyzeInvestmentPortfolio({
             ...acceptanceFixture(), asOfDate,
             corporateActions: [{ instrumentId: 'i1', kind: 'bonus', ratio: 0.15, date: '2026-01-15T00:00:00.000Z', recordedAt: '2026-01-15T00:00:00.000Z' }],

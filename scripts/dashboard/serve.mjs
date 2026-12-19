@@ -28,6 +28,7 @@ import {
     transitionPendingReviewItem,
     updateLedgerTemplate,
     applyCorrectionProposal,
+    generateAmountDiscrepancyCorrectionProposal,
     generateCorrectionProposal,
     getAccountLinks,
     getReconciliationState,
@@ -1485,6 +1486,29 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                         sendJson(response, 200, saved);
                     } catch (error) {
                         ledgerError(error, 'The correction proposal could not be saved to SQLite. The previous database snapshot was preserved.');
+                    }
+                    return;
+                }
+
+                const amountDiscrepancyProposal = pathname.match(/^\/api\/v1\/ledger\/finding-evidence\/([^/]+)\/correction-proposal$/);
+                if (request.method === 'POST' && amountDiscrepancyProposal) {
+                    if (!hasJsonContentType(request)) {
+                        sendJson(response, 415, { error: 'Content-Type must be application/json.' });
+                        return;
+                    }
+                    try {
+                        const body = await readJsonRequest(request);
+                        if (!validExpectedUpdatedAt(body) || typeof body.createdBy !== 'string' || !body.attachment) {
+                            sendJson(response, 400, { error: 'Request must include who recorded the owner selection, the evidence attachment carrying it, and the last-read database timestamp (or null when no snapshot exists).' });
+                            return;
+                        }
+                        const { expectedUpdatedAt, ...proposalBody } = body;
+                        const attachmentId = decodeURIComponent(amountDiscrepancyProposal[1]);
+                        const saved = await generateAmountDiscrepancyCorrectionProposal(database, attachmentId, proposalBody, expectedUpdatedAt);
+                        audit.record(AUDIT_EVENTS.LEDGER_CORRECTION_PROPOSAL_GENERATE, { attachmentId, proposalId: saved.proposal.proposalId, action: saved.proposal.action, status: saved.proposal.status, created: saved.created, updatedAt: saved.updatedAt }, requestId);
+                        sendJson(response, 200, saved);
+                    } catch (error) {
+                        ledgerError(error, 'The amount discrepancy correction proposal could not be saved to SQLite. The previous database snapshot was preserved.');
                     }
                     return;
                 }

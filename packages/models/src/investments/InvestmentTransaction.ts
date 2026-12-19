@@ -132,6 +132,18 @@ export interface InvestmentTransactionInput {
      * commit, provider sync) stamp it explicitly.
      */
     readonly provenance?: InvestmentTransactionProvenance;
+    /**
+     * Basis transaction corrected by this append-only amount-correction
+     * event (owner ruling 1C, 2026-12-19). Present only on a correction
+     * generated from an owner-selected discrepancy and applied through
+     * a correction proposal; the original event is never edited. A
+     * non-trade correction keeps the basis type, so its signed delta may
+     * run opposite the type's ordinary cash sign (for example a negative
+     * Dividend correction reducing an over-recorded dividend). The
+     * ledger validates that the basis exists and matches account,
+     * instrument, currency and event date.
+     */
+    readonly correctionOfTransactionId?: string;
 }
 
 /**
@@ -158,6 +170,7 @@ export class InvestmentTransaction {
     public readonly externalReference: string | undefined;
     public readonly notes: string | undefined;
     public readonly provenance: InvestmentTransactionProvenance | undefined;
+    public readonly correctionOfTransactionId: string | undefined;
 
     public constructor(input: InvestmentTransactionInput) {
         const isDepositOrWithdrawal = input.type === InvestmentTransactionType.Deposit
@@ -218,6 +231,30 @@ export class InvestmentTransaction {
             throw new RangeError('Only Transfer transactions may specify a destination account.');
         }
 
+        const correctionOfTransactionId = input.correctionOfTransactionId?.trim();
+        if (input.correctionOfTransactionId !== undefined && !correctionOfTransactionId) {
+            throw new RangeError('Investment transaction correctionOfTransactionId must be non-empty when provided.');
+        }
+        if (correctionOfTransactionId !== undefined && correctionOfTransactionId === input.id.toString()) {
+            throw new RangeError('Investment transaction cannot correct itself.');
+        }
+        const provenance = input.provenance === undefined
+            ? undefined
+            : validateInvestmentTransactionProvenance(input.provenance);
+        if (correctionOfTransactionId !== undefined
+            && provenance?.source !== 'reconciliation-proposal') {
+            throw new RangeError(
+                'Investment transaction correctionOfTransactionId requires reconciliation-proposal provenance naming the correction proposal.',
+            );
+        }
+        // Only an explicitly linked correction may carry the opposite
+        // cash sign for a non-trade type; ordinary events keep the
+        // strict sign rules below.
+        if (correctionOfTransactionId !== undefined && isTransfer) {
+            throw new RangeError('Transfer transactions cannot be amount corrections.');
+        }
+        const isAmountCorrection = correctionOfTransactionId !== undefined;
+
         const isTrade = input.type === InvestmentTransactionType.Purchase
             || input.type === InvestmentTransactionType.Sale;
         if (isTrade) {
@@ -252,27 +289,25 @@ export class InvestmentTransaction {
             throw new RangeError('Non-trade transactions cannot specify quantity or unit price.');
         }
 
-        if ((input.type === InvestmentTransactionType.Fee || input.type === InvestmentTransactionType.Tax)
+        if (!isAmountCorrection
+            && (input.type === InvestmentTransactionType.Fee || input.type === InvestmentTransactionType.Tax)
             && input.cashAmount.amount >= 0) {
             throw new RangeError('Fee and tax cash amounts must be negative from the investor perspective.');
         }
-        if ((input.type === InvestmentTransactionType.Dividend || input.type === InvestmentTransactionType.Interest)
+        if (!isAmountCorrection
+            && (input.type === InvestmentTransactionType.Dividend || input.type === InvestmentTransactionType.Interest)
             && input.cashAmount.amount <= 0) {
             throw new RangeError('Dividend and interest cash amounts must be positive from the investor perspective.');
         }
-        if (input.type === InvestmentTransactionType.Deposit && input.cashAmount.amount <= 0) {
+        if (!isAmountCorrection && input.type === InvestmentTransactionType.Deposit && input.cashAmount.amount <= 0) {
             throw new RangeError('Deposit cash amount must be positive from the investor perspective.');
         }
-        if (input.type === InvestmentTransactionType.Withdrawal && input.cashAmount.amount >= 0) {
+        if (!isAmountCorrection && input.type === InvestmentTransactionType.Withdrawal && input.cashAmount.amount >= 0) {
             throw new RangeError('Withdrawal cash amount must be negative from the investor perspective.');
         }
         if (input.externalReference !== undefined && !input.externalReference.trim()) {
             throw new RangeError('External reference must be non-empty when provided.');
         }
-        const provenance = input.provenance === undefined
-            ? undefined
-            : validateInvestmentTransactionProvenance(input.provenance);
-
         this.id = input.id;
         this.accountId = input.accountId.trim();
         this.instrumentId = isDepositOrWithdrawal ? '' : input.instrumentId.trim();
@@ -288,6 +323,7 @@ export class InvestmentTransaction {
         this.externalReference = input.externalReference?.trim();
         this.notes = input.notes?.trim();
         this.provenance = provenance;
+        this.correctionOfTransactionId = correctionOfTransactionId;
     }
 
     public get currency(): Currency {

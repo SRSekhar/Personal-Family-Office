@@ -67,13 +67,15 @@ export const INVESTMENT_LEDGER_EXPORT_FORMAT = 'PFO-INVESTMENT-LEDGER';
  * Canonical ledger format version. v2 (Mission 9, S7 + sequence
  * 6/7) appends the `destinationAccountId` column for Transfer
  * transactions and the `provenanceSource` / `provenanceSourceId`
- * columns recording how each transaction entered the ledger.
- * Imports
- * still accept v1 (records without the field, and the 14-column CSV
- * header) so ledgers exported before Mission 9 remain importable;
- * exports are always v2.
+ * columns recording how each transaction entered the ledger. v3
+ * (owner ruling 1C, 2026-12-19) appends `correctionOfTransactionId`
+ * linking an append-only amount correction to its basis transaction.
+ * Imports still accept v1/v2 (records without the newer fields, and
+ * the 14/17-column CSV headers) so older ledgers remain importable;
+ * exports are always v3.
  */
-export const INVESTMENT_LEDGER_EXPORT_FORMAT_VERSION = 2;
+export const INVESTMENT_LEDGER_EXPORT_FORMAT_VERSION = 3;
+export const INVESTMENT_LEDGER_EXPORT_FORMAT_VERSION_V2 = 2;
 export const INVESTMENT_LEDGER_EXPORT_FORMAT_VERSION_V1 = 1;
 export const INVESTMENT_LEDGER_IMPORT_MAX_BYTES = 10 * 1024 * 1024;
 export const INVESTMENT_LEDGER_IMPORT_MAX_ROWS = 100_000;
@@ -96,7 +98,11 @@ export const INVESTMENT_LEDGER_CSV_COLUMNS = [
     'destinationAccountId',
     'provenanceSource',
     'provenanceSourceId',
+    'correctionOfTransactionId',
 ] as const;
+
+/** The v2 header (17 columns, no correction link), still accepted on import. */
+export const INVESTMENT_LEDGER_CSV_COLUMNS_V2 = INVESTMENT_LEDGER_CSV_COLUMNS.slice(0, 17);
 
 /** The v1 header (14 columns, no destinationAccountId), still accepted on import. */
 export const INVESTMENT_LEDGER_CSV_COLUMNS_V1 = INVESTMENT_LEDGER_CSV_COLUMNS.slice(0, 14) as unknown as readonly [
@@ -137,6 +143,8 @@ export interface InvestmentLedgerTransactionRecord {
     readonly provenanceSource?: InvestmentTransactionProvenanceSource;
     /** Originating record id for provenance; see InvestmentTransactionProvenance. */
     readonly provenanceSourceId?: string;
+    /** Basis transaction corrected by this event; absent on ordinary events. */
+    readonly correctionOfTransactionId?: string;
 }
 
 export interface InvestmentLedgerExportData {
@@ -267,6 +275,7 @@ export function exportInvestmentLedgerToCsv(
             csvTextCell(record.destinationAccountId ?? ''),
             csvTextCell(record.provenanceSource ?? ''),
             csvTextCell(record.provenanceSourceId ?? ''),
+            csvTextCell(record.correctionOfTransactionId ?? ''),
         ];
         lines.push(cells.join(','));
     }
@@ -324,9 +333,10 @@ export function previewInvestmentLedgerJsonImport(
     }
     if (
         parsed['formatVersion'] !== INVESTMENT_LEDGER_EXPORT_FORMAT_VERSION &&
+        parsed['formatVersion'] !== INVESTMENT_LEDGER_EXPORT_FORMAT_VERSION_V2 &&
         parsed['formatVersion'] !== INVESTMENT_LEDGER_EXPORT_FORMAT_VERSION_V1
     ) {
-        throw new RangeError('Ledger JSON import formatVersion must be 1 or 2.');
+        throw new RangeError('Ledger JSON import formatVersion must be 1, 2 or 3.');
     }
     const exportedSource = parsed['sourceName'];
     if (typeof exportedSource !== 'string' || exportedSource.trim().length === 0) {
@@ -368,17 +378,15 @@ export function previewInvestmentLedgerCsvImport(
         throw new RangeError('Ledger CSV import is empty.');
     }
     const header = rows[0] as readonly string[];
-    const isV2Header =
-        header.length === INVESTMENT_LEDGER_CSV_COLUMNS.length &&
-        INVESTMENT_LEDGER_CSV_COLUMNS.every((column, index) => header[index] === column);
-    const isV1Header =
-        header.length === INVESTMENT_LEDGER_CSV_COLUMNS_V1.length &&
-        INVESTMENT_LEDGER_CSV_COLUMNS_V1.every((column, index) => header[index] === column);
-    if (!isV2Header && !isV1Header) {
+    const headerVersion = ([INVESTMENT_LEDGER_CSV_COLUMNS, INVESTMENT_LEDGER_CSV_COLUMNS_V2, INVESTMENT_LEDGER_CSV_COLUMNS_V1] as const)
+        .findIndex((columns) => header.length === columns.length
+            && columns.every((column, index) => header[index] === column));
+    if (headerVersion < 0) {
         throw new RangeError(
-            `Ledger CSV import header must be exactly: ${INVESTMENT_LEDGER_CSV_COLUMNS.join(',')} (v1 without the destinationAccountId column is also accepted).`,
+            `Ledger CSV import header must be exactly: ${INVESTMENT_LEDGER_CSV_COLUMNS.join(',')} (v1/v2 headers without the newer columns are also accepted).`,
         );
     }
+    const csvVersion = 3 - headerVersion;
     const dataRows = rows.slice(1);
     if (dataRows.length > INVESTMENT_LEDGER_IMPORT_MAX_ROWS) {
         throw new RangeError(
@@ -391,7 +399,7 @@ export function previewInvestmentLedgerCsvImport(
         parsedAt,
         dataRows,
         options.existingLedger,
-        (row, index) => parseCsvRow(row, index, isV2Header),
+        (row, index) => parseCsvRow(row, index, csvVersion),
     );
 }
 
@@ -560,7 +568,7 @@ export function validateInvestmentLedgerExportData(value: unknown): void {
         );
     }
     if (value['formatVersion'] !== INVESTMENT_LEDGER_EXPORT_FORMAT_VERSION) {
-        throw new RangeError('Ledger export data formatVersion must be 2.');
+        throw new RangeError('Ledger export data formatVersion must be 3.');
     }
     const sourceName = value['sourceName'];
     if (typeof sourceName !== 'string' || sourceName.trim().length === 0) {
@@ -610,6 +618,8 @@ export function validateInvestmentLedgerExportData(value: unknown): void {
         const record = transactionToRecord(transaction);
         assertSameRecord(raw, record, index);
     }
+    // Correction links must resolve inside the exported ledger.
+    new InvestmentLedger(transactions.map((raw, index) => new InvestmentTransaction(parseJsonRow(raw, index))));
 }
 
 function transactionToRecord(
@@ -649,6 +659,9 @@ function transactionToRecord(
                       ? {}
                       : { provenanceSourceId: transaction.provenance.sourceId }),
               }),
+        ...(transaction.correctionOfTransactionId === undefined
+            ? {}
+            : { correctionOfTransactionId: transaction.correctionOfTransactionId }),
     };
     return record;
 }
@@ -922,6 +935,7 @@ function parseJsonRow(row: unknown, index: number): InvestmentTransactionInput {
         'destinationAccountId',
         'provenanceSource',
         'provenanceSourceId',
+        'correctionOfTransactionId',
     ];
     const unknownKeys = Object.keys(row).filter((key) => !allowed.includes(key));
     if (unknownKeys.length > 0) {
@@ -948,6 +962,7 @@ function parseJsonRow(row: unknown, index: number): InvestmentTransactionInput {
             destinationAccountId: row['destinationAccountId'],
             provenanceSource: row['provenanceSource'],
             provenanceSourceId: row['provenanceSourceId'],
+            correctionOfTransactionId: row['correctionOfTransactionId'],
         },
         index,
     );
@@ -957,13 +972,15 @@ function isStringArray(value: unknown): value is readonly string[] {
     return Array.isArray(value) && value.every((cell) => typeof cell === 'string');
 }
 
-function parseCsvRow(row: unknown, index: number, isV2: boolean): InvestmentTransactionInput {
+function parseCsvRow(row: unknown, index: number, csvVersion: number): InvestmentTransactionInput {
     if (!isStringArray(row)) {
         throw new RangeError(`Row ${String(index)}: CSV row must be an array of text fields.`);
     }
-    const expectedColumns = isV2
+    const expectedColumns = csvVersion === 3
         ? INVESTMENT_LEDGER_CSV_COLUMNS.length
-        : INVESTMENT_LEDGER_CSV_COLUMNS_V1.length;
+        : csvVersion === 2
+          ? INVESTMENT_LEDGER_CSV_COLUMNS_V2.length
+          : INVESTMENT_LEDGER_CSV_COLUMNS_V1.length;
     if (row.length !== expectedColumns) {
         throw new RangeError(
             `Row ${String(index)}: expected ${String(expectedColumns)} fields, found ${String(row.length)}.`,
@@ -998,9 +1015,10 @@ function parseCsvRow(row: unknown, index: number, isV2: boolean): InvestmentTran
     const currency = field(11);
     const externalReference = field(12);
     const notes = field(13);
-    const destinationAccountId = isV2 ? field(14) : '';
-    const provenanceSource = isV2 ? field(15) : '';
-    const provenanceSourceId = isV2 ? field(16) : '';
+    const destinationAccountId = csvVersion >= 2 ? field(14) : '';
+    const provenanceSource = csvVersion >= 2 ? field(15) : '';
+    const provenanceSourceId = csvVersion >= 2 ? field(16) : '';
+    const correctionOfTransactionId = csvVersion >= 3 ? field(17) : '';
     const optionalText = (value: string): string | undefined => (value === '' ? undefined : value);
     const parseIntegerPaise = (value: string, label: string): number | undefined => {
         if (value === '') {
@@ -1048,6 +1066,7 @@ function parseCsvRow(row: unknown, index: number, isV2: boolean): InvestmentTran
             destinationAccountId: optionalText(destinationAccountId),
             provenanceSource: optionalText(provenanceSource),
             provenanceSourceId: optionalText(provenanceSourceId),
+            correctionOfTransactionId: optionalText(correctionOfTransactionId),
         },
         index,
     );
@@ -1071,6 +1090,7 @@ interface RawRecordFields {
     readonly destinationAccountId: unknown;
     readonly provenanceSource: unknown;
     readonly provenanceSourceId: unknown;
+    readonly correctionOfTransactionId: unknown;
 }
 
 function isInvestmentTransactionType(value: unknown): value is InvestmentTransactionType {
@@ -1202,6 +1222,14 @@ function recordFieldsToInput(fields: RawRecordFields, index: number): Investment
         }
     }
 
+    const correctionOfTransactionId =
+        fields.correctionOfTransactionId === undefined
+            ? undefined
+            : requireNonEmptyString(
+                  fields.correctionOfTransactionId,
+                  `${prefix}correctionOfTransactionId`,
+              );
+
     const isTrade =
         transactionType === InvestmentTransactionType.Purchase ||
         transactionType === InvestmentTransactionType.Sale;
@@ -1267,6 +1295,7 @@ function recordFieldsToInput(fields: RawRecordFields, index: number): Investment
         ...(notes === undefined ? {} : { notes }),
         ...(destinationAccountId === undefined ? {} : { destinationAccountId }),
         ...(provenance === undefined ? {} : { provenance }),
+        ...(correctionOfTransactionId === undefined ? {} : { correctionOfTransactionId }),
     };
 }
 

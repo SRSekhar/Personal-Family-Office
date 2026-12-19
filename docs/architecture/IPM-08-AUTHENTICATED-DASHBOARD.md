@@ -2,15 +2,17 @@
 
 ## Status
 
-**Design: Proposed** — the decisions D-1 to D-6 below need the owner's
-approval before any of them is treated as settled. **Implemented
-increments: operator-token gate (§6) and browser session + login form
-(§6A)** — both loopback-only, opt-in, fail-closed, tested. Everything
-else in this document is design or explicitly deferred, not code. No
-user accounts, no public exposure and no fake login exist anywhere in
-the dashboard. D-1 (whether the gate itself is accepted) is still an
-owner decision: the gate and the session stay off by default, and the
-session only activates when the gate is enabled.
+**Design: Accepted — owner ruling 6A confirmed 2026-12-19** (see
+§9B). The operator-token gate stays opt-in and off by default, the
+dashboard stays loopback-only, D-3/D-4 are not built, and D-5 remains
+operator-managed as existing. **Implemented increments:
+operator-token gate (§6) and browser session + login form (§6A)** —
+both loopback-only, opt-in, fail-closed, tested. Everything else in
+this document is design or explicitly deferred, not code. No user
+accounts, no public exposure and no fake login exist anywhere in the
+dashboard. The gate and the session stay off by default, and the
+session only activates when the gate is enabled. Ruling 6A records
+the decision; it changes no auth behaviour or default.
 
 ## 1. Where the dashboard stands today
 
@@ -198,8 +200,8 @@ login form or session.
 
 Built as the D-2 next step in the 24h mission's cycle 5, as an opt-in
 capability that only activates when the operator-token gate (§6) is
-enabled. D-1 (whether the gate itself is accepted) remains an owner
-decision: the gate stays off by default, and with it off there is no
+enabled. Owner ruling 6A (2026-12-19, §9B) confirms this shape: the
+gate stays opt-in and off by default, and with it off there is no
 login form, no session endpoint and no session cookie anywhere.
 
 Implementation (`scripts/dashboard/operator-session.mjs`, wired in
@@ -223,7 +225,7 @@ Implementation (`scripts/dashboard/operator-session.mjs`, wired in
   login-failure throttle (10 failures / 5 minutes → 429 with
   Retry-After, reset on success, trip audited once) to bound online
   guessing and audit-log flooding; it is not a lockout and changes
-  no auth default (D-1 remains the owner's decision).
+  no auth default (confirmed by owner ruling 6A, 2026-12-19).
 * **Session: a random id, server-side only.** On a successful login
   the server creates a session id of 32 random bytes (base64url) in
   an in-memory store and returns it in a cookie:
@@ -327,34 +329,35 @@ use it as an excuse to weaken it:
   server refuses to start or refuses API access. It never starts
   unprotected "temporarily".
 
-## 9. Open decisions for the owner
+## 9. Owner decisions (resolved by ruling 6A, 2026-12-19)
 
-| #   | Decision                                                                                                                       | Why the owner decides it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| --- | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| D-1 | Is the operator-token gate (§6) the accepted authentication for the local dashboard, enabled by default-off opt-in?            | It is the only auth mechanism in the code. If the owner wants it on by default, that is a behaviour change for every operator start. **Mission 6 (2026-11-30): still open — nothing in Mission 6 changes the default. The gate stays off by default and the Settings & data view in the dashboard states that D-1 is pending owner approval.**                                                                                                                                                                     |
-| D-2 | Should the browser UI work while the gate is on — i.e. build option B (session cookie + login form)?                           | **Implemented in cycle 5 (§6A)** as an opt-in capability that only activates when the gate is enabled: the login form takes the operator token itself (no separate password), sessions are 30-minute, in-memory, HttpOnly `SameSite=Strict` cookies. Static files stay ungated by design (§5). D-1 still open.                                                                                                                                                                                                     |
-| D-3 | Is client-certificate (mTLS) authentication wanted for API clients?                                                            | Only relevant if strong non-browser client identity is needed; heavy operational cost. **Mission 6 (2026-11-30): deferred, with the secure default of not building it.** The dashboard has only one client (the local browser UI) and one operator; mTLS would add certificate issuance, distribution, renewal and revocation for no current threat-model gain, and the server would need TLS termination it does not have. Revisit only if the dashboard ever needs non-browser API clients with strong identity. |
-| D-4 | Should OS-user / reverse-proxy authentication be supported for API-only use?                                                   | Ties the dashboard to a deployment shape; incompatible with the browser UI as built. **Mission 6 (2026-11-30): deferred, with the secure default of not building it.** Unix-socket peer credentials do not work for browser fetch, and a reverse proxy adds a deployment component the operator must run and secure. Attractive for API-only use only; the browser UI is the supported client.                                                                                                                     |
-| D-5 | Token lifecycle: who generates/rotates the token, how often, and where is it kept (operator-managed file, OS keychain, other)? | The dashboard deliberately does not manage the token; the operator's storage choice is a security decision. **Mission 6 (2026-11-30): settled as operator-managed by design, with a documented rotation procedure (see §9A).** The dashboard never generates, stores or rotates the token; rotation is a server restart with a new token, which ends all browser sessions immediately because sessions live only in server memory.                                                                                 |
-| D-6 | Is any non-loopback access ever acceptable (LAN, tunnel, hosted), and under what auth + TLS conditions?                        | Default answer is no. Any yes needs a separate design and review; the gate alone never justifies it. **Mission 6 (2026-11-30): default no, enforced in code.** The server binds `127.0.0.1` only (`scripts/dashboard/serve.mjs`, `server.listen(port, '127.0.0.1', …)`), and every API request is checked against a loopback-only host and a same-origin loopback origin. There is no host configuration to set wrong.                                                                                             |
+| #   | Decision                                                                                                                       | Why the owner decides it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| --- | ------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D-1 | Is the operator-token gate (§6) the accepted authentication for the local dashboard, enabled by default-off opt-in?            | It is the only auth mechanism in the code. If the owner wants it on by default, that is a behaviour change for every operator start. **Mission 6 (2026-11-30): still open — nothing in Mission 6 changes the default. The gate stays off by default.** **Owner ruling 6A (2026-12-19): confirmed — the gate is accepted as opt-in, off by default; this is no longer pending.**                                                                                                                                                                           |
+| D-2 | Should the browser UI work while the gate is on — i.e. build option B (session cookie + login form)?                           | **Implemented in cycle 5 (§6A)** as an opt-in capability that only activates when the gate is enabled: the login form takes the operator token itself (no separate password), sessions are 30-minute, in-memory, HttpOnly `SameSite=Strict` cookies. Static files stay ungated by design (§5). D-1 confirmed opt-in by ruling 6A (2026-12-19).                                                                                                                                                                                                            |
+| D-3 | Is client-certificate (mTLS) authentication wanted for API clients?                                                            | Only relevant if strong non-browser client identity is needed; heavy operational cost. **Mission 6 (2026-11-30): deferred, with the secure default of not building it.** The dashboard has only one client (the local browser UI) and one operator; mTLS would add certificate issuance, distribution, renewal and revocation for no current threat-model gain, and the server would need TLS termination it does not have. Revisit only if the dashboard ever needs non-browser API clients with strong identity. **Ruling 6A (2026-12-19): not built.** |
+| D-4 | Should OS-user / reverse-proxy authentication be supported for API-only use?                                                   | Ties the dashboard to a deployment shape; incompatible with the browser UI as built. **Mission 6 (2026-11-30): deferred, with the secure default of not building it.** Unix-socket peer credentials do not work for browser fetch, and a reverse proxy adds a deployment component the operator must run and secure. Attractive for API-only use only; the browser UI is the supported client. **Ruling 6A (2026-12-19): not built.**                                                                                                                     |
+| D-5 | Token lifecycle: who generates/rotates the token, how often, and where is it kept (operator-managed file, OS keychain, other)? | The dashboard deliberately does not manage the token; the operator's storage choice is a security decision. **Mission 6 (2026-11-30): settled as operator-managed by design, with a documented rotation procedure (see §9A).** The dashboard never generates, stores or rotates the token; rotation is a server restart with a new token, which ends all browser sessions immediately because sessions live only in server memory. **Ruling 6A (2026-12-19): operator-managed as existing.**                                                              |
+| D-6 | Is any non-loopback access ever acceptable (LAN, tunnel, hosted), and under what auth + TLS conditions?                        | Default answer is no. Any yes needs a separate design and review; the gate alone never justifies it. **Mission 6 (2026-11-30): default no, enforced in code.** The server binds `127.0.0.1` only (`scripts/dashboard/serve.mjs`, `server.listen(port, '127.0.0.1', …)`), and every API request is checked against a loopback-only host and a same-origin loopback origin. There is no host configuration to set wrong. **Ruling 6A (2026-12-19): loopback-only confirmed.**                                                                               |
 
-Until D-1 is approved, the gate stays off by default and the
-dashboard's stated boundary remains loopback-only with no login.
-D-2 was built in cycle 5 as the mission-directed next step, but as an
-opt-in capability only: with the gate off there is no login form and
-no session, so building it changes nothing about the default
-behaviour and does not settle D-1.
+Owner ruling 6A (2026-12-19, §9B) settles D-1: the gate stays
+opt-in and off by default, and the dashboard's stated boundary
+remains loopback-only with no login until the operator enables the
+gate. D-2 was built in cycle 5 as an opt-in capability only: with
+the gate off there is no login form and no session, so building it
+changed nothing about the default behaviour.
 
 ## 9A. Mission 6 secure defaults (2026-11-30)
 
 Mission 6 did not ask the owner to decide D-1 or D-6, and did not
 build the deferred mechanisms. What it did settle, using secure
-defaults where possible:
+defaults where possible. (Historical record; D-1/D-6 were later
+confirmed by owner ruling 6A on 2026-12-19 — see §9B.)
 
-- **D-1 stays open.** The gate remains off by default. The dashboard
-  now says so in the Settings & data view, next to the live gate and
-  session state, instead of leaving the decision visible only in
-  this document.
+- **D-1 stayed open at Mission 6.** The gate remained off by
+  default. The dashboard said so in the Settings & data view, next
+  to the live gate and session state, instead of leaving the
+  decision visible only in this document.
 - **D-3 and D-4 are deferred, not built.** No mTLS, no OS-user or
   reverse-proxy authentication. The reasons in the table above are
   the decision record; either can be reopened if a non-browser API
@@ -376,6 +379,33 @@ defaults where possible:
   production bind (`apps/dashboard/tests/mission6-views.test.js`
   checks `serve.mjs` binds `127.0.0.1` and rejects non-loopback
   hosts and origins).
+
+## 9B. Owner ruling 6A — auth opt-in + loopback confirmed (2026-12-19)
+
+On 2026-12-19 the owner ruled (ruling 6A): **keep the
+operator-token gate opt-in, loopback-only — confirmed.** In terms
+of the decisions above:
+
+- **D-1 confirmed:** the operator-token gate (§6) plus browser
+  session (§6A) is the accepted authentication, enabled only by
+  explicit operator opt-in and off by default. It is not made
+  mandatory and the default does not change.
+- **D-3/D-4 not built:** no client-certificate (mTLS) and no
+  OS-user / reverse-proxy authentication.
+- **D-5 operator-managed as existing:** the dashboard still never
+  generates, stores or rotates the token; the §9A rotation
+  procedure stands.
+- **D-6 loopback-only confirmed:** no LAN, tunnel or hosted
+  access; the hardcoded `127.0.0.1` bind and loopback host/origin
+  checks stand, and the gate alone never justifies non-loopback
+  exposure.
+
+This ruling is a decision record only: it changes no auth
+behaviour, default, session lifetime or cookie flag. Authentication
+is therefore no longer a pending owner decision; reopening any part
+of it (mandatory gate, non-loopback access, mTLS/OS-proxy auth)
+needs a new explicit owner ruling and, for non-loopback access, a
+separate design and review.
 
 ## 10. Tests
 

@@ -31,8 +31,11 @@ local server. Its security rests on these layers, in order:
 2. **Operator gate (off by default).** When `PFO_DASHBOARD_AUTH`
    is enabled, every `/api/v1/*` request requires a session cookie
    issued by `POST /api/v1/auth/login` with the operator token
-   (32+ characters). The gate is off by default (owner decision
-   D-1); with the gate off, the loopback binding is the only
+   (32+ characters). The gate is opt-in and off by default,
+   confirmed by owner ruling 6A (2026-12-19; loopback-only,
+   D-3/D-4 not built, D-5 operator-managed — see
+   `docs/architecture/IPM-08-AUTHENTICATED-DASHBOARD.md` §9B);
+   with the gate off, the loopback binding is the only
    boundary, so do not run the dashboard on a shared machine or
    expose the port.
 3. **Origin checks.** `isSafeLocalApiRequest` requires a loopback

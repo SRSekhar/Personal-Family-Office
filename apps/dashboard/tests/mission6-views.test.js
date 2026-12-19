@@ -383,9 +383,10 @@ describe('Mission 6 dashboard wiring', () => {
         ]) {
             expect(html).toContain(`id="${id}"`);
         }
-        // The settings view documents the open auth decisions instead
-        // of claiming a login that does not exist.
-        expect(html).toContain('Owner decision D-1 is still open');
+        // The settings view documents the confirmed auth ruling
+        // instead of claiming a login that does not exist.
+        expect(html).toContain('Authentication is settled (owner ruling 6A, 2026-12-19)');
+        expect(html).not.toContain('Owner decision D-1 is still open');
         expect(html).toContain('Token lifecycle (D-5)');
         expect(html).toContain('Non-loopback access (D-6) is not available');
         expect(html).toContain('Client certificates (D-3)');
@@ -436,10 +437,16 @@ describe('Mission 6 dashboard wiring', () => {
         expect(serve).not.toContain('"0.0.0.0"');
     });
 
-    it('records the Mission 6 secure defaults for D-1 and D-3–D-6 in the auth design doc', async () => {
+    it('records the Mission 6 secure defaults and ruling 6A for D-1 and D-3–D-6 in the auth design doc', async () => {
         const doc = await readRepoFile('docs/architecture/IPM-08-AUTHENTICATED-DASHBOARD.md');
         expect(doc).toContain('Mission 6 secure defaults');
-        expect(doc).toContain('D-1 stays open');
+        expect(doc).toContain('Owner ruling 6A — auth opt-in + loopback confirmed (2026-12-19)');
+        expect(doc).toContain('D-1 confirmed');
+        expect(doc).toContain('D-3/D-4 not built');
+        expect(doc).toContain('D-5 operator-managed as existing');
+        expect(doc).toContain('D-6 loopback-only confirmed');
+        expect(doc).not.toContain('D-1 stays open');
+        expect(doc).not.toContain('D-1 is still open');
         expect(doc).toContain('D-3 and D-4 are deferred, not built');
         expect(doc).toContain('D-5 rotation procedure');
         expect(doc).toContain('openssl rand -hex 32');

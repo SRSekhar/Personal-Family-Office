@@ -200,6 +200,43 @@ function transactionCandidates(row, statement, transactions, recordedAtCutoff) {
     return eligible.filter((item) => item.instrumentId === row.instrumentId && item.type === row.type && item.date === row.effectiveAt);
 }
 
+/**
+ * Ruling 1C: an applied amount correction is an append-only event
+ * linked to its basis transaction. For statement comparison the
+ * basis and its correction(s) net to the corrected amount/quantity,
+ * so a rerun after applying a correction reports matched instead of
+ * leaving the basis mismatched and the correction unmatched. The
+ * underlying ledger events are unchanged; only this comparison view
+ * nets them, and the correction ids stay visible on the result.
+ */
+function effectiveLedgerTransactions(transactions, recordedAtCutoff) {
+    const correctionsByBasis = new Map();
+    for (const item of transactions) {
+        if (item.correctionOfTransactionId === undefined || item.recordedAt > recordedAtCutoff) continue;
+        const list = correctionsByBasis.get(item.correctionOfTransactionId) ?? [];
+        list.push(item);
+        correctionsByBasis.set(item.correctionOfTransactionId, list);
+    }
+    return transactions
+        .filter((item) => item.correctionOfTransactionId === undefined)
+        .map((basis) => {
+            const corrections = correctionsByBasis.get(basis.id) ?? [];
+            if (corrections.length === 0) return basis;
+            const cashPaise = minorUnits(basis.cashAmount.amount)
+                + corrections.reduce((sum, item) => sum + minorUnits(item.cashAmount.amount), 0);
+            const effective = { ...basis,
+                cashAmount: { amount: cashPaise / 100, currency: basis.cashAmount.currency },
+                correctionTransactionIds: corrections.map((item) => item.id) };
+            if (basis.type === 'Purchase' || basis.type === 'Sale') {
+                const holdingsDelta = (item) => (item.type === 'Purchase' ? item.quantity : -item.quantity);
+                const netDelta = holdingsDelta(basis)
+                    + corrections.reduce((sum, item) => sum + holdingsDelta(item), 0);
+                effective.quantity = Math.abs(netDelta);
+            }
+            return effective;
+        });
+}
+
 /** Reconcile one evidence document without changing, creating or deleting ledger transactions. */
 export function reconcileInvestmentStatement({ statement, investmentAccounts, investmentInstruments, investmentTransactions,
     investmentValuations, corporateActions, unappliedCorporateActions, recordedAtCutoff = new Date().toISOString() }) {
@@ -213,6 +250,7 @@ export function reconcileInvestmentStatement({ statement, investmentAccounts, in
             reason: 'The selected recorded-at cutoff predates this statement evidence.', recordedAtCutoff, rows: [] };
     }
     if (validated.kind === 'transactions') {
+        const effectiveTransactions = effectiveLedgerTransactions(ledger.investmentTransactions, recordedAtCutoff);
         const matchedLedgerIds = new Set();
         const ambiguousLedgerIds = new Set();
         const seenReferences = new Set();
@@ -228,7 +266,7 @@ export function reconcileInvestmentStatement({ statement, investmentAccounts, in
             // One ledger transaction reconciles at most one statement
             // row: rows are processed in statement order and a claimed
             // transaction is never a candidate again (deterministic).
-            const allCandidates = transactionCandidates(row, validated, ledger.investmentTransactions, recordedAtCutoff);
+            const allCandidates = transactionCandidates(row, validated, effectiveTransactions, recordedAtCutoff);
             const candidates = allCandidates.filter((item) => !matchedLedgerIds.has(item.id) && !ambiguousLedgerIds.has(item.id));
             if (candidates.length === 0) return { sourceRowId: row.sourceRowId, status: 'unmatched-statement', ...expected,
                 ...(allCandidates.length === 0 ? {} : { candidateTransactionIds: allCandidates.map((item) => item.id) }),
@@ -251,13 +289,15 @@ export function reconcileInvestmentStatement({ statement, investmentAccounts, in
                 ...(candidate.quantity === undefined ? {} : { actualQuantity: candidate.quantity }),
                 ...(candidate.unitPrice === undefined ? {} : { actualUnitPricePaise: isWholeMinorUnits(candidate.unitPrice.amount) ? minorUnits(candidate.unitPrice.amount) : null }),
                 ...(candidate.destinationAccountId === undefined ? {} : { actualDestinationAccountId: candidate.destinationAccountId }) };
-            if (!details.matches) return { sourceRowId: row.sourceRowId, transactionId: candidate.id, status: 'mismatch',
+            const correctionIds = candidate.correctionTransactionIds === undefined
+                ? {} : { correctionTransactionIds: candidate.correctionTransactionIds };
+            if (!details.matches) return { sourceRowId: row.sourceRowId, transactionId: candidate.id, ...correctionIds, status: 'mismatch',
                 differences: Object.entries(details).filter(([key, value]) => key !== 'matches' && !value).map(([key]) => key),
                 ...expected, ...actual,
                 reason: 'A reference/date candidate exists, but amount, quantity, unit price or destination account differs.' };
-            return { sourceRowId: row.sourceRowId, transactionId: candidate.id, status: 'matched', ...expected, ...actual };
+            return { sourceRowId: row.sourceRowId, transactionId: candidate.id, ...correctionIds, status: 'matched', ...expected, ...actual };
         });
-        const ledgerRows = ledger.investmentTransactions.filter((item) => item.accountId === validated.accountId
+        const ledgerRows = effectiveTransactions.filter((item) => item.accountId === validated.accountId
             && item.date >= validated.periodStart && item.date <= validated.periodEnd && item.recordedAt <= recordedAtCutoff
             && !matchedLedgerIds.has(item.id) && !ambiguousLedgerIds.has(item.id)).map((item) => ({ transactionId: item.id, status: 'unmatched-ledger',
                 actualPaise: isWholeMinorUnits(item.cashAmount.amount) ? minorUnits(item.cashAmount.amount) : null,

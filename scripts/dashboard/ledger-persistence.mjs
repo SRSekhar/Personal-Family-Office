@@ -47,6 +47,10 @@ import { partitionStoredCorporateActionsForPortfolio } from '../../apps/dashboar
 import { validateLedgerWorkspaceCollections } from '../../apps/dashboard/ledger-workspace-collections.js';
 import { extendLedgerCorrectionProposalLog } from '../../apps/dashboard/ledger-correction-proposals.js';
 import {
+    planLedgerAmountDiscrepancy,
+    validateLedgerFindingEvidenceCollection,
+} from '../../apps/dashboard/ledger-finding-evidence.js';
+import {
     mergeAccountLinkCollections,
     validateAccountLinkCollection,
 } from '../../apps/dashboard/account-linking.js';
@@ -478,6 +482,9 @@ function payloadTransactionToInput(models, record) {
                 ? {}
                 : { destinationAccountId: record.destinationAccountId }),
             ...(record.provenance === undefined ? {} : { provenance: record.provenance }),
+            ...(record.correctionOfTransactionId === undefined
+                ? {}
+                : { correctionOfTransactionId: record.correctionOfTransactionId }),
         };
         return new models.InvestmentTransaction(input);
     } catch (error) {
@@ -1323,7 +1330,7 @@ const PROPOSAL_APPLY_KEYS = ['appliedBy', 'note', 'allowSuspectedDuplicates', 'r
 const PROPOSAL_IMPORT_KEYS = ['log'];
 const RUN_ROW_KEYS = [
     'sourceRowId', 'transactionId', 'instrumentId', 'status', 'reason',
-    'differences', 'candidateTransactionIds', 'expectedPaise', 'actualPaise',
+    'differences', 'candidateTransactionIds', 'correctionTransactionIds', 'expectedPaise', 'actualPaise',
     'expectedQuantity', 'actualQuantity', 'expectedUnitPricePaise',
     'actualUnitPricePaise', 'statementQuantity', 'ledgerQuantity', 'difference',
 ];
@@ -1343,6 +1350,9 @@ function validatedLedgerCollections(payload) {
         ...(payload.ledgerReconciliationRuns === undefined
             ? {}
             : { ledgerReconciliationRuns: payload.ledgerReconciliationRuns }),
+        ...(payload.ledgerFindingEvidence === undefined
+            ? {}
+            : { ledgerFindingEvidence: payload.ledgerFindingEvidence }),
     });
 }
 
@@ -1604,7 +1614,10 @@ function proposalReason(run, row) {
  * for one finding row of a persisted run. An unmatched statement
  * transaction row becomes an add-transaction proposal carrying
  * exactly the evidenced event in integer paise; every other finding
- * is flag-for-review — no compensating amount is invented.
+ * is flag-for-review. An amount mismatch becomes applyable only via
+ * the owner-selected discrepancy path below (ruling 1C): the owner
+ * chooses per case, there is no default, and no compensating amount
+ * is invented beyond the evidenced statement-minus-ledger delta.
  */
 export async function generateCorrectionProposal(database, runId, body, expectedUpdatedAt) {
     rejectUnknownKeys(body, PROPOSAL_GENERATE_KEYS, 'Ledger correction proposal generation');
@@ -1745,6 +1758,308 @@ export async function generateCorrectionProposal(database, runId, body, expected
     const saved = saveLedgerCollections(
         database,
         { ...payload, ledgerCorrectionProposals: [serializeProposalLog(models, nextLog)] },
+        expectedUpdatedAt,
+    );
+    return {
+        proposal: storedProposal(models, nextLog, proposal.proposalId),
+        created: true,
+        updatedAt: saved.updatedAt,
+    };
+}
+
+const AMOUNT_DISCREPANCY_PROPOSAL_KEYS = ['createdBy', 'attachment', 'note'];
+
+function paiseOfMoney(money, label) {
+    const paise = Math.round(money.amount * 100);
+    if (!Number.isFinite(money.amount) || Math.abs(money.amount * 100 - paise) > 1e-6) {
+        throw new RangeError(`${label} must be exact to the paise; sub-paise amounts are refused.`);
+    }
+    return paise;
+}
+
+/**
+ * Ruling 1C (2026-12-19): generate the applyable correction proposal
+ * for an amount discrepancy the owner explicitly selected to correct
+ * to the statement. The selection is per case with no default: an
+ * unselected discrepancy and the accept-ledger-with-explanation path
+ * generate nothing. The candidate is an append-only event linked to
+ * the basis transaction (`correctionOfTransactionId`) carrying the
+ * exact signed paise delta in the basis type's classification (a
+ * negative Dividend correction reduces dividend income, never a
+ * generic deposit/withdrawal). Trade discrepancies are corrected
+ * only when quantity alone differs at the same unit price; a
+ * unit-price/cost-basis discrepancy fails closed rather than
+ * inventing lot economics. The proposal still needs the ordinary
+ * approve -> apply review gate; generating it changes no ledger
+ * transaction. The evidence attachment (with the recorded selection)
+ * is persisted atomically with the proposal, append-only: an
+ * existing attachment may only be extended, never rewritten.
+ */
+export async function generateAmountDiscrepancyCorrectionProposal(
+    database,
+    attachmentId,
+    body,
+    expectedUpdatedAt,
+) {
+    rejectUnknownKeys(body, AMOUNT_DISCREPANCY_PROPOSAL_KEYS, 'Ledger amount discrepancy proposal generation');
+    const models = await loadModels();
+    const { payload, updatedAt } = readSnapshot(database);
+    const createdBy = requireNonEmptyString(body.createdBy, 'Ledger amount discrepancy proposal createdBy');
+    if (!body.attachment || typeof body.attachment !== 'object' || Array.isArray(body.attachment)) {
+        throw new RangeError('Ledger amount discrepancy proposal generation requires the evidence attachment carrying the owner selection.');
+    }
+    const [attachment] = validateLedgerFindingEvidenceCollection([body.attachment]);
+    if (attachment.attachmentId !== attachmentId) {
+        throw new RangeError('Ledger amount discrepancy attachment id does not match the requested attachment.');
+    }
+    const plan = planLedgerAmountDiscrepancy(attachment);
+    if (plan.status === 'owner-selection-required') {
+        throw new RangeError(
+            'Amount discrepancy has no owner selection: the owner must explicitly choose correct-ledger-to-statement or accept-ledger-with-explanation for this case; there is no default and no proposal was generated.',
+        );
+    }
+    if (plan.ownerSelection === 'accept-ledger-with-explanation') {
+        throw new RangeError(
+            'Owner selected accept-ledger-with-explanation for this discrepancy; the ledger is accepted as recorded and no correction proposal is generated.',
+        );
+    }
+    const discrepancy = attachment.discrepancy;
+    if (createdBy !== discrepancy.selectedBy) {
+        throw new RangeError(
+            'Ledger amount discrepancy proposal createdBy must be the operator who recorded the owner selection.',
+        );
+    }
+    const transactionId = attachment.findingRef.transactionId;
+    if (!transactionId) {
+        throw new RangeError(
+            'Amount discrepancy has no basis ledger transaction; a correction candidate cannot be generated without one. Record the discrepancy against the ledger transaction it corrects.',
+        );
+    }
+    const basisRecord = payload.investmentTransactions.find((item) => item.id === transactionId);
+    if (!basisRecord) {
+        throw new LedgerNotFoundError(
+            `Basis ledger transaction "${transactionId}" for amount discrepancy "${attachmentId}" does not exist in the saved workspace; save the workspace and re-run reconciliation before generating a proposal.`,
+        );
+    }
+    if (basisRecord.correctionOfTransactionId !== undefined) {
+        throw new RangeError('Amount discrepancy basis is itself a correction transaction; correct the original basis transaction instead.');
+    }
+    const basisPaise = paiseOfMoney(basisRecord.cashAmount, 'Basis transaction cash amount');
+    // A basis already corrected by applied corrections nets to the
+    // corrected amount; a further discrepancy is measured against
+    // that net, and the new candidate still links to the original.
+    const appliedCorrections = payload.investmentTransactions.filter(
+        (item) => item.correctionOfTransactionId === transactionId,
+    );
+    const netPaise = basisPaise + appliedCorrections.reduce(
+        (sum, item) => sum + paiseOfMoney(item.cashAmount, 'Correction transaction cash amount'),
+        0,
+    );
+    if (basisRecord.cashAmount.currency !== discrepancy.currency) {
+        throw new RangeError('Amount discrepancy currency does not match the basis transaction currency.');
+    }
+    if (discrepancy.actualPaise !== netPaise) {
+        throw new RangeError(
+            `Amount discrepancy actualPaise ${discrepancy.actualPaise} does not match the current ledger amount ${netPaise} paise for basis transaction "${transactionId}"; re-run reconciliation and record a fresh discrepancy.`,
+        );
+    }
+    // When the discrepancy references a reconciliation run, the run
+    // row must still evidence the same mismatch.
+    let statementRow;
+    if (attachment.findingRef.runId !== undefined) {
+        const run = readReconciliationRuns(payload).find(
+            (item) => item.runId === attachment.findingRef.runId,
+        );
+        if (!run) {
+            throw new RangeError(
+                `Reconciliation run "${attachment.findingRef.runId}" referenced by the amount discrepancy no longer exists; re-run reconciliation before generating a proposal.`,
+            );
+        }
+        const row = run.rows.find(
+            (item) => item.transactionId === transactionId
+                && (attachment.findingRef.sourceRowId === undefined
+                    || item.sourceRowId === attachment.findingRef.sourceRowId),
+        );
+        if (!row || row.status !== 'mismatch'
+            || row.expectedPaise !== discrepancy.expectedPaise
+            || row.actualPaise !== discrepancy.actualPaise) {
+            throw new RangeError(
+                'Reconciliation run row no longer evidences this amount discrepancy; re-run reconciliation and record a fresh discrepancy.',
+            );
+        }
+        const statement = (payload.investmentStatementEvidence ?? []).find(
+            (item) => item.id === run.statementId,
+        );
+        statementRow = statement?.rows.find((item) => item.sourceRowId === row.sourceRowId);
+    }
+    // Append-only evidence merge: extend, never rewrite.
+    const storedEvidence = validatedLedgerCollections(payload).ledgerFindingEvidence ?? [];
+    const storedAttachment = storedEvidence.find((item) => item.attachmentId === attachmentId);
+    if (storedAttachment !== undefined) {
+        const immutable = (item) => JSON.stringify({
+            findingRef: item.findingRef,
+            evidence: item.evidence,
+            createdAt: item.createdAt,
+            expectedPaise: item.discrepancy?.expectedPaise,
+            actualPaise: item.discrepancy?.actualPaise,
+            currency: item.discrepancy?.currency,
+        });
+        const historyExtends = attachment.history.length >= storedAttachment.history.length
+            && storedAttachment.history.every(
+                (entry, index) => JSON.stringify(entry) === JSON.stringify(attachment.history[index]),
+            );
+        if (immutable(storedAttachment) !== immutable(attachment) || !historyExtends) {
+            throw new RangeError(
+                'Stored finding evidence attachment cannot be rewritten; evidence and selection history are append-only.',
+            );
+        }
+    }
+    const nextEvidence = storedAttachment === undefined
+        ? [...storedEvidence, attachment]
+        : storedEvidence.map((item) => (item.attachmentId === attachmentId ? attachment : item));
+
+    const sourceReference = `finding-evidence:${attachmentId}`;
+    const existingLog = readProposalLog(models, payload);
+    const existing = existingLog?.proposals.find(
+        (proposal) => proposal.sourceReference === sourceReference
+            && !['rejected', 'applied', 'withdrawn'].includes(proposal.status),
+    );
+    if (existing) {
+        if (storedAttachment !== undefined
+            && JSON.stringify(storedAttachment) === JSON.stringify(attachment)) {
+            return {
+                proposal: storedProposal(models, existingLog, existing.proposalId),
+                created: false,
+                updatedAt,
+            };
+        }
+        // Persist the (possibly newly selected) attachment even when
+        // the proposal already exists, so the selection is durable.
+        const saved = saveLedgerCollections(
+            database,
+            { ...payload, ledgerFindingEvidence: nextEvidence },
+            expectedUpdatedAt,
+        );
+        return {
+            proposal: storedProposal(models, existingLog, existing.proposalId),
+            created: false,
+            updatedAt: saved.updatedAt,
+        };
+    }
+    const priorCount = (existingLog?.proposals ?? []).filter(
+        (proposal) => proposal.sourceReference === sourceReference,
+    ).length;
+    const proposalId = `proposal-${sha256Hex(`${sourceReference}\n${priorCount}`).slice(0, 24)}`;
+    const createdAt = new Date();
+    const deltaPaise = plan.plan.deltaPaise;
+    const isTrade = basisRecord.type === 'Purchase' || basisRecord.type === 'Sale';
+    let candidateFields;
+    if (!isTrade) {
+        if (basisRecord.type === 'Transfer') {
+            throw new RangeError('Transfer amount discrepancies cannot be corrected by an amount candidate; transfers move holdings with zero cash.');
+        }
+        candidateFields = { type: basisRecord.type, cashAmountPaise: deltaPaise };
+    } else {
+        if (!statementRow || statementRow.quantity === undefined || statementRow.unitPrice === undefined) {
+            throw new RangeError(
+                'Trade amount discrepancy correction requires the statement row quantity and unit price from its reconciliation run; record the discrepancy from a reconciliation run finding.',
+            );
+        }
+        const basisUnitPricePaise = paiseOfMoney(basisRecord.unitPrice, 'Basis transaction unit price');
+        const statementUnitPricePaise = paiseOfMoney(statementRow.unitPrice, 'Statement row unit price');
+        if (statementUnitPricePaise !== basisUnitPricePaise) {
+            throw new RangeError(
+                'Trade unit-price discrepancy cannot be corrected by an append-only quantity candidate without inventing cost-basis allocation; it remains flag-for-review until a cost-basis correction model is approved.',
+            );
+        }
+        const netQuantity = Math.abs(
+            (basisRecord.type === 'Purchase' ? basisRecord.quantity : -basisRecord.quantity)
+            + appliedCorrections.reduce(
+                (sum, item) => sum + (item.type === 'Purchase' ? item.quantity : -item.quantity),
+                0,
+            ),
+        );
+        const quantityDelta = statementRow.quantity - netQuantity;
+        if (Math.abs(quantityDelta) <= 1e-8) {
+            throw new RangeError('Trade quantity already matches the statement; no quantity correction candidate is needed.');
+        }
+        // More holdings than recorded: buy the shortfall / sell the
+        // additional sale quantity. Fewer: reverse the excess with
+        // the opposite trade at the same evidenced unit price.
+        const increaseHoldings = (basisRecord.type === 'Purchase') === (quantityDelta > 0);
+        const candidateType = increaseHoldings ? 'Purchase' : 'Sale';
+        const candidateQuantity = Math.abs(quantityDelta);
+        const candidateCashPaise = Math.round(candidateQuantity * basisUnitPricePaise)
+            * (candidateType === 'Purchase' ? -1 : 1);
+        if (candidateCashPaise !== deltaPaise) {
+            throw new RangeError(
+                'Trade quantity correction cash does not reconcile to the evidenced amount delta; re-run reconciliation and record a fresh discrepancy.',
+            );
+        }
+        if (basisRecord.type === 'Purchase' && quantityDelta < 0) {
+            const earlierLots = payload.investmentTransactions.some(
+                (item) => item.accountId === basisRecord.accountId
+                    && item.instrumentId === basisRecord.instrumentId
+                    && item.id !== basisRecord.id
+                    && item.correctionOfTransactionId === undefined
+                    && (item.type === 'Purchase' || item.type === 'Transfer')
+                    && item.date < basisRecord.date,
+            );
+            if (earlierLots) {
+                throw new RangeError(
+                    'Excess-purchase correction would consume earlier FIFO lots and distort cost basis; it remains flag-for-review while earlier lots exist for this instrument.',
+                );
+            }
+        }
+        candidateFields = {
+            type: candidateType,
+            quantity: candidateQuantity,
+            unitPricePaise: basisUnitPricePaise,
+            cashAmountPaise: candidateCashPaise,
+        };
+    }
+    const record = {
+        id: `correction-tx-${sha256Hex(`${sourceReference}\n${priorCount}`).slice(0, 24)}`,
+        accountId: basisRecord.accountId,
+        instrumentId: basisRecord.instrumentId,
+        date: basisRecord.date,
+        recordedAt: createdAt.toISOString(),
+        ...candidateFields,
+        currency: discrepancy.currency,
+        externalReference: `correction:${proposalId}`,
+        notes: `Amount correction for basis transaction ${transactionId} from owner-selected discrepancy ${attachmentId} (ruling 1C): statement ${discrepancy.expectedPaise} paise, ledger ${discrepancy.actualPaise} paise, delta ${deltaPaise} paise. Original transaction preserved.`,
+        provenanceSource: 'reconciliation-proposal',
+        provenanceSourceId: proposalId,
+        correctionOfTransactionId: transactionId,
+    };
+    const candidate = models.investmentTransactionRecordToInput(record);
+    assertCandidateReferences(payload, candidate);
+    const proposal = models.createLedgerCorrectionProposal({
+        proposalId,
+        createdAt,
+        createdBy,
+        sourceKind: 'reconciliation-finding',
+        sourceReference,
+        action: 'add-transaction',
+        reason: `Owner selected correct-ledger-to-statement for amount discrepancy ${attachmentId}: statement ${discrepancy.expectedPaise} paise vs ledger ${discrepancy.actualPaise} paise on transaction ${transactionId}; append-only delta ${deltaPaise} paise, original preserved.`,
+        candidate,
+        basisTransactionId: transactionId,
+        basisFingerprint: models.investmentTransactionFingerprint(
+            payloadTransactionToInput(models, basisRecord),
+        ),
+        ...(body.note === undefined ? {} : { note: body.note }),
+    });
+    const nextLog = proposalLogWithProposals(models, existingLog, [
+        ...(existingLog?.proposals ?? []),
+        proposal,
+    ]);
+    const saved = saveLedgerCollections(
+        database,
+        {
+            ...payload,
+            ledgerFindingEvidence: nextEvidence,
+            ledgerCorrectionProposals: [serializeProposalLog(models, nextLog)],
+        },
         expectedUpdatedAt,
     );
     return {
