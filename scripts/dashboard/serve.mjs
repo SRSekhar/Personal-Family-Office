@@ -925,12 +925,15 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                                     body.payload[key] = stored.payload[key];
                                 }
                             }
-                            for (const key of ['accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'illiquidAssets']) {
+                            for (const key of ['accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'consolidatedFamilyWealthRecords']) {
                                 const incoming = body.payload[key];
                                 const incomingEmpty = incoming === undefined
                                     || (Array.isArray(incoming) && incoming.length === 0)
                                     || (Array.isArray(incoming?.connections) && incoming.connections.length === 0)
-                                    || (Array.isArray(incoming?.runs) && incoming.runs.length === 0);
+                                    || (Array.isArray(incoming?.runs) && incoming.runs.length === 0)
+                                    || (Array.isArray(incoming?.sharedAssets) && incoming.sharedAssets.length === 0
+                                        && (incoming.sharedLiabilities?.length ?? 0) === 0
+                                        && (incoming.interFamilyBalances?.length ?? 0) === 0);
                                 if (incomingEmpty && stored.payload[key] !== undefined) {
                                     body.payload[key] = stored.payload[key];
                                 }

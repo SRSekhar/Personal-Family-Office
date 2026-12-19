@@ -117,6 +117,11 @@ function validateWorkspacePayload(payload) {
             ...(validated.instrumentClassifications === undefined
                 ? {}
                 : { instrumentClassifications: validated.instrumentClassifications }),
+            // Optional v16 collection (Mission 10 F persistence):
+            // shared-ownership records; absence preserved.
+            ...(validated.consolidatedFamilyWealthRecords === undefined
+                ? {}
+                : { consolidatedFamilyWealthRecords: validated.consolidatedFamilyWealthRecords }),
             ...(validated.excludedCollections === undefined
                 ? {}
                 : { excludedCollections: validated.excludedCollections }),
@@ -841,7 +846,7 @@ export const WORKSPACE_COLLECTION_KEYS = ['records', 'goals', 'cashFlowEntries',
 export const WORKSPACE_OPTIONAL_COLLECTION_KEYS = ['investmentLedgerImportSessions', 'ledgerReconciliationRuns',
     'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'ledgerFindingEvidence',
     'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets',
-    'instrumentClassifications'];
+    'instrumentClassifications', 'consolidatedFamilyWealthRecords'];
 
 /** Per-collection record counts; null when a collection is absent. */
 export function workspaceCollectionCounts(payload) {
@@ -852,7 +857,10 @@ export function workspaceCollectionCounts(payload) {
         counts[key] = Array.isArray(value) ? value.length
             : Array.isArray(value?.connections) ? value.connections.length
                 : Array.isArray(value?.runs) ? value.runs.length
-                    : null;
+                    : Array.isArray(value?.sharedAssets)
+                        ? value.sharedAssets.length + (value.sharedLiabilities?.length ?? 0)
+                            + (value.interFamilyBalances?.length ?? 0)
+                        : null;
     }
     return counts;
 }
@@ -1072,7 +1080,11 @@ export class WorkspaceDatabase {
             insurancePolicyCount: validated.insurancePolicies?.length ?? null,
             estateNominationCount: validated.estateNominations?.length ?? null,
             familyObligationCount: validated.familyObligations?.length ?? null,
-            illiquidAssetCount: validated.illiquidAssets?.length ?? null };
+            illiquidAssetCount: validated.illiquidAssets?.length ?? null,
+            instrumentClassificationCount: validated.instrumentClassifications?.length ?? null,
+            sharedAssetCount: validated.consolidatedFamilyWealthRecords?.sharedAssets.length ?? null,
+            sharedLiabilityCount: validated.consolidatedFamilyWealthRecords?.sharedLiabilities.length ?? null,
+            interFamilyBalanceCount: validated.consolidatedFamilyWealthRecords?.interFamilyBalances.length ?? null };
     }
     getFamilyWealth() {
         const row = this.#database.prepare('SELECT payload_json, updated_at FROM family_wealth_record WHERE singleton = 1').get();
@@ -1331,7 +1343,16 @@ export class WorkspaceDatabase {
                         : { illiquidAssets: payload.illiquidAssets.length }),
                     ...(payload.instrumentClassifications === undefined
                         ? {}
-                        : { instrumentClassifications: payload.instrumentClassifications.length })
+                        : { instrumentClassifications: payload.instrumentClassifications.length }),
+                    // Always carried by current payload assembly (empty
+                    // records when none recorded), so the online-backup
+                    // collection tripwire is 37: 33 required + sessions +
+                    // runs + dashboardImportHistory + this collection.
+                    ...(payload.consolidatedFamilyWealthRecords === undefined
+                        ? {}
+                        : { consolidatedFamilyWealthRecords: payload.consolidatedFamilyWealthRecords.sharedAssets.length
+                            + payload.consolidatedFamilyWealthRecords.sharedLiabilities.length
+                            + payload.consolidatedFamilyWealthRecords.interFamilyBalances.length })
                 }
             };
         } catch (error) {

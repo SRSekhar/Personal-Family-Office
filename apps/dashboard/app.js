@@ -1,5 +1,6 @@
 import { BACKUP_EXCLUDED_COLLECTIONS, summarizeValidatedBackup, validateBackupPayload } from './backup.js';
 import { parseAccountConnectionCollection, parseAccountSyncHistory, serializeAccountConnectionCollection, serializeAccountSyncHistory } from './account-connections.js';
+import { CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE, readConsolidatedFamilyWealthRecords, serializeConsolidatedFamilyWealthRecords } from './family-shared-ownership.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { validateInvestmentCashCollections } from './investment-cash-ledger.js';
 import { validateInvestmentAllocationCollections } from './investment-allocation.js';
@@ -2190,6 +2191,11 @@ function readOptionalBackupCollections() {
         collections.instrumentClassifications = validateInstrumentClassifications(
             JSON.parse(classificationsRaw), { instruments: ledger.investmentInstruments });
     }
+    // Mission 10 F persistence: shared-ownership records are always
+    // carried by current payload assembly (empty records when none are
+    // recorded), so the online-backup collection tripwire is 37.
+    // Corrupt storage throws, pausing export/save instead of dropping it.
+    collections.consolidatedFamilyWealthRecords = readConsolidatedFamilyWealthRecords(localStorage);
     return collections;
 }
 
@@ -2217,6 +2223,10 @@ function persistOptionalBackupCollections(backup) {
     }
     if (backup.includesInstrumentClassifications) {
         localStorage.setItem(INSTRUMENT_CLASSIFICATIONS_STORAGE_NAMESPACE, JSON.stringify(backup.instrumentClassifications));
+    }
+    if (backup.includesConsolidatedFamilyWealthRecords) {
+        localStorage.setItem(CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE,
+            serializeConsolidatedFamilyWealthRecords(backup.consolidatedFamilyWealthRecords));
     }
 }
 
@@ -2749,12 +2759,18 @@ function updateDatabaseAutoSaveButton() {
 
 // Unreadable browser values count as existing data: recovery must never assume they are disposable.
 function hasBrowserWorkspaceData() {
-    const keys = [STORAGE_KEY, GOALS_STORAGE_KEY, 'pfo-os.cash-flow.v1', 'pfo-os.cash-flow-budgets.v1', HISTORICAL_STORAGE_KEY, ...Object.values(INVESTMENT_STORAGE_KEYS), ...Object.values(INVESTMENT_CASH_STORAGE_KEYS), INVESTMENT_ALLOCATION_STORAGE_KEY, INVESTMENT_CONCENTRATION_STORAGE_KEY, INVESTMENT_EXPOSURE_STORAGE_KEY, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, FAMILY_REGISTRY_STORAGE_KEY, LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, LEDGER_PENDING_REVIEW_STORAGE_KEY, LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY, ACCOUNT_LINKS_STORAGE_KEY, LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE, LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE, INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY, INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY, LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE, ACCOUNT_CONNECTIONS_STORAGE_NAMESPACE, ACCOUNT_SYNC_HISTORY_STORAGE_NAMESPACE, IMPORT_HISTORY_KEY, LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE, INSURANCE_POLICIES_STORAGE_NAMESPACE, ESTATE_NOMINATIONS_STORAGE_NAMESPACE, FAMILY_OBLIGATIONS_STORAGE_NAMESPACE, ILLIQUID_ASSETS_STORAGE_NAMESPACE];
+    const keys = [STORAGE_KEY, GOALS_STORAGE_KEY, 'pfo-os.cash-flow.v1', 'pfo-os.cash-flow-budgets.v1', HISTORICAL_STORAGE_KEY, ...Object.values(INVESTMENT_STORAGE_KEYS), ...Object.values(INVESTMENT_CASH_STORAGE_KEYS), INVESTMENT_ALLOCATION_STORAGE_KEY, INVESTMENT_CONCENTRATION_STORAGE_KEY, INVESTMENT_EXPOSURE_STORAGE_KEY, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, FAMILY_REGISTRY_STORAGE_KEY, LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, LEDGER_PENDING_REVIEW_STORAGE_KEY, LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY, ACCOUNT_LINKS_STORAGE_KEY, LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE, LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE, INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY, INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY, LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE, ACCOUNT_CONNECTIONS_STORAGE_NAMESPACE, ACCOUNT_SYNC_HISTORY_STORAGE_NAMESPACE, IMPORT_HISTORY_KEY, LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE, INSURANCE_POLICIES_STORAGE_NAMESPACE, ESTATE_NOMINATIONS_STORAGE_NAMESPACE, FAMILY_OBLIGATIONS_STORAGE_NAMESPACE, ILLIQUID_ASSETS_STORAGE_NAMESPACE, INSTRUMENT_CLASSIFICATIONS_STORAGE_NAMESPACE, CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE];
     try {
         return keys.some((key) => {
             const raw = localStorage.getItem(key);
             if (raw === null) return false;
             const parsed = JSON.parse(raw);
+            // Empty shared-ownership records are the always-carried
+            // default, not user data.
+            if (key === CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE) {
+                return (parsed?.sharedAssets?.length ?? 0) + (parsed?.sharedLiabilities?.length ?? 0)
+                    + (parsed?.interFamilyBalances?.length ?? 0) > 0;
+            }
             return !Array.isArray(parsed) || parsed.length > 0;
         });
     } catch {
@@ -3099,7 +3115,7 @@ function buildServerRestorePayload(backup, validatedRecords, parsed) {
         ledgerReconciliationFindings: backup.ledgerReconciliationFindings,
         investmentLedgerImportOutcomes: backup.investmentLedgerImportOutcomes,
     };
-    for (const key of ['investmentLedgerImportSessions', 'ledgerReconciliationRuns', 'ledgerFindingEvidence', 'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'excludedCollections']) {
+    for (const key of ['investmentLedgerImportSessions', 'ledgerReconciliationRuns', 'ledgerFindingEvidence', 'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'excludedCollections']) {
         if (backup[key] !== undefined) payload[key] = backup[key];
     }
     return payload;
@@ -3423,6 +3439,8 @@ function importData(file, options = {}) {
             else previewLines.push('Property & illiquid assets: not included in this backup; existing registry is preserved.');
             if (preview.includesInstrumentClassifications) previewLines.push('Instrument classifications: ' + preview.instrumentClassificationCount);
             else previewLines.push('Instrument classifications: not included in this backup; existing classifications are preserved.');
+            if (preview.includesConsolidatedFamilyWealthRecords) previewLines.push('Shared-ownership records: ' + preview.sharedAssetCount + ' shared assets, ' + preview.sharedLiabilityCount + ' shared liabilities, ' + preview.interFamilyBalanceCount + ' inter-family balances');
+            else previewLines.push('Shared-ownership records: not included in this backup; existing records are preserved.');
             if (preview.excludedCollections) previewLines.push('Not carried by this backup: ' + preview.excludedCollections.map((entry) => entry.collection).join(', ') + '.');
             if (preview.includesHistoricalSnapshots) previewLines.push('Historical snapshots: ' + preview.historicalSnapshotCount);
             else previewLines.push('Historical snapshots: not included (existing history will be preserved)');
@@ -3530,7 +3548,8 @@ function importData(file, options = {}) {
                     ...(backup.includesEstateNominations ? [ESTATE_NOMINATIONS_STORAGE_NAMESPACE] : []),
                     ...(backup.includesFamilyObligations ? [FAMILY_OBLIGATIONS_STORAGE_NAMESPACE] : []),
                     ...(backup.includesIlliquidAssets ? [ILLIQUID_ASSETS_STORAGE_NAMESPACE] : []),
-                    ...(backup.includesInstrumentClassifications ? [INSTRUMENT_CLASSIFICATIONS_STORAGE_NAMESPACE] : [])];
+                    ...(backup.includesInstrumentClassifications ? [INSTRUMENT_CLASSIFICATIONS_STORAGE_NAMESPACE] : []),
+                    ...(backup.includesConsolidatedFamilyWealthRecords ? [CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE] : [])];
                 let previousValues;
                 try {
                     previousValues = storageKeys.map((key) => [key, localStorage.getItem(key)]);

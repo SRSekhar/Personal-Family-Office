@@ -44,6 +44,8 @@ const OPTIONAL_V16 = [
     'illiquidAssets',
     // Mission 11 R: instrument classification master.
     'instrumentClassifications',
+    // Mission 10 F persistence: shared-ownership records.
+    'consolidatedFamilyWealthRecords',
 ];
 
 function minimalV16Payload() {
@@ -53,10 +55,10 @@ function minimalV16Payload() {
 }
 
 describe('backup/restore collection coverage (tripwires)', () => {
-    it('pins 33 required + 11 optional v16 collections', () => {
+    it('pins 33 required + 12 optional v16 collections', () => {
         expect(REQUIRED_V16).toHaveLength(33);
-        expect(OPTIONAL_V16).toHaveLength(11);
-        expect(new Set([...REQUIRED_V16, ...OPTIONAL_V16]).size).toBe(44);
+        expect(OPTIONAL_V16).toHaveLength(12);
+        expect(new Set([...REQUIRED_V16, ...OPTIONAL_V16]).size).toBe(45);
     });
 
     it('accepts a minimal complete v16 payload and preserves optional absence', () => {
@@ -87,14 +89,19 @@ describe('backup/restore collection coverage (tripwires)', () => {
         }
     });
 
-    it('keeps the FIRE online-backup tripwire at 36 with its rationale', () => {
+    it('keeps the FIRE online-backup tripwire at 37 with its rationale', () => {
         const smoke = readRepo('scripts/dashboard/fire-planner-browser-smoke.mjs');
-        expect(smoke).toContain('expectedBackupCollectionCount, 36');
+        expect(smoke).toContain('expectedBackupCollectionCount, 37');
         // 33 required + sessions + runs + dashboardImportHistory populated by
         // that smoke; connections/sync/illiquidAssets absent (never populated there). If a workstream adds an
         // that smoke; connections/sync/instrumentClassifications absent (optional, unpopulated there). If a workstream adds an
         // always-carried collection, this pin and the smoke must move together.
         expect(33 + 3).toBe(36);
+        // that smoke + consolidatedFamilyWealthRecords, always carried by
+        // current payload assembly (Mission 10 F persistence); connections/
+        // sync absent. If a workstream adds an always-carried collection,
+        // this pin and the smoke must move together.
+        expect(33 + 4).toBe(37);
     });
 
     it('keeps exactly 7 license pins, each present in the lockfile', () => {

@@ -54,6 +54,7 @@
     <script type="module" src="./financial-intelligence-workspace.js"></script>
     <script type="module" src="./intelligence-providers-workspace.js"></script>
     <script type="module" src="./illiquid-assets-workspace.js"></script>
+    <script type="module" src="./family-shared-ownership-workspace.js"></script>
 </head>
 <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -81,6 +82,7 @@
                 <a class="nav-item" href="#asset-class-real-estate"><span class="nav-icon">⌂</span> Real estate</a>
                 <a class="nav-item" href="#family-wealth"><span class="nav-icon">▣</span> Family wealth</a>
                 <a class="nav-item" href="#illiquid-assets"><span class="nav-icon">⌂</span> Property &amp; illiquid</a>
+                <a class="nav-item" href="#shared-ownership"><span class="nav-icon">◐</span> Shared ownership</a>
                 <a class="nav-item" href="#investment-ledger"><span class="nav-icon">▥</span> Investment ledger</a>
                 <a class="nav-item" href="#investment-cash-ledger"><span class="nav-icon">₹</span> Investment cash ledger</a>
                 <a class="nav-item" href="#investment-allocation-workspace"><span class="nav-icon">▦</span> Allocation targets</a>
@@ -2166,6 +2168,37 @@
                 <p class="form-note" id="illiquid-assets-totals" aria-live="polite"></p>
                 <div class="table-wrap"><table><thead><tr><th scope="col">Asset</th><th scope="col">Kind</th><th scope="col" class="align-right">Cost basis</th><th scope="col" class="align-right">Latest value</th><th scope="col">Valuation evidence &amp; range</th><th scope="col" class="align-right">Net income</th><th scope="col">Linked loans</th></tr></thead><tbody id="illiquid-assets-rows"></tbody></table></div>
                 <p class="empty-state" id="illiquid-assets-empty" hidden>No property or illiquid assets recorded yet. Records enter through a workspace backup carrying the illiquid-assets collection; each record needs evidenced acquisition and valuation details.</p>
+<section class="panel" id="shared-ownership" aria-labelledby="shared-ownership-heading">
+                <div class="panel-header"><div><p class="eyebrow">JOINT &amp; ILLIQUID WEALTH</p><h2 id="shared-ownership-heading">Shared ownership &amp; inter-family balances</h2></div><span class="panel-tag">Basis-point shares · integer paise</span></div>
+                <p class="financial-health-intro">Record assets and liabilities owned jointly (shares in basis points, 10000 = 100%; any remainder must name its owner), illiquid valuations with an uncertainty range and evidence, and loans between family members. Inter-family balances count for each member but are excluded from consolidated family net worth, where they net to zero. Records are carried in workspace backups.</p>
+                <p class="validation-message" id="shared-ownership-error" role="alert" hidden></p>
+                <div id="shared-ownership-output" aria-live="polite"></div>
+                <form id="shared-ownership-form" class="panel-card">
+                    <label class="field-label" for="shared-ownership-kind">Record type
+                        <select id="shared-ownership-kind">
+                            <option value="shared-asset">Shared asset</option>
+                            <option value="shared-liability">Shared liability</option>
+                            <option value="inter-family">Inter-family balance</option>
+                        </select></label>
+                    <label class="field-label" for="shared-ownership-description">Description<input id="shared-ownership-description" type="text" required></label>
+                    <label class="field-label" for="shared-ownership-amount">Amount (₹, exact to paise)<input id="shared-ownership-amount" type="number" min="0" step="0.01" required></label>
+                    <label class="field-label" for="shared-ownership-asset-class">Asset class (shared assets)<input id="shared-ownership-asset-class" type="text" placeholder="Real estate"></label>
+                    <label class="field-label" for="shared-ownership-shares">Ownership shares (memberId:basisPoints, comma-separated)<input id="shared-ownership-shares" type="text" placeholder="self:6000, spouse:4000"></label>
+                    <label class="field-label" for="shared-ownership-residual">Remainder owner (required when shares sum below 10000)<input id="shared-ownership-residual" type="text"></label>
+                    <label class="field-label" for="shared-ownership-lender">Lender member id (inter-family)<input id="shared-ownership-lender" type="text"></label>
+                    <label class="field-label" for="shared-ownership-borrower">Borrower member id (inter-family)<input id="shared-ownership-borrower" type="text"></label>
+                    <label class="field-label" for="shared-ownership-basis">Valuation basis
+                        <select id="shared-ownership-basis">
+                            <option value="manual-estimate">Manual estimate — not verified</option>
+                            <option value="verified">Verified (evidenced)</option>
+                        </select></label>
+                    <label class="field-label" for="shared-ownership-evidence">Evidence / valuation source<input id="shared-ownership-evidence" type="text" required></label>
+                    <label class="field-label" for="shared-ownership-as-of">As-of date<input id="shared-ownership-as-of" type="date" required></label>
+                    <label class="field-label" for="shared-ownership-illiquid">Illiquid asset<input id="shared-ownership-illiquid" type="checkbox"></label>
+                    <label class="field-label" for="shared-ownership-uncertainty-low">Uncertainty low (₹, illiquid)<input id="shared-ownership-uncertainty-low" type="number" min="0" step="0.01"></label>
+                    <label class="field-label" for="shared-ownership-uncertainty-high">Uncertainty high (₹, illiquid)<input id="shared-ownership-uncertainty-high" type="number" min="0" step="0.01"></label>
+                    <div class="button-row"><button class="button button-primary button-small" type="submit">Add record</button></div>
+                </form>
             </section>
 
             <section class="panel" id="import-management" aria-labelledby="import-management-heading">
