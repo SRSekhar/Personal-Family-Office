@@ -45,6 +45,7 @@
     <script type="module" src="./asset-class-views.js"></script>
     <script type="module" src="./audit-backup.js"></script>
     <script type="module" src="./fire-simulator-workspace.js"></script>
+    <script type="module" src="./financial-intelligence-workspace.js"></script>
 </head>
 <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -59,6 +60,7 @@
                 <span class="nav-group" aria-hidden="true">Overview</span>
                 <a class="nav-item active" href="#overview" aria-current="page"><span class="nav-icon">◫</span> Overview</a>
                 <a class="nav-item" href="#family-setup"><span class="nav-icon">👥</span> Family setup</a>
+                <a class="nav-item" href="#financial-intelligence"><span class="nav-icon">◈</span> Financial intelligence</a>
                 <a class="nav-item" href="#net-worth-view"><span class="nav-icon">₹</span> Net worth</a>
                 <a class="nav-item" href="#records"><span class="nav-icon">▤</span> Financial records</a>
                 <a class="nav-item" href="#historical-snapshots"><span class="nav-icon">↗</span> History</a>
@@ -177,6 +179,13 @@
                     <div class="metric-foot">Assets and liabilities</div>
                     <div class="metric-foot"><a class="metric-drill" href="#family-setup">Set up the family →</a></div>
                 </article>
+            </section>
+
+            <section class="panel financial-intelligence-panel" id="financial-intelligence" aria-labelledby="financial-intelligence-heading">
+                <div class="panel-header"><div><p class="eyebrow">DECISION SUPPORT</p><h2 id="financial-intelligence-heading">Financial intelligence</h2></div><span class="panel-tag" id="intelligence-summary" aria-live="polite">Loading views…</span></div>
+                <p class="financial-health-intro">Your performance, tax, risk, FIRE and family-wealth figures in one place. Every figure shows what it is based on, how fresh the data is, how it is calculated, and any warning that qualifies it — and links to the records behind it. A view that cannot be calculated yet says so; no figure is invented.</p>
+                <div class="notice" id="intelligence-demo-note" hidden><span class="notice-icon">✳</span><div><strong>Sample workspace</strong><p>These cards describe the sample data only until you switch to your private workspace.</p></div></div>
+                <div class="metric-grid intelligence-grid" id="intelligence-cards" aria-live="polite"></div>
             </section>
 
             <section class="panel financial-ratios-panel" aria-label="Balance-sheet ratios">

@@ -60,6 +60,11 @@
  *      transaction form; history shows cash-only, source →
  *      destination and manual provenance, and the import-status
  *      report summarizes the sequence-2 session.
+ *   5I. Financial intelligence shell (Mission 10, J) — the eight
+ *      decision-support cards render with honest unavailable
+ *      states, and a provider registered through the documented
+ *      event renders its figure with basis, freshness, warning
+ *      and drill-down.
  *   6. FIRE planner — readiness is calculated from typed assumptions.
  *   7. Reports — a standalone report downloads with no scripts.
  *   8. Audit & backup — a verified workspace backup is created, a
@@ -102,7 +107,7 @@ const { chromium } = require('playwright');
 
 const OPERATOR_TOKEN = 'e2e-product-journey-' + 'x'.repeat(32);
 const NAV_TARGETS = [
-    '#overview', '#family-setup', '#net-worth-view', '#records', '#historical-snapshots',
+    '#overview', '#financial-intelligence', '#family-setup', '#net-worth-view', '#records', '#historical-snapshots',
     '#investment-portfolio-overview', '#asset-class-mutual-funds', '#asset-class-indian-equities',
     '#asset-class-fixed-income-retirement', '#asset-class-real-estate', '#family-wealth',
     '#investment-ledger', '#investment-cash-ledger', '#investment-allocation-workspace',
@@ -1305,6 +1310,43 @@ try {
     assert.match(await page.locator('#ledger-import-status-report-lines').innerText(), /completed: 1/,
         'import-status report must summarize the completed sequence-2 session');
     assertNoPageErrors(pageErrors, 'transaction lifecycle');
+
+    // 5I. Financial intelligence shell (Mission 10, J): eight
+    // decision-support cards, honest unavailable states, and the
+    // provider-registration contract workstreams A-H will use.
+    await page.goto(baseUrl + '#financial-intelligence', { waitUntil: 'load' });
+    await page.waitForFunction(
+        () => globalThis.document.querySelectorAll('#intelligence-cards .intelligence-card').length === 8,
+    );
+    assert.match(await page.locator('#intelligence-summary').innerText(), /of 8 views ready/);
+    assert.match(await page.locator('#intelligence-card-performance').innerText(), /Unavailable/);
+    assert.match(await page.locator('#intelligence-card-performance').innerText(), /not connected yet/);
+    await page.evaluate(() => {
+        globalThis.dispatchEvent(new globalThis.CustomEvent('pfo:intelligence-provider', {
+            detail: {
+                slotId: 'performance',
+                provider: {
+                    state: 'ready',
+                    value: { kind: 'percent', amount: 0.123 },
+                    basis: 'derived',
+                    asOf: '2026-12-19',
+                    warnings: ['Synthetic journey warning.'],
+                },
+            },
+        }));
+    });
+    await page.waitForFunction(
+        () => globalThis.document.querySelector('#intelligence-card-performance .intelligence-value')?.textContent === '12.3%',
+    );
+    const performanceCard = await page.locator('#intelligence-card-performance').innerText();
+    assert.match(performanceCard, /Calculated from your records/);
+    assert.match(performanceCard, /As of 2026-12-19/);
+    assert.match(performanceCard, /Warning: Synthetic journey warning\./);
+    assert.equal(
+        await page.locator('#intelligence-card-performance .intelligence-drilldown').getAttribute('href'),
+        '#investment-performance',
+    );
+    assertNoPageErrors(pageErrors, 'financial intelligence shell');
 
     // 6. FIRE planner from typed assumptions.
     await page.goto(baseUrl + '#fire-planner', { waitUntil: 'load' });

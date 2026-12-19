@@ -366,3 +366,21 @@ style attributes so style-src can drop 'unsafe-inline'. The drawdown
 preview is taller than the period-comparison preview. */
 .report-preview{width:100%;min-height:560px;border:1px solid #d6e0da;border-radius:10px;background:#fff}
 .report-preview-tall{min-height:720px}
+
+/* Financial intelligence shell (Mission 10, workstream J) */
+.financial-intelligence-panel{margin-top:17px;padding:20px 21px}
+.intelligence-grid{margin-top:15px}
+.intelligence-card{display:flex;flex-direction:column;gap:6px;min-height:0}
+.intelligence-state{font-size:9px;font-weight:750;letter-spacing:.6px;text-transform:uppercase;color:#87938a;border:1px solid #e7ece7;border-radius:5px;padding:4px 7px;white-space:nowrap}
+.intelligence-card-ready .intelligence-state{color:#236d49;border-color:#cfe5d6;background:#eaf5ed}
+.intelligence-card-error .intelligence-state{color:#9c3c2f;border-color:#f0c7bd;background:#fff1ed}
+.intelligence-subtitle{margin:0;font-size:10px;color:#8a958d}
+.intelligence-value{margin-top:6px;font-size:clamp(18px,1.8vw,24px)}
+.intelligence-card-unavailable .intelligence-value,.intelligence-card-empty .intelligence-value{color:#98a49b}
+.intelligence-basis{margin:0;font-size:10px;font-weight:700;color:#52665a}
+.intelligence-freshness{margin:0;font-size:10px;color:#8a958d}
+.intelligence-reason{margin:0;font-size:11px;line-height:1.6;color:#69766d}
+.intelligence-warning{margin:0;font-size:11px;line-height:1.6;color:#995426;background:#fff8ef;border:1px solid #f0dfc2;border-radius:7px;padding:8px 10px}
+.intelligence-methodology{margin:0;font-size:10px;line-height:1.6;color:#8b968e}
+.intelligence-drilldown{margin-top:auto;padding-top:8px;font-size:11px;font-weight:700;color:#176b4d;text-decoration:none}
+.intelligence-drilldown:hover{text-decoration:underline}
