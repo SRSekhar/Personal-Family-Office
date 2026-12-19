@@ -9,10 +9,14 @@ import {
     createStoredCorporateAction,
     deriveEvidenceKind,
     dividendDoubleCountWarnings,
+    instrumentSymbolHistory,
+    isApplicableCorporateActionType,
     openLotsForInstrument,
+    partitionedCorporateActions,
     partitionStoredCorporateActionsForPortfolio,
     readStoredCorporateActions,
     resolveCorporateActionEvents,
+    resolveInstrumentSymbolAsOf,
     unappliedCorporateActionListWarnings,
     unappliedCorporateActionWarnings,
     storedCorporateActionToPortfolioAction,
@@ -55,6 +59,31 @@ function dividendInput(overrides = {}) {
         by: 'test-operator',
         ...overrides,
     };
+}
+
+function bonusInput(overrides = {}) {
+    return {
+        id: 'evidence-bonus-1',
+        eventId: 'event-bonus-1',
+        instrumentId: 'INFY',
+        type: 'bonus',
+        effectiveAt: '2026-02-01T00:00:00.000Z',
+        availableAt: '2026-01-15T00:00:00.000Z',
+        recordedAt: '2026-01-16T00:00:00.000Z',
+        sourceKind: 'exchange',
+        sourceEvidenceId: 'nse-circular-2026-0115',
+        factor: 1,
+        by: 'test-operator',
+        ...overrides,
+    };
+}
+
+function validBonus(overrides = {}) {
+    return transitionStoredCorporateAction(createStoredCorporateAction(bonusInput(overrides)), {
+        to: 'valid',
+        by: 'test-operator',
+        at: '2026-01-17T00:00:00.000Z',
+    });
 }
 
 function validSplit(overrides = {}) {
@@ -108,16 +137,39 @@ describe('investment-corporate-actions mirror (Mission 9, C1)', () => {
         expect(corporateActionEvidenceLabel(confirmed)).toBe('caller-assumption');
     });
 
-    it('rejects a bonus record, a factor of 1, and a non-integer dividend amount', () => {
-        expect(() => createStoredCorporateAction(splitInput({ type: 'bonus' }))).toThrow(
-            /projection-only/,
-        );
+    it('rejects a split factor of 1 and a non-integer dividend amount', () => {
         expect(() => createStoredCorporateAction(splitInput({ factor: 1 }))).toThrow(
             /not 1/,
         );
         expect(() =>
             createStoredCorporateAction(dividendInput({ amountPerShareMinorUnits: 500.5 })),
         ).toThrow(/positive integer number of paise/);
+    });
+
+    it('stores a bonus record: factor is additional shares per 1 held, 1 allowed for 1:1', () => {
+        const record = createStoredCorporateAction(bonusInput());
+        expect(record.type).toBe('bonus');
+        expect(record.factor).toBe(1);
+        expect(record.amountPerShareMinorUnits).toBeUndefined();
+        expect(validateStoredCorporateAction(record)).toEqual(record);
+        expect(isApplicableCorporateActionType('bonus')).toBe(true);
+        expect(corporateActionApplicationState(validBonus())).toBe('applicable');
+        // A fractional ratio (1 for 2 held) is equally valid evidence.
+        expect(createStoredCorporateAction(bonusInput({ factor: 0.5 })).factor).toBe(0.5);
+    });
+
+    it('rejects a bonus without a finite positive factor, or with amount/symbol fields', () => {
+        for (const factor of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, undefined]) {
+            expect(() => createStoredCorporateAction(bonusInput({ factor }))).toThrow(
+                /additional shares per 1 share held/,
+            );
+        }
+        expect(() =>
+            createStoredCorporateAction(bonusInput({ amountPerShareMinorUnits: 500 })),
+        ).toThrow(/must not carry amountPerShareMinorUnits/);
+        expect(() =>
+            createStoredCorporateAction(bonusInput({ previousSymbol: 'INFY', newSymbol: 'INFYNEW' })),
+        ).toThrow(/symbol fields belong to symbol-change/);
     });
 
     it('rejects numeric fields on unmodelled types and availableAt after recordedAt', () => {
@@ -496,6 +548,26 @@ describe('stored corporate actions resolve to portfolio projection inputs (Missi
         });
     });
 
+    it('maps a valid bonus to a zero-cost-lot portfolio action and partitions it', () => {
+        expect(storedCorporateActionToPortfolioAction(validBonus())).toEqual({
+            instrumentId: 'INFY',
+            kind: 'bonus',
+            ratio: 1,
+            date: '2026-02-01T00:00:00.000Z',
+            recordedAt: '2026-01-16T00:00:00.000Z',
+            eventId: 'event-bonus-1',
+            evidenceId: 'evidence-bonus-1',
+        });
+        const { actions, unapplied, symbolChanges } =
+            partitionStoredCorporateActionsForPortfolio(
+                [validBonus({ effectiveAt: '2026-02-15T00:00:00.000Z' }), validSplit()],
+                '2026-11-30T00:00:00.000Z',
+            );
+        expect(actions.map((action) => action.kind)).toEqual(['split', 'bonus']);
+        expect(unapplied).toEqual([]);
+        expect(symbolChanges).toEqual([]);
+    });
+
     it('refuses a pending record and an unmodelled type instead of applying them', () => {
         expect(() =>
             storedCorporateActionToPortfolioAction(createStoredCorporateAction(splitInput())),
@@ -510,11 +582,13 @@ describe('stored corporate actions resolve to portfolio projection inputs (Missi
 
     it('resolves valid split and dividend records in timeline order, excluding pending ones', () => {
         const pending = createStoredCorporateAction(splitInput({ id: 'evidence-split-2', eventId: 'event-split-2' }));
-        const { actions: resolved, unapplied } = partitionStoredCorporateActionsForPortfolio(
-            [validDividend(), pending, validSplit()],
-            '2026-11-30T00:00:00.000Z',
-        );
+        const { actions: resolved, unapplied, symbolChanges } =
+            partitionStoredCorporateActionsForPortfolio(
+                [validDividend(), pending, validSplit()],
+                '2026-11-30T00:00:00.000Z',
+            );
         expect(unapplied).toEqual([]);
+        expect(symbolChanges).toEqual([]);
         expect(resolved).toHaveLength(2);
         expect(resolved[0].kind).toBe('split');
         expect(resolved[0].date).toBe('2026-02-01T00:00:00.000Z');
@@ -547,7 +621,10 @@ describe('stored corporate actions resolve to portfolio projection inputs (Missi
             instrumentId: 'INFY',
         });
         expect(partitioned.unapplied[0].reason).toMatch(/CORP-006/);
+        expect(partitioned.symbolChanges).toEqual([]);
         expect(corporateActionApplicationState(rights)).toBe('unapplied-unmodelled');
+        expect(unappliedCorporateActionListWarnings(partitioned.unapplied)[0])
+            .toMatch(/Unapplied corporate action: rights event "event-rights-1"/);
     });
 
     it('rejects an invalid as-of date', () => {
@@ -573,7 +650,7 @@ describe('stored corporate actions resolve to portfolio projection inputs (Missi
         expect(partitionStoredCorporateActionsForPortfolio(
             [validSplit()],
             '2026-01-15T23:59:59.999Z',
-        )).toEqual({ actions: [], unapplied: [] });
+        )).toEqual({ actions: [], unapplied: [], symbolChanges: [] });
     });
 
     it('reads an empty collection where there is no browser storage', () => {
@@ -581,10 +658,15 @@ describe('stored corporate actions resolve to portfolio projection inputs (Missi
         // no stored evidence to read. The browser path is covered by
         // the product journey, which seeds evidence through the UI.
         expect(readStoredCorporateActions()).toEqual([]);
+        expect(partitionedCorporateActions('2026-11-30T00:00:00.000Z')).toEqual({
+            corporateActions: [],
+            unappliedCorporateActions: [],
+            symbolChanges: [],
+        });
     });
 });
 
-describe('symbol-change and unapplied surfacing (Mission 9, sequence 4)', () => {
+describe('symbol-change identity continuity and unapplied surfacing (Mission 10)', () => {
     function symbolChangeInput(overrides = {}) {
         return {
             id: 'evidence-symbol-1',
@@ -603,28 +685,93 @@ describe('symbol-change and unapplied surfacing (Mission 9, sequence 4)', () => 
         };
     }
 
-    it('records, reviews and partitions a symbol change as explicitly unapplied', () => {
+    function validSymbolChange(overrides = {}) {
+        return transitionStoredCorporateAction(
+            createStoredCorporateAction(symbolChangeInput(overrides)),
+            { to: 'valid', by: 'test-operator', at: '2026-03-17T00:00:00.000Z' },
+        );
+    }
+
+    it('records, reviews and partitions a symbol change as identity continuity, not unapplied', () => {
         const created = createStoredCorporateAction(symbolChangeInput());
         expect(validateStoredCorporateAction(created)).toEqual(created);
-        const confirmed = transitionStoredCorporateAction(created, {
-            to: 'valid',
-            by: 'test-operator',
-            at: '2026-03-17T00:00:00.000Z',
-        });
-        const { actions, unapplied } = partitionStoredCorporateActionsForPortfolio(
-            [confirmed, validSplit()],
-            '2026-11-30T00:00:00.000Z',
-        );
+        expect(corporateActionApplicationState(created)).toBe('not-valid');
+        const confirmed = validSymbolChange();
+        expect(corporateActionApplicationState(confirmed)).toBe('identity-continuity');
+        const { actions, unapplied, symbolChanges } =
+            partitionStoredCorporateActionsForPortfolio(
+                [confirmed, validSplit()],
+                '2026-11-30T00:00:00.000Z',
+            );
         expect(actions.map((action) => action.kind)).toEqual(['split']);
-        expect(unapplied).toHaveLength(1);
-        expect(unapplied[0]).toMatchObject({
-            type: 'symbol-change',
+        expect(unapplied).toEqual([]);
+        expect(symbolChanges).toEqual([{
+            eventId: 'event-symbol-1',
+            evidenceId: 'evidence-symbol-1',
+            instrumentId: 'INFY',
+            effectiveAt: '2026-04-01T00:00:00.000Z',
             previousSymbol: 'INFY',
             newSymbol: 'INFYNEW',
+        }]);
+        // Identity continuity is not a portfolio action.
+        expect(() => storedCorporateActionToPortfolioAction(confirmed))
+            .toThrow(/identity continuity/);
+    });
+
+    it('excludes a symbol change effective after the as-of date and sorts by effective date', () => {
+        const later = validSymbolChange({
+            id: 'evidence-symbol-2',
+            eventId: 'event-symbol-2',
+            effectiveAt: '2026-06-01T00:00:00.000Z',
+            previousSymbol: 'INFYNEW',
+            newSymbol: 'INFY2',
         });
-        expect(unapplied[0].reason).toMatch(/identity continuity/);
-        expect(unappliedCorporateActionListWarnings(unapplied)[0])
-            .toMatch(/Unapplied corporate action: symbol-change \(INFY → INFYNEW\)/);
+        const confirmed = validSymbolChange();
+        const before = partitionStoredCorporateActionsForPortfolio(
+            [later, confirmed],
+            '2026-03-31T23:59:59.999Z',
+        );
+        expect(before.symbolChanges).toEqual([]);
+        expect(before.unapplied).toEqual([]);
+        const after = partitionStoredCorporateActionsForPortfolio(
+            [later, confirmed],
+            '2026-11-30T00:00:00.000Z',
+        );
+        expect(after.symbolChanges.map((change) => change.newSymbol))
+            .toEqual(['INFYNEW', 'INFY2']);
+    });
+
+    it('resolves the symbol in force as of a date, point-in-time', () => {
+        const confirmed = validSymbolChange();
+        const later = validSymbolChange({
+            id: 'evidence-symbol-2',
+            eventId: 'event-symbol-2',
+            effectiveAt: '2026-06-01T00:00:00.000Z',
+            previousSymbol: 'INFYNEW',
+            newSymbol: 'INFY2',
+        });
+        const records = [later, confirmed];
+        expect(resolveInstrumentSymbolAsOf(records, 'INFY', '2026-03-31T00:00:00.000Z', 'INFY'))
+            .toEqual({ symbol: 'INFY' });
+        expect(resolveInstrumentSymbolAsOf(records, 'INFY', '2026-04-01T00:00:00.000Z', 'INFY'))
+            .toEqual({
+                symbol: 'INFYNEW',
+                eventId: 'event-symbol-1',
+                effectiveAt: '2026-04-01T00:00:00.000Z',
+            });
+        expect(resolveInstrumentSymbolAsOf(records, 'INFY', '2026-11-30T00:00:00.000Z'))
+            .toMatchObject({ symbol: 'INFY2', eventId: 'event-symbol-2' });
+        // No change for another instrument: base symbol, or null.
+        expect(resolveInstrumentSymbolAsOf(records, 'TCS', '2026-11-30T00:00:00.000Z', 'TCS'))
+            .toEqual({ symbol: 'TCS' });
+        expect(resolveInstrumentSymbolAsOf(records, 'TCS', '2026-11-30T00:00:00.000Z'))
+            .toEqual({ symbol: null });
+        // Recorded after the as-of time: not visible yet.
+        expect(resolveInstrumentSymbolAsOf(records, 'INFY', '2026-03-15T00:00:00.000Z', 'INFY'))
+            .toEqual({ symbol: 'INFY' });
+        expect(instrumentSymbolHistory(records, 'INFY')
+            .map((change) => change.newSymbol)).toEqual(['INFYNEW', 'INFY2']);
+        expect(instrumentSymbolHistory(records, 'TCS')).toEqual([]);
     });
 
     it('refuses symbol fields on other types and identical symbols', () => {

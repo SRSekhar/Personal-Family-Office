@@ -240,7 +240,7 @@ describe('ledger persistence repository', () => {
         expect(getCorporateActions(reopened).records).toEqual(before.investmentCorporateActions);
     });
 
-    it('previews confirmed rights and symbol-change as explicitly unapplied, with dividend double-count warning', async () => {
+    it('previews confirmed rights as explicitly unapplied and symbol-change as identity continuity, with dividend double-count warning', async () => {
         const { database } = await createDatabase();
         const payload = seedPayload();
         payload.investmentTransactions = [
@@ -283,15 +283,18 @@ describe('ledger persistence repository', () => {
         // Confirming unmodelled evidence no longer refuses the
         // whole preview (Mission 9, sequence 4).
         expect(preview.refusal).toBeNull();
+        // Rights stay explicitly unapplied; the symbol-change is
+        // identity continuity (Mission 10), never unapplied.
         expect(preview.unappliedActions.map((entry) => entry.type))
-            .toEqual(['rights', 'symbol-change']);
-        expect(preview.unappliedActions[1]).toMatchObject({
+            .toEqual(['rights']);
+        expect(preview.symbolChanges).toHaveLength(1);
+        expect(preview.symbolChanges[0]).toMatchObject({
             previousSymbol: 'OLDSYM', newSymbol: 'NEWSYM',
         });
         expect(preview.after).toHaveLength(1);
         expect(preview.after[0].quantity).toBe(15);
         expect(preview.after[0].dividendIncome.amount).toBe(150);
-        expect(preview.after[0].unappliedCorporateActions).toHaveLength(2);
+        expect(preview.after[0].unappliedCorporateActions).toHaveLength(1);
         expect(preview.after[0].possibleDividendDoubleCounts).toHaveLength(1);
         expect(preview.after[0].possibleDividendDoubleCounts[0]).toMatchObject({
             eventId: 'event-dividend-1', transactionId: 'tx-div', amountPaise: 7500,

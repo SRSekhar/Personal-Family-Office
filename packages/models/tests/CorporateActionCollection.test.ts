@@ -7,7 +7,9 @@ import {
     corporateActionEvidenceLabel,
     createStoredCorporateAction,
     deriveEvidenceKind,
+    instrumentSymbolHistory,
     resolveCorporateActionEvents,
+    resolveInstrumentSymbolAsOf,
     transitionStoredCorporateAction,
     unappliedCorporateActionReason,
     validateStoredCorporateAction,
@@ -53,6 +55,56 @@ function dividendInput(overrides: Record<string, unknown> = {}): Parameters<
         by,
         ...overrides,
     };
+}
+
+function bonusInput(overrides: Record<string, unknown> = {}): Parameters<
+    typeof createStoredCorporateAction
+>[0] {
+    return {
+        id: 'evidence-bonus-1',
+        eventId: 'event-bonus-1',
+        instrumentId: 'instrument-1',
+        type: 'bonus',
+        effectiveAt: new Date('2026-02-01T00:00:00.000Z'),
+        availableAt: new Date('2026-01-15T00:00:00.000Z'),
+        recordedAt: new Date('2026-01-16T00:00:00.000Z'),
+        sourceKind: 'exchange',
+        sourceEvidenceId: 'nse-circular-bonus-2026',
+        factor: 1,
+        by,
+        ...overrides,
+    };
+}
+
+function symbolChangeInput(overrides: Record<string, unknown> = {}): Parameters<
+    typeof createStoredCorporateAction
+>[0] {
+    return {
+        id: 'evidence-symbol-1',
+        eventId: 'event-symbol-1',
+        instrumentId: 'instrument-1',
+        type: 'symbol-change',
+        effectiveAt: new Date('2026-04-01T00:00:00.000Z'),
+        availableAt: new Date('2026-03-15T00:00:00.000Z'),
+        recordedAt: new Date('2026-03-16T00:00:00.000Z'),
+        sourceKind: 'exchange',
+        sourceEvidenceId: 'nse-circular-symbol-2026',
+        previousSymbol: 'OLDSYM',
+        newSymbol: 'NEWSYM',
+        by,
+        ...overrides,
+    };
+}
+
+function confirmed(
+    input: Parameters<typeof createStoredCorporateAction>[0],
+    at = '2026-01-17T00:00:00.000Z',
+): ReturnType<typeof transitionStoredCorporateAction> {
+    return transitionStoredCorporateAction(createStoredCorporateAction(input), {
+        to: 'valid',
+        by,
+        at: new Date(at),
+    });
 }
 
 describe('createStoredCorporateAction', () => {
@@ -113,17 +165,45 @@ describe('createStoredCorporateAction', () => {
         ).toThrow(/dividend requires amountPerShareMinorUnits/);
     });
 
-    it('rejects bonus as a stored type and forbids numerics on unmodelled types', () => {
-        expect(() =>
-            createStoredCorporateAction(
-                splitInput({ type: 'bonus', factor: undefined }),
-            ),
-        ).toThrow(/projection-only in v1/);
+    it('forbids numerics on unmodelled types and rejects an unknown type', () => {
         expect(() =>
             createStoredCorporateAction(
                 splitInput({ type: 'rights' }),
             ),
         ).toThrow(/must not carry a numeric field/);
+        expect(() =>
+            createStoredCorporateAction(splitInput({ type: 'buyback' })),
+        ).toThrow(
+            /type must be one of split, dividend, bonus, rights, merger, spin-off, delisting, symbol-change/,
+        );
+    });
+
+    it('stores a bonus with factor as additional shares per 1 held (Mission 10)', () => {
+        // 1:1 bonus: factor 1 is allowed, unlike a split.
+        const oneForOne = createStoredCorporateAction(bonusInput());
+        expect(oneForOne.type).toBe('bonus');
+        expect(oneForOne.factor).toBe(1);
+        expect(corporateActionApplicationState(oneForOne)).toBe('not-valid');
+        expect(corporateActionApplicationState(confirmed(bonusInput())))
+            .toBe('applicable');
+        // Fractional ratio such as 1:2 is a finite positive factor.
+        expect(createStoredCorporateAction(bonusInput({ factor: 0.5 })).factor).toBe(0.5);
+    });
+
+    it('rejects a bonus without a finite positive factor, or with amount/symbol fields', () => {
+        for (const factor of [undefined, 0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+            expect(() => createStoredCorporateAction(bonusInput({ factor }))).toThrow(
+                /bonus requires factor/,
+            );
+        }
+        expect(() =>
+            createStoredCorporateAction(bonusInput({ amountPerShareMinorUnits: 500 })),
+        ).toThrow(/bonus must not carry amountPerShareMinorUnits/);
+        expect(() =>
+            createStoredCorporateAction(
+                bonusInput({ previousSymbol: 'OLDSYM', newSymbol: 'NEWSYM' }),
+            ),
+        ).toThrow(/symbol fields belong to symbol-change/);
     });
 });
 
@@ -402,32 +482,14 @@ describe('validateStoredCorporateActionSet', () => {
     it('rejects applying a non-applicable stored type', () => {
         expect(APPLICABLE_CORPORATE_ACTION_TYPES.has('split')).toBe(true);
         expect(APPLICABLE_CORPORATE_ACTION_TYPES.has('dividend')).toBe(true);
+        expect(APPLICABLE_CORPORATE_ACTION_TYPES.has('bonus')).toBe(true);
+        expect(APPLICABLE_CORPORATE_ACTION_TYPES.has('symbol-change')).toBe(false);
         expect(APPLICABLE_CORPORATE_ACTION_TYPES.has('rights')).toBe(false);
         expect(APPLICABLE_CORPORATE_ACTION_TYPES.has('merger')).toBe(false);
     });
 });
 
-describe('symbol-change records and application state (Mission 9, sequence 4)', () => {
-    function symbolChangeInput(overrides: Record<string, unknown> = {}): Parameters<
-        typeof createStoredCorporateAction
-    >[0] {
-        return {
-            id: 'evidence-symbol-1',
-            eventId: 'event-symbol-1',
-            instrumentId: 'instrument-1',
-            type: 'symbol-change',
-            effectiveAt: new Date('2026-04-01T00:00:00.000Z'),
-            availableAt: new Date('2026-03-15T00:00:00.000Z'),
-            recordedAt: new Date('2026-03-16T00:00:00.000Z'),
-            sourceKind: 'exchange',
-            sourceEvidenceId: 'nse-circular-symbol-2026',
-            previousSymbol: 'OLDSYM',
-            newSymbol: 'NEWSYM',
-            by,
-            ...overrides,
-        };
-    }
-
+describe('symbol-change records and application state (Mission 10 identity continuity)', () => {
     it('records a symbol change with evidence, provenance and review', () => {
         const created = createStoredCorporateAction(symbolChangeInput());
         expect(created.validationStatus).toBe('pending');
@@ -439,7 +501,7 @@ describe('symbol-change records and application state (Mission 9, sequence 4)', 
             by,
             at: new Date('2026-03-17T00:00:00.000Z'),
         });
-        expect(corporateActionApplicationState(confirmed)).toBe('unapplied-unmodelled');
+        expect(corporateActionApplicationState(confirmed)).toBe('identity-continuity');
         expect(unappliedCorporateActionReason('symbol-change'))
             .toMatch(/identity continuity/);
         expect(() => { validateStoredCorporateActionCollection([confirmed]); }).not.toThrow();
@@ -479,5 +541,115 @@ describe('symbol-change records and application state (Mission 9, sequence 4)', 
         expect(unappliedCorporateActionReason('rights')).toMatch(/CORP-006/);
         expect(corporateActionApplicationState(createStoredCorporateAction(splitInput())))
             .toBe('not-valid');
+    });
+});
+
+describe('resolveInstrumentSymbolAsOf and instrumentSymbolHistory (Mission 10)', () => {
+    it('resolves the base symbol before, and the new symbol after, the effective date', () => {
+        const record = confirmed(symbolChangeInput(), '2026-03-17T00:00:00.000Z');
+        expect(
+            resolveInstrumentSymbolAsOf(
+                [record], 'instrument-1', '2026-03-31T00:00:00.000Z', 'OLDSYM',
+            ),
+        ).toEqual({ symbol: 'OLDSYM' });
+        expect(
+            resolveInstrumentSymbolAsOf(
+                [record], 'instrument-1', '2026-04-01T00:00:00.000Z', 'OLDSYM',
+            ),
+        ).toEqual({
+            symbol: 'NEWSYM',
+            eventId: 'event-symbol-1',
+            effectiveAt: '2026-04-01T00:00:00.000Z',
+        });
+        // No base symbol known and no change in force: null, never invented.
+        expect(
+            resolveInstrumentSymbolAsOf(
+                [record], 'instrument-1', '2026-03-31T00:00:00.000Z',
+            ),
+        ).toEqual({ symbol: null });
+        // A different instrument is unaffected.
+        expect(
+            resolveInstrumentSymbolAsOf(
+                [record], 'instrument-2', '2026-12-31T00:00:00.000Z', 'OTHER',
+            ),
+        ).toEqual({ symbol: 'OTHER' });
+    });
+
+    it('does not resolve a pending symbol-change', () => {
+        const pending = createStoredCorporateAction(symbolChangeInput());
+        expect(
+            resolveInstrumentSymbolAsOf(
+                [pending], 'instrument-1', '2026-12-31T00:00:00.000Z', 'OLDSYM',
+            ),
+        ).toEqual({ symbol: 'OLDSYM' });
+        expect(instrumentSymbolHistory([pending], 'instrument-1')).toEqual([]);
+    });
+
+    it('lets a correction supersede, point-in-time by recorded visibility', () => {
+        const original = confirmed(symbolChangeInput(), '2026-03-17T00:00:00.000Z');
+        const correction = confirmed(
+            symbolChangeInput({
+                id: 'evidence-symbol-2',
+                newSymbol: 'FIXEDSYM',
+                sourceEvidenceId: 'nse-circular-symbol-correction-2026',
+                availableAt: new Date('2026-05-01T00:00:00.000Z'),
+                recordedAt: new Date('2026-05-02T00:00:00.000Z'),
+            }),
+            '2026-05-03T00:00:00.000Z',
+        );
+        // After the effective date but before the correction was
+        // recorded, the original symbol stands (as-of reproducibility).
+        expect(
+            resolveInstrumentSymbolAsOf(
+                [original, correction], 'instrument-1', '2026-04-15T00:00:00.000Z', 'OLDSYM',
+            ).symbol,
+        ).toBe('NEWSYM');
+        expect(
+            resolveInstrumentSymbolAsOf(
+                [original, correction], 'instrument-1', '2026-06-01T00:00:00.000Z', 'OLDSYM',
+            ),
+        ).toEqual({
+            symbol: 'FIXEDSYM',
+            eventId: 'event-symbol-1',
+            effectiveAt: '2026-04-01T00:00:00.000Z',
+        });
+        expect(instrumentSymbolHistory([original, correction], 'instrument-1')).toEqual([
+            {
+                eventId: 'event-symbol-1',
+                evidenceId: 'evidence-symbol-2',
+                instrumentId: 'instrument-1',
+                effectiveAt: '2026-04-01T00:00:00.000Z',
+                previousSymbol: 'OLDSYM',
+                newSymbol: 'FIXEDSYM',
+            },
+        ]);
+    });
+
+    it('returns sorted history and the latest effective change wins', () => {
+        const first = confirmed(symbolChangeInput(), '2026-03-17T00:00:00.000Z');
+        const second = confirmed(
+            symbolChangeInput({
+                id: 'evidence-symbol-3',
+                eventId: 'event-symbol-2',
+                effectiveAt: new Date('2026-09-01T00:00:00.000Z'),
+                availableAt: new Date('2026-08-15T00:00:00.000Z'),
+                recordedAt: new Date('2026-08-16T00:00:00.000Z'),
+                previousSymbol: 'NEWSYM',
+                newSymbol: 'FINAL',
+            }),
+            '2026-08-17T00:00:00.000Z',
+        );
+        const history = instrumentSymbolHistory([second, first], 'instrument-1');
+        expect(history.map((entry) => entry.newSymbol)).toEqual(['NEWSYM', 'FINAL']);
+        expect(
+            resolveInstrumentSymbolAsOf(
+                [second, first], 'instrument-1', '2026-06-01T00:00:00.000Z', 'OLDSYM',
+            ).symbol,
+        ).toBe('NEWSYM');
+        expect(
+            resolveInstrumentSymbolAsOf(
+                [second, first], 'instrument-1', '2026-12-31T00:00:00.000Z', 'OLDSYM',
+            ).symbol,
+        ).toBe('FINAL');
     });
 });

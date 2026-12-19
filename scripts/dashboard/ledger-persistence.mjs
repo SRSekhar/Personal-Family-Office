@@ -767,10 +767,12 @@ export async function transitionCorporateAction(
  * transaction; a split or dividend that cannot be represented in
  * whole shares or whole paise is reported as a refusal with its
  * residual, not rounded. Valid evidence of an unmodelled type
- * (rights, merger, spin-off, delisting, symbol-change) is returned
+ * (rights, merger, spin-off, delisting) is returned
  * in `unappliedActions` and flagged on the after positions with
  * the reason — confirming one no longer refuses the whole preview
- * (Mission 9, sequence 4). A stored record that cannot be loaded as a
+ * (Mission 9, sequence 4). A symbol-change is identity continuity
+ * (Mission 10): holdings stay keyed by instrument id, quantities
+ * and cost untouched, and it is returned in `symbolChanges`. A stored record that cannot be loaded as a
  * ledger transaction fails the preview with a clear error and no
  * write, exactly like the commit path.
  */
@@ -796,11 +798,13 @@ export async function previewCorporateActions(database, asOfInput) {
     models.validateStoredCorporateActionCollection(records);
     let resolved;
     let unappliedActions;
+    let symbolChanges;
     let resolutionRefusal = null;
     try {
         const partitioned = analytics.partitionStoredCorporateActionsForAnalysis(records, asOf);
         resolved = partitioned.actions;
         unappliedActions = partitioned.unapplied;
+        symbolChanges = partitioned.symbolChanges;
     } catch (error) {
         // An ambiguous correction fails closed: the preview still
         // returns the set report and the before positions so the
@@ -808,6 +812,7 @@ export async function previewCorporateActions(database, asOfInput) {
         resolutionRefusal = error instanceof Error ? error.message : String(error);
         resolved = [];
         unappliedActions = [];
+        symbolChanges = [];
     }
     const accounts = payload.investmentAccounts.map((account) =>
         new models.InvestmentAccount(
@@ -881,6 +886,7 @@ export async function previewCorporateActions(database, asOfInput) {
             ...(action.evidenceId === undefined ? {} : { evidenceId: action.evidenceId }),
         })),
         unappliedActions,
+        symbolChanges,
         before: serializePositions(before),
         after: after === null ? null : serializePositions(after),
         refusal,
