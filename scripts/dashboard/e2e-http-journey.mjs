@@ -499,10 +499,12 @@ try {
     assert.equal(correctedPreview.body.after[0].unrealizedGain.amount, 150);
     assert.deepEqual(correctedPreview.body.unappliedActions, []);
 
-    // Sequence 4: confirming a rights issue and a symbol change no
-    // longer refuses the whole preview. Both are returned as
-    // explicitly unapplied with reasons and flagged on the after
-    // position; the applied numbers do not change.
+    // Sequence 4 + Mission 10: confirming a rights issue and a
+    // symbol change no longer refuses the whole preview. Rights are
+    // returned explicitly unapplied with reason and flagged on the
+    // after position; the symbol change is identity continuity
+    // (holdings keyed by instrument id) returned in symbolChanges.
+    // The applied numbers do not change.
     for (const record of [
         {
             id: 'http-evidence-rights-1', eventId: 'http-event-rights-1', instrumentId: 'http-instrument-1', type: 'rights',
@@ -532,14 +534,15 @@ try {
     assert.equal(unappliedPreview.body.resolvedActions.length, 2);
     assert.deepEqual(
         unappliedPreview.body.unappliedActions.map((entry) => entry.type),
-        ['rights', 'symbol-change'],
+        ['rights'],
     );
     assert.match(unappliedPreview.body.unappliedActions[0].reason, /CORP-006/);
-    assert.equal(unappliedPreview.body.unappliedActions[1].previousSymbol, 'OLDSYM');
-    assert.equal(unappliedPreview.body.unappliedActions[1].newSymbol, 'NEWSYM');
+    assert.equal(unappliedPreview.body.symbolChanges.length, 1);
+    assert.equal(unappliedPreview.body.symbolChanges[0].previousSymbol, 'OLDSYM');
+    assert.equal(unappliedPreview.body.symbolChanges[0].newSymbol, 'NEWSYM');
     assert.equal(unappliedPreview.body.after[0].quantity, 15);
     assert.equal(unappliedPreview.body.after[0].dividendIncome.amount, 90);
-    assert.equal(unappliedPreview.body.after[0].unappliedCorporateActions.length, 2);
+    assert.equal(unappliedPreview.body.after[0].unappliedCorporateActions.length, 1);
     assert.deepEqual(unappliedPreview.body.after[0].possibleDividendDoubleCounts, []);
 
     // The full payload — evidence included — round-trips through the

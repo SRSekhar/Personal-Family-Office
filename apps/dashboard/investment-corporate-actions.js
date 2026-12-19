@@ -8,24 +8,30 @@
  * unknown fields are rejected; a record unifies the backtesting
  * `CorporateActionEvidence` contract (id, eventId, instrumentId,
  * type, effectiveAt, availableAt, recordedAt, sourceKind,
- * sourceEvidenceId, factor for splits only, amountPerShareMinorUnits
- * for dividends only) with a stored `validationStatus`
+ * sourceEvidenceId, factor for splits and bonuses only,
+ * amountPerShareMinorUnits for dividends only) with a stored
+ * `validationStatus`
  * (pending|valid|ambiguous|invalid, append-only audited) and an
  * `evidenceKind` (verified|caller-assumption) derived from its
  * source. A correction is a new record with the same `eventId` and
  * a later `recordedAt`; the earlier record is preserved.
  *
- * v1 applied types are split and dividend only. rights, merger,
- * spin-off and delisting are valid stored evidence but their
- * economics are not modelled, so they fail closed on application
- * (CORP-006). symbol-change (Mission 9, sequence 4) records the
- * previous and new trading symbols under the same evidence and
- * review discipline, but is likewise not applied: identity
- * continuity is an undecided owner decision, so a confirmed
- * symbol-change is surfaced as explicitly unapplied, never
- * silently renamed. Bonus is projection-only in v1 and is not a
- * stored type. `availableAt` is required and never inferred; it
- * must not be later than `recordedAt`.
+ * Applied types are split, dividend and bonus (Mission 10,
+ * workstream C). A bonus `factor` is the additional shares per 1
+ * held (1 for a 1:1 bonus, so factor 1 is allowed, unlike a
+ * split); bonus shares are applied as a zero-cost lot — the
+ * documented basis assumption is that the original lots keep
+ * their cost basis and total cost basis is unchanged. rights,
+ * merger, spin-off and delisting are valid stored evidence but
+ * their economics are not modelled, so they fail closed on
+ * application (CORP-006). symbol-change records the previous and
+ * new trading symbols under the same evidence and review
+ * discipline and is applied as identity continuity (Mission 10):
+ * holdings are keyed by `instrumentId`, so a confirmed
+ * symbol-change renames nothing and moves no position; it is
+ * partitioned separately (`symbolChanges`) so callers can resolve
+ * the symbol in force as of a date. `availableAt` is required and
+ * never inferred; it must not be later than `recordedAt`.
  *
  * The dashboard is a review surface for the evidence; applying
  * actions (restating lots, crediting dividends) happens through
@@ -55,8 +61,8 @@ const RECORD_KEYS = [
     'history',
 ];
 const HISTORY_KEYS = ['action', 'at', 'by', 'note'];
-const STORED_TYPES = ['split', 'dividend', 'rights', 'merger', 'spin-off', 'delisting', 'symbol-change'];
-const APPLICABLE_TYPES = ['split', 'dividend'];
+const STORED_TYPES = ['split', 'dividend', 'bonus', 'rights', 'merger', 'spin-off', 'delisting', 'symbol-change'];
+const APPLICABLE_TYPES = ['split', 'dividend', 'bonus'];
 const SOURCE_KINDS = ['provider', 'exchange', 'issuer', 'user-supplied', 'other'];
 const VALIDATION_STATUSES = ['pending', 'valid', 'ambiguous', 'invalid'];
 const EVIDENCE_KINDS = ['verified', 'caller-assumption'];
@@ -237,24 +243,27 @@ function rejectSymbolFields(value, type) {
 }
 
 /**
- * How one stored record stands with respect to application
- * (Mission 9, sequence 4), mirroring
- * `corporateActionApplicationState` in `@pfo/models`:
- * `applicable` (valid split/dividend), `unapplied-unmodelled`
- * (valid evidence whose economics are not modelled — projections
- * surface it explicitly on the affected instrument, never throw
- * the whole view away and never silently omit it), or `not-valid`
- * (never applied; the evidence-set validator reports it).
+ * How one stored record stands with respect to application,
+ * mirroring `corporateActionApplicationState` in `@pfo/models`:
+ * `applicable` (valid split/dividend/bonus),
+ * `identity-continuity` (valid symbol-change: applied as identity
+ * continuity, holdings keyed by instrument, never an unapplied
+ * warning), `unapplied-unmodelled` (valid evidence whose
+ * economics are not modelled — projections surface it explicitly
+ * on the affected instrument, never throw the whole view away and
+ * never silently omit it), or `not-valid` (never applied; the
+ * evidence-set validator reports it).
  */
 export function corporateActionApplicationState(record) {
     if (record.validationStatus !== 'valid') return 'not-valid';
+    if (record.type === 'symbol-change') return 'identity-continuity';
     return APPLICABLE_TYPES.includes(record.type) ? 'applicable' : 'unapplied-unmodelled';
 }
 
 /** Why a valid record of this type is not applied, in operator language. */
 export function unappliedCorporateActionReason(type) {
     if (type === 'symbol-change') {
-        return 'a symbol change is recorded evidence only: identity continuity for holdings, valuations and provider mappings is an undecided owner decision, so nothing is renamed automatically';
+        return 'a symbol change is applied as identity continuity (holdings are keyed by instrument), so it is never an unapplied action';
     }
     return `the economics of a ${type} are not modelled, so no policy may apply it (CORP-006); the position is shown without this action until the owner decides how it is modelled`;
 }
@@ -272,13 +281,8 @@ export function validateStoredCorporateAction(value) {
         'Stored corporate action instrumentId',
     );
     if (typeof value.type !== 'string' || !STORED_TYPES.includes(value.type)) {
-        if (value.type === 'bonus') {
-            throw new Error(
-                'Stored corporate action type "bonus" is projection-only in v1: no stored bonus record may be created until an owner decision adds the type.',
-            );
-        }
         throw new Error(
-            'Stored corporate action type must be one of split, dividend, rights, merger, spin-off, delisting, symbol-change.',
+            'Stored corporate action type must be one of split, dividend, bonus, rights, merger, spin-off, delisting, symbol-change.',
         );
     }
     const type = value.type;
@@ -345,6 +349,25 @@ export function validateStoredCorporateAction(value) {
         }
         rejectSymbolFields(value, type);
         amountPerShareMinorUnits = value.amountPerShareMinorUnits;
+    } else if (type === 'bonus') {
+        // factor is additional shares per 1 held: 1 is a 1:1 bonus,
+        // so unlike a split, factor 1 is allowed.
+        if (
+            typeof value.factor !== 'number'
+            || !Number.isFinite(value.factor)
+            || value.factor <= 0
+        ) {
+            throw new Error(
+                'Stored corporate action of type bonus requires factor: additional shares per 1 share held, a finite positive number (1 for a 1:1 bonus).',
+            );
+        }
+        if (value.amountPerShareMinorUnits !== undefined) {
+            throw new Error(
+                'Stored corporate action of type bonus must not carry amountPerShareMinorUnits.',
+            );
+        }
+        rejectSymbolFields(value, type);
+        factor = value.factor;
     } else if (type === 'symbol-change') {
         if (value.factor !== undefined || value.amountPerShareMinorUnits !== undefined) {
             throw new Error(
@@ -601,11 +624,15 @@ export function resolveCorporateActionEvents(records, options = {}) {
  * Adapt one stored corporate-action evidence record to a portfolio
  * projection input (Mission 9, S2), mirroring
  * `storedCorporateActionToLedgerAction` in `InvestmentLedgerAnalysis`.
- * A split maps to `{kind: 'split', ratio: factor}`; a dividend maps to
- * the dividend credit input. Only a `valid` record may be applied; any
- * other status is refused, and a stored type that cannot be applied
+ * A split maps to `{kind: 'split', ratio: factor}`; a bonus maps to
+ * `{kind: 'bonus', ratio: factor}` (additional shares per 1 held,
+ * applied as a zero-cost lot); a dividend maps to the dividend
+ * credit input. Only a `valid` record may be applied; any other
+ * status is refused, and a stored type that cannot be applied
  * (`rights`, `merger`, `spin-off`, `delisting`) fails closed
- * (CORP-006) naming the event instead of being approximated.
+ * (CORP-006) naming the event instead of being approximated. A
+ * symbol-change is not a portfolio action at all: it is applied as
+ * identity continuity through the partition's `symbolChanges`.
  *
  * Unlike the canonical mapping, dates stay canonical ISO strings:
  * the dashboard mirror validates action dates as strings (its inputs
@@ -616,6 +643,12 @@ export function resolveCorporateActionEvents(records, options = {}) {
  * append-only.
  */
 export function storedCorporateActionToPortfolioAction(record) {
+    if (record.type === 'symbol-change') {
+        throw new RangeError(
+            `Corporate action event "${record.eventId}" of type symbol-change is applied as identity continuity `
+            + '(holdings are keyed by instrument), not as a portfolio action.',
+        );
+    }
     if (!isApplicableCorporateActionType(record.type)) {
         throw new RangeError(
             `Corporate action event "${record.eventId}" of type ${record.type} cannot be applied to ledger holdings: `
@@ -628,10 +661,10 @@ export function storedCorporateActionToPortfolioAction(record) {
             + 'only valid evidence is applied; confirm the record first.',
         );
     }
-    if (record.type === 'split') {
+    if (record.type === 'split' || record.type === 'bonus') {
         return {
             instrumentId: record.instrumentId,
-            kind: 'split',
+            kind: record.type,
             ratio: record.factor,
             date: record.effectiveAt,
             recordedAt: record.recordedAt,
@@ -653,32 +686,48 @@ export function storedCorporateActionToPortfolioAction(record) {
 /**
  * Resolve stored corporate-action evidence for a portfolio analysis
  * at `asOf` (an ISO timestamp or Date), partitioned by application
- * state (Mission 9, sequence 4): one current version per event
- * (latest `recordedAt` at or before the as-of date wins, then the
- * latest `availableAt`); `valid` split/dividend records become
- * projection `actions` in timeline order; `valid` records of an
- * unmodelled type (rights, merger, spin-off, delisting,
- * symbol-change) become `unapplied` entries the caller must
- * surface on the affected positions — confirming one no longer
- * bricks the whole view, and it is never silently omitted either.
- * Mirrors `partitionStoredCorporateActionsForAnalysis` in
+ * state: one current version per event (latest `recordedAt` at or
+ * before the as-of date wins, then the latest `availableAt`);
+ * `valid` split/dividend/bonus records become projection `actions`
+ * in timeline order; `valid` symbol-change records effective at or
+ * before `asOf` become `symbolChanges` entries (identity
+ * continuity applied — holdings keyed by instrument, never an
+ * unapplied warning), sorted by effective date; `valid` records of
+ * an unmodelled type (rights, merger, spin-off, delisting) become
+ * `unapplied` entries the caller must surface on the affected
+ * positions — confirming one no longer bricks the whole view, and
+ * it is never silently omitted either. Mirrors
+ * `partitionStoredCorporateActionsForAnalysis` in
  * `InvestmentLedgerAnalysis`. Records that are pending, ambiguous
- * or invalid are in neither list; the evidence-set validator
- * reports them. An ambiguous correction still throws fail-closed
- * (see `resolveCorporateActionEvents`).
+ * or invalid are in no list; the evidence-set validator reports
+ * them. An ambiguous correction still throws fail-closed (see
+ * `resolveCorporateActionEvents`).
  */
 export function partitionStoredCorporateActionsForPortfolio(records, asOf) {
     const asOfDate = asOf instanceof Date ? asOf : new Date(asOf);
     if (!Number.isFinite(asOfDate.getTime())) {
         throw new RangeError('Corporate-action resolution requires a valid as-of date.');
     }
-    const resolved = resolveCorporateActionEvents(records, { asOf: asOfDate.toISOString() });
+    const asOfIso = asOfDate.toISOString();
+    const resolved = resolveCorporateActionEvents(records, { asOf: asOfIso });
     const actions = [];
     const unapplied = [];
+    const symbolChanges = [];
     for (const record of resolved.values()) {
         const state = corporateActionApplicationState(record);
         if (state === 'applicable') {
             actions.push(storedCorporateActionToPortfolioAction(record));
+        } else if (state === 'identity-continuity') {
+            if (record.effectiveAt <= asOfIso) {
+                symbolChanges.push({
+                    eventId: record.eventId,
+                    evidenceId: record.id,
+                    instrumentId: record.instrumentId,
+                    effectiveAt: record.effectiveAt,
+                    previousSymbol: record.previousSymbol,
+                    newSymbol: record.newSymbol,
+                });
+            }
         } else if (state === 'unapplied-unmodelled') {
             unapplied.push({
                 eventId: record.eventId,
@@ -687,12 +736,6 @@ export function partitionStoredCorporateActionsForPortfolio(records, asOf) {
                 type: record.type,
                 effectiveAt: record.effectiveAt,
                 reason: unappliedCorporateActionReason(record.type),
-                ...(record.previousSymbol === undefined
-                    ? {}
-                    : { previousSymbol: record.previousSymbol }),
-                ...(record.newSymbol === undefined
-                    ? {}
-                    : { newSymbol: record.newSymbol }),
             });
         }
     }
@@ -706,30 +749,114 @@ export function partitionStoredCorporateActionsForPortfolio(records, asOf) {
             (left.effectiveAt < right.effectiveAt ? -1 : left.effectiveAt > right.effectiveAt ? 1 : 0)
             || (left.eventId < right.eventId ? -1 : left.eventId > right.eventId ? 1 : 0),
     );
-    return { actions, unapplied };
+    symbolChanges.sort(
+        (left, right) =>
+            (left.effectiveAt < right.effectiveAt ? -1 : left.effectiveAt > right.effectiveAt ? 1 : 0)
+            || (left.eventId < right.eventId ? -1 : left.eventId > right.eventId ? 1 : 0),
+    );
+    return { actions, unapplied, symbolChanges };
+}
+
+/**
+ * The instrument's valid symbol-change history (Mission 10),
+ * mirroring `instrumentSymbolHistory` in `@pfo/models`: resolved
+ * events only (a correction supersedes the earlier record of the
+ * same event; an ambiguous correction throws fail-closed via
+ * `resolveCorporateActionEvents`), `valid` records for this
+ * instrument only, sorted by `effectiveAt` then `eventId`, as
+ * flattened `{eventId, evidenceId, instrumentId, effectiveAt,
+ * previousSymbol, newSymbol}` entries. Holdings are unaffected:
+ * they stay keyed by `instrumentId`.
+ */
+export function instrumentSymbolHistory(records, instrumentId) {
+    requireNonEmptyString(instrumentId, 'instrumentSymbolHistory instrumentId');
+    return [...resolveCorporateActionEvents(records).values()]
+        .filter(
+            (record) =>
+                record.instrumentId === instrumentId
+                && corporateActionApplicationState(record) === 'identity-continuity',
+        )
+        .sort(
+            (left, right) =>
+                (left.effectiveAt < right.effectiveAt ? -1 : left.effectiveAt > right.effectiveAt ? 1 : 0)
+                || (left.eventId < right.eventId ? -1 : left.eventId > right.eventId ? 1 : 0),
+        )
+        .map((record) => ({
+            eventId: record.eventId,
+            evidenceId: record.id,
+            instrumentId: record.instrumentId,
+            effectiveAt: record.effectiveAt,
+            previousSymbol: record.previousSymbol,
+            newSymbol: record.newSymbol,
+        }));
+}
+
+/**
+ * The symbol in force for an instrument at `asOfISO` (Mission 10
+ * identity continuity), mirroring `resolveInstrumentSymbolAsOf` in
+ * `@pfo/models`. Only records recorded at or before `asOfISO` are
+ * visible (resolved point-in-time, so a correction recorded later
+ * does not rewrite an earlier as-of view), and only valid
+ * symbol-changes effective at or before `asOfISO` count. The
+ * latest `effectiveAt` wins; ties break by later `recordedAt`,
+ * then `eventId` for determinism. Returns `{symbol, eventId,
+ * effectiveAt}` for the change that set the symbol; with no such
+ * change the symbol is `baseSymbol`, or `null` when no base symbol
+ * is known, and the event fields are absent.
+ */
+export function resolveInstrumentSymbolAsOf(records, instrumentId, asOfISO, baseSymbol = undefined) {
+    requireNonEmptyString(instrumentId, 'resolveInstrumentSymbolAsOf instrumentId');
+    requireCanonicalTimestampString(asOfISO, 'resolveInstrumentSymbolAsOf asOf');
+    if (baseSymbol !== undefined) {
+        requireNonEmptyString(baseSymbol, 'resolveInstrumentSymbolAsOf baseSymbol');
+    }
+    const candidates = [...resolveCorporateActionEvents(records, { asOf: asOfISO }).values()]
+        .filter(
+            (record) =>
+                record.instrumentId === instrumentId
+                && corporateActionApplicationState(record) === 'identity-continuity'
+                && record.effectiveAt <= asOfISO,
+        )
+        .sort(
+            (left, right) =>
+                (left.effectiveAt < right.effectiveAt ? -1 : left.effectiveAt > right.effectiveAt ? 1 : 0)
+                || (left.recordedAt < right.recordedAt ? -1 : left.recordedAt > right.recordedAt ? 1 : 0)
+                || (left.eventId < right.eventId ? -1 : left.eventId > right.eventId ? 1 : 0),
+        );
+    const latest = candidates[candidates.length - 1];
+    if (latest === undefined) {
+        return { symbol: baseSymbol ?? null };
+    }
+    return {
+        symbol: latest.newSymbol,
+        eventId: latest.eventId,
+        effectiveAt: latest.effectiveAt,
+    };
 }
 
 /**
  * Partition the stored evidence in browser storage into the
- * `{corporateActions, unappliedCorporateActions}` pair
- * `analyzeInvestmentPortfolio` accepts, for call sites that
- * resolve evidence inline.
+ * `{corporateActions, unappliedCorporateActions, symbolChanges}`
+ * triple `analyzeInvestmentPortfolio` call sites resolve inline;
+ * `symbolChanges` carries the identity-continuity entries for
+ * symbol resolution as of a date.
  */
 export function partitionedCorporateActions(asOf) {
-    const { actions, unapplied } = partitionStoredCorporateActionsForPortfolio(
+    const { actions, unapplied, symbolChanges } = partitionStoredCorporateActionsForPortfolio(
         readStoredCorporateActions(),
         asOf,
     );
-    return { corporateActions: actions, unappliedCorporateActions: unapplied };
+    return {
+        corporateActions: actions,
+        unappliedCorporateActions: unapplied,
+        symbolChanges,
+    };
 }
 
 /** One operator-language line per unapplied action in a partition list. */
 export function unappliedCorporateActionListWarnings(unapplied) {
     return unapplied.map((entry) => {
-        const symbolDetail = entry.type === 'symbol-change'
-            ? ` (${entry.previousSymbol} → ${entry.newSymbol})`
-            : '';
-        return `Unapplied corporate action: ${entry.type}${symbolDetail} event "${entry.eventId}" `
+        return `Unapplied corporate action: ${entry.type} event "${entry.eventId}" `
             + `for instrument "${entry.instrumentId}", effective ${entry.effectiveAt.slice(0, 10)} `
             + `— not applied because ${entry.reason}.`;
     });
@@ -753,10 +880,7 @@ export function unappliedCorporateActionWarnings(positions) {
         }
     }
     return [...byEvent.values()].map(({ unapplied, accounts }) => {
-        const symbolDetail = unapplied.type === 'symbol-change'
-            ? ` (${unapplied.previousSymbol} → ${unapplied.newSymbol})`
-            : '';
-        return `Unapplied corporate action: ${unapplied.type}${symbolDetail} event "${unapplied.eventId}" `
+        return `Unapplied corporate action: ${unapplied.type} event "${unapplied.eventId}" `
             + `for instrument "${unapplied.instrumentId}", effective ${unapplied.effectiveAt.slice(0, 10)}, `
             + `affecting ${accounts.join(', ')} — not applied because ${unapplied.reason}.`;
     });
@@ -1006,7 +1130,7 @@ export function checkDividendCredit(quantity, amountPerShareMinorUnits) {
     return { ok: true, creditPaise: Math.round(creditPaise), residualPaise: 0 };
 }
 
-/** Whether a stored type may be applied to ledger holdings in v1. */
+/** Whether a stored type may be applied to ledger holdings (split, dividend, bonus). */
 export function isApplicableCorporateActionType(type) {
     return APPLICABLE_TYPES.includes(type);
 }

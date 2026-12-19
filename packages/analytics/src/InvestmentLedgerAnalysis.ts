@@ -63,10 +63,13 @@ export interface InvestmentLedgerAnalysisInput {
     readonly corporateActions?: readonly InvestmentCorporateAction[];
     /**
      * Valid stored evidence whose economics are not modelled
-     * (rights, merger, spin-off, delisting, symbol-change), from
+     * (rights, merger, spin-off, delisting), from
      * `partitionStoredCorporateActionsForAnalysis`. Never applied;
      * flagged on every position in the affected instrument so the
-     * omission is explicit, never silent (Mission 9, sequence 4).
+     * omission is explicit, never silent. A symbol-change is not
+     * unapplied (Mission 10): it is identity continuity — holdings
+     * stay keyed by instrumentId — and partitions into
+     * `symbolChanges`, never here.
      */
     readonly unappliedCorporateActions?: readonly UnappliedCorporateAction[];
 }
@@ -86,9 +89,27 @@ export interface UnappliedCorporateAction {
     readonly effectiveAt: string;
     /** Why it was not applied, in operator language. */
     readonly reason: string;
-    /** Symbol-change only: symbols before/after, for display. */
+    /** Retained for display compatibility; symbol-changes partition separately. */
     readonly previousSymbol?: string;
     readonly newSymbol?: string;
+}
+
+/**
+ * One valid symbol-change effective at or before the analysis
+ * as-of date (Mission 10 identity continuity), from
+ * `partitionStoredCorporateActionsForAnalysis`. Holdings stay
+ * keyed by `instrumentId`, so continuity is inherent: this entry
+ * only tells the caller which symbol was in force from
+ * `effectiveAt`; quantities, lots and cost basis are untouched.
+ */
+export interface SymbolChangeContinuityEntry {
+    readonly eventId: string;
+    readonly evidenceId: string;
+    readonly instrumentId: string;
+    /** ISO effective date of the change. */
+    readonly effectiveAt: string;
+    readonly previousSymbol: string;
+    readonly newSymbol: string;
 }
 
 /**
@@ -129,7 +150,10 @@ const DIVIDEND_DOUBLE_COUNT_WINDOW_AFTER_MS = 45 * 24 * 60 * 60 * 1000;
  * `ratio` is the new (split) or additional (bonus) quantity per 1 unit
  * held, and must be positive. A split scales every open lot — quantity
  * × ratio, unit cost ÷ ratio — so the cost basis is preserved exactly.
- * A bonus adds a zero-cost lot for the additional quantity. A dividend
+ * A bonus adds a zero-cost lot for the additional quantity: a
+ * labelled assumption (Mission 10), not an invented market value —
+ * total cost basis is unchanged and average cost per share dilutes;
+ * a fractional entitlement is refused. A dividend
  * credits `amountPerShareMinorUnits` paise per share held at the
  * action's date, as dividend income; the credit must be a whole
  * number of paise or the action is refused. Actions dated after the
@@ -345,6 +369,11 @@ export function analyzeInvestmentLedger({
         if (APPLICABLE_CORPORATE_ACTION_TYPES.has(unapplied.type)) {
             throw new RangeError(
                 `Unapplied corporate action ${String(index)} has applicable type "${unapplied.type}": an applicable action must be applied or refused, never parked as unapplied.`,
+            );
+        }
+        if (unapplied.type === 'symbol-change') {
+            throw new RangeError(
+                `Unapplied corporate action ${String(index)} has identity-continuity type "symbol-change": holdings stay keyed by instrumentId, so a symbol change is never parked as unapplied.`,
             );
         }
     }
@@ -665,7 +694,9 @@ function applyCorporateAction(
         }
         return;
     }
-    // Bonus: zero-cost lot for the additional quantity. The
+    // Bonus (labelled assumption, Mission 10): zero-cost lot for
+    // the additional quantity, so total cost basis is unchanged
+    // and average cost dilutes — no market value is invented. The
     // additional quantity must be a whole number of shares (checked
     // for every affected position before any lot is added): a
     // fractional entitlement is refused with its residual, exactly
@@ -912,12 +943,16 @@ function normalizeQuantity(quantity: number): number {
 
 /**
  * Adapt one stored corporate-action evidence record to a ledger
- * projection input (Mission 9, S2). A split maps to
- * `{kind: 'split', ratio: factor}`; a dividend maps to the dividend
- * credit input. Only a `valid` record may be applied; any other
- * status is refused, and a stored type that cannot be applied
- * (`rights`, `merger`, `spin-off`, `delisting`) fails closed
- * (CORP-006) naming the event instead of being approximated.
+ * projection input (Mission 9, S2; bonus added Mission 10). A
+ * split maps to `{kind: 'split', ratio: factor}`; a bonus maps to
+ * `{kind: 'bonus', ratio: factor}` where `factor` is additional
+ * shares per 1 held; a dividend maps to the dividend credit
+ * input. Only a `valid` record may be applied; any other status
+ * is refused, a symbol-change is refused as identity continuity
+ * (never a quantity action), and a stored type that cannot be
+ * applied (`rights`, `merger`, `spin-off`, `delisting`) fails
+ * closed (CORP-006) naming the event instead of being
+ * approximated.
  *
  * The projection never rewrites transactions: actions restate lots
  * in the projection only; the ledger stays append-only.
@@ -925,6 +960,12 @@ function normalizeQuantity(quantity: number): number {
 export function storedCorporateActionToLedgerAction(
     record: StoredCorporateAction,
 ): InvestmentCorporateAction {
+    if (record.type === 'symbol-change') {
+        throw new RangeError(
+            `Corporate action event "${record.eventId}" of type symbol-change cannot be applied to ledger holdings: `
+            + 'it is identity continuity (holdings stay keyed by instrumentId), not a quantity action.',
+        );
+    }
     if (!APPLICABLE_CORPORATE_ACTION_TYPES.has(record.type)) {
         throw new RangeError(
             `Corporate action event "${record.eventId}" of type ${record.type} cannot be applied to ledger holdings: `
@@ -937,10 +978,10 @@ export function storedCorporateActionToLedgerAction(
             + 'only valid evidence is applied; confirm the record first.',
         );
     }
-    if (record.type === 'split') {
+    if (record.type === 'split' || record.type === 'bonus') {
         return {
             instrumentId: record.instrumentId,
-            kind: 'split',
+            kind: record.type,
             ratio: record.factor as number,
             date: new Date(record.effectiveAt),
             recordedAt: new Date(record.recordedAt),
@@ -961,18 +1002,24 @@ export function storedCorporateActionToLedgerAction(
 
 /**
  * Resolve stored corporate-action evidence for an analysis at
- * `asOfDate`, partitioned by application state (Mission 9,
- * sequence 4): one current version per event (latest `recordedAt`
- * at or before the as-of date wins, then the latest
- * `availableAt`); `valid` split/dividend records become projection
- * `actions` in timeline order; `valid` records of an unmodelled
- * type (rights, merger, spin-off, delisting, symbol-change) become
- * `unapplied` entries the caller must surface on the affected
- * positions — confirming one no longer bricks the whole
- * projection, and it is never silently omitted either. Records
- * that are pending, ambiguous or invalid are in neither list; the
- * evidence-set validator reports them. An ambiguous correction
- * still throws fail-closed (see `resolveCorporateActionEvents`).
+ * `asOfDate`, partitioned by application state: one current
+ * version per event (latest `recordedAt` at or before the as-of
+ * date wins, then the latest `availableAt`); `valid`
+ * split/dividend/bonus records become projection `actions` in
+ * timeline order (an action effective after `asOfDate` is still
+ * returned and is a no-op in the projection, preserving as-of
+ * reproducibility); `valid` records of an unmodelled type
+ * (rights, merger, spin-off, delisting) become `unapplied`
+ * entries the caller must surface on the affected positions —
+ * confirming one no longer bricks the whole projection, and it is
+ * never silently omitted either. A `valid` symbol-change
+ * effective at or before `asOfDate` becomes a `symbolChanges`
+ * identity-continuity entry (Mission 10), sorted by `effectiveAt`
+ * then `eventId`; it is never in `unapplied`, and holdings keyed
+ * by `instrumentId` need no renaming. Records that are pending,
+ * ambiguous or invalid are in no list; the evidence-set validator
+ * reports them. An ambiguous correction still throws fail-closed
+ * (see `resolveCorporateActionEvents`).
  */
 export function partitionStoredCorporateActionsForAnalysis(
     records: readonly StoredCorporateAction[],
@@ -980,6 +1027,7 @@ export function partitionStoredCorporateActionsForAnalysis(
 ): {
     readonly actions: InvestmentCorporateAction[];
     readonly unapplied: UnappliedCorporateAction[];
+    readonly symbolChanges: SymbolChangeContinuityEntry[];
 } {
     if (!(asOfDate instanceof Date) || !Number.isFinite(asOfDate.getTime())) {
         throw new RangeError('Corporate-action resolution requires a valid as-of date.');
@@ -989,10 +1037,23 @@ export function partitionStoredCorporateActionsForAnalysis(
     });
     const actions: InvestmentCorporateAction[] = [];
     const unapplied: UnappliedCorporateAction[] = [];
+    const symbolChanges: SymbolChangeContinuityEntry[] = [];
+    const asOfISO = asOfDate.toISOString();
     for (const record of resolved.values()) {
         const state = corporateActionApplicationState(record);
         if (state === 'applicable') {
             actions.push(storedCorporateActionToLedgerAction(record));
+        } else if (state === 'identity-continuity') {
+            if (record.effectiveAt <= asOfISO) {
+                symbolChanges.push({
+                    eventId: record.eventId,
+                    evidenceId: record.id,
+                    instrumentId: record.instrumentId,
+                    effectiveAt: record.effectiveAt,
+                    previousSymbol: record.previousSymbol as string,
+                    newSymbol: record.newSymbol as string,
+                });
+            }
         } else if (state === 'unapplied-unmodelled') {
             unapplied.push({
                 eventId: record.eventId,
@@ -1020,5 +1081,10 @@ export function partitionStoredCorporateActionsForAnalysis(
             left.effectiveAt.localeCompare(right.effectiveAt)
             || left.eventId.localeCompare(right.eventId),
     );
-    return { actions, unapplied };
+    symbolChanges.sort(
+        (left, right) =>
+            left.effectiveAt.localeCompare(right.effectiveAt)
+            || left.eventId.localeCompare(right.eventId),
+    );
+    return { actions, unapplied, symbolChanges };
 }

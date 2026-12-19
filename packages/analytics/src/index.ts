@@ -17,6 +17,7 @@ export type {
     InvestmentValuationObservation,
     InvestmentValuationSourceType,
     PossibleDividendDoubleCount,
+    SymbolChangeContinuityEntry,
     UnappliedCorporateAction,
 } from './InvestmentLedgerAnalysis.js';
 export { analyzePortfolio } from './PortfolioAnalysis.js';
