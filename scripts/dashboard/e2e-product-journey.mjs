@@ -119,7 +119,7 @@ const NAV_TARGETS = [
     '#investment-statement-reconciliation', '#ledger-reconciliation-findings-log',
     '#ledger-correction-proposals', '#ledger-import-templates', '#ledger-import', '#ledger-pending-review',
     '#ledger-reconciliation-history', '#ledger-finding-evidence', '#investment-corporate-actions', '#investment-portfolio-snapshot', '#account-connections',
-    '#account-linking', '#import-management', '#reports', '#audit-backup', '#settings',
+    '#account-linking', '#import-management', '#obligations-register', '#reports', '#audit-backup', '#settings',
 ];
 
 // Synthetic ledger fixtures, seeded in step 2B from the family

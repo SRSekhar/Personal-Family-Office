@@ -20,6 +20,7 @@ import { validateAccountLinkCollection } from './account-linking.js';
 import { validateLedgerWorkspaceCollections } from './ledger-workspace-collections.js';
 import { parseAccountConnectionCollection, parseAccountSyncHistory } from './account-connections.js';
 import { isValidImportEvent, MAX_IMPORT_HISTORY_ENTRIES } from './import-history.js';
+import { validateEstateNominations, validateFamilyObligations, validateInsurancePolicies } from './obligations-register.js';
 
 /**
  * Collections a workspace backup deliberately does not carry, with the
@@ -62,7 +63,8 @@ const BACKUP_VERSION_KEYS = {
     // preserves the existing values instead of wiping them.
     16: ['investmentCorporateActions', 'accountLinks', 'ledgerCorrectionProposals', 'ledgerReconciliationFindings',
         'investmentLedgerImportOutcomes', 'investmentLedgerImportSessions', 'ledgerReconciliationRuns',
-        'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'ledgerFindingEvidence']
+        'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'ledgerFindingEvidence',
+        'insurancePolicies', 'estateNominations', 'familyObligations']
 };
 
 function knownBackupKeys(schemaVersion) {
@@ -228,11 +230,20 @@ export function validateBackupPayload(payload, expectedCurrency) {
     const dashboardImportHistory = payload.schemaVersion === 16
         ? validateOptionalImportHistory(payload.dashboardImportHistory)
         : undefined;
+    // Workstream Q: insurance register, estate/nomination metadata
+    // and family obligations are optional v16 collections with the
+    // same absent-preserves / present-validated rule.
+    const insurancePolicies = payload.schemaVersion === 16 ? validateInsurancePolicies(payload.insurancePolicies) : undefined;
+    const estateNominations = payload.schemaVersion === 16 ? validateEstateNominations(payload.estateNominations) : undefined;
+    const familyObligations = payload.schemaVersion === 16 ? validateFamilyObligations(payload.familyObligations) : undefined;
     return {
         ...(excludedCollections === undefined ? {} : { excludedCollections }),
         ...(accountConnections === undefined ? {} : { accountConnections }),
         ...(accountSyncHistory === undefined ? {} : { accountSyncHistory }),
         ...(dashboardImportHistory === undefined ? {} : { dashboardImportHistory }),
+        ...(insurancePolicies === undefined ? {} : { insurancePolicies }),
+        ...(estateNominations === undefined ? {} : { estateNominations }),
+        ...(familyObligations === undefined ? {} : { familyObligations }),
         records, goals, cashFlowEntries, budgets, historicalSnapshots, ...(investmentLedger ?? {}), ...(cashLedger ?? {}), ...(allocationPolicies ?? {}), ...(concentrationPolicies ?? {}), ...(exposureClassifications ?? {}), ...(exposurePolicies ?? {}), ...(drawdownSnapshots ?? {}), ...(drawdownCalendars ?? {}), ...(statementEvidence ?? {}), ...(familyRegistry ?? {}), ...(ledgerTemplates ?? {}), ...(ledgerPendingReview ?? {}), ...(ledgerReconciliationHistory ?? {}), ...(v16Collections ?? {}),
         includesGoals: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].includes(payload.schemaVersion), includesCashFlow, includesHistoricalSnapshots,
         ...(investmentLedger ? { includesInvestmentLedger: true } : {}),
@@ -257,7 +268,10 @@ export function validateBackupPayload(payload, expectedCurrency) {
         ...(v16Collections && v16Collections.ledgerFindingEvidence !== undefined ? { includesLedgerFindingEvidence: true } : {}),
         ...(accountConnections !== undefined ? { includesAccountConnections: true } : {}),
         ...(accountSyncHistory !== undefined ? { includesAccountSyncHistory: true } : {}),
-        ...(dashboardImportHistory !== undefined ? { includesDashboardImportHistory: true } : {})
+        ...(dashboardImportHistory !== undefined ? { includesDashboardImportHistory: true } : {}),
+        ...(insurancePolicies !== undefined ? { includesInsurancePolicies: true } : {}),
+        ...(estateNominations !== undefined ? { includesEstateNominations: true } : {}),
+        ...(familyObligations !== undefined ? { includesFamilyObligations: true } : {})
     };
 }
 
@@ -350,6 +364,15 @@ export function summarizeValidatedBackup(backup) {
         } : {}),
         ...(backup.includesDashboardImportHistory === true ? { includesDashboardImportHistory: true,
             dashboardImportHistoryEntryCount: backup.dashboardImportHistory.length
+        } : {}),
+        ...(backup.includesInsurancePolicies === true ? { includesInsurancePolicies: true,
+            insurancePolicyCount: backup.insurancePolicies.length
+        } : {}),
+        ...(backup.includesEstateNominations === true ? { includesEstateNominations: true,
+            estateNominationCount: backup.estateNominations.length
+        } : {}),
+        ...(backup.includesFamilyObligations === true ? { includesFamilyObligations: true,
+            familyObligationCount: backup.familyObligations.length
         } : {}),
         ...(Array.isArray(backup.excludedCollections) ? { excludedCollections: backup.excludedCollections } : {}),
         ...(backup.includesInvestmentLedger === true ? {

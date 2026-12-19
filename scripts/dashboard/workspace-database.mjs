@@ -102,6 +102,15 @@ function validateWorkspacePayload(payload) {
             ...(validated.dashboardImportHistory === undefined
                 ? {}
                 : { dashboardImportHistory: validated.dashboardImportHistory }),
+            ...(validated.insurancePolicies === undefined
+                ? {}
+                : { insurancePolicies: validated.insurancePolicies }),
+            ...(validated.estateNominations === undefined
+                ? {}
+                : { estateNominations: validated.estateNominations }),
+            ...(validated.familyObligations === undefined
+                ? {}
+                : { familyObligations: validated.familyObligations }),
             ...(validated.excludedCollections === undefined
                 ? {}
                 : { excludedCollections: validated.excludedCollections }),
@@ -824,7 +833,8 @@ export const WORKSPACE_COLLECTION_KEYS = ['records', 'goals', 'cashFlowEntries',
 
 /** Optional v16 collections: absent in older backups, preserved on restore. */
 export const WORKSPACE_OPTIONAL_COLLECTION_KEYS = ['investmentLedgerImportSessions', 'ledgerReconciliationRuns',
-    'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'ledgerFindingEvidence'];
+    'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'ledgerFindingEvidence',
+    'insurancePolicies', 'estateNominations', 'familyObligations'];
 
 /** Per-collection record counts; null when a collection is absent. */
 export function workspaceCollectionCounts(payload) {
@@ -1051,7 +1061,10 @@ export class WorkspaceDatabase {
             ledgerReconciliationRunCount: (validated.ledgerReconciliationRuns ?? []).length,
             accountConnectionCount: validated.accountConnections?.connections.length ?? null,
             accountSyncRunCount: validated.accountSyncHistory?.runs.length ?? null,
-            dashboardImportHistoryEntryCount: validated.dashboardImportHistory?.length ?? null };
+            dashboardImportHistoryEntryCount: validated.dashboardImportHistory?.length ?? null,
+            insurancePolicyCount: validated.insurancePolicies?.length ?? null,
+            estateNominationCount: validated.estateNominations?.length ?? null,
+            familyObligationCount: validated.familyObligations?.length ?? null };
     }
     getFamilyWealth() {
         const row = this.#database.prepare('SELECT payload_json, updated_at FROM family_wealth_record WHERE singleton = 1').get();
@@ -1295,7 +1308,16 @@ export class WorkspaceDatabase {
                         : { accountSyncHistory: payload.accountSyncHistory.runs.length }),
                     ...(payload.dashboardImportHistory === undefined
                         ? {}
-                        : { dashboardImportHistory: payload.dashboardImportHistory.length })
+                        : { dashboardImportHistory: payload.dashboardImportHistory.length }),
+                    ...(payload.insurancePolicies === undefined
+                        ? {}
+                        : { insurancePolicies: payload.insurancePolicies.length }),
+                    ...(payload.estateNominations === undefined
+                        ? {}
+                        : { estateNominations: payload.estateNominations.length }),
+                    ...(payload.familyObligations === undefined
+                        ? {}
+                        : { familyObligations: payload.familyObligations.length })
                 }
             };
         } catch (error) {
