@@ -72,6 +72,6 @@ if (typeof document !== 'undefined') {
     } else {
         renderIlliquidAssets();
     }
-    document.addEventListener('pfo:workspace-updated', renderIlliquidAssets);
-    document.addEventListener('pfo:database-updated', renderIlliquidAssets);
+    window.addEventListener('pfo:workspace-updated', renderIlliquidAssets);
+    window.addEventListener('pfo:database-updated', renderIlliquidAssets);
 }

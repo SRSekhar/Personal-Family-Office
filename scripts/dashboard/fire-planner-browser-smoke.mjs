@@ -2393,7 +2393,9 @@ try {
     process.stdout.write('PASS: editing an imported record preserves its custom category.\n');
 
     let reachedFireInput = false;
-    for (let index = 0; index < 100; index += 1) {
+    // Cap has headroom for sidebar growth: each new nav item is one
+    // more tab stop before the FIRE input (55 nav items at Mission 11 L).
+    for (let index = 0; index < 140; index += 1) {
         await page.keyboard.press('Tab');
         if (await page.evaluate(() => globalThis.document.activeElement?.id === 'fire-current-portfolio')) {
             reachedFireInput = true;
