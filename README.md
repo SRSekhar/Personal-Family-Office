@@ -2,7 +2,7 @@
 
 **Personal Family Office Operating System** — an early-stage project exploring an engineering-first, AI-assisted way to manage personal and family finances.
 
-> **Status:** active development (Mission 10 workstreams A–J and maximum-execution next wave merged, PR #542–#562). This repository is not yet a production-ready financial application. Roadmap items are plans, not shipped capabilities; see `.ai/PROJECT_STATE.md` for current state.
+> **Status:** active development (Mission 10 workstreams A–J, maximum-execution next wave and gap waves S/T/U merged, PR #542–#566, main `0e6dfab6`). This repository is not yet a production-ready financial application. Roadmap items are plans, not shipped capabilities; see `.ai/PROJECT_STATE.md` for current state.
 
 ## Product direction
 

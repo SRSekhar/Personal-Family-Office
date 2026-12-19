@@ -52,9 +52,12 @@ record a property in one place, not both.
 
 ## Not done / owner decisions
 
-- No in-dashboard create/edit form yet; records enter via backup
-  import (validated) — a form is follow-up UX work.
+- In-dashboard create/edit form, subcollection editing (improvements,
+  income/expense events, linked loans, disposal) and depreciation
+  assumption editing landed in gap waves S/U/V; records may also enter
+  via backup import (validated).
 - Depreciation useful-life/salvage are owner assumptions, labelled
-  wherever book value appears; no tax depreciation is computed.
+  wherever book value appears; book value never changes recorded
+  valuations or net worth, and no tax depreciation is computed.
 - No rental-yield annualisation, no capital-gains tax computation,
   no valuation fetching or estimation.

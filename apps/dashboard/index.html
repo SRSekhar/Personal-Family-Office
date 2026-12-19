@@ -2217,9 +2217,9 @@
                     <p class="form-note">Editing preserves improvements, income/expense events, linked loans and valuation history; a filled valuation is appended, never overwritten.</p>
                 </form>
                 <form id="illiquid-subcollection-form" class="panel-card">
-                    <h3>Improvements, income/expense, linked loans &amp; disposal</h3>
+                    <h3>Improvements, income/expense, linked loans, depreciation &amp; disposal</h3>
                     <label for="illiquid-sub-asset" class="field-label">Asset<select id="illiquid-sub-asset"></select></label>
-                    <label for="illiquid-sub-kind" class="field-label">Record<select id="illiquid-sub-kind"><option value="improvement">Improvement</option><option value="rental-income">Rental income</option><option value="other-income">Other income</option><option value="expense">Expense</option><option value="linked-loans">Set linked loan ids</option><option value="disposal">Record disposal</option><option value="clear-disposal">Clear disposal</option></select></label>
+                    <label for="illiquid-sub-kind" class="field-label">Record<select id="illiquid-sub-kind"><option value="improvement">Improvement</option><option value="rental-income">Rental income</option><option value="other-income">Other income</option><option value="expense">Expense</option><option value="linked-loans">Set linked loan ids</option><option value="disposal">Record disposal</option><option value="clear-disposal">Clear disposal</option><option value="depreciation">Set depreciation assumption (book value only)</option><option value="clear-depreciation">Clear depreciation assumption</option></select></label>
                     <label for="illiquid-sub-date" class="field-label">Date<input id="illiquid-sub-date" type="date"></label>
                     <label for="illiquid-sub-amount" class="field-label">Amount / proceeds (₹, exact to paise)<input id="illiquid-sub-amount" type="number" min="0" step="0.01"></label>
                     <label for="illiquid-sub-disposal-cost" class="field-label">Disposal cost (₹, disposal only)<input id="illiquid-sub-disposal-cost" type="number" min="0" step="0.01" value="0"></label>
@@ -2227,6 +2227,9 @@
                     <label for="illiquid-sub-evidence" class="field-label">Evidence<input id="illiquid-sub-evidence" type="text" placeholder="Invoice / rent receipt / sale deed reference"></label>
                     <label for="illiquid-sub-capitalised" class="field-label">Capitalised improvement (joins cost basis)<input id="illiquid-sub-capitalised" type="checkbox"></label>
                     <label for="illiquid-sub-loans" class="field-label">Linked loan ids (comma-separated; empty clears)<input id="illiquid-sub-loans" type="text"></label>
+                    <label for="illiquid-sub-useful-life" class="field-label">Depreciation useful life (years, depreciation only)<input id="illiquid-sub-useful-life" type="number" min="0" step="any"></label>
+                    <label for="illiquid-sub-salvage" class="field-label">Depreciation salvage value (₹, exact to paise)<input id="illiquid-sub-salvage" type="number" min="0" step="0.01"></label>
+                    <label for="illiquid-sub-assumption" class="field-label">Depreciation assumption label (required, shown wherever book value appears)<input id="illiquid-sub-assumption" type="text" placeholder="Owner assumption: straight-line over useful life"></label>
                     <div class="button-row"><button class="button button-primary button-small" type="submit">Save record</button></div>
                     <p class="form-note" id="illiquid-subcollection-status" role="status" aria-live="polite"></p>
                     <div id="illiquid-subcollection-rows" aria-live="polite"></div>

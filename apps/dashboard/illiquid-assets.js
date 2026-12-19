@@ -447,3 +447,32 @@ export function clearIlliquidDisposal(assets, assetId) {
         return rest;
     });
 }
+
+/**
+ * Record (or replace) straight-line depreciation parameters. This is
+ * a labelled owner assumption for book value only: it never changes
+ * recorded valuations or net worth, and no tax depreciation is
+ * computed. Validation (start not before acquisition, useful life
+ * in (0, 200], salvage non-negative integer paise, assumption label
+ * required) is the registry validator's; nothing is defaulted.
+ */
+export function setIlliquidDepreciation(assets, assetId, depreciation) {
+    return mutateIlliquidAsset(assets, assetId, (asset) => ({
+        ...asset,
+        depreciation: {
+            method: 'straight-line',
+            startDate: `${depreciation.startDate}T00:00:00.000Z`,
+            usefulLifeYears: depreciation.usefulLifeYears,
+            salvageValueMinorUnits: depreciation.salvageValueMinorUnits,
+            assumptionLabel: depreciation.assumptionLabel,
+        },
+    }));
+}
+
+export function clearIlliquidDepreciation(assets, assetId) {
+    return mutateIlliquidAsset(assets, assetId, (asset) => {
+        const rest = { ...asset };
+        delete rest.depreciation;
+        return rest;
+    });
+}

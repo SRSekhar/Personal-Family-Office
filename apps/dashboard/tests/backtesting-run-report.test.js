@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import {
     backtestRunReportToCsv,
     renderBacktestRunReportHtml,
@@ -16,6 +16,18 @@ import {
 // DEC3 (fills at the 2026-01-04 open of INR 90), zero costs/slippage.
 // Hand-calculated: final value 990,000 paise / INR 9,900, total return
 // -0.01. No live market data.
+// Load-sensitive timeout hardening (gap wave V): runBacktestFromRequest
+// dynamically imports the built @pfo/backtesting dist graph on first
+// use. Measured 2026-12-19 (IST, unloaded): the first real-run test
+// took 5803ms while the remaining tests took <=13ms — module loading,
+// not simulator work. Under full-suite parallel load that first-test
+// load exceeded even this file's 30s per-test timeout. Warm the
+// dynamic import in beforeAll so test timeouts measure the tests;
+// assertions and per-test timeouts unchanged.
+beforeAll(async () => {
+    await import('../../../packages/backtesting/dist/index.js');
+}, 60_000);
+
 const loadDataset = async (id, version) => {
     if (id === 'dataset-1' && version === 1) {
         return syntheticDataset();

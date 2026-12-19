@@ -8,9 +8,11 @@ import {
     addIlliquidImprovement,
     addIlliquidIncomeExpenseEvent,
     buildIlliquidAssetRecord,
+    clearIlliquidDepreciation,
     clearIlliquidDisposal,
     removeIlliquidImprovement,
     removeIlliquidIncomeExpenseEvent,
+    setIlliquidDepreciation,
     setIlliquidDisposal,
     setIlliquidLinkedLoans,
     readIlliquidAssets,
@@ -224,6 +226,9 @@ function renderSubcollections(assets) {
         addRow(`${item.kind} ${item.date.slice(0, 10)} · ${formatPaise(item.amountMinorUnits)} · ${item.description} · ${item.evidence}`, 'event', item.id);
     }
     addRow(`Linked loans: ${asset.linkedLoanIds.length ? asset.linkedLoanIds.join(', ') : 'none recorded'}`);
+    addRow(asset.depreciation
+        ? `Depreciation (book value only, labelled assumption): straight-line from ${asset.depreciation.startDate.slice(0, 10)} over ${asset.depreciation.usefulLifeYears} years, salvage ${formatPaise(asset.depreciation.salvageValueMinorUnits)} · ${asset.depreciation.assumptionLabel}`
+        : 'No depreciation assumption recorded');
     addRow(asset.disposal
         ? `Disposed ${asset.disposal.date.slice(0, 10)} · proceeds ${formatPaise(asset.disposal.proceedsMinorUnits)} · cost ${formatPaise(asset.disposal.disposalCostMinorUnits)} · ${asset.disposal.evidence}`
         : 'Not disposed');
@@ -276,6 +281,19 @@ function onSubcollectionSubmit(event) {
             });
         } else if (kind === 'clear-disposal') {
             next = clearIlliquidDisposal(stored.assets, assetId);
+        } else if (kind === 'depreciation') {
+            const usefulLifeYears = Number(textField('illiquid-sub-useful-life'));
+            if (!Number.isFinite(usefulLifeYears) || usefulLifeYears <= 0) {
+                throw new Error('Useful life (years) must be a positive number.');
+            }
+            next = setIlliquidDepreciation(stored.assets, assetId, {
+                startDate: textField('illiquid-sub-date'),
+                usefulLifeYears,
+                salvageValueMinorUnits: paiseField('illiquid-sub-salvage', 'Salvage value'),
+                assumptionLabel: textField('illiquid-sub-assumption'),
+            });
+        } else if (kind === 'clear-depreciation') {
+            next = clearIlliquidDepreciation(stored.assets, assetId);
         } else {
             throw new Error(`Unknown subcollection record kind '${kind}'.`);
         }
