@@ -33,6 +33,7 @@ const copies = [
         'InvestmentDrawdownMath.js',
     ].map((name) => [resolve(source, name), resolve(destination, name)]),
     [resolve(analyticsSource, 'RiskAnalysis.js'), resolve(analyticsDestination, 'RiskAnalysis.js')],
+    [resolve(analyticsSource, 'PortfolioRiskSummary.js'), resolve(analyticsDestination, 'PortfolioRiskSummary.js')],
     [
         resolve(analyticsSource, 'DiversificationAnalysis.js'),
         resolve(analyticsDestination, 'DiversificationAnalysis.js'),

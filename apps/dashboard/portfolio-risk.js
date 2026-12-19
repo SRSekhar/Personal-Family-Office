@@ -1,0 +1,81 @@
+import { summarizePortfolioRisk } from './analytics-runtime/PortfolioRiskSummary.js';
+
+/**
+ * Mission 10 Workstream E — dashboard mapping + rendering for the
+ * canonical portfolio risk summary. Sector and market-cap band are not
+ * recorded on ledger instruments, so they stay unclassified here and
+ * the summary reports that explicitly instead of inferring them.
+ * Fund/ETF asset class is likewise not inferred.
+ */
+const BUCKET_BY_TYPE = {
+    Equity: 'equity',
+    Bond: 'debt', FixedDeposit: 'debt', PublicProvidentFund: 'debt',
+    NationalPensionSystem: 'debt', EmployeesProvidentFund: 'debt',
+    RealEstateInvestment: 'real-estate',
+    Gold: 'other', Silver: 'other', Cryptocurrency: 'other', AlternativeInvestment: 'other', Other: 'other',
+    // MutualFund / ETF: asset class depends on the fund; not inferred.
+};
+const STALE_AFTER_MS = 30 * 24 * 60 * 60 * 1000;
+
+export function riskHoldingsFromPositions(positions, instruments, asOfDate) {
+    const typeById = new Map(instruments.map((i) => [i.id, i.type]));
+    const byInstrument = new Map();
+    for (const p of positions) {
+        if (!(p.quantity > 0)) continue;
+        const existing = byInstrument.get(p.instrumentId);
+        if (existing) {
+            existing.valueMinorUnits = existing.valueMinorUnits === null || p.marketValue === null
+                ? null : existing.valueMinorUnits + Math.round(p.marketValue * 100);
+            if (existing.valueMinorUnits === null) existing.valuationStatus = 'unavailable';
+            continue;
+        }
+        const type = typeById.get(p.instrumentId);
+        const stale = p.valuationAsOf && asOfDate - new Date(p.valuationAsOf) > STALE_AFTER_MS;
+        byInstrument.set(p.instrumentId, {
+            instrumentId: p.instrumentId,
+            label: p.instrumentName,
+            kind: type === 'Equity' ? 'stock' : (type === 'MutualFund' || type === 'ETF') ? 'fund' : 'other',
+            ...(BUCKET_BY_TYPE[type] ? { bucket: BUCKET_BY_TYPE[type] } : {}),
+            valueMinorUnits: p.marketValue === null ? null : Math.round(p.marketValue * 100),
+            valuationStatus: p.marketValue === null ? 'unavailable' : stale ? 'stale' : p.valuationSourceType === 'manual' ? 'estimated' : 'verified',
+        });
+    }
+    return [...byInstrument.values()];
+}
+
+const escape = (v) => String(v).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
+const pct = (x) => (x * 100).toFixed(1) + '%';
+const money = (minor, currency) => new Intl.NumberFormat('en-IN', { style: 'currency', currency }).format(minor / 100);
+
+export function renderPortfolioRiskHtml(summary, currency = 'INR') {
+    if (summary.holdingCount === 0) return '<p class="form-note">No open positions. Record transactions and valuations to see risk and concentration.</p>';
+    const warnFor = (subject) => summary.warnings.filter((w) => w.subject === subject)
+        .map((w) => ' <span class="investment-reconciliation-warning">⚠ ' + escape(w.explanation) + '</span>').join('');
+    const rows = (list) => list.map((r) => '<tr><td>' + escape(r.key) + warnFor(r.key) + '</td><td class="align-right">' + money(r.valueMinorUnits, currency) + '</td><td class="align-right">' + pct(r.share) + '</td></tr>').join('');
+    const parts = [];
+    parts.push('<p class="form-note">Valued total ' + money(summary.valuedTotalMinorUnits, currency)
+        + ' · stale ' + pct(summary.staleShare) + ' · estimated ' + pct(summary.estimatedShare)
+        + (summary.unavailableCount ? ' · unavailable (excluded): ' + escape(summary.unavailableLabels.join(', ')) : '')
+        + (summary.effectiveInstrumentCount ? ' · effective instruments ' + summary.effectiveInstrumentCount.toFixed(1) : '') + '</p>');
+    parts.push('<h4>Asset distribution</h4><div class="table-wrap"><table><thead><tr><th>Bucket</th><th>Value</th><th>Share</th></tr></thead><tbody>' + rows(summary.distribution) + '</tbody></table></div>');
+    parts.push('<h4>Instrument exposure</h4><div class="table-wrap"><table><thead><tr><th>Instrument</th><th>Value</th><th>Share</th></tr></thead><tbody>' + rows(summary.instrumentExposure) + '</tbody></table></div>');
+    parts.push(summary.sectorExposure.length
+        ? '<h4>Sector exposure</h4><div class="table-wrap"><table><thead><tr><th>Sector</th><th>Value</th><th>Share of classified</th></tr></thead><tbody>' + rows(summary.sectorExposure) + '</tbody></table></div>'
+        : '<p class="form-note">Sector exposure unavailable: no sector classification is recorded (' + money(summary.valueWithoutSectorMinorUnits, currency) + ' unclassified). Nothing is inferred.</p>');
+    parts.push(summary.capExposure.length
+        ? '<h4>Market-cap exposure (equity)</h4><div class="table-wrap"><table><thead><tr><th>Cap band</th><th>Value</th><th>Share of classified</th></tr></thead><tbody>' + rows(summary.capExposure) + '</tbody></table></div>'
+        : '<p class="form-note">Market-cap exposure unavailable: no cap-band classification is recorded for equity holdings. Small/micro-cap warnings need that classification.</p>');
+    parts.push('<p class="form-note">Liquidity: ' + money(summary.liquidMinorUnits, currency) + ' liquid'
+        + (summary.emergencyCoverMonths === null ? ' · emergency cover unavailable — ' + escape(summary.emergencyCoverUnavailableReason) : ' · covers ' + summary.emergencyCoverMonths.toFixed(1) + ' months of expenses') + warnFor('liquid cover') + '</p>');
+    parts.push(summary.maximumDrawdown === null
+        ? '<p class="form-note">Drawdown/volatility unavailable — ' + escape(summary.historyUnavailableReason ?? '') + '</p>'
+        : '<p class="form-note">Historical maximum drawdown ' + pct(summary.maximumDrawdown) + ' · annualized volatility ' + (summary.annualizedVolatility === null ? 'unavailable' : pct(summary.annualizedVolatility)) + ' (supplied history only, not a forecast)</p>');
+    if (summary.warnings.length) parts.push('<h4>Warnings</h4><ul>' + summary.warnings.map((w) => '<li>⚠ ' + escape(w.explanation) + '</li>').join('') + '</ul>');
+    else parts.push('<p class="form-note">No guardrail warnings at current thresholds.</p>');
+    parts.push(summary.notes.map((n) => '<p class="form-note">' + escape(n) + '</p>').join(''));
+    return parts.join('');
+}
+
+export function analyzePortfolioRisk(positions, instruments, asOfDate, options = {}) {
+    return summarizePortfolioRisk({ holdings: riskHoldingsFromPositions(positions, instruments, asOfDate), ...options });
+}

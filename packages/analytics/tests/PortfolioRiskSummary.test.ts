@@ -1,0 +1,78 @@
+import { describe, expect, it } from 'vitest';
+import { summarizePortfolioRisk, type PortfolioRiskHolding } from '../src/PortfolioRiskSummary.js';
+
+// Synthetic fixture, paise. Total valued = 1,000,000 (₹10,000).
+const holdings: PortfolioRiskHolding[] = [
+    { instrumentId: 'stk-a', label: 'Stock A', kind: 'stock', bucket: 'equity', sector: 'Banking', capBand: 'large', valueMinorUnits: 300_000, valuationStatus: 'verified' },
+    { instrumentId: 'stk-b', label: 'Stock B', kind: 'stock', bucket: 'equity', sector: 'Banking', capBand: 'small', valueMinorUnits: 200_000, valuationStatus: 'stale' },
+    { instrumentId: 'fund-c', label: 'Fund C', kind: 'fund', bucket: 'equity', valueMinorUnits: 200_000, valuationStatus: 'verified' },
+    { instrumentId: 'bond-d', label: 'Bond D', kind: 'other', bucket: 'debt', valueMinorUnits: 150_000, valuationStatus: 'estimated' },
+    { instrumentId: 'prop-e', label: 'Property E', kind: 'other', bucket: 'real-estate', valueMinorUnits: 100_000, valuationStatus: 'estimated' },
+    { instrumentId: 'cash-f', label: 'Savings F', kind: 'other', bucket: 'cash', valueMinorUnits: 50_000, valuationStatus: 'verified', liquid: true },
+    { instrumentId: 'unk-g', label: 'Mystery G', kind: 'other', valueMinorUnits: null, valuationStatus: 'unavailable' },
+];
+
+describe('summarizePortfolioRisk', () => {
+    it('distributes equity/debt/real-estate/cash and discloses quality', () => {
+        const r = summarizePortfolioRisk({ holdings, monthlyExpensesMinorUnits: 25_000 });
+        expect(r.valuedTotalMinorUnits).toBe(1_000_000);
+        expect(r.distribution.map((d) => [d.key, d.share])).toEqual([
+            ['equity', 0.7], ['debt', 0.15], ['real-estate', 0.1], ['cash', 0.05],
+        ]);
+        expect(r.unavailableLabels).toEqual(['Mystery G']);
+        expect(r.staleShare).toBeCloseTo(0.2);
+        expect(r.estimatedShare).toBeCloseTo(0.25);
+        expect(r.emergencyCoverMonths).toBe(2);
+        expect(r.concentrationIndex).toBeCloseTo(0.09 + 0.04 + 0.04 + 0.0225 + 0.01 + 0.0025);
+    });
+
+    it('warns with explainable thresholds: single stock, sector, small-cap, emergency fund', () => {
+        const r = summarizePortfolioRisk({ holdings, monthlyExpensesMinorUnits: 25_000 });
+        const codes = r.warnings.map((w) => w.code);
+        expect(codes).toContain('single-stock'); // A 30%, B 20% > 10%
+        expect(codes).toContain('sector'); // Banking 100% of classified
+        expect(codes).toContain('small-micro-cap'); // 200k/500k = 40% > 20%
+        expect(codes).toContain('emergency-fund'); // 2 < 3 months
+        expect(codes).not.toContain('single-fund'); // 20% <= 25%
+        expect(codes).not.toContain('equity-share'); // 70% <= 90%
+        for (const w of r.warnings) {expect(w.explanation.length).toBeGreaterThan(20);}
+        expect(r.valueWithoutSectorMinorUnits).toBe(500_000);
+        expect(r.valueWithoutCapBandMinorUnits).toBe(200_000);
+    });
+
+    it('thresholds are configurable and can silence warnings', () => {
+        const r = summarizePortfolioRisk({ holdings, thresholds: { singleStockShare: 0.5, sectorShare: 1, smallMicroCapShare: 0.5 } });
+        expect(r.warnings).toEqual([]);
+        expect(r.emergencyCoverMonths).toBeNull();
+        expect(r.emergencyCoverUnavailableReason).toMatch(/not supplied/);
+    });
+
+    it('drawdown/volatility from dated history; unavailable when short', () => {
+        const history = [
+            { date: '2026-01-31', valueMinorUnits: 100_000 },
+            { date: '2026-02-28', valueMinorUnits: 120_000 },
+            { date: '2026-03-31', valueMinorUnits: 90_000 },
+            { date: '2026-04-30', valueMinorUnits: 99_000 },
+        ];
+        const r = summarizePortfolioRisk({ holdings, valueHistory: history });
+        expect(r.maximumDrawdown).toBeCloseTo(0.25); // 120k -> 90k
+        expect(r.annualizedVolatility).toBeGreaterThan(0);
+        const short = summarizePortfolioRisk({ holdings, valueHistory: history.slice(0, 2) });
+        expect(short.maximumDrawdown).toBeNull();
+        expect(short.historyUnavailableReason).toMatch(/at least 3/);
+    });
+
+    it('fails closed on duplicates, fractional paise, unavailable-with-value', () => {
+        expect(() => summarizePortfolioRisk({ holdings: [holdings[0] as PortfolioRiskHolding, holdings[0] as PortfolioRiskHolding] })).toThrow(/Duplicate/);
+        expect(() => summarizePortfolioRisk({ holdings: [{ ...holdings[0] as PortfolioRiskHolding, valueMinorUnits: 1.5 }] })).toThrow(/integer minor/);
+        expect(() => summarizePortfolioRisk({ holdings: [{ ...holdings[6] as PortfolioRiskHolding, valueMinorUnits: 5 }] })).toThrow(/unavailable/);
+    });
+
+    it('empty portfolio yields explicit zeros, no manufactured metrics', () => {
+        const r = summarizePortfolioRisk({ holdings: [] });
+        expect(r.valuedTotalMinorUnits).toBe(0);
+        expect(r.concentrationIndex).toBeNull();
+        expect(r.warnings).toEqual([]);
+        expect(r.distribution).toEqual([]);
+    });
+});
