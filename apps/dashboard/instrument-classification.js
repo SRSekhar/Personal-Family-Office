@@ -1,0 +1,205 @@
+/**
+ * Instrument classification master — dashboard mirror of
+ * packages/models InstrumentClassification (Mission 11, workstream R).
+ * Keep the validation/resolution contract identical to the canonical
+ * model: effective-dated, provenance-carrying, per-dimension
+ * bitemporal resolution, missing dimensions reported never defaulted,
+ * nothing inferred from instrument id/name/symbol/type.
+ */
+
+export const INSTRUMENT_ASSET_CLASSES = ['equity', 'debt', 'real-estate', 'cash', 'commodity', 'crypto', 'alternative', 'other'];
+export const INSTRUMENT_CAP_BANDS = ['large', 'mid', 'small', 'micro'];
+export const INSTRUMENT_FUND_CATEGORIES = ['index', 'large-cap', 'mid-cap', 'small-cap', 'flexi-cap', 'multi-cap', 'hybrid', 'debt', 'liquid', 'elss', 'international', 'sectoral', 'other'];
+export const INSTRUMENT_GEOGRAPHIES = ['india', 'us', 'developed-ex-us', 'emerging', 'global', 'other'];
+export const CLASSIFICATION_PROVENANCES = ['user-entered', 'imported', 'derived'];
+export const CLASSIFICATION_DIMENSIONS = ['assetClass', 'sector', 'capBand', 'fundCategory', 'geography'];
+
+const RECORD_KEYS = new Set(['id', 'instrumentId', 'assetClass', 'sector', 'capBand', 'fundCategory', 'geography',
+    'provenance', 'sourceName', 'derivationNote', 'evidenceReference', 'effectiveFrom', 'recordedAt']);
+
+function requireText(value, label) {
+    if (typeof value !== 'string' || value.trim() === '') throw new TypeError(label + ' must be a non-empty string.');
+    return value.trim();
+}
+function optionalText(value, label) {
+    return value === undefined ? undefined : requireText(value, label);
+}
+function requireEnum(value, allowed, label) {
+    if (typeof value !== 'string' || !allowed.includes(value)) {
+        throw new RangeError(label + ' must be one of: ' + allowed.join(', ') + '.');
+    }
+    return value;
+}
+function optionalEnum(value, allowed, label) {
+    return value === undefined ? undefined : requireEnum(value, allowed, label);
+}
+function requireDate(value, label) {
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)
+        || new Date(value + 'T00:00:00.000Z').toISOString().slice(0, 10) !== value) {
+        throw new TypeError(label + ' must be a real YYYY-MM-DD calendar date.');
+    }
+    return value;
+}
+function requireTimestamp(value, label) {
+    if (typeof value !== 'string' || !Number.isFinite(Date.parse(value)) || new Date(value).toISOString() !== value) {
+        throw new TypeError(label + ' must be a canonical ISO-8601 timestamp.');
+    }
+    return value;
+}
+
+export function validateInstrumentClassification(record, { instruments } = {}) {
+    if (!record || typeof record !== 'object' || Array.isArray(record)) {
+        throw new TypeError('An instrument classification record is required.');
+    }
+    for (const key of Object.keys(record)) {
+        if (!RECORD_KEYS.has(key)) throw new RangeError('Instrument classification contains an unrecognised key "' + key + '".');
+    }
+    const id = requireText(record.id, 'Classification ID');
+    const instrumentId = requireText(record.instrumentId, 'Classification instrument ID');
+    if (instruments !== undefined) {
+        if (!Array.isArray(instruments)) throw new TypeError('Investment instruments are required for classification validation.');
+        if (!instruments.some((item) => item.id === instrumentId)) {
+            throw new RangeError('Classification references unknown instrument "' + instrumentId + '".');
+        }
+    }
+    const assetClass = optionalEnum(record.assetClass, INSTRUMENT_ASSET_CLASSES, 'Asset class');
+    const sectorRaw = optionalText(record.sector, 'Sector');
+    const sector = sectorRaw === undefined ? undefined : sectorRaw.replace(/\s+/g, ' ');
+    if (sector !== undefined && sector.length > 100) throw new RangeError('Sector must be at most 100 characters.');
+    const capBand = optionalEnum(record.capBand, INSTRUMENT_CAP_BANDS, 'Cap band');
+    const fundCategory = optionalEnum(record.fundCategory, INSTRUMENT_FUND_CATEGORIES, 'Fund category');
+    const geography = optionalEnum(record.geography, INSTRUMENT_GEOGRAPHIES, 'Geography');
+    if (assetClass === undefined && sector === undefined && capBand === undefined
+        && fundCategory === undefined && geography === undefined) {
+        throw new RangeError('A classification record must carry at least one dimension value.');
+    }
+    if (capBand !== undefined && assetClass !== undefined && assetClass !== 'equity') {
+        throw new RangeError('A market-cap band applies only to equity classifications.');
+    }
+    if (fundCategory !== undefined && assetClass !== undefined
+        && !['equity', 'debt', 'cash', 'alternative', 'other'].includes(assetClass)) {
+        throw new RangeError('A fund category does not apply to a ' + assetClass + ' classification.');
+    }
+    const provenance = requireEnum(record.provenance, CLASSIFICATION_PROVENANCES, 'Classification provenance');
+    const sourceName = optionalText(record.sourceName, 'Classification source name');
+    const derivationNote = optionalText(record.derivationNote, 'Classification derivation note');
+    if (provenance === 'imported' && sourceName === undefined) {
+        throw new RangeError('An imported classification must name its source.');
+    }
+    if (provenance === 'derived' && derivationNote === undefined) {
+        throw new RangeError('A derived classification must disclose its derivation rule.');
+    }
+    const evidenceReference = optionalText(record.evidenceReference, 'Classification evidence reference');
+    const effectiveFrom = requireDate(record.effectiveFrom, 'Classification effective date');
+    const recordedAt = requireTimestamp(record.recordedAt, 'Classification recorded-at timestamp');
+    return {
+        id, instrumentId, provenance, effectiveFrom, recordedAt,
+        ...(assetClass === undefined ? {} : { assetClass }),
+        ...(sector === undefined ? {} : { sector }),
+        ...(capBand === undefined ? {} : { capBand }),
+        ...(fundCategory === undefined ? {} : { fundCategory }),
+        ...(geography === undefined ? {} : { geography }),
+        ...(sourceName === undefined ? {} : { sourceName }),
+        ...(derivationNote === undefined ? {} : { derivationNote }),
+        ...(evidenceReference === undefined ? {} : { evidenceReference })
+    };
+}
+
+export function validateInstrumentClassifications(classifications, context = {}) {
+    if (!Array.isArray(classifications)) throw new TypeError('Instrument classifications must be an array.');
+    const validated = classifications.map((item) => validateInstrumentClassification(item, context));
+    const ids = new Set();
+    const snapshots = new Set();
+    for (const item of validated) {
+        if (ids.has(item.id)) throw new RangeError('Classification IDs must be unique.');
+        ids.add(item.id);
+        const snapshot = item.instrumentId + '|' + item.effectiveFrom + '|' + item.recordedAt;
+        if (snapshots.has(snapshot)) {
+            throw new RangeError('Duplicate classification snapshot for instrument "' + item.instrumentId
+                + '" effective ' + item.effectiveFrom + ' recorded ' + item.recordedAt + '.');
+        }
+        snapshots.add(snapshot);
+    }
+    return validated;
+}
+
+/** Per-dimension bitemporal resolution; missing dimensions are named, never defaulted. */
+export function resolveInstrumentClassification(classifications, instrumentId, asOf, { recordedAtCutoff } = {}) {
+    requireDate(asOf, 'Classification as-of date');
+    const cutoff = recordedAtCutoff === undefined
+        ? undefined : requireTimestamp(recordedAtCutoff, 'Classification recorded-at cutoff');
+    const applicable = classifications
+        .filter((item) => item.instrumentId === instrumentId
+            && item.effectiveFrom <= asOf
+            && (cutoff === undefined || item.recordedAt <= cutoff))
+        .sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom)
+            || a.recordedAt.localeCompare(b.recordedAt)
+            || a.id.localeCompare(b.id));
+    const resolved = {};
+    for (const record of applicable) {
+        for (const dimension of CLASSIFICATION_DIMENSIONS) {
+            if (record[dimension] === undefined) continue;
+            resolved[dimension] = {
+                value: record[dimension],
+                provenance: record.provenance,
+                ...(record.sourceName === undefined ? {} : { sourceName: record.sourceName }),
+                ...(record.derivationNote === undefined ? {} : { derivationNote: record.derivationNote }),
+                effectiveFrom: record.effectiveFrom,
+                recordedAt: record.recordedAt,
+                classificationId: record.id
+            };
+        }
+    }
+    return {
+        instrumentId, asOf, ...resolved,
+        missingDimensions: CLASSIFICATION_DIMENSIONS.filter((dimension) => resolved[dimension] === undefined)
+    };
+}
+
+/** Build one validated record per listed instrument; never widens beyond the list. */
+export function buildBulkInstrumentClassifications(assignment, context = {}) {
+    if (!assignment || !Array.isArray(assignment.instrumentIds) || assignment.instrumentIds.length === 0) {
+        throw new RangeError('Bulk classification requires at least one instrument.');
+    }
+    const seen = new Set();
+    const records = assignment.instrumentIds.map((instrumentId) => {
+        const id = requireText(instrumentId, 'Bulk classification instrument ID');
+        if (seen.has(id)) throw new RangeError('Bulk classification lists instrument "' + id + '" more than once.');
+        seen.add(id);
+        return validateInstrumentClassification({
+            id: assignment.idFor ? assignment.idFor(id) : 'classification-' + id + '-' + assignment.effectiveFrom,
+            instrumentId: id,
+            assetClass: assignment.assetClass,
+            sector: assignment.sector,
+            capBand: assignment.capBand,
+            fundCategory: assignment.fundCategory,
+            geography: assignment.geography,
+            provenance: assignment.provenance,
+            sourceName: assignment.sourceName,
+            derivationNote: assignment.derivationNote,
+            evidenceReference: assignment.evidenceReference,
+            effectiveFrom: assignment.effectiveFrom,
+            recordedAt: assignment.recordedAt
+        }, context);
+    });
+    return validateInstrumentClassifications(records, context);
+}
+
+const ASSET_CLASS_TO_RISK_BUCKET = {
+    equity: 'equity', debt: 'debt', 'real-estate': 'real-estate', cash: 'cash',
+    commodity: 'other', crypto: 'other', alternative: 'other', other: 'other'
+};
+
+/**
+ * Map a resolved classification onto the Mission 10 risk-summary
+ * holding contract ({ bucket, sector, capBand }); absent dimensions
+ * stay absent so the holding remains honestly unclassified.
+ */
+export function toRiskHoldingClassification(resolved) {
+    return {
+        ...(resolved.assetClass ? { bucket: ASSET_CLASS_TO_RISK_BUCKET[resolved.assetClass.value] } : {}),
+        ...(resolved.sector ? { sector: resolved.sector.value } : {}),
+        ...(resolved.capBand && (resolved.assetClass === undefined || resolved.assetClass.value === 'equity')
+            ? { capBand: resolved.capBand.value } : {})
+    };
+}

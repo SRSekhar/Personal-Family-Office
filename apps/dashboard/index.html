@@ -29,6 +29,7 @@
     <script type="module" src="./investment-tax-lots-workspace.js"></script>
     <script type="module" src="./portfolio-risk-workspace.js"></script>
     <script type="module" src="./investment-exposure-workspace.js"></script>
+    <script type="module" src="./instrument-classification-workspace.js"></script>
     <script type="module" src="./investment-exposure-policy-workspace.js"></script>
     <script type="module" src="./investment-statement-reconciliation-workspace.js"></script>
     <script type="module" src="./operator-auth.js"></script>
@@ -85,6 +86,7 @@
                 <a class="nav-item" href="#investment-allocation-workspace"><span class="nav-icon">▦</span> Allocation targets</a>
                 <a class="nav-item" href="#portfolio-risk"><span class="nav-icon">⚠</span> Risk &amp; concentration</a>
                 <a class="nav-item" href="#investment-exposure-workspace"><span class="nav-icon">◉</span> Look-through exposure</a>
+                <a class="nav-item" href="#instrument-classification-workspace"><span class="nav-icon">▦</span> Instrument classification</a>
                 <a class="nav-item" href="#investment-exposure-policy-workspace"><span class="nav-icon">⚑</span> Exposure limits</a>
                 <a class="nav-item" href="#investment-drawdown-calendar"><span class="nav-icon">↘</span> Portfolio drawdown</a>
                 <a class="nav-item" href="#investment-period-comparison"><span class="nav-icon">⇄</span> Historical comparison</a>
@@ -1232,6 +1234,56 @@
                     </div>
                     <div id="investment-exposure-analysis" class="investment-allocation-analysis" aria-live="polite"></div>
                     <p class="form-note">This is descriptive portfolio analysis, not investment advice. It does not perform FX conversion, nested fund recursion, provider synchronization or automatic classification.</p>
+                </section>
+                <section class="instrument-classification-workspace" id="instrument-classification-workspace" aria-labelledby="instrument-classification-heading">
+                    <div class="section-heading"><div><p class="eyebrow">CLASSIFICATION MASTER</p><h3 id="instrument-classification-heading">Instrument classification</h3>
+                        <p class="form-note">Record what each instrument is — asset class, sector, cap band, fund category, geography — as immutable, effective-dated records with provenance. Risk and exposure analysis consume these values; nothing is inferred from an instrument name, symbol or type, and unclassified dimensions stay visibly missing.</p></div></div>
+                    <div class="notice"><span class="notice-icon">✳</span><div><strong>Private workspace only</strong><p>Classifications are stored only in this local private workspace and included in backups.</p></div></div>
+                    <p class="form-note" id="instrument-classification-message" role="status" aria-live="polite" hidden></p>
+                    <div class="investment-ledger-stats"><div><strong id="instrument-classification-count">0</strong><span>Classification records</span></div></div>
+                    <form id="instrument-classification-form" class="panel-card">
+                        <h4>Record a classification</h4>
+                        <div class="field-grid">
+                            <label class="field-label">Instrument<select id="instrument-classification-instrument" required><option value="">Select an instrument</option></select></label>
+                        </div>
+                        <div class="field-grid">
+                            <label class="field-label">Asset class<select name="assetClass"><option value="">Not recorded</option></select></label>
+                            <label class="field-label">Sector<input name="sector" maxlength="100" placeholder="e.g. Banking"></label>
+                            <label class="field-label">Cap band<select name="capBand"><option value="">Not recorded</option></select></label>
+                            <label class="field-label">Fund category<select name="fundCategory"><option value="">Not recorded</option></select></label>
+                            <label class="field-label">Geography<select name="geography"><option value="">Not recorded</option></select></label>
+                            <label class="field-label">Effective from<input name="effectiveFrom" type="date" required></label>
+                            <label class="field-label">Provenance<select name="provenance" required><option value="user-entered">User-entered</option><option value="imported">Imported (source required)</option><option value="derived">Derived (rule required)</option></select></label>
+                            <label class="field-label">Source name<input name="sourceName" maxlength="120" placeholder="Required for imported"></label>
+                            <label class="field-label">Derivation rule<input name="derivationNote" maxlength="300" placeholder="Required for derived"></label>
+                            <label class="field-label">Evidence reference (optional)<input name="evidenceReference" maxlength="300"></label>
+                        </div>
+                        <div class="button-row"><button class="button button-primary" type="submit">Save immutable classification</button></div>
+                    </form>
+                    <form id="instrument-classification-bulk-form" class="panel-card">
+                        <h4>Bulk assign the same classification</h4>
+                        <p class="form-note">Applies the values below to exactly the instruments you tick — never to unlisted instruments.</p>
+                        <div id="instrument-classification-bulk-instruments" class="field-grid"></div>
+                        <div class="field-grid">
+                            <label class="field-label">Asset class<select name="assetClass"><option value="">Not recorded</option></select></label>
+                            <label class="field-label">Sector<input name="sector" maxlength="100" placeholder="e.g. Banking"></label>
+                            <label class="field-label">Cap band<select name="capBand"><option value="">Not recorded</option></select></label>
+                            <label class="field-label">Fund category<select name="fundCategory"><option value="">Not recorded</option></select></label>
+                            <label class="field-label">Geography<select name="geography"><option value="">Not recorded</option></select></label>
+                            <label class="field-label">Effective from<input name="effectiveFrom" type="date" required></label>
+                            <label class="field-label">Provenance<select name="provenance" required><option value="user-entered">User-entered</option><option value="imported">Imported (source required)</option><option value="derived">Derived (rule required)</option></select></label>
+                            <label class="field-label">Source name<input name="sourceName" maxlength="120" placeholder="Required for imported"></label>
+                            <label class="field-label">Derivation rule<input name="derivationNote" maxlength="300" placeholder="Required for derived"></label>
+                            <label class="field-label">Evidence reference (optional)<input name="evidenceReference" maxlength="300"></label>
+                        </div>
+                        <div class="button-row"><button class="button button-primary" type="submit">Save bulk classification</button></div>
+                    </form>
+                    <div class="field-grid">
+                        <label class="field-label">Current classification as of<input id="instrument-classification-as-of" type="date"></label>
+                    </div>
+                    <div class="table-wrap"><table><thead><tr><th>Instrument</th><th>Asset class</th><th>Sector</th><th>Cap band</th><th>Fund category</th><th>Geography</th></tr></thead><tbody id="instrument-classification-current"></tbody></table></div>
+                    <h4>Classification history</h4>
+                    <div class="table-wrap"><table><thead><tr><th>Instrument</th><th>Values</th><th>Effective from</th><th>Recorded at (UTC)</th><th>Provenance</th><th>Source / rule</th></tr></thead><tbody id="instrument-classification-history"></tbody></table></div>
                 </section>
                 <section class="investment-exposure-policy-workspace" id="investment-exposure-policy-workspace" aria-labelledby="investment-exposure-policy-heading">
                     <div class="section-heading"><div><p class="eyebrow">USER-DEFINED POLICY</p><h3 id="investment-exposure-policy-heading">Investment exposure limits</h3>

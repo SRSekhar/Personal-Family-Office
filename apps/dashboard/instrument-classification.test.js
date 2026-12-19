@@ -1,0 +1,81 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+    buildBulkInstrumentClassifications,
+    resolveInstrumentClassification,
+    toRiskHoldingClassification,
+    validateInstrumentClassifications,
+} from './instrument-classification.js';
+import { summarizeValidatedBackup, validateBackupPayload } from './backup.js';
+
+const instruments = [{ id: 'eq-1' }, { id: 'fund-1' }];
+
+describe('dashboard instrument classification mirror', () => {
+    it('validates against known instruments and resolves with provenance', () => {
+        const records = validateInstrumentClassifications([
+            { id: 'c1', instrumentId: 'fund-1', assetClass: 'equity', fundCategory: 'index', geography: 'india',
+                provenance: 'user-entered', effectiveFrom: '2026-01-01', recordedAt: '2026-01-02T00:00:00.000Z' },
+        ], { instruments });
+        const resolved = resolveInstrumentClassification(records, 'fund-1', '2026-06-01');
+        expect(resolved.fundCategory.value).toBe('index');
+        expect(resolved.missingDimensions).toEqual(['sector', 'capBand']);
+        expect(toRiskHoldingClassification(resolved)).toEqual({ bucket: 'equity' });
+        expect(() => validateInstrumentClassifications([
+            { id: 'c2', instrumentId: 'nope', assetClass: 'equity', provenance: 'user-entered',
+                effectiveFrom: '2026-01-01', recordedAt: '2026-01-02T00:00:00.000Z' },
+        ], { instruments })).toThrow(/unknown instrument/);
+    });
+
+    it('bulk-assigns explicit values to listed instruments only', () => {
+        const records = buildBulkInstrumentClassifications({
+            instrumentIds: ['eq-1', 'fund-1'], assetClass: 'equity', sector: 'Banking',
+            provenance: 'imported', sourceName: 'Broker export',
+            effectiveFrom: '2026-01-01', recordedAt: '2026-01-02T00:00:00.000Z',
+        }, { instruments });
+        expect(records).toHaveLength(2);
+        expect(records.every((r) => r.sector === 'Banking' && r.provenance === 'imported')).toBe(true);
+    });
+});
+
+
+describe('instrument classifications in backup/restore', () => {
+    const required = ['records', 'goals', 'cashFlowEntries', 'budgets', 'historicalSnapshots',
+        'investmentAccounts', 'investmentTransactions', 'investmentValuations', 'investmentCashAccounts',
+        'investmentCashMovements', 'investmentCashTransfers', 'investmentCashStatements',
+        'investmentAllocationPolicies', 'investmentConcentrationPolicies', 'investmentExposureClassifications',
+        'investmentExposurePolicies', 'investmentDrawdownSnapshots', 'investmentDrawdownCalendars',
+        'investmentStatementEvidence', 'familyMembers', 'familyInstitutions', 'familyAccounts',
+        'familyManualHoldings', 'familyLiabilities', 'ledgerImportTemplates', 'ledgerPendingReviewQueue',
+        'ledgerReconciliationHistory', 'investmentCorporateActions', 'accountLinks',
+        'ledgerCorrectionProposals', 'ledgerReconciliationFindings', 'investmentLedgerImportOutcomes'];
+    const payload = () => {
+        const base = { schemaVersion: 16, currency: 'INR', exportedAt: '2026-12-19T00:00:00.000Z',
+            investmentInstruments: [{ id: 'eq-1', name: 'Synthetic equity', type: 'Equity', currency: 'INR' }] };
+        for (const key of required) base[key] = [];
+        return base;
+    };
+
+    it('preserves absence in older v16 backups and round-trips when present', () => {
+        const absent = validateBackupPayload(payload(), 'INR');
+        expect(absent.instrumentClassifications).toBeUndefined();
+        expect(absent.includesInstrumentClassifications).toBeUndefined();
+        const withClassifications = payload();
+        withClassifications.instrumentClassifications = [
+            { id: 'c1', instrumentId: 'eq-1', assetClass: 'equity', sector: 'Banking', capBand: 'large',
+                provenance: 'user-entered', effectiveFrom: '2026-01-01', recordedAt: '2026-01-02T00:00:00.000Z' },
+        ];
+        const validated = validateBackupPayload(withClassifications, 'INR');
+        expect(validated.includesInstrumentClassifications).toBe(true);
+        expect(validated.instrumentClassifications).toHaveLength(1);
+        expect(summarizeValidatedBackup(validated).instrumentClassificationCount).toBe(1);
+    });
+
+    it('refuses classifications referencing instruments absent from the backup', () => {
+        const bad = payload();
+        bad.instrumentClassifications = [
+            { id: 'c1', instrumentId: 'ghost', assetClass: 'equity', provenance: 'user-entered',
+                effectiveFrom: '2026-01-01', recordedAt: '2026-01-02T00:00:00.000Z' },
+        ];
+        expect(() => validateBackupPayload(bad, 'INR')).toThrow(/unknown instrument/);
+    });
+});

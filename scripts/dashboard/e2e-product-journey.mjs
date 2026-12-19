@@ -113,6 +113,8 @@ const NAV_TARGETS = [
     '#investment-ledger', '#investment-cash-ledger', '#investment-allocation-workspace',
     '#investment-exposure-workspace', '#investment-exposure-policy-workspace',
     '#investment-drawdown-calendar', '#investment-period-comparison', '#investment-performance', '#tax-lots',
+    '#investment-exposure-workspace', '#instrument-classification-workspace', '#investment-exposure-policy-workspace',
+    '#investment-drawdown-calendar', '#investment-period-comparison', '#investment-performance',
     '#fire-planner', '#goal-tracker', '#cash-flow', '#loan-calculator', '#return-risk-analysis',
     '#growth-projection', '#cagr-calculator', '#tax-estimator', '#research',
     '#backtesting-datasets', '#backtesting-runs', '#paper-portfolio',
