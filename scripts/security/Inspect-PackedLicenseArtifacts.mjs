@@ -139,7 +139,7 @@ async function main() {
         '',
         '## Scope',
         '',
-        'This report inspects the exact npm tarballs returned for the nine pinned package versions flagged by the installed dependency inventory. It records the published tarball integrity, whether that integrity appears in the repository lockfile, root-level license/notice filenames, byte lengths, SHA-256 fingerprints, and first-line identifiers. The tarballs are packed with lifecycle scripts disabled. This is evidence collection, not a legal compatibility determination.',
+        'This report inspects the exact npm tarballs returned for the pinned package versions flagged by the installed dependency inventory. It records the published tarball integrity, whether that integrity appears in the repository lockfile, root-level license/notice filenames, byte lengths, SHA-256 fingerprints, and first-line identifiers. The tarballs are packed with lifecycle scripts disabled. This is evidence collection, not a legal compatibility determination.',
         '',
         '| Package/version | Tarball integrity matches lockfile | Files in tarball | Root license/notice evidence |',
         '| --- | --- | ---: | --- |'
