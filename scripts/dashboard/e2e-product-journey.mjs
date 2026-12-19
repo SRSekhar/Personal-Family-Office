@@ -1320,8 +1320,11 @@ try {
         () => globalThis.document.querySelectorAll('#intelligence-cards .intelligence-card').length === 8,
     );
     assert.match(await page.locator('#intelligence-summary').innerText(), /of 8 views ready/);
-    assert.match(await page.locator('#intelligence-card-performance').innerText(), /Unavailable/);
-    assert.match(await page.locator('#intelligence-card-performance').innerText(), /not connected yet/);
+    // Providers are wired (Mission 11 P): performance computes from
+    // the journey ledger, so the card is connected — a figure or an
+    // honest unavailable reason, never 'not connected yet'.
+    assert.match(await page.locator('#intelligence-card-performance').innerText(), /Unavailable|%/);
+    assert.doesNotMatch(await page.locator('#intelligence-card-performance').innerText(), /not connected yet/);
     // Relative as-of (today, in the browser): a hard-coded date
     // crosses the shell's 45-day staleness threshold and the basis
     // label flips to Stale, failing this step deterministically.
@@ -1361,10 +1364,12 @@ try {
     await page.evaluate(() => {
         globalThis.dispatchEvent(new globalThis.Event('pfo:workspace-updated'));
     });
+    // The wired provider recomputes from the ledger on the same
+    // event; the synthetic figure and warning must be gone either way.
     await page.waitForFunction(
-        () => globalThis.document.querySelector('#intelligence-card-performance .intelligence-value')?.textContent === 'Unavailable',
+        () => !globalThis.document.querySelector('#intelligence-card-performance')?.textContent.includes('Synthetic journey warning'),
     );
-    assert.doesNotMatch(await page.locator('#intelligence-card-performance').innerText(), /12\.3%/);
+    assert.doesNotMatch(await page.locator('#intelligence-card-performance').innerText(), /Synthetic journey warning/);
     assertNoPageErrors(pageErrors, 'financial intelligence shell');
 
     // 6. FIRE planner from typed assumptions.
