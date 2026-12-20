@@ -16,6 +16,20 @@ export function rupeesToPaiseExact(amount) {
 export function goalPlanInputs(goals) {
     const inputs = [];
     const warnings = [];
+    const sourceBalancesPaise = {};
+    const conflictedSources = new Set();
+    const recordBalance = (sourceId, balancePaise) => {
+        if (conflictedSources.has(sourceId)) return;
+        if (sourceId in sourceBalancesPaise && sourceBalancesPaise[sourceId] !== balancePaise) {
+            delete sourceBalancesPaise[sourceId];
+            conflictedSources.add(sourceId);
+            warnings.push(
+                `source ${sourceId}: conflicting recorded balances; `
+                + 'double-count guard cannot verify this source');
+            return;
+        }
+        sourceBalancesPaise[sourceId] = balancePaise;
+    };
     for (const goal of goals) {
         const targetPaise = rupeesToPaiseExact(goal.targetAmount);
         const currentPaise = rupeesToPaiseExact(goal.currentAmount);
@@ -23,9 +37,28 @@ export function goalPlanInputs(goals) {
             warnings.push(`goal ${goal.id}: sub-paise amount skipped`);
             continue;
         }
-        const allocations = Array.isArray(goal.linkedAllocations) && goal.linkedAllocations.length > 0
-            ? goal.linkedAllocations
+        const linked = Array.isArray(goal.linkedAllocations) && goal.linkedAllocations.length > 0;
+        const allocations = linked
+            ? goal.linkedAllocations.map((allocation) => ({
+                sourceId: String(allocation.sourceId).trim(),
+                label: allocation.label,
+                allocatedPaise: allocation.allocatedPaise,
+            }))
             : [{ sourceId: `goal-current:${goal.id}`, label: 'Recorded current amount (unlinked)', allocatedPaise: currentPaise }];
+        if (linked) {
+            // Supply the recorded source balance so the engine's
+            // cross-goal double-count guard actually runs; allocations
+            // recorded before balances existed stay unverified and are
+            // surfaced as warnings, never silently trusted.
+            for (const allocation of goal.linkedAllocations) {
+                if (Number.isInteger(allocation.sourceBalancePaise)
+                    && allocation.sourceBalancePaise >= 0) {
+                    recordBalance(String(allocation.sourceId).trim(), allocation.sourceBalancePaise);
+                }
+            }
+        } else {
+            recordBalance(allocations[0].sourceId, currentPaise);
+        }
         inputs.push({
             id: goal.id,
             name: goal.name,
@@ -36,7 +69,7 @@ export function goalPlanInputs(goals) {
                 ? { plannedMonthlyPaise: goal.monthlyContributionPaise } : {})
         });
     }
-    return { inputs, warnings };
+    return { inputs, warnings, sourceBalancesPaise };
 }
 
 export function recurringRulesFromEntries(entries) {
@@ -91,13 +124,14 @@ export function forecastRuleEntry({ id, kind, label, amountRupees, startMonth })
 
 /** Add/replace one linked allocation on a goal; returns new goals array. */
 export function applyLinkedAllocation(goals, goalId, allocation) {
+    allocation = { ...allocation, sourceId: String(allocation.sourceId).trim() };
     let found = false;
     const next = goals.map((goal) => {
         if (goal.id !== goalId) return goal;
         found = true;
         const existing = Array.isArray(goal.linkedAllocations) ? goal.linkedAllocations : [];
-        const linkedAllocations = existing.some((item) => item.sourceId === allocation.sourceId)
-            ? existing.map((item) => (item.sourceId === allocation.sourceId ? allocation : item))
+        const linkedAllocations = existing.some((item) => item.sourceId.trim() === allocation.sourceId)
+            ? existing.map((item) => (item.sourceId.trim() === allocation.sourceId ? allocation : item))
             : [...existing, allocation];
         return { ...goal, linkedAllocations, updatedAt: new Date().toISOString() };
     });
@@ -106,13 +140,14 @@ export function applyLinkedAllocation(goals, goalId, allocation) {
 }
 
 export function removeLinkedAllocation(goals, goalId, sourceId) {
+    sourceId = String(sourceId).trim();
     let found = false;
     const next = goals.map((goal) => {
         if (goal.id !== goalId) return goal;
         const existing = Array.isArray(goal.linkedAllocations) ? goal.linkedAllocations : [];
-        if (!existing.some((item) => item.sourceId === sourceId)) return goal;
+        if (!existing.some((item) => item.sourceId.trim() === sourceId)) return goal;
         found = true;
-        const linkedAllocations = existing.filter((item) => item.sourceId !== sourceId);
+        const linkedAllocations = existing.filter((item) => item.sourceId.trim() !== sourceId);
         const rest = { ...goal };
         delete rest.linkedAllocations;
         return {
@@ -147,19 +182,33 @@ function render(documentRef, storage) {
     const lines = [];
 
     const goals = readSavedGoals(storage);
-    const { inputs, warnings } = goalPlanInputs(goals);
+    const { inputs, warnings, sourceBalancesPaise } = goalPlanInputs(goals);
     if (inputs.length === 0) {
         lines.push('Goals: none recorded yet — add goals in the Goal tracker.');
     } else {
-        const result = analyzeGoalPlans({ asOfMonth, goals: inputs });
-        for (const goal of result.goals) {
+        try {
+            const result = analyzeGoalPlans({ asOfMonth, goals: inputs, sourceBalancesPaise });
+            for (const goal of result.goals) {
+                lines.push(
+                    `${goal.name}: ${formatPaise(goal.currentPaise)} of ${formatPaise(goal.targetPaise)}`
+                    + ` (${(goal.progressFraction * 100).toFixed(1)}%), status ${goal.status}`
+                    + (goal.requiredMonthlyPaise === null
+                        ? ', deadline passed'
+                        : `, required ${formatPaise(goal.requiredMonthlyPaise)}/month (arithmetic, no return assumed)`)
+                );
+                for (const warning of goal.warnings) {
+                    lines.push(warning.startsWith('balance-not-verified:')
+                        ? `${goal.name}: warning — source '${warning.slice('balance-not-verified:'.length)}' `
+                            + 'has no recorded balance, so double-counting across goals cannot be ruled out. '
+                            + 'Re-save the allocation with its source balance to verify it.'
+                        : `${goal.name}: warning — ${warning}`);
+                }
+            }
+            for (const warning of result.warnings) lines.push(`Goals: warning — ${warning}`);
+        } catch (error) {
             lines.push(
-                `${goal.name}: ${formatPaise(goal.currentPaise)} of ${formatPaise(goal.targetPaise)}`
-                + ` (${(goal.progressFraction * 100).toFixed(1)}%), status ${goal.status}`
-                + (goal.requiredMonthlyPaise === null
-                    ? ', deadline passed'
-                    : `, required ${formatPaise(goal.requiredMonthlyPaise)}/month (arithmetic, no return assumed)`)
-            );
+                'Goals: plan refused — '
+                + (error instanceof Error ? error.message : 'allocations failed validation.'));
         }
     }
     lines.push(...warnings);
@@ -280,11 +329,17 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
         if (amountPaise === null || amountPaise < 0) {
             throw new Error('Allocated amount must be exact to paise.');
         }
+        const sourceBalancePaise = rupeesToPaiseExact(
+            Number(document.querySelector('#planning-allocation-balance').value));
+        if (sourceBalancePaise === null || sourceBalancePaise < 0) {
+            throw new Error('Source balance must be exact to paise; it is what stops the same money completing two goals.');
+        }
         const goals = applyLinkedAllocation(readSavedGoals(window.localStorage),
             document.querySelector('#planning-allocation-goal').value, {
                 sourceId: document.querySelector('#planning-allocation-source').value.trim(),
                 label: document.querySelector('#planning-allocation-label').value.trim(),
-                allocatedPaise: amountPaise
+                allocatedPaise: amountPaise,
+                sourceBalancePaise
             });
         if (!saveSavedGoals(window.localStorage, goals)) {
             throw new Error('Allocation failed goal validation and was not saved.');

@@ -49,12 +49,20 @@ function renderIlliquidAssets() {
         ? 'No illiquid assets recorded'
         : `${summary.valuedCount} of ${summary.currentCount} valued`;
     if (totals) {
+        const otherCurrencies = Object.entries(summary.byCurrency ?? {})
+            .filter(([currency]) => currency !== 'INR')
+            .map(([currency, bucket]) => `${currency} verified family share `
+                + `${(bucket.verifiedValueMinorUnits / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })} `
+                + '(excluded from INR totals; no FX conversion)')
+            .join(' · ');
         totals.textContent = summary.currentCount === 0 ? ''
-            : `Verified value ${formatPaise(summary.verifiedValueMinorUnits)} · `
+            : `Verified family-share value (INR) ${formatPaise(summary.verifiedValueMinorUnits)} · `
                 + `Including estimates ${formatPaise(summary.includingEstimatesValueMinorUnits)} · `
-                + `Cost basis ${formatPaise(summary.costBasisMinorUnits)} · `
-                + `Net rental/other income ${formatPaise(summary.netIncomeMinorUnits)}. `
-                + 'Estimates are never counted as verified; unvalued assets contribute no value.';
+                + `Family-share cost basis ${formatPaise(summary.costBasisMinorUnits)} · `
+                + `Net rental/other income (family share) ${formatPaise(summary.netIncomeMinorUnits)}. `
+                + 'External co-owner (residual) shares are excluded. '
+                + 'Estimates are never counted as verified; unvalued assets contribute no value.'
+                + (otherCurrencies ? ` ${otherCurrencies}.` : '');
     }
     if (empty) empty.hidden = summary.rows.length !== 0;
     const editSelect = document.querySelector('#illiquid-asset-edit-select');

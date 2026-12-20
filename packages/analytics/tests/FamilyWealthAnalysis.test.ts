@@ -510,3 +510,35 @@ describe('analyzeFamilyWealth', () => {
         );
     });
 });
+
+describe('analyzeFamilyWealth audit S4-3/S4-4 regressions', () => {
+    it('refuses negative holding values', () => {
+        const input = completeInput();
+        expect(() => analyzeFamilyWealth({
+            ...input,
+            holdings: [holding({
+                accountId: 'acct-asha-broker', instrumentId: 'X',
+                costBasisMinorUnits: 100000, valueMinorUnits: -50000,
+                unrealizedPnlMinorUnits: -150000,
+            })],
+        })).toThrow(/valueMinorUnits/);
+    });
+    it('refuses unrealised P&L that does not equal value minus cost', () => {
+        const input = completeInput();
+        expect(() => analyzeFamilyWealth({
+            ...input,
+            holdings: [holding({
+                accountId: 'acct-asha-broker', instrumentId: 'X',
+                costBasisMinorUnits: 100000, valueMinorUnits: 100000,
+                unrealizedPnlMinorUnits: 999999,
+            })],
+        })).toThrow(/unreconciled/);
+    });
+    it('refuses the same manual holding passed twice', () => {
+        const input = completeInput();
+        const dup = manual('manual-dup', 'member-asha', 'ppf', 500000, 'verified');
+        expect(() => analyzeFamilyWealth({
+            ...input, manualHoldings: [dup, dup],
+        })).toThrow(/Duplicate manual holding id 'manual-dup'/);
+    });
+});

@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+
 import { describe, expect, it } from 'vitest';
 
 import { requiredAssumptionNumber, requiredAssumptionPercent } from './fire-simulator-input.js';
@@ -25,6 +27,23 @@ describe('FIRE simulator explicit assumptions', () => {
         expect(requiredAssumptionPercent('0', 'Annual inflation (%)')).toBe(0);
         expect(requiredAssumptionPercent(' -2.5 ', 'Expected annual return (%)')).toBe(-0.025);
         expect(requiredAssumptionNumber('50', 'Target FI age')).toBe(50);
+    });
+
+    it('contribution growth is not prefilled with a silent 0% assumption', async () => {
+        // Regression (owner ruling 7A): the growth field carried
+        // value="0", silently assuming 0% contribution growth while
+        // every other assumption started blank.
+        const html = await readFile(new URL('./index.html', import.meta.url), 'utf8');
+        const growthInput = /<input id="firesim-growth"[^>]*>/.exec(html)?.[0] ?? '';
+        expect(growthInput).not.toBe('');
+        expect(growthInput).not.toContain('value=');
+        expect(growthInput).toContain('required');
+        expect(growthInput).toContain('placeholder="Choose explicitly"');
+        expect(() => requiredAssumptionPercent('', 'Annual contribution growth (%)')).toThrow(
+            /Annual contribution growth \(%\) is required/,
+        );
+        // An explicit 0 chosen by the user is still honoured.
+        expect(requiredAssumptionPercent('0', 'Annual contribution growth (%)')).toBe(0);
     });
 
     it('non-numeric assumptions are refused with the field named', () => {

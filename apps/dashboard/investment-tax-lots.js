@@ -53,6 +53,9 @@ export function buildTaxLotReport({ accounts, instruments, transactions, valuati
             ? {}
             : { destinationAccountId: transaction.destinationAccountId }),
         ...(transaction.provenance === undefined ? {} : { provenance: transaction.provenance }),
+        ...(transaction.correctionOfTransactionId === undefined
+            ? {}
+            : { correctionOfTransactionId: transaction.correctionOfTransactionId }),
     }));
     const valuationObservations = valuations.map((valuation) => ({
         instrumentId: valuation.instrumentId,
@@ -69,6 +72,22 @@ export function buildTaxLotReport({ accounts, instruments, transactions, valuati
         ...(action.amountPerShareMinorUnits === undefined
             ? {}
             : { amountPerShareMinorUnits: action.amountPerShareMinorUnits }),
+        // Rights evidence (ruling 3A): every field the partition
+        // produces must reach the engine, or a valid rights record
+        // bricks the whole tax report as incomplete evidence.
+        ...(action.accountId === undefined ? {} : { accountId: action.accountId }),
+        ...(action.exercisedQuantity === undefined
+            ? {}
+            : { exercisedQuantity: action.exercisedQuantity }),
+        ...(action.subscriptionPriceMinorUnits === undefined
+            ? {}
+            : { subscriptionPriceMinorUnits: action.subscriptionPriceMinorUnits }),
+        ...(action.renouncedQuantity === undefined
+            ? {}
+            : { renouncedQuantity: action.renouncedQuantity }),
+        ...(action.renouncedProceedsMinorUnits === undefined
+            ? {}
+            : { renouncedProceedsMinorUnits: action.renouncedProceedsMinorUnits }),
         date: toDate(action.date, 'Corporate action date'),
         recordedAt: toDate(action.recordedAt, 'Corporate action recorded-at date'),
         ...(action.eventId === undefined ? {} : { eventId: action.eventId }),
@@ -84,6 +103,19 @@ export function buildTaxLotReport({ accounts, instruments, transactions, valuati
         unappliedCorporateActions,
         ...(taxRules === undefined ? {} : { taxRules }),
     });
+}
+
+/** Exact minor units for a currency, Indian grouping, sign preserved. */
+export function formatMinorUnits(minorUnits, currency) {
+    if (minorUnits === null || minorUnits === undefined) return 'Unavailable';
+    if (currency === undefined || currency === null || currency === 'INR') {
+        return formatPaise(minorUnits);
+    }
+    const sign = minorUnits < 0 ? '-' : '';
+    const absolute = Math.abs(minorUnits);
+    const major = Math.floor(absolute / 100);
+    const remainder = String(absolute % 100).padStart(2, '0');
+    return sign + currency + ' ' + new Intl.NumberFormat('en-IN').format(major) + '.' + remainder;
 }
 
 /** Exact rupees from integer paise, Indian grouping, sign preserved. */

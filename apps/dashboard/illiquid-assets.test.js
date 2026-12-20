@@ -119,4 +119,26 @@ describe('illiquid-assets dashboard collection', () => {
             valuationValueMinorUnits: null,
         })).toThrow(/residualOwnerLabel/);
     });
+
+    it('summarizes family share only and separates currencies (audit S4-2)', () => {
+        const sixty = (id, currency) => ({
+            ...property, id, currency,
+            shares: [{ memberId: 'self', basisPoints: 6000 }],
+            residualOwnerLabel: 'External co-owner',
+            acquisition: { ...property.acquisition, purchaseCostMinorUnits: 1000000,
+                registrationCostMinorUnits: 0 },
+            incomeExpenseEvents: [],
+            valuations: [{ ...property.valuations[0], valueMinorUnits: 2000000,
+                uncertainty: { lowMinorUnits: 1900000, highMinorUnits: 2100000 } }],
+        });
+        const summary = summarizeIlliquidAssets(
+            [sixty('inr-1', 'INR'), sixty('usd-1', 'USD')], '2026-12-19T00:00:00.000Z');
+        // 60% of 2,000,000 INR; the USD asset never enters INR totals.
+        expect(summary.verifiedValueMinorUnits).toBe(1200000);
+        expect(summary.includingEstimatesValueMinorUnits).toBe(1200000);
+        expect(summary.costBasisMinorUnits).toBe(600000);
+        expect(summary.byCurrency.USD.verifiedValueMinorUnits).toBe(1200000);
+        expect(summary.rows[0].fullValueMinorUnits).toBe(2000000);
+        expect(summary.rows[0].valueMinorUnits).toBe(1200000);
+    });
 });

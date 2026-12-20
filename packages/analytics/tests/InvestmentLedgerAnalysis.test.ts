@@ -1604,3 +1604,49 @@ describe('rights issue economics (owner ruling 3A)', () => {
             .toThrow(/must equal exercisedQuantity/);
     });
 });
+
+describe('audit slice A: semantic duplicate corporate actions', () => {
+    it('refuses same split re-imported under a new event id a day later', () => {
+        const ids = setup();
+        const buy = transaction(ids, InvestmentTransactionType.Purchase,
+            '2026-01-05T00:00:00.000Z', -1000, 10, 100);
+        const split = {
+            instrumentId: ids.instrumentId, kind: 'split' as const, ratio: 2,
+            date: new Date('2026-02-01T00:00:00.000Z'),
+            recordedAt: new Date('2026-02-01T00:00:00.000Z'), eventId: 'split-a',
+        };
+        expect(() => analyzeInvestmentLedger({
+            accounts: [ids.account], instruments: [ids.instrument],
+            transactions: [buy], valuations: [],
+            corporateActions: [split, {
+                ...split, eventId: 'split-b', evidenceId: 'ev-b',
+                recordedAt: new Date('2026-02-02T00:00:00.000Z'),
+            }],
+            asOfDate: new Date('2026-11-30T00:00:00.000Z'),
+        })).toThrow(/duplicates an earlier split action/);
+    });
+
+    it('same-eventId correction supersedes; only corrected ratio applies', () => {
+        const ids = setup();
+        const buy = transaction(ids, InvestmentTransactionType.Purchase,
+            '2026-01-05T00:00:00.000Z', -1000, 10, 100);
+        const positions = analyzeInvestmentLedger({
+            accounts: [ids.account], instruments: [ids.instrument],
+            transactions: [buy], valuations: [],
+            corporateActions: [
+                {
+                    instrumentId: ids.instrumentId, kind: 'split', ratio: 2,
+                    date: new Date('2026-02-01T00:00:00.000Z'),
+                    recordedAt: new Date('2026-02-01T00:00:00.000Z'), eventId: 'split-a',
+                },
+                {
+                    instrumentId: ids.instrumentId, kind: 'split', ratio: 4,
+                    date: new Date('2026-02-01T00:00:00.000Z'),
+                    recordedAt: new Date('2026-02-02T00:00:00.000Z'), eventId: 'split-a',
+                },
+            ],
+            asOfDate: new Date('2026-11-30T00:00:00.000Z'),
+        });
+        expect(positions[0]?.quantity).toBe(40);
+    });
+});

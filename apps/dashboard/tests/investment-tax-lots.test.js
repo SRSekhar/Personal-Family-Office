@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildTaxLotReport, formatPaise, sessionTaxRuleSet } from '../investment-tax-lots.js';
+import { buildTaxLotReport, formatMinorUnits, formatPaise, sessionTaxRuleSet } from '../investment-tax-lots.js';
 
 const accounts = [{ id: 'acc-1', name: 'Brokerage', currency: 'INR' }];
 const instruments = [{ id: 'inst-1', name: 'Example Equity', type: 'Equity', currency: 'INR' }];
@@ -44,5 +44,55 @@ describe('dashboard tax lots adapter (Mission 10 B)', () => {
         expect(formatPaise(123456)).toBe('₹1,234.56');
         expect(formatPaise(-500)).toBe('-₹5.00');
         expect(formatPaise(null)).toBe('Unavailable');
+    });
+    it('rights evidence fields reach the engine (audit P1-1)', () => {
+        const report = buildTaxLotReport({
+            accounts, instruments,
+            transactions: [transactions[0]],
+            valuations: [],
+            asOfDate: new Date('2026-12-19T00:00:00.000Z'),
+            corporateActions: [{
+                instrumentId: 'inst-1', kind: 'rights', ratio: 0.5,
+                accountId: 'acc-1', exercisedQuantity: 3,
+                subscriptionPriceMinorUnits: 8000,
+                renouncedQuantity: 1, renouncedProceedsMinorUnits: 1500,
+                date: '2024-03-01T00:00:00.000Z', recordedAt: '2024-03-02T00:00:00.000Z',
+                eventId: 'rights-1', evidenceId: 'ev-rights-1',
+            }],
+        });
+        const lot = report.lots.find((entry) => entry.unitCostPaise === 8000);
+        expect(lot?.remainingQuantity).toBe(3);
+        expect(lot?.remainingCostBasisPaise).toBe(24000);
+        expect(report.warnings.join(' ')).toContain('renounced 1 entitlement');
+    });
+
+    it('correctionOfTransactionId reaches the transaction entity', () => {
+        // A negative Dividend amount correction is only admissible
+        // with the correction link + reconciliation provenance; if
+        // the adapter dropped the link this would throw.
+        const report = buildTaxLotReport({
+            accounts, instruments,
+            transactions: [
+                transactions[0],
+                {
+                    id: 'tx-div', accountId: 'acc-1', instrumentId: 'inst-1', type: 'Dividend',
+                    cashAmount: { amount: 500, currency: 'INR' },
+                    date: '2024-06-01T00:00:00.000Z', recordedAt: '2024-06-01T00:00:00.000Z',
+                },
+                {
+                    id: 'tx-div-correction', accountId: 'acc-1', instrumentId: 'inst-1', type: 'Dividend',
+                    cashAmount: { amount: -100, currency: 'INR' },
+                    date: '2024-06-01T00:00:00.000Z', recordedAt: '2024-06-02T00:00:00.000Z',
+                    provenance: { source: 'reconciliation-proposal', sourceId: 'proposal-1' },
+                    correctionOfTransactionId: 'tx-div',
+                },
+            ],
+            valuations: [],
+            asOfDate: new Date('2026-12-19T00:00:00.000Z'),
+        });
+        expect(report.summary.dividendIncomePaise).toBe(40000);
+        expect(report.summary.currency).toBe('INR');
+        expect(formatMinorUnits(50000, 'USD')).toBe('USD 500.00');
+        expect(formatMinorUnits(null, 'USD')).toBe('Unavailable');
     });
 });

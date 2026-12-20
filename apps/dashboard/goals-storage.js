@@ -33,7 +33,10 @@ export function isValidSavedGoal(goal) {
                 && goal.linkedAllocations.every((allocation) => allocation
                     && typeof allocation.sourceId === 'string' && allocation.sourceId.trim() !== '' && allocation.sourceId.length <= 80
                     && typeof allocation.label === 'string' && allocation.label.trim() !== '' && allocation.label.length <= 80
-                    && Number.isInteger(allocation.allocatedPaise) && allocation.allocatedPaise >= 0))));
+                    && Number.isInteger(allocation.allocatedPaise) && allocation.allocatedPaise >= 0
+                    && (allocation.sourceBalancePaise === undefined
+                        || (Number.isInteger(allocation.sourceBalancePaise)
+                            && allocation.sourceBalancePaise >= 0))))));
 }
 
 export function readSavedGoals(storage) {

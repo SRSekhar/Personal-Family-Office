@@ -1,6 +1,6 @@
 import { partitionedCorporateActions } from './investment-corporate-actions.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
-import { buildTaxLotReport, formatPaise, sessionTaxRuleSet } from './investment-tax-lots.js';
+import { buildTaxLotReport, formatMinorUnits, sessionTaxRuleSet } from './investment-tax-lots.js';
 
 /**
  * Mission 10 B: tax lots & capital gains workspace. Read-only
@@ -92,14 +92,25 @@ function render() {
             'form-note'));
 
         const stats = element('div', undefined, 'investment-ledger-stats');
-        for (const [label, value] of [
-            ['Realised short-term', formatPaise(report.summary.realizedShortTermPaise)],
-            ['Realised long-term', formatPaise(report.summary.realizedLongTermPaise)],
-            ['Unrealised short-term', formatPaise(report.summary.unrealizedShortTermPaise)],
-            ['Unrealised long-term', formatPaise(report.summary.unrealizedLongTermPaise)],
-            ['Dividend income', formatPaise(report.summary.dividendIncomePaise)],
-            ['Unvalued lots', String(report.summary.unvaluedLotCount)],
-        ]) {
+        // Totals are per currency and never added across currencies;
+        // a multi-currency report shows one labelled set per currency.
+        const currencySummaries = Array.isArray(report.summaryByCurrency)
+            && report.summaryByCurrency.length > 0
+            ? report.summaryByCurrency
+            : [report.summary];
+        const statRows = [];
+        for (const entry of currencySummaries) {
+            const prefix = currencySummaries.length > 1 ? entry.currency + ' ' : '';
+            statRows.push(
+                [prefix + 'Realised short-term', formatMinorUnits(entry.realizedShortTermPaise, entry.currency)],
+                [prefix + 'Realised long-term', formatMinorUnits(entry.realizedLongTermPaise, entry.currency)],
+                [prefix + 'Unrealised short-term', formatMinorUnits(entry.unrealizedShortTermPaise, entry.currency)],
+                [prefix + 'Unrealised long-term', formatMinorUnits(entry.unrealizedLongTermPaise, entry.currency)],
+                [prefix + 'Dividend income', formatMinorUnits(entry.dividendIncomePaise, entry.currency)],
+            );
+        }
+        statRows.push(['Unvalued lots', String(report.summary.unvaluedLotCount)]);
+        for (const [label, value] of statRows) {
             const cell = element('div');
             cell.append(element('strong', value), element('span', label));
             stats.append(cell);
@@ -113,8 +124,8 @@ function render() {
                 ['Instrument', 'Acquired', 'Qty', 'Cost basis', 'Market value', 'Unrealised gain', 'Holding', 'Class if sold'],
                 report.unrealized.map((lot) => [
                     lot.instrumentName, lot.acquisitionDate.slice(0, 10), String(lot.quantity),
-                    formatPaise(lot.costBasisPaise), formatPaise(lot.marketValuePaise),
-                    formatPaise(lot.unrealizedGainPaise), String(lot.holdingDays) + ' days', lot.classification,
+                    formatMinorUnits(lot.costBasisPaise, lot.currency), formatMinorUnits(lot.marketValuePaise, lot.currency),
+                    formatMinorUnits(lot.unrealizedGainPaise, lot.currency), String(lot.holdingDays) + ' days', lot.classification,
                 ]),
             ));
 
@@ -125,8 +136,8 @@ function render() {
                 ['Instrument', 'Acquired', 'Disposed', 'Qty', 'Proceeds', 'Cost basis', 'Gain', 'Holding', 'Class'],
                 report.disposals.map((d) => [
                     d.instrumentName, d.acquisitionDate.slice(0, 10), d.disposalDate.slice(0, 10),
-                    String(d.quantity), formatPaise(d.proceedsPaise), formatPaise(d.costBasisPaise),
-                    formatPaise(d.gainPaise), String(d.holdingDays) + ' days', d.classification,
+                    String(d.quantity), formatMinorUnits(d.proceedsPaise, d.currency), formatMinorUnits(d.costBasisPaise, d.currency),
+                    formatMinorUnits(d.gainPaise, d.currency), String(d.holdingDays) + ' days', d.classification,
                 ]),
             ));
 
