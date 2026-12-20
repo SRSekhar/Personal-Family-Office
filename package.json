@@ -23,7 +23,9 @@
     "test:coverage": "pnpm build && node scripts/dashboard/prepare-calculators.mjs && vitest run --coverage",
     "security:licenses": "node scripts/security/Generate-LicenseInventory.mjs",
     "ops:preflight": "node scripts/ops/release-readiness.mjs preflight --strict",
-    "ops:release-checklist": "node scripts/ops/release-readiness.mjs checklist"
+    "ops:release-checklist": "node scripts/ops/release-readiness.mjs checklist",
+    "ops:rollback-drill": "node scripts/ops/future-schema-rollback-drill.mjs",
+    "ops:backup-verify": "node scripts/ops/scheduled-backup-verification.mjs"
   },
   "keywords": [
     "pfo",

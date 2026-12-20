@@ -2889,6 +2889,7 @@ async function refreshDatabaseStatus() {
                 ? `A saved SQLite workspace exists, but this browser has no workspace data. Review the saved snapshot before editing or saving; automatic saves are paused. Last database save: ${updated}.`
                 : `Local SQLite · ${updated} · ${result.payloadBytes ? number(result.payloadBytes) + ' bytes stored' : 'No workspace data stored yet'}`;
         setDatabaseStatus(status, detail);
+        void refreshOpsMonitoring();
     } catch (error) {
         $('#database-storage').hidden = false;
         $('#database-restore-button').disabled = true;
@@ -2927,6 +2928,44 @@ async function checkDatabaseIntegrity() {
         resultElement.textContent = 'SQLite integrity check could not complete. Confirm the local dashboard server is running, then try again.';
     } finally {
         button.disabled = false;
+    }
+}
+
+async function refreshOpsMonitoring() {
+    const statusElement = $('#ops-monitoring-status');
+    const alertsElement = $('#ops-monitoring-alerts');
+    if (!statusElement || !alertsElement) return;
+    if (!isPrivateWorkspaceAllowed(window.location.hostname)) {
+        statusElement.textContent = 'Monitoring is available only in the local private workspace.';
+        alertsElement.replaceChildren();
+        return;
+    }
+    try {
+        const response = await fetch('./api/v1/monitoring', { headers: { Accept: 'application/json' } });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || 'Monitoring status is unavailable.');
+        const backup = result.backupVerification ?? {};
+        const drill = result.rollbackDrill ?? {};
+        const describe = (label, entry) => entry.state === 'ok'
+            ? `${label}: ok (${entry.ageHours}h ago)`
+            : `${label}: ${entry.state ?? 'unknown'}${entry.finishedAt ? ` (last ${entry.finishedAt})` : ''}`;
+        statusElement.textContent = `Overall: ${result.status ?? 'unknown'} · Ready: ${result.ready ? 'yes' : 'no'} · `
+            + `${describe('Backup verification', backup)} · ${describe('Rollback drill', drill)}.`;
+        const items = (Array.isArray(result.alerts) ? result.alerts : []).map((entry) => {
+            const item = document.createElement('li');
+            // textContent only: alert text is never interpreted as HTML.
+            item.textContent = `[${entry.severity}] ${entry.message} ${entry.action ?? ''}`.trim();
+            return item;
+        });
+        if (items.length === 0) {
+            const item = document.createElement('li');
+            item.textContent = 'No local alerts.';
+            items.push(item);
+        }
+        alertsElement.replaceChildren(...items);
+    } catch {
+        statusElement.textContent = 'Monitoring status could not be loaded. Confirm the local dashboard server is running, then refresh.';
+        alertsElement.replaceChildren();
     }
 }
 
@@ -3880,6 +3919,7 @@ $('#database-export-backup-button').addEventListener('click', exportSavedDatabas
 $('#database-online-backup-button').addEventListener('click', createOnlineSqliteBackup);
 $('#database-refresh-button').addEventListener('click', refreshDatabaseStatus);
 $('#database-integrity-button').addEventListener('click', checkDatabaseIntegrity);
+$('#ops-monitoring-refresh-button').addEventListener('click', () => { void refreshOpsMonitoring(); });
 $('#export-button').addEventListener('click', exportData);
 $('#switch-demo-button').addEventListener('click', () => switchWorkspace('demo'));
 $('#historical-snapshot-form').addEventListener('submit', captureCurrentHistoricalSnapshot);

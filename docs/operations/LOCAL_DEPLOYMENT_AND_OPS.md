@@ -54,6 +54,45 @@ Example probe (any local monitor/cron):
 curl -fsS http://127.0.0.1:4173/api/v1/ready >/dev/null || echo "PFO OS not ready"
 ```
 
+## Local monitoring and alerts
+
+`GET /api/v1/monitoring` aggregates readiness, aggregate request
+metrics (status classes + duration; no paths or household data),
+the last scheduled backup-verification result and the last
+rollback-drill result, plus deterministic local alerts
+(`critical` / `warning`, each with a next action). It always
+answers 200 — the payload `status` field (`ok` / `degraded` /
+`critical`) carries severity so the dashboard's local-database
+panel can render degraded state. Nothing is transmitted or
+persisted; alerts exist only in the response and the panel.
+
+Point the server at the two status files (absolute paths outside
+the checkout):
+
+```sh
+export PFO_BACKUP_VERIFICATION_STATUS_PATH=~/.local/state/pfo-os/backup-verification-status.json
+export PFO_ROLLBACK_DRILL_STATUS_PATH=~/.local/state/pfo-os/rollback-drill-status.json
+pnpm dashboard:serve
+```
+
+Status files are untrusted input: size-capped (64 KiB), strict
+format/version, future timestamps refused, problem text
+path-redacted. A missing, stale (>48h verification, >90d drill)
+or failed status surfaces as an alert — unknown never reads as
+healthy. Default alert thresholds also cover: newest SQLite
+backup older than 72h, zero SQLite backups, 5xx share above 5%
+(minimum 20 requests), and mean request duration above 1000ms.
+
+Record the rollback drill the same way (run before upgrades;
+schedule quarterly if desired — it only uses temp directories):
+
+```sh
+node scripts/ops/future-schema-rollback-drill.mjs \
+  --status-file ~/.local/state/pfo-os/rollback-drill-status.json
+node scripts/ops/future-schema-rollback-drill.mjs --check-status \
+  --status-file ~/.local/state/pfo-os/rollback-drill-status.json
+```
+
 ## Running as a service (example, systemd user unit)
 
 ```ini

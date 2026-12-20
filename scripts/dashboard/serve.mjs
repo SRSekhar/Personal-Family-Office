@@ -75,6 +75,13 @@ import {
 import { REQUEST_ID_HEADER, createServerLogger, logRequest, newRequestId } from './server-log.mjs';
 import { HEALTH_PATH, READINESS_PATH, buildHealthStatus, buildReadinessStatus, verifyDatabaseStartup } from './server-health.mjs';
 import { createRequestMetrics } from './server-metrics.mjs';
+import {
+    MONITORING_PATH,
+    buildMonitoringStatus,
+    readStatusFile,
+    summarizeBackupVerificationStatus,
+    summarizeRollbackDrillStatus,
+} from './server-monitoring.mjs';
 import { INTEGRATIONS_STATUS_PATH, buildIntegrationsStatus } from './server-integrations.mjs';
 import { AUDIT_EVENTS, createAuditCoalescer, createAuditLogger, resolveAuditLogPath } from './server-audit.mjs';
 
@@ -476,6 +483,14 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
     if (integrationsStatusOption !== null && typeof integrationsStatusOption !== 'function') {
         buildIntegrationsStatus(integrationsStatusOption);
     }
+    // Local monitoring status files (backup verification + rollback
+    // drill). Optional: unset means the monitoring endpoint reports
+    // those checks as unknown with an alert, never as healthy.
+    const backupVerificationStatusFile = options.backupVerificationStatusFile
+        ?? process.env['PFO_BACKUP_VERIFICATION_STATUS_PATH'] ?? null;
+    const rollbackDrillStatusFile = options.rollbackDrillStatusFile
+        ?? process.env['PFO_ROLLBACK_DRILL_STATUS_PATH'] ?? null;
+    const monitoringThresholds = options.monitoringThresholds ?? {};
     // Immutable run history: stores completed runs (configuration,
     // result and dataset provenance) in the dedicated run catalog.
     // There is no delete, prune or expiry operation. When no run
@@ -528,7 +543,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
         // must work before any credential exists. Health never touches
         // the database; readiness reports per-component state and
         // answers 503 while any component is unusable.
-        if (pathname === HEALTH_PATH || pathname === READINESS_PATH) {
+        if (pathname === HEALTH_PATH || pathname === READINESS_PATH || pathname === MONITORING_PATH) {
             if (request.method !== 'GET') {
                 sendJson(response, 405, { error: 'Method not allowed.' });
                 return;
@@ -546,6 +561,25 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 backtestWorkspace,
                 missingRuntimeModules: findMissingRuntimeModules(root),
             });
+            if (pathname === MONITORING_PATH) {
+                // Aggregated local monitoring: readiness + aggregate
+                // metrics + backup-verification / rollback-drill
+                // status summaries + deterministic alerts. Status
+                // files are size-capped and summarized; missing or
+                // malformed reads as unknown, never healthy. Always
+                // 200: the payload status field carries severity so
+                // the dashboard can render degraded state.
+                sendJson(response, 200, buildMonitoringStatus({
+                    readiness,
+                    metrics: requestMetrics.snapshot(),
+                    backupVerification: summarizeBackupVerificationStatus(
+                        readStatusFile(backupVerificationStatusFile)),
+                    rollbackDrill: summarizeRollbackDrillStatus(
+                        readStatusFile(rollbackDrillStatusFile)),
+                    thresholds: monitoringThresholds,
+                }));
+                return;
+            }
             sendJson(response, readiness.ready ? 200 : 503, readiness);
             return;
         }

@@ -2106,6 +2106,55 @@ describe('health, readiness, request logging and audit (Mission 7)', () => {
         expect((await fetch(`${origin}/api/v1/database/status`)).status).toBe(401);
     });
 
+    it('serves aggregated local monitoring with backup/drill status and alerts', async () => {
+        const root = await createRoot();
+        await createRuntimeModules(root);
+        const backupStatusPath = join(root, '..', 'backup-verification-status.json');
+        const drillStatusPath = join(root, '..', 'rollback-drill-status.json');
+        const finishedAt = new Date().toISOString();
+        await writeFile(backupStatusPath, JSON.stringify({
+            format: 'PFO-BACKUP-VERIFICATION-STATUS', version: 1, finishedAt, ok: true,
+            summary: { sqlite: { checked: 2, passed: 2 }, drills: { checked: 1, passed: 1 } },
+            sqliteBackupCount: 2, newestSqliteBackupAgeHours: 3, stale: false, problems: [],
+        }), 'utf8');
+        await writeFile(drillStatusPath, JSON.stringify({
+            format: 'PFO-ROLLBACK-DRILL-STATUS', version: 1, finishedAt, ok: true,
+            steps: [{ name: 'rollback-payload-identical', ok: true }],
+        }), 'utf8');
+        const origin = await startServer(root, {
+            databasePath: join(root, '..', 'monitoring-workspace.sqlite'),
+            backupVerificationStatusFile: backupStatusPath,
+            rollbackDrillStatusFile: drillStatusPath,
+        });
+        const response = await fetch(`${origin}/api/v1/monitoring`);
+        expect(response.status).toBe(200);
+        const body = await response.json();
+        expect(body).toMatchObject({
+            status: 'ok', ready: true, alerts: [],
+            backupVerification: { state: 'ok', sqlitePassed: 2 },
+            rollbackDrill: { state: 'ok', stepsPassed: 1 },
+        });
+        expect(body.metrics.requestsTotal).toBeGreaterThanOrEqual(0);
+        // No status-file paths or household data in the payload.
+        expect(JSON.stringify(body)).not.toContain(backupStatusPath);
+    });
+
+    it('monitoring reports unknown (degraded) when no status files are configured', async () => {
+        const root = await createRoot();
+        const origin = await startServer(root, {
+            backupVerificationStatusFile: join(root, '..', 'missing-backup-status.json'),
+            rollbackDrillStatusFile: join(root, '..', 'missing-drill-status.json'),
+        });
+        const response = await fetch(`${origin}/api/v1/monitoring`);
+        expect(response.status).toBe(200);
+        const body = await response.json();
+        expect(body.backupVerification.state).toBe('unknown');
+        expect(body.rollbackDrill.state).toBe('unknown');
+        expect(body.alerts.map((entry) => entry.id)).toEqual(expect.arrayContaining(
+            ['backup-verification-unknown', 'rollback-drill-unknown']));
+        expect((await fetch(`${origin}/api/v1/monitoring`, { method: 'POST' })).status).toBe(405);
+    });
+
     it('logs each request as one structured line without bodies or headers', async () => {
         const root = await createRoot();
         const { lines, logger } = captureLogger();

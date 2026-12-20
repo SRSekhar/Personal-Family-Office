@@ -260,6 +260,15 @@
                     <div class="fire-actions"><button class="button button-secondary" id="operator-auth-logout" type="button">Sign out</button></div>
                 </div>
                 <p class="financial-health-note" id="database-integrity-result" role="status" aria-live="polite">Database integrity has not been checked.</p>
+                <div id="ops-monitoring" aria-labelledby="ops-monitoring-heading">
+                    <h3 id="ops-monitoring-heading">Local monitoring &amp; alerts</h3>
+                    <p class="financial-health-note" id="ops-monitoring-status" role="status" aria-live="polite">Monitoring status has not been checked yet.</p>
+                    <ul id="ops-monitoring-alerts"></ul>
+                    <div class="fire-actions">
+                        <button class="button button-secondary button-small" id="ops-monitoring-refresh-button" type="button">Refresh monitoring</button>
+                    </div>
+                    <p class="fire-assumptions-note">Local only: readiness, aggregate request metrics, last backup verification and last rollback drill. Unknown means not recorded — never assume healthy. Nothing is transmitted.</p>
+                </div>
                 <p class="fire-assumptions-note">SQLite is stored on this device, outside the repository. Automatic saving is opt-in; there is no cloud upload. Keep encrypted device backups and exported workspace backups. The database file is not encrypted by this feature.</p>
             </section>
 
