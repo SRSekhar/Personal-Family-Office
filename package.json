@@ -21,7 +21,9 @@
     "test": "pnpm build && node scripts/dashboard/prepare-calculators.mjs && vitest run",
     "test:watch": "pnpm build && node scripts/dashboard/prepare-calculators.mjs && vitest --watch",
     "test:coverage": "pnpm build && node scripts/dashboard/prepare-calculators.mjs && vitest run --coverage",
-    "security:licenses": "node scripts/security/Generate-LicenseInventory.mjs"
+    "security:licenses": "node scripts/security/Generate-LicenseInventory.mjs",
+    "ops:preflight": "node scripts/ops/release-readiness.mjs preflight --strict",
+    "ops:release-checklist": "node scripts/ops/release-readiness.mjs checklist"
   },
   "keywords": [
     "pfo",
