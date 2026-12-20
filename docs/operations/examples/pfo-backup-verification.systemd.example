@@ -1,0 +1,30 @@
+# Example systemd user units for scheduled, non-destructive PFO OS
+# backup verification (owner ruling 9A). Copy both units to
+# ~/.config/systemd/user/, adjust paths, then:
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now pfo-backup-verification.timer
+# Verification never deletes, rotates, or modifies backups or the
+# live database; it writes only the status file named in the config.
+
+# ---- pfo-backup-verification.service ----
+[Unit]
+Description=PFO OS scheduled backup verification (non-destructive)
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Personal-Family-Office
+ExecStart=/usr/bin/node scripts/ops/scheduled-backup-verification.mjs --config %h/.config/pfo-os/backup-verification.json
+# A failing run marks the unit failed; alert on that, or poll the
+# status file with --check-status from any monitor.
+
+# ---- pfo-backup-verification.timer ----
+[Unit]
+Description=Run PFO OS backup verification daily
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=30m
+
+[Install]
+WantedBy=timers.target

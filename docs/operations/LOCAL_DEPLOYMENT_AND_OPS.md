@@ -81,31 +81,77 @@ as an explicit owner decision.
 ## Scheduled verification (non-destructive)
 
 Nothing in PFO OS deletes or rotates backups automatically. Schedule
-verification/drills; retention stays a manual owner decision.
+verification/drills; retention stays a manual owner decision
+(owner ruling 9A).
 
 ```sh
-# Verify every SQLite backup and drill-restore the latest (temp dirs only)
+# Scheduler wrapper: verify + drill the latest, write a status file,
+# fail if the newest backup is older than a week (backups stopped).
+node scripts/ops/scheduled-backup-verification.mjs \
+  --status-file ~/.local/state/pfo-os/backup-verification-status.json \
+  --max-backup-age-hours 192
+
+# Or with a config file (see
+# docs/operations/examples/backup-verification.config.example.json):
+node scripts/ops/scheduled-backup-verification.mjs \
+  --config ~/.config/pfo-os/backup-verification.json
+
+# Monitor probe: fail unless the last run succeeded recently.
+node scripts/ops/scheduled-backup-verification.mjs --check-status \
+  --status-file ~/.local/state/pfo-os/backup-verification-status.json \
+  --max-status-age-hours 48
+
+# Direct verification without the scheduler wrapper:
 node scripts/ops/verify-backups.mjs --drill latest --json
 
 # Scale drill on synthetic data (temp dir only, never live data)
 node scripts/ops/benchmark-workspace.mjs --json
 ```
 
-Exit code is non-zero when any backup fails verification or no
-backups are found — wire that into your monitor of choice.
+Example systemd user service+timer units are in
+`docs/operations/examples/pfo-backup-verification.systemd.example`;
+a cron equivalent is:
+
+```cron
+17 6 * * * cd ~/Personal-Family-Office && node scripts/ops/scheduled-backup-verification.mjs --config ~/.config/pfo-os/backup-verification.json
+```
+
+The wrapper refuses to overlap with itself (lock file; exit 3),
+replaces an abandoned lock older than `--lock-stale-minutes`
+(default 180) and records that in the status file, and writes the
+status file atomically after every run — including failures — so a
+monitor can alert on "not succeeded recently". Exit code is
+non-zero when any backup fails verification, no backups are found,
+or the newest backup is stale.
 
 ## Scale limits (measured 2026-12-19, synthetic)
 
-- Workspace payload cap: **10 MiB**. At ~280 bytes/transaction,
-  roughly 35,000 investment transactions of typical shape reach the
-  cap; saves beyond it are refused, never truncated.
+- Workspace payload cap: **32 MiB** (owner ruling 8A, 2026-12-19,
+  raised from 10 MiB with benchmark guardrails instead of
+  normalising collections into tables). At ~280 bytes/transaction,
+  roughly 110,000 investment transactions of typical shape reach
+  the cap; saves beyond it are refused, never truncated, and the
+  previous saved workspace is left unchanged.
 - At 10,000 records + 20,000 transactions (6.6 MiB payload):
-  save ≈ 2.9 s, read ≈ 1.8 s, online backup ≈ 3.4 s, restore drill
-  ≈ 1.2 s, full integrity check ≈ 11 ms (sandbox hardware; re-run
-  the benchmark on the target machine).
-- Raising the cap or normalising collections into tables is an owner
-  decision with migration implications; the benchmark's headroom
-  figure is the early-warning signal.
+  save ≈ 0.9–2.9 s, read ≈ 0.6–1.8 s, online backup ≈ 1.2–3.4 s,
+  restore drill ≈ 0.6–1.2 s, full integrity check ≈ 11 ms (sandbox
+  hardware, two runs; re-run the benchmark on the target machine,
+  e.g. `--transactions 100000` for a near-cap drill). Near-cap
+  drill measured 2026-12-19: 10,000 records + 100,000 transactions
+  = 27.5 MiB payload, save 6.9 s, read 3.2 s, online backup 8.7 s,
+  restore drill 4.0 s — single-digit seconds, far inside the
+  server's 300 s request timeout.
+- Guardrails: only workspace-scale endpoints (workspace save,
+  restore validate/restore, family-wealth, account-links) accept
+  bodies up to the cap plus a 64 KiB envelope; all other endpoints
+  keep the 10 MiB body bound. The browser backup import limit is
+  aligned at 32 MiB; per-file CSV/collection import limits remain
+  10 MiB. Transient memory is a few copies of the request body.
+- Compatibility: no schema change. Payloads at or under the old
+  10 MiB cap behave identically. A workspace grown past 10 MiB can
+  be read by an older build but that build will refuse to save it —
+  keep a verified backup before downgrading. The benchmark's
+  headroom figure is the early-warning signal for the next review.
 
 ## Upgrade and rollback
 
@@ -121,9 +167,9 @@ backups are found — wire that into your monitor of choice.
    schema is refused by older builds rather than partially read.
    Prove that refusal + rollback path any time (temp dirs only):
 
-   ```sh
-   node scripts/ops/future-schema-rollback-drill.mjs --json
-   ```
+    ```sh
+    node scripts/ops/future-schema-rollback-drill.mjs --json
+    ```
 
 ## Corruption response
 
