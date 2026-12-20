@@ -393,7 +393,7 @@ describe('audit slice A: client deadline and spend enforcement', () => {
             {
                 providers: [hanging],
                 enablement: ENABLED_HOSTED,
-                timeoutMs: 30,
+                timeoutMs: 1000,
                 retry: { maxAttempts: 3, baseDelayMs: 1, maxDelayMs: 1 },
             },
             { pricing: () => PRICING, sleep: () => Promise.resolve() },

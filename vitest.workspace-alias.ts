@@ -24,6 +24,7 @@ const workspacePackages = [
     'core',
     'analytics',
     'market-data',
+    'market-intelligence',
     'models',
     'accounts',
     'prompts',
