@@ -20,9 +20,12 @@ import {
     upsertIlliquidAsset,
 } from './illiquid-assets.js';
 
-function formatPaise(minorUnits) {
+function formatPaise(minorUnits, currency = 'INR') {
     if (minorUnits === null || minorUnits === undefined) return 'Unavailable';
-    return `₹${(minorUnits / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+    const amount = (minorUnits / 100)
+        .toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    // Never label a non-INR amount with the rupee sign.
+    return currency === 'INR' ? `₹${amount}` : `${currency} ${amount}`;
 }
 
 function renderIlliquidAssets() {
@@ -36,6 +39,17 @@ function renderIlliquidAssets() {
     rowsBody.replaceChildren();
     if (!stored.ok) {
         status.textContent = 'Stored registry could not be validated';
+        if (totals) totals.textContent = '';
+        if (empty) empty.hidden = true;
+        renderSubcollections([]);
+        const editSelect = document.querySelector('#illiquid-asset-edit-select');
+        if (editSelect) {
+            editSelect.replaceChildren();
+            const fresh = document.createElement('option');
+            fresh.value = '';
+            fresh.textContent = 'New asset';
+            editSelect.append(fresh);
+        }
         if (error) {
             error.hidden = false;
             error.textContent = 'The stored property & illiquid-assets registry is invalid and was left untouched. Restore a valid backup to recover.';
@@ -45,17 +59,22 @@ function renderIlliquidAssets() {
     if (error) error.hidden = true;
     renderSubcollections(stored.assets);
     const summary = summarizeIlliquidAssets(stored.assets, new Date().toISOString());
-    status.textContent = summary.currentCount === 0
+    const disposedCount = summary.rows.length - summary.currentCount;
+    status.textContent = summary.rows.length === 0
         ? 'No illiquid assets recorded'
-        : `${summary.valuedCount} of ${summary.currentCount} valued`;
+        : `${summary.valuedCount} of ${summary.currentCount} valued`
+            + (disposedCount > 0 ? ` · ${disposedCount} disposed` : '');
     if (totals) {
         const otherCurrencies = Object.entries(summary.byCurrency ?? {})
             .filter(([currency]) => currency !== 'INR')
-            .map(([currency, bucket]) => `${currency} verified family share `
-                + `${(bucket.verifiedValueMinorUnits / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })} `
+            .map(([currency, bucket]) => `${currency} family share: verified `
+                + `${formatPaise(bucket.verifiedValueMinorUnits, currency)}, including estimates `
+                + `${formatPaise(bucket.includingEstimatesValueMinorUnits, currency)}, cost basis `
+                + `${formatPaise(bucket.costBasisMinorUnits, currency)}, net income `
+                + `${formatPaise(bucket.netIncomeMinorUnits, currency)} `
                 + '(excluded from INR totals; no FX conversion)')
             .join(' · ');
-        totals.textContent = summary.currentCount === 0 ? ''
+        totals.textContent = summary.rows.length === 0 ? ''
             : `Verified family-share value (INR) ${formatPaise(summary.verifiedValueMinorUnits)} · `
                 + `Including estimates ${formatPaise(summary.includingEstimatesValueMinorUnits)} · `
                 + `Family-share cost basis ${formatPaise(summary.costBasisMinorUnits)} · `
@@ -86,14 +105,14 @@ function renderIlliquidAssets() {
         const valuation = row.latestValuation;
         const cells = [
             row.name,
-            row.kind,
-            formatPaise(row.costBasisMinorUnits),
-            row.disposed ? 'Disposed' : formatPaise(row.valueMinorUnits),
+            row.currency === 'INR' ? row.kind : `${row.kind} · ${row.currency}`,
+            formatPaise(row.costBasisMinorUnits, row.currency),
+            row.disposed ? 'Disposed' : formatPaise(row.valueMinorUnits, row.currency),
             valuation
-                ? `${valuation.valuationBasis} · ${valuation.asOf.slice(0, 10)} · `
-                    + `${formatPaise(valuation.uncertainty.lowMinorUnits)}–${formatPaise(valuation.uncertainty.highMinorUnits)} · ${valuation.valuationSource}`
+                ? `${valuation.valuationBasis} · ${valuation.asOf.slice(0, 10)} · full-asset range `
+                    + `${formatPaise(valuation.uncertainty.lowMinorUnits, row.currency)}–${formatPaise(valuation.uncertainty.highMinorUnits, row.currency)} · ${valuation.valuationSource}`
                 : 'No valuation recorded',
-            formatPaise(row.netIncomeMinorUnits),
+            formatPaise(row.netIncomeMinorUnits, row.currency),
             row.linkedLoanIds.length > 0 ? row.linkedLoanIds.join(', ') : '—',
         ];
         for (const [index, text] of cells.entries()) {
@@ -163,6 +182,9 @@ function onSubmit(event) {
         const next = upsertIlliquidAsset(stored.assets, record);
         window.localStorage.setItem(ILLIQUID_ASSETS_STORAGE_NAMESPACE, JSON.stringify(next));
         event.target.reset();
+        if (error) { error.hidden = true; error.textContent = ''; }
+        const heading = document.querySelector('#illiquid-assets-form-heading');
+        if (heading) heading.textContent = 'Add property / illiquid asset';
         window.dispatchEvent(new Event('pfo:workspace-updated'));
     } catch (failure) {
         if (error) {
@@ -176,7 +198,15 @@ function onEditSelect(event) {
     const stored = readIlliquidAssets(window.localStorage);
     const asset = stored.assets.find((item) => item.id === event.target.value);
     const heading = document.querySelector('#illiquid-assets-form-heading');
+    // A valuation typed for one asset must never be appended to another.
+    for (const id of ['illiquid-asset-valuation-value', 'illiquid-asset-valuation-low',
+        'illiquid-asset-valuation-high', 'illiquid-asset-valuation-source',
+        'illiquid-asset-valuation-date']) {
+        const field = document.querySelector(`#${id}`);
+        if (field) field.value = '';
+    }
     if (!asset) {
+        document.querySelector('#illiquid-assets-form')?.reset();
         if (heading) heading.textContent = 'Add property / illiquid asset';
         return;
     }
@@ -212,6 +242,7 @@ function renderSubcollections(assets) {
     rows.replaceChildren();
     const asset = assets.find((item) => item.id === select.value);
     if (!asset) return;
+    const money = (minorUnits) => formatPaise(minorUnits, asset.currency);
     const addRow = (text, action, itemId) => {
         const row = document.createElement('p');
         row.className = 'form-note';
@@ -228,17 +259,17 @@ function renderSubcollections(assets) {
         rows.append(row);
     };
     for (const item of asset.improvements) {
-        addRow(`Improvement ${item.date.slice(0, 10)} · ${formatPaise(item.amountMinorUnits)} · ${item.capitalised ? 'capitalised' : 'expensed'} · ${item.description} · ${item.evidence}`, 'improvement', item.id);
+        addRow(`Improvement ${item.date.slice(0, 10)} · ${money(item.amountMinorUnits)} · ${item.capitalised ? 'capitalised' : 'expensed'} · ${item.description} · ${item.evidence}`, 'improvement', item.id);
     }
     for (const item of asset.incomeExpenseEvents) {
-        addRow(`${item.kind} ${item.date.slice(0, 10)} · ${formatPaise(item.amountMinorUnits)} · ${item.description} · ${item.evidence}`, 'event', item.id);
+        addRow(`${item.kind} ${item.date.slice(0, 10)} · ${money(item.amountMinorUnits)} · ${item.description} · ${item.evidence}`, 'event', item.id);
     }
     addRow(`Linked loans: ${asset.linkedLoanIds.length ? asset.linkedLoanIds.join(', ') : 'none recorded'}`);
     addRow(asset.depreciation
-        ? `Depreciation (book value only, labelled assumption): straight-line from ${asset.depreciation.startDate.slice(0, 10)} over ${asset.depreciation.usefulLifeYears} years, salvage ${formatPaise(asset.depreciation.salvageValueMinorUnits)} · ${asset.depreciation.assumptionLabel}`
+        ? `Depreciation (book value only, labelled assumption): straight-line from ${asset.depreciation.startDate.slice(0, 10)} over ${asset.depreciation.usefulLifeYears} years, salvage ${money(asset.depreciation.salvageValueMinorUnits)} · ${asset.depreciation.assumptionLabel}`
         : 'No depreciation assumption recorded');
     addRow(asset.disposal
-        ? `Disposed ${asset.disposal.date.slice(0, 10)} · proceeds ${formatPaise(asset.disposal.proceedsMinorUnits)} · cost ${formatPaise(asset.disposal.disposalCostMinorUnits)} · ${asset.disposal.evidence}`
+        ? `Disposed ${asset.disposal.date.slice(0, 10)} · proceeds ${money(asset.disposal.proceedsMinorUnits)} · cost ${money(asset.disposal.disposalCostMinorUnits)} · ${asset.disposal.evidence}`
         : 'Not disposed');
 }
 
@@ -306,8 +337,36 @@ function onSubcollectionSubmit(event) {
             throw new Error(`Unknown subcollection record kind '${kind}'.`);
         }
         saveSubcollection(next, 'Record saved.');
+        // Clear the entry fields so a second Save cannot duplicate the
+        // record; keep the selected asset and record kind for the next entry.
+        event.target.reset();
+        const assetSelect = document.querySelector('#illiquid-sub-asset');
+        if (assetSelect) assetSelect.value = assetId;
+        const kindSelect = document.querySelector('#illiquid-sub-kind');
+        if (kindSelect) kindSelect.value = kind;
+        prefillSubcollectionFields();
     } catch (failure) {
         if (status) status.textContent = failure instanceof Error ? failure.message : 'The record could not be saved.';
+    }
+}
+
+function prefillSubcollectionFields() {
+    const stored = readIlliquidAssets(window.localStorage);
+    if (!stored.ok) return;
+    const asset = stored.assets.find((item) => item.id === textField('illiquid-sub-asset'));
+    if (!asset) return;
+    const kind = textField('illiquid-sub-kind');
+    const set = (id, value) => {
+        const field = document.querySelector(`#${id}`);
+        if (field) field.value = value ?? '';
+    };
+    if (kind === 'depreciation' && asset.depreciation) {
+        set('illiquid-sub-date', asset.depreciation.startDate.slice(0, 10));
+        set('illiquid-sub-useful-life', asset.depreciation.usefulLifeYears);
+        set('illiquid-sub-salvage', asset.depreciation.salvageValueMinorUnits / 100);
+        set('illiquid-sub-assumption', asset.depreciation.assumptionLabel);
+    } else if (kind === 'linked-loans') {
+        set('illiquid-sub-loans', asset.linkedLoanIds.join(', '));
     }
 }
 
@@ -335,7 +394,9 @@ if (typeof document !== 'undefined') {
     document.querySelector('#illiquid-sub-asset')?.addEventListener('change', () => {
         const stored = readIlliquidAssets(window.localStorage);
         if (stored.ok) renderSubcollections(stored.assets);
+        prefillSubcollectionFields();
     });
+    document.querySelector('#illiquid-sub-kind')?.addEventListener('change', prefillSubcollectionFields);
     document.querySelector('#illiquid-asset-edit-select')?.addEventListener('change', onEditSelect);
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', renderIlliquidAssets);

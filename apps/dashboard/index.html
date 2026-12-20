@@ -2336,6 +2336,8 @@
                     <label>Maturity date <input id="insurance-maturity-date" type="date"></label>
                     <label>Renewal date <input id="insurance-renewal-date" type="date"></label>
                     <label>Nominees (one per line: Name | shareBasisPoints | relationship; 10000 = 100%) <textarea id="insurance-nominees" rows="3" placeholder="Spouse Name | 6000 | spouse"></textarea></label>
+                    <label>Status <select id="insurance-policy-status"><option selected>active</option><option>lapsed</option><option>matured</option><option>closed</option></select></label>
+                    <label>Notes <input id="insurance-notes" type="text"></label>
                     <button id="insurance-policy-add" type="button">Add policy</button>
                 </div>
                 <h3>Estate &amp; nomination metadata</h3>
@@ -2347,8 +2349,11 @@
                     <label>Share % <input id="estate-share-percent" type="number" min="0" max="100"></label>
                     <label>Will reference <input id="estate-will-reference" type="text"></label>
                     <label>Recorded date <input id="estate-recorded-date" type="date"></label>
+                    <label>Notes <input id="estate-notes" type="text"></label>
                     <button id="estate-nomination-add" type="button">Add nomination record</button>
                 </div>
+                <h3>Obligations</h3>
+                <ul id="family-obligation-rows"></ul>
                 <h3>Add obligation</h3>
                 <div>
                     <label>Kind <select id="obligation-kind"><option>premium</option><option>emi</option><option>sip</option><option>tax</option><option>renewal</option><option>other</option></select></label>
@@ -2357,6 +2362,8 @@
                     <label>Due date <input id="obligation-due-date" type="date"></label>
                     <label>Recurrence <select id="obligation-recurrence"><option>none</option><option>monthly</option><option>quarterly</option><option>half-yearly</option><option>annual</option></select></label>
                     <label>End date <input id="obligation-end-date" type="date"></label>
+                    <label>Source <input id="obligation-source-label" type="text"></label>
+                    <label>Notes <input id="obligation-notes" type="text"></label>
                     <button id="family-obligation-add" type="button">Add obligation</button>
                 </div>
                 <p id="obligations-register-message" role="status"></p>

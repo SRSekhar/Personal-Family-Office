@@ -161,7 +161,19 @@ function renderHistory(policies, classifications) {
                     .find((entry) => entry.id === rule.groupId);
                 return (group?.name ?? rule.groupId) + ' ' + rule.operator + ' ' + percent(rule.maxWeightPercent);
             }).join('; ')];
-        for (const value of values) { const cell = document.createElement('td'); cell.textContent = String(value); row.append(cell); }
+        values.forEach((value, index) => {
+            const cell = document.createElement('td');
+            cell.textContent = String(value);
+            if (index === 0) {
+                const load = document.createElement('button');
+                load.type = 'button';
+                load.className = 'button button-secondary button-small';
+                load.textContent = 'Load as new version';
+                load.dataset.exposurePolicyLoad = item.id;
+                cell.append(document.createElement('br'), load);
+            }
+            row.append(cell);
+        });
         body.append(row);
     }
     if (!ordered.length) {
@@ -171,6 +183,8 @@ function renderHistory(policies, classifications) {
     }
 }
 let currentLedger = null;
+let currentPolicies = [];
+let currentClassifications = [];
 function renderEvaluation(ledger, classifications, policies) {
     const output = $('#investment-exposure-policy-analysis');
     output.replaceChildren();
@@ -276,6 +290,8 @@ function render() {
     try {
         const { ledger, classifications, policies } = currentContext();
         currentLedger = ledger;
+        currentPolicies = policies;
+        currentClassifications = classifications;
         $('#investment-exposure-policy-error').hidden = true;
         refreshDimensions(classifications);
         refreshAccounts(ledger);
@@ -291,6 +307,28 @@ function render() {
         $('#investment-exposure-policy-analysis').replaceChildren();
     }
 }
+function loadPolicyAsNewVersion(policyId) {
+    const policy = currentPolicies.find((item) => item.id === policyId);
+    if (!policy || !currentLedger) throw new Error('That exposure policy version is no longer recorded.');
+    const form = $('#investment-exposure-policy-form');
+    form.querySelector('[name="name"]').value = policy.name;
+    form.querySelector('[name="policySetId"]').value = policy.policySetId;
+    form.querySelector('[name="effectiveFrom"]').value = policy.effectiveFrom;
+    $('#investment-exposure-policy-dimension').value = policy.dimensionId;
+    $('#investment-exposure-policy-currency').value = policy.currency;
+    $('#investment-exposure-policy-scope').value = policy.scope;
+    refreshAccounts(currentLedger);
+    if (policy.accountId) $('#investment-exposure-policy-account').value = policy.accountId;
+    const groups = groupsFor(currentClassifications, currentLedger.investmentInstruments,
+        policy.dimensionId, policy.currency);
+    $('#investment-exposure-policy-rules').replaceChildren();
+    for (const rule of policy.rules) addRuleRow(groups, rule);
+    const nextVersion = currentPolicies.filter((item) => item.policySetId === policy.policySetId)
+        .reduce((maximum, item) => Math.max(maximum, item.version), 0) + 1;
+    showMessage('Loaded ' + policy.name + ' v' + policy.version + ' into the form. Saving creates immutable v'
+        + nextVersion + ' of the same policy set; the loaded version is never changed.');
+}
+
 function savePolicy(form) {
     const { ledger, classifications, policies } = currentContext();
     const policySetId = String(form.get('policySetId')).trim();
@@ -356,12 +394,17 @@ if ($('#investment-exposure-policy-workspace')) {
             showMessage(error instanceof Error ? error.message : 'Exposure policy could not be saved.', true);
         }
     });
+    $('#investment-exposure-policy-history').addEventListener('click', (event) => {
+        const button = event.target.closest('[data-exposure-policy-load]');
+        if (!button) return;
+        try { loadPolicyAsNewVersion(button.dataset.exposurePolicyLoad); }
+        catch (error) { showMessage(error instanceof Error ? error.message : 'Could not load that policy version.', true); }
+    });
     for (const id of ['investment-exposure-policy-analyze-set', 'investment-exposure-policy-as-of', 'investment-exposure-policy-recorded-at']) {
         $('#' + id).addEventListener('change', render);
     }
     $('#investment-exposure-policy-as-of').value = new Date().toISOString().slice(0, 10);
     $('#investment-exposure-policy-recorded-at').value = localDateTimeValue(new Date());
-    window.addEventListener('pfo:workspace-updated', render);
     window.addEventListener('pfo:workspace-updated', render);
     render();
 }

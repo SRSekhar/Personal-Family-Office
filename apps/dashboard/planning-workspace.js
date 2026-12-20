@@ -1,5 +1,10 @@
 import { analyzeBudgetVsActual, analyzeGoalPlans, forecastCashFlow } from './analytics-runtime/PlanningAnalysis.js';
+import { validateCashFlowBudgets, validateCashFlowEntries } from './cashflow-ledger.js';
 import { readSavedGoals, saveSavedGoals } from './goals-storage.js';
+import { isPrivateWorkspaceAllowed } from './workspace-security.js';
+
+export const PLANNING_CASH_FLOW_KEY = 'pfo-os.cash-flow.v1';
+export const PLANNING_BUDGETS_KEY = 'pfo-os.cash-flow-budgets.v1';
 
 // Goals / budget / cash-flow planning section (workstream K). All figures
 // delegate to the canonical analytics engine in integer paise. Saved goals
@@ -10,7 +15,47 @@ import { readSavedGoals, saveSavedGoals } from './goals-storage.js';
 export function rupeesToPaiseExact(amount) {
     if (typeof amount !== 'number' || !Number.isFinite(amount)) return null;
     const paise = Math.round(amount * 100);
-    return Math.abs(amount * 100 - paise) < 1e-6 ? paise : null;
+    // Safe-integer only: an unsafe paise value would be refused by the
+    // analytics engine and take the whole plan down with it.
+    return Number.isSafeInteger(paise) && Math.abs(amount * 100 - paise) < 1e-6 ? paise : null;
+}
+
+/**
+ * Saved goals, fail closed. readSavedGoals returns { ok, records };
+ * treating that object as the records array (the previous bug) made
+ * every render throw and every allocation save fail, and falling back
+ * to [] on !ok would let a save overwrite unreadable goals.
+ */
+export function loadSavedGoalsOrThrow(storage) {
+    const result = readSavedGoals(storage);
+    if (!result.ok) {
+        throw new Error('Saved goals could not be validated and were left untouched. '
+            + 'Restore a valid workspace backup before editing allocations.');
+    }
+    return result.records;
+}
+
+/** Cash-flow entries, fail closed: never append onto unreadable data. */
+export function loadCashFlowEntriesOrThrow(storage) {
+    const raw = storage.getItem(PLANNING_CASH_FLOW_KEY);
+    if (raw === null) return [];
+    try {
+        return validateCashFlowEntries(JSON.parse(raw));
+    } catch {
+        throw new Error('Saved cash-flow data could not be validated and was left untouched. '
+            + 'Restore a valid backup before recording a forecast rule.');
+    }
+}
+
+/** Saved budgets, fail closed instead of silently reading as none. */
+export function loadBudgetsOrThrow(storage) {
+    const raw = storage.getItem(PLANNING_BUDGETS_KEY);
+    if (raw === null) return [];
+    try {
+        return validateCashFlowBudgets(JSON.parse(raw));
+    } catch {
+        throw new Error('Saved budget data could not be validated and was left untouched.');
+    }
 }
 
 export function goalPlanInputs(goals) {
@@ -160,30 +205,29 @@ export function removeLinkedAllocation(goals, goalId, sourceId) {
     return next;
 }
 
-function readJsonArray(storage, key) {
-    try {
-        const parsed = JSON.parse(storage.getItem(key) ?? '[]');
-        return Array.isArray(parsed) ? parsed : [];
-    } catch {
-        return [];
-    }
-}
-
 function formatPaise(paise) {
     return `₹${(paise / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
-function render(documentRef, storage) {
+export function renderPlanningSummary(documentRef, storage, now = new Date()) {
     const host = documentRef.querySelector('#planning-summary');
     if (!host) return;
     host.replaceChildren();
-    const now = new Date();
     const asOfMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
     const lines = [];
 
-    const goals = readSavedGoals(storage);
+    let goals = [];
+    let goalsAvailable = true;
+    try {
+        goals = loadSavedGoalsOrThrow(storage);
+    } catch (error) {
+        goalsAvailable = false;
+        lines.push(`Goals: unavailable — ${error instanceof Error ? error.message : 'saved goals failed validation.'}`);
+    }
     const { inputs, warnings, sourceBalancesPaise } = goalPlanInputs(goals);
-    if (inputs.length === 0) {
+    if (!goalsAvailable) {
+        // Already stated above; never present unreadable goals as none.
+    } else if (inputs.length === 0) {
         lines.push('Goals: none recorded yet — add goals in the Goal tracker.');
     } else {
         try {
@@ -213,16 +257,41 @@ function render(documentRef, storage) {
     }
     lines.push(...warnings);
 
-    const budgets = readJsonArray(storage, 'pfo-os.cash-flow-budgets.v1')
-        .filter((budget) => budget && budget.month === asOfMonth)
+    let savedBudgets = null;
+    try {
+        savedBudgets = loadBudgetsOrThrow(storage);
+    } catch (error) {
+        lines.push(`Budget ${asOfMonth}: unavailable — ${error instanceof Error ? error.message : 'saved budgets failed validation.'}`);
+    }
+    let savedEntries = null;
+    try {
+        savedEntries = loadCashFlowEntriesOrThrow(storage);
+    } catch (error) {
+        lines.push(`Cash flow: unavailable — ${error instanceof Error ? error.message : 'saved cash-flow data failed validation.'}`);
+    }
+    // Sub-paise amounts cannot enter the integer-paise engine; exclude
+    // them loudly instead of silently dropping a budget or an actual.
+    const monthBudgets = (savedBudgets ?? []).filter((budget) => budget.month === asOfMonth);
+    const budgets = monthBudgets
         .map((budget) => ({ category: budget.category, limitPaise: rupeesToPaiseExact(budget.amount) }))
         .filter((budget) => budget.limitPaise !== null && budget.limitPaise > 0);
-    const entries = readJsonArray(storage, 'pfo-os.cash-flow.v1')
+    if (budgets.length < monthBudgets.length) {
+        lines.push(`Budget ${asOfMonth}: warning — ${monthBudgets.length - budgets.length} saved budget(s) `
+            + 'are not exact to paise and were excluded from this comparison.');
+    }
+    const entries = (savedEntries ?? [])
         .map((entry) => ({ ...entry, amountPaise: rupeesToPaiseExact(entry.amount) }))
-        .filter((entry) => entry.amountPaise !== null && entry.amountPaise > 0
-            && typeof entry.date === 'string' && typeof entry.category === 'string');
+        .filter((entry) => entry.amountPaise !== null && entry.amountPaise > 0);
+    if (savedEntries !== null && entries.length < savedEntries.length) {
+        const excluded = savedEntries.length - entries.length;
+        lines.push(`Cash flow: warning — ${excluded} saved entr${excluded === 1 ? 'y is' : 'ies are'} `
+            + `not exact to paise and ${excluded === 1 ? 'was' : 'were'} excluded `
+            + 'from budget actuals and the forecast.');
+    }
     const budget = analyzeBudgetVsActual({ month: asOfMonth, budgets, entries });
-    if (!budget.available) {
+    if (savedBudgets === null) {
+        // Already stated above; never present unreadable budgets as none.
+    } else if (!budget.available) {
         lines.push(`Budget ${asOfMonth}: unavailable — no budgets recorded for this month.`);
     } else {
         lines.push(
@@ -236,7 +305,9 @@ function render(documentRef, storage) {
 
     const { rules, basisMonth } = recurringRulesFromEntries(entries);
     const forecast = forecastCashFlow({ startMonth: asOfMonth, monthCount: 12, rules });
-    if (!forecast.available) {
+    if (savedEntries === null) {
+        lines.push('Cash-flow forecast: unavailable — saved cash-flow data could not be validated.');
+    } else if (!forecast.available) {
         lines.push('Cash-flow forecast: unavailable — tag recurring income/expenses in Cash flow, or record an EMI/SIP rule below.');
     } else {
         const last = forecast.months.at(-1);
@@ -286,11 +357,39 @@ function renderAllocationControls(documentRef, goals) {
 }
 
 if (typeof document !== 'undefined' && typeof window !== 'undefined') {
+    // Same boundary as the goal tracker: private data is read and
+    // written only on loopback in the private workspace. The sample
+    // workspace must not surface (or mutate) saved goals/budgets.
+    const planningAllowed = () => isPrivateWorkspaceAllowed(window.location.hostname)
+        && document.querySelector('#workspace-label')?.textContent.includes('PRIVATE') === true;
+    const requirePlanningAllowed = () => {
+        if (!planningAllowed()) {
+            throw new Error('Switch to the loopback-only private workspace to use the goals, budget and cash-flow plan.');
+        }
+    };
+    const setFormsEnabled = (enabled) => {
+        for (const selector of ['#planning-rule-form', '#planning-allocation-form']) {
+            document.querySelector(selector)?.querySelectorAll('input, select, button')
+                .forEach((control) => { control.disabled = !enabled; });
+        }
+    };
     const run = () => {
+        const host = document.querySelector('#planning-summary');
+        if (!planningAllowed()) {
+            setFormsEnabled(false);
+            if (host) {
+                host.replaceChildren();
+                const item = document.createElement('li');
+                item.textContent = 'Goals, budget and cash-flow plan is available only in the loopback-only private workspace.';
+                host.append(item);
+            }
+            renderAllocationControls(document, []);
+            return;
+        }
+        setFormsEnabled(true);
         try {
-            render(document, window.localStorage);
+            renderPlanningSummary(document, window.localStorage);
         } catch {
-            const host = document.querySelector('#planning-summary');
             if (host) {
                 host.replaceChildren();
                 const item = document.createElement('li');
@@ -305,7 +404,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
     };
     const guard = (action) => (event) => {
         event.preventDefault();
-        try { action(event); } catch (error) {
+        try { requirePlanningAllowed(); action(event); } catch (error) {
             message(error instanceof Error ? error.message : 'Could not save planning record.');
         }
     };
@@ -317,10 +416,17 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
             amountRupees: Number(document.querySelector('#planning-rule-amount').value),
             startMonth: document.querySelector('#planning-rule-start-month').value
         });
-        const entries = readJsonArray(window.localStorage, 'pfo-os.cash-flow.v1');
-        window.localStorage.setItem('pfo-os.cash-flow.v1', JSON.stringify([...entries, entry]));
+        // Validated load first: appending onto corrupt or invalid saved
+        // entries would destroy or entrench them. The combined ledger
+        // is re-validated before anything is written.
+        const entries = validateCashFlowEntries([...loadCashFlowEntriesOrThrow(window.localStorage), entry]);
+        window.localStorage.setItem(PLANNING_CASH_FLOW_KEY, JSON.stringify(entries));
         event.target.reset();
         message(`Recorded ${entry.category} rule ${entry.description}; it is a recurring cash-flow entry from ${entry.date}.`);
+        // cashflow-restored makes the cash-flow editor reload from
+        // storage; cashflow-updated refreshes health/autosave listeners.
+        window.dispatchEvent(new Event('pfo:cashflow-restored'));
+        window.dispatchEvent(new Event('pfo:cashflow-updated'));
         window.dispatchEvent(new Event('pfo:workspace-updated'));
     }));
     document.querySelector('#planning-allocation-form')?.addEventListener('submit', guard((event) => {
@@ -334,7 +440,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
         if (sourceBalancePaise === null || sourceBalancePaise < 0) {
             throw new Error('Source balance must be exact to paise; it is what stops the same money completing two goals.');
         }
-        const goals = applyLinkedAllocation(readSavedGoals(window.localStorage),
+        const goals = applyLinkedAllocation(loadSavedGoalsOrThrow(window.localStorage),
             document.querySelector('#planning-allocation-goal').value, {
                 sourceId: document.querySelector('#planning-allocation-source').value.trim(),
                 label: document.querySelector('#planning-allocation-label').value.trim(),
@@ -351,7 +457,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
     document.querySelector('#planning-allocation-rows')?.addEventListener('click', guard((event) => {
         const button = event.target.closest('[data-allocation-goal]');
         if (!button) return;
-        const goals = removeLinkedAllocation(readSavedGoals(window.localStorage),
+        const goals = removeLinkedAllocation(loadSavedGoalsOrThrow(window.localStorage),
             button.dataset.allocationGoal, button.dataset.allocationSource);
         if (!saveSavedGoals(window.localStorage, goals)) {
             throw new Error('Allocation removal failed goal validation and was not saved.');
@@ -361,4 +467,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', run);
     else run();
     window.addEventListener('pfo:workspace-updated', run);
+    // Budget/entry CRUD in the cash-flow editor announces only this
+    // event; without it the plan summary went stale until reload.
+    window.addEventListener('pfo:cashflow-updated', run);
 }

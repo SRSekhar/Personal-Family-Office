@@ -4,7 +4,14 @@ import {
     deriveLocalAlerts,
     deriveObligationsCalendar,
     latestValuationAlertInputs,
+    parseNomineesText,
+    parseRupeesToPaise,
+    parseSharePercentToBasisPoints,
+    removeEstateNomination,
+    removeFamilyObligation,
     removeInsurancePolicy,
+    upsertEstateNomination,
+    upsertFamilyObligation,
     upsertInsurancePolicy,
     summarizeInsuranceRegister,
     validateEstateNominations,
@@ -142,5 +149,45 @@ describe('local alerts', () => {
         const alerts = deriveLocalAlerts({ valuations: inputs }, { asOfDate: '2026-12-19' });
         expect(alerts.filter((alert) => alert.type === 'stale-valuation')
             .map((alert) => alert.label)).toEqual(['Stock A valuation is 79 days old']);
+    });
+});
+
+describe('register editors (estate/obligations CRUD and strict inputs)', () => {
+    it('edits and deletes estate nominations and obligations by id', () => {
+        const nomination = { id: 'n1', assetLabel: 'Demat', nomineeName: 'Spouse', shareBasisPoints: 6000, notes: 'recorded at broker' };
+        const edited = upsertEstateNomination([nomination], { ...nomination, shareBasisPoints: 10000 });
+        expect(edited).toEqual([{ ...nomination, shareBasisPoints: 10000 }]);
+        expect(removeEstateNomination(edited, 'n1')).toEqual([]);
+        expect(() => removeEstateNomination(edited, 'nope')).toThrow(/No estate nomination/);
+
+        const obligation = { id: 'o1', kind: 'emi', label: 'Home EMI', amountPaise: 1500000, dueDate: '2027-01-31', recurrence: 'monthly', sourceLabel: 'Bank', notes: 'floating' };
+        const moved = upsertFamilyObligation([obligation], { ...obligation, dueDate: '2027-02-15' });
+        expect(moved[0]).toEqual({ ...obligation, dueDate: '2027-02-15' });
+        expect(upsertFamilyObligation(moved, { ...obligation, id: 'o2' }).map((item) => item.id)).toEqual(['o1', 'o2']);
+        expect(removeFamilyObligation(moved, 'o1')).toEqual([]);
+        expect(() => removeFamilyObligation(moved, 'nope')).toThrow(/No family obligation/);
+    });
+
+    it('keeps current occurrences of a decades-old monthly obligation', () => {
+        const events = deriveObligationsCalendar({
+            familyObligations: [{ id: 'emi', kind: 'emi', label: 'Home EMI', dueDate: '2005-01-31', recurrence: 'monthly' }],
+        }, '2026-12-01', '2027-02-28');
+        expect(events.map((event) => event.date)).toEqual(['2026-12-31', '2027-01-31', '2027-02-28']);
+    });
+
+    it('refuses sub-paise, empty and exponent rupee input instead of rounding', () => {
+        expect(parseRupeesToPaise('1234.5')).toBe(123450);
+        expect(parseRupeesToPaise('0')).toBe(0);
+        for (const bad of ['', '10.005', '-5', '1e3', '1,000', '.5']) {
+            expect(() => parseRupeesToPaise(bad)).toThrow(/sub-paise/);
+        }
+        expect(parseSharePercentToBasisPoints('33.33')).toBe(3333);
+        expect(() => parseSharePercentToBasisPoints('33.333')).toThrow(/2 decimal/);
+        expect(() => parseSharePercentToBasisPoints('0')).toThrow(/above 0/);
+        expect(() => parseSharePercentToBasisPoints('100.01')).toThrow(/at most 100/);
+    });
+
+    it('refuses nominee lines with extra fields instead of truncating', () => {
+        expect(() => parseNomineesText('A | 5000 | spouse | extra')).toThrow(/must look like/);
     });
 });

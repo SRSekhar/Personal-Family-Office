@@ -421,6 +421,12 @@ try {
         const section = page.locator(target);
         assert.equal(await section.count(), 1, 'section ' + target + ' must exist');
     }
+    // Editors content: planning and obligations sections render their
+    // headings and explanatory copy, not just empty shells.
+    assert.match(await page.locator('#planning-heading').textContent(), /Goals, budget/);
+    assert.match(await page.locator('#planning .cash-flow-intro').textContent(), /unavailable data is stated/);
+    assert.match(await page.locator('#obligations-register-heading').textContent(), /Insurance, nominations/);
+    assert.match(await page.locator('#obligations-register').textContent(), /Nothing is inferred/);
     await page.locator('.nav-item[href="#family-setup"]').click();
     await page.waitForFunction(() => globalThis.location.hash === '#family-setup');
     assert.equal(await page.locator('.nav-item[href="#family-setup"]').getAttribute('aria-current'), 'page');

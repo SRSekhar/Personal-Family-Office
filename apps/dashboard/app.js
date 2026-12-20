@@ -560,6 +560,11 @@ function saveGoal() {
     if (!$('#goal-tracker-form').reportValidity()) return;
     try {
         const input = goalFormInput();
+        // Persisted goals feed the integer-paise plan; refuse sub-paise
+        // amounts at save time rather than storing a goal the plan
+        // would have to skip.
+        rupeesToPaise(input.targetAmount, 'Target amount');
+        rupeesToPaise(input.currentAmount, 'Amount accumulated');
         const now = new Date().toISOString();
         const existing = editingGoalId ? savedGoals.find((goal) => goal.id === editingGoalId) : null;
         const goal = {
@@ -570,6 +575,14 @@ function saveGoal() {
             targetDate: input.targetDate,
             priority: input.priority,
             monthlyContributionPaise: rupeesToPaise(input.monthlyContribution, 'Monthly contribution'),
+            // Editing in the tracker must not destroy planning fields it
+            // does not edit: linked allocations (the double-count guard
+            // data), owner and contribution growth survive an update.
+            ...(existing?.annualContributionGrowthRate !== undefined
+                ? { annualContributionGrowthRate: existing.annualContributionGrowthRate } : {}),
+            ...(existing?.ownerMemberId !== undefined ? { ownerMemberId: existing.ownerMemberId } : {}),
+            ...(existing?.linkedAllocations !== undefined
+                ? { linkedAllocations: existing.linkedAllocations } : {}),
             createdAt: existing?.createdAt ?? now,
             updatedAt: now
         };
@@ -3946,6 +3959,19 @@ window.addEventListener('pfo:database-updated', (event) => {
     }
 });
 window.addEventListener('pfo:workspace-updated', () => {
+    // The planning workspace edits linked allocations directly in
+    // storage; reload saved goals when they changed underneath us so a
+    // later tracker edit cannot overwrite them from a stale copy.
+    if (workspace === 'private' && isPrivateWorkspaceAllowed(window.location.hostname)) {
+        const result = readSavedGoals(localStorage);
+        if (result.ok && JSON.stringify(result.records) !== JSON.stringify(savedGoals)) {
+            savedGoals = result.records;
+            goalsStorageHealthy = true;
+            renderSavedGoals();
+        } else if (!result.ok) {
+            goalsStorageHealthy = false;
+        }
+    }
     drawdownCalendarWorkspace?.render();
     drawdownSnapshotWorkspace?.render();
     if (workspace === 'private') {

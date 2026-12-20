@@ -109,6 +109,7 @@ function validateDatedCollection(items, label, acquisitionDate, disposalDate, va
 export function validateIlliquidAssetCollection(assets) {
     if (!Array.isArray(assets)) fail('illiquidAssets must be an array.');
     const seen = new Set();
+    const normalizedAssets = [];
     for (const [index, asset] of assets.entries()) {
         const label = `illiquidAssets[${index}]`;
         if (!isRecord(asset)) fail(`${label} must be an object.`);
@@ -120,7 +121,8 @@ export function validateIlliquidAssetCollection(assets) {
             fail(`${label}.kind must be one of ${ILLIQUID_ASSET_KINDS.join(', ')}.`);
         }
         requireText(asset.name, `${label}.name`);
-        if (!/^[A-Z]{3}$/.test(asset.currency ?? '')) {
+        const currency = typeof asset.currency === 'string' ? asset.currency.trim() : '';
+        if (!/^[A-Z]{3}$/.test(currency)) {
             fail(`${label}.currency must be a three-letter currency code.`);
         }
         for (const key of ['detailLabel', 'locationLabel', 'quantityLabel']) {
@@ -171,7 +173,8 @@ export function validateIlliquidAssetCollection(assets) {
             });
         if (!Array.isArray(asset.linkedLoanIds)
             || asset.linkedLoanIds.some((loanId) => typeof loanId !== 'string' || loanId.trim() === '')
-            || new Set(asset.linkedLoanIds).size !== asset.linkedLoanIds.length) {
+            || new Set(asset.linkedLoanIds.map((loanId) => loanId.trim())).size
+                !== asset.linkedLoanIds.length) {
             fail(`${label}.linkedLoanIds must be an array of unique non-empty ids.`);
         }
         validateDatedCollection(asset.incomeExpenseEvents, `${label}.incomeExpenseEvents`,
@@ -237,8 +240,44 @@ export function validateIlliquidAssetCollection(assets) {
                 `${label}.depreciation.salvageValueMinorUnits`, true);
             requireText(asset.depreciation.assumptionLabel, `${label}.depreciation.assumptionLabel`);
         }
+        // Return a normalized copy (text trimmed, absent optionals
+        // dropped), matching the canonical registry parser, so stored
+        // and restored records never carry padded ids or labels that
+        // would split identity (e.g. ' loan-1 ' vs 'loan-1').
+        const normalized = structuredClone(asset);
+        normalized.id = normalized.id.trim();
+        normalized.name = normalized.name.trim();
+        normalized.currency = currency;
+        if (normalized.detailLabel === undefined) delete normalized.detailLabel;
+        else normalized.detailLabel = normalized.detailLabel.trim();
+        if (normalized.locationLabel === undefined) delete normalized.locationLabel;
+        else normalized.locationLabel = normalized.locationLabel.trim();
+        if (normalized.quantityLabel === undefined) delete normalized.quantityLabel;
+        else normalized.quantityLabel = normalized.quantityLabel.trim();
+        if (normalized.residualOwnerLabel === undefined) delete normalized.residualOwnerLabel;
+        else normalized.residualOwnerLabel = normalized.residualOwnerLabel.trim();
+        normalized.shares = normalized.shares.map((share) => ({
+            memberId: share.memberId.trim(), basisPoints: share.basisPoints,
+        }));
+        normalized.acquisition.evidence = normalized.acquisition.evidence.trim();
+        for (const item of [...normalized.improvements, ...normalized.incomeExpenseEvents]) {
+            item.id = item.id.trim();
+            item.description = item.description.trim();
+            item.evidence = item.evidence.trim();
+        }
+        normalized.linkedLoanIds = normalized.linkedLoanIds.map((loanId) => loanId.trim());
+        for (const item of normalized.valuations) {
+            item.id = item.id.trim();
+            item.valuationSource = item.valuationSource.trim();
+        }
+        if (normalized.depreciation === undefined) delete normalized.depreciation;
+        else normalized.depreciation.assumptionLabel =
+            normalized.depreciation.assumptionLabel.trim();
+        if (normalized.disposal === undefined) delete normalized.disposal;
+        else normalized.disposal.evidence = normalized.disposal.evidence.trim();
+        normalizedAssets.push(normalized);
     }
-    return assets;
+    return normalizedAssets;
 }
 
 export function readIlliquidAssets(storage) {
@@ -253,7 +292,8 @@ export function readIlliquidAssets(storage) {
 
 /** Presentation summary; canonical analysis lives in @pfo/analytics. */
 export function summarizeIlliquidAssets(assets, asOfIso) {
-    validateIlliquidAssetCollection(assets);
+    requireIsoDate(asOfIso, 'Illiquid summary asOf');
+    assets = validateIlliquidAssetCollection(assets);
     const familyShare = (asset, amountMinorUnits) => {
         if (amountMinorUnits === null) return null;
         const residualBasisPoints = 10000
@@ -279,7 +319,7 @@ export function summarizeIlliquidAssets(assets, asOfIso) {
         const latestValuation = asset.valuations
             .filter((valuation) => valuation.asOf <= cutoff)
             .sort((a, b) => (a.asOf < b.asOf ? -1 : a.asOf > b.asOf ? 1
-                : a.recordedAt < b.recordedAt ? -1 : 1))
+                : a.recordedAt < b.recordedAt ? -1 : a.recordedAt > b.recordedAt ? 1 : 0))
             .at(-1) ?? null;
         const fullNetIncomeMinorUnits = asset.incomeExpenseEvents
             .filter((event) => event.date <= cutoff)
@@ -348,7 +388,8 @@ export function summarizeIlliquidAssets(assets, asOfIso) {
 export function buildIlliquidAssetRecord(input, existing = null) {
     const shares = String(input.sharesText ?? '').split(',').map((part) => part.trim())
         .filter(Boolean).map((part) => {
-            const [memberId, basisPoints] = part.split(':').map((piece) => piece?.trim());
+            const pieces = part.split(':').map((piece) => piece.trim());
+            const [memberId, basisPoints] = pieces.length === 2 ? pieces : [];
             if (!memberId || !/^\d+$/.test(basisPoints ?? '')) {
                 fail(`shares entry '${part}' must look like memberId:basisPoints.`);
             }
@@ -375,7 +416,13 @@ export function buildIlliquidAssetRecord(input, existing = null) {
         kind: input.kind,
         name: input.name,
         currency: input.currency,
+        // The form has no detail/quantity fields; editing must not
+        // silently drop labels recorded via backup import.
+        ...((input.detailLabel ?? existing?.detailLabel)
+            ? { detailLabel: input.detailLabel ?? existing.detailLabel } : {}),
         ...(input.locationLabel ? { locationLabel: input.locationLabel } : {}),
+        ...((input.quantityLabel ?? existing?.quantityLabel)
+            ? { quantityLabel: input.quantityLabel ?? existing.quantityLabel } : {}),
         ownershipBasis: input.ownershipBasis,
         shares,
         ...(input.residualOwnerLabel ? { residualOwnerLabel: input.residualOwnerLabel } : {}),
@@ -506,7 +553,12 @@ export function clearIlliquidDisposal(assets, assetId) {
  * required) is the registry validator's; nothing is defaulted.
  */
 export function setIlliquidDepreciation(assets, assetId, depreciation) {
-    return mutateIlliquidAsset(assets, assetId, (asset) => ({
+    return mutateIlliquidAsset(assets, assetId, (asset) => {
+        if (asset.disposal
+            && `${depreciation.startDate}T00:00:00.000Z` > asset.disposal.date) {
+            fail('Depreciation cannot start after disposal.');
+        }
+        return {
         ...asset,
         depreciation: {
             method: 'straight-line',
@@ -515,7 +567,8 @@ export function setIlliquidDepreciation(assets, assetId, depreciation) {
             salvageValueMinorUnits: depreciation.salvageValueMinorUnits,
             assumptionLabel: depreciation.assumptionLabel,
         },
-    }));
+        };
+    });
 }
 
 export function clearIlliquidDepreciation(assets, assetId) {

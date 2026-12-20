@@ -86,3 +86,24 @@ describe('saved goals with planning fields', () => {
         expect(readSavedGoals(storage)).toEqual({ ok: true, records: [] });
     });
 });
+
+describe('linked allocation integrity', () => {
+    it('rejects two allocations from the same source on one goal', () => {
+        expect(isValidSavedGoal(goal({
+            linkedAllocations: [
+                { sourceId: 'acct', label: 'Account', allocatedPaise: 6000 },
+                { sourceId: ' acct ', label: 'Account again', allocatedPaise: 6000 },
+            ],
+        }))).toBe(false);
+    });
+
+    it('rejects unsafe-integer paise amounts', () => {
+        expect(isValidSavedGoal(goal({ monthlyContributionPaise: 2 ** 60 }))).toBe(false);
+        expect(isValidSavedGoal(goal({
+            linkedAllocations: [{ sourceId: 'acct', label: 'Account', allocatedPaise: 2 ** 60 }],
+        }))).toBe(false);
+        expect(isValidSavedGoal(goal({
+            linkedAllocations: [{ sourceId: 'acct', label: 'Account', allocatedPaise: 1, sourceBalancePaise: 2 ** 60 }],
+        }))).toBe(false);
+    });
+});
