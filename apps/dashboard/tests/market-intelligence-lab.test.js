@@ -8,6 +8,7 @@ import {
     parseLabRecords,
     readLabRecords,
     runSyntheticLabAnalysis,
+    serializeLabRecords,
     syntheticLabDocuments,
 } from '../market-intelligence-lab.js';
 
@@ -63,5 +64,20 @@ describe('Market Intelligence Lab dashboard (synthetic only)', () => {
             runs: [{ id: 'r', createdAt: idea.createdAt, syntheticOnly: false, advisoryOnly: true, results: [] }],
             ideas: [],
         })).toThrow(/syntheticOnly/);
+    });
+
+    it('strict-validates nested mentions/warnings and serializes canonically', () => {
+        const run = runSyntheticLabAnalysis({ id: 'run-1', createdAt: idea.createdAt });
+        const records = { version: 1, runs: [run], ideas: [createLabIdea(idea)] };
+        expect(JSON.parse(serializeLabRecords(records))).toEqual(records);
+        const tamperedMention = structuredClone(records);
+        tamperedMention.runs[0].results[0].mentions = [{ ticker: 'RELIANCE', company: 'Real Co' }];
+        expect(() => parseLabRecords(tamperedMention)).toThrow(/synthetic registry/);
+        const tamperedWarning = structuredClone(records);
+        tamperedWarning.runs[0].results[0].warnings = ['buy-now'];
+        expect(() => parseLabRecords(tamperedWarning)).toThrow(/unknown/);
+        const extraField = structuredClone(records);
+        extraField.runs[0].results[0].mentions[0].orderId = 'x';
+        expect(() => parseLabRecords(extraField)).toThrow(/refused/);
     });
 });

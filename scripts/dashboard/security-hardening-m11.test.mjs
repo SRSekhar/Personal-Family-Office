@@ -31,6 +31,7 @@ import { join } from 'node:path';
 import http from 'node:http';
 
 import { afterEach, describe, expect, it } from 'vitest';
+import { createLabIdea } from '../../apps/dashboard/market-intelligence-lab.js';
 
 import { createDashboardServer } from './serve.mjs';
 import { createLoginFailureThrottle, parseOperatorSessionCookie } from './operator-session.mjs';
@@ -406,7 +407,12 @@ describe('backup-creation quota and restore pre-backup (audit fix B)', () => {
             databasePath: join(directory, 'ws.sqlite'),
         });
         const selection = { selectedProvider: 'gemini', providers: { gemini: { keyEnvVar: 'GEMINI_API_KEY', ownerApprovedActivation: false } } };
-        const saved = await saveWorkspace(origin, minimalWorkspace({ aiProviderSelection: selection }), null);
+        const labRecords = { version: 1, runs: [], ideas: [createLabIdea({
+            id: 'lab-idea-1', createdAt: '2026-12-20T00:00:00.000Z', ticker: 'SYNALPHA',
+            thesis: 'Synthetic thesis', sources: ['synthetic fixture'],
+            assumptions: ['demand holds'], risks: ['valuation'], counterarguments: ['growth may slow'],
+        })] };
+        const saved = await saveWorkspace(origin, minimalWorkspace({ aiProviderSelection: selection, marketIntelligenceRecords: labRecords }), null);
         expect(saved.status).toBe(200);
         const savedBody = await saved.json();
         expect(savedBody.selectedAiProvider).toBe('gemini');
@@ -417,6 +423,8 @@ describe('backup-creation quota and restore pre-backup (audit fix B)', () => {
         const resavedBody = await resaved.json();
         const read = await (await fetch(`${origin}/api/v1/workspace`)).json();
         expect(read.payload.aiProviderSelection).toEqual(selection);
+        // Ideas-only Lab records (runs empty) preserve-merge too.
+        expect(read.payload.marketIntelligenceRecords).toEqual(labRecords);
 
         // Stale restore: 409 and no backup file written.
         const stale = await fetch(`${origin}/api/v1/database/restore`, {
@@ -436,5 +444,6 @@ describe('backup-creation quota and restore pre-backup (audit fix B)', () => {
         expect(await readdir(join(directory, 'ws.sqlite.backups'))).toHaveLength(1);
         const after = await (await fetch(`${origin}/api/v1/workspace`)).json();
         expect(after.payload.aiProviderSelection).toEqual(selection);
+        expect(after.payload.marketIntelligenceRecords).toEqual(labRecords);
     }, 30_000);
 });

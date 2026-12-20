@@ -1,7 +1,9 @@
 /**
  * Market Intelligence Lab dashboard surfacing (synthetic only).
  * Runs deterministic analysis over labelled synthetic fixtures and
- * persists runs/ideas locally. No network calls, no live ingestion,
+ * persists runs/ideas locally and announces workspace updates so
+ * they migrate into the optional marketIntelligenceRecords
+ * collection on save/export. No network calls, no live ingestion,
  * no paid provider activation, advisory only.
  */
 import {
@@ -60,6 +62,7 @@ if (typeof document !== 'undefined') {
             return;
         }
         render();
+        window.dispatchEvent(new Event('pfo:workspace-updated'));
     });
     document.querySelector('#market-lab-idea-form')?.addEventListener('submit', (event) => {
         event.preventDefault();
@@ -80,6 +83,7 @@ if (typeof document !== 'undefined') {
             return;
         }
         render();
+        window.dispatchEvent(new Event('pfo:workspace-updated'));
     });
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', render);

@@ -3,6 +3,7 @@ import { parseAccountConnectionCollection, parseAccountSyncHistory, serializeAcc
 import { CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE, readConsolidatedFamilyWealthRecords, serializeConsolidatedFamilyWealthRecords } from './family-shared-ownership.js';
 import { AI_RESEARCH_RECORDS_STORAGE_NAMESPACE, parseAiResearchRecords, serializeAiResearchRecords } from './ai-research-records.js';
 import { AI_PROVIDER_SELECTION_KEY, parseAiProviderSelection } from './ai-provider-selection.js';
+import { MARKET_INTELLIGENCE_LAB_NAMESPACE, parseLabRecords, serializeLabRecords } from './market-intelligence-lab.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { validateInvestmentCashCollections } from './investment-cash-ledger.js';
 import { validateInvestmentAllocationCollections } from './investment-allocation.js';
@@ -2228,6 +2229,13 @@ function readOptionalBackupCollections() {
     if (aiResearchRaw !== null) collections.aiResearchRecords = parseAiResearchRecords(JSON.parse(aiResearchRaw));
     const aiSelectionRaw = localStorage.getItem(AI_PROVIDER_SELECTION_KEY);
     if (aiSelectionRaw !== null) collections.aiProviderSelection = parseAiProviderSelection(JSON.parse(aiSelectionRaw));
+    // Lab persistence migration: records written to localStorage by
+    // the synthetic Lab join the workspace payload as the optional
+    // marketIntelligenceRecords collection on the next save/export.
+    // Present-but-corrupt storage throws, pausing save/export instead
+    // of silently dropping Lab history.
+    const labRaw = localStorage.getItem(MARKET_INTELLIGENCE_LAB_NAMESPACE);
+    if (labRaw !== null) collections.marketIntelligenceRecords = parseLabRecords(JSON.parse(labRaw));
     return collections;
 }
 
@@ -2266,6 +2274,10 @@ function persistOptionalBackupCollections(backup) {
     }
     if (backup.includesAiProviderSelection) {
         localStorage.setItem(AI_PROVIDER_SELECTION_KEY, JSON.stringify(backup.aiProviderSelection));
+    }
+    if (backup.includesMarketIntelligenceRecords) {
+        localStorage.setItem(MARKET_INTELLIGENCE_LAB_NAMESPACE,
+            serializeLabRecords(backup.marketIntelligenceRecords));
     }
 }
 
@@ -2798,7 +2810,7 @@ function updateDatabaseAutoSaveButton() {
 
 // Unreadable browser values count as existing data: recovery must never assume they are disposable.
 function hasBrowserWorkspaceData() {
-    const keys = [STORAGE_KEY, GOALS_STORAGE_KEY, 'pfo-os.cash-flow.v1', 'pfo-os.cash-flow-budgets.v1', HISTORICAL_STORAGE_KEY, ...Object.values(INVESTMENT_STORAGE_KEYS), ...Object.values(INVESTMENT_CASH_STORAGE_KEYS), INVESTMENT_ALLOCATION_STORAGE_KEY, INVESTMENT_CONCENTRATION_STORAGE_KEY, INVESTMENT_EXPOSURE_STORAGE_KEY, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, FAMILY_REGISTRY_STORAGE_KEY, LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, LEDGER_PENDING_REVIEW_STORAGE_KEY, LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY, ACCOUNT_LINKS_STORAGE_KEY, LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE, LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE, INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY, INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY, LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE, ACCOUNT_CONNECTIONS_STORAGE_NAMESPACE, ACCOUNT_SYNC_HISTORY_STORAGE_NAMESPACE, IMPORT_HISTORY_KEY, LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE, INSURANCE_POLICIES_STORAGE_NAMESPACE, ESTATE_NOMINATIONS_STORAGE_NAMESPACE, FAMILY_OBLIGATIONS_STORAGE_NAMESPACE, ILLIQUID_ASSETS_STORAGE_NAMESPACE, INSTRUMENT_CLASSIFICATIONS_STORAGE_NAMESPACE, CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE, AI_RESEARCH_RECORDS_STORAGE_NAMESPACE, AI_PROVIDER_SELECTION_KEY];
+    const keys = [STORAGE_KEY, GOALS_STORAGE_KEY, 'pfo-os.cash-flow.v1', 'pfo-os.cash-flow-budgets.v1', HISTORICAL_STORAGE_KEY, ...Object.values(INVESTMENT_STORAGE_KEYS), ...Object.values(INVESTMENT_CASH_STORAGE_KEYS), INVESTMENT_ALLOCATION_STORAGE_KEY, INVESTMENT_CONCENTRATION_STORAGE_KEY, INVESTMENT_EXPOSURE_STORAGE_KEY, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, FAMILY_REGISTRY_STORAGE_KEY, LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, LEDGER_PENDING_REVIEW_STORAGE_KEY, LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY, ACCOUNT_LINKS_STORAGE_KEY, LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE, LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE, INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY, INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY, LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE, ACCOUNT_CONNECTIONS_STORAGE_NAMESPACE, ACCOUNT_SYNC_HISTORY_STORAGE_NAMESPACE, IMPORT_HISTORY_KEY, LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE, INSURANCE_POLICIES_STORAGE_NAMESPACE, ESTATE_NOMINATIONS_STORAGE_NAMESPACE, FAMILY_OBLIGATIONS_STORAGE_NAMESPACE, ILLIQUID_ASSETS_STORAGE_NAMESPACE, INSTRUMENT_CLASSIFICATIONS_STORAGE_NAMESPACE, CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE, AI_RESEARCH_RECORDS_STORAGE_NAMESPACE, AI_PROVIDER_SELECTION_KEY, MARKET_INTELLIGENCE_LAB_NAMESPACE];
     try {
         return keys.some((key) => {
             const raw = localStorage.getItem(key);
@@ -2806,6 +2818,9 @@ function hasBrowserWorkspaceData() {
             const parsed = JSON.parse(raw);
             // Empty shared-ownership records are the always-carried
             // default, not user data.
+            if (key === MARKET_INTELLIGENCE_LAB_NAMESPACE) {
+                return (parsed?.runs?.length ?? 0) + (parsed?.ideas?.length ?? 0) > 0;
+            }
             if (key === CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE) {
                 return (parsed?.sharedAssets?.length ?? 0) + (parsed?.sharedLiabilities?.length ?? 0)
                     + (parsed?.interFamilyBalances?.length ?? 0) > 0;
@@ -3193,7 +3208,7 @@ function buildServerRestorePayload(backup, validatedRecords, parsed) {
         ledgerReconciliationFindings: backup.ledgerReconciliationFindings,
         investmentLedgerImportOutcomes: backup.investmentLedgerImportOutcomes,
     };
-    for (const key of ['investmentLedgerImportSessions', 'ledgerReconciliationRuns', 'ledgerFindingEvidence', 'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'aiProviderSelection', 'excludedCollections']) {
+    for (const key of ['investmentLedgerImportSessions', 'ledgerReconciliationRuns', 'ledgerFindingEvidence', 'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'aiProviderSelection', 'marketIntelligenceRecords', 'excludedCollections']) {
         if (backup[key] !== undefined) payload[key] = backup[key];
     }
     return payload;
@@ -3641,7 +3656,8 @@ function importData(file, options = {}) {
                     ...(backup.includesInstrumentClassifications ? [INSTRUMENT_CLASSIFICATIONS_STORAGE_NAMESPACE] : []),
                     ...(backup.includesConsolidatedFamilyWealthRecords ? [CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE] : []),
                     ...(backup.includesAiResearchRecords ? [AI_RESEARCH_RECORDS_STORAGE_NAMESPACE] : []),
-                    ...(backup.includesAiProviderSelection ? [AI_PROVIDER_SELECTION_KEY] : [])];
+                    ...(backup.includesAiProviderSelection ? [AI_PROVIDER_SELECTION_KEY] : []),
+                    ...(backup.includesMarketIntelligenceRecords ? [MARKET_INTELLIGENCE_LAB_NAMESPACE] : [])];
                 let previousValues;
                 try {
                     previousValues = storageKeys.map((key) => [key, localStorage.getItem(key)]);
