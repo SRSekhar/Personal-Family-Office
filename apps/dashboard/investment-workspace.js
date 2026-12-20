@@ -61,7 +61,6 @@ function saveCollection(name, items) {
     const current = readLedger();
     const next = validateInvestmentLedgerCollections({ ...current, [name]: items });
     localStorage.setItem(keys[name], JSON.stringify(next[name]));
-    window.dispatchEvent(new Event('pfo:investment-updated'));
     window.dispatchEvent(new Event('pfo:workspace-updated'));
 }
 function options(items, valueKey, label) {

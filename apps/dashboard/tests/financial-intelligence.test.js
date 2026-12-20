@@ -32,7 +32,7 @@ describe('financial intelligence shell (Mission 10 J)', () => {
         expect(card.state).toBe('unavailable');
         expect(card.valueText).toBe('Unavailable');
         expect(card.reason).toMatch(/not connected yet/);
-        expect(card.drillDown.href).toBe('#investment-performance');
+        expect(card.drillDown.href).toBe('#consolidated-performance');
     });
 
     it('formats paise and percent figures with basis and freshness', () => {
@@ -109,7 +109,7 @@ describe('financial intelligence shell (Mission 10 J)', () => {
             value: { kind: 'count', amount: 3 },
             drillDown: { href: 'https://example.invalid', label: 'Elsewhere' },
         }, NOW);
-        expect(external.drillDown.href).toBe('#investment-performance');
+        expect(external.drillDown.href).toBe('#consolidated-performance');
         const internal = buildIntelligenceCard(slot, {
             state: 'ready',
             value: { kind: 'count', amount: 3 },
@@ -133,5 +133,18 @@ describe('financial intelligence shell (Mission 10 J)', () => {
         expect(intelligenceAgeDays('not-a-date', NOW)).toBeNull();
         expect(intelligenceFreshnessLine(undefined, NOW)).toBe('Data date not recorded');
         expect(intelligenceFreshnessLine('2027-01-01', NOW)).toMatch(/future-dated/);
+    });
+
+    it('never invents a basis and warns on future-dated figures (UX audit)', () => {
+        const noBasis = buildIntelligenceCard(intelligenceSlot('risk'), {
+            state: 'ready', value: { kind: 'count', amount: 2 }, asOf: '2026-12-19',
+        }, NOW);
+        expect(noBasis.basisLabel).toBe('Basis not recorded');
+        expect(noBasis.warnings.join(' ')).toMatch(/did not record the basis/);
+        const future = buildIntelligenceCard(intelligenceSlot('risk'), {
+            state: 'ready', value: { kind: 'count', amount: 2 }, basis: 'verified', asOf: '2027-01-01',
+        }, NOW);
+        expect(future.warnings.join(' ')).toMatch(/future-dated/);
+        expect(intelligenceSlot('monthly-report').sourceHref).toBe('#monthly-report');
     });
 });
