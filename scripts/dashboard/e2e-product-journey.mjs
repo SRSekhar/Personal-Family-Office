@@ -1015,8 +1015,8 @@ try {
     // Sequence 4: the confirmed rights event is explicitly
     // unapplied with its reason — never applied, never silently
     // omitted, and it does not brick the preview.
-    assert.match(previewNov30, /Unapplied corporate action: rights event "e2e-event-rights-equity" for instrument "e2e-instrument-equity", effective [0-9-]+ — not applied because the economics of a rights are not modelled/);
-    assert.equal((await corporateActionRow('e2e-event-rights-equity')).application, 'Unapplied — not modelled');
+    assert.match(previewNov30, /Unapplied corporate action: rights event "e2e-event-rights-equity" for instrument "e2e-instrument-equity", effective [0-9-]+ — not applied because rights economics require complete exercise evidence/);
+    assert.equal((await corporateActionRow('e2e-event-rights-equity')).application, 'Unapplied — incomplete rights evidence');
     assert.equal((await corporateActionRow('e2e-event-div-equity', '₹5.00 / share')).application, 'Applied');
 
     // A correction is a new record with the same event id and a later
