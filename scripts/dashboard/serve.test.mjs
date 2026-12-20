@@ -970,6 +970,13 @@ describe('explicit local backtesting dataset API', () => {
   expect((await fetch(`${origin}/api/v1/backtesting/datasets`,{headers:{Origin:'https://attacker.example'}})).status).toBe(403);
   const response=await fetch(`${origin}/api/v1/backtesting/import`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({csvBase64:'%%%bad%%%',metadata:{}})});
   expect(response.status).toBe(400);
+  // Non-canonical encodings fail the decode/re-encode round-trip:
+  // non-zero trailing bits, missing padding, embedded whitespace and
+  // the URL-safe alphabet are all refused, import never runs.
+  for (const csvBase64 of ['QR==', 'QQ', 'QQ==\n', 'Q Q=', '-_8=']) {
+   const rejected=await fetch(`${origin}/api/v1/backtesting/import`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({csvBase64,metadata:{}})});
+   expect(rejected.status).toBe(400);
+  }
  });
 });
 
@@ -1879,7 +1886,9 @@ describe('operator browser session (D-2)', () => {
         const expiresAt = Date.parse(loginBody.expiresAt);
         expect(expiresAt - Date.now()).toBeGreaterThan(29 * 60 * 1000);
         expect(expiresAt - Date.now()).toBeLessThanOrEqual(30 * 60 * 1000);
-        expect(setCookie).toMatch(/^pfo-operator-session=[A-Za-z0-9_-]{43}; HttpOnly; Path=\/; SameSite=Strict; Max-Age=1800$/u);
+        // Issue on Path=/ plus clearing any tossed narrower-path
+        // duplicates (cookie-tossing defence, audit fix B).
+        expect(setCookie).toMatch(/^pfo-operator-session=[A-Za-z0-9_-]{43}; HttpOnly; Path=\/; SameSite=Strict; Max-Age=1800; pfo-operator-session=; HttpOnly; Path=\/api\/v1; SameSite=Strict; Max-Age=0; pfo-operator-session=; HttpOnly; Path=\/api\/v1\/auth; SameSite=Strict; Max-Age=0$/u);
         expect(setCookie).not.toContain('Secure');
         expect(setCookie).not.toContain(TOKEN);
 
@@ -1970,7 +1979,11 @@ describe('operator browser session (D-2)', () => {
         const logout = await fetch(`${origin}/api/v1/auth/logout`, { method: 'POST', headers: { Cookie: cookie } });
         expect(logout.status).toBe(200);
         expect(await logout.json()).toEqual({ authenticated: false });
-        expect(logout.headers.getSetCookie().join('; ')).toBe('pfo-operator-session=; HttpOnly; Path=/; SameSite=Strict; Max-Age=0');
+        expect(logout.headers.getSetCookie()).toEqual([
+            'pfo-operator-session=; HttpOnly; Path=/; SameSite=Strict; Max-Age=0',
+            'pfo-operator-session=; HttpOnly; Path=/api/v1; SameSite=Strict; Max-Age=0',
+            'pfo-operator-session=; HttpOnly; Path=/api/v1/auth; SameSite=Strict; Max-Age=0',
+        ]);
 
         const after = await fetch(`${origin}/api/v1/database/status`, { headers: { Cookie: cookie } });
         expect(after.status).toBe(401);

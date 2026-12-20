@@ -29,6 +29,15 @@ export interface MarketDataHttpTransport {
     fetchText(url: string, signal: AbortSignal): Promise<MarketDataHttpResponse>;
 }
 
+/**
+ * Hard cap on a provider response body, enforced while streaming:
+ * the reader is cancelled as soon as the cap is exceeded, so a
+ * hostile or broken endpoint cannot exhaust memory with an unbounded
+ * body. 32 MiB is far above a daily bhavcopy/equity-list CSV or an
+ * Alpha Vantage daily series.
+ */
+export const MARKET_DATA_MAX_BODY_BYTES = 32 * 1024 * 1024;
+
 /** Map an HTTP status to the provider error code for that failure. No URL or body is ever surfaced. */
 export function mapHttpStatusToProviderError(status: number): MarketDataProviderError {
     if (status === 404) {
@@ -60,9 +69,15 @@ export function mapHttpStatusToProviderError(status: number): MarketDataProvider
  * provider can see who is retrieving its public files, and accepts
  * CSV or plain text only.
  */
-export function createFetchTransport(fetchImpl?: typeof fetch): MarketDataHttpTransport {
+export function createFetchTransport(
+    fetchImpl?: typeof fetch,
+    maxBodyBytes: number = MARKET_DATA_MAX_BODY_BYTES,
+): MarketDataHttpTransport {
     if (fetchImpl !== undefined && typeof fetchImpl !== 'function') {
         throw new RangeError('Market-data HTTP transport requires a fetch implementation.');
+    }
+    if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 1) {
+        throw new RangeError('Market-data HTTP transport body cap must be a positive integer.');
     }
     const resolved = fetchImpl ?? globalThis.fetch;
     if (typeof resolved !== 'function') {
@@ -76,6 +91,12 @@ export function createFetchTransport(fetchImpl?: typeof fetch): MarketDataHttpTr
                 response = await impl(url, {
                     method: 'GET',
                     signal,
+                    // Never follow a redirect: provider files live at
+                    // fixed URLs, and silently following one would
+                    // fetch from an origin the host never approved
+                    // (and could downgrade or loop). A redirect is a
+                    // provider failure, surfaced as such.
+                    redirect: 'error',
                     headers: {
                         Accept: 'text/csv,text/plain,*/*',
                         'User-Agent': 'PFO-OS market-data (explicit owner-invoked retrieval)',
@@ -91,9 +112,71 @@ export function createFetchTransport(fetchImpl?: typeof fetch): MarketDataHttpTr
                 throw new MarketDataProviderError('unavailable');
             }
             if (!response.ok) {
+                // Release the connection; the error body is never read.
+                await response.body?.cancel().catch(() => undefined);
                 throw mapHttpStatusToProviderError(response.status);
             }
-            return { status: response.status, body: await response.text() };
+            return { status: response.status, body: await readBodyCapped(response, maxBodyBytes) };
         },
     };
+}
+
+/**
+ * Read a response body as UTF-8 text under a byte cap, streaming:
+ * chunks are counted as they arrive and the stream is cancelled the
+ * moment the cap is exceeded, so memory stays bounded by the cap
+ * plus one chunk regardless of what the endpoint sends. A declared
+ * Content-Length over the cap is refused before reading. Bodies
+ * without a readable stream (test doubles) fall back to `text()`
+ * with the same cap applied to the encoded length.
+ */
+async function readBodyCapped(response: Response, maxBodyBytes: number): Promise<string> {
+    // Host-supplied fetch doubles may omit headers entirely.
+    const headers = response.headers as Headers | undefined;
+    const declared = headers?.get('content-length');
+    if (declared !== null && declared !== undefined) {
+        const declaredBytes = Number(declared);
+        if (Number.isSafeInteger(declaredBytes) && declaredBytes > maxBodyBytes) {
+            await response.body?.cancel().catch(() => undefined);
+            throw new MarketDataProviderError('unknown');
+        }
+    }
+    const stream = response.body;
+    if (!stream || typeof stream.getReader !== 'function') {
+        const text = await response.text();
+        if (new TextEncoder().encode(text).byteLength > maxBodyBytes) {
+            throw new MarketDataProviderError('unknown');
+        }
+        return text;
+    }
+    const reader: ReadableStreamDefaultReader<Uint8Array> = stream.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let total = 0;
+    let body = '';
+    try {
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done) {
+                break;
+            }
+            total += value.byteLength;
+            if (total > maxBodyBytes) {
+                await reader.cancel().catch(() => undefined);
+                throw new MarketDataProviderError('unknown');
+            }
+            body += decoder.decode(value, { stream: true });
+        }
+    } catch (error) {
+        if (error instanceof MarketDataProviderError) {
+            throw error;
+        }
+        if (error instanceof Error && error.name === 'AbortError') {
+            throw new MarketDataProviderError('cancelled');
+        }
+        throw new MarketDataProviderError('unavailable');
+    } finally {
+        reader.releaseLock();
+    }
+    body += decoder.decode();
+    return body;
 }

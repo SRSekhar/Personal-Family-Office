@@ -115,6 +115,46 @@ export function createAuditLogger({
     return { record, fileReady };
 }
 
+/** Default window over which repeat audit events coalesce. */
+export const AUDIT_COALESCE_WINDOW_MS = 60 * 1000;
+
+/**
+ * Coalescing for high-volume, low-information audit events
+ * (unauthorized API calls, no-session logouts): a local process
+ * hammering the server must not be able to flood the append-only
+ * audit sink one line per request. The first event for a key in a
+ * window is recorded; repeats inside the window are suppressed and
+ * counted, and the count rides on the next recorded event for that
+ * key as `coalescedSuppressed` so the volume stays visible instead
+ * of silently vanishing. `now` is injectable for tests. Keys are
+ * caller-chosen and must never carry credentials or payloads.
+ */
+export function createAuditCoalescer({
+    windowMs = AUDIT_COALESCE_WINDOW_MS,
+    now = () => Date.now(),
+} = {}) {
+    const windows = new Map();
+    return {
+        /**
+         * Decide one event: `{ record: true, suppressed }` when it
+         * should be written (suppressed = repeats folded into it),
+         * `{ record: false, suppressed }` when it folds into the
+         * current window instead.
+         */
+        check(key) {
+            const current = now();
+            const entry = windows.get(key);
+            if (!entry || current - entry.windowStart >= windowMs) {
+                const suppressed = entry?.suppressed ?? 0;
+                windows.set(key, { windowStart: current, suppressed: 0 });
+                return { record: true, suppressed };
+            }
+            entry.suppressed += 1;
+            return { record: false, suppressed: entry.suppressed };
+        },
+    };
+}
+
 /** Resolve the audit file sink from the environment. Empty means "log only". */
 export function resolveAuditLogPath(env = process.env) {
     const value = env?.['PFO_AUDIT_LOG_PATH'];

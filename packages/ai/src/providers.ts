@@ -10,7 +10,7 @@ import type {
 import { AiError } from './contracts.js';
 
 const CREDENTIAL_KEY_PATTERN =
-    /(api[_-]?key|apikey|secret|password|passwd|token|bearer|credential|private[_-]?key)/i;
+    /(api[_-]?key|apikey|secret|password|passwd|token|bearer|credential|authorization|private[_-]?key)/i;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -62,6 +62,60 @@ function validateHttpsEndpoint(value: unknown, label: string): string {
         throw new AiError('invalid-config', `${label} must use https, got '${url.protocol}'.`);
     }
     return value;
+}
+
+/**
+ * Pin an official endpoint exactly: scheme, host, port, path, query
+ * and fragment must all match the provider's published base (one
+ * optional trailing slash). A host-only check would still let a
+ * crafted path/port on the official host receive the key.
+ */
+function validatePinnedEndpoint(
+    value: unknown,
+    label: string,
+    pinnedBase: string,
+    kind: AiProviderKind,
+): string {
+    if (value === undefined) {
+        return pinnedBase;
+    }
+    if (value !== pinnedBase && value !== `${pinnedBase}/`) {
+        throw new AiError(
+            'invalid-config',
+            `${label} must be exactly '${pinnedBase}' (scheme, host, port and path pinned). Refusing to send a key or household prompts anywhere else.`,
+            kind,
+        );
+    }
+    return pinnedBase;
+}
+
+/**
+ * The key may only come from the provider's own default environment
+ * variable. A foreign name could point the provider at an unrelated
+ * secret in the process environment and exfiltrate it to the host.
+ */
+function validateKeyEnvVar(
+    value: unknown,
+    label: string,
+    allowed: string,
+    kind: AiProviderKind,
+): string {
+    const keyEnvVar = value ?? allowed;
+    if (keyEnvVar !== allowed) {
+        throw new AiError(
+            'invalid-config',
+            `${label} keyEnvVar must be exactly '${allowed}'; foreign environment variables are refused.`,
+            kind,
+        );
+    }
+    return allowed;
+}
+
+/** Usage counts from a provider body: finite non-negative numbers only. */
+function usageCount(value: unknown): number {
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0
+        ? Math.floor(value)
+        : 0;
 }
 
 function validateModelId(value: unknown, label: string): string {
@@ -287,33 +341,18 @@ export function createClaudeAiProvider(config: unknown): AiProvider {
         'fetchImpl',
     ]);
     const modelId = validateModelId(parsed['model'], 'Claude model');
-    const endpoint =
-        parsed['endpoint'] === undefined
-            ? 'https://api.anthropic.com'
-            : validateHttpsEndpoint(parsed['endpoint'], 'Claude endpoint');
-    const url = new URL(endpoint);
-    if (url.hostname !== 'api.anthropic.com') {
-        throw new AiError(
-            'invalid-config',
-            `Claude endpoint host must be api.anthropic.com, got '${url.hostname}'. Refusing to send a key or household prompts to a non-official host.`,
-            'claude',
-        );
-    }
-    if (url.username !== '' || url.password !== '') {
-        throw new AiError(
-            'invalid-config',
-            'Claude endpoint must not contain credentials.',
-            'claude',
-        );
-    }
-    const keyEnvVar = parsed['keyEnvVar'] ?? 'ANTHROPIC_API_KEY';
-    if (typeof keyEnvVar !== 'string' || !/^[A-Z][A-Z0-9_]*$/.test(keyEnvVar)) {
-        throw new AiError(
-            'invalid-config',
-            'Claude keyEnvVar must be an environment variable name.',
-            'claude',
-        );
-    }
+    const endpoint = validatePinnedEndpoint(
+        parsed['endpoint'],
+        'Claude endpoint',
+        'https://api.anthropic.com',
+        'claude',
+    );
+    const keyEnvVar = validateKeyEnvVar(
+        parsed['keyEnvVar'],
+        'Claude',
+        'ANTHROPIC_API_KEY',
+        'claude',
+    );
     const ownerApprovedActivation = parsed['ownerApprovedActivation'] ?? false;
     if (typeof ownerApprovedActivation !== 'boolean') {
         throw new AiError(
@@ -353,6 +392,7 @@ export function createClaudeAiProvider(config: unknown): AiProvider {
     return {
         kind: 'claude',
         modelId,
+        ...(monthlySpendLimitUsd !== undefined ? { monthlySpendLimitUsd } : {}),
         describe(): string {
             return `Claude adapter (model ${modelId}, endpoint ${base}): ${gateDetail}; key read transiently from environment variable ${keyEnvVar} at call time, never stored.`;
         },
@@ -413,6 +453,7 @@ export function createClaudeAiProvider(config: unknown): AiProvider {
                         'anthropic-version': '2023-06-01',
                     },
                     body: JSON.stringify(body),
+                    redirect: 'error',
                     signal,
                 });
             } catch (error) {
@@ -466,10 +507,8 @@ export function createClaudeAiProvider(config: unknown): AiProvider {
                 providerKind: 'claude',
                 modelId,
                 usage: {
-                    promptTokens:
-                        typeof usage['input_tokens'] === 'number' ? usage['input_tokens'] : 0,
-                    completionTokens:
-                        typeof usage['output_tokens'] === 'number' ? usage['output_tokens'] : 0,
+                    promptTokens: usageCount(usage['input_tokens']),
+                    completionTokens: usageCount(usage['output_tokens']),
                 },
                 finishReason: parsedBody['stop_reason'] === 'max_tokens' ? 'length' : 'stop',
                 latencyMs: Date.now() - startedAt,
@@ -586,33 +625,13 @@ export function createGeminiAiProvider(config: unknown): AiProvider {
         'fetchImpl',
     ]);
     const modelId = validateModelId(parsed['model'], 'Gemini model');
-    const endpoint =
-        parsed['endpoint'] === undefined
-            ? GEMINI_DEFAULT_ENDPOINT
-            : validateHttpsEndpoint(parsed['endpoint'], 'Gemini endpoint');
-    const endpointUrl = new URL(endpoint);
-    if (endpointUrl.hostname !== GEMINI_OFFICIAL_HOST) {
-        throw new AiError(
-            'invalid-config',
-            `Gemini endpoint host must be ${GEMINI_OFFICIAL_HOST}, got '${endpointUrl.hostname}'. Refusing to send a key or household prompts to a non-official host.`,
-            'gemini',
-        );
-    }
-    if (endpointUrl.username !== '' || endpointUrl.password !== '') {
-        throw new AiError(
-            'invalid-config',
-            'Gemini endpoint must not contain credentials.',
-            'gemini',
-        );
-    }
-    const keyEnvVar = parsed['keyEnvVar'] ?? 'GEMINI_API_KEY';
-    if (typeof keyEnvVar !== 'string' || !/^[A-Z][A-Z0-9_]*$/.test(keyEnvVar)) {
-        throw new AiError(
-            'invalid-config',
-            'Gemini keyEnvVar must be an environment variable name (uppercase letters, digits, underscores).',
-            'gemini',
-        );
-    }
+    const endpoint = validatePinnedEndpoint(
+        parsed['endpoint'],
+        'Gemini endpoint',
+        GEMINI_DEFAULT_ENDPOINT,
+        'gemini',
+    );
+    const keyEnvVar = validateKeyEnvVar(parsed['keyEnvVar'], 'Gemini', 'GEMINI_API_KEY', 'gemini');
     const ownerApprovedActivation = parsed['ownerApprovedActivation'] ?? false;
     if (typeof ownerApprovedActivation !== 'boolean') {
         throw new AiError(
@@ -653,6 +672,7 @@ export function createGeminiAiProvider(config: unknown): AiProvider {
     const provider: AiProvider = {
         kind: 'gemini',
         modelId,
+        ...(monthlySpendLimitUsd !== undefined ? { monthlySpendLimitUsd } : {}),
         describe(): string {
             return `Google Gemini adapter (model ${modelId}, endpoint ${base}): ${gateDetail}; key read transiently from environment variable ${keyEnvVar} at call time, never stored.`;
         },
@@ -720,6 +740,7 @@ export function createGeminiAiProvider(config: unknown): AiProvider {
                             'x-goog-api-key': key,
                         },
                         body: JSON.stringify(body),
+                        redirect: 'error',
                         signal,
                     },
                 );
@@ -781,10 +802,8 @@ export function createGeminiAiProvider(config: unknown): AiProvider {
                 modelId,
                 finishReason: finish === 'MAX_TOKENS' ? 'length' : 'stop',
                 usage: {
-                    promptTokens: typeof promptTokens === 'number' ? promptTokens : 0,
-                    completionTokens:
-                        (typeof candidateTokens === 'number' ? candidateTokens : 0) +
-                        (typeof thoughtTokens === 'number' ? thoughtTokens : 0),
+                    promptTokens: usageCount(promptTokens),
+                    completionTokens: usageCount(candidateTokens) + usageCount(thoughtTokens),
                 },
                 latencyMs: Date.now() - startedAt,
             };
@@ -865,21 +884,27 @@ export function createMuseAiProvider(config: unknown): AiProvider {
             'Muse contributor models are refused: their content may be used to train Meta models. Configure a standard model only.',
         );
     }
+    if (
+        parsed['ownerApprovedActivation'] !== undefined &&
+        typeof parsed['ownerApprovedActivation'] !== 'boolean'
+    ) {
+        throw new AiError(
+            'invalid-config',
+            'Muse ownerApprovedActivation must be a boolean when supplied.',
+        );
+    }
     const approved = parsed['ownerApprovedActivation'] === true;
     const limit = parsed['monthlySpendLimitUsd'];
-    if (limit !== undefined && (typeof limit !== 'number' || !(limit > 0))) {
+    if (
+        limit !== undefined &&
+        (typeof limit !== 'number' || !Number.isFinite(limit) || limit <= 0)
+    ) {
         throw new AiError(
             'invalid-config',
             'Muse monthlySpendLimitUsd must be a positive number when supplied.',
         );
     }
-    const keyEnvVar = parsed['keyEnvVar'] ?? 'MODEL_API_KEY';
-    if (typeof keyEnvVar !== 'string' || !/^[A-Z][A-Z0-9_]*$/.test(keyEnvVar)) {
-        throw new AiError(
-            'invalid-config',
-            'Muse keyEnvVar must be an environment variable name.',
-        );
-    }
+    const keyEnvVar = validateKeyEnvVar(parsed['keyEnvVar'], 'Muse', 'MODEL_API_KEY', 'muse');
     const fetchImpl = (seams.fetchImpl as typeof fetch | undefined) ?? globalThis.fetch;
     const envImpl =
         (seams.envImpl as Record<string, string | undefined> | undefined) ?? process.env;
@@ -889,6 +914,7 @@ export function createMuseAiProvider(config: unknown): AiProvider {
     const provider: AiProvider = {
         kind: 'muse',
         modelId,
+        ...(typeof limit === 'number' ? { monthlySpendLimitUsd: limit } : {}),
         describe(): string {
             return `Meta Muse adapter (model ${modelId}, ${MUSE_MODEL_API_BASE_URL}): ${detail}`;
         },
@@ -944,6 +970,7 @@ export function createMuseAiProvider(config: unknown): AiProvider {
                         authorization: `Bearer ${key}`,
                     },
                     body: JSON.stringify(body),
+                    redirect: 'error',
                     signal,
                 });
             } catch (error) {
@@ -967,7 +994,13 @@ export function createMuseAiProvider(config: unknown): AiProvider {
                     'muse',
                 );
             }
-            const parsedBody: unknown = await response.json();
+            const parsedBody: unknown = await response.json().catch(() => {
+                throw new AiError(
+                    'provider-error',
+                    'Muse Model API returned malformed JSON; no completion is presented.',
+                    'muse',
+                );
+            });
             const choices =
                 isRecord(parsedBody) && Array.isArray(parsedBody['choices'])
                     ? parsedBody['choices']
@@ -976,16 +1009,15 @@ export function createMuseAiProvider(config: unknown): AiProvider {
             const message =
                 isRecord(first) && isRecord(first['message']) ? first['message'] : undefined;
             const text = message?.['content'];
-            if (typeof text !== 'string') {
+            if (typeof text !== 'string' || text.trim().length === 0) {
                 throw new AiError(
                     'provider-error',
                     'Muse Model API returned a malformed completion response.',
                     'muse',
                 );
             }
-            const usage = isRecord(parsedBody) && isRecord(parsedBody['usage'])
-                ? parsedBody['usage']
-                : {};
+            const usage =
+                isRecord(parsedBody) && isRecord(parsedBody['usage']) ? parsedBody['usage'] : {};
             return {
                 text,
                 providerKind: 'muse',
@@ -993,12 +1025,8 @@ export function createMuseAiProvider(config: unknown): AiProvider {
                 finishReason:
                     isRecord(first) && first['finish_reason'] === 'length' ? 'length' : 'stop',
                 usage: {
-                    promptTokens:
-                        typeof usage['prompt_tokens'] === 'number' ? usage['prompt_tokens'] : 0,
-                    completionTokens:
-                        typeof usage['completion_tokens'] === 'number'
-                            ? usage['completion_tokens']
-                            : 0,
+                    promptTokens: usageCount(usage['prompt_tokens']),
+                    completionTokens: usageCount(usage['completion_tokens']),
                 },
                 latencyMs: Date.now() - startedAt,
             };
@@ -1080,7 +1108,7 @@ export function createOllamaAiProvider(config: OllamaAiProviderConfig): AiProvid
     ): Promise<unknown> {
         let response: Response;
         try {
-            response = await fetchImpl(`${baseUrl}${path}`, { ...init, signal });
+            response = await fetchImpl(`${baseUrl}${path}`, { ...init, redirect: 'error', signal });
         } catch (error) {
             if (signal.aborted) {
                 throw new AiError('provider-timeout', 'Ollama request was aborted.', 'ollama');
@@ -1162,8 +1190,8 @@ export function createOllamaAiProvider(config: OllamaAiProviderConfig): AiProvid
                 modelId,
                 finishReason: parsed['done'] === false ? 'length' : 'stop',
                 usage: {
-                    promptTokens: typeof promptEvalCount === 'number' ? promptEvalCount : 0,
-                    completionTokens: typeof evalCount === 'number' ? evalCount : 0,
+                    promptTokens: usageCount(promptEvalCount),
+                    completionTokens: usageCount(evalCount),
                 },
                 latencyMs: Date.now() - startedAt,
             };

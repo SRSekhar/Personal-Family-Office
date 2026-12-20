@@ -27,10 +27,14 @@ describe('operator token gate configuration', () => {
         ).toEqual({ enabled: false, token: null });
         expect(
             parseOperatorAuthConfig({
-                PFO_DASHBOARD_OPERATOR_AUTH_ENABLED: 'yes',
+                PFO_DASHBOARD_OPERATOR_AUTH_ENABLED: ' FALSE ',
                 PFO_DASHBOARD_OPERATOR_TOKEN: TOKEN,
             }),
         ).toEqual({ enabled: false, token: null });
+        expect(parseOperatorAuthConfig({ PFO_DASHBOARD_OPERATOR_AUTH_ENABLED: '  ' })).toEqual({
+            enabled: false,
+            token: null,
+        });
         expect(resolveOperatorAuthConfig({ enabled: false, token: TOKEN })).toEqual({
             enabled: false,
             token: null,
@@ -56,6 +60,19 @@ describe('operator token gate configuration', () => {
         expect(operatorAuthStatus({ enabled: true, token: TOKEN })).toEqual({
             operatorAuthEnabled: true,
         });
+    });
+
+    it('refuses startup on an unrecognised enable flag instead of failing open', () => {
+        for (const value of ['yes', '1', 'on', 'enabled', 'tru', 'falsee']) {
+            expect(
+                () =>
+                    parseOperatorAuthConfig({
+                        PFO_DASHBOARD_OPERATOR_AUTH_ENABLED: value,
+                        PFO_DASHBOARD_OPERATOR_TOKEN: TOKEN,
+                    }),
+                value,
+            ).toThrow(/must be exactly "true" or "false"/);
+        }
     });
 
     it('fails closed when enabled without a usable token', () => {

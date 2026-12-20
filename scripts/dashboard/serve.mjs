@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import { realpathSync, existsSync } from 'node:fs';
 import { readFile, readdir, realpath, stat } from 'node:fs/promises';
-import { dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL, URL } from 'node:url';
 import process from 'node:process';
 import { WORKSPACE_PAYLOAD_MAX_BYTES, WorkspaceConflictError, WorkspaceDatabase, WorkspaceValidationError, deriveFamilyWealthRecord, resolveDatabasePath, validateRestoreCandidate } from './workspace-database.mjs';
@@ -54,8 +54,10 @@ import {
     OPERATOR_SESSION_TTL_MS,
     buildOperatorSessionCookie,
     clearOperatorSessionCookie,
+    clearOperatorSessionCookies,
     createLoginFailureThrottle,
     createOperatorSessionStore,
+    hasDuplicateOperatorSessionCookie,
     isSessionAuthorized,
     parseOperatorSessionCookie,
 } from './operator-session.mjs';
@@ -73,7 +75,7 @@ import {
 import { REQUEST_ID_HEADER, createServerLogger, logRequest, newRequestId } from './server-log.mjs';
 import { HEALTH_PATH, READINESS_PATH, buildHealthStatus, buildReadinessStatus, verifyDatabaseStartup } from './server-health.mjs';
 import { INTEGRATIONS_STATUS_PATH, buildIntegrationsStatus } from './server-integrations.mjs';
-import { AUDIT_EVENTS, createAuditLogger, resolveAuditLogPath } from './server-audit.mjs';
+import { AUDIT_EVENTS, createAuditCoalescer, createAuditLogger, resolveAuditLogPath } from './server-audit.mjs';
 
 const dashboardRoot = realpathSync(new URL('../../apps/dashboard/', import.meta.url));
 
@@ -108,7 +110,7 @@ export function findMissingRuntimeModules(rootDirectory = dashboardRoot) {
 }
 
 function isGeneratedRuntimePath(relativePath) {
-    const [directory] = relativePath.split(/[\\/]+/);
+    const [directory] = relativePath.split(/[/\\]+/);
     return Object.hasOwn(EXPECTED_RUNTIME_MODULES, directory);
 }
 
@@ -283,8 +285,18 @@ async function readJsonRequest(request, limit = 10 * 1024 * 1024) {
 
 const BACKTEST_IMPORT_BODY_LIMIT = Math.ceil((64 * 1024 * 1024) * 4 / 3) + 1024 * 1024;
 function decodeCanonicalBase64(value) {
-    if (typeof value !== 'string' || value.length === 0 || value.length > Math.ceil((64 * 1024 * 1024) * 4 / 3)
-        || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(value)) throw new Error('CSV must be canonical base64 and at most 64 MiB.');
+    // Canonicality is proven by decode/re-encode round-trip, not by a
+    // regular expression: the previous grouped-quantifier pattern ran
+    // over up to ~85M attacker-controlled characters (super-linear
+    // backtracking risk) and still could not reject non-canonical
+    // trailing bits. Buffer's decoder is lenient (it skips invalid
+    // characters and tolerates missing padding), so any deviation —
+    // whitespace, URL-safe alphabet, wrong padding, non-zero trailing
+    // bits — makes the re-encoding differ from the input and fails
+    // closed. The length cap and multiple-of-4 check run first, so
+    // the decode allocation is bounded by the 64 MiB limit.
+    if (typeof value !== 'string' || value.length === 0 || value.length % 4 !== 0
+        || value.length > Math.ceil((64 * 1024 * 1024) * 4 / 3)) throw new Error('CSV must be canonical base64 and at most 64 MiB.');
     const bytes = Buffer.from(value, 'base64');
     if (!bytes.byteLength || bytes.byteLength > 64 * 1024 * 1024 || bytes.toString('base64') !== value) throw new Error('CSV upload is empty, oversized, or not canonical base64.');
     return bytes;
@@ -320,6 +332,76 @@ async function listManagedBackups(directory) {
     return backups.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
+/**
+ * Backup-creation quota (audit fix B): the database-backup and
+ * backtest-backup endpoints each write a new file/bundle per call,
+ * so an authenticated (or gate-off local) caller looping them fills
+ * the disk. One shared quota across both endpoints — alternating
+ * endpoints must not double the budget — bounds creations to
+ * `maxCreations` per rolling `windowMs`; over-quota calls answer
+ * 429 with `Retry-After` and create nothing. A slot is reserved
+ * before creation (concurrent bursts count) and released when
+ * creation fails, so a refused backup (e.g. no workspace yet) does
+ * not consume quota. The restore pre-backup is deliberately exempt:
+ * it is operator-confirmed, replaces the workspace, and blocking a
+ * restore to save disk would trade data safety for space; stale
+ * restores create no backup at all (concurrency is checked first).
+ */
+export const BACKUP_CREATION_MAX_PER_WINDOW = 10;
+export const BACKUP_CREATION_WINDOW_MS = 60 * 60 * 1000;
+export function createBackupCreationQuota({
+    maxCreations = BACKUP_CREATION_MAX_PER_WINDOW,
+    windowMs = BACKUP_CREATION_WINDOW_MS,
+    now = () => Date.now(),
+} = {}) {
+    if (!Number.isInteger(maxCreations) || maxCreations < 1
+        || !Number.isFinite(windowMs) || windowMs < 1) {
+        throw new Error('Backup creation quota requires a positive maxCreations and windowMs.');
+    }
+    let creations = [];
+    let inFlight = 0;
+    return {
+        tryAcquire() {
+            const cutoff = now() - windowMs;
+            creations = creations.filter((at) => at > cutoff);
+            if (creations.length + inFlight >= maxCreations) {
+                return {
+                    allowed: false,
+                    retryAfterSeconds: creations.length
+                        ? Math.max(1, Math.ceil((creations[0] + windowMs - now()) / 1000))
+                        : 1,
+                };
+            }
+            inFlight += 1;
+            let settled = false;
+            const settle = (commit) => {
+                if (settled) return;
+                settled = true;
+                inFlight -= 1;
+                if (commit) creations.push(now());
+            };
+            return { allowed: true, commit: () => settle(true), rollback: () => settle(false) };
+        },
+    };
+}
+
+/**
+ * Static exclusions (test files/fixtures, dotfiles) are matched
+ * case-insensitively on the resolved real path, not just the
+ * requested name: a symlink `innocent.js -> tests/fixture.test.js`,
+ * a symlinked directory into `tests/`, or a `TESTS/`/`Fixture.TEST.JS`
+ * spelling on a case-insensitive filesystem must not smuggle an
+ * excluded file past the check.
+ */
+function isExcludedStaticRelativePath(relativePath) {
+    if (!relativePath) return false;
+    const segments = relativePath.split(/[/\\]+/).filter(Boolean);
+    return segments.some((segment) => {
+        const lower = segment.toLowerCase();
+        return lower === 'tests' || lower.startsWith('.');
+    }) || relativePath.toLowerCase().endsWith('.test.js');
+}
+
 export function createDashboardServer(rootDirectory = dashboardRoot, options = {}) {
     const root = realpathSync(resolve(rootDirectory));
     const serverStartedAt = Date.now();
@@ -328,10 +410,31 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
     // default to the process stdout logger; tests inject captures.
     // Bodies, headers, tokens and financial payloads are never logged.
     const logger = options.logger ?? createServerLogger();
-    const audit = options.auditLogger ?? createAuditLogger({
+    const rawAudit = options.auditLogger ?? createAuditLogger({
         output: logger,
         filePath: options.auditLogPath ?? resolveAuditLogPath(),
     });
+    // Audit coalescing (audit fix B): unauthorized calls and
+    // no-session logouts record at most once per window (repeats are
+    // counted into the next recorded line), so a local process
+    // cannot flood the append-only sink. Callers pass
+    // `{ coalesceKey }` for those events and `{ force: true }` for
+    // the throttle-trip line, which must never fold away. Every
+    // other event records exactly as before.
+    const auditCoalescer = createAuditCoalescer(options.auditCoalesce ?? {});
+    const audit = {
+        record(event, detail = {}, requestId = null, { coalesceKey = null, force = false } = {}) {
+            if (coalesceKey && !force) {
+                const decision = auditCoalescer.check(coalesceKey);
+                if (!decision.record) return;
+                if (decision.suppressed > 0) {
+                    detail = { ...detail, coalescedSuppressed: decision.suppressed };
+                }
+            }
+            rawAudit.record(event, detail, requestId);
+        },
+    };
+    const backupQuota = createBackupCreationQuota(options.backupQuota ?? {});
     // Startup check: a database that fails its integrity check must
     // fail closed before the server listens, with a recovery pointer,
     // instead of serving reads from a damaged workspace. The
@@ -352,8 +455,11 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
     // test hook; production servers use the 30-minute default.
     const operatorSessionTtlMs = options.operatorSessionTtlMs ?? OPERATOR_SESSION_TTL_MS;
     const operatorSessions = createOperatorSessionStore({ ttlMs: operatorSessionTtlMs });
-    const loginThrottle = createLoginFailureThrottle(
-        options.loginThrottle ?? {},
+    // One shared auth-failure budget for login and presented-but-
+    // invalid bearer credentials (see operator-session.mjs).
+    // `loginThrottle` remains accepted as the option name.
+    const authFailureThrottle = createLoginFailureThrottle(
+        options.authFailureThrottle ?? options.loginThrottle ?? {},
     );
     let backtestWorkspace = options.backtestWorkspace ?? null;
     const backtestBackupDirectory = options.backtestBackupDirectory ?? null;
@@ -487,7 +593,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     sendJson(response, 405, { error: 'Method not allowed.' });
                     return;
                 }
-                const retryAfter = loginThrottle.retryAfterSeconds();
+                const retryAfter = authFailureThrottle.retryAfterSeconds();
                 if (retryAfter > 0) {
                     // Throttled attempts are not audited individually:
                     // the trip was audited once, and per-attempt lines
@@ -509,7 +615,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     }
                     presented = body.token;
                 } catch {
-                    if (loginThrottle.recordFailure()) {
+                    if (authFailureThrottle.recordFailure()) {
                         audit.record(AUDIT_EVENTS.LOGIN_FAILURE, { reason: 'throttle tripped' }, requestId);
                     } else {
                         audit.record(AUDIT_EVENTS.LOGIN_FAILURE, { reason: 'invalid credential' }, requestId);
@@ -518,7 +624,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     return;
                 }
                 if (!verifyOperatorToken(presented, operatorAuth)) {
-                    if (loginThrottle.recordFailure()) {
+                    if (authFailureThrottle.recordFailure()) {
                         audit.record(AUDIT_EVENTS.LOGIN_FAILURE, { reason: 'throttle tripped' }, requestId);
                     } else {
                         audit.record(AUDIT_EVENTS.LOGIN_FAILURE, { reason: 'invalid credential' }, requestId);
@@ -526,12 +632,21 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     sendJson(response, 401, { error: 'Operator authentication is required for this local API.' });
                     return;
                 }
-                loginThrottle.recordSuccess();
+                authFailureThrottle.recordSuccess();
+                // A duplicate cookie on login means a narrower-path
+                // cookie was tossed: revoke every existing session
+                // (the real one cannot be told from the planted one),
+                // then issue fresh and clear the narrower paths.
+                if (hasDuplicateOperatorSessionCookie(request)) operatorSessions.revokeAll();
                 const session = operatorSessions.create();
                 audit.record(AUDIT_EVENTS.LOGIN_SUCCESS, { method: 'session' }, requestId);
                 sendJson(response, 200,
                     { authenticated: true, expiresAt: new Date(session.expiresAt).toISOString() },
-                    { 'Set-Cookie': buildOperatorSessionCookie(session, operatorSessionTtlMs) });
+                    { 'Set-Cookie': [
+                        buildOperatorSessionCookie(session, operatorSessionTtlMs),
+                        clearOperatorSessionCookie('/api/v1'),
+                        clearOperatorSessionCookie('/api/v1/auth'),
+                    ] });
                 return;
             }
             if (pathname === OPERATOR_SESSION_LOGOUT_PATH) {
@@ -539,9 +654,26 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     sendJson(response, 405, { error: 'Method not allowed.' });
                     return;
                 }
-                operatorSessions.revoke(parseOperatorSessionCookie(request));
-                audit.record(AUDIT_EVENTS.LOGOUT, {}, requestId);
-                sendJson(response, 200, { authenticated: false }, { 'Set-Cookie': clearOperatorSessionCookie() });
+                // Duplicate cookies (tossing): the real session id
+                // cannot be told apart from the planted one, so a
+                // logout must revoke every session — revoking only
+                // the parsed id (null on duplicates) would leave the
+                // real session alive after the operator signed out.
+                let revoked;
+                if (hasDuplicateOperatorSessionCookie(request)) {
+                    operatorSessions.revokeAll();
+                    revoked = 'all';
+                } else {
+                    revoked = operatorSessions.revoke(parseOperatorSessionCookie(request));
+                }
+                if (revoked) {
+                    audit.record(AUDIT_EVENTS.LOGOUT, { revoked }, requestId);
+                } else {
+                    audit.record(AUDIT_EVENTS.LOGOUT, { revoked: false }, requestId,
+                        { coalesceKey: 'logout-no-session' });
+                }
+                sendJson(response, 200, { authenticated: false },
+                    { 'Set-Cookie': clearOperatorSessionCookies() });
                 return;
             }
             if (request.method !== 'GET') {
@@ -555,9 +687,41 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
             });
             return;
         }
-        if (pathname.startsWith('/api/v1/')) {
-            if (operatorAuth.enabled && !isOperatorAuthorized(request, operatorAuth) && !isSessionAuthorized(request, operatorSessions)) {
-                audit.record(AUDIT_EVENTS.UNAUTHORIZED, { path: pathname }, requestId);
+        if (pathname.startsWith('/api/v1/') && operatorAuth.enabled
+            && !isSessionAuthorized(request, operatorSessions)) {
+            // Shared failure budget: while tripped, unauthenticated
+            // API calls answer 429 exactly like login (a valid
+            // session above still works; a correct bearer does not
+            // bypass a tripped budget, mirroring login). Throttled
+            // attempts are not audited individually — the trip was
+            // audited once, forced past coalescing.
+            const retryAfter = authFailureThrottle.retryAfterSeconds();
+            if (retryAfter > 0) {
+                sendJson(response, 429,
+                    { error: 'Too many failed sign-in attempts. Wait and try again.' },
+                    { 'Retry-After': String(retryAfter) });
+                return;
+            }
+            if (!isOperatorAuthorized(request, operatorAuth)) {
+                // Only a presented-but-invalid bearer credential
+                // consumes the budget: it guesses at the same token
+                // login checks. Credential-less probes (the dashboard
+                // before sign-in) and invalid/expired session cookies
+                // (a 43-char random id, not the token — and an expired
+                // cookie polling must not lock the operator's next
+                // login out) are 401 + coalesced audit only.
+                const presentedCredential =
+                    typeof request.headers.authorization === 'string'
+                    && request.headers.authorization.length > 0;
+                if (presentedCredential) {
+                    const tripped = authFailureThrottle.recordFailure();
+                    audit.record(AUDIT_EVENTS.UNAUTHORIZED,
+                        { path: pathname, ...(tripped ? { reason: 'throttle tripped' } : {}) },
+                        requestId, { coalesceKey: 'unauthorized', force: tripped });
+                } else {
+                    audit.record(AUDIT_EVENTS.UNAUTHORIZED, { path: pathname }, requestId,
+                        { coalesceKey: 'unauthorized' });
+                }
                 sendJson(response, 401, { error: 'Operator authentication is required for this local API.' });
                 return;
             }
@@ -791,12 +955,23 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
             if (pathname === '/api/v1/backtesting/backup' && request.method === 'POST') {
                 if (!backtestBackupDirectory) { sendJson(response, 503, { error: 'Managed backup storage is not configured.' }); return; }
                 if (!isAbsolute(backtestBackupDirectory)) { sendJson(response, 500, { error: 'Managed backup directory must be absolute.' }); return; }
+                const quota = backupQuota.tryAcquire();
+                if (!quota.allowed) {
+                    sendJson(response, 429,
+                        { error: 'Backup creation quota exceeded for this hour. Wait and try again; no backup was created.' },
+                        { 'Retry-After': String(quota.retryAfterSeconds) });
+                    return;
+                }
                 try {
                     const id = 'backup-' + Date.now() + '-' + randomUUID();
                     const result = await createBacktestBackup(join(backtestBackupDirectory, id));
+                    quota.commit();
                     audit.record(AUDIT_EVENTS.BACKTEST_BACKUP, { backupId: id, datasetVersions: result.datasetVersions, artifacts: result.artifacts }, requestId);
                     sendJson(response, 201, { backup: { id, createdAt: new Date().toISOString(), datasetVersions: result.datasetVersions, artifacts: result.artifacts, artifactBytes: result.artifactBytes, catalogSha256: result.catalogSha256 } });
-                } catch { sendJson(response, 500, { error: 'A verified, non-overwriting historical dataset backup could not be created.' }); }
+                } catch {
+                    quota.rollback();
+                    sendJson(response, 500, { error: 'A verified, non-overwriting historical dataset backup could not be created.' });
+                }
                 return;
             }
             if (pathname === '/api/v1/backtesting/restore' && request.method === 'POST') {
@@ -854,11 +1029,20 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 return;
             }
             if (pathname === '/api/v1/database/backup' && request.method === 'POST') {
+                const quota = backupQuota.tryAcquire();
+                if (!quota.allowed) {
+                    sendJson(response, 429,
+                        { error: 'Backup creation quota exceeded for this hour. Wait and try again; no backup was created.' },
+                        { 'Retry-After': String(quota.retryAfterSeconds) });
+                    return;
+                }
                 try {
                     const backup = await database.createOnlineBackup();
+                    quota.commit();
                     audit.record(AUDIT_EVENTS.WORKSPACE_BACKUP, { filename: backup.filename, bytes: backup.bytes, schemaVersion: backup.schemaVersion }, requestId);
                     sendJson(response, 201, backup);
                 } catch {
+                    quota.rollback();
                     sendJson(response, 500, { error: 'A verified online SQLite backup could not be created. The committed workspace was not modified.' });
                 }
                 return;
@@ -1007,11 +1191,24 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     const existingFamily = database.getFamilyWealth();
                     const familyRecord = parseFamilyWealthRecord(JSON.stringify(
                         deriveFamilyWealthRecord(body.payload, existingFamily?.record ?? null)));
+                    // Concurrency first: a stale restore must create
+                    // nothing — checking only inside restoreWorkspace
+                    // meant every stale attempt still wrote a verified
+                    // pre-restore backup file before the 409. The
+                    // transaction in restoreWorkspace re-checks, so a
+                    // write racing in after this point still fails
+                    // closed (with at most that one backup written).
+                    const currentWorkspace = database.getWorkspace();
+                    if ((currentWorkspace?.updatedAt ?? null) !== body.expectedUpdatedAt) {
+                        throw new WorkspaceConflictError('The SQLite workspace changed since this browser last read it. Review the latest snapshot before restoring over it.');
+                    }
                     // Preserve the current database as a verified online
                     // backup before replacing it; if that fails the
-                    // restore is cancelled with nothing changed.
+                    // restore is cancelled with nothing changed. Exempt
+                    // from the backup-creation quota (see
+                    // createBackupCreationQuota).
                     let preRestoreBackup = null;
-                    if (database.getWorkspace()) {
+                    if (currentWorkspace) {
                         const backup = await database.createOnlineBackup();
                         preRestoreBackup = backup.filename;
                     }
@@ -1620,21 +1817,17 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
             return;
         }
 
-        const segments = relativePath.split(/[\\/]+/);
-        // Test files and fixtures are never dashboard assets; do not
-        // serve them even though they sit under the dashboard root.
-        if (segments.includes('tests') || relativePath.endsWith('.test.js')) {
-            response.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-            response.end(request.method === 'HEAD' ? undefined : 'Not found\n');
-            return;
-        }
-        if (segments.some((segment) => segment.startsWith('.'))) {
+        // Test files, fixtures and dotfiles are never dashboard
+        // assets; do not serve them even though they sit under the
+        // dashboard root. Matched case-insensitively here and again
+        // on the resolved real path below (symlinks).
+        if (isExcludedStaticRelativePath(relativePath)) {
             response.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
             response.end(request.method === 'HEAD' ? undefined : 'Not found\n');
             return;
         }
 
-        const contentType = contentTypes.get(extname(requestedPath).toLowerCase());
+        let contentType = contentTypes.get(extname(requestedPath).toLowerCase());
         if (!contentType) {
             response.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
             response.end(request.method === 'HEAD' ? undefined : 'Not found\n');
@@ -1644,6 +1837,22 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
         try {
             const actualPath = await realpath(requestedPath);
             if (actualPath !== root && !actualPath.startsWith(`${root}${sep}`)) {
+                response.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+                response.end(request.method === 'HEAD' ? undefined : 'Not found\n');
+                return;
+            }
+            // The exclusion follows the file, not the requested
+            // name: symlinks into tests/, to a *.test.js file or to
+            // a dotfile resolve to an excluded real path.
+            if (isExcludedStaticRelativePath(relative(root, actualPath))) {
+                response.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+                response.end(request.method === 'HEAD' ? undefined : 'Not found\n');
+                return;
+            }
+            // Content type follows the real file too, so a symlink
+            // cannot relabel one asset type as another.
+            contentType = contentTypes.get(extname(actualPath).toLowerCase());
+            if (!contentType) {
                 response.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
                 response.end(request.method === 'HEAD' ? undefined : 'Not found\n');
                 return;

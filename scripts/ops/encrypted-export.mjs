@@ -22,7 +22,10 @@
  *   PFO_EXPORT_PASSPHRASE, rename with --passphrase-env) or, on an
  *   interactive terminal, a no-echo prompt. Encryption asks twice.
  * - Minimum length 12 characters; shorter is refused.
- * - Derived key and passphrase buffers are zeroed after use.
+ * - Derived key, passphrase, plaintext (in the CLI paths that own
+ *   it), ciphertext and header buffers are zeroed after use. The
+ *   passphrase itself arrives as a string (environment/prompt),
+ *   which JavaScript cannot zero; only its Buffer copies are.
  *
  * Fail-closed behaviour:
  * - Wrong passphrase or any tampering: generic authentication
@@ -31,8 +34,10 @@
  * - Outputs are written atomically (temp file in the same
  *   directory, fsync, rename) with mode 0600.
  * - KDF parameters in a presented envelope are bounds-checked
- *   before derivation so a hostile envelope cannot force unbounded
- *   memory/CPU work.
+ *   before derivation — memory AND total work (N*r*p) — so a
+ *   hostile envelope cannot force unbounded memory/CPU work.
+ * - Unknown envelope/header fields are refused: the format is
+ *   closed, so nothing can be smuggled past the AAD binding.
  *
  * Usage:
  *   node scripts/ops/encrypted-export.mjs encrypt --in <file> --out <file.pfoenc>
@@ -75,12 +80,21 @@ const KDF_BOUNDS = {
     maxN: 1048576,
     maxR: 16,
     maxP: 8,
-    maxMemoryBytes: 512 * 1024 * 1024,
+    maxMemoryBytes: 256 * 1024 * 1024,
+    // Total scrypt work is proportional to N*r*p; bounding memory
+    // alone (128*N*r) still allowed p=8 to multiply CPU eightfold.
+    // 2^22 is 4x the work of the parameters this tool writes
+    // (2^17 * 8 * 1), leaving headroom for a future strengthening
+    // without letting a hostile envelope burn unbounded CPU.
+    maxWork: 4194304,
 };
 // Portable exports are capped by the 10 MiB workspace payload limit;
 // allow generous headroom but refuse absurd inputs rather than
 // buffering unbounded data.
 const MAX_PLAINTEXT_BYTES = 256 * 1024 * 1024;
+// Base64 expands by 4/3; allow that plus header slack, refuse more
+// before buffering an envelope file.
+const MAX_ENVELOPE_BYTES = Math.ceil((MAX_PLAINTEXT_BYTES * 4) / 3) + 1024 * 1024;
 
 export class EncryptedExportError extends Error {}
 
@@ -120,13 +134,17 @@ function headerAad(header) {
 
 async function deriveKey(passphrase, salt, params) {
     const memory = 128 * params.N * params.r;
-    const key = await scryptAsync(Buffer.from(passphrase, 'utf8'), salt, KDF.keyBytes, {
-        N: params.N,
-        r: params.r,
-        p: params.p,
-        maxmem: Math.max(64 * 1024 * 1024, memory + 32 * 1024 * 1024),
-    });
-    return key;
+    const passphraseBytes = Buffer.from(passphrase, 'utf8');
+    try {
+        return await scryptAsync(passphraseBytes, salt, KDF.keyBytes, {
+            N: params.N,
+            r: params.r,
+            p: params.p,
+            maxmem: Math.max(64 * 1024 * 1024, memory + 32 * 1024 * 1024),
+        });
+    } finally {
+        passphraseBytes.fill(0);
+    }
 }
 
 /** Encrypt bytes into a JSON envelope object. Passphrase is not retained. */
@@ -148,10 +166,12 @@ export async function encryptBytes(plaintext, passphrase, { createdAt = new Date
         cipher: { name: 'aes-256-gcm', nonce: nonce.toString('base64') },
     };
     const key = await deriveKey(passphrase, salt, KDF);
+    const aad = headerAad(header);
+    let ciphertext = null;
     try {
         const cipher = createCipheriv('aes-256-gcm', key, nonce, { authTagLength: TAG_BYTES });
-        cipher.setAAD(headerAad(header));
-        const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+        cipher.setAAD(aad);
+        ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
         return {
             ...header,
             cipher: { ...header.cipher, tag: cipher.getAuthTag().toString('base64') },
@@ -159,24 +179,50 @@ export async function encryptBytes(plaintext, passphrase, { createdAt = new Date
         };
     } finally {
         key.fill(0);
+        aad.fill(0);
+        salt.fill(0);
+        nonce.fill(0);
+        ciphertext?.fill(0);
     }
 }
 
 function decodeBase64(value, label, expectedBytes = null) {
-    if (typeof value !== 'string' || value.length === 0 || !/^[A-Za-z0-9+/]+={0,2}$/u.test(value)) {
+    // Canonical base64 proven by decode/re-encode round-trip (the
+    // decoder alone is lenient about whitespace, padding and the
+    // URL-safe alphabet, and a regex cannot reject non-canonical
+    // trailing bits).
+    if (typeof value !== 'string' || value.length === 0 || value.length % 4 !== 0) {
         throw new EncryptedExportError(`Envelope ${label} is malformed.`);
     }
     const bytes = Buffer.from(value, 'base64');
+    if (bytes.toString('base64') !== value) {
+        bytes.fill(0);
+        throw new EncryptedExportError(`Envelope ${label} is malformed.`);
+    }
     if (expectedBytes !== null && bytes.byteLength !== expectedBytes) {
+        bytes.fill(0);
         throw new EncryptedExportError(`Envelope ${label} has an unexpected length.`);
     }
     return bytes;
+}
+
+const ENVELOPE_FIELDS = new Set(['format', 'version', 'createdAt', 'kdf', 'cipher', 'ciphertext']);
+const KDF_FIELDS = new Set(['name', 'N', 'r', 'p', 'salt']);
+const CIPHER_FIELDS = new Set(['name', 'nonce', 'tag']);
+
+function rejectUnknownFields(record, allowed, label) {
+    for (const key of Object.keys(record)) {
+        if (!allowed.has(key)) {
+            throw new EncryptedExportError(`Envelope ${label} has unknown field ${key}.`);
+        }
+    }
 }
 
 function validateEnvelope(envelope) {
     if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) {
         throw new EncryptedExportError('Envelope is not a JSON object.');
     }
+    rejectUnknownFields(envelope, ENVELOPE_FIELDS, 'envelope');
     if (envelope.format !== ENCRYPTED_EXPORT_FORMAT) {
         throw new EncryptedExportError('Not a PFO OS encrypted export.');
     }
@@ -185,13 +231,28 @@ function validateEnvelope(envelope) {
             `Unsupported encrypted-export version ${String(envelope.version)}.`,
         );
     }
-    if (typeof envelope.createdAt !== 'string' || Number.isNaN(Date.parse(envelope.createdAt))) {
+    if (
+        typeof envelope.createdAt !== 'string' ||
+        Number.isNaN(Date.parse(envelope.createdAt)) ||
+        new Date(envelope.createdAt).toISOString() !== envelope.createdAt
+    ) {
         throw new EncryptedExportError('Envelope createdAt is malformed.');
     }
     const { kdf, cipher } = envelope;
-    if (!kdf || kdf.name !== 'scrypt' || !cipher || cipher.name !== 'aes-256-gcm') {
+    if (
+        !kdf ||
+        typeof kdf !== 'object' ||
+        Array.isArray(kdf) ||
+        kdf.name !== 'scrypt' ||
+        !cipher ||
+        typeof cipher !== 'object' ||
+        Array.isArray(cipher) ||
+        cipher.name !== 'aes-256-gcm'
+    ) {
         throw new EncryptedExportError('Envelope declares an unsupported KDF or cipher.');
     }
+    rejectUnknownFields(kdf, KDF_FIELDS, 'kdf');
+    rejectUnknownFields(cipher, CIPHER_FIELDS, 'cipher');
     const { N, r, p } = kdf;
     const isPowerOfTwo = Number.isInteger(N) && N > 0 && (N & (N - 1)) === 0;
     if (
@@ -204,16 +265,22 @@ function validateEnvelope(envelope) {
         !Number.isInteger(p) ||
         p < 1 ||
         p > KDF_BOUNDS.maxP ||
-        128 * N * r > KDF_BOUNDS.maxMemoryBytes
+        128 * N * r > KDF_BOUNDS.maxMemoryBytes ||
+        N * r * p > KDF_BOUNDS.maxWork
     ) {
         throw new EncryptedExportError('Envelope KDF parameters are outside accepted bounds.');
     }
-    return {
-        salt: decodeBase64(kdf.salt, 'salt', KDF.saltBytes),
-        nonce: decodeBase64(cipher.nonce, 'nonce', NONCE_BYTES),
-        tag: decodeBase64(cipher.tag, 'auth tag', TAG_BYTES),
-        ciphertext: decodeBase64(envelope.ciphertext, 'ciphertext'),
-    };
+    const decoded = {};
+    try {
+        decoded.salt = decodeBase64(kdf.salt, 'salt', KDF.saltBytes);
+        decoded.nonce = decodeBase64(cipher.nonce, 'nonce', NONCE_BYTES);
+        decoded.tag = decodeBase64(cipher.tag, 'auth tag', TAG_BYTES);
+        decoded.ciphertext = decodeBase64(envelope.ciphertext, 'ciphertext');
+    } catch (error) {
+        for (const bytes of Object.values(decoded)) bytes.fill(0);
+        throw error;
+    }
+    return decoded;
 }
 
 /**
@@ -225,14 +292,19 @@ export async function decryptEnvelope(envelope, passphrase) {
     assertPassphrase(passphrase);
     const { salt, nonce, tag, ciphertext } = validateEnvelope(envelope);
     if (ciphertext.byteLength > MAX_PLAINTEXT_BYTES) {
+        salt.fill(0);
+        nonce.fill(0);
+        tag.fill(0);
+        ciphertext.fill(0);
         throw new EncryptedExportError('Envelope exceeds the encrypted-export size limit.');
     }
     const key = await deriveKey(passphrase, salt, envelope.kdf);
+    const aad = headerAad(envelope);
     try {
         const decipher = createDecipheriv('aes-256-gcm', key, nonce, {
             authTagLength: TAG_BYTES,
         });
-        decipher.setAAD(headerAad(envelope));
+        decipher.setAAD(aad);
         decipher.setAuthTag(tag);
         return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
     } catch {
@@ -241,6 +313,11 @@ export async function decryptEnvelope(envelope, passphrase) {
         );
     } finally {
         key.fill(0);
+        aad.fill(0);
+        salt.fill(0);
+        nonce.fill(0);
+        tag.fill(0);
+        ciphertext.fill(0);
     }
 }
 
@@ -402,8 +479,13 @@ Passphrases are never accepted as arguments, stored, or logged.
 async function readEnvelope(path) {
     let text;
     try {
+        const details = await stat(path);
+        if (!details.isFile() || details.size > MAX_ENVELOPE_BYTES) {
+            throw new EncryptedExportError('Input exceeds the encrypted-export size limit.');
+        }
         text = await readFile(path, 'utf8');
     } catch (error) {
+        if (error instanceof EncryptedExportError) throw error;
         throw new EncryptedExportError(
             `Cannot read ${basename(path)}: ${error instanceof Error ? error.message : String(error)}`,
         );
@@ -429,16 +511,27 @@ async function main(argv) {
     }
     try {
         if (args.command === 'encrypt') {
+            const details = await stat(args.input).catch(() => null);
+            if (!details?.isFile() || details.size > MAX_PLAINTEXT_BYTES) {
+                throw new EncryptedExportError(
+                    'Input is missing or exceeds the encrypted-export size limit.',
+                );
+            }
             const plaintext = await readFile(args.input);
-            const passphrase = await obtainPassphrase(args.passphraseEnv, { confirm: true });
-            const envelope = await encryptBytes(plaintext, passphrase);
-            await writeAtomically(
-                args.output,
-                Buffer.from(JSON.stringify(envelope, null, 2) + '\n', 'utf8'),
-                { force: args.force },
-            );
+            const plaintextBytes = plaintext.byteLength;
+            try {
+                const passphrase = await obtainPassphrase(args.passphraseEnv, { confirm: true });
+                const envelope = await encryptBytes(plaintext, passphrase);
+                await writeAtomically(
+                    args.output,
+                    Buffer.from(JSON.stringify(envelope, null, 2) + '\n', 'utf8'),
+                    { force: args.force },
+                );
+            } finally {
+                plaintext.fill(0);
+            }
             process.stdout.write(
-                `Encrypted ${basename(args.input)} (${plaintext.byteLength} bytes) -> ${basename(args.output)}. ` +
+                `Encrypted ${basename(args.input)} (${plaintextBytes} bytes) -> ${basename(args.output)}. ` +
                     'Store the passphrase separately; without it this export cannot be recovered.\n',
             );
             return 0;
@@ -447,9 +540,14 @@ async function main(argv) {
         const passphrase = await obtainPassphrase(args.passphraseEnv, { confirm: false });
         const plaintext = await decryptEnvelope(envelope, passphrase);
         if (args.command === 'decrypt') {
-            await writeAtomically(args.output, plaintext, { force: args.force });
+            const plaintextBytes = plaintext.byteLength;
+            try {
+                await writeAtomically(args.output, plaintext, { force: args.force });
+            } finally {
+                plaintext.fill(0);
+            }
             process.stdout.write(
-                `Decrypted ${basename(args.input)} -> ${basename(args.output)} (${plaintext.byteLength} bytes). ` +
+                `Decrypted ${basename(args.input)} -> ${basename(args.output)} (${plaintextBytes} bytes). ` +
                     'The plaintext is unencrypted household data; protect or delete it after restore.\n',
             );
             return 0;
@@ -468,7 +566,10 @@ async function main(argv) {
             if (payload && typeof payload === 'object' && 'schemaVersion' in payload) {
                 const { validateBackupPayload, summarizeValidatedBackup } =
                     await import('../../apps/dashboard/backup.js');
-                const validated = validateBackupPayload(payload, payload.currency ?? 'INR');
+                // Expected currency is the workspace currency, fixed —
+                // never the payload's own claim, which would validate
+                // any currency against itself.
+                const validated = validateBackupPayload(payload, 'INR');
                 report.backup = {
                     schemaVersion: payload.schemaVersion,
                     ...summarizeValidatedBackup(validated),
@@ -484,6 +585,7 @@ async function main(argv) {
                 };
             }
         }
+        plaintext.fill(0);
         if (args.json) process.stdout.write(JSON.stringify(report, null, 2) + '\n');
         else if (report.ok && report.backup && !report.backup.note) {
             process.stdout.write(

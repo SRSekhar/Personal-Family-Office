@@ -43,11 +43,22 @@
  * - A failed login is the same generic 401 as the bearer gate, for a
  *   missing, malformed or wrong credential alike, and sets no cookie.
  *   Brute force is not a practical threat to a 32+ character random
- *   token, so there is no account lockout; a bounded failure
- *   throttle (10 failures / 5 minutes, resets on success) only
- *   stops unbounded guessing and audit-log flooding (Mission 11 M).
+ *   token, so there is no permanent account lockout; a bounded
+ *   failure throttle (10 failures / 5 minutes, shared between login
+ *   and presented-but-invalid bearer credentials, resets on
+ *   login success) only stops unbounded guessing and audit-log
+ *   flooding (Mission 11 M; shared budget audit fix B). While the
+ *   budget is tripped, login and unauthenticated API calls answer
+ *   429 with `Retry-After`; an already-valid session still works.
  * - Logout revokes the session server-side and clears the cookie.
  *   Logout is idempotent: it succeeds even when no session exists.
+ * - Cookie tossing: cookies ignore ports, so another loopback app
+ *   can plant a same-name cookie on a narrower path (`/api/v1`,
+ *   `/api/v1/auth`) and make the browser send duplicates. Duplicates
+ *   fail closed, login/logout clear the narrower paths (login also
+ *   overwrites `Path=/`), and a logout carrying duplicates revokes
+ *   every session — the real session id cannot be told apart from
+ *   the planted one, so none of them may survive a logout.
  */
 
 import { randomBytes } from 'node:crypto';
@@ -125,23 +136,37 @@ export function createOperatorSessionStore({
 }
 
 /**
+ * Every session-cookie value in a request's `Cookie` header, in
+ * order (possibly empty, possibly several when a narrower-path
+ * cookie was tossed by another loopback origin). Never throws.
+ */
+export function operatorSessionCookieValues(request) {
+    const header = request?.headers?.cookie;
+    if (typeof header !== 'string') return [];
+    const values = [];
+    for (const part of header.split(';')) {
+        const trimmed = part.trim();
+        if (!trimmed.startsWith(OPERATOR_SESSION_COOKIE_NAME + '=')) continue;
+        values.push(trimmed.slice(OPERATOR_SESSION_COOKIE_NAME.length + 1).trim());
+    }
+    return values;
+}
+
+/** True when the request carries duplicate session cookies (tossing). */
+export function hasDuplicateOperatorSessionCookie(request) {
+    return operatorSessionCookieValues(request).length > 1;
+}
+
+/**
  * Extract the session id from a request's `Cookie` header, or null
  * when the cookie is absent or malformed. Never throws.
  */
 export function parseOperatorSessionCookie(request) {
-    const header = request?.headers?.cookie;
-    if (typeof header !== 'string') return null;
-    let found = null;
-    for (const part of header.split(';')) {
-        const trimmed = part.trim();
-        if (!trimmed.startsWith(OPERATOR_SESSION_COOKIE_NAME + '=')) continue;
-        // Duplicate session cookies are ambiguous (cookie tossing from
-        // another loopback origin); fail closed instead of first-wins.
-        if (found !== null) return null;
-        const value = trimmed.slice(OPERATOR_SESSION_COOKIE_NAME.length + 1).trim();
-        found = SESSION_ID_PATTERN.test(value) ? value : '';
-    }
-    return found || null;
+    const values = operatorSessionCookieValues(request);
+    // Duplicate session cookies are ambiguous (cookie tossing from
+    // another loopback origin); fail closed instead of first-wins.
+    if (values.length !== 1) return null;
+    return SESSION_ID_PATTERN.test(values[0]) ? values[0] : null;
 }
 
 /**
@@ -166,23 +191,49 @@ export function buildOperatorSessionCookie(session, ttlMs = OPERATOR_SESSION_TTL
     );
 }
 
-/** `Set-Cookie` value clearing the session cookie (logout). */
-export function clearOperatorSessionCookie() {
-    return `${OPERATOR_SESSION_COOKIE_NAME}=; HttpOnly; Path=/; SameSite=Strict; Max-Age=0`;
+/**
+ * Paths a tossed same-name cookie can hide on: the issued cookie is
+ * `Path=/`, and a narrower-path duplicate shadows it on API calls
+ * (the browser sends both, longest path first). Login and logout
+ * clear every one of these so a planted cookie cannot outlive the
+ * operator's own sign-in/sign-out.
+ */
+export const OPERATOR_SESSION_COOKIE_PATHS = Object.freeze(['/', '/api/v1', '/api/v1/auth']);
+
+/** `Set-Cookie` value clearing the session cookie on one path. */
+export function clearOperatorSessionCookie(path = '/') {
+    return `${OPERATOR_SESSION_COOKIE_NAME}=; HttpOnly; Path=${path}; SameSite=Strict; Max-Age=0`;
 }
 
-/** Login failures allowed per window before throttling (not a lockout). */
+/** `Set-Cookie` values clearing the session cookie on every path. */
+export function clearOperatorSessionCookies() {
+    return OPERATOR_SESSION_COOKIE_PATHS.map((path) => clearOperatorSessionCookie(path));
+}
+
+/** Auth failures allowed per window before throttling (not a lockout). */
 export const OPERATOR_LOGIN_MAX_FAILURES = 10;
 export const OPERATOR_LOGIN_WINDOW_MS = 5 * 60 * 1000;
 
 /**
- * Bounded in-memory login-failure throttle. Single-operator loopback
- * server, so one global counter is the right scope: after
+ * Bounded in-memory auth-failure throttle, shared by the login
+ * endpoint and presented-but-invalid bearer credentials on
+ * gated API routes (one budget, so guessing cannot dodge the login
+ * throttle by switching to the bearer header). Single-operator
+ * loopback server, so one global counter is the right scope: after
  * `maxFailures` failures inside `windowMs`, further login attempts
- * are refused until the oldest failure leaves the window. A success
- * clears the counter. This bounds online guessing and audit-log
- * flooding; it never locks the operator out permanently and does
- * not change the token, session TTL, or any auth default (D-1).
+ * and unauthenticated API calls are refused (429) until the oldest
+ * failure leaves the window. A login success clears the counter;
+ * bearer success deliberately does not, so an automated client's
+ * routine successes cannot keep resetting an attacker's budget.
+ * Requests presenting no bearer credential are not counted (the
+ * dashboard legitimately probes before sign-in, and an expired
+ * session cookie polling must not lock the next login out; session
+ * ids are random, not the token) but are still refused with 429
+ * while the budget is tripped and no valid session is presented. This bounds online
+ * guessing and audit-log flooding; it never locks the operator out
+ * permanently (a valid session keeps working, and the window
+ * expires) and does not change the token, session TTL, or any auth
+ * default (D-1).
  */
 export function createLoginFailureThrottle({
     maxFailures = OPERATOR_LOGIN_MAX_FAILURES,

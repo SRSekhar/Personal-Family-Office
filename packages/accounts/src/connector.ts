@@ -55,6 +55,8 @@ export type FetchLike = (
         readonly headers?: Record<string, string>;
         readonly body?: string;
         readonly signal?: AbortSignal;
+        /** Redirect policy; credentialed provider calls pass 'error' so a redirect is never followed to an unapproved origin. */
+        readonly redirect?: 'error' | 'follow' | 'manual';
     },
 ) => Promise<{
     readonly status: number;

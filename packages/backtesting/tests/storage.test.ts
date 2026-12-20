@@ -529,6 +529,40 @@ describe('BacktestDatasetStore', () => {
         expect(await restored.checkIntegrity()).toMatchObject({ ok: true, referencedArtifacts: 1, verifiedArtifacts: 1 });
     });
 
+    it('refuses a backup catalog carrying extra schema objects, without mutating the source', async () => {
+        const { store, root } = await createStore();
+        const dataset = importBacktestDatasetCsv(csv, metadata);
+        await store.importDataset(dataset, Buffer.from(csv));
+        const backupPath = join(root, 'rogue-schema-source');
+        await store.createBackup(backupPath);
+
+        // Inject a rogue trigger and view, then recompute the manifest
+        // digest so only the exact-schema fingerprint can catch it.
+        const catalogPath = join(backupPath, 'catalog.sqlite');
+        const rogue = new DatabaseSync(catalogPath);
+        rogue.exec(`
+            CREATE VIEW rogue_view AS SELECT dataset_id FROM dataset_versions;
+            CREATE TRIGGER rogue_trigger AFTER INSERT ON dataset_bars
+            BEGIN SELECT 1; END;
+        `);
+        rogue.close();
+        const manifestPath = join(backupPath, 'manifest.json');
+        const bundleManifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { catalogSha256: string };
+        bundleManifest.catalogSha256 = createHash('sha256')
+            .update(await readFile(catalogPath)).digest('hex');
+        await writeFile(manifestPath, JSON.stringify(bundleManifest, null, 2) + '\n', 'utf8');
+        const sourceBefore = await readFile(catalogPath);
+
+        const restoreRoot = join(root, 'rogue-schema-restore');
+        await expect(BacktestDatasetStore.restoreBackup(backupPath, {
+            catalogPath: join(restoreRoot, 'catalog', 'datasets.sqlite'),
+            artifactDirectory: join(restoreRoot, 'artifacts')
+        })).rejects.toThrow(/schema does not exactly match/i);
+        await expect(readFile(join(restoreRoot, 'catalog', 'datasets.sqlite'))).rejects.toThrow();
+        // The source catalog was opened read-only: byte-identical afterwards.
+        expect(await readFile(catalogPath)).toEqual(sourceBefore);
+    });
+
     it('rejects an incomplete backup bundle without publishing a catalog', async () => {
         const { store, root } = await createStore();
         const dataset = importBacktestDatasetCsv(csv, metadata);

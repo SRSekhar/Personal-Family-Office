@@ -193,13 +193,23 @@ export function summarizeCashFlowByYear(entries) {
     }).sort((a, b) => b.year.localeCompare(a.year));
 }
 
-function csvCell(value) {
-    let text = String(value);
-    // Numeric values are already validated data, so negative totals remain numeric in spreadsheet exports.
-    // trimStart neutralizes leading spaces and control whitespace before formula detection in text fields.
-    if (typeof value !== 'number' && /^[=+@-]/.test(text.trimStart())) text = "'" + text;
+/**
+ * The one shared CSV cell renderer for cash-flow exports: every cell
+ * is double-quoted with embedded quotes doubled, and text that a
+ * spreadsheet could read as a formula (leading `=`, `+`, `-`, `@` or
+ * `'` after optional leading whitespace) is prefixed with a single
+ * quote. Numeric values are already validated data, so negative
+ * totals remain numeric. Export builders must use this instead of
+ * hand-rolling quoting, which is how the annual-comparison export
+ * shipped category text unescaped.
+ */
+export function cashFlowCsvCell(value) {
+    let text = String(value ?? '');
+    if (typeof value !== 'number' && /^[=+@\-']/.test(text.trimStart())) text = "'" + text;
     return '"' + text.replaceAll('"', '""') + '"';
 }
+
+const csvCell = cashFlowCsvCell;
 
 export function sortCashFlowEntries(entries, order = 'date-newest') {
     const comparators = {

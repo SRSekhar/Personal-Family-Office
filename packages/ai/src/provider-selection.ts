@@ -9,6 +9,17 @@ import { createAiProvider } from './providers.js';
  * triple gate (explicit ownerApprovedActivation, positive monthly
  * spend limit, key transiently from a named environment variable)
  * and makes zero network calls until all gates pass.
+ *
+ * Audit slice A hardening: a selection is persisted/restored state,
+ * so it is parsed against a strict per-provider field whitelist.
+ * Unknown fields, nested objects/arrays, credential-shaped keys
+ * anywhere in the tree (including `authorization`, `envImpl` and
+ * `fetchImpl` test seams) and foreign `keyEnvVar` names are all
+ * refused fail-closed. The only key environment variables a
+ * selection may name are each hosted provider's own default, so a
+ * restored/imported selection can never point a provider at some
+ * other secret in the process environment and have it sent to the
+ * model host.
  */
 export const SELECTABLE_AI_PROVIDERS: readonly AiProviderKind[] = [
     'muse',
@@ -21,6 +32,13 @@ export const SELECTABLE_AI_PROVIDERS: readonly AiProviderKind[] = [
 ] as const;
 
 export const DEFAULT_AI_PROVIDER: AiProviderKind = 'muse';
+
+/** The only environment variable each hosted provider may read its key from. */
+export const AI_PROVIDER_KEY_ENV_VARS: Readonly<Partial<Record<AiProviderKind, string>>> = {
+    gemini: 'GEMINI_API_KEY',
+    muse: 'MODEL_API_KEY',
+    claude: 'ANTHROPIC_API_KEY',
+};
 
 export interface AiProviderSelection {
     readonly selectedProvider: AiProviderKind;
@@ -49,99 +67,170 @@ const HOSTED: ReadonlySet<AiProviderKind> = new Set([
     'bedrock',
     'openai-compatible',
 ]);
-const CREDENTIAL_KEY = /(api[-_]?key|secret|token|password|credential|auth|bearer|private[-_]?key|^key$)/i;
-const PROVIDER_CONFIG_FIELDS: Readonly<Record<AiProviderKind, readonly string[]>> = {
-    muse: ['model', 'keyEnvVar', 'ownerApprovedActivation', 'monthlySpendLimitUsd'],
+
+/**
+ * Fields a persisted selection may carry per provider. Anything else
+ * — credentials, headers, test seams (`fetchImpl`/`envImpl`), nested
+ * option bags — is refused rather than ignored, so restored state
+ * cannot smuggle behaviour past the provider constructors.
+ */
+const ALLOWED_FIELDS: Readonly<Record<AiProviderKind, readonly string[]>> = {
+    muse: ['model', 'ownerApprovedActivation', 'monthlySpendLimitUsd', 'keyEnvVar'],
     gemini: ['model', 'endpoint', 'keyEnvVar', 'ownerApprovedActivation', 'monthlySpendLimitUsd'],
     claude: ['model', 'endpoint', 'keyEnvVar', 'ownerApprovedActivation', 'monthlySpendLimitUsd'],
     local: [],
-    ollama: ['baseUrl', 'model'],
+    ollama: ['model', 'baseUrl'],
     bedrock: ['endpoint', 'region', 'modelId'],
     'openai-compatible': ['endpoint', 'model', 'apiVersion'],
 };
-const PINNED_HOSTS: Partial<Record<AiProviderKind, string>> = {
-    gemini: 'generativelanguage.googleapis.com',
-    claude: 'api.anthropic.com',
+
+/** Exact official endpoints; scheme, host, port and path are all pinned. */
+const PINNED_ENDPOINTS: Readonly<Partial<Record<AiProviderKind, string>>> = {
+    claude: 'https://api.anthropic.com',
+    gemini: 'https://generativelanguage.googleapis.com/v1beta',
 };
 
-function validateProviderConfig(kind: AiProviderKind, config: Record<string, unknown>): void {
-    const fail = (message: string): never => {
-        throw new AiError('invalid-config', message);
-    };
-    const allowed = PROVIDER_CONFIG_FIELDS[kind];
-    for (const key of Object.keys(config)) {
-        if (CREDENTIAL_KEY.test(key) && key !== 'keyEnvVar') {
-            fail(`Credential field "${key}" is refused: keys come only from a named environment variable.`);
-        }
-        if (!allowed.includes(key)) {
-            fail(`Unknown AI provider "${kind}" config field "${key}"; unknown fields are rejected rather than ignored.`);
-        }
-    }
-    for (const key of ['model', 'modelId', 'region', 'apiVersion']) {
-        const value = config[key];
-        if (value !== undefined && (typeof value !== 'string' || value.trim() === '')) {
-            fail(`AI provider "${kind}" ${key} must be a non-empty string.`);
-        }
-    }
-    if (
-        config['ownerApprovedActivation'] !== undefined &&
-        typeof config['ownerApprovedActivation'] !== 'boolean'
-    ) {
-        fail(`AI provider "${kind}" ownerApprovedActivation must be a boolean.`);
-    }
-    const limit = config['monthlySpendLimitUsd'];
-    if (
-        limit !== undefined &&
-        (typeof limit !== 'number' || !Number.isFinite(limit) || limit <= 0)
-    ) {
-        fail(`AI provider "${kind}" monthlySpendLimitUsd must be a positive number.`);
-    }
-    const keyEnvVar = config['keyEnvVar'];
-    if (
-        keyEnvVar !== undefined &&
-        (typeof keyEnvVar !== 'string' || !/^[A-Z][A-Z0-9_]*$/.test(keyEnvVar))
-    ) {
-        fail(`AI provider "${kind}" keyEnvVar must be an environment variable name, never a key value.`);
-    }
-    if (config['endpoint'] !== undefined) {
-        let url: URL;
-        try {
-            url = new URL(typeof config['endpoint'] === 'string' ? config['endpoint'] : '');
-        } catch {
-            return fail(`AI provider "${kind}" endpoint must be a valid URL.`);
-        }
-        if (url.protocol !== 'https:' || url.username || url.password) {
-            fail(`AI provider "${kind}" endpoint must be credential-free HTTPS.`);
-        }
-        const pinned = PINNED_HOSTS[kind];
-        if (pinned && url.hostname !== pinned) {
-            fail(`AI provider "${kind}" endpoint host must be ${pinned}, got '${url.hostname}'.`);
-        }
-    }
-    if (config['baseUrl'] !== undefined) {
-        let url: URL;
-        try {
-            url = new URL(typeof config['baseUrl'] === 'string' ? config['baseUrl'] : '');
-        } catch {
-            return fail('Ollama baseUrl must be a valid URL.');
-        }
-        if (
-            !['http:', 'https:'].includes(url.protocol) ||
-            url.username ||
-            url.password ||
-            !['localhost', '127.0.0.1', '::1'].includes(url.hostname)
-        ) {
-            fail('Ollama baseUrl must be a credential-free loopback URL.');
-        }
-    }
-    const model = config['model'];
-    if (kind === 'muse' && typeof model === 'string' && model.toLowerCase().includes('contributor')) {
-        fail('Muse contributor models are refused: standard content only.');
-    }
-}
+const FORBIDDEN_KEY =
+    /(api[-_]?key|apikey|secret|token|password|passwd|credential|authorization|auth|bearer|private[-_]?key|envimpl|fetchimpl|^key$)/i;
+const PROTOTYPE_KEY = /^(__proto__|constructor|prototype)$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function fail(message: string): never {
+    throw new AiError('invalid-config', message);
+}
+
+/**
+ * Recursively refuse credential-shaped or prototype-polluting keys
+ * anywhere in the selection tree, however deeply nested. The one
+ * permitted key-shaped field is `keyEnvVar`, whose value is then
+ * checked against the provider's own default name.
+ */
+function rejectForbiddenKeys(value: unknown, path: string): void {
+    if (Array.isArray(value)) {
+        value.forEach((child, index) => {
+            rejectForbiddenKeys(child, `${path}[${String(index)}]`);
+        });
+        return;
+    }
+    if (!isRecord(value)) {
+        return;
+    }
+    for (const [key, child] of Object.entries(value)) {
+        const childPath = path === '' ? key : `${path}.${key}`;
+        if (PROTOTYPE_KEY.test(key)) {
+            fail(`Forbidden AI provider selection field "${childPath}" is refused.`);
+        }
+        if (key !== 'keyEnvVar' && FORBIDDEN_KEY.test(key)) {
+            fail(
+                `Credential field "${childPath}" is refused: keys come only from the provider's own named environment variable.`,
+            );
+        }
+        rejectForbiddenKeys(child, childPath);
+    }
+}
+
+function validateHttpsUrl(value: unknown, label: string): void {
+    if (typeof value !== 'string' || value.length === 0) {
+        fail(`${label} must be a non-empty https URL string.`);
+    }
+    let url: URL;
+    try {
+        url = new URL(value);
+    } catch {
+        fail(`${label} must be a valid URL.`);
+    }
+    if (
+        url.protocol !== 'https:' ||
+        url.username !== '' ||
+        url.password !== '' ||
+        url.search !== '' ||
+        url.hash !== ''
+    ) {
+        fail(`${label} must be an https URL without credentials, query or fragment.`);
+    }
+}
+
+function validateLoopbackUrl(value: unknown, label: string): void {
+    if (typeof value !== 'string' || value.length === 0) {
+        fail(`${label} must be a non-empty loopback URL string.`);
+    }
+    let url: URL;
+    try {
+        url = new URL(value);
+    } catch {
+        fail(`${label} must be a valid URL.`);
+    }
+    if (
+        (url.protocol !== 'http:' && url.protocol !== 'https:') ||
+        (url.hostname !== 'localhost' && url.hostname !== '127.0.0.1' && url.hostname !== '::1') ||
+        url.username !== '' ||
+        url.password !== '' ||
+        url.search !== '' ||
+        url.hash !== ''
+    ) {
+        fail(`${label} must be a loopback http(s) URL without credentials, query or fragment.`);
+    }
+}
+
+function validateFieldValue(kind: AiProviderKind, key: string, value: unknown): void {
+    const label = `AI provider "${kind}" field "${key}"`;
+    switch (key) {
+        case 'model':
+            if (typeof value !== 'string' || value.trim().length === 0) {
+                fail(`${label} must be a non-empty string.`);
+            }
+            if (kind === 'muse' && value.toLowerCase().includes('contributor')) {
+                fail('Muse contributor models are refused: standard content only.');
+            }
+            return;
+        case 'modelId':
+        case 'region':
+        case 'apiVersion':
+            if (typeof value !== 'string' || value.trim().length === 0) {
+                fail(`${label} must be a non-empty string.`);
+            }
+            return;
+        case 'ownerApprovedActivation':
+            if (typeof value !== 'boolean') {
+                fail(`${label} must be a boolean.`);
+            }
+            return;
+        case 'monthlySpendLimitUsd':
+            if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+                fail(`${label} must be a finite positive number.`);
+            }
+            return;
+        case 'keyEnvVar': {
+            const allowed = AI_PROVIDER_KEY_ENV_VARS[kind];
+            if (allowed === undefined || value !== allowed) {
+                fail(
+                    `${label} must be exactly "${allowed ?? ''}"; foreign environment variables are refused.`,
+                );
+            }
+            return;
+        }
+        case 'endpoint': {
+            const pinned = PINNED_ENDPOINTS[kind];
+            if (pinned !== undefined) {
+                if (value !== pinned && value !== `${pinned}/`) {
+                    fail(
+                        `${label} must be exactly "${pinned}" (scheme, host, port and path pinned).`,
+                    );
+                }
+                return;
+            }
+            validateHttpsUrl(value, label);
+            return;
+        }
+        case 'baseUrl':
+            validateLoopbackUrl(value, label);
+            return;
+        default:
+            fail(`Unknown AI provider "${kind}" field "${key}"; selection fails closed.`);
+    }
 }
 
 export function parseAiProviderSelection(value: unknown): AiProviderSelection {
@@ -149,11 +238,12 @@ export function parseAiProviderSelection(value: unknown): AiProviderSelection {
         return { selectedProvider: DEFAULT_AI_PROVIDER, providers: {} };
     }
     if (!isRecord(value)) {
-        throw new AiError('invalid-config', 'AI provider selection must be an object.');
+        fail('AI provider selection must be an object.');
     }
+    rejectForbiddenKeys(value, '');
     for (const key of Object.keys(value)) {
         if (key !== 'selectedProvider' && key !== 'providers') {
-            throw new AiError('invalid-config', `Unknown AI provider selection field "${key}".`);
+            fail(`Unknown AI provider selection field "${key}".`);
         }
     }
     const selected = value['selectedProvider'] ?? DEFAULT_AI_PROVIDER;
@@ -161,30 +251,55 @@ export function parseAiProviderSelection(value: unknown): AiProviderSelection {
         typeof selected !== 'string' ||
         !SELECTABLE_AI_PROVIDERS.includes(selected as AiProviderKind)
     ) {
-        throw new AiError(
-            'invalid-config',
+        fail(
             `Unknown AI provider "${typeof selected === 'string' ? selected : typeof selected}"; selection fails closed.`,
         );
     }
     const providersRaw = value['providers'] ?? {};
     if (!isRecord(providersRaw)) {
-        throw new AiError('invalid-config', 'AI providers config must be an object.');
+        fail('AI providers config must be an object.');
     }
     const providers: Partial<Record<AiProviderKind, Record<string, unknown>>> = {};
     for (const [kind, config] of Object.entries(providersRaw)) {
         if (!SELECTABLE_AI_PROVIDERS.includes(kind as AiProviderKind)) {
-            throw new AiError(
-                'invalid-config',
-                `Unknown AI provider "${kind}"; selection fails closed.`,
-            );
+            fail(`Unknown AI provider "${kind}"; selection fails closed.`);
         }
         if (!isRecord(config)) {
-            throw new AiError('invalid-config', `AI provider "${kind}" config must be an object.`);
+            fail(`AI provider "${kind}" config must be an object.`);
         }
-        validateProviderConfig(kind as AiProviderKind, config);
-        providers[kind as AiProviderKind] = { ...config };
+        const allowed = ALLOWED_FIELDS[kind as AiProviderKind];
+        const clean: Record<string, unknown> = {};
+        for (const [key, fieldValue] of Object.entries(config)) {
+            if (!allowed.includes(key)) {
+                fail(`Unknown AI provider "${kind}" field "${key}"; selection fails closed.`);
+            }
+            // Whitelisted fields are all scalars; nested objects,
+            // arrays and functions (test seams) never validate.
+            validateFieldValue(kind as AiProviderKind, key, fieldValue);
+            clean[key] = fieldValue;
+        }
+        providers[kind as AiProviderKind] = clean;
     }
     return { selectedProvider: selected as AiProviderKind, providers };
+}
+
+/**
+ * Parse a selection arriving from a backup restore/import. A backup
+ * file is not owner approval: paid activation is forced off for
+ * every hosted provider, whatever the file claims, and must be
+ * re-approved explicitly in the live configuration before any call.
+ */
+export function parseAiProviderSelectionForRestore(value: unknown): AiProviderSelection {
+    const parsed = parseAiProviderSelection(value);
+    const providers: Partial<Record<AiProviderKind, Record<string, unknown>>> = {};
+    for (const [kind, config] of Object.entries(parsed.providers)) {
+        providers[kind as AiProviderKind] =
+            HOSTED.has(kind as AiProviderKind) &&
+            ALLOWED_FIELDS[kind as AiProviderKind].includes('ownerApprovedActivation')
+                ? { ...config, ownerApprovedActivation: false }
+                : { ...config };
+    }
+    return { selectedProvider: parsed.selectedProvider, providers };
 }
 
 export function serializeAiProviderSelection(selection: AiProviderSelection): string {
@@ -197,12 +312,16 @@ export function aiProviderGateStatuses(selection: AiProviderSelection): AiProvid
         const config = parsed.providers[kind] ?? {};
         const hosted = HOSTED.has(kind);
         const approved = config['ownerApprovedActivation'] === true;
+        const rawLimit = config['monthlySpendLimitUsd'];
         const limit =
-            typeof config['monthlySpendLimitUsd'] === 'number' && config['monthlySpendLimitUsd'] > 0
-                ? config['monthlySpendLimitUsd']
+            typeof rawLimit === 'number' && Number.isFinite(rawLimit) && rawLimit > 0
+                ? rawLimit
                 : null;
-        const keyEnvVar = typeof config['keyEnvVar'] === 'string' ? config['keyEnvVar'] : null;
-        const ready = hosted && approved && limit !== null;
+        const defaultKeyEnvVar = AI_PROVIDER_KEY_ENV_VARS[kind] ?? null;
+        const keyEnvVar =
+            typeof config['keyEnvVar'] === 'string' ? config['keyEnvVar'] : defaultKeyEnvVar;
+        const keyEnvVarValid = defaultKeyEnvVar !== null && keyEnvVar === defaultKeyEnvVar;
+        const ready = hosted && approved && limit !== null && keyEnvVarValid;
         return {
             kind,
             selected: kind === parsed.selectedProvider,

@@ -315,6 +315,11 @@ export class KiteConnectConnector implements AccountConnector {
             }> => {
                 const requestInit: RequestInit = {
                     method: init?.method ?? 'GET',
+                    // The Authorization header carries the access
+                    // token: never follow a redirect, which could
+                    // carry the request (or a downgrade) to an origin
+                    // other than api.kite.trade.
+                    redirect: init?.redirect ?? 'error',
                 };
                 if (init?.headers !== undefined) {
                     requestInit.headers = init.headers;
@@ -655,6 +660,7 @@ export class KiteConnectConnector implements AccountConnector {
             // the body authenticates the request.
             const response = await this.fetchImpl(KITE_CONNECT_API_ROOT + path, {
                 method: 'POST',
+                redirect: 'error',
                 headers: {
                     'X-Kite-Version': KITE_CONNECT_VERSION_HEADER,
                     ...(options.contentType === undefined
@@ -673,6 +679,7 @@ export class KiteConnectConnector implements AccountConnector {
         }
         const response = await this.fetchImpl(KITE_CONNECT_API_ROOT + path, {
             method: options.method,
+            redirect: 'error',
             headers: {
                 'X-Kite-Version': KITE_CONNECT_VERSION_HEADER,
                 Authorization: `token ${this.apiKey}:${accessToken}`,

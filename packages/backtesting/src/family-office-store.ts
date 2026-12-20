@@ -64,12 +64,13 @@ import {
     closeSync,
     existsSync,
     fsyncSync,
+    linkSync,
     mkdirSync,
     openSync,
     readFileSync,
-    renameSync,
     readdirSync,
     statSync,
+    unlinkSync,
     writeFileSync,
 } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -500,6 +501,46 @@ const TABLE_ORDER_BY: Readonly<Record<string, string>> = {
     audit_log: 'seq',
     store_meta: 'key',
 };
+
+/**
+ * Publish a staged temp file without clobbering: a hard link fails with
+ * EEXIST rather than replacing an existing destination (closing the
+ * check-then-rename race); filesystems without hard links fall back to
+ * an exclusive-create write. Returns false when the destination already
+ * existed, leaving its content untouched for the caller to verify.
+ */
+function publishFileNoClobberSync(temporary: string, destination: string, bytes: Buffer): boolean {
+    try {
+        try {
+            linkSync(temporary, destination);
+            return true;
+        } catch (error) {
+            const code = error instanceof Error && 'code' in error ? error.code : null;
+            if (code === 'EEXIST') {
+                return false;
+            }
+            if (code !== 'EXDEV' && code !== 'EPERM' && code !== 'ENOTSUP') {
+                throw error;
+            }
+        }
+        try {
+            writeFileSync(destination, bytes, { flag: 'wx', mode: 0o600 });
+            return true;
+        } catch (error) {
+            const code = error instanceof Error && 'code' in error ? error.code : null;
+            if (code === 'EEXIST') {
+                return false;
+            }
+            throw error;
+        }
+    } finally {
+        try {
+            unlinkSync(temporary);
+        } catch {
+            /* already gone */
+        }
+    }
+}
 
 function sha256Hex(text: string): string {
     return createHash('sha256').update(text, 'utf8').digest('hex');
@@ -1710,7 +1751,14 @@ export class FamilyOfficeStore {
             } finally {
                 closeSync(descriptor);
             }
-            renameSync(temporary, destination);
+            if (!publishFileNoClobberSync(temporary, destination, bytes)) {
+                const existing = readFileSync(destination);
+                if (createHash('sha256').update(existing).digest('hex') !== digest) {
+                    fail(
+                        `Restore refused: artifact '${relativePath}' already exists with different content.`,
+                    );
+                }
+            }
             if (process.platform !== 'win32') {
                 chmodSync(destination, 0o600);
             }
@@ -1955,7 +2003,9 @@ export class FamilyOfficeStore {
         } finally {
             closeSync(descriptor);
         }
-        renameSync(temporary, destination);
+        if (!publishFileNoClobberSync(temporary, destination, Buffer.from(serialized, 'utf8'))) {
+            fail('Backup destination already exists; backups are never overwritten.');
+        }
         if (process.platform !== 'win32') {
             chmodSync(destination, 0o600);
         }
@@ -2179,10 +2229,11 @@ export class FamilyOfficeStore {
     }
 
     /**
-     * Publish a content-addressed artifact (temp file + fsync +
-     * rename, 0600). Returns the relative path. Re-publishing the
-     * identical bytes is idempotent; different bytes under the same
-     * digest are refused.
+     * Publish a content-addressed artifact (temp file + fsync + hard
+     * link, 0600). The link never clobbers an existing destination, so
+     * a concurrent or pre-planted file cannot be silently replaced.
+     * Returns the relative path. Re-publishing the identical bytes is
+     * idempotent; different bytes under the same digest are refused.
      */
     #publishArtifact(canonicalJson: string, digest: string): string {
         const bytes = Buffer.from(canonicalJson, 'utf8');
@@ -2206,7 +2257,12 @@ export class FamilyOfficeStore {
         } finally {
             closeSync(descriptor);
         }
-        renameSync(temporary, destination);
+        if (!publishFileNoClobberSync(temporary, destination, bytes)) {
+            const existing = readFileSync(destination);
+            if (createHash('sha256').update(existing).digest('hex') !== digest) {
+                fail(`Artifact '${relativePath}' already exists with different content.`);
+            }
+        }
         if (process.platform !== 'win32') {
             chmodSync(destination, 0o600);
         }

@@ -6,6 +6,8 @@ import { join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import process from 'node:process';
 
+import { PINNED_LICENSE_PACKAGE_SPECS } from './Inspect-PackedLicenseArtifacts.mjs';
+
 const rootDirectory = process.cwd();
 const licenseNoticeFilename = /^(license|licence|notice|copying|copyright|patents)(?:[._ -].*)?$/i;
 
@@ -32,6 +34,20 @@ async function findRootLicenseFiles(packageDirectory) {
  * @returns {Promise<string>}
  */
 export async function generateLicenseInventory(pnpmStoreDirectory) {
+    return (await generateLicenseInventoryReport(pnpmStoreDirectory)).markdown;
+}
+
+/**
+ * Inventory plus the review-required accounting the CLI gate needs:
+ * every installed package version whose license metadata is not a common
+ * permissive license must be pinned in Inspect-PackedLicenseArtifacts.mjs
+ * (where its packed tarball is inspected), or it is reported here as
+ * unpinned and the CLI exits non-zero. A flagged package must never drift
+ * into the tree unnoticed merely because the inventory still prints.
+ * @param {string} pnpmStoreDirectory
+ * @returns {Promise<{markdown: string, reviewRequired: string[], unpinnedFlagged: string[]}>}
+ */
+export async function generateLicenseInventoryReport(pnpmStoreDirectory) {
     const snapshotEntries = await readdir(pnpmStoreDirectory, { withFileTypes: true });
     const packages = new Map();
 
@@ -164,14 +180,18 @@ export async function generateLicenseInventory(pnpmStoreDirectory) {
         'BSD-3-Clause',
         'ISC'
     ]);
-    const reviewRequiredCount = rows.filter((item) =>
+    const reviewRequired = rows.filter((item) =>
         !commonPermissiveLicenses.has(item.license) ||
         item.license === 'UNKNOWN' ||
         item.license === 'UNLICENSED' ||
         item.license.startsWith('SEE LICENSE IN')
-    ).length;
+    ).map((item) => `${item.name}@${item.version}`);
+    const reviewRequiredCount = reviewRequired.length;
+    const unpinnedFlagged = reviewRequired.filter(
+        (spec) => !PINNED_LICENSE_PACKAGE_SPECS.has(spec)
+    );
 
-    return `# Third-Party Dependency License Inventory
+    const markdown = `# Third-Party Dependency License Inventory
 
 Generated: ${new Date().toISOString()}
 
@@ -196,8 +216,8 @@ ${summaryRows.join('\n')}
 | --- | --- | --- | --- | --- |
 ${packageRows.join('\n')}
 `;
-    
 
+    return { markdown, reviewRequired, unpinnedFlagged };
 }
 
 function normalizeLicense(value) {
@@ -238,13 +258,23 @@ async function main() {
         throw new Error('The --output option requires a file path.');
     }
 
-    const markdown = await generateLicenseInventory(pnpmStoreDirectory);
+    const { markdown, unpinnedFlagged } = await generateLicenseInventoryReport(pnpmStoreDirectory);
 
     if (outputPath) {
         await writeFile(outputPath, markdown, 'utf8');
         process.stdout.write(`License inventory written to ${outputPath}\n`);
     } else {
         process.stdout.write(markdown);
+    }
+
+    if (unpinnedFlagged.length > 0) {
+        process.stderr.write(
+            'License inventory gate failed: installed package version(s) require manual '
+            + 'license review but are not pinned in Inspect-PackedLicenseArtifacts.mjs: '
+            + `${unpinnedFlagged.join(', ')}. Pin and inspect each one deliberately, `
+            + 'or remove the dependency; do not silence this by widening the permissive list.\n'
+        );
+        process.exitCode = 1;
     }
 }
 

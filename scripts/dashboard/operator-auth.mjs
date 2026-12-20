@@ -19,8 +19,12 @@
  *
  * Fail-closed rules, all pinned by tests:
  * - Disabled by default. `PFO_DASHBOARD_OPERATOR_AUTH_ENABLED` must
- *   be exactly `true` to enable the gate; any other value leaves it
- *   off and the token (if present) is ignored.
+ *   be exactly `true` to enable the gate and exactly `false` (or
+ *   unset/empty) to leave it off. Any other non-empty value is a
+ *   misconfiguration (e.g. `yes`, `1`, a typo) and refuses startup
+ *   instead of silently starting with the gate off — the operator
+ *   who set it plainly intended something, and guessing "off" would
+ *   fail open. While disabled the token (if present) is ignored.
  * - When enabled, `PFO_DASHBOARD_OPERATOR_TOKEN` must be present, at
  *   least 32 characters, and contain no whitespace. A missing, short
  *   or whitespace-containing token throws at startup instead of
@@ -69,13 +73,27 @@ export function resolveOperatorAuthConfig(value = {}) {
     return { enabled: true, token };
 }
 
-/** Read the gate configuration from the environment. Throws fail-closed. */
+/**
+ * Read the gate configuration from the environment. Throws
+ * fail-closed: enabled without a usable token, and any unrecognised
+ * non-empty enable flag, both refuse startup. The flag value itself
+ * is never echoed in the error (it is operator input, not a secret,
+ * but errors stay generic on principle).
+ */
 export function parseOperatorAuthConfig(env = process.env) {
-    const enabled =
-        String(env?.[OPERATOR_AUTH_ENV_ENABLED] ?? '')
-            .trim()
-            .toLowerCase() === 'true';
-    return resolveOperatorAuthConfig({ enabled, token: env?.[OPERATOR_AUTH_ENV_TOKEN] });
+    const raw = String(env?.[OPERATOR_AUTH_ENV_ENABLED] ?? '')
+        .trim()
+        .toLowerCase();
+    if (raw !== '' && raw !== 'true' && raw !== 'false') {
+        throw new Error(
+            `${OPERATOR_AUTH_ENV_ENABLED} must be exactly "true" or "false" (or unset); ` +
+                'refusing to start with an unrecognised value instead of silently leaving the operator gate off.',
+        );
+    }
+    return resolveOperatorAuthConfig({
+        enabled: raw === 'true',
+        token: env?.[OPERATOR_AUTH_ENV_TOKEN],
+    });
 }
 
 function sha256(value) {

@@ -30,6 +30,12 @@ export default defineConfig({
                 },
             },
             'scripts/dashboard',
+            {
+                test: {
+                    name: 'security-scripts',
+                    include: ['scripts/security/**/*.test.ts'],
+                },
+            },
             'scripts/maintenance',
             'tests/product-acceptance',
             'scripts/ops',

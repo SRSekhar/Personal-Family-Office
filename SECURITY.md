@@ -28,10 +28,16 @@ local server. Its security rests on these layers, in order:
 1. **Loopback binding.** The server binds only to `127.0.0.1`
    (or `::1`); it never listens on a network interface. A remote
    caller cannot reach it at all.
-2. **Operator gate (off by default).** When `PFO_DASHBOARD_AUTH`
-   is enabled, every `/api/v1/*` request requires a session cookie
-   issued by `POST /api/v1/auth/login` with the operator token
-   (32+ characters). The gate is opt-in and off by default,
+2. **Operator gate (off by default).** When
+   `PFO_DASHBOARD_OPERATOR_AUTH_ENABLED=true` (with
+   `PFO_DASHBOARD_OPERATOR_TOKEN`, 32+ characters, no whitespace),
+   every `/api/v1/*` request requires either that token as a bearer
+   credential or a session cookie issued by
+   `POST /api/v1/auth/login` with the same token. The flag accepts
+   exactly `true`/`false` (or unset); any other non-empty value
+   refuses startup instead of silently leaving the gate off, as
+   does enabling without a usable token. The gate is opt-in and
+   off by default,
    confirmed by owner ruling 6A (2026-12-19; loopback-only,
    D-3/D-4 not built, D-5 operator-managed — see
    `docs/architecture/IPM-08-AUTHENTICATED-DASHBOARD.md` §9B);
@@ -64,19 +70,39 @@ local server. Its security rests on these layers, in order:
    `schemaVersion` is not the current version is rejected and the
    committed snapshot is left untouched.
 
-### Deliberately not implemented: rate limiting / login lockout
+### Bounded auth-failure throttle and backup quota (not a lockout)
 
-There is no request rate limiting and no login lockout, by design.
-`docs/architecture/IPM-08-AUTHENTICATED-DASHBOARD.md` records
-"Availability (denial of service from localhost) and rate limiting"
-as out of scope (a local caller can already exhaust the machine)
-and §6A records "Brute force against a [32+ char token]... no
-lockout (and none was added)". Adding lockout would contradict
-that recorded decision. Instead, every failed login produces a
-`LOGIN_FAILURE` audit event, so credential probing is observable
-in the audit log. If the threat model changes, the owner decision
-needed is: revisit the IPM-08 threat model / D-2 session design and
-explicitly authorise lockout (and the failure mode when the
+There is no general request rate limiting and no permanent login
+lockout: `docs/architecture/IPM-08-AUTHENTICATED-DASHBOARD.md`
+records availability/rate limiting as out of scope (a local caller
+can already exhaust the machine) and §6A records that brute force
+against a 32+ character token needs no lockout. What does exist,
+to bound guessing and audit-log flooding, is a shared failure
+budget: 10 failed credential presentations per rolling 5 minutes
+across login and presented-but-invalid bearer credentials
+on gated API routes (one budget, so switching from login to the
+bearer header does not dodge it). While the budget is tripped,
+login and unauthenticated API calls answer `429` with
+`Retry-After` until the oldest failure leaves the window; an
+already-valid session keeps working, a login success resets the
+counter, and requests presenting no bearer credential (including
+an expired session cookie) are refused but not counted.
+Failed logins produce `auth.login.failure` audit events; the
+throttle trip is audited once, throttled attempts are not audited
+individually, and repeat `auth.unauthorized` / no-session
+`auth.logout` events coalesce to one audit line per minute with
+the suppressed count folded into the next line.
+
+Separately, the two backup-creating endpoints
+(`POST /api/v1/database/backup`,
+`POST /api/v1/backtesting/backup`) share a creation quota of 10
+successful backups per rolling hour; over-quota calls answer `429`
+and create nothing. The restore pre-backup is exempt (blocking a
+restore would trade data safety for disk space), and a stale
+restore is refused on its concurrency check before any pre-backup
+file is written. If the threat model changes, the owner decision
+needed is: revisit the IPM-08 threat model / D-2 session design
+and explicitly authorise lockout (and the failure mode when the
 operator is locked out of their own local dashboard).
 
 ### Kite credentials (reviewed, Mission 9, K)

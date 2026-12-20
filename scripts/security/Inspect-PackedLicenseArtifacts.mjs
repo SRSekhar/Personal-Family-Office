@@ -5,29 +5,77 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import process from 'node:process';
 
 // Pinned versions inspected by this check. Each pin MUST name a version whose
 // packed tarball integrity appears in pnpm-lock.yaml, or the CI step fails.
-// minimatch tracks the version resolved by the eslint toolchain
-// (eslint / @eslint/config-array / @typescript-eslint/typescript-estree):
-// 10.2.6 was dropped by the Dependabot dev-deps bump in PR #465, which moved
-// the lockfile to minimatch 11.0.9, so this pin follows it. If a future bump
+// minimatch tracks every version resolved in the tree (the eslint
+// toolchain resolves 11.0.9; glob@15.0.5 resolves 11.0.13): both are
+// pinned, because the inventory flags each installed version separately.
+// If a future bump
 // moves any pinned version out of the lockfile, update the pin here — the
 // check is deliberately fail-closed and does not derive versions from the
 // lockfile (a flagged package disappearing silently would weaken it).
-const packages = [
+export const PINNED_LICENSE_PACKAGES = [
     // glob tracks the version resolved by rimraf: 15.0.5 came with the
     // rimraf 6.1.5 bump (Dependabot PR #538), which also dropped lru-cache
     // and minipass from the tree, so their pins were removed with it.
     ['glob', '15.0.5'],
     ['minimatch', '11.0.9'],
+    ['minimatch', '11.0.13'],
     ['package-json-from-dist', '1.0.1'],
     ['path-scurry', '4.1.2'],
     ['rimraf', '6.1.5'],
     ['lightningcss', '1.33.0'],
     ['lightningcss-linux-x64-gnu', '1.33.0']
 ];
+
+/** The pinned set as `name@version` strings, for the inventory check. */
+export const PINNED_LICENSE_PACKAGE_SPECS = new Set(
+    PINNED_LICENSE_PACKAGES.map(([name, version]) => `${name}@${version}`)
+);
+
+/**
+ * The exact `resolution.integrity` recorded for `name@version` in a
+ * `packages:` section of pnpm-lock.yaml, or null when the lockfile has no
+ * such entry. Binding the packed tarball to its own lockfile entry (rather
+ * than searching the whole file for the integrity string) means an
+ * integrity that merely appears under a different package cannot satisfy
+ * this check. The lockfile is multi-document YAML (a pnpm environment
+ * document precedes the workspace document), so every `packages:` section
+ * is scanned; `snapshots:` entries carry no resolution and are ignored.
+ */
+export function lockfileIntegrityFor(lockfileText, name, version) {
+    const spec = `${name}@${version}`;
+    let inPackages = false;
+    let inEntry = false;
+    for (const line of lockfileText.split(/\r?\n/)) {
+        if (/^packages:\s*$/.test(line)) {
+            inPackages = true;
+            inEntry = false;
+            continue;
+        }
+        if (/^\S/.test(line)) {
+            // Any other top-level key (snapshots:, importers:, ---, ...)
+            // ends the packages section.
+            inPackages = false;
+            inEntry = false;
+            continue;
+        }
+        if (!inPackages) continue;
+        const entry = /^ {2}'?([^'\s][^']*?)'?:\s*$/.exec(line);
+        if (entry) {
+            inEntry = entry[1] === spec;
+            continue;
+        }
+        if (inEntry) {
+            const resolution = /^ {4}resolution: \{integrity: ([^,}]+)/.exec(line);
+            if (resolution) return resolution[1].trim();
+        }
+    }
+    return null;
+}
 
 const licenseNoticeFilename = /^(license|licence|notice|copying|copyright|patents)(?:[._ -].*)?$/i;
 
@@ -83,13 +131,14 @@ async function main() {
     const failures = [];
 
     try {
-        for (const [name, version] of packages) {
+        for (const [name, version] of PINNED_LICENSE_PACKAGES) {
             const spec = `${name}@${version}`;
             const packOutput = run('npm', [
                 'pack', spec, '--ignore-scripts', '--json', '--pack-destination', tempDirectory
             ], { cwd: tempDirectory });
             const metadata = packMetadata(packOutput);
-            const lockfileMatch = lockfile.includes(metadata.integrity);
+            const lockfileIntegrity = lockfileIntegrityFor(lockfile, name, version);
+            const lockfileMatch = lockfileIntegrity !== null && lockfileIntegrity === metadata.integrity;
             const tarballPath = join(tempDirectory, basename(metadata.filename));
             const files = run('tar', ['-tzf', tarballPath])
                 .split(/\r?\n/)
@@ -113,7 +162,9 @@ async function main() {
             }
 
             if (!lockfileMatch) {
-                failures.push(`${spec}: packed integrity ${metadata.integrity} was not found in pnpm-lock.yaml`);
+                failures.push(lockfileIntegrity === null
+                    ? `${spec}: no packages entry for this pin in pnpm-lock.yaml (pin is stale; update it deliberately)`
+                    : `${spec}: packed integrity ${metadata.integrity} does not match its pnpm-lock.yaml entry (${lockfileIntegrity})`);
             }
             if (licenseFiles.length === 0) {
                 failures.push(`${spec}: no root-level license/notice file found in the published tarball`);
@@ -139,7 +190,7 @@ async function main() {
         '',
         '## Scope',
         '',
-        'This report inspects the exact npm tarballs returned for the pinned package versions flagged by the installed dependency inventory. It records the published tarball integrity, whether that integrity appears in the repository lockfile, root-level license/notice filenames, byte lengths, SHA-256 fingerprints, and first-line identifiers. The tarballs are packed with lifecycle scripts disabled. This is evidence collection, not a legal compatibility determination.',
+        'This report inspects the exact npm tarballs returned for the pinned package versions flagged by the installed dependency inventory. It records the published tarball integrity, whether that integrity exactly matches the entry for that package version in the repository lockfile, root-level license/notice filenames, byte lengths, SHA-256 fingerprints, and first-line identifiers. The tarballs are packed with lifecycle scripts disabled. This is evidence collection, not a legal compatibility determination.',
         '',
         '| Package/version | Tarball integrity matches lockfile | Files in tarball | Root license/notice evidence |',
         '| --- | --- | ---: | --- |'
@@ -154,7 +205,7 @@ async function main() {
 
     lines.push('', '## Failures', '');
     lines.push(...(failures.length ? failures.map((failure) => `- ${failure}`) : ['None detected by these mechanical checks.']));
-    lines.push('', '## Limitations', '', '- Filename presence and hashes do not establish that a license is complete, applicable, compatible, or sufficient for redistribution.', '- The lockfile integrity comparison confirms that the tarball metadata fingerprint matches a value recorded in the lockfile; it does not decide the product distribution boundary.', '- Review complete license text and applicable attribution, notice, source-availability, and redistribution obligations before release.', '');
+    lines.push('', '## Limitations', '', '- Filename presence and hashes do not establish that a license is complete, applicable, compatible, or sufficient for redistribution.', '- The lockfile integrity comparison confirms that the tarball metadata fingerprint matches the value recorded for that exact package version in the lockfile; it does not decide the product distribution boundary.', '- Review complete license text and applicable attribution, notice, source-availability, and redistribution obligations before release.', '');
 
     await writeFile(outputPath, lines.join('\n'), 'utf8');
     process.stdout.write(`Inspected ${rows.length} pinned npm artifacts. Report: ${outputPath}\n`);
@@ -166,7 +217,9 @@ async function main() {
     }
 }
 
-main().catch((error) => {
-    process.stderr.write(`Packed license artifact inspection failed: ${String(error)}\n`);
-    process.exitCode = 1;
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+    main().catch((error) => {
+        process.stderr.write(`Packed license artifact inspection failed: ${String(error)}\n`);
+        process.exitCode = 1;
+    });
+}

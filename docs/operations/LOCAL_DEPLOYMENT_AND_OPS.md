@@ -120,7 +120,9 @@ The wrapper refuses to overlap with itself (lock file; exit 3),
 replaces an abandoned lock older than `--lock-stale-minutes`
 (default 180) and records that in the status file, and writes the
 status file atomically after every run — including failures — so a
-monitor can alert on "not succeeded recently". Exit code is
+monitor can alert on "not succeeded recently". The status file
+holds counts, timestamps and problem summaries only — not the full
+verification report or any household financial data. Exit code is
 non-zero when any backup fails verification, no backups are found,
 or the newest backup is stale.
 

@@ -103,6 +103,8 @@ describe('scheduled backup verification', () => {
         expect(status.summary.sqlite).toEqual({ checked: 1, passed: 1 });
         expect(status.summary.drills).toEqual({ checked: 1, passed: 1 });
         expect(status.stale).toBe(false);
+        // Counts/timestamps only: no embedded verification report.
+        expect(status.report).toBeUndefined();
         // Lock is released after the run.
         await expect(stat(statusFile + '.lock')).rejects.toMatchObject({ code: 'ENOENT' });
 
@@ -191,6 +193,57 @@ describe('scheduled backup verification', () => {
         const refused = await runCli(['--config', configPath]);
         expect(refused.code).toBe(2);
         expect(refused.stderr).toContain('Unknown config key: deleteOldBackups');
+    }, 60000);
+
+    it('check-status rejects a future finishedAt and a non-boolean ok', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'pfo-scheduled-status-'));
+        temporaryDirectories.push(directory);
+        const statusFile = join(directory, 'status.json');
+        const writeStatus = (overrides) =>
+            writeFile(
+                statusFile,
+                JSON.stringify({
+                    format: 'PFO-BACKUP-VERIFICATION-STATUS',
+                    version: 1,
+                    startedAt: new Date().toISOString(),
+                    finishedAt: new Date().toISOString(),
+                    ok: true,
+                    ...overrides,
+                }),
+                'utf8',
+            );
+        await writeStatus({ finishedAt: new Date(Date.now() + 3600000).toISOString() });
+        const future = await runCli(['--check-status', '--status-file', statusFile]);
+        expect(future.code).toBe(1);
+        expect(future.stdout).toContain('in the future');
+
+        await writeStatus({ ok: 'true' });
+        const stringOk = await runCli(['--check-status', '--status-file', statusFile]);
+        expect(stringOk.code).toBe(1);
+        expect(stringOk.stdout).toContain('FAILED');
+
+        await writeStatus({ finishedAt: 'not-a-date' });
+        const badDate = await runCli(['--check-status', '--status-file', statusFile]);
+        expect(badDate.code).toBe(1);
+        expect(badDate.stdout).toContain('no valid finishedAt');
+    }, 60000);
+
+    it('refuses config values of the wrong type instead of coercing them', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'pfo-scheduled-config-'));
+        temporaryDirectories.push(directory);
+        const statusFile = join(directory, 'status.json');
+        const configPath = join(directory, 'config.json');
+        for (const config of [
+            { statusFile, maxBackupAgeHours: '24' },
+            { statusFile, lockStaleMinutes: true },
+            { statusFile: 42 },
+            { statusFile, drill: 7 },
+            { statusFile, databasePath: { path: 'x' } },
+        ]) {
+            await writeFile(configPath, JSON.stringify(config), 'utf8');
+            const refused = await runCli(['--config', configPath]);
+            expect(refused.code).toBe(2);
+        }
     }, 60000);
 
     it('check-status fails when no status exists', async () => {

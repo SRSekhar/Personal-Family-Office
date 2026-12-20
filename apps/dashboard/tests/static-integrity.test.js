@@ -398,6 +398,9 @@ describe('annual cash-flow category comparison contract', () => {
         expect(app).toContain("['record_type', 'metric', 'category', 'selected_year', 'selected_value', 'comparison_year', 'comparison_value', 'difference']");
         expect(app).toContain("csvRows.push(['category', 'expenses', item.category");
         expect(app).toContain("'pfo-cash-flow-annual-comparison.csv'");
+        // Formula-safe: annual-comparison rows render through the
+        // shared cash-flow CSV cell, never hand-rolled quoting.
+        expect(app).toContain('csvRows.map((row) => row.map(cashFlowCsvCell).join(\',\'))');
     });
 });
 

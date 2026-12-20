@@ -318,3 +318,40 @@ describe('backup/restore acceptance (Mission 9 sequence 8)', () => {
         expect(second.asOf).toBe(first.asOf);
     });
 });
+
+describe('aiProviderSelection threading (audit fix B)', () => {
+    it('validates, stores, counts, backs up and preserve-restores the selection', async () => {
+        const { database } = await createDatabase();
+        const selection = {
+            selectedProvider: 'gemini',
+            providers: { gemini: { keyEnvVar: 'GEMINI_API_KEY', ownerApprovedActivation: false }, muse: { ownerApprovedActivation: false } },
+        };
+        const payload = richPayload({ aiProviderSelection: selection });
+        const saved = database.saveWorkspace(payload, null);
+        expect(saved.selectedAiProvider).toBe('gemini');
+        expect(database.getWorkspace().payload.aiProviderSelection).toEqual(selection);
+        expect(workspaceCollectionCounts(database.getWorkspace().payload).aiProviderSelection).toBe(1);
+        const candidate = validateRestoreCandidate(payload);
+        expect(candidate.ok).toBe(true);
+        expect(candidate.collectionCounts.aiProviderSelection).toBe(1);
+
+        const backup = await database.createOnlineBackup();
+        expect(backup.collectionCounts.aiProviderSelection).toBe(1);
+
+        // A restore whose backup predates the selection preserves it
+        // instead of wiping the operator's provider choice.
+        const older = richPayload();
+        const before = database.getWorkspace();
+        const restored = database.restoreWorkspace(
+            older, familyRecordFor(database, older), before.updatedAt);
+        expect(restored.collectionCounts.aiProviderSelection).toBe(1);
+        expect(database.getWorkspace().payload.aiProviderSelection).toEqual(selection);
+
+        // A present-but-invalid selection fails closed on save.
+        const current = database.getWorkspace();
+        expect(() => database.saveWorkspace(
+            richPayload({ aiProviderSelection: { selectedProvider: 'nope', providers: {} } }),
+            current.updatedAt)).toThrow(/AI provider/);
+        expect(database.getWorkspace().payload.aiProviderSelection).toEqual(selection);
+    });
+});

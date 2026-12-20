@@ -6,14 +6,18 @@
  * - SQLite workspace backups (`pfo-os-sqlite-*.sqlite` under
  *   `<database path>.backups`, created by "Create verified SQLite file
  *   backup"): verification opens the file read-only, runs SQLite
- *   `quick_check`, and checks schema version, currency and payload
+ *   `integrity_check`, and checks schema version, currency and payload
  *   shape. A drill copies the backup into an isolated temp directory,
  *   opens it as a live `WorkspaceDatabase` (migrations + full payload
  *   validation), and runs the integrity check there.
  * - Managed backtesting backups (`backup-<ts>-<uuid>` under the
  *   managed-backups directory): verification checks the manifest
- *   (format, supported version 1..3, timestamps) and re-computes the
- *   SHA-256 of the catalog and of every digest-listed file. A drill
+ *   (format, supported version 1..4, timestamps) and re-computes the
+ *   SHA-256 (streamed, capped at the declared length) of the catalog
+ *   and of every digest-listed file. Every entry — catalog included —
+ *   must carry a valid digest and byte length, and every listed path
+ *   must stay inside the bundle (symlinks included); an entry that
+ *   omits its digest verifies nothing and fails. A drill
  *   restores the bundle into isolated temp storage with the library's
  *   own `restoreBackup` and runs its integrity check.
  *
@@ -31,10 +35,11 @@
  */
 
 import { createHash } from 'node:crypto';
-import { copyFile, mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { copyFile, mkdtemp, readFile, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 
@@ -85,8 +90,32 @@ function parseArgs(argv) {
     return args;
 }
 
-function sha256File(path) {
-    return readFile(path).then((bytes) => createHash('sha256').update(bytes).digest('hex'));
+const DIGEST_PATTERN = /^[a-f0-9]{64}$/u;
+
+/**
+ * Stream-hash a file under a byte cap: hashing never buffers the
+ * file, and reading stops (stream destroyed) as soon as more than
+ * `capBytes` arrive, so a file that grew past its manifest-declared
+ * length cannot force unbounded I/O or memory.
+ */
+async function sha256FileCapped(path, capBytes) {
+    const hash = createHash('sha256');
+    let byteLength = 0;
+    const stream = createReadStream(path);
+    for await (const chunk of stream) {
+        byteLength += chunk.length;
+        if (byteLength > capBytes) {
+            stream.destroy();
+            throw new Error('file exceeds its manifest-declared byte length');
+        }
+        hash.update(chunk);
+    }
+    return { digest: hash.digest('hex'), byteLength };
+}
+
+function isContainedIn(directory, candidate) {
+    const rel = relative(directory, candidate);
+    return rel !== '' && rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel);
 }
 
 async function listFiles(directory, pattern) {
@@ -119,14 +148,17 @@ async function listDirectories(directory, pattern) {
 
 function checkDigestEntry(entry, label, problems) {
     if (entry === null || entry === undefined) return null;
-    if (typeof entry !== 'object') {
+    if (typeof entry !== 'object' || Array.isArray(entry)) {
         problems.push(`${label}: malformed manifest entry.`);
         return null;
     }
     // Two shapes exist in the bundle: artifact entries carry
     // `{ relativePath, digest, byteLength }`, while the findings-log
     // and import-outcome-reports entries carry
-    // `{ file, sha256, byteLength }`. Both are digest-listed the same way.
+    // `{ file, sha256, byteLength }`. Both are digest-listed the same
+    // way, and BOTH fields are mandatory: an entry without a digest
+    // or a byte length verifies nothing and must fail, not pass by
+    // omission.
     const file =
         typeof entry.file === 'string'
             ? entry.file
@@ -139,34 +171,81 @@ function checkDigestEntry(entry, label, problems) {
             : typeof entry.digest === 'string'
               ? entry.digest
               : null;
-    if (file === null) {
+    let valid = true;
+    if (file === null || file.length === 0) {
         problems.push(`${label}: malformed manifest entry (no file path).`);
-        return null;
+        valid = false;
     }
-    return { file, digest, byteLength: entry.byteLength };
+    if (digest === null || !DIGEST_PATTERN.test(digest)) {
+        problems.push(`${label}: manifest entry has no valid SHA-256 digest.`);
+        valid = false;
+    }
+    if (!Number.isSafeInteger(entry.byteLength) || entry.byteLength < 0) {
+        problems.push(`${label}: manifest entry has no valid byteLength.`);
+        valid = false;
+    }
+    return valid ? { file, digest, byteLength: entry.byteLength } : null;
 }
 
 /** Verify one digest-listed file inside a managed backup directory. */
 async function verifyDigestFile(backupDirectory, entry, label, problems) {
     const checked = checkDigestEntry(entry, label, problems);
     if (!checked) return;
-    const path = join(backupDirectory, checked.file);
-    let bytes;
+    // Path containment, lexical first: a manifest entry must never
+    // point verification (or a later restore) outside the bundle.
+    if (isAbsolute(checked.file)) {
+        problems.push(`${label}: listed file ${checked.file} is an absolute path.`);
+        return;
+    }
+    const base = resolve(backupDirectory);
+    const path = resolve(base, checked.file);
+    if (!isContainedIn(base, path)) {
+        problems.push(`${label}: listed file ${checked.file} escapes the backup directory.`);
+        return;
+    }
+    let details;
     try {
-        bytes = await readFile(path);
+        details = await stat(path);
     } catch {
         problems.push(`${label}: listed file ${checked.file} is missing.`);
         return;
     }
-    if (typeof checked.byteLength === 'number' && bytes.byteLength !== checked.byteLength) {
+    if (!details.isFile()) {
+        problems.push(`${label}: listed file ${checked.file} is not a regular file.`);
+        return;
+    }
+    // Symlink containment: the real location must also stay inside
+    // the real bundle directory.
+    try {
+        const [realBase, realPath] = await Promise.all([realpath(base), realpath(path)]);
+        if (!isContainedIn(realBase, realPath)) {
+            problems.push(`${label}: listed file ${checked.file} escapes the backup directory.`);
+            return;
+        }
+    } catch {
+        problems.push(`${label}: listed file ${checked.file} is missing.`);
+        return;
+    }
+    if (details.size !== checked.byteLength) {
         problems.push(
-            `${label}: ${checked.file} is ${bytes.byteLength} bytes, manifest says ${checked.byteLength}.`,
+            `${label}: ${checked.file} is ${details.size} bytes, manifest says ${checked.byteLength}.`,
+        );
+        return;
+    }
+    let hashed;
+    try {
+        hashed = await sha256FileCapped(path, checked.byteLength);
+    } catch {
+        problems.push(`${label}: ${checked.file} could not be hashed within its declared length.`);
+        return;
+    }
+    if (hashed.byteLength !== checked.byteLength) {
+        problems.push(
+            `${label}: ${checked.file} is ${hashed.byteLength} bytes, manifest says ${checked.byteLength}.`,
         );
     }
-    if (typeof checked.digest === 'string') {
-        const actual = createHash('sha256').update(bytes).digest('hex');
-        if (actual !== checked.digest)
-            problems.push(`${label}: ${checked.file} digest does not match the manifest.`);
+    if (hashed.digest !== checked.digest) {
+        problems.push(`${label}: ${checked.file} digest does not match the manifest.`);
     }
 }
 
@@ -181,6 +260,9 @@ async function verifyManagedBackup(backupDirectory, id) {
         manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
     } catch {
         return { id, ok: false, problems: ['Manifest is missing, unreadable or oversized.'] };
+    }
+    if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+        return { id, ok: false, problems: ['Manifest is not a JSON object.'] };
     }
     if (manifest.format !== MANAGED_BACKUP_FORMAT)
         problems.push(
@@ -200,13 +282,64 @@ async function verifyManagedBackup(backupDirectory, id) {
     if (!Array.isArray(manifest.datasetVersions))
         problems.push('Manifest has no datasetVersions list.');
     if (!Array.isArray(manifest.artifacts)) problems.push('Manifest has no artifacts list.');
-    if (typeof manifest.catalogFile === 'string' && typeof manifest.catalogSha256 === 'string') {
+    // The catalog is a digest-listed entry like every other: file,
+    // digest AND byte length are all required. Bundles written
+    // before catalogByteLength was recorded fail here by design —
+    // verification must not pass what it cannot check; restore
+    // (which tolerates the older shape) is the path for those.
+    if (manifest.catalogFile !== 'catalog.sqlite') {
+        problems.push('Manifest catalogFile is not catalog.sqlite.');
+    } else {
+        await verifyDigestFile(
+            backupDirectory,
+            {
+                file: manifest.catalogFile,
+                sha256: manifest.catalogSha256,
+                byteLength: manifest.catalogByteLength,
+            },
+            'Catalog',
+            problems,
+        );
+        // Full SQLite integrity_check of the catalog image, read-only.
+        let catalog;
         try {
-            const digest = await sha256File(join(backupDirectory, manifest.catalogFile));
-            if (digest !== manifest.catalogSha256)
-                problems.push('Catalog digest does not match the manifest.');
-        } catch {
-            problems.push(`Catalog file ${manifest.catalogFile} is missing.`);
+            catalog = new DatabaseSync(join(backupDirectory, 'catalog.sqlite'), {
+                readOnly: true,
+            });
+            const messages = catalog
+                .prepare('PRAGMA integrity_check')
+                .all()
+                .map((row) => String(row.integrity_check));
+            if (messages.length !== 1 || messages[0] !== 'ok') {
+                problems.push(`Catalog integrity_check failed: ${messages.join('; ')}`);
+            }
+        } catch (error) {
+            problems.push(
+                `Catalog could not be opened read-only: ${error instanceof Error ? error.message : String(error)}`,
+            );
+        } finally {
+            try {
+                catalog?.close();
+            } catch {
+                /* already closed */
+            }
+        }
+    }
+    // Entries introduced by later format versions must be present
+    // (null when nothing was stored), not silently absent.
+    const requiredEntries = [
+        [2, 'findingsLog'],
+        [3, 'importOutcomeReports'],
+        [4, 'accountConnections'],
+        [4, 'accountSyncHistory'],
+    ];
+    for (const [sinceVersion, key] of requiredEntries) {
+        if (
+            Number.isInteger(manifest.formatVersion) &&
+            manifest.formatVersion >= sinceVersion &&
+            !(key in manifest)
+        ) {
+            problems.push(`Manifest format v${manifest.formatVersion} has no ${key} entry.`);
         }
     }
     if (Array.isArray(manifest.artifacts)) {
@@ -319,11 +452,11 @@ async function verifySqliteBackup(filePath, filename) {
     try {
         database = new DatabaseSync(filePath, { readOnly: true });
         const messages = database
-            .prepare('PRAGMA quick_check')
+            .prepare('PRAGMA integrity_check')
             .all()
-            .map((row) => String(row.quick_check));
+            .map((row) => String(row.integrity_check));
         if (messages.length !== 1 || messages[0] !== 'ok')
-            problems.push(`SQLite quick_check failed: ${messages.join('; ')}`);
+            problems.push(`SQLite integrity_check failed: ${messages.join('; ')}`);
         const row = database
             .prepare(
                 'SELECT schema_version, currency, payload_json, updated_at FROM workspace_snapshot WHERE singleton = 1',
@@ -488,7 +621,18 @@ async function main(argv) {
         failed = true;
     }
     for (const filename of sqliteFiles) {
-        const result = await verifySqliteBackup(join(backupsDir, filename), filename);
+        let result;
+        try {
+            result = await verifySqliteBackup(join(backupsDir, filename), filename);
+        } catch (error) {
+            result = {
+                filename,
+                ok: false,
+                problems: [
+                    `Verification failed: ${error instanceof Error ? error.message : String(error)}`,
+                ],
+            };
+        }
         report.sqlite.push(result);
         if (!result.ok) failed = true;
     }
@@ -502,11 +646,24 @@ async function main(argv) {
             });
             failed = true;
         } else {
-            const result = await drillSqliteBackup(
-                join(backupsDir, target),
-                target,
-                WorkspaceDatabase,
-            );
+            // A drill that throws is a failed drill in the report
+            // (JSON included), never a crashed process with no report.
+            let result;
+            try {
+                result = await drillSqliteBackup(
+                    join(backupsDir, target),
+                    target,
+                    WorkspaceDatabase,
+                );
+            } catch (error) {
+                result = {
+                    filename: target,
+                    ok: false,
+                    problems: [
+                        `Restore drill failed: ${error instanceof Error ? error.message : String(error)}`,
+                    ],
+                };
+            }
             report.drills.push({ kind: 'sqlite', ...result });
             if (!result.ok) failed = true;
         }
@@ -524,7 +681,18 @@ async function main(argv) {
         }
         const verified = new Map();
         for (const id of ids) {
-            const result = await verifyManagedBackup(join(managedDir, id), id);
+            let result;
+            try {
+                result = await verifyManagedBackup(join(managedDir, id), id);
+            } catch (error) {
+                result = {
+                    id,
+                    ok: false,
+                    problems: [
+                        `Verification failed: ${error instanceof Error ? error.message : String(error)}`,
+                    ],
+                };
+            }
             verified.set(id, result);
             report.managed.push(result);
             if (!result.ok) failed = true;

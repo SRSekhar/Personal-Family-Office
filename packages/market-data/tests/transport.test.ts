@@ -33,7 +33,7 @@ describe('fetch transport', () => {
         expect(result).toEqual({ status: 200, body: 'a,b\n1,2' });
         expect(fetchImpl).toHaveBeenCalledWith(
             'https://example.test/file.csv',
-            expect.objectContaining({ method: 'GET' }),
+            expect.objectContaining({ method: 'GET', redirect: 'error' }),
         );
     });
 
@@ -71,6 +71,59 @@ describe('fetch transport', () => {
         controller.abort();
         await expect(pending).rejects.toBeInstanceOf(MarketDataProviderError);
         await expect(pending).rejects.toMatchObject({ code: 'cancelled' });
+    });
+
+    it('streams the body under a byte cap and cancels past it', async () => {
+        let cancelled = false;
+        const stream = new ReadableStream<Uint8Array>({
+            pull(controller): void {
+                controller.enqueue(new TextEncoder().encode('x'.repeat(64)));
+            },
+            cancel(): void {
+                cancelled = true;
+            },
+        });
+        const fetchImpl = vi
+            .fn()
+            .mockResolvedValue(
+                new Response(stream, { status: 200, headers: { 'content-type': 'text/csv' } }),
+            );
+        const transport = createFetchTransport(fetchImpl, 16);
+        await expect(
+            transport.fetchText('https://example.test/file.csv', AbortSignal.timeout(1000)),
+        ).rejects.toMatchObject({ code: 'unknown' });
+        expect(cancelled).toBe(true);
+    });
+
+    it('refuses a declared Content-Length over the cap before reading', async () => {
+        const fetchImpl = vi
+            .fn()
+            .mockResolvedValue(
+                new Response('a,b', { status: 200, headers: { 'content-length': '999999999' } }),
+            );
+        const transport = createFetchTransport(fetchImpl, 16);
+        await expect(
+            transport.fetchText('https://example.test/file.csv', AbortSignal.timeout(1000)),
+        ).rejects.toMatchObject({ code: 'unknown' });
+    });
+
+    it('decodes multi-byte text split across streamed chunks', async () => {
+        const bytes = new TextEncoder().encode('symbol,₹\nINFY,10');
+        const stream = new ReadableStream<Uint8Array>({
+            start(controller): void {
+                // Split inside the 3-byte rupee sign.
+                controller.enqueue(bytes.slice(0, 8));
+                controller.enqueue(bytes.slice(8));
+                controller.close();
+            },
+        });
+        const fetchImpl = vi.fn().mockResolvedValue(new Response(stream, { status: 200 }));
+        const transport = createFetchTransport(fetchImpl);
+        const result = await transport.fetchText(
+            'https://example.test/file.csv',
+            AbortSignal.timeout(1000),
+        );
+        expect(result.body).toBe('symbol,₹\nINFY,10');
     });
 
     it('requires a fetch implementation', () => {

@@ -28,8 +28,12 @@ import type { AiPricing } from './contracts.js';
  *    model host.
  * 2. Enforce the enablement gate for the purpose and each provider
  *    kind in turn. AI stays off unless the operator enabled it.
- * 3. Try providers in chain order. Each attempt is bounded by the
- *    configured timeout and retried on transient failures only.
+ * 3. Try providers in chain order under one overall deadline.
+ *    Each attempt gets its own AbortController linked to the caller
+ *    signal and that deadline, so a timed-out paid attempt is
+ *    cancelled instead of running on beside its retry. Hosted
+ *    providers additionally pass a pre-call spend check (below).
+ *    Retries happen on transient failures only, within the deadline.
  * 4. On success, record usage (with cost only when pricing is
  *    registered for the model) and a redacted log entry, and report
  *    which provider answered and whether a fallback was used.
@@ -39,33 +43,44 @@ import type { AiPricing } from './contracts.js';
  *    explicitly in the chain — in which case the response says so.
  */
 
-const PAN_PATTERN = /\b[A-Z]{5}[0-9]{4}[A-Z]\b/;
-const CREDENTIAL_PATTERN = /(api[_-]?key|password|passwd|secret)\s*[:=]\s*\S+/i;
+// PAN-shaped identifiers in any case: a lowercase PAN is still a PAN.
+const PAN_PATTERN = /\b[A-Za-z]{5}[0-9]{4}[A-Za-z]\b/;
+// Credential assignments, including JSON form: {"api_key": "..."}.
+const CREDENTIAL_PATTERN =
+    /["']?(api[_-]?key|apikey|password|passwd|secret|token|authorization)["']?\s*[:=]\s*["']?[^\s"',}]{4,}/i;
 const BEARER_PATTERN = /Bearer\s+[A-Za-z0-9._\-+/=]{8,}/;
-const SK_KEY_PATTERN = /\bsk-[A-Za-z0-9]{8,}\b/;
+const SK_KEY_PATTERN = /\bsk-[A-Za-z0-9][A-Za-z0-9_-]{7,}\b/;
+const ANTHROPIC_KEY_PATTERN = /\bsk-ant-[A-Za-z0-9_-]{8,}/;
+const GOOGLE_KEY_PATTERN = /\bAIza[A-Za-z0-9_-]{8,}/;
+const GITHUB_TOKEN_PATTERN = /\b(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/;
+const AWS_KEY_PATTERN = /\bAKIA[0-9A-Z]{16}\b/;
+const PRIVATE_KEY_PATTERN = /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/;
+
+const SENSITIVE_PATTERNS: ReadonlyArray<{ name: string; pattern: RegExp }> = [
+    { name: 'pan-shaped-identifier', pattern: PAN_PATTERN },
+    { name: 'credential-assignment', pattern: CREDENTIAL_PATTERN },
+    { name: 'bearer-token', pattern: BEARER_PATTERN },
+    { name: 'anthropic-api-key', pattern: ANTHROPIC_KEY_PATTERN },
+    { name: 'google-api-key', pattern: GOOGLE_KEY_PATTERN },
+    { name: 'github-token', pattern: GITHUB_TOKEN_PATTERN },
+    { name: 'aws-access-key', pattern: AWS_KEY_PATTERN },
+    { name: 'private-key', pattern: PRIVATE_KEY_PATTERN },
+    { name: 'api-key', pattern: SK_KEY_PATTERN },
+];
 
 /**
  * Scan a prompt for content that must never reach a model host.
  * Returns the matched pattern names; an empty list means clean.
- * Household identifiers (PAN-shaped strings) and credential-shaped
- * text are refused outright — they are not redacted and forwarded,
- * because redaction after the fact cannot un-send them.
+ * Household identifiers (PAN-shaped strings, any case) and
+ * credential-shaped text — Anthropic `sk-ant-`, Google `AIza`,
+ * GitHub `ghp_`, AWS `AKIA`, private-key blocks and JSON
+ * `"api_key": ...` assignments included — are refused outright,
+ * not redacted and forwarded, because redaction after the fact
+ * cannot un-send them. Callers must scan the system prompt too;
+ * `complete()` does.
  */
 export function scanPromptForSensitiveContent(prompt: string): readonly string[] {
-    const found: string[] = [];
-    if (PAN_PATTERN.test(prompt)) {
-        found.push('pan-shaped-identifier');
-    }
-    if (CREDENTIAL_PATTERN.test(prompt)) {
-        found.push('credential-assignment');
-    }
-    if (BEARER_PATTERN.test(prompt)) {
-        found.push('bearer-token');
-    }
-    if (SK_KEY_PATTERN.test(prompt)) {
-        found.push('api-key');
-    }
-    return found;
+    return SENSITIVE_PATTERNS.filter(({ pattern }) => pattern.test(prompt)).map(({ name }) => name);
 }
 
 export interface AiClientOptions {
@@ -113,6 +128,15 @@ function validateClientConfig(config: AiClientConfig): void {
             'AI client timeoutMs must be a positive finite number when supplied.',
         );
     }
+    if (
+        config.monthlySpendLimitUsd !== undefined &&
+        (!Number.isFinite(config.monthlySpendLimitUsd) || config.monthlySpendLimitUsd <= 0)
+    ) {
+        throw new AiError(
+            'invalid-config',
+            'AI client monthlySpendLimitUsd must be a finite positive number when supplied.',
+        );
+    }
     if (config.retry !== undefined) {
         if (!Number.isInteger(config.retry.maxAttempts) || config.retry.maxAttempts < 1) {
             throw new AiError(
@@ -126,6 +150,99 @@ function validateClientConfig(config: AiClientConfig): void {
                 'AI client retry delays must satisfy 0 <= baseDelayMs <= maxDelayMs.',
             );
         }
+    }
+}
+
+const HOSTED_PROVIDER_KINDS: ReadonlySet<string> = new Set([
+    'gemini',
+    'muse',
+    'claude',
+    'bedrock',
+    'openai-compatible',
+]);
+
+/**
+ * Pre-call spend enforcement for hosted (paid) providers, using the
+ * recorded usage ledger and caller-supplied pricing:
+ *
+ * - No finite positive monthly limit (provider's own, else the
+ *   client's) or no USD pricing for the model: refuse. Unknown
+ *   pricing is never estimated, so an unpriced hosted call cannot
+ *   be shown to be inside any limit.
+ * - Recorded spend for this provider kind in the current UTC
+ *   calendar month is summed from the ledger. A same-month record
+ *   with unknown cost, or in a non-USD currency, also refuses:
+ *   cumulative spend cannot be proven under the limit.
+ * - Recorded spend at/over the limit refuses. When the request
+ *   caps output (`maxTokens`), the priced worst-case output cost
+ *   must also fit under the limit.
+ *
+ * Residual (documented, not hidden): input-token cost of the
+ * in-flight call and any charge a provider levies for an aborted
+ * or failed attempt are not in the ledger, so one call can still
+ * carry cumulative spend past the limit. The provider-side billing
+ * cap remains the hard ceiling; this check stops repeat calls once
+ * recorded spend reaches the limit.
+ */
+function assertHostedSpendWithinLimit(args: {
+    provider: AiProvider;
+    clientLimitUsd: number | undefined;
+    pricing: AiPricing | undefined;
+    usageLedger: AiUsageLedger;
+    maxTokens: number | undefined;
+    now: Date;
+}): void {
+    const { provider } = args;
+    if (!HOSTED_PROVIDER_KINDS.has(provider.kind)) {
+        return;
+    }
+    const refuse = (message: string): never => {
+        throw new AiError('spend-limit-exceeded', message, provider.kind);
+    };
+    const limitUsd = provider.monthlySpendLimitUsd ?? args.clientLimitUsd;
+    if (typeof limitUsd !== 'number' || !Number.isFinite(limitUsd) || limitUsd <= 0) {
+        refuse(
+            `Hosted provider '${provider.kind}' has no finite positive monthly spend limit; refusing the call before any charge.`,
+        );
+    }
+    const pricing = args.pricing;
+    if (pricing === undefined) {
+        refuse(
+            `No pricing is registered for hosted model '${provider.modelId}'; refusing the call rather than estimating its cost.`,
+        );
+    }
+    if ((pricing as AiPricing).currency !== 'USD') {
+        refuse(
+            `Pricing for hosted model '${provider.modelId}' is in ${(pricing as AiPricing).currency}, not USD; refusing rather than converting at an invented rate.`,
+        );
+    }
+    const month = args.now.toISOString().slice(0, 7);
+    let recordedMinor = 0;
+    for (const record of args.usageLedger.records()) {
+        if (record.providerKind !== provider.kind || record.at.slice(0, 7) !== month) {
+            continue;
+        }
+        if (!record.costKnown || record.costAmountMinor === undefined) {
+            refuse(
+                `Recorded ${provider.kind} usage this month includes a call with unknown cost; cumulative spend cannot be proven under the limit, so the call is refused.`,
+            );
+        }
+        if (record.costCurrency !== 'USD') {
+            refuse(
+                `Recorded ${provider.kind} usage this month is in ${String(record.costCurrency)}, not USD; cumulative spend cannot be proven under the limit, so the call is refused.`,
+            );
+        }
+        recordedMinor += record.costAmountMinor as number;
+    }
+    const limitMinor = Math.round((limitUsd as number) * 100);
+    const projectedOutputMinor =
+        args.maxTokens !== undefined
+            ? (computeCost(0, args.maxTokens, pricing).amountMinor ?? 0)
+            : 0;
+    if (recordedMinor + projectedOutputMinor >= limitMinor) {
+        refuse(
+            `Recorded ${provider.kind} spend this month (USD ${(recordedMinor / 100).toFixed(2)}) is at or over the monthly limit of USD ${(limitUsd as number).toFixed(2)}; refusing the call before any further charge.`,
+        );
     }
 }
 
@@ -145,6 +262,9 @@ export function createAiClient(config: AiClientConfig, options: AiClientOptions 
             providers: [...config.providers],
             enablement,
             timeoutMs,
+            ...(config.monthlySpendLimitUsd !== undefined
+                ? { monthlySpendLimitUsd: config.monthlySpendLimitUsd }
+                : {}),
             retry: { ...retry },
         },
         describe(): string {
@@ -177,7 +297,22 @@ export function createAiClient(config: AiClientConfig, options: AiClientOptions 
                     'AI completion prompt must be a non-empty string.',
                 );
             }
-            const sensitive = scanPromptForSensitiveContent(request.prompt);
+            if (request.systemPrompt !== undefined && typeof request.systemPrompt !== 'string') {
+                throw new AiError(
+                    'invalid-config',
+                    'AI completion systemPrompt must be a string when supplied.',
+                );
+            }
+            // The system prompt reaches the model host exactly like
+            // the prompt, so it is scanned with the same patterns.
+            const sensitive = [
+                ...new Set([
+                    ...scanPromptForSensitiveContent(request.prompt),
+                    ...(request.systemPrompt !== undefined
+                        ? scanPromptForSensitiveContent(request.systemPrompt)
+                        : []),
+                ]),
+            ];
             if (sensitive.length > 0) {
                 throw new AiError(
                     'prompt-rejected',
@@ -201,103 +336,165 @@ export function createAiClient(config: AiClientConfig, options: AiClientOptions 
                 );
             }
 
+            // One overall deadline for the whole completion. The
+            // deadline controller is linked to the caller signal;
+            // every attempt gets its own controller linked to it, so
+            // timeout/abort cancels the in-flight provider call
+            // (including its fetch) instead of leaving a paid attempt
+            // running beside a retry or fallback.
+            const deadlineController = new AbortController();
+            const onCallerAbort = (): void => {
+                deadlineController.abort();
+            };
+            if (callOptions.signal?.aborted) {
+                deadlineController.abort();
+            } else {
+                callOptions.signal?.addEventListener('abort', onCallerAbort, { once: true });
+            }
+            const deadlineTimer = setTimeout(() => {
+                deadlineController.abort();
+            }, timeoutMs);
+            const deadlineAt = startedAt + timeoutMs;
             let lastError: AiError | undefined;
             let attempts = 0;
-            for (const [index, provider] of config.providers.entries()) {
-                if (callOptions.signal?.aborted) {
-                    throw new AiError('provider-timeout', 'Completion was aborted.');
-                }
-                if (!enablement.allowedProviders.includes(provider.kind)) {
-                    lastError = new AiError(
-                        'ai-disabled',
-                        `AI provider kind '${provider.kind}' is not in the operator's allowed list.`,
-                        provider.kind,
-                    );
-                    continue;
-                }
-                try {
-                    const { result: response, attempts: providerAttempts } = await retryWithBackoff(
-                        () =>
-                            withTimeout(
-                                provider.complete(
-                                    request,
-                                    callOptions.signal ?? new AbortController().signal,
-                                ),
-                                timeoutMs,
-                            ),
-                        {
-                            maxAttempts: retry.maxAttempts,
-                            baseDelayMs: retry.baseDelayMs,
-                            maxDelayMs: retry.maxDelayMs,
-                            ...(callOptions.signal !== undefined
-                                ? { signal: callOptions.signal }
+            try {
+                for (const [index, provider] of config.providers.entries()) {
+                    if (deadlineController.signal.aborted) {
+                        throw new AiError('provider-timeout', 'Completion was aborted.');
+                    }
+                    if (!enablement.allowedProviders.includes(provider.kind)) {
+                        lastError = new AiError(
+                            'ai-disabled',
+                            `AI provider kind '${provider.kind}' is not in the operator's allowed list.`,
+                            provider.kind,
+                        );
+                        continue;
+                    }
+                    try {
+                        assertHostedSpendWithinLimit({
+                            provider,
+                            clientLimitUsd: config.monthlySpendLimitUsd,
+                            pricing: resolvePricing(provider.modelId),
+                            usageLedger,
+                            maxTokens: request.maxTokens,
+                            now: new Date(),
+                        });
+                        const { result: response, attempts: providerAttempts } =
+                            await retryWithBackoff(
+                                async () => {
+                                    const remainingMs = deadlineAt - Date.now();
+                                    if (remainingMs <= 0 || deadlineController.signal.aborted) {
+                                        throw new AiError(
+                                            'provider-timeout',
+                                            'Completion deadline exceeded before the attempt started.',
+                                            provider.kind,
+                                        );
+                                    }
+                                    const attemptController = new AbortController();
+                                    const onDeadlineAbort = (): void => {
+                                        attemptController.abort();
+                                    };
+                                    deadlineController.signal.addEventListener(
+                                        'abort',
+                                        onDeadlineAbort,
+                                        { once: true },
+                                    );
+                                    try {
+                                        return await withTimeout(
+                                            provider.complete(request, attemptController.signal),
+                                            remainingMs,
+                                            attemptController.signal,
+                                        );
+                                    } finally {
+                                        deadlineController.signal.removeEventListener(
+                                            'abort',
+                                            onDeadlineAbort,
+                                        );
+                                        // Cancel anything the provider left
+                                        // running past this attempt.
+                                        attemptController.abort();
+                                    }
+                                },
+                                {
+                                    maxAttempts: retry.maxAttempts,
+                                    baseDelayMs: retry.baseDelayMs,
+                                    maxDelayMs: retry.maxDelayMs,
+                                    signal: deadlineController.signal,
+                                    ...(options.sleep !== undefined
+                                        ? { sleep: options.sleep }
+                                        : {}),
+                                },
+                            );
+                        attempts += providerAttempts;
+                        const pricing = resolvePricing(provider.modelId);
+                        const cost = computeCost(
+                            response.usage.promptTokens,
+                            response.usage.completionTokens,
+                            pricing,
+                        );
+                        usageLedger.record({
+                            at: new Date().toISOString(),
+                            providerKind: provider.kind,
+                            modelId: provider.modelId,
+                            purpose,
+                            promptTokens: response.usage.promptTokens,
+                            completionTokens: response.usage.completionTokens,
+                            costKnown: cost.known,
+                            ...(cost.known
+                                ? { costAmountMinor: cost.amountMinor, costCurrency: cost.currency }
                                 : {}),
-                            ...(options.sleep !== undefined ? { sleep: options.sleep } : {}),
-                        },
-                    );
-                    attempts += providerAttempts;
-                    const pricing = resolvePricing(provider.modelId);
-                    const cost = computeCost(
-                        response.usage.promptTokens,
-                        response.usage.completionTokens,
-                        pricing,
-                    );
-                    usageLedger.record({
-                        at: new Date().toISOString(),
-                        providerKind: provider.kind,
-                        modelId: provider.modelId,
-                        purpose,
-                        promptTokens: response.usage.promptTokens,
-                        completionTokens: response.usage.completionTokens,
-                        costKnown: cost.known,
-                        ...(cost.known
-                            ? { costAmountMinor: cost.amountMinor, costCurrency: cost.currency }
-                            : {}),
-                        requestDigest: createHash('sha256')
-                            .update(request.prompt, 'utf8')
-                            .digest('hex'),
-                    });
-                    logger.append({
-                        at: new Date().toISOString(),
-                        providerKind: provider.kind,
-                        modelId: provider.modelId,
-                        purpose,
-                        prompt: request.prompt,
-                        responseText: response.text,
-                        promptTokens: response.usage.promptTokens,
-                        completionTokens: response.usage.completionTokens,
-                        latencyMs: Date.now() - startedAt,
-                        outcome: index === 0 ? 'success' : 'fallback',
-                    });
-                    return {
-                        response,
-                        providerKind: provider.kind,
-                        fallbackUsed: index > 0,
-                        attempts,
-                    };
-                } catch (error) {
-                    attempts += 1;
-                    lastError =
-                        error instanceof AiError
-                            ? error
-                            : new AiError(
-                                  'provider-error',
-                                  error instanceof Error ? error.message : 'Provider failed.',
-                                  provider.kind,
-                              );
-                    logger.append({
-                        at: new Date().toISOString(),
-                        providerKind: provider.kind,
-                        modelId: provider.modelId,
-                        purpose,
-                        prompt: request.prompt,
-                        latencyMs: Date.now() - startedAt,
-                        outcome: 'failed',
-                        errorCode: lastError.code,
-                    });
+                            requestDigest: createHash('sha256')
+                                .update(
+                                    `${request.systemPrompt ?? ''}\u0000${request.prompt}`,
+                                    'utf8',
+                                )
+                                .digest('hex'),
+                        });
+                        logger.append({
+                            at: new Date().toISOString(),
+                            providerKind: provider.kind,
+                            modelId: provider.modelId,
+                            purpose,
+                            prompt: request.prompt,
+                            responseText: response.text,
+                            promptTokens: response.usage.promptTokens,
+                            completionTokens: response.usage.completionTokens,
+                            latencyMs: Date.now() - startedAt,
+                            outcome: index === 0 ? 'success' : 'fallback',
+                        });
+                        return {
+                            response,
+                            providerKind: provider.kind,
+                            fallbackUsed: index > 0,
+                            attempts,
+                        };
+                    } catch (error) {
+                        attempts += 1;
+                        lastError =
+                            error instanceof AiError
+                                ? error
+                                : new AiError(
+                                      'provider-error',
+                                      error instanceof Error ? error.message : 'Provider failed.',
+                                      provider.kind,
+                                  );
+                        logger.append({
+                            at: new Date().toISOString(),
+                            providerKind: provider.kind,
+                            modelId: provider.modelId,
+                            purpose,
+                            prompt: request.prompt,
+                            latencyMs: Date.now() - startedAt,
+                            outcome: 'failed',
+                            errorCode: lastError.code,
+                        });
+                    }
                 }
+                throw lastError ?? new AiError('provider-unavailable', 'No AI provider answered.');
+            } finally {
+                clearTimeout(deadlineTimer);
+                callOptions.signal?.removeEventListener('abort', onCallerAbort);
             }
-            throw lastError ?? new AiError('provider-unavailable', 'No AI provider answered.');
         },
         async checkHealth(signal?: AbortSignal): Promise<readonly AiHealthStatus[]> {
             // One provider's throwing health check must not fail the

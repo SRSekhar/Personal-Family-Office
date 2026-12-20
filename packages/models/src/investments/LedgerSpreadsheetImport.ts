@@ -59,7 +59,12 @@ export type { StatementFieldMapping } from './InvestmentStatementImport.js';
  *   and the operator names the sheet they mean.
  *
  * Limits mirror the CSV importer: 10 MiB workbook, 100,000 data rows,
- * 256 columns, 32 sheets. Anything larger is refused, never truncated.
+ * 256 columns, 32 sheets, 2.5M total grid cells. A ZIP central-
+ * directory pre-scan additionally caps archive entries (512) and
+ * declared uncompressed sizes (64 MiB per entry, 128 MiB total)
+ * before the parser inflates anything, so a zip-bomb workbook is
+ * refused from its headers. Anything larger is refused, never
+ * truncated.
  */
 
 export const LEDGER_SPREADSHEET_MAX_BYTES = INVESTMENT_LEDGER_IMPORT_MAX_BYTES;
@@ -69,6 +74,29 @@ export const LEDGER_SPREADSHEET_MAX_ROWS = 100_000;
 export const LEDGER_SPREADSHEET_MAX_COLUMNS = 256;
 
 export const LEDGER_SPREADSHEET_MAX_SHEETS = 32;
+
+/**
+ * Archive-level caps enforced by a ZIP central-directory pre-scan
+ * BEFORE the spreadsheet parser inflates anything: a 10 MiB workbook
+ * can otherwise declare gigabytes of uncompressed XML (a zip bomb)
+ * and exhaust memory inside the parser, where no limit of ours runs.
+ * The caps are generous for a statement workbook (a handful of XML
+ * parts) and fail closed: anything larger is refused, never read.
+ */
+export const LEDGER_SPREADSHEET_MAX_ZIP_ENTRIES = 512;
+
+export const LEDGER_SPREADSHEET_MAX_ZIP_ENTRY_UNCOMPRESSED_BYTES = 64 * 1024 * 1024;
+
+export const LEDGER_SPREADSHEET_MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES = 128 * 1024 * 1024;
+
+/**
+ * Total grid cells (rows x columns of the declared sheet range),
+ * checked before the grid is materialised. The row and column caps
+ * alone allow 100,001 x 256 = 25.6M cells from a sparse sheet whose
+ * range spans far-apart cells; the grid loop would allocate a string
+ * per cell. 2.5M cells still admits 100,000 rows x 25 columns.
+ */
+export const LEDGER_SPREADSHEET_MAX_CELLS = 2_500_000;
 
 export interface LedgerSpreadsheetGrid {
     readonly sheetName: string;
@@ -116,6 +144,10 @@ export function readSpreadsheetGrid(
             'Spreadsheet import is not a readable .xlsx workbook: input is not a ZIP archive.',
         );
     }
+    // Bound the archive before the parser inflates it: entry count,
+    // per-entry and total declared uncompressed sizes, and structural
+    // sanity (no ZIP64, no encryption, no overlapping entry data).
+    prescanZipCentralDirectory(data);
     let workbook: SpreadsheetWorkbook;
     try {
         workbook = readWorkbook(data, { type: 'buffer', cellDates: true });
@@ -161,6 +193,31 @@ export function readSpreadsheetGrid(
             `Spreadsheet sheet "${sheetName}" has ${String(rowCount - 1)} data rows; at most ${String(LEDGER_SPREADSHEET_MAX_ROWS)} are supported.`,
         );
     }
+    if (
+        range.s.r < 0 ||
+        range.s.c < 0 ||
+        rowCount < 1 ||
+        columnCount < 1 ||
+        rowCount * columnCount > LEDGER_SPREADSHEET_MAX_CELLS
+    ) {
+        throw new RangeError(
+            `Spreadsheet sheet "${sheetName}" spans ${String(rowCount)} rows x ${String(columnCount)} columns; at most ${String(LEDGER_SPREADSHEET_MAX_CELLS)} total cells are supported.`,
+        );
+    }
+    // The parsed worksheet object itself must not carry more cells
+    // than the grid cap, however sparse or dense its range claims to
+    // be; count before materialising the grid.
+    let storedCells = 0;
+    for (const key of Object.keys(worksheet)) {
+        if (!key.startsWith('!')) {
+            storedCells += 1;
+            if (storedCells > LEDGER_SPREADSHEET_MAX_CELLS) {
+                throw new RangeError(
+                    `Spreadsheet sheet "${sheetName}" stores more than ${String(LEDGER_SPREADSHEET_MAX_CELLS)} cells; at most ${String(LEDGER_SPREADSHEET_MAX_CELLS)} total cells are supported.`,
+                );
+            }
+        }
+    }
     const grid: string[][] = [];
     for (let r = range.s.r; r <= range.e.r; r += 1) {
         const row: string[] = [];
@@ -204,6 +261,148 @@ export function previewSpreadsheetStatementImport(
         ...(options.sheetName === undefined ? {} : { sheetName: options.sheetName }),
     });
     return previewStatementImport(spreadsheetGridToCsvText(grid), mapping, options);
+}
+
+/**
+ * ZIP central-directory pre-scan. Reads only the end-of-central-
+ * directory record and the central directory (never entry data) and
+ * refuses archives whose declared shape could exhaust memory when
+ * inflated: too many entries, an entry or total uncompressed size
+ * over the caps, ZIP64 sentinel values (a <=10 MiB statement
+ * workbook never needs ZIP64, and the sentinels would hide the real
+ * sizes from this scan), encrypted or non-deflate entries, duplicate
+ * part names, local headers or entry data outside the archive, and
+ * overlapping entry data extents (the classic overlapping-entry zip
+ * bomb). Declared sizes are what the parser will allocate against;
+ * a lying header is then caught by the parser's own CRC/size checks
+ * or fails to parse — it cannot inflate past the declared bound
+ * without the parser erroring.
+ */
+function prescanZipCentralDirectory(data: Uint8Array): void {
+    const fail = (detail: string): RangeError =>
+        new RangeError(`Spreadsheet import is not a readable .xlsx workbook: ${detail}`);
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    const length = data.byteLength;
+    // Locate the end-of-central-directory record: the last 22 bytes
+    // plus an optional comment of up to 64 KiB.
+    let eocd = -1;
+    const scanFloor = Math.max(0, length - 22 - 0xffff);
+    for (let at = length - 22; at >= scanFloor; at -= 1) {
+        if (
+            view.getUint32(at, true) === 0x06054b50 &&
+            at + 22 + view.getUint16(at + 20, true) === length
+        ) {
+            eocd = at;
+            break;
+        }
+    }
+    if (eocd < 0) {
+        throw fail('ZIP end-of-central-directory record is missing.');
+    }
+    const diskNumber = view.getUint16(eocd + 4, true);
+    const centralDisk = view.getUint16(eocd + 6, true);
+    const entriesThisDisk = view.getUint16(eocd + 8, true);
+    const entryCount = view.getUint16(eocd + 10, true);
+    const centralSize = view.getUint32(eocd + 12, true);
+    const centralOffset = view.getUint32(eocd + 16, true);
+    if (entryCount === 0xffff || centralSize === 0xffffffff || centralOffset === 0xffffffff) {
+        throw fail('ZIP64 archives are not supported.');
+    }
+    if (diskNumber !== 0 || centralDisk !== 0 || entriesThisDisk !== entryCount) {
+        throw fail('multi-disk ZIP archives are not supported.');
+    }
+    if (entryCount === 0) {
+        throw fail('ZIP archive contains no entries.');
+    }
+    if (entryCount > LEDGER_SPREADSHEET_MAX_ZIP_ENTRIES) {
+        throw fail(
+            `ZIP archive has ${String(entryCount)} entries; at most ${String(LEDGER_SPREADSHEET_MAX_ZIP_ENTRIES)} are supported.`,
+        );
+    }
+    const centralEnd = centralOffset + centralSize;
+    if (centralOffset > eocd || centralEnd > eocd) {
+        throw fail('ZIP central directory lies outside the archive.');
+    }
+    const names = new Set<string>();
+    const extents: Array<readonly [number, number]> = [];
+    let totalUncompressed = 0;
+    let at = centralOffset;
+    for (let index = 0; index < entryCount; index += 1) {
+        if (at + 46 > centralEnd || view.getUint32(at, true) !== 0x02014b50) {
+            throw fail('ZIP central directory is malformed.');
+        }
+        const flags = view.getUint16(at + 8, true);
+        const method = view.getUint16(at + 10, true);
+        const compressedSize = view.getUint32(at + 20, true);
+        const uncompressedSize = view.getUint32(at + 24, true);
+        const nameLength = view.getUint16(at + 28, true);
+        const extraLength = view.getUint16(at + 30, true);
+        const commentLength = view.getUint16(at + 32, true);
+        const localOffset = view.getUint32(at + 42, true);
+        const recordEnd = at + 46 + nameLength + extraLength + commentLength;
+        if (recordEnd > centralEnd || nameLength === 0) {
+            throw fail('ZIP central directory is malformed.');
+        }
+        if (
+            compressedSize === 0xffffffff ||
+            uncompressedSize === 0xffffffff ||
+            localOffset === 0xffffffff
+        ) {
+            throw fail('ZIP64 archives are not supported.');
+        }
+        if ((flags & 0x0001) !== 0) {
+            throw fail('encrypted ZIP entries are not supported.');
+        }
+        if (method !== 0 && method !== 8) {
+            throw fail(`unsupported ZIP compression method ${String(method)}.`);
+        }
+        if (method === 0 && compressedSize !== uncompressedSize) {
+            throw fail('stored ZIP entry sizes disagree.');
+        }
+        if (uncompressedSize > LEDGER_SPREADSHEET_MAX_ZIP_ENTRY_UNCOMPRESSED_BYTES) {
+            throw fail(
+                `a ZIP entry declares ${String(uncompressedSize)} uncompressed bytes; at most ${String(LEDGER_SPREADSHEET_MAX_ZIP_ENTRY_UNCOMPRESSED_BYTES)} per entry are supported.`,
+            );
+        }
+        totalUncompressed += uncompressedSize;
+        if (totalUncompressed > LEDGER_SPREADSHEET_MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES) {
+            throw fail(
+                `ZIP entries declare over ${String(LEDGER_SPREADSHEET_MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES)} total uncompressed bytes.`,
+            );
+        }
+        const name = new TextDecoder('utf-8', { fatal: false }).decode(
+            data.subarray(at + 46, at + 46 + nameLength),
+        );
+        if (names.has(name)) {
+            throw fail(`duplicate ZIP entry "${name}".`);
+        }
+        names.add(name);
+        // The local header and its data must lie before the central
+        // directory, inside the archive.
+        if (localOffset + 30 > centralOffset || view.getUint32(localOffset, true) !== 0x04034b50) {
+            throw fail('ZIP local file header lies outside the archive.');
+        }
+        const localNameLength = view.getUint16(localOffset + 26, true);
+        const localExtraLength = view.getUint16(localOffset + 28, true);
+        const dataStart = localOffset + 30 + localNameLength + localExtraLength;
+        const dataEnd = dataStart + compressedSize;
+        if (dataStart > centralOffset || dataEnd > centralOffset) {
+            throw fail('ZIP entry data lies outside the archive.');
+        }
+        extents.push([localOffset, dataEnd]);
+        at = recordEnd;
+    }
+    if (at !== centralEnd) {
+        throw fail('ZIP central directory size disagrees with its entries.');
+    }
+    extents.sort((a, b) => a[0] - b[0]);
+    for (let index = 1; index < extents.length; index += 1) {
+        const previous = extents[index - 1] as readonly [number, number];
+        const current = extents[index] as readonly [number, number];
+        if (current[0] < previous[1]) {
+            throw fail('ZIP entry data extents overlap.');
+        }
+    }
 }
 
 function readSpreadsheetCell(

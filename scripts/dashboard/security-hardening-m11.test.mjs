@@ -9,10 +9,23 @@
  * - Permissions-Policy / CORP / COOP headers on every response;
  * - explicit server connection timeouts;
  * - audit/log detail fields cannot override ts/event/level/message.
+ *
+ * Audit fix B additions:
+ * - one shared auth-failure budget across login + bearer
+ *   credentials (429 after the budget, valid session unaffected,
+ *   credential-less probes not counted);
+ * - audit coalescing for unauthorized / no-session logout events;
+ * - cookie tossing: duplicate-cookie logout revokes all sessions,
+ *   login/logout clear the narrower cookie paths;
+ * - static exclusion case-insensitive on the resolved real path
+ *   (symlinks into tests/, *.test.js, dotfiles; TESTS/ spelling);
+ * - shared backup-creation quota (database + backtest), over-quota
+ *   and stale-restore attempts create no file;
+ * - aiProviderSelection preserve-merge on workspace save.
  */
 /* global fetch */
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import http from 'node:http';
@@ -21,7 +34,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { createDashboardServer } from './serve.mjs';
 import { createLoginFailureThrottle, parseOperatorSessionCookie } from './operator-session.mjs';
-import { createAuditLogger } from './server-audit.mjs';
+import { createAuditCoalescer, createAuditLogger } from './server-audit.mjs';
 import { createServerLogger } from './server-log.mjs';
 
 const TOKEN = 'm11-test-operator-token-0123456789abcdef';
@@ -45,7 +58,7 @@ async function start(options = {}) {
     servers.push(server);
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
-    return { server, origin: `http://127.0.0.1:${server.address().port}` };
+    return { server, root, directory, origin: `http://127.0.0.1:${server.address().port}` };
 }
 
 afterEach(async () => {
@@ -167,4 +180,261 @@ describe('audit and log integrity', () => {
         expect(auditLines[0].fields.audit).toBe(true);
         expect(auditLines[0].fields.requestId).toBe('req-1');
     });
+});
+
+const WRONG = 'wrong-token-value-0123456789abcdef';
+
+function minimalWorkspace(overrides = {}) {
+    return {
+        schemaVersion: 16, currency: 'INR', exportedAt: '2026-12-20T00:00:00.000Z',
+        records: [{ id: 'r1', name: 'Savings', category: 'Cash', type: 'asset', value: 100 }],
+        goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [],
+        investmentAccounts: [], investmentInstruments: [], investmentTransactions: [],
+        investmentValuations: [], investmentCashAccounts: [], investmentCashMovements: [],
+        investmentCashTransfers: [], investmentCashStatements: [],
+        investmentAllocationPolicies: [], investmentConcentrationPolicies: [],
+        investmentExposureClassifications: [], investmentExposurePolicies: [],
+        investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [],
+        investmentStatementEvidence: [], familyMembers: [], familyInstitutions: [],
+        familyAccounts: [], familyManualHoldings: [], familyLiabilities: [],
+        ledgerImportTemplates: [], ledgerPendingReviewQueue: [],
+        ledgerReconciliationHistory: [], investmentCorporateActions: [],
+        accountLinks: [], ledgerCorrectionProposals: [],
+        ledgerReconciliationFindings: [], investmentLedgerImportOutcomes: [],
+        ...overrides,
+    };
+}
+
+async function saveWorkspace(origin, payload, expectedUpdatedAt) {
+    return fetch(`${origin}/api/v1/workspace`, {
+        method: 'PUT', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ payload, expectedUpdatedAt }),
+    });
+}
+
+describe('shared auth-failure budget (audit fix B)', () => {
+    it('counts bearer and login failures in one budget, then 429s both', async () => {
+        const audit = [];
+        const { origin } = await start({
+            auditLogger: { record: (event, detail) => audit.push({ event, detail }) },
+            loginThrottle: { maxFailures: 3, windowMs: 60_000 },
+        });
+        const bearer = (token) => fetch(`${origin}/api/v1/database/status`,
+            { headers: { Authorization: `Bearer ${token}` } });
+        expect((await bearer(WRONG)).status).toBe(401);
+        expect((await bearer(WRONG)).status).toBe(401);
+        // Third failure via login trips the shared budget.
+        expect((await login(origin, WRONG)).status).toBe(401);
+        const throttledBearer = await bearer(TOKEN);
+        expect(throttledBearer.status).toBe(429);
+        expect(Number(throttledBearer.headers.get('retry-after'))).toBeGreaterThan(0);
+        expect((await login(origin, TOKEN)).status).toBe(429);
+        expect((await fetch(`${origin}/api/v1/database/status`)).status).toBe(429);
+        // Unauthorized audit lines coalesce: two bearer failures, one line.
+        expect(audit.filter((e) => e.event === 'auth.unauthorized')).toHaveLength(1);
+        expect(audit.filter((e) => e.event === 'auth.login.failure')).toHaveLength(1);
+    });
+
+    it('keeps a valid session working while tripped; credential-less probes do not count', async () => {
+        const { origin } = await start({ loginThrottle: { maxFailures: 2, windowMs: 60_000 } });
+        for (let i = 0; i < 5; i += 1) {
+            expect((await fetch(`${origin}/api/v1/database/status`)).status).toBe(401);
+        }
+        const signedIn = await login(origin, TOKEN);
+        expect(signedIn.status).toBe(200);
+        const cookie = signedIn.headers.getSetCookie()[0].split(';')[0];
+        // Expired/forged session cookies do not consume the budget.
+        for (let i = 0; i < 5; i += 1) {
+            const forged = await fetch(`${origin}/api/v1/database/status`,
+                { headers: { Cookie: `pfo-operator-session=${'d'.repeat(43)}` } });
+            expect(forged.status).toBe(401);
+        }
+        for (let i = 0; i < 2; i += 1) {
+            const wrongBearer = await fetch(`${origin}/api/v1/database/status`,
+                { headers: { Authorization: `Bearer ${WRONG}` } });
+            expect(wrongBearer.status).toBe(401);
+        }
+        // Budget tripped: correct bearer 429s, the live session passes
+        // the gate (503 = no database configured on this test server).
+        const bearer = await fetch(`${origin}/api/v1/database/status`,
+            { headers: { Authorization: `Bearer ${TOKEN}` } });
+        expect(bearer.status).toBe(429);
+        const session = await fetch(`${origin}/api/v1/database/status`, { headers: { Cookie: cookie } });
+        expect(session.status).toBe(503);
+    });
+
+    it('coalesces unauthorized and no-session logout audit lines, counts suppressed', async () => {
+        const audit = [];
+        const { origin } = await start({
+            auditLogger: { record: (event, detail) => audit.push({ event, detail }) },
+        });
+        for (let i = 0; i < 4; i += 1) await fetch(`${origin}/api/v1/database/status`);
+        for (let i = 0; i < 3; i += 1) {
+            expect((await fetch(`${origin}/api/v1/auth/logout`, { method: 'POST' })).status).toBe(200);
+        }
+        expect(audit.filter((e) => e.event === 'auth.unauthorized')).toHaveLength(1);
+        expect(audit.filter((e) => e.event === 'auth.logout')).toHaveLength(1);
+        // A real session logout is always audited, window or not.
+        const signedIn = await login(origin, TOKEN);
+        const cookie = signedIn.headers.getSetCookie()[0].split(';')[0];
+        await fetch(`${origin}/api/v1/auth/logout`, { method: 'POST', headers: { Cookie: cookie } });
+        const logouts = audit.filter((e) => e.event === 'auth.logout');
+        expect(logouts).toHaveLength(2);
+        expect(logouts.at(-1).detail.revoked).toBe(true);
+
+        let now = 1_000_000;
+        const coalescer = createAuditCoalescer({ windowMs: 1000, now: () => now });
+        expect(coalescer.check('k')).toEqual({ record: true, suppressed: 0 });
+        expect(coalescer.check('k').record).toBe(false);
+        expect(coalescer.check('k').record).toBe(false);
+        now += 1001;
+        expect(coalescer.check('k')).toEqual({ record: true, suppressed: 2 });
+    });
+});
+
+describe('cookie tossing (audit fix B)', () => {
+    it('duplicate-cookie logout revokes every session and clears all paths', async () => {
+        const { origin } = await start();
+        const first = await login(origin, TOKEN);
+        const cookie1 = first.headers.getSetCookie()[0].split(';')[0];
+        const second = await login(origin, TOKEN);
+        const cookie2 = second.headers.getSetCookie()[0].split(';')[0];
+        const status = (cookie) => fetch(`${origin}/api/v1/auth/session`, { headers: { Cookie: cookie } });
+        expect((await (await status(cookie1)).json()).authenticated).toBe(true);
+        expect((await (await status(cookie2)).json()).authenticated).toBe(true);
+        // Tossed narrower-path duplicate rides along on logout.
+        const logout = await fetch(`${origin}/api/v1/auth/logout`, {
+            method: 'POST',
+            headers: { Cookie: `${cookie1}; pfo-operator-session=${'e'.repeat(43)}` },
+        });
+        expect(logout.status).toBe(200);
+        expect(logout.headers.getSetCookie()).toEqual([
+            'pfo-operator-session=; HttpOnly; Path=/; SameSite=Strict; Max-Age=0',
+            'pfo-operator-session=; HttpOnly; Path=/api/v1; SameSite=Strict; Max-Age=0',
+            'pfo-operator-session=; HttpOnly; Path=/api/v1/auth; SameSite=Strict; Max-Age=0',
+        ]);
+        expect((await (await status(cookie1)).json()).authenticated).toBe(false);
+        expect((await (await status(cookie2)).json()).authenticated).toBe(false);
+    });
+
+    it('login with duplicates revokes prior sessions and clears narrower paths', async () => {
+        const { origin } = await start();
+        const first = await login(origin, TOKEN);
+        const cookie1 = first.headers.getSetCookie()[0].split(';')[0];
+        const relogin = await login(origin, TOKEN, {
+            Cookie: `${cookie1}; pfo-operator-session=${'f'.repeat(43)}`,
+        });
+        expect(relogin.status).toBe(200);
+        const cookies = relogin.headers.getSetCookie();
+        expect(cookies).toHaveLength(3);
+        expect(cookies[1]).toContain('Path=/api/v1;');
+        expect(cookies[2]).toContain('Path=/api/v1/auth;');
+        const cookie2 = cookies[0].split(';')[0];
+        const status = (cookie) => fetch(`${origin}/api/v1/auth/session`, { headers: { Cookie: cookie } });
+        expect((await (await status(cookie1)).json()).authenticated).toBe(false);
+        expect((await (await status(cookie2)).json()).authenticated).toBe(true);
+    });
+});
+
+describe('static exclusion on resolved real path (audit fix B)', () => {
+    it('refuses symlinks and case variants of excluded files', async () => {
+        const { origin, root } = await start();
+        await mkdir(join(root, 'TESTS'), { recursive: true });
+        await writeFile(join(root, 'TESTS', 'fixture.js'), 'export const x = 1;', 'utf8');
+        await writeFile(join(root, 'Fixture.TEST.JS'), 'export const x = 1;', 'utf8');
+        await writeFile(join(root, '.hidden.js'), 'export const x = 1;', 'utf8');
+        await symlink(join(root, 'tests', 'fixture.test.js'), join(root, 'innocent.js'));
+        await symlink(join(root, 'tests'), join(root, 'dirlink'), 'junction');
+        await symlink(join(root, '.hidden.js'), join(root, 'dotlink.js'));
+        await symlink(join(root, 'app.js'), join(root, 'alias.js'));
+        for (const path of ['/TESTS/fixture.js', '/Fixture.TEST.JS', '/innocent.js',
+            '/dirlink/fixture.test.js', '/dotlink.js', '/.hidden.js', '/tests/fixture.test.js']) {
+            expect((await fetch(`${origin}${path}`)).status, path).toBe(404);
+        }
+        expect((await fetch(`${origin}/app.js`)).status).toBe(200);
+        expect((await fetch(`${origin}/alias.js`)).status).toBe(200);
+    });
+});
+
+describe('backup-creation quota and restore pre-backup (audit fix B)', () => {
+    it('shares one quota across database and backtest backups; over-quota creates no file', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'pfo-audit-b-'));
+        directories.push(directory);
+        const { origin } = await start({
+            operatorAuth: { enabled: false },
+            databasePath: join(directory, 'ws.sqlite'),
+            backtestWorkspace: { close() {} },
+            backtestBackupDirectory: join(directory, 'bt-backups'),
+            createBacktestBackup: async (destination) => {
+                await mkdir(destination, { recursive: true });
+                await writeFile(join(destination, 'manifest.json'), '{}', 'utf8');
+                return { datasetVersions: 1, artifacts: 1, artifactBytes: 2, catalogSha256: 'b'.repeat(64) };
+            },
+            backupQuota: { maxCreations: 2, windowMs: 60_000 },
+        });
+        expect((await saveWorkspace(origin, minimalWorkspace(), null)).status).toBe(200);
+        expect((await fetch(`${origin}/api/v1/database/backup`, { method: 'POST' })).status).toBe(201);
+        expect((await fetch(`${origin}/api/v1/backtesting/backup`, { method: 'POST' })).status).toBe(201);
+        const overDb = await fetch(`${origin}/api/v1/database/backup`, { method: 'POST' });
+        expect(overDb.status).toBe(429);
+        expect(Number(overDb.headers.get('retry-after'))).toBeGreaterThan(0);
+        expect((await fetch(`${origin}/api/v1/backtesting/backup`, { method: 'POST' })).status).toBe(429);
+        expect(await readdir(join(directory, 'ws.sqlite.backups'))).toHaveLength(1);
+        expect(await readdir(join(directory, 'bt-backups'))).toHaveLength(1);
+    }, 30_000);
+
+    it('a failed backup creation does not consume quota', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'pfo-audit-b-'));
+        directories.push(directory);
+        const { origin } = await start({
+            operatorAuth: { enabled: false },
+            databasePath: join(directory, 'ws.sqlite'),
+            backupQuota: { maxCreations: 1, windowMs: 60_000 },
+        });
+        expect((await fetch(`${origin}/api/v1/database/backup`, { method: 'POST' })).status).toBe(500);
+        expect((await saveWorkspace(origin, minimalWorkspace(), null)).status).toBe(200);
+        expect((await fetch(`${origin}/api/v1/database/backup`, { method: 'POST' })).status).toBe(201);
+        expect((await fetch(`${origin}/api/v1/database/backup`, { method: 'POST' })).status).toBe(429);
+        expect(await readdir(join(directory, 'ws.sqlite.backups'))).toHaveLength(1);
+    }, 30_000);
+
+    it('stale restore creates no pre-backup file; aiProviderSelection preserve-merges', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'pfo-audit-b-'));
+        directories.push(directory);
+        const { origin } = await start({
+            operatorAuth: { enabled: false },
+            databasePath: join(directory, 'ws.sqlite'),
+        });
+        const selection = { selectedProvider: 'gemini', providers: { gemini: { keyEnvVar: 'GEMINI_API_KEY', ownerApprovedActivation: false } } };
+        const saved = await saveWorkspace(origin, minimalWorkspace({ aiProviderSelection: selection }), null);
+        expect(saved.status).toBe(200);
+        const savedBody = await saved.json();
+        expect(savedBody.selectedAiProvider).toBe('gemini');
+
+        // Save without the selection: preserve-merge keeps it.
+        const resaved = await saveWorkspace(origin, minimalWorkspace(), savedBody.updatedAt);
+        expect(resaved.status).toBe(200);
+        const resavedBody = await resaved.json();
+        const read = await (await fetch(`${origin}/api/v1/workspace`)).json();
+        expect(read.payload.aiProviderSelection).toEqual(selection);
+
+        // Stale restore: 409 and no backup file written.
+        const stale = await fetch(`${origin}/api/v1/database/restore`, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ payload: minimalWorkspace(), expectedUpdatedAt: null }),
+        });
+        expect(stale.status).toBe(409);
+        await expect(readdir(join(directory, 'ws.sqlite.backups'))).rejects.toMatchObject({ code: 'ENOENT' });
+
+        // Current restore: pre-backup written, selection preserved.
+        const restored = await fetch(`${origin}/api/v1/database/restore`, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ payload: minimalWorkspace(), expectedUpdatedAt: resavedBody.updatedAt }),
+        });
+        expect(restored.status).toBe(200);
+        expect((await restored.json()).preRestoreBackup).toMatch(/^pfo-os-sqlite-.*\.sqlite$/);
+        expect(await readdir(join(directory, 'ws.sqlite.backups'))).toHaveLength(1);
+        const after = await (await fetch(`${origin}/api/v1/workspace`)).json();
+        expect(after.payload.aiProviderSelection).toEqual(selection);
+    }, 30_000);
 });

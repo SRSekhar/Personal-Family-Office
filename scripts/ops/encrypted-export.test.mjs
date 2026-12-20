@@ -128,6 +128,49 @@ describe('encrypted export', () => {
         );
     }, 60000);
 
+    it('refuses unknown envelope fields, excess KDF work and non-canonical base64', async () => {
+        const envelope = await encryptBytes(Buffer.from('payload'), PASSPHRASE);
+        const clone = () => JSON.parse(JSON.stringify(envelope));
+        const unknownTop = clone();
+        unknownTop.comment = 'smuggled';
+        await expect(decryptEnvelope(unknownTop, PASSPHRASE)).rejects.toThrow(
+            /unknown field comment/,
+        );
+        const unknownKdf = clone();
+        unknownKdf.kdf.extra = 1;
+        await expect(decryptEnvelope(unknownKdf, PASSPHRASE)).rejects.toThrow(
+            /unknown field extra/,
+        );
+        const unknownCipher = clone();
+        unknownCipher.cipher.iv = unknownCipher.cipher.nonce;
+        await expect(decryptEnvelope(unknownCipher, PASSPHRASE)).rejects.toThrow(
+            /unknown field iv/,
+        );
+        // Memory stays in bounds (128*N*r) but total work N*r*p is 8x
+        // the written parameters: refused before derivation.
+        const heavyWork = clone();
+        heavyWork.kdf.p = 8;
+        await expect(decryptEnvelope(heavyWork, PASSPHRASE)).rejects.toThrow(
+            /outside accepted bounds/,
+        );
+        const nonCanonical = clone();
+        nonCanonical.kdf.salt = nonCanonical.kdf.salt.replace(/.$/, ' ');
+        await expect(decryptEnvelope(nonCanonical, PASSPHRASE)).rejects.toThrow(/malformed/);
+    }, 60000);
+
+    it('verify validates against INR, not the payload currency claim', async () => {
+        const directory = await tempDir();
+        const input = join(directory, 'backup.json');
+        const encrypted = join(directory, 'backup.json.pfoenc');
+        await writeFile(input, JSON.stringify({ ...BACKUP, currency: 'USD' }), 'utf8');
+        expect((await runCli(['encrypt', '--in', input, '--out', encrypted])).code).toBe(0);
+        const verified = await runCli(['verify', '--in', encrypted, '--json']);
+        expect(verified.code).toBe(1);
+        const report = JSON.parse(verified.stdout);
+        expect(report.ok).toBe(false);
+        expect(report.backup.note).toMatch(/currency must be INR/);
+    }, 60000);
+
     it('CLI encrypts, verifies as an in-memory drill, and decrypts', async () => {
         const directory = await tempDir();
         const input = join(directory, 'backup.json');
