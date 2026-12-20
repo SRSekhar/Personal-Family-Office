@@ -142,6 +142,12 @@ function recordDetail(record) {
     if (record.type === 'symbol-change') {
         return `${record.previousSymbol} → ${record.newSymbol}`;
     }
+    if (record.type === 'rights') {
+        return record.exercisedQuantity === undefined
+            ? 'Rights — incomplete exercise evidence, unapplied'
+            : `Rights: exercised ${String(record.exercisedQuantity)} @ ${formatMoney(record.subscriptionPriceMinorUnits / 100, 'INR')}`
+                + (record.renouncedQuantity ? `, renounced ${String(record.renouncedQuantity)}` : '');
+    }
     return '—';
 }
 
@@ -151,7 +157,7 @@ function applicationLabel(record) {
     if (state === 'identity-continuity') {
         return 'Applied — identity continuity (holdings keyed by instrument)';
     }
-    if (state === 'unapplied-unmodelled') return 'Unapplied — not modelled';
+    if (state === 'unapplied-unmodelled') return record.type === 'rights' ? 'Unapplied — incomplete rights evidence' : 'Unapplied — not modelled';
     return `Not applied — ${record.validationStatus}`;
 }
 
@@ -290,8 +296,7 @@ function renderPreview() {
             asOf: asOf.toISOString(),
         });
         const applicable = [...resolved.values()].filter(
-            (record) => record.validationStatus === 'valid'
-                && (record.type === 'split' || record.type === 'dividend' || record.type === 'bonus'),
+            (record) => corporateActionApplicationState(record) === 'applicable',
         );
         if (applicable.length === 0) {
             const line = document.createElement('p');
@@ -314,7 +319,9 @@ function renderPreview() {
                 ? 'Split'
                 : record.type === 'bonus'
                     ? 'Bonus'
-                    : 'Dividend';
+                    : record.type === 'rights'
+                        ? 'Rights'
+                        : 'Dividend';
             heading.textContent = `${headingKind} ${record.eventId} — ${record.instrumentId}`;
             results.append(heading);
             const positions = before.filter(
@@ -415,6 +422,51 @@ function renderPreview() {
                             + ' No ledger transaction was changed.';
                         results.append(line);
                     }
+                }
+            } else if (record.type === 'rights') {
+                try {
+                    const after = analyzeInvestmentPortfolio({
+                        accounts: ledger.investmentAccounts,
+                        instruments: ledger.investmentInstruments,
+                        transactions: ledger.investmentTransactions,
+                        valuations: ledger.investmentValuations,
+                        asOfDate: asOf,
+                        corporateActions: [{
+                            instrumentId: record.instrumentId,
+                            kind: 'rights',
+                            ratio: record.factor,
+                            accountId: record.rightsAccountId,
+                            exercisedQuantity: record.exercisedQuantity,
+                            subscriptionPriceMinorUnits: record.subscriptionPriceMinorUnits,
+                            ...(record.renouncedQuantity === undefined ? {} : {
+                                renouncedQuantity: record.renouncedQuantity,
+                                renouncedProceedsMinorUnits: record.renouncedProceedsMinorUnits,
+                            }),
+                            date: record.allotmentAt,
+                            recordedAt: record.recordedAt,
+                        }],
+                    });
+                    for (const position of positions) {
+                        const afterPosition = after.find(
+                            (entry) => entry.accountId === position.accountId
+                                && entry.instrumentId === position.instrumentId,
+                        );
+                        const line = document.createElement('p');
+                        line.className = 'form-note';
+                        line.textContent =
+                            `${position.accountName}: ${String(position.quantity)} shares, cost basis ${formatMoney(position.costBasis, position.currency)}`
+                            + ` → ${String(afterPosition?.quantity ?? 0)} shares, cost basis ${formatMoney(afterPosition?.costBasis ?? 0, position.currency)}.`
+                            + ' Exercised rights are a subscription-cost lot; lapsed entitlement carries no invented value.'
+                            + ' No ledger transaction was changed.';
+                        results.append(line);
+                    }
+                } catch (error) {
+                    const line = document.createElement('p');
+                    line.className = 'form-note';
+                    line.textContent =
+                        `Refused: ${error instanceof Error ? error.message : 'the rights issue could not be applied.'} `
+                        + 'Nothing is rounded or invented.';
+                    results.append(line);
                 }
             } else {
                 for (const position of positions) {
@@ -537,7 +589,7 @@ const STALE_NOTE_REPLACEMENTS = [
     ],
     [
         'Only splits and dividends are applied to holdings: rights, merger, spin-off, delisting and symbol-change records are kept as reviewed evidence and shown as explicitly unapplied on the affected position — their economics and identity treatment are owner decisions, so nothing is invented. Bonus issues cannot be recorded yet (projection-only) until the owner adds the type.',
-        'Splits, dividends and bonuses are applied to holdings. A bonus factor is additional shares per 1 held (e.g. 1 for a 1:1 bonus), applied as a zero-cost lot: the original lots keep their cost basis and total cost basis is unchanged. A symbol change is applied as identity continuity — holdings stay keyed by instrument, so nothing is renamed or moved. Rights, merger, spin-off and delisting records are kept as reviewed evidence and shown as explicitly unapplied on the affected position — their economics are not modelled, so nothing is invented.',
+        'Splits, dividends and bonuses are applied to holdings. A bonus factor is additional shares per 1 held (e.g. 1 for a 1:1 bonus), applied as a zero-cost lot: the original lots keep their cost basis and total cost basis is unchanged. A symbol change is applied as identity continuity — holdings stay keyed by instrument, so nothing is renamed or moved. Rights apply only with complete exercise evidence (entitlement, subscription price, account, exercised quantity, payment, allotment date); incomplete rights, merger, spin-off and delisting records are shown as explicitly unapplied — nothing is invented.',
     ],
 ];
 
@@ -580,12 +632,14 @@ function initialize() {
     }
     const syncNumericFields = () => {
         const factorInput = $('#investment-corporate-actions-factor');
-        factorInput.disabled = typeSelect.value !== 'split' && typeSelect.value !== 'bonus';
+        factorInput.disabled = typeSelect.value !== 'split' && typeSelect.value !== 'bonus' && typeSelect.value !== 'rights';
         const factorLabel = factorInput.closest('label');
         if (factorLabel !== null && factorLabel.firstChild !== null) {
             factorLabel.firstChild.textContent = typeSelect.value === 'bonus'
                 ? 'Bonus factor (additional shares per 1 held; e.g. 1 for a 1:1 bonus)'
-                : 'Split factor (splits only; new shares per 1 held)';
+                : typeSelect.value === 'rights'
+                    ? 'Rights entitlement (shares per 1 held; e.g. 0.5 for 1-for-2)'
+                    : 'Split factor (splits only; new shares per 1 held)';
         }
         factorInput.placeholder = typeSelect.value === 'bonus'
             ? 'e.g. 1 for a 1:1 bonus (one additional share per share held)'
@@ -675,8 +729,25 @@ function initialize() {
                 recordedAt: now,
                 sourceKind: $('#investment-corporate-actions-source-kind').value,
                 sourceEvidenceId: $('#investment-corporate-actions-source-evidence').value.trim(),
-                ...(type === 'split' || type === 'bonus'
+                ...(type === 'split' || type === 'bonus' || type === 'rights'
                     ? { factor: Number($('#investment-corporate-actions-factor').value) }
+                    : {}),
+                ...(type === 'rights'
+                    ? {
+                          subscriptionPriceMinorUnits: Number($('#investment-corporate-actions-rights-price').value),
+                          rightsAccountId: $('#investment-corporate-actions-rights-account').value.trim(),
+                          exercisedQuantity: Number($('#investment-corporate-actions-rights-exercised').value),
+                          paymentMinorUnits: Number($('#investment-corporate-actions-rights-payment').value),
+                          allotmentAt: new Date(
+                              `${$('#investment-corporate-actions-rights-allotment').value}T00:00:00.000Z`,
+                          ).toISOString(),
+                          ...($('#investment-corporate-actions-rights-renounced').value === ''
+                              ? {}
+                              : {
+                                    renouncedQuantity: Number($('#investment-corporate-actions-rights-renounced').value),
+                                    renouncedProceedsMinorUnits: Number($('#investment-corporate-actions-rights-proceeds').value),
+                                }),
+                      }
                     : {}),
                 ...(type === 'dividend'
                     ? {

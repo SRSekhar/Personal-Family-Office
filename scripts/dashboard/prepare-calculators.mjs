@@ -146,6 +146,7 @@ const shims = [
 export {
     APPLICABLE_CORPORATE_ACTION_TYPES,
     corporateActionApplicationState,
+    hasCompleteRightsEvidence,
     resolveCorporateActionEvents,
     unappliedCorporateActionReason,
 } from './investments/CorporateActionCollection.js';

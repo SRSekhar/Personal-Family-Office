@@ -782,7 +782,7 @@ describe('analyzeInvestmentLedger stored corporate actions (Mission 9, S2/S5)', 
             }),
             { to: 'valid', by: 'test-operator', at: new Date('2026-01-17T00:00:00.000Z') },
         );
-        expect(() => storedCorporateActionToLedgerAction(rights)).toThrow(/CORP-006/);
+        expect(() => storedCorporateActionToLedgerAction(rights)).toThrow(/complete exercise evidence/);
     });
 
     it('resolves corrections point-in-time: a later correction is invisible before it is recorded', () => {
@@ -906,7 +906,7 @@ describe('unmodelled corporate actions and dividend double-count guard (Mission 
         // Rights stay unapplied; the symbol change is identity
         // continuity (Mission 10), never unapplied.
         expect(unapplied.map((entry) => entry.type)).toEqual(['rights']);
-        expect(unapplied[0]?.reason).toMatch(/CORP-006/);
+        expect(unapplied[0]?.reason).toMatch(/ruling 3A/);
         expect(symbolChanges).toEqual([{
             eventId: 'event-symbol-1',
             evidenceId: 'evidence-symbol-1',
@@ -1514,5 +1514,93 @@ describe('Transfer, Deposit and Withdrawal (Mission 9, S7)', () => {
             asOfDate: new Date('2026-12-31T00:00:00.000Z'),
         });
         expect(current[0]?.quantity).toBe(15);
+    });
+});
+
+describe('rights issue economics (owner ruling 3A)', () => {
+    function completeRights(ids: ReturnType<typeof setup>, overrides: Record<string, unknown> = {}): StoredCorporateAction {
+        return transitionStoredCorporateAction(
+            createStoredCorporateAction({
+                id: 'evidence-rights-complete',
+                eventId: 'event-rights-complete',
+                instrumentId: ids.instrumentId,
+                type: 'rights',
+                effectiveAt: new Date('2026-02-10T00:00:00.000Z'),
+                availableAt: new Date('2026-01-15T00:00:00.000Z'),
+                recordedAt: new Date('2026-03-02T00:00:00.000Z'),
+                sourceKind: 'issuer',
+                sourceEvidenceId: 'issuer-rights-allotment-1',
+                factor: 0.5,
+                subscriptionPriceMinorUnits: 8000,
+                rightsAccountId: ids.accountId,
+                exercisedQuantity: 3,
+                paymentMinorUnits: 24000,
+                allotmentAt: new Date('2026-03-01T00:00:00.000Z'),
+                renouncedQuantity: 1,
+                renouncedProceedsMinorUnits: 1500,
+                by: 'test-operator',
+                ...overrides,
+            }),
+            { to: 'valid', by: 'test-operator', at: new Date('2026-03-03T00:00:00.000Z') },
+        );
+    }
+
+    it('applies complete evidence: subscription-cost lot, evidenced renunciation, lapsed no value', () => {
+        const ids = setup();
+        const { actions, unapplied } = partitionStoredCorporateActionsForAnalysis(
+            [completeRights(ids)],
+            new Date('2026-11-30T00:00:00.000Z'),
+        );
+        expect(unapplied).toEqual([]);
+        expect(actions[0]).toMatchObject({
+            kind: 'rights', ratio: 0.5, exercisedQuantity: 3,
+            subscriptionPriceMinorUnits: 8000, renouncedQuantity: 1,
+        });
+        const positions = analyzeInvestmentLedger({
+            accounts: [ids.account],
+            instruments: [ids.instrument],
+            transactions: [
+                transaction(ids, InvestmentTransactionType.Purchase, '2026-01-05T00:00:00.000Z', -1000, 10, 100),
+            ],
+            valuations: [valuation(ids.instrumentId, 120, '2026-11-30T00:00:00.000Z')],
+            corporateActions: actions,
+            asOfDate: new Date('2026-11-30T00:00:00.000Z'),
+        });
+        // Entitlement 5: exercised 3 @ ₹80, renounced 1 (₹15 evidenced),
+        // lapsed 1 no value. Qty 13, basis 1000+240=1240, MV 1560.
+        expect(positions[0]?.quantity).toBe(13);
+        expect(positions[0]?.costBasis.amount).toBe(1240);
+        expect(positions[0]?.marketValue?.amount).toBe(1560);
+        expect(positions[0]?.rightsExercisedQuantity).toBe(3);
+        expect(positions[0]?.rightsRenunciationProceedsPaise).toBe(1500);
+    });
+
+    it('refuses exercised plus renounced beyond entitlement and fractional entitlement', () => {
+        const ids = setup();
+        const buy = [transaction(ids, InvestmentTransactionType.Purchase, '2026-01-05T00:00:00.000Z', -1000, 10, 100)];
+        const excess = partitionStoredCorporateActionsForAnalysis(
+            [completeRights(ids, { exercisedQuantity: 5, paymentMinorUnits: 40000 })],
+            new Date('2026-11-30T00:00:00.000Z'),
+        ).actions;
+        expect(() => analyzeInvestmentLedger({
+            accounts: [ids.account], instruments: [ids.instrument], transactions: buy,
+            valuations: [], corporateActions: excess,
+            asOfDate: new Date('2026-11-30T00:00:00.000Z'),
+        })).toThrow(/exceeds evidenced entitlement/);
+        const fractional = partitionStoredCorporateActionsForAnalysis(
+            [completeRights(ids, { factor: 0.25 })],
+            new Date('2026-11-30T00:00:00.000Z'),
+        ).actions;
+        expect(() => analyzeInvestmentLedger({
+            accounts: [ids.account], instruments: [ids.instrument], transactions: buy,
+            valuations: [], corporateActions: fractional,
+            asOfDate: new Date('2026-11-30T00:00:00.000Z'),
+        })).toThrow(/fractional rights entitlement/);
+    });
+
+    it('refuses payment that is not exercised times subscription price exactly', () => {
+        const ids = setup();
+        expect(() => completeRights(ids, { paymentMinorUnits: 24001 }))
+            .toThrow(/must equal exercisedQuantity/);
     });
 });

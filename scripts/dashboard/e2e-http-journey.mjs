@@ -536,7 +536,7 @@ try {
         unappliedPreview.body.unappliedActions.map((entry) => entry.type),
         ['rights'],
     );
-    assert.match(unappliedPreview.body.unappliedActions[0].reason, /CORP-006/);
+    assert.match(unappliedPreview.body.unappliedActions[0].reason, /ruling 3A/);
     assert.equal(unappliedPreview.body.symbolChanges.length, 1);
     assert.equal(unappliedPreview.body.symbolChanges[0].previousSymbol, 'OLDSYM');
     assert.equal(unappliedPreview.body.symbolChanges[0].newSymbol, 'NEWSYM');

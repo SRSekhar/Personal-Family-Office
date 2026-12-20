@@ -316,7 +316,7 @@ describe('dashboard FIFO vs ledger-analysis FIFO', () => {
                     { instrumentId: 'INFY', kind: 'rights', ratio: 1, date: '2026-02-01T00:00:00.000Z', recordedAt: '2026-02-01T00:00:00.000Z' },
                 ],
             }),
-        ).toThrow(/kind must be 'split', 'bonus' or 'dividend'/i);
+        ).toThrow(/kind rights requires complete evidence/i);
     });
 
     it('orders same-day transactions by recordedAt in both engines, not by input order', () => {

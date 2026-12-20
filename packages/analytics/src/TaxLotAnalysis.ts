@@ -134,6 +134,7 @@ export interface TaxLotHistoryEvent {
     readonly type:
         | 'acquired'
         | 'bonus-created'
+        | 'rights-created'
         | 'split-adjusted'
         | 'transferred-out'
         | 'transferred-in'
@@ -315,12 +316,12 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
     // kind must never fall into the bonus branch, and an exact
     // duplicate (e.g. the same split supplied twice) must be
     // refused instead of restating lots twice.
-    const corporateActionKinds: ReadonlySet<string> = new Set(['split', 'bonus', 'dividend']);
+    const corporateActionKinds: ReadonlySet<string> = new Set(['split', 'bonus', 'dividend', 'rights']);
     const seenCorporateActions = new Set<string>();
     for (const [index, action] of corporateActions.entries()) {
         if (!corporateActionKinds.has(action.kind)) {
             throw new RangeError(
-                `Corporate action ${String(index)} kind must be 'split', 'bonus' or 'dividend'.`,
+                `Corporate action ${String(index)} kind must be 'split', 'bonus', 'dividend' or 'rights'.`,
             );
         }
         if (!(action.date instanceof Date) || !Number.isFinite(action.date.getTime())
@@ -334,6 +335,11 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
             action.recordedAt.getTime(),
             action.ratio ?? null,
             action.amountPerShareMinorUnits ?? null,
+            action.accountId ?? null,
+            action.exercisedQuantity ?? null,
+            action.subscriptionPriceMinorUnits ?? null,
+            action.renouncedQuantity ?? null,
+            action.renouncedProceedsMinorUnits ?? null,
         ]);
         if (seenCorporateActions.has(duplicateKey)) {
             throw new RangeError(
@@ -391,6 +397,54 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
             }
             if (!visible(action.date, action.recordedAt)) {continue;}
             const sourceId = action.eventId ?? `corporate-action-${String(event.index)}`;
+            if (action.kind === 'rights') {
+                // Ruling 3A: complete evidence only; new lot at
+                // subscription cost dated allotment (action.date).
+                const accountId = action.accountId as string;
+                const lots = positionLots(accountId, action.instrumentId);
+                const open = openQuantity(lots.filter((lot) => lot.remainingQuantity > QUANTITY_TOLERANCE));
+                const entitlement = open * (action.ratio as number);
+                if (Math.abs(entitlement - Math.round(entitlement)) > 1e-6) {
+                    throw new RangeError(`Rights corporate action ${sourceId} entitlement is not a whole number of shares; refused without rounding.`);
+                }
+                const exercised = action.exercisedQuantity as number;
+                const renounced = action.renouncedQuantity ?? 0;
+                if (!Number.isSafeInteger(exercised) || exercised < 0
+                    || !Number.isSafeInteger(action.subscriptionPriceMinorUnits)
+                    || (action.subscriptionPriceMinorUnits as number) <= 0
+                    || exercised + renounced > Math.round(entitlement)) {
+                    throw new RangeError(`Rights corporate action ${sourceId} exercised plus renounced exceeds evidenced entitlement or evidence is incomplete; refused.`);
+                }
+                if (exercised > 0) {
+                    const lot: MutableLot = {
+                        lotId: `${sourceId}#rights-${String(++lotSequence)}`,
+                        accountId,
+                        instrumentId: action.instrumentId,
+                        instrumentName: instrument.name,
+                        assetClass: instrument.assetClass ?? null,
+                        currency: instrument.currency,
+                        acquisitionDate: action.date,
+                        sourceTransactionId: sourceId,
+                        originalQuantity: exercised,
+                        remainingQuantity: exercised,
+                        unitCostPaise: action.subscriptionPriceMinorUnits as number,
+                        history: [{
+                            type: 'rights-created',
+                            date: action.date.toISOString(),
+                            quantityDelta: exercised,
+                            unitCostPaise: action.subscriptionPriceMinorUnits as number,
+                            sourceId,
+                            note: `Rights exercised ${String(exercised)} of ${String(Math.round(entitlement))} entitled at subscription price; lapsed ${String(Math.round(entitlement) - exercised - renounced)} carries no invented value.`,
+                        }],
+                    };
+                    lots.push(lot);
+                    allLots.push(lot);
+                }
+                if (renounced > 0) {
+                    warnings.push(`Rights ${sourceId}: renounced ${String(renounced)} entitlement for evidenced proceeds ${String(action.renouncedProceedsMinorUnits ?? 0)} paise; proceeds are disclosed, not treated as a lot disposal.`);
+                }
+                continue;
+            }
             for (const lots of lotsByPosition.values()) {
                 const affected = lots.filter(
                     (lot) => lot.instrumentId === action.instrumentId && lot.remainingQuantity > QUANTITY_TOLERANCE,
@@ -441,7 +495,7 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                     const kind: string = action.kind;
                     if (kind !== 'bonus') {
                         throw new RangeError(
-                            `Corporate action kind must be 'split', 'bonus' or 'dividend'.`,
+                            `Corporate action kind must be 'split', 'bonus', 'dividend' or 'rights'.`,
                         );
                     }
                     const ratio = action.ratio as number;

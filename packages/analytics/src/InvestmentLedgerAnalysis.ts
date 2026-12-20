@@ -9,6 +9,7 @@ import {
     InvestmentTransactionType,
     Money,
     corporateActionApplicationState,
+    hasCompleteRightsEvidence,
     resolveCorporateActionEvents,
     unappliedCorporateActionReason,
 } from '@pfo/models';
@@ -186,11 +187,20 @@ const DIVIDEND_DOUBLE_COUNT_WINDOW_AFTER_MS = 45 * 24 * 60 * 60 * 1000;
  */
 export interface InvestmentCorporateAction {
     readonly instrumentId: string;
-    readonly kind: 'split' | 'bonus' | 'dividend';
+    readonly kind: 'split' | 'bonus' | 'dividend' | 'rights';
     /** Split/bonus only: new (split) or additional (bonus) quantity per 1 unit held. */
     readonly ratio?: number;
     /** Dividend only: evidenced dividend per share, in integer paise. */
     readonly amountPerShareMinorUnits?: number;
+    /** Rights only: account that exercised/renounced. */
+    readonly accountId?: string;
+    /** Rights only: whole shares subscribed at subscription price. */
+    readonly exercisedQuantity?: number;
+    /** Rights only: subscription price per share, integer paise. */
+    readonly subscriptionPriceMinorUnits?: number;
+    /** Rights only: evidenced renunciation. */
+    readonly renouncedQuantity?: number;
+    readonly renouncedProceedsMinorUnits?: number;
     readonly date: Date;
     readonly recordedAt: Date;
     readonly eventId?: string;
@@ -198,7 +208,7 @@ export interface InvestmentCorporateAction {
 }
 
 /** Runtime set for the fail-closed kind check on untrusted input. */
-const CORPORATE_ACTION_KINDS: ReadonlySet<string> = new Set(['split', 'bonus', 'dividend']);
+const CORPORATE_ACTION_KINDS: ReadonlySet<string> = new Set(['split', 'bonus', 'dividend', 'rights']);
 
 /**
  * Governing conversion tolerance, in paise: the same 1e-6 paise the
@@ -235,6 +245,10 @@ export interface InvestmentLedgerPosition {
     readonly possibleDividendDoubleCounts: readonly PossibleDividendDoubleCount[];
     /** Dividend cash credited by corporate actions, in timeline order. */
     readonly corporateActionDividendCredits: readonly CorporateActionDividendCredit[];
+    /** Evidenced rights renunciation proceeds credited, integer paise. */
+    readonly rightsRenunciationProceedsPaise: number;
+    /** Rights shares subscribed in this position. */
+    readonly rightsExercisedQuantity: number;
 }
 
 interface CostLot {
@@ -259,6 +273,8 @@ interface MutablePosition {
         readonly creditPaise: number;
     }>;
     /** Ledger Dividend transactions, for the double-count guard. */
+    rightsRenunciationProceedsPaise: number;
+    rightsExercisedQuantity: number;
     readonly ledgerDividends: Array<{
         readonly transactionId: string;
         readonly dateMs: number;
@@ -311,10 +327,27 @@ export function analyzeInvestmentLedger({
         }
         if (!CORPORATE_ACTION_KINDS.has(action.kind)) {
             throw new RangeError(
-                `Corporate action ${String(index)} kind must be 'split', 'bonus' or 'dividend'.`,
+                `Corporate action ${String(index)} kind must be 'split', 'bonus', 'dividend' or 'rights'.`,
             );
         }
-        if (action.kind === 'dividend') {
+        if (action.kind === 'rights') {
+            if (typeof action.ratio !== 'number' || !Number.isFinite(action.ratio) || action.ratio <= 0
+                || typeof action.accountId !== 'string' || action.accountId.trim().length === 0
+                || !Number.isSafeInteger(action.exercisedQuantity) || (action.exercisedQuantity as number) < 0
+                || !Number.isSafeInteger(action.subscriptionPriceMinorUnits) || (action.subscriptionPriceMinorUnits as number) <= 0
+                || action.amountPerShareMinorUnits !== undefined
+                || (action.renouncedQuantity !== undefined
+                    && (!Number.isSafeInteger(action.renouncedQuantity) || action.renouncedQuantity < 0
+                        || !Number.isSafeInteger(action.renouncedProceedsMinorUnits)
+                        || (action.renouncedProceedsMinorUnits as number) < 0))) {
+                throw new RangeError(
+                    `Corporate action ${String(index)} of kind rights requires complete evidence: positive entitlement ratio, accountId, whole exercisedQuantity, positive integer subscriptionPriceMinorUnits, and evidenced renunciation fields together.`,
+                );
+            }
+            if (!accountById.has(action.accountId)) {
+                throw new RangeError(`Corporate action ${String(index)} references unknown account "${action.accountId}".`);
+            }
+        } else if (action.kind === 'dividend') {
             if (action.ratio !== undefined) {
                 throw new RangeError(
                     `Corporate action ${String(index)} of kind dividend must not carry ratio.`,
@@ -361,6 +394,11 @@ export function analyzeInvestmentLedger({
             action.recordedAt.getTime(),
             action.ratio ?? null,
             action.amountPerShareMinorUnits ?? null,
+            action.accountId ?? null,
+            action.exercisedQuantity ?? null,
+            action.subscriptionPriceMinorUnits ?? null,
+            action.renouncedQuantity ?? null,
+            action.renouncedProceedsMinorUnits ?? null,
         ]);
         if (seenCorporateActions.has(duplicateKey)) {
             throw new RangeError(
@@ -483,6 +521,8 @@ export function analyzeInvestmentLedger({
                 fees: 0,
                 taxes: 0,
                 dividendCredits: [],
+                rightsRenunciationProceedsPaise: 0,
+                rightsExercisedQuantity: 0,
                 ledgerDividends: []
             };
             positions.set(key, position);
@@ -557,6 +597,8 @@ export function analyzeInvestmentLedger({
                         fees: 0,
                         taxes: 0,
                         dividendCredits: [],
+                        rightsRenunciationProceedsPaise: 0,
+                        rightsExercisedQuantity: 0,
                         ledgerDividends: []
                     };
                     positions.set(destinationKey, destination);
@@ -709,6 +751,51 @@ function applyCorporateAction(
                 creditPaise,
             });
         }
+        return;
+    }
+    if (action.kind === 'rights') {
+        const position = [...positions.values()].find(
+            (candidate) => candidate.instrument.id.toString() === action.instrumentId
+                && candidate.account.id.toString() === action.accountId,
+        );
+        const openQuantity = position === undefined
+            ? 0
+            : position.lots.reduce((total, lot) => total + lot.remainingQuantity, 0);
+        const entitlement = openQuantity * (action.ratio as number);
+        const residual = entitlement - Math.round(entitlement);
+        if (Math.abs(residual) > 1e-6) {
+            throw new RangeError(
+                `Corporate action ${label} cannot be applied: rights entitlement ${String(entitlement)} shares leaves a residual of ${String(residual)} shares. `
+                + 'The action is refused rather than rounding a fractional rights entitlement.',
+            );
+        }
+        const exercised = action.exercisedQuantity as number;
+        const renounced = action.renouncedQuantity ?? 0;
+        if (exercised + renounced > Math.round(entitlement)) {
+            throw new RangeError(
+                `Corporate action ${label} cannot be applied: exercised ${String(exercised)} plus renounced ${String(renounced)} exceeds evidenced entitlement ${String(Math.round(entitlement))} shares for account "${String(action.accountId)}".`,
+            );
+        }
+        if (position === undefined) {
+            if (exercised > 0 || renounced > 0) {
+                throw new RangeError(
+                    `Corporate action ${label} cannot be applied: no open position for account "${String(action.accountId)}" evidences the entitlement.`,
+                );
+            }
+            return;
+        }
+        // Lapsed entitlement (entitlement - exercised - renounced)
+        // carries no invented value. Exercised shares are a new lot
+        // at subscription cost; renunciation proceeds are credited
+        // only as evidenced, in whole paise.
+        if (exercised > 0) {
+            position.lots.push({
+                remainingQuantity: exercised,
+                unitCost: (action.subscriptionPriceMinorUnits as number) / 100,
+            });
+            position.rightsExercisedQuantity += exercised;
+        }
+        position.rightsRenunciationProceedsPaise += action.renouncedProceedsMinorUnits ?? 0;
         return;
     }
     // Bonus (owner-confirmed rule, ruling 2A, 2026-12-19; Mission
@@ -879,6 +966,8 @@ function toPositionResult(
         valuationSourceType: valuation?.sourceType ?? null,
         unappliedCorporateActions,
         possibleDividendDoubleCounts: possibleDividendDoubleCounts(position),
+        rightsRenunciationProceedsPaise: position.rightsRenunciationProceedsPaise,
+        rightsExercisedQuantity: position.rightsExercisedQuantity,
         corporateActionDividendCredits: position.dividendCredits.map((credit) => ({
             ...(credit.eventId === '' ? {} : { eventId: credit.eventId }),
             ...(credit.evidenceId === undefined ? {} : { evidenceId: credit.evidenceId }),
@@ -989,7 +1078,12 @@ export function storedCorporateActionToLedgerAction(
             + 'it is identity continuity (holdings stay keyed by instrumentId), not a quantity action.',
         );
     }
-    if (!APPLICABLE_CORPORATE_ACTION_TYPES.has(record.type)) {
+    if (record.type === 'rights' && !hasCompleteRightsEvidence(record)) {
+        throw new RangeError(
+            `Corporate action event "${record.eventId}" of type rights cannot be applied: complete exercise evidence is required (entitlement factor, subscription price, account, exercised quantity, payment, allotment date; owner ruling 3A). Incomplete rights evidence stays explicitly unapplied.`,
+        );
+    }
+    if (record.type !== 'rights' && !APPLICABLE_CORPORATE_ACTION_TYPES.has(record.type)) {
         throw new RangeError(
             `Corporate action event "${record.eventId}" of type ${record.type} cannot be applied to ledger holdings: `
             + 'its economics are not modelled, so no policy may apply it (CORP-006).',
@@ -1007,6 +1101,24 @@ export function storedCorporateActionToLedgerAction(
             kind: record.type,
             ratio: record.factor as number,
             date: new Date(record.effectiveAt),
+            recordedAt: new Date(record.recordedAt),
+            eventId: record.eventId,
+            evidenceId: record.id,
+        };
+    }
+    if (record.type === 'rights') {
+        return {
+            instrumentId: record.instrumentId,
+            kind: 'rights',
+            ratio: record.factor as number,
+            accountId: record.rightsAccountId as string,
+            exercisedQuantity: record.exercisedQuantity as number,
+            subscriptionPriceMinorUnits: record.subscriptionPriceMinorUnits as number,
+            ...(record.renouncedQuantity === undefined ? {} : {
+                renouncedQuantity: record.renouncedQuantity,
+                renouncedProceedsMinorUnits: record.renouncedProceedsMinorUnits as number,
+            }),
+            date: new Date(record.allotmentAt as string),
             recordedAt: new Date(record.recordedAt),
             eventId: record.eventId,
             evidenceId: record.id,
