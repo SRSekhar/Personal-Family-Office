@@ -2,6 +2,7 @@ import { BACKUP_EXCLUDED_COLLECTIONS, summarizeValidatedBackup, validateBackupPa
 import { parseAccountConnectionCollection, parseAccountSyncHistory, serializeAccountConnectionCollection, serializeAccountSyncHistory } from './account-connections.js';
 import { CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE, readConsolidatedFamilyWealthRecords, serializeConsolidatedFamilyWealthRecords } from './family-shared-ownership.js';
 import { AI_RESEARCH_RECORDS_STORAGE_NAMESPACE, parseAiResearchRecords, serializeAiResearchRecords } from './ai-research-records.js';
+import { AI_PROVIDER_SELECTION_KEY, parseAiProviderSelection } from './ai-provider-selection.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { validateInvestmentCashCollections } from './investment-cash-ledger.js';
 import { validateInvestmentAllocationCollections } from './investment-allocation.js';
@@ -243,7 +244,16 @@ function savePrivateRecords(nextRecords, allowRecovery = false) {
 
 function fireInput() {
     const form = $('#fire-planner-form');
-    const n = (name) => Number(form.elements[name].value);
+    // Owner ruling 7A: return/inflation/withdrawal start empty and are
+    // never silently assumed — a blank field must fail closed here,
+    // not become Number('') === 0.
+    const n = (name) => {
+        const raw = form.elements[name].value.trim();
+        if (raw === '') throw new RangeError('Choose every FIRE assumption explicitly — return, inflation and withdrawal rate are not assumed for you.');
+        const value = Number(raw);
+        if (!Number.isFinite(value)) throw new RangeError('FIRE assumptions must be numbers.');
+        return value;
+    };
     return {
         currentPortfolio: n('currentPortfolio'), annualContribution: n('annualContribution'),
         yearsToRetirement: n('yearsToRetirement'), expectedAnnualReturn: n('expectedAnnualReturn') / 100,
@@ -449,7 +459,8 @@ function copyFireAssumptionsToScenarios() {
 }
 function resetFire() {
     const form = $('#fire-planner-form');
-    const defaults = {currentPortfolio:0,annualContribution:0,yearsToRetirement:10,expectedAnnualReturn:7,annualInflationRate:3,annualRetirementSpendingToday:0,withdrawalRate:4,contributionTiming:'end'};
+    // Ruling 7A: reset restores empty assumption fields, not prefills.
+    const defaults = {currentPortfolio:0,annualContribution:0,yearsToRetirement:10,expectedAnnualReturn:'',annualInflationRate:'',annualRetirementSpendingToday:0,withdrawalRate:'',contributionTiming:'end'};
     for (const [name,value] of Object.entries(defaults)) form.elements[name].value = String(value);
     fireError(); $('#fire-results').hidden = true; $('#fire-required-result').hidden = true; $('#fire-compare-results').hidden = true; $('#fire-gap-analysis-metrics').replaceChildren(); setCompareValidation(); lastFireReportScenarios = []; lastComparisonReportScenarios = [];
     for (const key of ['a', 'b', 'c']) {
@@ -2202,6 +2213,8 @@ function readOptionalBackupCollections() {
     // Present-but-corrupt storage throws instead of dropping records.
     const aiResearchRaw = localStorage.getItem(AI_RESEARCH_RECORDS_STORAGE_NAMESPACE);
     if (aiResearchRaw !== null) collections.aiResearchRecords = parseAiResearchRecords(JSON.parse(aiResearchRaw));
+    const aiSelectionRaw = localStorage.getItem(AI_PROVIDER_SELECTION_KEY);
+    if (aiSelectionRaw !== null) collections.aiProviderSelection = parseAiProviderSelection(JSON.parse(aiSelectionRaw));
     return collections;
 }
 
@@ -2237,6 +2250,9 @@ function persistOptionalBackupCollections(backup) {
     if (backup.includesAiResearchRecords) {
         localStorage.setItem(AI_RESEARCH_RECORDS_STORAGE_NAMESPACE,
             serializeAiResearchRecords(backup.aiResearchRecords));
+    }
+    if (backup.includesAiProviderSelection) {
+        localStorage.setItem(AI_PROVIDER_SELECTION_KEY, JSON.stringify(backup.aiProviderSelection));
     }
 }
 
@@ -3125,7 +3141,7 @@ function buildServerRestorePayload(backup, validatedRecords, parsed) {
         ledgerReconciliationFindings: backup.ledgerReconciliationFindings,
         investmentLedgerImportOutcomes: backup.investmentLedgerImportOutcomes,
     };
-    for (const key of ['investmentLedgerImportSessions', 'ledgerReconciliationRuns', 'ledgerFindingEvidence', 'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'excludedCollections']) {
+    for (const key of ['investmentLedgerImportSessions', 'ledgerReconciliationRuns', 'ledgerFindingEvidence', 'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'aiProviderSelection', 'excludedCollections']) {
         if (backup[key] !== undefined) payload[key] = backup[key];
     }
     return payload;
@@ -3179,9 +3195,10 @@ function importData(file, options = {}) {
     }
     if (!file) return;
     // Reject before FileReader allocates/decodes the entire backup; no workspace data is touched.
-    const maximumBackupBytes = 10 * 1024 * 1024;
+    // Aligned with the 32 MiB workspace payload cap (ruling 8A).
+    const maximumBackupBytes = 32 * 1024 * 1024;
     if (file.size > maximumBackupBytes) {
-        showToast('Backup file exceeds the 10 MiB limit. No records were imported.');
+        showToast('Backup file exceeds the 32 MiB limit. No records were imported.');
         return;
     }
     const reader = new FileReader();
@@ -3562,7 +3579,8 @@ function importData(file, options = {}) {
                     ...(backup.includesIlliquidAssets ? [ILLIQUID_ASSETS_STORAGE_NAMESPACE] : []),
                     ...(backup.includesInstrumentClassifications ? [INSTRUMENT_CLASSIFICATIONS_STORAGE_NAMESPACE] : []),
                     ...(backup.includesConsolidatedFamilyWealthRecords ? [CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE] : []),
-                    ...(backup.includesAiResearchRecords ? [AI_RESEARCH_RECORDS_STORAGE_NAMESPACE] : [])];
+                    ...(backup.includesAiResearchRecords ? [AI_RESEARCH_RECORDS_STORAGE_NAMESPACE] : []),
+                    ...(backup.includesAiProviderSelection ? [AI_PROVIDER_SELECTION_KEY] : [])];
                 let previousValues;
                 try {
                     previousValues = storageKeys.map((key) => [key, localStorage.getItem(key)]);

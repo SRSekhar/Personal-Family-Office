@@ -8,7 +8,7 @@ import { readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { pathToFileURL, URL } from 'node:url';
 import process from 'node:process';
-import { WorkspaceConflictError, WorkspaceDatabase, WorkspaceValidationError, deriveFamilyWealthRecord, resolveDatabasePath, validateRestoreCandidate } from './workspace-database.mjs';
+import { WORKSPACE_PAYLOAD_MAX_BYTES, WorkspaceConflictError, WorkspaceDatabase, WorkspaceValidationError, deriveFamilyWealthRecord, resolveDatabasePath, validateRestoreCandidate } from './workspace-database.mjs';
 import {
     appendReconciliationHistoryEntry,
     commitPendingReviewItems,
@@ -256,13 +256,17 @@ function hasJsonContentType(request) {
     return /^application\/json(?:\s*;.*)?$/iu.test(String(request.headers['content-type'] || '').trim());
 }
 
+// Ruling 8A: only workspace-scale endpoints get the raised cap
+// (payload cap + a small JSON envelope allowance); every other
+// endpoint keeps the 10 MiB default body bound.
+const WORKSPACE_BODY_LIMIT_BYTES = WORKSPACE_PAYLOAD_MAX_BYTES + 64 * 1024;
 async function readJsonRequest(request, limit = 10 * 1024 * 1024) {
     const chunks = [];
     let length = 0;
     for await (const chunk of request) {
         length += chunk.length;
         if (length > limit) {
-            const error = new Error(`Request body exceeds the ${Math.ceil(limit/(1024*1024))} MiB limit.`);
+            const error = new Error(`Request body exceeds the ${limit % (1024*1024) === 0 ? limit/(1024*1024) : (limit/(1024*1024)).toFixed(2)} MiB limit. Nothing was written.`);
             error.statusCode = 413;
             throw error;
         }
@@ -878,7 +882,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     return;
                 }
                 try {
-                    const body = await readJsonRequest(request);
+                    const body = await readJsonRequest(request, WORKSPACE_BODY_LIMIT_BYTES);
                     if (!body || typeof body !== 'object' || !Object.hasOwn(body, 'payload')
                         || !Object.hasOwn(body, 'expectedUpdatedAt')
                         || !(body.expectedUpdatedAt === null || (typeof body.expectedUpdatedAt === 'string' && Number.isFinite(Date.parse(body.expectedUpdatedAt))))) {
@@ -927,7 +931,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                                     body.payload[key] = stored.payload[key];
                                 }
                             }
-                            for (const key of ['accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords']) {
+                            for (const key of ['accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'aiProviderSelection']) {
                                 const incoming = body.payload[key];
                                 const incomingEmpty = incoming === undefined
                                     || (Array.isArray(incoming) && incoming.length === 0)
@@ -965,7 +969,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     return;
                 }
                 try {
-                    const body = await readJsonRequest(request);
+                    const body = await readJsonRequest(request, WORKSPACE_BODY_LIMIT_BYTES);
                     if (!body || typeof body !== 'object' || !Object.hasOwn(body, 'payload')) {
                         sendJson(response, 400, { error: 'Request must include a restore candidate workspace payload.' });
                         return;
@@ -983,7 +987,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     return;
                 }
                 try {
-                    const body = await readJsonRequest(request);
+                    const body = await readJsonRequest(request, WORKSPACE_BODY_LIMIT_BYTES);
                     if (!body || typeof body !== 'object' || !Object.hasOwn(body, 'payload')
                         || !Object.hasOwn(body, 'expectedUpdatedAt')
                         || !(body.expectedUpdatedAt === null || (typeof body.expectedUpdatedAt === 'string' && Number.isFinite(Date.parse(body.expectedUpdatedAt))))) {
@@ -1053,7 +1057,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     return;
                 }
                 try {
-                    const body = await readJsonRequest(request);
+                    const body = await readJsonRequest(request, WORKSPACE_BODY_LIMIT_BYTES);
                     if (!body || typeof body !== 'object' || !Object.hasOwn(body, 'record')
                         || !Object.hasOwn(body, 'expectedUpdatedAt')
                         || !(body.expectedUpdatedAt === null || (typeof body.expectedUpdatedAt === 'string' && Number.isFinite(Date.parse(body.expectedUpdatedAt))))) {
@@ -1099,7 +1103,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     return;
                 }
                 try {
-                    const body = await readJsonRequest(request);
+                    const body = await readJsonRequest(request, WORKSPACE_BODY_LIMIT_BYTES);
                     if (!body || typeof body !== 'object' || !Object.hasOwn(body, 'accountLinks')
                         || !Object.hasOwn(body, 'expectedUpdatedAt')
                         || !(body.expectedUpdatedAt === null || (typeof body.expectedUpdatedAt === 'string' && Number.isFinite(Date.parse(body.expectedUpdatedAt))))) {

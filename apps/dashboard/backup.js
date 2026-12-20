@@ -25,6 +25,7 @@ import { validateEstateNominations, validateFamilyObligations, validateInsurance
 import { validateIlliquidAssetCollection } from './illiquid-assets.js';
 import { parseConsolidatedFamilyWealthRecords } from './family-shared-ownership.js';
 import { parseAiResearchRecords } from './ai-research-records.js';
+import { parseAiProviderSelection } from './ai-provider-selection.js';
 
 /**
  * Collections a workspace backup deliberately does not carry, with the
@@ -69,7 +70,7 @@ const BACKUP_VERSION_KEYS = {
         'investmentLedgerImportOutcomes', 'investmentLedgerImportSessions', 'ledgerReconciliationRuns',
         'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'ledgerFindingEvidence',
         'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets',
-        'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords']
+        'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'aiProviderSelection']
 };
 
 function knownBackupKeys(schemaVersion) {
@@ -131,6 +132,14 @@ function validateOptionalConsolidatedFamilyWealth(value) {
         return parseConsolidatedFamilyWealthRecords(value);
     } catch (error) {
         throw new Error(`The backup consolidated family wealth records are invalid: ${error instanceof Error ? error.message : String(error)} No records were imported.`, { cause: error });
+    }
+}
+
+function validateOptionalAiProviderSelection(value) {
+    try {
+        return parseAiProviderSelection(value);
+    } catch (error) {
+        throw new Error(`The backup AI provider selection is invalid: ${error instanceof Error ? error.message : String(error)} No records were imported.`, { cause: error });
     }
 }
 
@@ -289,6 +298,9 @@ export function validateBackupPayload(payload, expectedCurrency) {
     const aiResearchRecords = payload.schemaVersion === 16 && payload.aiResearchRecords !== undefined
         ? validateOptionalAiResearchRecords(payload.aiResearchRecords)
         : undefined;
+    const aiProviderSelection = payload.schemaVersion === 16 && payload.aiProviderSelection !== undefined
+        ? validateOptionalAiProviderSelection(payload.aiProviderSelection)
+        : undefined;
     return {
         ...(excludedCollections === undefined ? {} : { excludedCollections }),
         ...(accountConnections === undefined ? {} : { accountConnections }),
@@ -301,6 +313,7 @@ export function validateBackupPayload(payload, expectedCurrency) {
         ...(instrumentClassifications === undefined ? {} : { instrumentClassifications }),
         ...(consolidatedFamilyWealthRecords === undefined ? {} : { consolidatedFamilyWealthRecords }),
         ...(aiResearchRecords === undefined ? {} : { aiResearchRecords }),
+        ...(aiProviderSelection === undefined ? {} : { aiProviderSelection }),
         records, goals, cashFlowEntries, budgets, historicalSnapshots, ...(investmentLedger ?? {}), ...(cashLedger ?? {}), ...(allocationPolicies ?? {}), ...(concentrationPolicies ?? {}), ...(exposureClassifications ?? {}), ...(exposurePolicies ?? {}), ...(drawdownSnapshots ?? {}), ...(drawdownCalendars ?? {}), ...(statementEvidence ?? {}), ...(familyRegistry ?? {}), ...(ledgerTemplates ?? {}), ...(ledgerPendingReview ?? {}), ...(ledgerReconciliationHistory ?? {}), ...(v16Collections ?? {}),
         includesGoals: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].includes(payload.schemaVersion), includesCashFlow, includesHistoricalSnapshots,
         ...(investmentLedger ? { includesInvestmentLedger: true } : {}),
@@ -332,7 +345,8 @@ export function validateBackupPayload(payload, expectedCurrency) {
         ...(illiquidAssets !== undefined ? { includesIlliquidAssets: true } : {}),
         ...(instrumentClassifications !== undefined ? { includesInstrumentClassifications: true } : {}),
         ...(consolidatedFamilyWealthRecords !== undefined ? { includesConsolidatedFamilyWealthRecords: true } : {}),
-        ...(aiResearchRecords !== undefined ? { includesAiResearchRecords: true } : {})
+        ...(aiResearchRecords !== undefined ? { includesAiResearchRecords: true } : {}),
+        ...(aiProviderSelection !== undefined ? { includesAiProviderSelection: true } : {})
     };
 }
 

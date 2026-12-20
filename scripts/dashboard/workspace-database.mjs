@@ -9,6 +9,33 @@ import { validateBackupPayload } from '../../apps/dashboard/backup.js';
 
 const SCHEMA_VERSION = 16;
 const CURRENCY = 'INR';
+/**
+ * Owner ruling 8A (2026-12-19): workspace payload cap raised from
+ * 10 MiB to 32 MiB with benchmark guardrails, instead of normalising
+ * collections into tables. Evidence (scripts/ops/benchmark-workspace.mjs,
+ * synthetic): 10,000 records + 20,000 transactions = 6.59 MiB payload,
+ * save ~0.9-2.9 s / read ~0.6-1.8 s / online backup ~1.2-3.4 s across
+ * sandbox runs; ~280 bytes/transaction, so 32 MiB holds roughly
+ * 110,000 typical transactions. Near-cap drill measured same day:
+ * 10,000 records + 100,000 transactions = 27.5 MiB payload,
+ * save 6.9 s / read 3.2 s / online backup 8.7 s / restore 4.0 s —
+ * single-digit seconds, far inside the server's 300 s timeout. Guardrails: the cap is a hard refusal
+ * (never truncation), checked on the serialized validated payload
+ * before any write; request bodies are separately bounded in
+ * serve.mjs (cap + small envelope); transient memory is a few
+ * copies of the body. Compatibility: no schema change — payloads
+ * at or under the old 10 MiB cap behave identically; a workspace
+ * grown past 10 MiB can be read by an older build but that build
+ * will refuse to save it, so keep a verified backup before
+ * downgrading. Re-run the benchmark on target hardware; its
+ * headroom figure is the early-warning signal for the next review.
+ */
+export const WORKSPACE_PAYLOAD_MAX_BYTES = 32 * 1024 * 1024;
+function assertWithinPayloadCap(serialized, label) {
+    if (Buffer.byteLength(serialized, 'utf8') > WORKSPACE_PAYLOAD_MAX_BYTES) {
+        throw new WorkspaceValidationError(`The ${label} exceeds the 32 MiB database request limit. Nothing was written; the previous saved data is unchanged.`);
+    }
+}
 export class WorkspaceValidationError extends Error { constructor(message) { super(message); this.name = 'WorkspaceValidationError'; } }
 export class WorkspaceConflictError extends Error {
     constructor(message = 'The SQLite workspace changed since this browser last read it. Refresh and review the latest snapshot before saving again.') {
@@ -125,6 +152,9 @@ function validateWorkspacePayload(payload) {
             ...(validated.aiResearchRecords === undefined
                 ? {}
                 : { aiResearchRecords: validated.aiResearchRecords }),
+            ...(validated.aiProviderSelection === undefined
+                ? {}
+                : { aiProviderSelection: validated.aiProviderSelection }),
             ...(validated.excludedCollections === undefined
                 ? {}
                 : { excludedCollections: validated.excludedCollections }),
@@ -849,7 +879,7 @@ export const WORKSPACE_COLLECTION_KEYS = ['records', 'goals', 'cashFlowEntries',
 export const WORKSPACE_OPTIONAL_COLLECTION_KEYS = ['investmentLedgerImportSessions', 'ledgerReconciliationRuns',
     'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'ledgerFindingEvidence',
     'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets',
-    'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords'];
+    'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'aiProviderSelection'];
 
 /** Per-collection record counts; null when a collection is absent. */
 export function workspaceCollectionCounts(payload) {
@@ -1036,7 +1066,7 @@ export class WorkspaceDatabase {
         const validated = validateWorkspacePayload(payload);
         if (expectedUpdatedAt !== null && (typeof expectedUpdatedAt !== 'string' || !Number.isFinite(Date.parse(expectedUpdatedAt)))) throw new WorkspaceValidationError('Expected database version must be null or a valid saved timestamp.');
         const serialized = JSON.stringify(validated);
-        if (Buffer.byteLength(serialized, 'utf8') > 10 * 1024 * 1024) throw new WorkspaceValidationError('The workspace exceeds the 10 MiB database request limit.');
+        assertWithinPayloadCap(serialized, 'workspace');
         let updatedAt = new Date().toISOString();
         this.#database.exec('BEGIN IMMEDIATE');
         try {
@@ -1111,7 +1141,7 @@ export class WorkspaceDatabase {
         }
         if (expectedUpdatedAt !== null && (typeof expectedUpdatedAt !== 'string' || !Number.isFinite(Date.parse(expectedUpdatedAt)))) throw new WorkspaceValidationError('Expected database version must be null or a valid saved timestamp.');
         const serialized = JSON.stringify(record);
-        if (Buffer.byteLength(serialized, 'utf8') > 10 * 1024 * 1024) throw new WorkspaceValidationError('The family-wealth record exceeds the 10 MiB database request limit.');
+        assertWithinPayloadCap(serialized, 'family-wealth record');
         let updatedAt = new Date().toISOString();
         this.#database.exec('BEGIN IMMEDIATE');
         try {
@@ -1144,7 +1174,7 @@ export class WorkspaceDatabase {
         }
         if (expectedUpdatedAt !== null && (typeof expectedUpdatedAt !== 'string' || !Number.isFinite(Date.parse(expectedUpdatedAt)))) throw new WorkspaceValidationError('Expected database version must be null or a valid saved timestamp.');
         const serialized = JSON.stringify(accountLinks);
-        if (Buffer.byteLength(serialized, 'utf8') > 10 * 1024 * 1024) throw new WorkspaceValidationError('The account-links record exceeds the 10 MiB database request limit.');
+        assertWithinPayloadCap(serialized, 'account-links record');
         let updatedAt = new Date().toISOString();
         this.#database.exec('BEGIN IMMEDIATE');
         try {
@@ -1200,7 +1230,7 @@ export class WorkspaceDatabase {
             // Re-validate after preservation so nothing unvalidated is stored.
             const finalPayload = validateWorkspacePayload(restored);
             const serialized = JSON.stringify(finalPayload);
-            if (Buffer.byteLength(serialized, 'utf8') > 10 * 1024 * 1024) throw new WorkspaceValidationError('The restored workspace exceeds the 10 MiB database request limit.');
+            assertWithinPayloadCap(serialized, 'restored workspace');
             this.#database.prepare(`INSERT INTO workspace_snapshot (singleton, schema_version, currency, payload_json, updated_at)
                 VALUES (1, ?, ?, ?, ?) ON CONFLICT(singleton) DO UPDATE SET schema_version = excluded.schema_version,
                 currency = excluded.currency, payload_json = excluded.payload_json, updated_at = excluded.updated_at`)
@@ -1365,7 +1395,10 @@ export class WorkspaceDatabase {
                     ...(payload.aiResearchRecords === undefined
                         ? {}
                         : { aiResearchRecords: payload.aiResearchRecords.explanations.length
-                            + payload.aiResearchRecords.recommendations.length })
+                            + payload.aiResearchRecords.recommendations.length }),
+                    ...(payload.aiProviderSelection === undefined
+                        ? {}
+                        : { aiProviderSelection: 1 })
                 }
             };
         } catch (error) {

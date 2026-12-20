@@ -7,3 +7,4 @@ export * from './retry.js';
 export * from './enablement.js';
 export * from './client.js';
 export * from './operations.js';
+export * from './provider-selection.js';
