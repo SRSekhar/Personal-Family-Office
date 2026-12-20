@@ -1358,7 +1358,7 @@ try {
     assert.match(performanceCard, /Warning: Synthetic journey warning\./);
     assert.equal(
         await page.locator('#intelligence-card-performance .intelligence-drilldown').getAttribute('href'),
-        '#investment-performance',
+        '#consolidated-performance',
     );
     // Provider figures are invalidated on workspace switch / ledger
     // edit: after pfo:workspace-updated the synthetic figure must
