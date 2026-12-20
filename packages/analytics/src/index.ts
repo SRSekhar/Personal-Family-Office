@@ -183,12 +183,16 @@ export type {
 export {
     applyInstrumentClassificationsToRiskHoldings,
     ASSET_CLASS_TO_RISK_BUCKET,
+    summarizeClassificationCoverage,
     toRiskHoldingClassification,
 } from './InstrumentClassificationRisk.js';
 export type {
     ClassifiableRiskHolding,
     ClassifiedRiskHoldings,
     ClassificationConflict,
+    ClassificationCoverage,
+    ClassificationCoverageHolding,
+    DimensionCoverage,
     RiskClassificationBucket,
     RiskHoldingClassification,
 } from './InstrumentClassificationRisk.js';

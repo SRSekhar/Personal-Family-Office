@@ -141,3 +141,37 @@ describe('allocation analysis cutoff guards', () => {
     });
 
 });
+
+describe('classification-grouped allocation (C→K consumption)', () => {
+    const classifications = [
+        { id: 'c1', instrumentId: 'equity-1', assetClass: 'equity', sector: 'Banking', capBand: 'large',
+            provenance: 'user-entered', effectiveFrom: '2025-01-01', recordedAt: '2025-01-02T00:00:00.000Z' },
+        { id: 'c2', instrumentId: 'fund-1', assetClass: 'equity', fundCategory: 'flexi-cap', geography: 'india',
+            provenance: 'imported', sourceName: 'Statement', effectiveFrom: '2026-01-01', recordedAt: '2026-01-02T00:00:00.000Z' }
+    ];
+    const positions = [
+        position('account-1', 'equity-1', 10, 60000),
+        position('account-1', 'equity-2', 10, 10000),
+        position('account-1', 'fund-1', 100, 30000)
+    ];
+    it('groups by sector with an explicit unclassified bucket, never inferred', () => {
+        const result = analyzeInvestmentAllocation({ positions, instruments, accounts, asOfDate, classifications,
+            policy: policy({ groupBy: 'sector', targets: [{ key: 'Banking', weightPercent: 50 }, { key: 'unclassified', weightPercent: 50 }] }) });
+        expect(result.status).toBe('available');
+        expect(result.rows.find((r) => r.key === 'Banking')).toMatchObject({ actualValue: 60000, actualWeightPercent: 60 });
+        expect(result.rows.find((r) => r.key === 'unclassified')).toMatchObject({ actualValue: 40000, actualWeightPercent: 40 });
+        const sector = result.classificationCoverage.dimensions.find((d) => d.dimension === 'sector');
+        expect(sector.unclassifiedInstrumentIds).toEqual(expect.arrayContaining(['equity-2', 'fund-1']));
+        expect(sector.staleInstrumentIds).toEqual(['equity-1']); // effective 2025-01-01
+    });
+    it('groups by asset class and cap band; validates dimension target values', () => {
+        const byAsset = analyzeInvestmentAllocation({ positions, instruments, accounts, asOfDate, classifications,
+            policy: policy({ groupBy: 'assetClass', targets: [{ key: 'equity', weightPercent: 90 }, { key: 'unclassified', weightPercent: 10 }] }) });
+        expect(byAsset.rows.find((r) => r.key === 'equity').actualValue).toBe(90000);
+        expect(() => validateInvestmentAllocationPolicy(
+            policy({ groupBy: 'capBand', targets: [{ key: 'huge', weightPercent: 100 }] }), { accounts, instruments }))
+            .toThrow(/unsupported capBand/);
+        expect(validateInvestmentAllocationPolicy(
+            policy({ groupBy: 'geography', targets: [{ key: 'india', weightPercent: 100 }] }), { accounts, instruments }).groupBy).toBe('geography');
+    });
+});

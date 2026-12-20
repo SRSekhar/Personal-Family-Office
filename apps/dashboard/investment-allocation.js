@@ -1,6 +1,17 @@
+import {
+    INSTRUMENT_ASSET_CLASSES, INSTRUMENT_CAP_BANDS, INSTRUMENT_FUND_CATEGORIES, INSTRUMENT_GEOGRAPHIES,
+    resolveInstrumentClassification, summarizeClassificationCoverage, validateInstrumentClassifications
+} from './instrument-classification.js';
+
 const CURRENCIES = new Set(['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'JPY', 'AUD', 'CAD', 'CHF']);
 const ACCOUNT_SCOPES = new Set(['portfolio', 'account']);
-const GROUPINGS = new Set(['instrumentType', 'instrument']);
+const GROUPINGS = new Set(['instrumentType', 'instrument', 'assetClass', 'sector', 'capBand', 'fundCategory', 'geography']);
+export const CLASSIFICATION_GROUPINGS = ['assetClass', 'sector', 'capBand', 'fundCategory', 'geography'];
+export const UNCLASSIFIED_KEY = 'unclassified';
+const GROUPING_VALUES = {
+    assetClass: INSTRUMENT_ASSET_CLASSES, capBand: INSTRUMENT_CAP_BANDS,
+    fundCategory: INSTRUMENT_FUND_CATEGORIES, geography: INSTRUMENT_GEOGRAPHIES
+};
 const INSTRUMENT_TYPES = new Set(['Equity', 'MutualFund', 'ETF', 'Bond', 'FixedDeposit', 'PublicProvidentFund', 'NationalPensionSystem', 'EmployeesProvidentFund', 'Gold', 'Silver', 'RealEstateInvestment', 'Cryptocurrency', 'AlternativeInvestment', 'Other']);
 const WEIGHT_TOLERANCE = 1e-8;
 const VALUE_TOLERANCE = 1e-8;
@@ -37,7 +48,7 @@ export function validateInvestmentAllocationPolicy(policy, { accounts, instrumen
         const account = accounts.find((item) => item.id === accountId);
         if (!account || account.currency !== policy.currency) throw new RangeError('Allocation policy account must exist and use the policy currency.');
     }
-    if (!GROUPINGS.has(policy.groupBy)) throw new RangeError('Allocation policy grouping must be instrumentType or instrument.');
+    if (!GROUPINGS.has(policy.groupBy)) throw new RangeError('Allocation policy grouping must be instrumentType, instrument, assetClass, sector, capBand, fundCategory or geography.');
     const effectiveFrom = requireDate(policy.effectiveFrom, 'Allocation policy effective date');
     const recordedAt = requireTimestamp(policy.recordedAt, 'Allocation policy recorded-at timestamp');
     if (!Array.isArray(policy.targets) || policy.targets.length === 0) throw new RangeError('Allocation policy must contain at least one target.');
@@ -50,6 +61,15 @@ export function validateInvestmentAllocationPolicy(policy, { accounts, instrumen
         if (!Number.isFinite(target.weightPercent) || target.weightPercent < 0 || target.weightPercent > 100) throw new RangeError('Allocation target weights must be finite percentages from 0 to 100.');
         if (policy.groupBy === 'instrumentType') {
             if (!INSTRUMENT_TYPES.has(key)) throw new RangeError('Allocation target contains an unsupported instrument type: ' + key);
+        } else if (CLASSIFICATION_GROUPINGS.includes(policy.groupBy)) {
+            // Classification targets name a dimension value, or the
+            // explicit unclassified bucket; sector is free text as
+            // recorded in the classification master.
+            const allowed = GROUPING_VALUES[policy.groupBy];
+            if (key !== UNCLASSIFIED_KEY && allowed && !allowed.includes(key)) {
+                throw new RangeError('Allocation target contains an unsupported ' + policy.groupBy + ' value: ' + key);
+            }
+            if (key.length > 100) throw new RangeError('Allocation target keys must be at most 100 characters.');
         } else {
             const instrument = instruments.find((item) => item.id === key);
             if (!instrument || instrument.currency !== policy.currency) throw new RangeError('Instrument allocation targets must reference an existing instrument in the policy currency.');
@@ -84,7 +104,7 @@ export function validateInvestmentAllocationPolicies(policies, context) {
 }
 
 /** Compare a policy with valued FIFO positions; missing valuation suppresses partial results. */
-export function analyzeInvestmentAllocation({ positions, instruments, accounts, policy, asOfDate, recordedAtCutoff = asOfDate }) {
+export function analyzeInvestmentAllocation({ positions, instruments, accounts, policy, asOfDate, recordedAtCutoff = asOfDate, classifications = [] }) {
     if (!Array.isArray(positions) || !Array.isArray(instruments) || !Array.isArray(accounts)) throw new TypeError('Positions, instruments and accounts must be arrays.');
     if (!(asOfDate instanceof Date) || !Number.isFinite(asOfDate.getTime()) || !(recordedAtCutoff instanceof Date) || !Number.isFinite(recordedAtCutoff.getTime())) {
         throw new RangeError('Allocation analysis requires valid effective and recorded-at cutoffs.');
@@ -120,9 +140,20 @@ export function analyzeInvestmentAllocation({ positions, instruments, accounts, 
         status: 'empty', currency: validated.currency, totalValue: 0, rows: [],
         message: 'No positively valued open positions are available for this policy scope.'
     };
+    const validatedClassifications = validateInstrumentClassifications(classifications, { instruments });
+    const asOfDay = asOfDate.toISOString().slice(0, 10);
     const buckets = new Map();
     for (const { position, instrument } of included) {
-        const key = validated.groupBy === 'instrumentType' ? instrument.type : instrument.id;
+        let key;
+        if (validated.groupBy === 'instrumentType') key = instrument.type;
+        else if (validated.groupBy === 'instrument') key = instrument.id;
+        else {
+            // Classification grouping: missing dimension value goes to
+            // the explicit unclassified bucket, never inferred from
+            // instrument type/name and never redistributed.
+            const resolved = resolveInstrumentClassification(validatedClassifications, instrument.id, asOfDay);
+            key = resolved[validated.groupBy]?.value ?? UNCLASSIFIED_KEY;
+        }
         const bucket = buckets.get(key) ?? { key, actualValue: 0 };
         bucket.actualValue += position.marketValue;
         buckets.set(key, bucket);
@@ -142,7 +173,11 @@ export function analyzeInvestmentAllocation({ positions, instruments, accounts, 
         currency: validated.currency, scope: validated.scope, ...(validated.accountId ? { accountId: validated.accountId } : {}),
         groupBy: validated.groupBy, asOfDate: asOfDate.toISOString(), recordedAtCutoff: recordedAtCutoff.toISOString(),
         totalValue, hhi, effectiveCategoryCount: hhi > 0 ? 1 / hhi : null,
-        largestCategorySharePercent: Math.max(...rows.map((row) => row.actualWeightPercent)), rows };
+        largestCategorySharePercent: Math.max(...rows.map((row) => row.actualWeightPercent)), rows,
+        classificationCoverage: summarizeClassificationCoverage(
+            included.map(({ position }) => ({ instrumentId: position.instrumentId,
+                valueMinorUnits: Math.round(position.marketValue * 100) })),
+            validatedClassifications, asOfDay) };
 }
 
 /** Select the policy version known at the recorded-at cutoff and effective on the requested date. */

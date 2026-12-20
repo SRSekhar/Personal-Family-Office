@@ -2,6 +2,22 @@ import { analyzeInvestmentAllocation, selectInvestmentAllocationPolicy, validate
 import { analyzeInvestmentPortfolio } from './investment-portfolio.js';
 import { dividendDoubleCountWarnings, partitionedCorporateActions, unappliedCorporateActionWarnings } from './investment-corporate-actions.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
+import {
+    INSTRUMENT_ASSET_CLASSES, INSTRUMENT_CAP_BANDS, INSTRUMENT_FUND_CATEGORIES, INSTRUMENT_GEOGRAPHIES,
+    validateInstrumentClassifications
+} from './instrument-classification.js';
+
+const CLASSIFICATION_KEY = 'pfo-os.instrument-classifications.v1';
+const GROUPING_LABELS = { instrumentType: 'Instrument type', instrument: 'Instrument', assetClass: 'Asset class',
+    sector: 'Sector', capBand: 'Market-cap band', fundCategory: 'Fund category', geography: 'Geography' };
+const GROUPING_VALUES = { assetClass: INSTRUMENT_ASSET_CLASSES, capBand: INSTRUMENT_CAP_BANDS,
+    fundCategory: INSTRUMENT_FUND_CATEGORIES, geography: INSTRUMENT_GEOGRAPHIES };
+function readClassifications(ledger) {
+    const raw = localStorage.getItem(CLASSIFICATION_KEY);
+    const values = raw === null ? [] : JSON.parse(raw);
+    if (!Array.isArray(values)) throw new Error('Saved instrument classifications are not a collection.');
+    return validateInstrumentClassifications(values, { instruments: ledger.investmentInstruments });
+}
 
 const POLICY_KEY = 'pfo-os.investment-allocation-policies.v1';
 const LEDGER_KEYS = {
@@ -56,9 +72,15 @@ function addTargetRow(ledger) {
     key.className = 'investment-allocation-target-key';
     const groupBy = $('#investment-allocation-group-by').value;
     const currency = $('#investment-allocation-currency').value;
-    const options = groupBy === 'instrumentType'
-        ? INSTRUMENT_TYPES.map((value) => ({ value, label: value }))
-        : ledger.investmentInstruments.filter((item) => item.currency === currency).map((item) => ({ value: item.id, label: item.name + ' · ' + item.currency }));
+    let options;
+    if (groupBy === 'instrumentType') options = INSTRUMENT_TYPES.map((value) => ({ value, label: value }));
+    else if (groupBy === 'instrument') options = ledger.investmentInstruments.filter((item) => item.currency === currency).map((item) => ({ value: item.id, label: item.name + ' · ' + item.currency }));
+    else if (groupBy === 'sector') {
+        const sectors = [...new Set(readClassifications(ledger).map((item) => item.sector).filter(Boolean))].sort();
+        options = [...sectors.map((value) => ({ value, label: value })),
+            { value: 'unclassified', label: 'Unclassified (no sector recorded)' }];
+    } else options = [...GROUPING_VALUES[groupBy].map((value) => ({ value, label: value })),
+        { value: 'unclassified', label: 'Unclassified (not recorded)' }];
     key.innerHTML = options.map((item) => '<option value="' + escape(item.value) + '">' + escape(item.label) + '</option>').join('');
     keyLabel.append(key);
     const weightLabel = document.createElement('label');
@@ -121,7 +143,7 @@ function renderPolicies(policies) {
     for (const policy of [...policies].sort((a, b) => a.policySetId.localeCompare(b.policySetId) || b.version - a.version)) {
         const row = document.createElement('tr');
         for (const value of [policy.name, policy.version, policy.currency, policy.scope === 'account' ? 'Account: ' + policy.accountId : 'Portfolio',
-            policy.groupBy === 'instrumentType' ? 'Instrument type' : 'Instrument', policy.effectiveFrom,
+            GROUPING_LABELS[policy.groupBy] ?? policy.groupBy, policy.effectiveFrom,
             policy.recordedAt, policy.targets.map((target) => target.key + ' ' + percent(target.weightPercent)).join(', ')]) {
             const cell = document.createElement('td'); cell.textContent = String(value); row.append(cell);
         }
@@ -166,7 +188,7 @@ function renderAnalysis(ledger, policies) {
         });
         const result = analyzeInvestmentAllocation({
             positions, instruments: ledger.investmentInstruments, accounts: ledger.investmentAccounts,
-            policy, asOfDate, recordedAtCutoff
+            policy, asOfDate, recordedAtCutoff, classifications: readClassifications(ledger)
         });
         const summary = document.createElement('p'); summary.className = 'form-note';
         if (result.status === 'unavailable') summary.textContent = result.reason;
@@ -175,6 +197,16 @@ function renderAnalysis(ledger, policies) {
             + ' · HHI: ' + result.hhi.toFixed(4) + ' · Effective categories: ' + result.effectiveCategoryCount.toFixed(2)
             + '. Drift is descriptive only; no trades or recommendations are generated.';
         output.append(summary);
+        if (result.status === 'available' && result.classificationCoverage) {
+            const coverage = result.classificationCoverage.dimensions
+                .map((d) => d.dimension + ' ' + (d.classifiedShare === null ? 'n/a' : Math.round(d.classifiedShare * 100) + '% classified')
+                    + (d.staleInstrumentIds.length ? ', stale: ' + d.staleInstrumentIds.join(', ') : '')
+                    + (d.unclassifiedInstrumentIds.length ? ', unclassified: ' + d.unclassifiedInstrumentIds.join(', ') : ''))
+                .join(' · ');
+            const note = document.createElement('p'); note.className = 'form-note';
+            note.textContent = 'Classification coverage (stale = effective over ' + result.classificationCoverage.staleAfterDays + ' days ago): ' + coverage + '. Unclassified value is shown as its own bucket, never inferred or redistributed.';
+            output.append(note);
+        }
         for (const line of [...unappliedCorporateActionWarnings(positions), ...dividendDoubleCountWarnings(positions)]) {
             const warning = document.createElement('p'); warning.className = 'investment-reconciliation-warning';
             warning.textContent = line; output.append(warning);
@@ -190,7 +222,7 @@ function renderAnalysis(ledger, policies) {
         for (const item of result.rows) {
             const row = document.createElement('tr');
             const instrument = ledger.investmentInstruments.find((entry) => entry.id === item.key);
-            const label = policy.groupBy === 'instrument' ? (instrument?.name ?? item.key) : item.key;
+            const label = policy.groupBy === 'instrument' ? (instrument?.name ?? item.key) : item.key === 'unclassified' ? 'Unclassified (not recorded)' : item.key;
             for (const value of [label, money(item.actualValue, result.currency), percent(item.actualWeightPercent),
                 percent(item.targetWeightPercent), (item.driftPercentagePoints > 0 ? '+' : '') + item.driftPercentagePoints.toFixed(2),
                 money(item.driftValue, result.currency)]) {

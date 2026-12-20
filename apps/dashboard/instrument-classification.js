@@ -203,3 +203,55 @@ export function toRiskHoldingClassification(resolved) {
             ? { capBand: resolved.capBand.value } : {})
     };
 }
+
+/**
+ * Coverage/staleness per dimension over valued holdings (mirror of
+ * analytics summarizeClassificationCoverage). Unclassified value is
+ * reported, never redistributed; values effective longer ago than
+ * staleAfterDays (default 365) are labelled stale.
+ */
+export function summarizeClassificationCoverage(holdings, classifications, asOf, { staleAfterDays = 365, recordedAtCutoff } = {}) {
+    if (!Number.isSafeInteger(staleAfterDays) || staleAfterDays < 0) {
+        throw new RangeError('Classification stale threshold must be a non-negative whole number of days.');
+    }
+    requireDate(asOf, 'Classification coverage as-of date');
+    const asOfMs = Date.parse(asOf + 'T00:00:00.000Z');
+    const byInstrument = new Map();
+    for (const holding of holdings) {
+        const value = holding.valueMinorUnits ?? null;
+        if (value !== null && (!Number.isSafeInteger(value) || value < 0)) {
+            throw new RangeError('Classification coverage values must be non-negative integer minor units or null.');
+        }
+        const existing = byInstrument.get(holding.instrumentId);
+        byInstrument.set(holding.instrumentId,
+            existing === undefined ? value : (existing === null || value === null ? null : existing + value));
+    }
+    let valuedTotalMinorUnits = 0;
+    const unvaluedInstrumentIds = [];
+    for (const [instrumentId, value] of byInstrument) {
+        if (value === null) unvaluedInstrumentIds.push(instrumentId);
+        else valuedTotalMinorUnits += value;
+    }
+    const dimensions = CLASSIFICATION_DIMENSIONS.map((dimension) => {
+        let classified = 0, unclassified = 0, stale = 0;
+        const unclassifiedInstrumentIds = [], staleInstrumentIds = [];
+        for (const [instrumentId, value] of byInstrument) {
+            const entry = resolveInstrumentClassification(classifications, instrumentId, asOf, { recordedAtCutoff })[dimension];
+            if (entry === undefined) {
+                unclassifiedInstrumentIds.push(instrumentId);
+                if (value !== null) unclassified += value;
+                continue;
+            }
+            if (value !== null) classified += value;
+            if ((asOfMs - Date.parse(entry.effectiveFrom + 'T00:00:00.000Z')) / 86400000 > staleAfterDays) {
+                staleInstrumentIds.push(instrumentId);
+                if (value !== null) stale += value;
+            }
+        }
+        return { dimension, classifiedValueMinorUnits: classified, unclassifiedValueMinorUnits: unclassified,
+            staleValueMinorUnits: stale,
+            classifiedShare: valuedTotalMinorUnits > 0 ? classified / valuedTotalMinorUnits : null,
+            unclassifiedInstrumentIds, staleInstrumentIds };
+    });
+    return { asOf, staleAfterDays, valuedTotalMinorUnits, unvaluedInstrumentIds, dimensions };
+}
