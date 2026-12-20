@@ -31,6 +31,6 @@ describe('analyzeInvestmentPerformanceMath', () => {
             { amount: -100, date: new Date('2025-01-01T00:00:00.000Z') },
             { amount: 200, date: new Date('2025-06-01T00:00:00.000Z') },
             { amount: -110, date: new Date('2026-01-01T00:00:00.000Z') }
-        ] })).toThrow('exactly one sign change');
+        ] })).toThrow('has no root');
     });
 });

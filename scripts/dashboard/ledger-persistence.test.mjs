@@ -907,6 +907,68 @@ describe('ledger import sessions', () => {
             .rejects.toBeInstanceOf(LedgerIntegrityError);
     });
 
+    it('imports a v3 correction through a session, preserving its link and proposal provenance', async () => {
+        const { database, updatedAt } = await seededDatabase();
+        const dividendRecord = {
+            id: 'tx-div', accountId: 'account-1', instrumentId: 'instrument-1',
+            type: 'Dividend', date: '2026-02-01T00:00:00.000Z',
+            recordedAt: '2026-02-01T00:00:00.000Z', cashAmountPaise: 25000,
+            currency: 'INR', notes: 'Synthetic dividend',
+        };
+        const correctionRecord = {
+            id: 'tx-corr', accountId: 'account-1', instrumentId: 'instrument-1',
+            type: 'Dividend', date: '2026-02-01T00:00:00.000Z',
+            recordedAt: '2026-02-03T00:00:00.000Z', cashAmountPaise: -5000,
+            currency: 'INR', notes: 'Correction of over-recorded dividend',
+            provenanceSource: 'reconciliation-proposal',
+            provenanceSourceId: 'proposal-1',
+            correctionOfTransactionId: 'tx-div',
+        };
+        const content = JSON.stringify({
+            format: 'PFO-INVESTMENT-LEDGER',
+            formatVersion: 3,
+            sourceName: 'synthetic-broker-export.json',
+            exportedAt: '2026-12-01T00:00:00.000Z',
+            transactionCount: 2,
+            transactions: [dividendRecord, correctionRecord],
+        });
+        const created = await createImportSession(database, {
+            sessionId: 'session-corr',
+            sourceName: 'synthetic-broker-export.json',
+            format: 'json',
+            content,
+        }, updatedAt);
+        expect(created.session.rows.map((row) => row.state)).toEqual(['valid', 'valid']);
+        expect(created.session.preview.candidates[1].correctionOfTransactionId).toBe('tx-div');
+
+        const committed = await commitImportSession(database, 'session-corr', {}, created.updatedAt);
+        expect(committed.report.rows.map((row) => row.outcome)).toEqual([
+            'committed', 'committed',
+        ]);
+        const payload = database.getWorkspace().payload;
+        const basis = payload.investmentTransactions.find((tx) => tx.id === 'tx-div');
+        const landed = payload.investmentTransactions.find((tx) => tx.id === 'tx-corr');
+        // The server import-session stamp lands on the ordinary row;
+        // the correction keeps its proposal provenance and link.
+        expect(basis.provenance).toEqual({ source: 'import-session', sourceId: 'session-corr' });
+        expect(landed.correctionOfTransactionId).toBe('tx-div');
+        expect(landed.provenance).toEqual({
+            source: 'reconciliation-proposal', sourceId: 'proposal-1',
+        });
+        expect(landed.cashAmount).toEqual({ amount: -50, currency: 'INR' });
+
+        // A re-upload changed only in notes no longer binds as identical.
+        const changedContent = content.replace('Synthetic dividend', 'Edited dividend');
+        await expect(resumeImportSession(database, 'session-corr', {
+            content: changedContent,
+        }, committed.updatedAt)).rejects.toThrow('changed since');
+
+        // Repeating the commit duplicates nothing.
+        const repeated = await commitImportSession(database, 'session-corr', {}, committed.updatedAt);
+        expect(repeated.report.alreadyCommittedCount).toBe(2);
+        expect(database.getWorkspace().payload.investmentTransactions).toHaveLength(2);
+    });
+
 });
 
 describe('reconciliation and correction lifecycle (Mission 9, sequence 3)', () => {

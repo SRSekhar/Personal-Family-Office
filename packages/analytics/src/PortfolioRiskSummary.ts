@@ -78,8 +78,27 @@ export interface PortfolioRiskInput {
     readonly liquidityRecorded?: boolean;
     /** Monthly household expenses, integer minor units; absent → emergency cover unavailable. */
     readonly monthlyExpensesMinorUnits?: number;
-    /** Dated total portfolio values for drawdown/volatility; absent/short → unavailable with reason. */
-    readonly valueHistory?: ReadonlyArray<{ readonly date: string; readonly valueMinorUnits: number }>;
+    /**
+     * Dated total portfolio values for drawdown/volatility;
+     * absent/short → unavailable with reason. Each entry after the
+     * first must carry `netExternalFlowMinorUnits`: net external
+     * flow (contributions positive, withdrawals negative) after the
+     * previous entry and on or before this one. Period returns are
+     * flow-adjusted, (value - flow) / previousValue - 1 (flow at
+     * period end, as in consolidated TWR), so a contribution or
+     * withdrawal is never read as market gain/loss. An entry
+     * without its flow makes the history unavailable — raw values
+     * alone cannot separate market movement from money moved, and
+     * no figure is formed from contaminated returns. Supply an
+     * explicit 0 for a flow-free period. Dates must be valid
+     * YYYY-MM-DD, strictly increasing, at the regular spacing
+     * `historyPeriodsPerYear` describes.
+     */
+    readonly valueHistory?: ReadonlyArray<{
+        readonly date: string;
+        readonly valueMinorUnits: number;
+        readonly netExternalFlowMinorUnits?: number;
+    }>;
     /** Periods per year for volatility annualisation. Default 12 (monthly history). */
     readonly historyPeriodsPerYear?: number;
 }
@@ -243,18 +262,48 @@ export function summarizePortfolioRisk(input: PortfolioRiskInput): PortfolioRisk
     if (history.length < 3) {
         historyUnavailableReason = `Drawdown/volatility need at least 3 dated portfolio values; ${String(history.length)} supplied.`;
     } else {
-        const observations = [];
-        for (let i = 1; i < history.length; i++) {
-            const prevEntry = history[i - 1], curEntry = history[i];
-            if (!prevEntry || !curEntry) {throw new RangeError('History entries are required.');}
-            const prev = prevEntry.valueMinorUnits, cur = curEntry.valueMinorUnits;
-            if (!Number.isSafeInteger(prev) || !Number.isSafeInteger(cur) || prev <= 0 || cur < 0) {throw new RangeError('History values must be integer minor units with positive predecessors.');}
-            observations.push({ date: curEntry.date, returnRate: cur / prev - 1 });
+        // Flow-adjusted period returns only. Any defect in the
+        // supplied history degrades drawdown/volatility to
+        // unavailable with a reason; it never throws away the rest
+        // of the summary and never emits a contaminated figure.
+        const observations: Array<{ date: string; returnRate: number }> = [];
+        const validDate = (date: string): boolean => {
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {return false;}
+            const parsed = new Date(`${date}T00:00:00.000Z`);
+            return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date;
+        };
+        for (let i = 0; i < history.length && historyUnavailableReason === null; i++) {
+            const entry = history[i] as { date: string; valueMinorUnits: number; netExternalFlowMinorUnits?: number };
+            if (!validDate(entry.date)) {
+                historyUnavailableReason = `Drawdown/volatility unavailable: history date "${entry.date}" is not a valid YYYY-MM-DD date.`;
+            } else if (i > 0 && entry.date <= (history[i - 1] as { date: string }).date) {
+                historyUnavailableReason = 'Drawdown/volatility unavailable: history dates must be strictly increasing.';
+            } else if (!Number.isSafeInteger(entry.valueMinorUnits) || entry.valueMinorUnits < 0) {
+                historyUnavailableReason = 'Drawdown/volatility unavailable: history values must be non-negative integer minor units.';
+            } else if (i === 0 && entry.netExternalFlowMinorUnits !== undefined && entry.netExternalFlowMinorUnits !== 0) {
+                historyUnavailableReason = 'Drawdown/volatility unavailable: the first history entry has no preceding period, so its net external flow cannot be placed; omit it or start the history earlier.';
+            } else if (i > 0) {
+                const prev = (history[i - 1] as { valueMinorUnits: number }).valueMinorUnits;
+                const flow = entry.netExternalFlowMinorUnits;
+                if (flow === undefined) {
+                    historyUnavailableReason = `Drawdown/volatility unavailable: the ${entry.date} history entry carries no net external flow, so market movement cannot be separated from contributions/withdrawals. Supply netExternalFlowMinorUnits (0 for a flow-free period).`;
+                } else if (!Number.isSafeInteger(flow)) {
+                    historyUnavailableReason = 'Drawdown/volatility unavailable: net external flows must be integer minor units.';
+                } else if (prev <= 0) {
+                    historyUnavailableReason = 'Drawdown/volatility unavailable: a history value is zero, so no period return can be formed from it.';
+                } else if (entry.valueMinorUnits - flow < 0) {
+                    historyUnavailableReason = 'Drawdown/volatility unavailable: a history entry implies a negative pre-flow portfolio value (a period return below -100%), so the values or flows are inconsistent.';
+                } else {
+                    observations.push({ date: entry.date, returnRate: (entry.valueMinorUnits - flow) / prev - 1 });
+                }
+            }
         }
-        const risk = analyzeReturnSeries({ observations, periodsPerYear: input.historyPeriodsPerYear ?? 12 });
-        maximumDrawdown = risk.maximumDrawdown;
-        annualizedVolatility = risk.annualizedVolatility;
-        if (annualizedVolatility === null) {historyUnavailableReason = 'Volatility needs at least 2 return observations.';}
+        if (historyUnavailableReason === null) {
+            const risk = analyzeReturnSeries({ observations, periodsPerYear: input.historyPeriodsPerYear ?? 12 });
+            maximumDrawdown = risk.maximumDrawdown;
+            annualizedVolatility = risk.annualizedVolatility;
+            if (annualizedVolatility === null) {historyUnavailableReason = 'Volatility needs at least 2 return observations.';}
+        }
     }
 
     return {
@@ -276,7 +325,7 @@ export function summarizePortfolioRisk(input: PortfolioRiskInput): PortfolioRisk
         notes: [
             'Asset class, sector and cap band are caller-supplied only; unclassified value is shown, never inferred.',
             'Unavailable valuations are excluded from all weights and named; stale/estimated shares disclose figure quality.',
-            'Thresholds are configurable guardrails, not investment advice. Drawdown/volatility describe supplied history only.',
+            'Thresholds are configurable guardrails, not investment advice. Drawdown/volatility describe supplied history only, from flow-adjusted period returns (net external flow removed at period end); history without per-period flows is unavailable, never read raw.',
         ],
     };
 }

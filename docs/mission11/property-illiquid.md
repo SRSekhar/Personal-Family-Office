@@ -22,7 +22,16 @@
   balances (unavailable when a balance is missing), cumulative net
   rental income, labelled depreciated book value (never in net-worth
   totals), realised gain on disposal, stale-valuation warnings.
-  One currency per analysis; others excluded by name.
+  One currency per analysis; others excluded by name. Totals are
+  family-share figures throughout (`illiquid-assets-v2`): cost
+  basis, net income and realised gain are allocated by ownership
+  basis points with the named residual excluded, matching the
+  family value totals (per-asset `familyShare*` fields; unprefixed
+  per-asset fields describe the whole asset). Equity is family-share
+  value minus each distinct linked-loan balance once in full — a
+  loan secured on several assets is subtracted once in the total,
+  never per asset, and per-asset equity for such an asset is
+  unavailable with the shared loan named rather than allocated.
 - **Dashboard** — `#illiquid-assets` section ("Property & illiquid"
   nav) rendering the registry from local storage with valuation
   evidence/range and honest unavailable states.

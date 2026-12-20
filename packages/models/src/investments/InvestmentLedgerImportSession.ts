@@ -38,9 +38,10 @@ import { InvestmentTransaction } from './InvestmentTransaction.js';
  *
  * Binding rules, all fail-closed:
  * - `sessionChecksum` binds the session to the file content (format,
- *   source name, per-row identities) and deliberately excludes
- *   `parsedAt`, so re-uploading the identical file after a restart
- *   resumes the same session while a changed file is refused.
+ *   source name, per-row identities including notes, cash-account
+ *   linkage, provenance and correction links) and deliberately
+ *   excludes `parsedAt`, so re-uploading the identical file after a
+ *   restart resumes the same session while a changed file is refused.
  * - The stored preview must verify against its `previewChecksum`
  *   before any commit or resume; a tampered or corrupted session is
  *   refused, never repaired.
@@ -762,12 +763,65 @@ function transactionToRecord(
                       ? {}
                       : { provenanceSourceId: transaction.provenance.sourceId }),
               }),
+        // The correction link is part of the event: dropping it here
+        // made a negative amount correction un-rebuildable (its sign
+        // is only valid as a correction) and silently severed the
+        // link to its basis transaction.
+        ...(transaction.correctionOfTransactionId === undefined
+            ? {}
+            : { correctionOfTransactionId: transaction.correctionOfTransactionId }),
     };
 }
+
+const STORED_CANDIDATE_KEYS: readonly string[] = [
+    'id',
+    'accountId',
+    'instrumentId',
+    'type',
+    'date',
+    'recordedAt',
+    'cashAccountId',
+    'cashAccountLinkedAt',
+    'quantity',
+    'unitPricePaise',
+    'cashAmountPaise',
+    'currency',
+    'externalReference',
+    'notes',
+    'destinationAccountId',
+    'provenanceSource',
+    'provenanceSourceId',
+    'correctionOfTransactionId',
+];
 
 function recordToInput(record: InvestmentLedgerTransactionRecord): InvestmentTransactionInput {
     if (!isRecord(record)) {
         throw new RangeError('Import session stored candidate must be an object.');
+    }
+    // Fail closed on a stored record carrying fields this build does
+    // not understand: silently dropping one could sever a correction
+    // link or provenance the checksum was computed over.
+    const unknownKeys = Object.keys(record).filter(
+        (key) => !STORED_CANDIDATE_KEYS.includes(key),
+    );
+    if (unknownKeys.length > 0) {
+        throw new RangeError(
+            `Import session stored candidate has unknown field(s): ${unknownKeys.sort().join(', ')}.`,
+        );
+    }
+    if (record.provenanceSource === undefined && record.provenanceSourceId !== undefined) {
+        throw new RangeError(
+            'Import session stored candidate provenanceSourceId requires a provenanceSource.',
+        );
+    }
+    if (
+        record.correctionOfTransactionId !== undefined &&
+        (typeof record.correctionOfTransactionId !== 'string' ||
+            record.correctionOfTransactionId.trim().length === 0)
+    ) {
+        throw new RangeError(
+            'Import session stored candidate correctionOfTransactionId must be a non-empty string when provided.',
+        );
     }
     const currency = record.currency;
     return {
@@ -803,6 +857,9 @@ function recordToInput(record: InvestmentLedgerTransactionRecord): InvestmentTra
                           : { sourceId: record.provenanceSourceId }),
                   },
               }),
+        ...(record.correctionOfTransactionId === undefined
+            ? {}
+            : { correctionOfTransactionId: record.correctionOfTransactionId }),
     };
 }
 
