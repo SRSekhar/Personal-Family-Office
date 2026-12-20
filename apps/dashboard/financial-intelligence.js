@@ -72,8 +72,8 @@ export const INTELLIGENCE_SLOTS = Object.freeze([
         title: 'How your investments are doing',
         subtitle: 'Portfolio performance · XIRR and time-weighted return',
         methodology: 'Money-weighted (XIRR) and time-weighted returns from your recorded cash flows and valuations. Shown only when enough dated records exist.',
-        sourceHref: '#investment-performance',
-        sourceLabel: 'See investment returns',
+        sourceHref: '#consolidated-performance',
+        sourceLabel: 'See consolidated performance',
     },
     {
         id: 'tax-lots',
@@ -81,8 +81,8 @@ export const INTELLIGENCE_SLOTS = Object.freeze([
         title: 'Tax lots and capital gains',
         subtitle: 'What you bought, what it cost, what a sale would realise',
         methodology: 'FIFO tax lots from your transactions, adjusted for corporate actions. Short/long-term rules are configurable and shown with the report.',
-        sourceHref: '#investment-ledger',
-        sourceLabel: 'See the transactions behind this',
+        sourceHref: '#tax-lots',
+        sourceLabel: 'See tax lots and gains',
     },
     {
         id: 'corporate-actions',
@@ -99,8 +99,8 @@ export const INTELLIGENCE_SLOTS = Object.freeze([
         title: 'Financial independence (FIRE) progress',
         subtitle: 'Target corpus, required monthly investment, projected date',
         methodology: 'A simulation from assumptions you choose — returns, inflation, contributions. It is a projection, not a guaranteed outcome.',
-        sourceHref: '#fire-planner',
-        sourceLabel: 'Open the FIRE planner',
+        sourceHref: '#fire-simulator',
+        sourceLabel: 'Open the FIRE simulator',
     },
     {
         id: 'risk',
@@ -108,8 +108,8 @@ export const INTELLIGENCE_SLOTS = Object.freeze([
         title: 'Risk and concentration',
         subtitle: 'Where too much money sits in one place',
         methodology: 'Allocation and single-holding concentration from current valuations, with explainable thresholds. Missing or stale data is named, not filled in.',
-        sourceHref: '#investment-exposure-workspace',
-        sourceLabel: 'See look-through exposure',
+        sourceHref: '#portfolio-risk',
+        sourceLabel: 'See risk and concentration',
     },
     {
         id: 'family-wealth',
@@ -135,8 +135,8 @@ export const INTELLIGENCE_SLOTS = Object.freeze([
         title: 'Monthly family-office report',
         subtitle: 'Net-worth movement, performance, alerts, decisions',
         methodology: 'A dated summary of the figures above. The valuation date and any missing data are disclosed in the report.',
-        sourceHref: '#reports',
-        sourceLabel: 'Open reports',
+        sourceHref: '#monthly-report',
+        sourceLabel: 'Open the monthly report',
     },
 ]);
 
@@ -289,8 +289,14 @@ export function buildIntelligenceCard(slot, provider, now = new Date()) {
         };
     }
     const age = intelligenceAgeDays(provider.asOf, now);
-    const basis = INTELLIGENCE_BASES.includes(provider.basis) ? provider.basis : 'derived';
+    const basis = INTELLIGENCE_BASES.includes(provider.basis) ? provider.basis : null;
     const staleByAge = age !== null && age > INTELLIGENCE_STALE_AFTER_DAYS;
+    if (basis === null) {
+        warnings.push('The provider did not record the basis of this figure; treat it with caution.');
+    }
+    if (age !== null && age < 0) {
+        warnings.push('This figure is future-dated; check the underlying record before relying on it.');
+    }
     if (staleByAge && basis !== 'stale') {
         warnings.push(`This figure is ${age} days old and may be out of date.`);
     }
@@ -301,7 +307,7 @@ export function buildIntelligenceCard(slot, provider, now = new Date()) {
         state,
         stateLabel: INTELLIGENCE_STATE_LABELS[state],
         valueText,
-        basisLabel: INTELLIGENCE_BASIS_LABELS[staleByAge ? 'stale' : basis],
+        basisLabel: staleByAge ? INTELLIGENCE_BASIS_LABELS.stale : (basis === null ? 'Basis not recorded' : INTELLIGENCE_BASIS_LABELS[basis]),
         freshnessLine: intelligenceFreshnessLine(provider.asOf, now),
         warnings,
         reason: null,

@@ -108,21 +108,20 @@ const { chromium } = require('playwright');
 const OPERATOR_TOKEN = 'e2e-product-journey-' + 'x'.repeat(32);
 const NAV_TARGETS = [
     '#overview', '#financial-intelligence', '#family-setup', '#net-worth-view', '#records', '#historical-snapshots',
-    '#investment-portfolio-overview', '#asset-class-mutual-funds', '#asset-class-indian-equities',
+    '#investment-portfolio-overview', '#consolidated-performance', '#asset-class-mutual-funds', '#asset-class-indian-equities',
     '#asset-class-fixed-income-retirement', '#asset-class-real-estate', '#family-wealth', '#shared-ownership',
     '#investment-ledger', '#investment-cash-ledger', '#investment-allocation-workspace',
     '#investment-exposure-workspace', '#investment-exposure-policy-workspace',
     '#investment-drawdown-calendar', '#investment-period-comparison', '#investment-performance', '#tax-lots',
-    '#investment-exposure-workspace', '#instrument-classification-workspace', '#investment-exposure-policy-workspace',
-    '#investment-drawdown-calendar', '#investment-period-comparison', '#investment-performance',
-    '#fire-planner', '#goal-tracker', '#cash-flow', '#loan-calculator', '#return-risk-analysis',
+    '#instrument-classification-workspace',
+    '#fire-planner', '#fire-simulator', '#goal-tracker', '#cash-flow', '#loan-calculator', '#return-risk-analysis',
     '#growth-projection', '#cagr-calculator', '#tax-estimator', '#research',
-    '#backtesting-datasets', '#backtesting-runs', '#paper-portfolio',
+    '#backtesting-datasets', '#backtesting-runs', '#backtesting-run-history', '#paper-portfolio',
     '#investment-statement-reconciliation', '#ledger-reconciliation-findings-log',
     '#ledger-correction-proposals', '#ledger-import-templates', '#ledger-import', '#ledger-pending-review',
     '#ledger-reconciliation-history', '#ledger-finding-evidence', '#investment-corporate-actions', '#investment-portfolio-snapshot', '#account-connections',
     '#account-linking', '#import-management', '#obligations-register', '#illiquid-assets', '#planning',
-    '#portfolio-risk', '#monthly-report', '#reports', '#audit-backup', '#settings',
+    '#portfolio-risk', '#monthly-report', '#reports', '#audit-backup', '#database-storage', '#settings',
 ];
 
 // Synthetic ledger fixtures, seeded in step 2B from the family
@@ -1359,7 +1358,7 @@ try {
     assert.match(performanceCard, /Warning: Synthetic journey warning\./);
     assert.equal(
         await page.locator('#intelligence-card-performance .intelligence-drilldown').getAttribute('href'),
-        '#investment-performance',
+        '#consolidated-performance',
     );
     // Provider figures are invalidated on workspace switch / ledger
     // edit: after pfo:workspace-updated the synthetic figure must

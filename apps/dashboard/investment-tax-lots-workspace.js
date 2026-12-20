@@ -168,7 +168,7 @@ export function initializeTaxLotsWorkspace() {
         $(selector)?.addEventListener('change', render);
     }
     window.addEventListener('pfo:workspace-updated', render);
-    window.addEventListener('pfo:investment-updated', render);
+    window.addEventListener('pfo:workspace-updated', render);
     render();
 }
 

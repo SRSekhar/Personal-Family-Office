@@ -61,7 +61,6 @@ function saveCollection(name, items) {
     const current = readLedger();
     const next = validateInvestmentLedgerCollections({ ...current, [name]: items });
     localStorage.setItem(keys[name], JSON.stringify(next[name]));
-    window.dispatchEvent(new Event('pfo:investment-updated'));
     window.dispatchEvent(new Event('pfo:workspace-updated'));
 }
 function options(items, valueKey, label) {
@@ -317,7 +316,7 @@ export function initializeInvestmentWorkspace() {
             asOf: dateAtUtcStart(String(form.get('asOf'))), recordedAt: new Date().toISOString(), sourceType: 'manual', sourceName: 'User-entered' };
         saveCollection('investmentValuations', [...current.investmentValuations, observation]);
     });
-    window.addEventListener('pfo:investment-updated', render);
+    window.addEventListener('pfo:workspace-updated', render);
     window.addEventListener('pfo:workspace-updated', render);
     render();
     initializeInvestmentPortfolioView(analyzeInvestmentPerformanceMath);

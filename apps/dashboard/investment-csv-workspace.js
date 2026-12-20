@@ -126,7 +126,6 @@ function commitPreview() {
         if (!restored) throw new Error('CSV import failed and browser-storage rollback was incomplete. Stop editing and export/recover the workspace.', { cause: error });
         throw new Error(error instanceof Error ? error.message : 'CSV import failed; prior values were restored.', { cause: error });
     }
-    window.dispatchEvent(new Event('pfo:investment-updated'));
     window.dispatchEvent(new Event('pfo:workspace-updated'));
     try {
         recordImportEvent(localStorage, createImportEvent({

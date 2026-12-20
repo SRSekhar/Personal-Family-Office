@@ -345,7 +345,7 @@ export function initializeInvestmentAllocationWorkspace() {
         } catch (error) { message(error instanceof Error ? error.message : 'Allocation policy could not be saved.', true); }
     });
     window.addEventListener('pfo:workspace-updated', render);
-    window.addEventListener('pfo:investment-updated', render);
+    window.addEventListener('pfo:workspace-updated', render);
     window.addEventListener('storage', (event) => { if (event.key === POLICY_KEY) render(); });
     const now = new Date();
     const today = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');

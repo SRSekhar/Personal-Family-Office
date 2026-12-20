@@ -52,7 +52,6 @@ function persistCash(cashCollections) {
         if (!restored) throw new Error('Cash-ledger save failed and browser-storage rollback was incomplete. Stop editing and export/recover the workspace.', { cause: error });
         throw new Error(error instanceof Error ? error.message : 'Cash-ledger data could not be saved. Previous values were restored.', { cause: error });
     }
-    window.dispatchEvent(new Event('pfo:investment-updated'));
     window.dispatchEvent(new Event('pfo:workspace-updated'));
 }
 
@@ -85,7 +84,6 @@ function linkInvestmentTransaction(transactionId, cashAccountId) {
         }
         throw new Error(error instanceof Error ? error.message : 'Settlement link could not be saved; previous transaction data was restored.', { cause: error });
     }
-    window.dispatchEvent(new Event('pfo:investment-updated'));
     window.dispatchEvent(new Event('pfo:workspace-updated'));
 }
 function options(items, label) {
@@ -380,7 +378,7 @@ export function initializeInvestmentCashWorkspace() {
         persistCash({ ...cash, investmentCashStatements: [...cash.investmentCashStatements, statement] });
     });
     updateMovementFields();
-    window.addEventListener('pfo:investment-updated', render);
+    window.addEventListener('pfo:workspace-updated', render);
     window.addEventListener('pfo:workspace-updated', render);
     render();
 }
