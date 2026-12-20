@@ -181,3 +181,22 @@ or the newest backup is stale.
    LOCAL_BACKUP_AND_RECOVERY.md into a fresh database path.
 3. Verify counts and key balances, run the integrity check, take a
    fresh backup before resuming normal use.
+
+## Release preflight and packaging
+
+Before install, upgrade, rollback or copying a release tree, run the
+fail-closed preflight (version consistency across `VERSION`,
+`package.json`, `pfo.json` and every workspace package; Node vs
+`engines`; configuration validation — unknown `PFO_*` variables,
+boolean flags, operator-auth token usability, data paths outside the
+checkout; secret values are never echoed):
+
+```sh
+node scripts/ops/release-readiness.mjs preflight --strict
+node scripts/ops/release-readiness.mjs checklist
+```
+
+Packaging is a tarball/`git archive` of the CI-green tree plus a
+SHA-256 manifest (`manifest` / `verify-manifest` subcommands),
+verified after copying to the target machine. Full procedure:
+[RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md).
