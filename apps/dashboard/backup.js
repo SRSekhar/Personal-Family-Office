@@ -136,6 +136,11 @@ function validateOptionalConsolidatedFamilyWealth(value) {
 }
 
 function validateOptionalAiProviderSelection(value) {
+    // Present-but-null/empty must not silently default to Muse and
+    // overwrite the existing selection on restore.
+    if (!value || typeof value !== 'object' || Array.isArray(value) || value.selectedProvider === undefined) {
+        throw new Error('The backup AI provider selection is invalid: a present selection must name selectedProvider. No records were imported.');
+    }
     try {
         return parseAiProviderSelection(value);
     } catch (error) {
@@ -463,6 +468,13 @@ export function summarizeValidatedBackup(backup) {
         ...(backup.includesAiResearchRecords === true ? { includesAiResearchRecords: true,
             aiExplanationCount: backup.aiResearchRecords.explanations.length,
             aiRecommendationCount: backup.aiResearchRecords.recommendations.length
+        } : {}),
+        ...(backup.includesAiProviderSelection === true ? { includesAiProviderSelection: true,
+            aiSelectedProvider: backup.aiProviderSelection.selectedProvider,
+            aiPaidActivationReadyProviders: Object.entries(backup.aiProviderSelection.providers ?? {})
+                .filter(([, config]) => config?.ownerApprovedActivation === true
+                    && typeof config?.monthlySpendLimitUsd === 'number' && config.monthlySpendLimitUsd > 0)
+                .map(([kind, config]) => ({ kind, monthlySpendLimitUsd: config.monthlySpendLimitUsd }))
         } : {}),
         ...(Array.isArray(backup.excludedCollections) ? { excludedCollections: backup.excludedCollections } : {}),
         ...(backup.includesInvestmentLedger === true ? {

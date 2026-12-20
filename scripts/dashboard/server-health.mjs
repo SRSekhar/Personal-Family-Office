@@ -42,13 +42,19 @@ function checkDatabase(database) {
         // Readiness must not claim "ready to serve data" for a damaged
         // file: getStatus alone never parses the payload or scans the
         // file. When the store exposes an integrity check, run it
-        // (full scan is cheap at the 10 MiB payload cap). The reason
+        // (full scan is cheap at the 32 MiB payload cap). The reason
         // stays generic — no SQLite detail leaks to probe callers.
         if (typeof database.checkIntegrity === 'function') {
             const integrity = database.checkIntegrity();
             if (!integrity || integrity.ok !== true) {
                 return { ok: false, reason: 'Database integrity check failed.' };
             }
+        }
+        // Integrity alone does not prove the payload parses/validates:
+        // a truncated or schema-mismatched payload_json passes
+        // integrity_check while every workspace read fails.
+        if (status.hasWorkspace && typeof database.getWorkspace === 'function') {
+            database.getWorkspace();
         }
         return {
             ok: true,
@@ -95,7 +101,7 @@ export function buildReadinessStatus({
  * when the integrity check fails or cannot complete, with a recovery
  * pointer instead of a raw SQLite error. On success it logs the
  * schema version and returns the database status. The constructor
- * has already run the v4..v13 migrations by this point; this verifies
+ * has already run the v4..v16 migrations by this point; this verifies
  * the resulting file, it does not re-run them.
  */
 export function verifyDatabaseStartup(database, logger = null) {
@@ -114,6 +120,16 @@ export function verifyDatabaseStartup(database, logger = null) {
         );
     }
     const status = database.getStatus();
+    if (status.hasWorkspace && typeof database.getWorkspace === 'function') {
+        try {
+            database.getWorkspace();
+        } catch (error) {
+            throw new Error(
+                `The local database workspace payload failed startup validation (${error instanceof Error ? error.message : 'unreadable payload'}). The server did not start. Preserve the database file and restore from a verified backup; see docs/operations/LOCAL_BACKUP_AND_RECOVERY.md.`,
+                { cause: error },
+            );
+        }
+    }
     logger?.info?.('server.database.ready', {
         schemaVersion: status.schemaVersion,
         hasWorkspace: status.hasWorkspace,

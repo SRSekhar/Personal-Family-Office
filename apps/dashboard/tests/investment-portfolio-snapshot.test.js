@@ -689,3 +689,13 @@ describe('synthetic family acceptance (Mission 9 workstream D)', () => {
         expect(snapshot.familyWealth.family.netWorthVerified.unavailableReason).toMatch(/has no cash entry/);
     });
 });
+
+describe('as-of day cash (integrity audit)', () => {
+    it('deducts a purchase dated on the as-of day from linked cash', () => {
+        const fixture = data();
+        fixture.ledger.investmentTransactions[0].date = '2026-11-30T10:00:00.000Z';
+        fixture.ledger.investmentTransactions[0].recordedAt = '2026-11-30T10:00:00.000Z';
+        const { input } = buildPortfolioSnapshotInput(fixture, TAXONOMY, MODELS);
+        expect(input.cash[0].cashMinorUnits).toBe(5000000);
+    });
+});

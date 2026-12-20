@@ -93,3 +93,48 @@ describe('workspace database reliability', () => {
         expect(status.ready).toBe(true);
     });
 });
+
+describe('integrity audit regressions', () => {
+    const directories = [];
+    afterEach(() => {
+        for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
+    });
+    function tempPath(name) {
+        const directory = mkdtempSync(join(tmpdir(), 'pfo-audit-'));
+        directories.push(directory);
+        return join(directory, name);
+    }
+
+    it('refuses a pre-existing zero-byte database instead of reinitialising it', () => {
+        const path = tempPath('empty.sqlite');
+        writeFileSync(path, '');
+        expect(() => new WorkspaceDatabase(path)).toThrow(WorkspaceCorruptionError);
+        expect(readFileSync(path).length).toBe(0);
+    });
+
+    it('readiness fails when payload_json is unreadable despite integrity ok', () => {
+        const path = tempPath('badpayload.sqlite');
+        const database = new WorkspaceDatabase(path);
+        database.saveWorkspace(emptyPayload(), null);
+        // Corrupt payload in place via a second raw connection is not
+        // available here; simulate with a stub exposing the same shape.
+        database.close();
+        const stub = {
+            getStatus: () => ({ hasWorkspace: true, schemaVersion: 16 }),
+            checkIntegrity: () => ({ ok: true, messages: ['ok'] }),
+            getWorkspace: () => { throw new Error('unreadable'); },
+        };
+        expect(buildReadinessStatus({ database: stub }).ready).toBe(false);
+    });
+
+    it('payloadBytes counts UTF-8 bytes, not characters', () => {
+        const path = tempPath('bytes.sqlite');
+        const database = new WorkspaceDatabase(path);
+        const payload = emptyPayload();
+        payload.records = [{ id: 'r1', name: '₹'.repeat(1000), category: 'Cash', type: 'asset', value: 1 }];
+        database.saveWorkspace(payload, null);
+        const status = database.getStatus();
+        database.close();
+        expect(status.payloadBytes).toBeGreaterThan(3000);
+    });
+});

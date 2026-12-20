@@ -709,7 +709,7 @@ function mapStatementRow(
     const notes = cell(row, mapping.notesColumn)?.trim();
     const accountId = mapping.accountId.trim();
     return {
-        id: Identifier.create(`stmt:${accountId}:${externalReference}`),
+        id: Identifier.create(`stmt:${encodeURIComponent(accountId)}:${encodeURIComponent(externalReference)}`),
         accountId,
         instrumentId,
         type,

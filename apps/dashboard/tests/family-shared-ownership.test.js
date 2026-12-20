@@ -173,3 +173,15 @@ describe('beneficial-vs-legal-title split mirror (gap wave T)', () => {
             .toBe(30000000);
     });
 });
+
+describe('duplicate manual holdings (integrity audit)', () => {
+    it('refuses duplicate manual holding ids instead of double-counting', () => {
+        const holding = {
+            id: 'manual-1', memberId: 'self', description: 'Gold (synthetic)',
+            valueMinorUnits: 100000, valuationBasis: 'verified',
+        };
+        expect(() => consolidateFamilyNetWorth({
+            memberIds: ['self'], manualHoldings: [holding, { ...holding }], records: emptyConsolidatedFamilyWealthRecords(),
+        })).toThrow(/Duplicate manual holding id/);
+    });
+});

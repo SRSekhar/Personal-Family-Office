@@ -1289,3 +1289,17 @@ describe('SQLite workspace persistence schema v16', () => {
     }, 30000);
 
 });
+
+describe('aiProviderSelection server round-trip (integrity audit)', () => {
+    it('preserves the selection through SQLite save/reopen and counts it', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'pfo-ai-selection-')); directories.push(directory);
+        const path = join(directory, 'workspace.sqlite');
+        const selection = { selectedProvider: 'claude', providers: { claude: { model: 'claude-sonnet', keyEnvVar: 'ANTHROPIC_API_KEY' } } };
+        const first = new WorkspaceDatabase(path); databases.push(first);
+        first.saveWorkspace(payload({ aiProviderSelection: selection }));
+        first.close(); databases.splice(databases.indexOf(first), 1);
+        const reopened = new WorkspaceDatabase(path); databases.push(reopened);
+        expect(reopened.getWorkspace().payload.aiProviderSelection).toEqual(selection);
+        expect(reopened.saveWorkspace(reopened.getWorkspace().payload, reopened.getWorkspace().updatedAt).aiSelectedProvider).toBe('claude');
+    });
+});
