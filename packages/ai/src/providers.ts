@@ -1041,6 +1041,6 @@ export function createAiProvider(kind: AiProviderKind, config?: unknown): AiProv
             }
             return createOllamaAiProvider(config as unknown as OllamaAiProviderConfig);
         default:
-            throw new AiError('invalid-config', `Unknown AI provider kind '${kind}'.`);
+            throw new AiError('invalid-config', `Unknown AI provider kind '${String(kind)}'.`);
     }
 }
