@@ -22,6 +22,7 @@ export const PINNED_LICENSE_PACKAGES = [
     // rimraf 6.1.5 bump (Dependabot PR #538), which also dropped lru-cache
     // and minipass from the tree, so their pins were removed with it.
     ['glob', '15.0.5'],
+    ['@isaacs/nonrecursive-glob-match', '1.1.0'],
     ['minimatch', '11.0.9'],
     ['minimatch', '11.0.13'],
     ['package-json-from-dist', '1.0.1'],
