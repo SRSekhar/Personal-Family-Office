@@ -373,7 +373,28 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
     }
     const rightsRecordQuantity = new Map<number, number>();
 
-    const lotsByPosition = new Map<string, MutableLot[]>();
+    // Per-position FIFO state. The cursor skips lots that can never
+    // be consumed again (fully disposed, within tolerance, or
+    // transferred out) and openQuantity is maintained incrementally,
+    // so repeated sales/transfers are linear in the number of lots
+    // touched instead of rescanning every consumed lot each time
+    // (quadratic at 100k transactions; see
+    // docs/operations/PERFORMANCE_AND_RELIABILITY.md).
+    interface PositionState {
+        lots: MutableLot[];
+        cursor: number;
+        openQuantity: number;
+        /**
+         * Tombstones for lots transferred to another account: the
+         * lot object lives on in the destination position, so the
+         * source entry must never be consumed or restated again.
+         * Per-position (not a lot field) because the same object is
+         * live in the destination. Replaces splice/indexOf removal,
+         * which made repeated transfers quadratic.
+         */
+        transferredOut: WeakSet<MutableLot>;
+    }
+    const lotsByPosition = new Map<string, PositionState>();
     const allLots: MutableLot[] = [];
     const disposals: TaxDisposal[] = [];
     const dividendIncomeByCurrency = new Map<Currency, number>();
@@ -382,14 +403,14 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
     };
     let lotSequence = 0;
 
-    const positionLots = (accountId: string, instrumentId: string): MutableLot[] => {
+    const positionState = (accountId: string, instrumentId: string): PositionState => {
         const key = `${accountId} ${instrumentId}`;
-        let lots = lotsByPosition.get(key);
-        if (lots === undefined) {
-            lots = [];
-            lotsByPosition.set(key, lots);
+        let state = lotsByPosition.get(key);
+        if (state === undefined) {
+            state = { lots: [], cursor: 0, openQuantity: 0, transferredOut: new WeakSet() };
+            lotsByPosition.set(key, state);
         }
-        return lots;
+        return state;
     };
 
     const openQuantity = (lots: readonly MutableLot[]): number =>
@@ -431,12 +452,15 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
         if (event.kind === 'rights-record') {
             if (event.action.recordedAt.getTime() <= recordedAtCutoff.getTime()
                 && event.date.getTime() <= asOfDate.getTime()) {
-                const lots = positionLots(
+                const recordState = positionState(
                     event.action.accountId as string, event.action.instrumentId,
                 );
                 rightsRecordQuantity.set(
                     event.index,
-                    openQuantity(lots.filter((lot) => lot.remainingQuantity > QUANTITY_TOLERANCE)),
+                    openQuantity(recordState.lots.filter(
+                        (lot) => !recordState.transferredOut.has(lot)
+                            && lot.remainingQuantity > QUANTITY_TOLERANCE,
+                    )),
                 );
             }
             continue;
@@ -459,7 +483,8 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                     action, effectiveCorporateActions, asOfDate, recordedAtCutoff,
                 );
                 const accountId = action.accountId as string;
-                const lots = positionLots(accountId, action.instrumentId);
+                const state = positionState(accountId, action.instrumentId);
+                const lots = state.lots;
                 const recordQuantity = rightsRecordQuantity.get(event.index);
                 if (recordQuantity === undefined) {
                     throw new RangeError(
@@ -501,6 +526,7 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                         }],
                     };
                     lots.push(lot);
+                    state.openQuantity += exercised;
                     allLots.push(lot);
                 }
                 if (renounced > 0) {
@@ -508,9 +534,9 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                 }
                 continue;
             }
-            for (const lots of lotsByPosition.values()) {
-                const affected = lots.filter(
-                    (lot) => lot.instrumentId === action.instrumentId && lot.remainingQuantity > QUANTITY_TOLERANCE,
+            for (const state of lotsByPosition.values()) {
+                const affected = state.lots.filter(
+                    (lot) => !state.transferredOut.has(lot) && lot.instrumentId === action.instrumentId && lot.remainingQuantity > QUANTITY_TOLERANCE,
                 );
                 if (affected.length === 0) {continue;}
                 if (action.kind === 'dividend') {
@@ -539,6 +565,7 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                     for (const lot of affected) {
                         const before = lot.remainingQuantity;
                         lot.remainingQuantity = Math.round(before * ratio);
+                        state.openQuantity += lot.remainingQuantity - before;
                         lot.originalQuantity = Math.round(lot.originalQuantity * ratio);
                         lot.unitCostPaise = Math.round(lot.unitCostPaise / ratio);
                         lot.history.push({
@@ -602,7 +629,9 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                                 note: `Bonus ratio ${String(ratio)} at zero cost; acquisition date per rule set (${taxRules.bonusAcquisitionDate}).`,
                             }],
                         };
-                        positionLots(accountId, action.instrumentId).push(lot);
+                        const bonusState = positionState(accountId, action.instrumentId);
+                        bonusState.lots.push(lot);
+                        bonusState.openQuantity += Math.round(bonusQty);
                         allLots.push(lot);
                     }
                 }
@@ -632,7 +661,8 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
         }
         const corrected = tradeCorrections.byBasisId.get(transaction.id.toString());
 
-        const lots = positionLots(transaction.accountId, transaction.instrumentId);
+        const state = positionState(transaction.accountId, transaction.instrumentId);
+        const lots = state.lots;
         const txId = transaction.id.toString();
         switch (transaction.type) {
             case InvestmentTransactionType.Purchase: {
@@ -666,6 +696,7 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                     }],
                 };
                 lots.push(lot);
+                state.openQuantity += quantity;
                 allLots.push(lot);
                 break;
             }
@@ -676,14 +707,15 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                     (transaction.unitPrice as { amount: number }).amount,
                     `Sale ${txId} unit price`,
                 );
-                if (openQuantity(lots) + QUANTITY_TOLERANCE < remaining) {
+                if (state.openQuantity + QUANTITY_TOLERANCE < remaining) {
                     throw new RangeError(
-                        `Sale ${txId} quantity ${String(remaining)} exceeds open quantity ${String(openQuantity(lots))} for instrument "${transaction.instrumentId}"; oversold positions fail closed.`,
+                        `Sale ${txId} quantity ${String(remaining)} exceeds open quantity ${String(state.openQuantity)} for instrument "${transaction.instrumentId}"; oversold positions fail closed.`,
                     );
                 }
-                for (const lot of lots) {
-                    if (remaining <= QUANTITY_TOLERANCE) {break;}
-                    if (lot.remainingQuantity <= QUANTITY_TOLERANCE) {continue;}
+                const saleQuantity = remaining;
+                while (state.cursor < lots.length && remaining > QUANTITY_TOLERANCE) {
+                    const lot = lots[state.cursor] as MutableLot;
+                    if (state.transferredOut.has(lot) || lot.remainingQuantity <= QUANTITY_TOLERANCE) {state.cursor += 1; continue;}
                     const slice = Math.min(lot.remainingQuantity, remaining);
                     const proceeds = slice * saleUnitPaise;
                     const cost = slice * lot.unitCostPaise;
@@ -724,7 +756,9 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                                 ? `FIFO disposal of ${String(slice)} units; holding ${String(days)} days.`
                                 : `FIFO disposal of ${String(slice)} units (basis quantity restated by correction(s) ${corrected.correctionIds.join(', ')}); holding ${String(days)} days.`,
                     });
+                    if (lot.remainingQuantity <= QUANTITY_TOLERANCE) {state.cursor += 1;}
                 }
+                state.openQuantity -= saleQuantity - remaining;
                 break;
             }
             case InvestmentTransactionType.Transfer: {
@@ -737,13 +771,15 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                 if (destinationAccount.currency !== transaction.currency) {
                     throw new RangeError('Investment transfer source and destination accounts must share a currency; FX conversion is not performed.');
                 }
-                if (openQuantity(lots) + QUANTITY_TOLERANCE < remaining) {
+                if (state.openQuantity + QUANTITY_TOLERANCE < remaining) {
                     throw new RangeError(`Transfer ${txId} exceeds open quantity; refused.`);
                 }
-                const destinationLots = positionLots(destinationId, transaction.instrumentId);
-                for (const lot of [...lots]) {
-                    if (remaining <= QUANTITY_TOLERANCE) {break;}
-                    if (lot.remainingQuantity <= QUANTITY_TOLERANCE) {continue;}
+                const transferQuantity = remaining;
+                const destinationState = positionState(destinationId, transaction.instrumentId);
+                const destinationLots = destinationState.lots;
+                while (state.cursor < lots.length && remaining > QUANTITY_TOLERANCE) {
+                    const lot = lots[state.cursor] as MutableLot;
+                    if (state.transferredOut.has(lot) || lot.remainingQuantity <= QUANTITY_TOLERANCE) {state.cursor += 1; continue;}
                     const slice = Math.min(lot.remainingQuantity, remaining);
                     const wholeLot = slice >= lot.remainingQuantity - QUANTITY_TOLERANCE;
                     lot.history.push({
@@ -762,8 +798,10 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                     }
                     if (wholeLot) {
                         lot.accountId = destinationId;
-                        lots.splice(lots.indexOf(lot), 1);
+                        state.transferredOut.add(lot);
                         destinationLots.push(lot);
+                        destinationState.openQuantity += slice;
+                        state.cursor += 1;
                         lot.history.push({
                             type: 'transferred-in',
                             date: transaction.date.toISOString(),
@@ -793,10 +831,12 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                             }],
                         };
                         destinationLots.push(moved);
+                        destinationState.openQuantity += slice;
                         allLots.push(moved);
                     }
                     remaining -= slice;
                 }
+                state.openQuantity -= transferQuantity - remaining;
                 break;
             }
             case InvestmentTransactionType.Dividend:

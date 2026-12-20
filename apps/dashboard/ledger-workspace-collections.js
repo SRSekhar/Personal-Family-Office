@@ -1,6 +1,7 @@
 import { validateLedgerCorrectionProposalLogData } from './ledger-correction-proposals.js';
 import { validateLedgerReconciliationFindingsLogData } from './ledger-reconciliation-findings-log.js';
 import { validateLedgerFindingEvidenceCollection } from './ledger-finding-evidence.js';
+import { isCanonicalTimestamp } from './canonical-timestamp.js';
 
 export const LEDGER_CORRECTION_PROPOSALS_STORAGE_KEY = 'pfo-ledger-' + 'correction-proposals-v1';
 export const LEDGER_RECONCILIATION_FINDINGS_STORAGE_KEY = 'pfo-os.ledger-reconciliation-findings-log.v1';
@@ -46,7 +47,7 @@ function validateOutcomeReport(value) {
     if (value.format !== 'json' && value.format !== 'csv') throw new Error('Investment ledger import outcome report format must be json or csv.');
     if (typeof value.sourceName !== 'string' || value.sourceName.trim() === '') throw new Error('Investment ledger import outcome report requires a sourceName.');
     const canonicalTimestamp = (timestamp, label) => {
-        if (typeof timestamp !== 'string' || !Number.isFinite(Date.parse(timestamp)) || new Date(timestamp).toISOString() !== timestamp) {
+        if (!isCanonicalTimestamp(timestamp)) {
             throw new Error(label + ' must be a canonical ISO-8601 UTC timestamp.');
         }
     };
@@ -107,7 +108,7 @@ function validateImportSession(value) {
     if (!['json', 'csv', 'statement-csv'].includes(value.format)) throw new Error('Investment ledger import session format must be json, csv or statement-csv.');
     if (typeof value.sourceName !== 'string' || value.sourceName.trim() === '') throw new Error('Investment ledger import session requires a sourceName.');
     const canonicalTimestamp = (timestamp, label) => {
-        if (typeof timestamp !== 'string' || !Number.isFinite(Date.parse(timestamp)) || new Date(timestamp).toISOString() !== timestamp) {
+        if (!isCanonicalTimestamp(timestamp)) {
             throw new Error(label + ' must be a canonical ISO-8601 UTC timestamp.');
         }
     };
@@ -267,7 +268,7 @@ function validateReconciliationRun(value) {
         throw new Error('Ledger reconciliation run kind must be transactions or holdings.');
     }
     const canonicalTimestamp = (timestamp, label) => {
-        if (typeof timestamp !== 'string' || !Number.isFinite(Date.parse(timestamp)) || new Date(timestamp).toISOString() !== timestamp) {
+        if (!isCanonicalTimestamp(timestamp)) {
             throw new Error(label + ' must be a canonical ISO-8601 UTC timestamp.');
         }
     };

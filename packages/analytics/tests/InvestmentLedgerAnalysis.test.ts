@@ -1650,3 +1650,35 @@ describe('audit slice A: semantic duplicate corporate actions', () => {
         expect(positions[0]?.quantity).toBe(40);
     });
 });
+
+describe('analyzeInvestmentLedger at scale', () => {
+    it('consumes FIFO lots in linear time (30k buys then 30k sells)', () => {
+        // Regression guard for the quadratic lot scan: every sale
+        // used to rescan all consumed lots and re-reduce the open
+        // quantity (50k+50k measured ~76 s). The bound is generous
+        // for loaded CI; the fixed engine runs this in well under
+        // a second on an idle machine.
+        const ids = setup();
+        const lots = 30_000;
+        const transactions: InvestmentTransaction[] = [];
+        for (let i = 0; i < lots; i += 1) {
+            transactions.push(transaction(ids, InvestmentTransactionType.Purchase, '2025-01-01T00:00:00.000Z', -100, 1, 100));
+        }
+        for (let i = 0; i < lots; i += 1) {
+            transactions.push(transaction(ids, InvestmentTransactionType.Sale, '2025-06-01T00:00:00.000Z', 110, 1, 110));
+        }
+        const started = performance.now();
+        const result = analyzeInvestmentLedger({
+            accounts: [ids.account],
+            instruments: [ids.instrument],
+            transactions,
+            valuations: [valuation(ids.instrumentId, 110, '2025-12-31T00:00:00.000Z')],
+            asOfDate: new Date('2025-12-31T00:00:00.000Z')
+        });
+        const elapsedMs = performance.now() - started;
+        expect(result[0]?.quantity).toBe(0);
+        expect(result[0]?.openLotCount).toBe(0);
+        expect(result[0]?.realizedGain.amount).toBe(lots * 10);
+        expect(elapsedMs).toBeLessThan(15_000);
+    }, 30_000);
+});

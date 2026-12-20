@@ -10,6 +10,12 @@
  * - Never log request bodies, query strings, headers, tokens, session
  *   ids, or financial payloads. Request logs carry only method, path,
  *   status, duration and the correlation id.
+ * - Field values are redacted defensively before writing: any key
+ *   that looks like a credential, token, account identifier or
+ *   personal identifier is replaced with `[redacted]`, strings are
+ *   truncated, and nesting/cycles are bounded. Callers should still
+ *   never pass household data; this is the second line of defence
+ *   so a future call site cannot leak it into the log by accident.
  * - The correlation id is echoed to the caller in the `X-Request-Id`
  *   response header so an operator can match a reported error to the
  *   server log. An incoming `X-Request-Id` is honored only when it
@@ -21,6 +27,37 @@ import { randomUUID } from 'node:crypto';
 import process from 'node:process';
 
 export const REQUEST_ID_HEADER = 'X-Request-Id';
+
+const SENSITIVE_KEY = /(?:token|secret|password|passwd|credential|api[-_]?key|authorization|cookie|session|pan|aadhaar|account|balance|holding|amount|email|phone|name|address|payload|body|header)/iu;
+const MAX_LOG_STRING = 256;
+const MAX_LOG_DEPTH = 4;
+
+/**
+ * Defensive redaction for log fields. Returns a JSON-safe copy:
+ * sensitive keys become `[redacted]`, long strings are truncated
+ * with a marker, and deep/cyclic structures are bounded instead of
+ * throwing inside a request handler.
+ */
+export function redactLogFields(fields, depth = 0, seen = new WeakSet()) {
+    if (fields === null || typeof fields !== 'object') {
+        return typeof fields === 'string' && fields.length > MAX_LOG_STRING
+            ? fields.slice(0, MAX_LOG_STRING) + '…[truncated]'
+            : fields;
+    }
+    if (depth >= MAX_LOG_DEPTH) return '[truncated]';
+    if (seen.has(fields)) return '[circular]';
+    seen.add(fields);
+    if (Array.isArray(fields)) {
+        return fields.slice(0, 32).map((entry) => redactLogFields(entry, depth + 1, seen));
+    }
+    const copy = {};
+    for (const [key, value] of Object.entries(fields)) {
+        copy[key] = SENSITIVE_KEY.test(key)
+            ? '[redacted]'
+            : redactLogFields(value, depth + 1, seen);
+    }
+    return copy;
+}
 const SAFE_REQUEST_ID = /^[A-Za-z0-9_-]{1,64}$/u;
 
 /** True when `value` is safe to echo as a correlation id and to log. */
@@ -47,7 +84,7 @@ export function createServerLogger({
     now = () => new Date().toISOString(),
 } = {}) {
     function write(level, message, fields = {}) {
-        const event = { ...fields, ts: now(), level, message };
+        const event = { ...redactLogFields(fields), ts: now(), level, message };
         output.write(JSON.stringify(event) + '\n');
     }
 

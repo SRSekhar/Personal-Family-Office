@@ -271,6 +271,20 @@ interface MutablePosition {
     readonly account: InvestmentLedgerAccountRef;
     readonly instrument: InvestmentLedgerInstrumentRef;
     readonly lots: CostLot[];
+    /**
+     * Index of the first lot that may still hold quantity. Lots
+     * before the cursor are fully consumed and never regain
+     * quantity (splits/bonuses scale remaining quantities, so zero
+     * stays zero; new lots append), so FIFO consumption scans from
+     * the cursor instead of rescanning every consumed lot — the
+     * difference between linear and quadratic behaviour at 100k
+     * transactions (measured 2026-12-20: 50k buys + 50k sells took
+     * ~76 s before this cursor; see
+     * docs/operations/PERFORMANCE_AND_RELIABILITY.md).
+     */
+    lotCursor: number;
+    /** Maintained open quantity; avoids an O(lots) reduce per sale. */
+    openQuantity: number;
     realizedGain: number;
     dividendIncome: number;
     interestIncome: number;
@@ -789,9 +803,7 @@ export function analyzeInvestmentLedger({
                 );
                 rightsRecordQuantity.set(
                     event.index,
-                    position === undefined
-                        ? 0
-                        : position.lots.reduce((total, lot) => total + lot.remainingQuantity, 0),
+                    position === undefined ? 0 : position.openQuantity,
                 );
             }
             continue;
@@ -867,6 +879,8 @@ export function analyzeInvestmentLedger({
                 account,
                 instrument,
                 lots: [],
+                lotCursor: 0,
+                openQuantity: 0,
                 realizedGain: 0,
                 dividendIncome: 0,
                 interestIncome: 0,
@@ -886,13 +900,14 @@ export function analyzeInvestmentLedger({
                 const unitPrice = requiredUnitPrice(transaction).amount;
                 if (quantity > QUANTITY_TOLERANCE) {
                     position.lots.push({ remainingQuantity: quantity, unitCost: unitPrice });
+                    position.openQuantity += quantity;
                 }
                 break;
             }
             case InvestmentTransactionType.Sale: {
                 const quantity = corrected?.correctedQuantity ?? requiredQuantity(transaction);
                 const salePrice = requiredUnitPrice(transaction).amount;
-                const cost = consumeFifoLots(position.lots, quantity);
+                const cost = consumeFifoLots(position, quantity);
                 position.realizedGain += (salePrice * quantity) - cost;
                 break;
             }
@@ -945,6 +960,8 @@ export function analyzeInvestmentLedger({
                         account: destinationAccount,
                         instrument,
                         lots: [],
+                        lotCursor: 0,
+                        openQuantity: 0,
                         realizedGain: 0,
                         dividendIncome: 0,
                         interestIncome: 0,
@@ -957,8 +974,9 @@ export function analyzeInvestmentLedger({
                     };
                     positions.set(destinationKey, destination);
                 }
-                const moved = moveFifoLots(position.lots, quantity);
+                const moved = moveFifoLots(position, quantity);
                 destination.lots.push(...moved);
+                destination.openQuantity += quantity;
                 break;
             }
             default: {
@@ -1020,7 +1038,7 @@ function applyCorporateAction(
             if (position.instrument.id.toString() !== action.instrumentId) {
                 continue;
             }
-            const openQuantity = position.lots.reduce((total, lot) => total + lot.remainingQuantity, 0);
+            const openQuantity = position.openQuantity;
             if (openQuantity <= QUANTITY_TOLERANCE) {
                 continue;
             }
@@ -1055,7 +1073,7 @@ function applyCorporateAction(
             if (position.instrument.id.toString() !== action.instrumentId) {
                 continue;
             }
-            const openQuantity = position.lots.reduce((total, lot) => total + lot.remainingQuantity, 0);
+            const openQuantity = position.openQuantity;
             if (openQuantity <= QUANTITY_TOLERANCE) {
                 continue;
             }
@@ -1063,6 +1081,7 @@ function applyCorporateAction(
                 lot.remainingQuantity *= ratio;
                 lot.unitCost /= ratio;
             }
+            position.openQuantity *= ratio;
         }
         return;
     }
@@ -1075,7 +1094,7 @@ function applyCorporateAction(
             if (position.instrument.id.toString() !== action.instrumentId) {
                 continue;
             }
-            const openQuantity = position.lots.reduce((total, lot) => total + lot.remainingQuantity, 0);
+            const openQuantity = position.openQuantity;
             if (openQuantity <= QUANTITY_TOLERANCE) {
                 continue;
             }
@@ -1150,6 +1169,7 @@ function applyCorporateAction(
                 remainingQuantity: exercised,
                 unitCost: (action.subscriptionPriceMinorUnits as number) / 100,
             });
+            position.openQuantity += exercised;
             position.rightsExercisedQuantity += exercised;
         }
         position.rightsRenunciationProceedsPaise += action.renouncedProceedsMinorUnits ?? 0;
@@ -1169,7 +1189,7 @@ function applyCorporateAction(
         if (position.instrument.id.toString() !== action.instrumentId) {
             continue;
         }
-        const openQuantity = position.lots.reduce((total, lot) => total + lot.remainingQuantity, 0);
+        const openQuantity = position.openQuantity;
         if (openQuantity <= QUANTITY_TOLERANCE) {
             continue;
         }
@@ -1191,6 +1211,7 @@ function applyCorporateAction(
     }
     for (const { position, quantity } of bonusLots) {
         position.lots.push({ remainingQuantity: quantity, unitCost: 0 });
+        position.openQuantity += quantity;
     }
 }
 
@@ -1334,23 +1355,31 @@ function toPositionResult(
     };
 }
 
-function consumeFifoLots(lots: CostLot[], quantity: number): number {
-    const available = lots.reduce((total, lot) => total + lot.remainingQuantity, 0);
-    if (quantity - available > QUANTITY_TOLERANCE) {
+function consumeFifoLots(position: MutablePosition, quantity: number): number {
+    if (quantity - position.openQuantity > QUANTITY_TOLERANCE) {
         throw new RangeError('Investment sale quantity exceeds the available FIFO position.');
     }
 
     let remaining = quantity;
     let costBasis = 0;
-    for (const lot of lots) {
-        if (remaining <= QUANTITY_TOLERANCE) {
-            break;
+    const lots = position.lots;
+    let index = position.lotCursor;
+    while (index < lots.length && remaining > QUANTITY_TOLERANCE) {
+        const lot = lots[index] as CostLot;
+        if (lot.remainingQuantity === 0) {
+            index += 1;
+            continue;
         }
         const consumed = Math.min(lot.remainingQuantity, remaining);
         costBasis += consumed * lot.unitCost;
         lot.remainingQuantity -= consumed;
         remaining -= consumed;
+        if (lot.remainingQuantity === 0) {
+            index += 1;
+        }
     }
+    position.lotCursor = index;
+    position.openQuantity -= quantity - remaining;
     return costBasis;
 }
 
@@ -1362,23 +1391,31 @@ function consumeFifoLots(lots: CostLot[], quantity: number): number {
  * realised gain: the caller (a transfer destination) inherits them at
  * cost. Throws when the quantity exceeds the available position.
  */
-function moveFifoLots(lots: CostLot[], quantity: number): CostLot[] {
-    const available = lots.reduce((total, lot) => total + lot.remainingQuantity, 0);
-    if (quantity - available > QUANTITY_TOLERANCE) {
+function moveFifoLots(position: MutablePosition, quantity: number): CostLot[] {
+    if (quantity - position.openQuantity > QUANTITY_TOLERANCE) {
         throw new RangeError('Investment transfer quantity exceeds the available FIFO position.');
     }
 
     let remaining = quantity;
     const moved: CostLot[] = [];
-    for (const lot of lots) {
-        if (remaining <= QUANTITY_TOLERANCE) {
-            break;
+    const lots = position.lots;
+    let index = position.lotCursor;
+    while (index < lots.length && remaining > QUANTITY_TOLERANCE) {
+        const lot = lots[index] as CostLot;
+        if (lot.remainingQuantity === 0) {
+            index += 1;
+            continue;
         }
         const taken = Math.min(lot.remainingQuantity, remaining);
         moved.push({ remainingQuantity: taken, unitCost: lot.unitCost });
         lot.remainingQuantity -= taken;
         remaining -= taken;
+        if (lot.remainingQuantity === 0) {
+            index += 1;
+        }
     }
+    position.lotCursor = index;
+    position.openQuantity -= quantity - remaining;
     return moved;
 }
 

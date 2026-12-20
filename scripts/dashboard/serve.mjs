@@ -74,6 +74,7 @@ import {
 } from './paper-portfolio.mjs';
 import { REQUEST_ID_HEADER, createServerLogger, logRequest, newRequestId } from './server-log.mjs';
 import { HEALTH_PATH, READINESS_PATH, buildHealthStatus, buildReadinessStatus, verifyDatabaseStartup } from './server-health.mjs';
+import { createRequestMetrics } from './server-metrics.mjs';
 import { INTEGRATIONS_STATUS_PATH, buildIntegrationsStatus } from './server-integrations.mjs';
 import { AUDIT_EVENTS, createAuditCoalescer, createAuditLogger, resolveAuditLogPath } from './server-audit.mjs';
 
@@ -410,6 +411,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
     // default to the process stdout logger; tests inject captures.
     // Bodies, headers, tokens and financial payloads are never logged.
     const logger = options.logger ?? createServerLogger();
+    const requestMetrics = createRequestMetrics();
     const rawAudit = options.auditLogger ?? createAuditLogger({
         output: logger,
         filePath: options.auditLogPath ?? resolveAuditLogPath(),
@@ -536,7 +538,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 return;
             }
             if (pathname === HEALTH_PATH) {
-                sendJson(response, 200, buildHealthStatus({ startedAt: serverStartedAt }));
+                sendJson(response, 200, { ...buildHealthStatus({ startedAt: serverStartedAt }), metrics: requestMetrics.snapshot() });
                 return;
             }
             const readiness = buildReadinessStatus({
@@ -1895,9 +1897,11 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
         let path = '/';
         try { path = new URL(request.url ?? '/', 'http://127.0.0.1').pathname; } catch { path = '/'; }
         handleRequest(request, response, requestId).then(() => {
+            const durationMs = Date.now() - startedAt;
+            requestMetrics.record({ status: response.statusCode, durationMs });
             logRequest(logger, {
                 requestId, method: request.method, path,
-                status: response.statusCode, durationMs: Date.now() - startedAt,
+                status: response.statusCode, durationMs,
             });
         }).catch(() => {
             logger.error('http.uncaught', { requestId, method: request.method, path });

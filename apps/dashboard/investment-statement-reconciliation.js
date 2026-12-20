@@ -1,6 +1,7 @@
 import { analyzeInvestmentPortfolio } from './investment-portfolio.js';
 import { partitionedCorporateActions } from './investment-corporate-actions.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
+import { isCanonicalTimestamp } from './canonical-timestamp.js';
 const CURRENCIES = new Set(['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'JPY', 'AUD', 'CAD', 'CHF']);
 const TRANSACTION_TYPES = new Set(['Purchase', 'Sale', 'Dividend', 'Interest', 'Fee', 'Tax', 'Transfer', 'Deposit', 'Withdrawal']);
 const EPSILON = 1e-8;
@@ -16,7 +17,7 @@ function text(value, label) {
     return value.trim();
 }
 function timestamp(value, label) {
-    if (typeof value !== 'string' || !Number.isFinite(Date.parse(value)) || new Date(value).toISOString() !== value) {
+    if (!isCanonicalTimestamp(value)) {
         throw new Error(label + ' must be a canonical UTC ISO-8601 timestamp.');
     }
     return value;
