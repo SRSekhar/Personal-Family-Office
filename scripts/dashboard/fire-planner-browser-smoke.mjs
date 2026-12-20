@@ -3880,6 +3880,7 @@ try {
     await context.close();
 } catch (error) {
     process.stderr.write('FIRE planner browser smoke test failed.\n');
+    process.stdout.write('::error::' + String(error?.stack ?? error).replaceAll('%','%25').replaceAll('\n','%0A') + '\n');
     throw error;
 } finally {
     if (browser) await browser.close();
