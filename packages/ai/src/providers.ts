@@ -183,8 +183,18 @@ export interface BedrockAiProviderConfig {
 }
 
 export interface ClaudeAiProviderConfig {
-    readonly endpoint: string;
+    /** Official endpoint only; defaults to https://api.anthropic.com. */
+    readonly endpoint?: string;
+    /** Model id, caller-chosen; never defaulted (see decision brief). */
     readonly model: string;
+    /** Env var NAME holding the key; key itself never in config/stored/logged. */
+    readonly keyEnvVar?: string;
+    /** Explicit owner approval of paid activation; default false. */
+    readonly ownerApprovedActivation?: boolean;
+    /** Owner-approved monthly spend limit USD; required before activation. */
+    readonly monthlySpendLimitUsd?: number;
+    /** Test seam; tests stub this, zero network. */
+    readonly fetchImpl?: typeof fetch;
 }
 
 export interface OpenAiCompatibleAiProviderConfig {
@@ -257,35 +267,224 @@ export function createBedrockAiProvider(config: unknown): AiProvider {
 }
 
 /**
- * Config-only Claude (Anthropic API) adapter. Same contract as the
- * Bedrock adapter: validated config, no credential, no network
- * attempt, `unavailable` on completion, `not-configured` on health.
+ * Claude (Anthropic API) adapter, disabled by default (owner ruling
+ * 2026-12-19 revised: Claude instead of Gemini; research + implement,
+ * no paid activation or charges until pricing, data handling and
+ * spending limits are approved; see docs/ai/claude-provider-decision.md).
+ * Gates fail-closed before any network attempt: explicit
+ * ownerApprovedActivation, positive monthlySpendLimitUsd, key present
+ * transiently in named env var. Host pinned api.anthropic.com.
+ * Health never probes (no charge). Advisory only; callers run the
+ * research fabrication/citation guard before presenting output.
  */
 export function createClaudeAiProvider(config: unknown): AiProvider {
-    const parsed = parseRemoteConfig(config, 'claude', ['endpoint', 'model']);
-    const endpoint = validateHttpsEndpoint(parsed['endpoint'], 'Claude endpoint');
+    const parsed = parseRemoteConfig(config, 'claude', [
+        'endpoint',
+        'model',
+        'keyEnvVar',
+        'ownerApprovedActivation',
+        'monthlySpendLimitUsd',
+        'fetchImpl',
+    ]);
     const modelId = validateModelId(parsed['model'], 'Claude model');
-    const detail = `Claude adapter is configuration-only (endpoint ${endpoint}, model ${modelId}); no live connection is wired.`;
-    const provider: AiProvider = {
+    const endpoint =
+        parsed['endpoint'] === undefined
+            ? 'https://api.anthropic.com'
+            : validateHttpsEndpoint(parsed['endpoint'], 'Claude endpoint');
+    const url = new URL(endpoint);
+    if (url.hostname !== 'api.anthropic.com') {
+        throw new AiError(
+            'invalid-config',
+            `Claude endpoint host must be api.anthropic.com, got '${url.hostname}'. Refusing to send a key or household prompts to a non-official host.`,
+            'claude',
+        );
+    }
+    if (url.username !== '' || url.password !== '') {
+        throw new AiError(
+            'invalid-config',
+            'Claude endpoint must not contain credentials.',
+            'claude',
+        );
+    }
+    const keyEnvVar = parsed['keyEnvVar'] ?? 'ANTHROPIC_API_KEY';
+    if (typeof keyEnvVar !== 'string' || !/^[A-Z][A-Z0-9_]*$/.test(keyEnvVar)) {
+        throw new AiError(
+            'invalid-config',
+            'Claude keyEnvVar must be an environment variable name.',
+            'claude',
+        );
+    }
+    const ownerApprovedActivation = parsed['ownerApprovedActivation'] ?? false;
+    if (typeof ownerApprovedActivation !== 'boolean') {
+        throw new AiError(
+            'invalid-config',
+            'Claude ownerApprovedActivation must be a boolean.',
+            'claude',
+        );
+    }
+    const monthlySpendLimitUsd = parsed['monthlySpendLimitUsd'];
+    if (
+        monthlySpendLimitUsd !== undefined &&
+        (typeof monthlySpendLimitUsd !== 'number' ||
+            !Number.isFinite(monthlySpendLimitUsd) ||
+            monthlySpendLimitUsd <= 0)
+    ) {
+        throw new AiError(
+            'invalid-config',
+            'Claude monthlySpendLimitUsd must be a positive number when supplied.',
+            'claude',
+        );
+    }
+    const fetchCandidate: unknown = parsed['fetchImpl'];
+    if (fetchCandidate !== undefined && typeof fetchCandidate !== 'function') {
+        throw new AiError(
+            'invalid-config',
+            'Claude provider requires a fetch implementation.',
+            'claude',
+        );
+    }
+    const fetchImpl = (fetchCandidate as typeof fetch | undefined) ?? globalThis.fetch;
+    const base = endpoint.replace(/\/$/, '');
+    const gateDetail = !ownerApprovedActivation
+        ? 'activation not owner-approved (default off); configuration-only, no live connection'
+        : monthlySpendLimitUsd === undefined
+          ? 'no owner-approved monthly spend limit recorded; disabled'
+          : `owner-approved with monthly spend limit USD ${String(monthlySpendLimitUsd)}`;
+    return {
         kind: 'claude',
         modelId,
         describe(): string {
-            return `Claude adapter (model ${modelId}): ${detail}`;
+            return `Claude adapter (model ${modelId}, endpoint ${base}): ${gateDetail}; key read transiently from environment variable ${keyEnvVar} at call time, never stored.`;
         },
-        complete(): Promise<AiCompletionResponse> {
-            return Promise.reject(
-                new AiError(
-                    'provider-unavailable',
-                    'Claude provider is not connected: this adapter is configuration-only and makes no network call. Live Claude wiring is an owner decision.',
+        async complete(
+            request: AiCompletionRequest,
+            signal: AbortSignal,
+        ): Promise<AiCompletionResponse> {
+            validateCompletionRequest(request);
+            const isAborted = (): boolean => signal.aborted;
+            if (isAborted()) {
+                throw new AiError(
+                    'provider-timeout',
+                    'Completion was aborted before it started.',
                     'claude',
+                );
+            }
+            if (!ownerApprovedActivation) {
+                throw new AiError(
+                    'provider-unavailable',
+                    'Claude provider is disabled: paid activation has not been owner-approved. No network call was made and no charge incurred. See docs/ai/claude-provider-decision.md.',
+                    'claude',
+                );
+            }
+            if (monthlySpendLimitUsd === undefined) {
+                throw new AiError(
+                    'provider-unavailable',
+                    'Claude provider is disabled: no owner-approved monthly spend limit is recorded. No network call was made.',
+                    'claude',
+                );
+            }
+            const key = process.env[keyEnvVar];
+            if (key === undefined || key.length === 0) {
+                throw new AiError(
+                    'unauthorized',
+                    `Claude API key is not present in environment variable ${keyEnvVar}; refusing to call without it.`,
+                    'claude',
+                );
+            }
+            const startedAt = Date.now();
+            const body: Record<string, unknown> = {
+                model: modelId,
+                max_tokens: request.maxTokens ?? 1024,
+                messages: [{ role: 'user', content: request.prompt }],
+            };
+            if (request.systemPrompt !== undefined) {
+                body['system'] = request.systemPrompt;
+            }
+            if (request.temperature !== undefined) {
+                body['temperature'] = request.temperature;
+            }
+            let response: Response;
+            try {
+                response = await fetchImpl(`${base}/v1/messages`, {
+                    method: 'POST',
+                    headers: {
+                        'content-type': 'application/json',
+                        'x-api-key': key,
+                        'anthropic-version': '2023-06-01',
+                    },
+                    body: JSON.stringify(body),
+                    signal,
+                });
+            } catch (error) {
+                if (isAborted()) {
+                    throw new AiError('provider-timeout', 'Claude request was aborted.', 'claude');
+                }
+                throw new AiError(
+                    'provider-unavailable',
+                    `Claude API could not be reached (${error instanceof Error ? error.message : 'unknown error'}).`,
+                    'claude',
+                );
+            }
+            if (!response.ok) {
+                const code =
+                    response.status === 429
+                        ? 'rate-limited'
+                        : response.status === 401 || response.status === 403
+                          ? 'unauthorized'
+                          : 'provider-error';
+                throw new AiError(
+                    code,
+                    `Claude API answered HTTP ${String(response.status)}; no completion is presented.`,
+                    'claude',
+                );
+            }
+            const parsedBody: unknown = await response.json().catch(() => undefined);
+            if (!isRecord(parsedBody) || !Array.isArray(parsedBody['content'])) {
+                throw new AiError(
+                    'provider-error',
+                    'Claude API returned a malformed completion response.',
+                    'claude',
+                );
+            }
+            const text = parsedBody['content']
+                .filter(
+                    (b): b is Record<string, unknown> =>
+                        isRecord(b) && b['type'] === 'text' && typeof b['text'] === 'string',
+                )
+                .map((b) => b['text'] as string)
+                .join('');
+            if (text.length === 0) {
+                throw new AiError(
+                    'provider-error',
+                    'Claude API returned no text content.',
+                    'claude',
+                );
+            }
+            const usage = isRecord(parsedBody['usage']) ? parsedBody['usage'] : {};
+            return {
+                text,
+                providerKind: 'claude',
+                modelId,
+                usage: {
+                    promptTokens:
+                        typeof usage['input_tokens'] === 'number' ? usage['input_tokens'] : 0,
+                    completionTokens:
+                        typeof usage['output_tokens'] === 'number' ? usage['output_tokens'] : 0,
+                },
+                finishReason: parsedBody['stop_reason'] === 'max_tokens' ? 'length' : 'stop',
+                latencyMs: Date.now() - startedAt,
+            };
+        },
+        checkHealth(): Promise<AiHealthStatus> {
+            return Promise.resolve(
+                notConfiguredHealth(
+                    'claude',
+                    modelId,
+                    `Claude adapter: ${gateDetail}; health never probes the API (no charge).`,
                 ),
             );
         },
-        checkHealth(): Promise<AiHealthStatus> {
-            return Promise.resolve(notConfiguredHealth('claude', modelId, detail));
-        },
     };
-    return provider;
 }
 
 /**

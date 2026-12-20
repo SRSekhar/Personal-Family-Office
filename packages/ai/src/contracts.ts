@@ -3,11 +3,10 @@
  *
  * One `AiProvider` interface serves every model host PFO OS may ever
  * use: Amazon Bedrock, Claude (Anthropic API), other compatible hosted
- * providers, local models, Ollama and Google Gemini. Remote providers
+ * providers, local models, Ollama and Google Gemini, Meta Muse and Anthropic Claude. Remote providers
  * are configuration-only adapters in this layer: they hold no
  * credential and make no network call, and answer `unavailable`
- * without a network attempt. Gemini is the single exception in
- * shape only: it carries an explicit owner-approval activation
+ * without a network attempt. The hosted Gemini/Muse/Claude adapters carry an explicit owner-approval activation
  * gate (default off) plus a required monthly spend limit, reads
  * its key transiently from a named environment variable at call
  * time, and still makes no call until both gates pass. The Ollama
@@ -42,9 +41,9 @@
  *   credential flow, which this package does not implement.
  * - It makes no outbound call to a paid service by default. The
  *   Ollama adapter's loopback HTTP request runs only when the
- *   operator configured it; the Gemini adapter's HTTPS request
+ *   operator configured it; the hosted adapters' HTTPS requests
  *   runs only after explicit owner approval of activation and a
- *   monthly spend limit (see docs/ai/gemini-provider-decision.md),
+ *   monthly spend limit (see docs/ai/*-provider-decision.md),
  *   with the key read transiently from the environment.
  * - It never executes a trade, never mutates a financial record,
  *   never fetches market data, and never presents model output as
