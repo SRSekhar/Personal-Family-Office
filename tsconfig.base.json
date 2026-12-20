@@ -85,6 +85,12 @@
       "@pfo/market-data/*": [
         "packages/market-data/src/*"
       ],
+      "@pfo/market-intelligence": [
+        "packages/market-intelligence/src/index.ts"
+      ],
+      "@pfo/market-intelligence/*": [
+        "packages/market-intelligence/src/*"
+      ],
       "@pfo/research": [
         "packages/research/src/index.ts"
       ],
