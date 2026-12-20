@@ -15,10 +15,11 @@
  *     [--transactions N] [--json]
  *
  * Defaults approximate a heavy household: 10,000 financial records and
- * 20,000 investment transactions. The 10 MiB payload cap is a real
- * product limit (measured 2026-12-19: ~35,000 transactions of this
- * shape reach it) — the drill reports payload bytes so headroom
- * against that cap is visible before a real workspace reaches it.
+ * 20,000 investment transactions. Owner ruling 8A raised the payload
+ * cap from 10 MiB to 32 MiB (roughly 110,000 transactions of this
+ * shape at ~280 bytes each); the drill reports payload bytes so
+ * headroom against that cap is visible before a real workspace
+ * reaches it. Try --transactions 100000 for a near-cap drill.
  */
 
 import { Buffer } from 'node:buffer';
@@ -28,7 +29,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
-import { WorkspaceDatabase, workspaceCollectionCounts } from '../dashboard/workspace-database.mjs';
+import { WORKSPACE_PAYLOAD_MAX_BYTES, WorkspaceDatabase, workspaceCollectionCounts } from '../dashboard/workspace-database.mjs';
 
 const REQUIRED_EMPTY = [
     'goals', 'cashFlowEntries', 'budgets', 'historicalSnapshots',
@@ -124,8 +125,8 @@ export async function runBenchmark({ records = 10000, transactions = 20000 } = {
             if (!drill.ok) throw new Error('Restored backup failed its integrity check.');
             result = {
                 records, transactions, payloadBytes,
-                payloadCapBytes: 10 * 1024 * 1024,
-                payloadCapHeadroomBytes: 10 * 1024 * 1024 - payloadBytes,
+                payloadCapBytes: WORKSPACE_PAYLOAD_MAX_BYTES,
+                payloadCapHeadroomBytes: WORKSPACE_PAYLOAD_MAX_BYTES - payloadBytes,
                 backupBytes: backup.bytes,
                 timingsMs,
             };
@@ -162,7 +163,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         else {
             process.stdout.write(
                 `Synthetic workspace: ${result.records} records, ${result.transactions} transactions\n`
-                + `Payload ${(result.payloadBytes / 1048576).toFixed(2)} MiB of 10 MiB cap `
+                + `Payload ${(result.payloadBytes / 1048576).toFixed(2)} MiB of ${(result.payloadCapBytes / 1048576).toFixed(0)} MiB cap `
                 + `(headroom ${(result.payloadCapHeadroomBytes / 1048576).toFixed(2)} MiB)\n`
                 + Object.entries(result.timingsMs).map(([k, v]) => `${k}: ${v} ms`).join('\n') + '\n',
             );

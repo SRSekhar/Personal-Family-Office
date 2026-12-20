@@ -403,7 +403,7 @@ describe('security: error responses never leak internals', () => {
             }),
             fetch(`${origin}/api/v1/workspace`, {
                 method: 'PUT', headers: { 'Content-Type': 'application/json' },
-                body: new Uint8Array(10 * 1024 * 1024 + 1).fill(0x20)
+                body: new Uint8Array(32 * 1024 * 1024 + 64 * 1024 + 1).fill(0x20)
             }),
             fetch(`${origin}/`, { method: 'POST' }),
             fetch(`${origin}/..%2fsecret.txt`),
