@@ -174,7 +174,7 @@ describe('investment-corporate-actions mirror (Mission 9, C1)', () => {
 
     it('rejects numeric fields on unmodelled types and availableAt after recordedAt', () => {
         expect(() =>
-            createStoredCorporateAction(splitInput({ type: 'rights' })),
+            createStoredCorporateAction(splitInput({ type: 'merger' })),
         ).toThrow(/must not carry a numeric field/);
         expect(() =>
             createStoredCorporateAction(
@@ -577,7 +577,7 @@ describe('stored corporate actions resolve to portfolio projection inputs (Missi
             by: 'test-operator',
             at: '2026-01-17T00:00:00.000Z',
         });
-        expect(() => storedCorporateActionToPortfolioAction(rights)).toThrow(/CORP-006/);
+        expect(() => storedCorporateActionToPortfolioAction(rights)).toThrow(/complete exercise evidence/);
     });
 
     it('resolves valid split and dividend records in timeline order, excluding pending ones', () => {
@@ -620,7 +620,7 @@ describe('stored corporate actions resolve to portfolio projection inputs (Missi
             type: 'rights',
             instrumentId: 'INFY',
         });
-        expect(partitioned.unapplied[0].reason).toMatch(/CORP-006/);
+        expect(partitioned.unapplied[0].reason).toMatch(/ruling 3A/);
         expect(partitioned.symbolChanges).toEqual([]);
         expect(corporateActionApplicationState(rights)).toBe('unapplied-unmodelled');
         expect(unappliedCorporateActionListWarnings(partitioned.unapplied)[0])

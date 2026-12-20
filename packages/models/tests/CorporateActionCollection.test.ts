@@ -168,7 +168,7 @@ describe('createStoredCorporateAction', () => {
     it('forbids numerics on unmodelled types and rejects an unknown type', () => {
         expect(() =>
             createStoredCorporateAction(
-                splitInput({ type: 'rights' }),
+                splitInput({ type: 'merger' }),
             ),
         ).toThrow(/must not carry a numeric field/);
         expect(() =>
@@ -538,7 +538,7 @@ describe('symbol-change records and application state (Mission 10 identity conti
             { to: 'valid', by, at: new Date('2026-01-17T00:00:00.000Z') },
         );
         expect(corporateActionApplicationState(rights)).toBe('unapplied-unmodelled');
-        expect(unappliedCorporateActionReason('rights')).toMatch(/CORP-006/);
+        expect(unappliedCorporateActionReason('rights')).toMatch(/ruling 3A/);
         expect(corporateActionApplicationState(createStoredCorporateAction(splitInput())))
             .toBe('not-valid');
     });

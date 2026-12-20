@@ -135,6 +135,15 @@ export function toLedgerAnalysisInput({ accounts, instruments, transactions, val
         ...(action.amountPerShareMinorUnits === undefined
             ? {}
             : { amountPerShareMinorUnits: action.amountPerShareMinorUnits }),
+        ...(action.accountId === undefined ? {} : { accountId: action.accountId }),
+        ...(action.exercisedQuantity === undefined ? {} : { exercisedQuantity: action.exercisedQuantity }),
+        ...(action.subscriptionPriceMinorUnits === undefined
+            ? {}
+            : { subscriptionPriceMinorUnits: action.subscriptionPriceMinorUnits }),
+        ...(action.renouncedQuantity === undefined ? {} : { renouncedQuantity: action.renouncedQuantity }),
+        ...(action.renouncedProceedsMinorUnits === undefined
+            ? {}
+            : { renouncedProceedsMinorUnits: action.renouncedProceedsMinorUnits }),
         date: toDate(action.date, 'Corporate action date'),
         recordedAt: toDate(action.recordedAt, 'Corporate action recorded-at date'),
         ...(action.eventId === undefined ? {} : { eventId: action.eventId }),

@@ -57,6 +57,13 @@ const RECORD_KEYS = [
     'amountPerShareMinorUnits',
     'previousSymbol',
     'newSymbol',
+    'subscriptionPriceMinorUnits',
+    'rightsAccountId',
+    'exercisedQuantity',
+    'paymentMinorUnits',
+    'allotmentAt',
+    'renouncedQuantity',
+    'renouncedProceedsMinorUnits',
     'validationStatus',
     'evidenceKind',
     'history',
@@ -158,6 +165,13 @@ export function corporateActionFingerprint(record) {
         record.amountPerShareMinorUnits ?? null,
         record.previousSymbol ?? null,
         record.newSymbol ?? null,
+        record.subscriptionPriceMinorUnits ?? null,
+        record.rightsAccountId ?? null,
+        record.exercisedQuantity ?? null,
+        record.paymentMinorUnits ?? null,
+        record.allotmentAt ?? null,
+        record.renouncedQuantity ?? null,
+        record.renouncedProceedsMinorUnits ?? null,
     ]);
 }
 
@@ -235,6 +249,20 @@ function validateCorporateActionHistory(history, recordedAt, status) {
     return normalized;
 }
 
+const RIGHTS_FIELDS = [
+    'subscriptionPriceMinorUnits', 'rightsAccountId', 'exercisedQuantity',
+    'paymentMinorUnits', 'allotmentAt', 'renouncedQuantity',
+    'renouncedProceedsMinorUnits',
+];
+
+function rejectRightsFields(value, type) {
+    if (RIGHTS_FIELDS.some((field) => value[field] !== undefined)) {
+        throw new Error(
+            `Stored corporate action of type ${type} must not carry rights exercise fields: they belong to rights records only.`,
+        );
+    }
+}
+
 function rejectSymbolFields(value, type) {
     if (value.previousSymbol !== undefined || value.newSymbol !== undefined) {
         throw new Error(
@@ -255,9 +283,28 @@ function rejectSymbolFields(value, type) {
  * never silently omit it), or `not-valid` (never applied; the
  * evidence-set validator reports it).
  */
+export function rightsEvidenceMissingFields(record) {
+    if (record.type !== 'rights') return [];
+    const missing = [];
+    if (record.factor === undefined) missing.push('factor (entitlement per share held)');
+    if (record.subscriptionPriceMinorUnits === undefined) missing.push('subscriptionPriceMinorUnits');
+    if (record.rightsAccountId === undefined) missing.push('rightsAccountId');
+    if (record.exercisedQuantity === undefined) missing.push('exercisedQuantity');
+    if (record.paymentMinorUnits === undefined) missing.push('paymentMinorUnits');
+    if (record.allotmentAt === undefined) missing.push('allotmentAt');
+    return missing;
+}
+
+export function hasCompleteRightsEvidence(record) {
+    return record.type === 'rights' && rightsEvidenceMissingFields(record).length === 0;
+}
+
 export function corporateActionApplicationState(record) {
     if (record.validationStatus !== 'valid') return 'not-valid';
     if (record.type === 'symbol-change') return 'identity-continuity';
+    if (record.type === 'rights') {
+        return hasCompleteRightsEvidence(record) ? 'applicable' : 'unapplied-unmodelled';
+    }
     return APPLICABLE_TYPES.includes(record.type) ? 'applicable' : 'unapplied-unmodelled';
 }
 
@@ -265,6 +312,9 @@ export function corporateActionApplicationState(record) {
 export function unappliedCorporateActionReason(type) {
     if (type === 'symbol-change') {
         return 'a symbol change is applied as identity continuity (holdings are keyed by instrument), so it is never an unapplied action';
+    }
+    if (type === 'rights') {
+        return 'rights economics require complete exercise evidence (entitlement factor, subscription price, account, exercised quantity, payment and allotment date; owner ruling 3A); this record is incomplete, so it is shown explicitly unapplied and no value is invented';
     }
     return `the economics of a ${type} are not modelled, so no policy may apply it (CORP-006); the position is shown without this action until the owner decides how it is modelled`;
 }
@@ -317,6 +367,7 @@ export function validateStoredCorporateAction(value) {
     let amountPerShareMinorUnits;
     let previousSymbol;
     let newSymbol;
+    let rightsFields = {};
     if (type === 'split') {
         if (
             typeof value.factor !== 'number'
@@ -334,6 +385,7 @@ export function validateStoredCorporateAction(value) {
             );
         }
         rejectSymbolFields(value, type);
+        rejectRightsFields(value, type);
         factor = value.factor;
     } else if (type === 'dividend') {
         if (
@@ -349,6 +401,7 @@ export function validateStoredCorporateAction(value) {
             throw new Error('Stored corporate action of type dividend must not carry factor.');
         }
         rejectSymbolFields(value, type);
+        rejectRightsFields(value, type);
         amountPerShareMinorUnits = value.amountPerShareMinorUnits;
     } else if (type === 'bonus') {
         // factor is additional shares per 1 held: 1 is a 1:1 bonus,
@@ -368,13 +421,62 @@ export function validateStoredCorporateAction(value) {
             );
         }
         rejectSymbolFields(value, type);
+        rejectRightsFields(value, type);
         factor = value.factor;
+    } else if (type === 'rights') {
+        rejectSymbolFields(value, type);
+        if (value.amountPerShareMinorUnits !== undefined) {
+            throw new Error('Stored corporate action of type rights must not carry amountPerShareMinorUnits.');
+        }
+        if (value.factor !== undefined
+            && (typeof value.factor !== 'number' || !Number.isFinite(value.factor) || value.factor <= 0)) {
+            throw new Error('Stored corporate action of type rights factor must be entitlement shares per 1 held: a finite positive number.');
+        }
+        factor = value.factor;
+        const intField = (field, min) => {
+            const v = value[field];
+            if (v !== undefined && (typeof v !== 'number' || !Number.isSafeInteger(v) || v < min)) {
+                throw new Error(`Stored corporate action of type rights ${field} must be an integer >= ${String(min)}.`);
+            }
+            return v;
+        };
+        rightsFields = {
+            subscriptionPriceMinorUnits: intField('subscriptionPriceMinorUnits', 1),
+            rightsAccountId: value.rightsAccountId === undefined
+                ? undefined
+                : requireNonEmptyString(value.rightsAccountId, 'Stored corporate action rightsAccountId'),
+            exercisedQuantity: intField('exercisedQuantity', 0),
+            paymentMinorUnits: intField('paymentMinorUnits', 0),
+            allotmentAt: value.allotmentAt === undefined
+                ? undefined
+                : requireCanonicalTimestampString(value.allotmentAt, 'Stored corporate action allotmentAt'),
+            renouncedQuantity: intField('renouncedQuantity', 0),
+            renouncedProceedsMinorUnits: intField('renouncedProceedsMinorUnits', 0),
+        };
+        if (rightsFields.allotmentAt !== undefined && rightsFields.allotmentAt < effectiveAt) {
+            throw new Error('Stored corporate action allotmentAt must not be earlier than effectiveAt.');
+        }
+        if ((rightsFields.renouncedQuantity === undefined)
+            !== (rightsFields.renouncedProceedsMinorUnits === undefined)) {
+            throw new Error('Stored corporate action of type rights renouncedQuantity and renouncedProceedsMinorUnits must be supplied together: renunciation proceeds count only when evidenced.');
+        }
+        if (rightsFields.renouncedQuantity === 0 && rightsFields.renouncedProceedsMinorUnits !== 0) {
+            throw new Error('Stored corporate action of type rights renounced proceeds must be 0 when no entitlement was renounced.');
+        }
+        if (rightsFields.exercisedQuantity !== undefined
+            && rightsFields.subscriptionPriceMinorUnits !== undefined
+            && rightsFields.paymentMinorUnits !== undefined
+            && rightsFields.exercisedQuantity * rightsFields.subscriptionPriceMinorUnits
+                !== rightsFields.paymentMinorUnits) {
+            throw new Error('Stored corporate action of type rights paymentMinorUnits must equal exercisedQuantity × subscriptionPriceMinorUnits exactly, in whole paise.');
+        }
     } else if (type === 'symbol-change') {
         if (value.factor !== undefined || value.amountPerShareMinorUnits !== undefined) {
             throw new Error(
                 'Stored corporate action of type symbol-change must not carry a numeric field: a symbol change has no modelled economics, so no factor or amount may be supplied.',
             );
         }
+        rejectRightsFields(value, type);
         previousSymbol = requireNonEmptyString(
             value.previousSymbol,
             'Stored corporate action previousSymbol',
@@ -391,6 +493,7 @@ export function validateStoredCorporateAction(value) {
         );
     } else {
         rejectSymbolFields(value, type);
+        rejectRightsFields(value, type);
     }
     if (typeof value.validationStatus !== 'string' || !VALIDATION_STATUSES.includes(value.validationStatus)) {
         throw new Error(
@@ -421,6 +524,7 @@ export function validateStoredCorporateAction(value) {
         ...(amountPerShareMinorUnits === undefined ? {} : { amountPerShareMinorUnits }),
         ...(previousSymbol === undefined ? {} : { previousSymbol }),
         ...(newSymbol === undefined ? {} : { newSymbol }),
+        ...Object.fromEntries(Object.entries(rightsFields).filter(([, v]) => v !== undefined)),
         validationStatus: value.validationStatus,
         evidenceKind: value.evidenceKind,
         history,
@@ -471,6 +575,9 @@ export function createStoredCorporateAction(input) {
             ? {}
             : { previousSymbol: input.previousSymbol }),
         ...(input.newSymbol === undefined ? {} : { newSymbol: input.newSymbol }),
+        ...Object.fromEntries(RIGHTS_FIELDS
+            .filter((field) => input[field] !== undefined)
+            .map((field) => [field, input[field]])),
         validationStatus: 'pending',
         evidenceKind: deriveEvidenceKind(input.sourceKind, input.sourceEvidenceId),
         history: [{ action: 'created', at: recordedAt, by }],
@@ -650,7 +757,12 @@ export function storedCorporateActionToPortfolioAction(record) {
             + '(holdings are keyed by instrument), not as a portfolio action.',
         );
     }
-    if (!isApplicableCorporateActionType(record.type)) {
+    if (record.type === 'rights' && !hasCompleteRightsEvidence(record)) {
+        throw new RangeError(
+            `Corporate action event "${record.eventId}" of type rights cannot be applied: complete exercise evidence is required (owner ruling 3A). Incomplete rights evidence stays explicitly unapplied.`,
+        );
+    }
+    if (record.type !== 'rights' && !isApplicableCorporateActionType(record.type)) {
         throw new RangeError(
             `Corporate action event "${record.eventId}" of type ${record.type} cannot be applied to ledger holdings: `
             + 'its economics are not modelled, so no policy may apply it (CORP-006).',
@@ -668,6 +780,24 @@ export function storedCorporateActionToPortfolioAction(record) {
             kind: record.type,
             ratio: record.factor,
             date: record.effectiveAt,
+            recordedAt: record.recordedAt,
+            eventId: record.eventId,
+            evidenceId: record.id,
+        };
+    }
+    if (record.type === 'rights') {
+        return {
+            instrumentId: record.instrumentId,
+            kind: 'rights',
+            ratio: record.factor,
+            accountId: record.rightsAccountId,
+            exercisedQuantity: record.exercisedQuantity,
+            subscriptionPriceMinorUnits: record.subscriptionPriceMinorUnits,
+            ...(record.renouncedQuantity === undefined ? {} : {
+                renouncedQuantity: record.renouncedQuantity,
+                renouncedProceedsMinorUnits: record.renouncedProceedsMinorUnits,
+            }),
+            date: record.allotmentAt,
             recordedAt: record.recordedAt,
             eventId: record.eventId,
             evidenceId: record.id,

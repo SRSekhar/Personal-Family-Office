@@ -177,10 +177,10 @@ describe('analyzeTaxLots (Mission 10 B)', () => {
             tx(ids, InvestmentTransactionType.Purchase, '2024-01-01', -1000, 10, 100),
         ], {
             corporateActions: [{
-                instrumentId: ids.instrumentId, kind: 'rights', ratio: 1,
-                date: new Date('2025-01-01'), recordedAt: new Date('2025-01-01'), eventId: 'rights-1',
+                instrumentId: ids.instrumentId, kind: 'buyback', ratio: 1,
+                date: new Date('2025-01-01'), recordedAt: new Date('2025-01-01'), eventId: 'buyback-1',
             }],
-        })).toThrow(/kind must be 'split', 'bonus' or 'dividend'/);
+        })).toThrow(/kind must be 'split', 'bonus', 'dividend' or 'rights'/);
     });
 
     it('transfer preserves lot identity, acquisition date and cost; no gain', () => {
@@ -248,5 +248,29 @@ describe('analyzeTaxLots (Mission 10 B)', () => {
         expect(realized).toBe(Math.round((positions[0]?.realizedGain.amount ?? 0) * 100));
         const openBasis = report.lots.reduce((sum, lot) => sum + lot.remainingCostBasisPaise, 0);
         expect(openBasis).toBe(Math.round((positions[0]?.costBasis.amount ?? 0) * 100));
+    });
+});
+
+describe('rights tax lots (owner ruling 3A)', () => {
+    it('exercised rights are a subscription-cost lot dated allotment', () => {
+        const ids = setup();
+        const report = base(ids, [
+            tx(ids, InvestmentTransactionType.Purchase, '2026-01-05', -1000, 10, 100),
+        ], {
+            corporateActions: [{
+                instrumentId: ids.instrumentId, kind: 'rights', ratio: 0.5,
+                accountId: ids.accountId, exercisedQuantity: 3,
+                subscriptionPriceMinorUnits: 8000,
+                renouncedQuantity: 1, renouncedProceedsMinorUnits: 1500,
+                date: new Date('2026-03-01'), recordedAt: new Date('2026-03-02'),
+                eventId: 'rights-1',
+            }],
+        });
+        const lot = report.lots.find((entry) => entry.unitCostPaise === 8000);
+        expect(lot?.remainingQuantity).toBe(3);
+        expect(lot?.remainingCostBasisPaise).toBe(24000);
+        expect(lot?.acquisitionDate).toContain('2026-03-01');
+        expect(lot?.history[0]?.type).toBe('rights-created');
+        expect(report.warnings.join(' ')).toContain('renounced 1 entitlement');
     });
 });
