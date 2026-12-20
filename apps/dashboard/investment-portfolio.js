@@ -119,9 +119,6 @@ export function toLedgerAnalysisInput({ accounts, instruments, transactions, val
             : { externalReference: transaction.externalReference }),
         ...(transaction.notes === undefined ? {} : { notes: transaction.notes }),
         ...(transaction.provenance === undefined ? {} : { provenance: transaction.provenance }),
-        ...(transaction.correctionOfTransactionId === undefined
-            ? {}
-            : { correctionOfTransactionId: transaction.correctionOfTransactionId }),
     }));
     const valuationObservations = valuations.map((valuation) => ({
         instrumentId: valuation.instrumentId,
@@ -147,9 +144,6 @@ export function toLedgerAnalysisInput({ accounts, instruments, transactions, val
         ...(action.renouncedProceedsMinorUnits === undefined
             ? {}
             : { renouncedProceedsMinorUnits: action.renouncedProceedsMinorUnits }),
-        ...(action.recordDate === undefined
-            ? {}
-            : { recordDate: toDate(action.recordDate, 'Corporate action record date') }),
         date: toDate(action.date, 'Corporate action date'),
         recordedAt: toDate(action.recordedAt, 'Corporate action recorded-at date'),
         ...(action.eventId === undefined ? {} : { eventId: action.eventId }),
@@ -375,7 +369,7 @@ export function initializeInvestmentPortfolioView(performanceCalculator) {
         const filename = 'pfo-investment-portfolio-review-' + latestPortfolioReport.asOfAt.slice(0, 10) + '.csv';
         downloadPortfolioReport(report, 'text/csv;charset=utf-8', filename);
     });
-    window.addEventListener('pfo:investment-updated', () => renderPortfolio(performanceCalculator));
+    window.addEventListener('pfo:workspace-updated', () => renderPortfolio(performanceCalculator));
     window.addEventListener('pfo:workspace-updated', () => renderPortfolio(performanceCalculator));
     renderPortfolio(performanceCalculator);
 }

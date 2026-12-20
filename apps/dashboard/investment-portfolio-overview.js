@@ -1115,7 +1115,7 @@ export function initializeInvestmentPortfolioOverviewView(performanceCalculator)
     $('#investment-consolidated-load').addEventListener('click', () => loadConsolidatedFamily());
     $('#investment-consolidated-export-html').addEventListener('click', () => downloadConsolidatedExport('html'));
     $('#investment-consolidated-export-csv').addEventListener('click', () => downloadConsolidatedExport('csv'));
-    window.addEventListener('pfo:investment-updated', () => renderOverview(performanceCalculator));
+    window.addEventListener('pfo:workspace-updated', () => renderOverview(performanceCalculator));
     window.addEventListener('pfo:workspace-updated', () => renderOverview(performanceCalculator));
     renderOverview(performanceCalculator);
 }

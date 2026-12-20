@@ -271,7 +271,7 @@ if ($('#investment-exposure-workspace')) {
     const cutoff = new Date(Math.ceil(Date.now() / 1000) * 1000);
     $('#investment-exposure-recorded-at-cutoff').value = new Date(cutoff.getTime() - cutoff.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
     addAllocationRow();
-    window.addEventListener('pfo:investment-updated', render);
+    window.addEventListener('pfo:workspace-updated', render);
     window.addEventListener('pfo:workspace-updated', render);
     render();
 }

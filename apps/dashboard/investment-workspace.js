@@ -316,7 +316,7 @@ export function initializeInvestmentWorkspace() {
             asOf: dateAtUtcStart(String(form.get('asOf'))), recordedAt: new Date().toISOString(), sourceType: 'manual', sourceName: 'User-entered' };
         saveCollection('investmentValuations', [...current.investmentValuations, observation]);
     });
-    window.addEventListener('pfo:investment-updated', render);
+    window.addEventListener('pfo:workspace-updated', render);
     window.addEventListener('pfo:workspace-updated', render);
     render();
     initializeInvestmentPortfolioView(analyzeInvestmentPerformanceMath);

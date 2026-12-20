@@ -326,7 +326,7 @@ export function initializeInvestmentConcentrationWorkspace() {
         } catch (error) { message(error instanceof Error ? error.message : 'Concentration policy could not be saved.', true); }
     });
     window.addEventListener('pfo:workspace-updated', render);
-    window.addEventListener('pfo:investment-updated', render);
+    window.addEventListener('pfo:workspace-updated', render);
     window.addEventListener('pfo:investment-concentration-updated', render);
     window.addEventListener('storage', (event) => { if (event.key === POLICY_KEY) render(); });
     const now = new Date();

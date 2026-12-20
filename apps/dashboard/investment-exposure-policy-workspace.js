@@ -362,6 +362,6 @@ if ($('#investment-exposure-policy-workspace')) {
     $('#investment-exposure-policy-as-of').value = new Date().toISOString().slice(0, 10);
     $('#investment-exposure-policy-recorded-at').value = localDateTimeValue(new Date());
     window.addEventListener('pfo:workspace-updated', render);
-    window.addEventListener('pfo:investment-updated', render);
+    window.addEventListener('pfo:workspace-updated', render);
     render();
 }

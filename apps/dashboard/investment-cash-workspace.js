@@ -378,7 +378,7 @@ export function initializeInvestmentCashWorkspace() {
         persistCash({ ...cash, investmentCashStatements: [...cash.investmentCashStatements, statement] });
     });
     updateMovementFields();
-    window.addEventListener('pfo:investment-updated', render);
+    window.addEventListener('pfo:workspace-updated', render);
     window.addEventListener('pfo:workspace-updated', render);
     render();
 }
