@@ -108,11 +108,11 @@ describe('backup/restore collection coverage (tripwires)', () => {
         expect(33 + 4).toBe(37);
     });
 
-    it('keeps exactly 8 license pins, each present in the lockfile', () => {
+    it('keeps exactly 9 license pins, each present in the lockfile', () => {
         const script = readRepo('scripts/security/Inspect-PackedLicenseArtifacts.mjs');
         const pins = [...script.matchAll(/\[\s*'([^']+)',\s*'([^']+)'\s*\]/g)]
             .map((match) => [match[1], match[2]]);
-        expect(pins).toHaveLength(8);
+        expect(pins).toHaveLength(9);
         const lockfile = readRepo('pnpm-lock.yaml');
         for (const [name, version] of pins) {
             expect(lockfile, `${name}@${version}`).toContain(`${name}@${version}`);
