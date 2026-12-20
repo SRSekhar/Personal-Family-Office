@@ -12,6 +12,7 @@
 - Self-contained HTML with responsive layout, semantic headings, accessible table structure, and print styles.
 - HTML escaping for all dynamic text.
 - No scripts, remote assets, external stylesheets, market-data fetching, persistence, or AI-generated advice.
+- Ledger income reconciliation (`createLedgerIncomeReconciliationReport`, schema version 2): totals are grouped per currency (`totalsByCurrency`) and never summed across currencies; amounts render with their currency code, and the validator recomputes totals, counts and comparison statuses fail-closed. Statement-vs-ledger comparison matching is one-to-one, so a duplicated statement row is reported missing rather than re-matching the same ledger transaction.
 - Monthly family-office report (`createMonthlyFamilyOfficeReport`): composes the validated family-wealth analysis with caller-supplied period contributions/withdrawals, FIRE progress and owner decisions into executive summary, net-worth movement, performance/gains, allocation, liabilities, risk/concentration alerts (configurable policy thresholds), data-quality exceptions and missing-data disclosure. Valuation date is explicit; estimates are labelled; missing sections render as "Not included", never filled in. Renderers: print-ready HTML (`renderMonthlyFamilyOfficeReportHtml`, PDF via browser print) and spreadsheet-safe CSV in integer paise (`renderMonthlyFamilyOfficeReportCsv`).
 
 ## Example

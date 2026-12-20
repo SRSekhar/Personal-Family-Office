@@ -21,6 +21,7 @@ import {
     SIMULATION_ENGINE_VERSION,
     SIMULATION_EXECUTION_TIMING
 } from './simulation.js';
+import { canonicalizeJsonValue } from './run-storage.js';
 import { validateBacktestRunConfiguration } from './validation.js';
 import type {
     WalkForwardParameterRanking,
@@ -383,7 +384,7 @@ function summarizeMetric(
     values: ReadonlyArray<number | null>,
     subject: string
 ): WalkForwardMetricSummary {
-    const available = values.filter((value): value is number => value !== null);
+    const available = values.filter((value): value is number => value !== null && Number.isFinite(value));
     const unavailableCount = values.length - available.length;
     if (available.length === 0) {
         return {
@@ -461,7 +462,12 @@ function validateEvaluationInput(input: WalkForwardEvaluationInput): void {
     let previousWindow: WalkForwardWindow | undefined;
     let hasInSample = false;
     let hasOutOfSample = false;
+    let firstInSampleIndex: number | undefined;
+    let firstOutOfSampleIndex: number | undefined;
+    let firstOutOfSampleId: string | undefined;
+    let windowIndex = -1;
     for (const window of input.windows) {
+        windowIndex += 1;
         if (typeof window.id !== 'string' || window.id.trim() === '') {
             throw new RangeError('Every walk-forward window id must be a non-empty string.');
         }
@@ -475,8 +481,13 @@ function validateEvaluationInput(input: WalkForwardEvaluationInput): void {
         }
         if (kind === 'in-sample') {
             hasInSample = true;
+            if (firstInSampleIndex === undefined) { firstInSampleIndex = windowIndex; }
         } else {
             hasOutOfSample = true;
+            if (firstOutOfSampleIndex === undefined) {
+                firstOutOfSampleIndex = windowIndex;
+                firstOutOfSampleId = window.id;
+            }
         }
         requireTimestamp(window.startAt, `Walk-forward window ${window.id} startAt`);
         requireTimestamp(window.endAt, `Walk-forward window ${window.id} endAt`);
@@ -572,6 +583,20 @@ function validateEvaluationInput(input: WalkForwardEvaluationInput): void {
     if (!hasOutOfSample) {
         throw new RangeError('Walk-forward evaluation requires at least one out-of-sample window; no out-of-sample configuration was supplied.');
     }
+    // An out-of-sample window that precedes every in-sample window is
+    // not out-of-sample evidence for anything: no in-sample period
+    // exists before it, and a later in-sample window would be fitted
+    // on data after the claimed out-of-sample period (look-ahead in
+    // the labelling). Alternating folds (IS, OOS, IS, OOS) remain
+    // allowed. Checked after the chronological/missing-side errors so
+    // those more basic defects are reported first.
+    if (firstOutOfSampleIndex !== undefined && firstInSampleIndex !== undefined
+        && firstOutOfSampleIndex < firstInSampleIndex) {
+        throw new RangeError(
+            `Walk-forward window ${String(firstOutOfSampleId)} is out-of-sample but no in-sample window precedes it; `
+            + 'an in-sample window must come before the first out-of-sample window.'
+        );
+    }
     // The optional descriptive ranking step is validated up front, before
     // any window runs, so a malformed request rejects the whole
     // evaluation instead of running every window and then failing to
@@ -665,6 +690,23 @@ export function runWalkForwardEvaluation(input: WalkForwardEvaluationInput): Wal
     // Derive and contract-validate every window configuration before
     // running any window, so a bad later window fails the whole
     // evaluation instead of returning a partial result.
+    // Provenance that determines window outcomes but is not part of
+    // the derived configuration: the exact dataset versions (content
+    // digests), universe and calendar. Both digests bind it, so the
+    // same ids over different data can never share a digest.
+    const contextProvenance = {
+        datasetVersions: [...context.datasets]
+            .map((dataset) => ({
+                id: dataset.id,
+                version: dataset.version,
+                contentDigest: dataset.contentDigest,
+                instrumentId: dataset.instrument.instrumentId
+            }))
+            .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : a.version - b.version)),
+        universe: { id: context.universe.id, version: context.universe.version },
+        calendar: { id: context.calendar.id, version: context.calendar.version },
+        corporateActions: context.corporateActions ?? []
+    };
     const planned: ReadonlyArray<{
         readonly window: WalkForwardWindow;
         readonly parameterSet: WalkForwardParameterSet;
@@ -673,7 +715,7 @@ export function runWalkForwardEvaluation(input: WalkForwardEvaluationInput): Wal
     }> = input.windows.flatMap((window) => input.parameterSets.map((parameterSet) => {
         const configuration = derivedConfiguration(baseConfiguration, window, parameterSet);
         validateBacktestRunConfiguration(configuration, context);
-        const configurationDigest = sha256Hex(JSON.stringify({
+        const configurationDigest = sha256Hex(canonicalizeJsonValue({
             configuration,
             window: {
                 id: window.id,
@@ -684,7 +726,11 @@ export function runWalkForwardEvaluation(input: WalkForwardEvaluationInput): Wal
             },
             parameterSetId: parameterSet.id,
             executionAssumptions: input.executionAssumptions,
-            corporateActionAdjustments
+            corporateActionAdjustments,
+            datasetVersions: contextProvenance.datasetVersions,
+            universe: contextProvenance.universe,
+            calendar: contextProvenance.calendar,
+            corporateActions: contextProvenance.corporateActions
         }));
         return { window, parameterSet, configuration, configurationDigest };
     }));
@@ -774,10 +820,14 @@ export function runWalkForwardEvaluation(input: WalkForwardEvaluationInput): Wal
     if (firstRun === undefined) {
         throw new RangeError('Walk-forward evaluation produced no window results; the evaluation cannot continue.');
     }
-    const evaluationDigest = sha256Hex(JSON.stringify({
+    const evaluationDigest = sha256Hex(canonicalizeJsonValue({
         evaluationId: input.evaluationId,
         evaluationVersion: WALK_FORWARD_EVALUATION_VERSION,
-        baseConfigurationId: baseConfiguration.id,
+        // The whole base configuration (initial capital, execution and
+        // cost policies, dataset/universe/calendar selection), not
+        // just its id: two evaluations that differ in any of these
+        // must not share a digest.
+        baseConfiguration,
         recordedAtCutoff: baseConfiguration.recordedAtCutoff,
         windows: input.windows.map((window) => ({
             id: window.id,
@@ -797,7 +847,10 @@ export function runWalkForwardEvaluation(input: WalkForwardEvaluationInput): Wal
         })),
         executionAssumptions: input.executionAssumptions,
         corporateActionAdjustments,
-        datasetVersions: firstRun.datasetVersions
+        datasetVersions: firstRun.datasetVersions,
+        universe: contextProvenance.universe,
+        calendar: contextProvenance.calendar,
+        corporateActions: contextProvenance.corporateActions
     }));
 
     // The no-optimisation statement is the ranking-aware variant only

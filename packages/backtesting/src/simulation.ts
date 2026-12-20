@@ -217,7 +217,9 @@ import {
  * supplies an explicit per-instrument rule (`SimulationQuantityPolicies`
  * on the run input); there is no per-run default and no instrument
  * without a rule is constrained. A lot rule rejects a non-multiple
- * order or rounds it down to whole lots, exactly as the rule says.
+ * order or rounds it down to whole lots, exactly as the rule says,
+ * and a partial fill (cash, holdings or volume cap) is likewise
+ * capped down to whole lots so a fill never strands an odd lot.
  * A tick rule constrains only the executed (slippage-adjusted) fill
  * price to the caller-supplied grid (anchored at zero minor units):
  * it rejects an off-grid fill price or rounds it to the nearest tick,
@@ -737,7 +739,8 @@ function computeMetrics(
     finalPortfolioValueMinorUnits: number,
     finalCashMinorUnits: number,
     totalCostsMinorUnits: number,
-    totalSlippageMinorUnits: number
+    totalSlippageMinorUnits: number,
+    corporateActionAdjustmentsApplied: readonly CorporateActionAdjustmentRecord[] = []
 ): Omit<SimulationMetrics, 'volatility' | 'volatilityUnavailableReason' | 'sharpeRatio' | 'sharpeRatioUnavailableReason' | 'sortinoRatio' | 'sortinoRatioUnavailableReason' | 'turnover' | 'turnoverUnavailableReason' | 'benchmarkTotalReturn' | 'benchmarkTotalReturnUnavailableReason' | 'alphaVsBenchmark' | 'alphaVsBenchmarkUnavailableReason' | 'trackingError' | 'trackingErrorUnavailableReason' | 'informationRatio' | 'informationRatioUnavailableReason' | 'metricsConfiguration'> {
     const totalReturn = initialCapitalMinorUnits > 0
         ? (finalPortfolioValueMinorUnits - initialCapitalMinorUnits) / initialCapitalMinorUnits
@@ -818,7 +821,8 @@ function computeMetrics(
     const tradeStatistics = computeTradeStatistics({
         decisions,
         finalPortfolioValueMinorUnits,
-        finalCashMinorUnits
+        finalCashMinorUnits,
+        corporateActionAdjustmentsApplied
     });
     const exposureResult = computeExposure({ decisions });
 
@@ -921,8 +925,13 @@ function resolveFillBar(
         }
         const tied = sorted.filter((bar) => bar.recordedAt === winner.recordedAt
             && (bar.availableAt ?? '') === (winner.availableAt ?? ''));
+        // The fingerprint must cover every field the fill consumes,
+        // including startAt (the execution time): tied versions that
+        // disagree on the session open are conflicting versions, not
+        // interchangeable ones to pick between by input order.
         const fingerprints = new Set(tied.map((bar) => JSON.stringify([
-            bar.open, bar.high, bar.low, bar.close, bar.volume ?? null, bar.adjustmentBasis, bar.currency
+            bar.startAt, bar.open, bar.high, bar.low, bar.close, bar.volume ?? null,
+            bar.adjustmentBasis, bar.currency
         ])));
         if (fingerprints.size > 1) {
             return {
@@ -1333,6 +1342,39 @@ export function runSimulation(input: SimulationRunInput): SimulationRunResult {
                             );
                         } else {
                             filledQuantityScaled = representableCapped;
+                        }
+                    }
+                }
+                // A partial fill must also respect the lot rule: capping
+                // by cash, holdings or volume alone could fill a
+                // non-multiple quantity and strand an odd lot that no
+                // later lot-multiple order could fully close. Cap down
+                // to whole lots (recorded); a cap below one lot fills
+                // nothing. Rounding down preserves paise
+                // representability: a lot is a whole number of shares,
+                // hence a multiple of the representability step.
+                const lotRule = quantityPolicies.lotSizeByInstrument.get(pending.instrumentId);
+                if (lotRule !== undefined && filledQuantityScaled > 0) {
+                    const lotScaled = lotRule.lotSize * quantityScale;
+                    const lotCappedScaled = Math.floor(filledQuantityScaled / lotScaled) * lotScaled;
+                    if (lotCappedScaled < filledQuantityScaled) {
+                        shortfallReasons.push(
+                            `Fill quantity is capped to ${String(fromScaledQuantity(lotCappedScaled, quantityScale))} share(s) to make whole lots of ${String(lotRule.lotSize)} share(s) under the lot-size policy; a partial fill never strands an odd lot.`
+                        );
+                        filledQuantityScaled = lotCappedScaled;
+                        if (pending.side === 'sell' && filledQuantityScaled > 0) {
+                            // The smaller sale must still not take cash
+                            // negative after costs (the fixed fee is
+                            // unchanged, so net proceeds only shrink).
+                            const grossMinorUnits = (filledQuantityScaled * executedPriceMinorUnits) / quantityScale;
+                            const netMinorUnits = grossMinorUnits - assumptions.fixedFeeMinorUnits
+                                - Math.round((grossMinorUnits * assumptions.proportionalCommissionBasisPoints) / 10_000);
+                            if (cashMinorUnits + netMinorUnits < 0) {
+                                shortfallReasons.push(
+                                    'Sale proceeds after costs at the whole-lot quantity would take cash negative; the order is not filled.'
+                                );
+                                filledQuantityScaled = 0;
+                            }
                         }
                     }
                 }
@@ -1795,7 +1837,8 @@ export function runSimulation(input: SimulationRunInput): SimulationRunResult {
     const baseMetrics = computeMetrics(
         configuration, input.decisionTimes, decisions,
         initialCapitalMinorUnits, finalPortfolioValueMinorUnits, finalCashMinorUnits,
-        totalCostsMinorUnits, totalSlippageMinorUnits
+        totalCostsMinorUnits, totalSlippageMinorUnits,
+        corporateActionAdjustmentsApplied
     );
     const riskMetrics = computeRiskMetrics({
         configuration,

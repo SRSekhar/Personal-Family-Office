@@ -1225,3 +1225,21 @@ describe('paper portfolio (IPM-08.5) and paper reporting (IPM-08.6)', () => {
         expect(portfolio.getSnapshot().cashMinorUnits).toBe(900_000);
     });
 });
+
+describe('paper portfolio mid-session order timing (audit probe)', () => {
+    it('allows cancelling a mid-session order before its actual next-session fill opens', () => {
+        // Decision at 05:00 on day 2 is mid-session (session 00:00-10:00),
+        // so the simulator fills at day 3 open, not day 2 open. A cancel
+        // at 06:00 on day 2 is before the fill and must be accepted.
+        const midSession = '2026-01-02T05:00:00.000Z';
+        const portfolio = createPaperPortfolio(paperConfig({ decisionTimes: [midSession, DEC3] }));
+        const order = portfolio.placeOrder({
+            instrumentId: 'instrument-1', side: 'buy', quantity: 10, placedAt: midSession,
+        });
+        const cancelled = portfolio.cancelOrder(order.id, '2026-01-02T06:00:00.000Z');
+        expect(cancelled.status).toBe('cancelled');
+        portfolio.advanceTo(DEC3);
+        expect(portfolio.getSnapshot().cashMinorUnits).toBe(1_000_000);
+        expect(portfolio.getSnapshot().positions).toEqual([]);
+    });
+});

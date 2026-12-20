@@ -8,7 +8,8 @@ const escapeHtml = (value) => String(value)
 const moneyFormatter = (currency) => new Intl.NumberFormat('en-IN', {
     style: 'currency',
     currency,
-    maximumFractionDigits: 0
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
 });
 
 function validateInput(records, currency, generatedAt) {

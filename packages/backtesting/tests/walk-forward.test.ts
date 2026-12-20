@@ -946,3 +946,30 @@ describe('walk-forward optional descriptive ranking step (cycle 5)', () => {
         ).toThrow(/kind must be/i);
     });
 });
+
+describe('walk-forward audit probes (leakage + digest reproducibility)', () => {
+    it('rejects an out-of-sample window before any in-sample window', () => {
+        const reordered = [
+            { ...windows[0]!, id: 'window-oos-first', kind: 'out-of-sample' as const },
+            { ...windows[1]!, id: 'window-is-late', kind: 'in-sample' as const },
+            windows[2]!
+        ];
+        expect(() => evaluate({ windows: reordered })).toThrow(/in-sample.*before|before.*out-of-sample/i);
+    });
+
+    it('evaluation digest changes when initial capital changes under the same ids', () => {
+        const base = evaluate();
+        const richer = evaluate({
+            baseConfiguration: configuration({ initialCapital: { amount: 20000, currency: Currency.INR } })
+        });
+        expect(richer.results[0]?.metrics.initialCapitalMinorUnits).toBe(2_000_000);
+        expect(richer.evaluationDigest).not.toBe(base.evaluationDigest);
+    });
+
+    it('evaluation digest is invariant to base-configuration key order', () => {
+        const config = configuration();
+        const reordered = Object.fromEntries(Object.entries(config).reverse()) as typeof config;
+        expect(evaluate({ baseConfiguration: reordered }).evaluationDigest)
+            .toBe(evaluate().evaluationDigest);
+    });
+});

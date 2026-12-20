@@ -618,3 +618,64 @@ describe('run metrics: full run (EXEC-001 fixture)', () => {
         expect(recomputed.averageExposure).toBeCloseTo(result.metrics.averageExposure ?? 0, 10);
     });
 });
+
+describe('outcome attribution audit probes', () => {
+    it('partial sells of one lot sum exactly to total profit (no rounding drift)', () => {
+        // Buy 3 for 100 paise total; sell 1 three times for 34 each.
+        // True profit = 102 - 100 = 2 paise, not 3 x round(2/3) = 3.
+        const sellOne = (decisionAt: string) => decision({
+            decisionAt,
+            orders: [order({
+                side: 'sell', signalAt: decisionAt, requestedQuantity: 1, filledQuantity: 1,
+                executedPriceMinorUnits: 34, grossMinorUnits: 34, netCashMinorUnits: 34,
+            })],
+        });
+        const stats = computeTradeStatistics({
+            decisions: [
+                decision({ decisionAt: DEC1, orders: [order({
+                    side: 'buy', requestedQuantity: 3, filledQuantity: 3,
+                    executedPriceMinorUnits: 33, grossMinorUnits: 99, netCashMinorUnits: -100,
+                })] }),
+                sellOne(DEC2), sellOne(DEC3), sellOne(DEC4),
+            ],
+            finalPortfolioValueMinorUnits: 1_000_002,
+            finalCashMinorUnits: 1_000_002,
+        });
+        expect(stats.totalRealizedMinorUnits).toBe(2);
+        expect(stats.grossWinningMinorUnits + stats.grossLosingMinorUnits)
+            .toBe(stats.totalRealizedMinorUnits);
+    });
+
+    it('a fully unmatched sell is not a closed breakeven trade', () => {
+        const stats = computeTradeStatistics({
+            decisions: [decision({ decisionAt: DEC1, orders: [order({ side: 'sell' })] })],
+            finalPortfolioValueMinorUnits: 1_100_000,
+            finalCashMinorUnits: 1_100_000,
+        });
+        expect(stats.unmatchedSellQuantity).toBe(10);
+        expect(stats.closedTradeCount).toBe(0);
+        expect(stats.breakevenTradeCount).toBe(0);
+        expect(stats.winRate).toBeNull();
+    });
+
+    it('split restatement restates lots so post-split sells match (computeRunMetrics path)', () => {
+        const stats = computeTradeStatistics({
+            decisions: [
+                decision({ decisionAt: DEC1, orders: [order({ side: 'buy' })] }),
+                decision({ decisionAt: DEC3, orders: [order({
+                    side: 'sell', signalAt: DEC3, requestedQuantity: 20, filledQuantity: 20,
+                    executedPriceMinorUnits: 6_000, grossMinorUnits: 120_000, netCashMinorUnits: 120_000,
+                })] }),
+            ],
+            finalPortfolioValueMinorUnits: 1_020_000,
+            finalCashMinorUnits: 1_020_000,
+            corporateActionAdjustmentsApplied: [{
+                eventId: 'split-1', instrumentId: 'instrument-1', type: 'split',
+                effectiveAt: DEC2, appliedAt: DEC2, factor: 2, amountPerShareMinorUnits: null,
+                quantityBeforeShares: 10, quantityAfterShares: 20, cashCreditMinorUnits: 0,
+            }],
+        } as never);
+        expect(stats.unmatchedSellQuantity).toBe(0);
+        expect(stats.totalRealizedMinorUnits).toBe(20_000);
+    });
+});

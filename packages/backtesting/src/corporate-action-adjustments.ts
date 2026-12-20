@@ -308,6 +308,11 @@ export function computeDividendCreditMinorUnits(
         throw new RangeError('Dividend cash credit requires a non-negative integer scaled holding quantity.');
     }
     const creditScaled = quantityScaled * amountPerShareMinorUnits;
+    if (!Number.isSafeInteger(creditScaled)) {
+        throw new RangeError(
+            'Dividend cash credit exceeds the supported minor-unit range; the run is rejected rather than crediting an imprecise amount.'
+        );
+    }
     if (creditScaled % quantityScale !== 0) {
         throw new RangeError(
             `Dividend cash credit of ${String(quantityScaled / quantityScale)} share(s) at ${String(amountPerShareMinorUnits)} minor units per share `

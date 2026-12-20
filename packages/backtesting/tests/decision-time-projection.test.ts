@@ -470,3 +470,20 @@ describe('decision-time run entry point', () => {
         }).toThrow(/within the backtest window/i);
     });
 });
+
+describe('decision-time projection determinism (audit probe)', () => {
+    it('produces identical withheld disclosures regardless of membership input order', () => {
+        const facts = [
+            membership({ id: 'm-b', availableAt: '2026-01-05T00:00:00.000Z', recordedAt: '2026-01-05T01:00:00.000Z' }),
+            membership({ id: 'm-a', availableAt: '2026-01-05T00:00:00.000Z', recordedAt: '2026-01-05T01:00:00.000Z' })
+        ];
+        const forward = projectDecisionView({
+            ...baseInput, decisionAt: '2026-01-02T00:00:00.000Z', bars: [], memberships: facts
+        });
+        const reversed = projectDecisionView({
+            ...baseInput, decisionAt: '2026-01-02T00:00:00.000Z', bars: [], memberships: [...facts].reverse()
+        });
+        expect(reversed.withheldMemberships).toEqual(forward.withheldMemberships);
+        expect(reversed.disclosures).toEqual(forward.disclosures);
+    });
+});

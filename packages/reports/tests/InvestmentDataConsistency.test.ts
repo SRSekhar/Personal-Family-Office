@@ -570,10 +570,13 @@ describe('investment data consistency end to end', () => {
         validateLedgerIncomeReconciliationReport(incomeReport);
         expect(incomeReport.status).toBe('reconciled');
         expect(incomeReport.findingCount).toBe(0);
-        expect(incomeReport.totalLedgerPaise).toBe(8000);
-        expect(incomeReport.totalExpectedPaise).toBe(8000);
-        expect(incomeReport.totalLedgerPaise).toBe(snapshot.familyWealth.income.totalMinorUnits);
-        expect(incomeReport.totalLedgerPaise).toBe(
+        expect(incomeReport.totalsByCurrency).toEqual([
+            { currency: Currency.INR, ledgerPaise: 8000, expectedPaise: 8000 },
+        ]);
+        expect(incomeReport.totalsByCurrency[0]?.ledgerPaise).toBe(
+            snapshot.familyWealth.income.totalMinorUnits,
+        );
+        expect(incomeReport.totalsByCurrency[0]?.ledgerPaise).toBe(
             (snapshot.incomeHistory ?? []).reduce((sum, row) => sum + row.totalMinorUnits, 0),
         );
         const incomeByType = Object.fromEntries(

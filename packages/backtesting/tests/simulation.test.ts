@@ -1294,3 +1294,54 @@ describe('historical simulation engine, next-bar-open execution (TIME-005/TIME-0
         })).toThrow(/unknown field 'defaultLotSize'/i);
     });
 });
+
+describe('simulation audit probes: lot partial fills and fill-bar ties', () => {
+    it('caps a volume-limited partial fill down to whole lots', () => {
+        // Order 50 with lot 25; fill bar volume 1000, participation 3%
+        // caps at 30 shares. A 30-share fill is not a whole lot multiple
+        // and would strand an odd lot, so the fill must cap at 25.
+        const result = run({
+            config: configuration({
+                execution: {
+                    signalTiming: 'bar-close', fillTiming: 'next-bar-open', orderType: 'market',
+                    slippageBasisPoints: 0, maxVolumeParticipation: 0.03,
+                    missingVolumePolicy: 'reject-order', insufficientVolumePolicy: 'partial-fill',
+                    unfilledRemainderPolicy: 'expire'
+                }
+            }),
+            quantityPolicies: {
+                lotSizeRules: [{ instrumentId: 'instrument-1', lotSize: 25, nonMultiplePolicy: 'reject-order' }]
+            },
+            strategy: scriptedStrategy({ [DEC1]: [{ instrumentId: 'instrument-1', side: 'buy', quantity: 50 }] })
+        });
+        const order = result.decisions[0]?.orders[0];
+        expect(order?.status).toBe('partially-filled');
+        expect(order?.filledQuantity).toBe(25);
+        expect(order?.shortfallQuantity).toBe(25);
+        expect(order?.shortfallReasons.join(' ')).toMatch(/whole lots of 25/i);
+        expect(result.decisions[1]?.holdings).toEqual([{ instrumentId: 'instrument-1', quantity: 25 }]);
+        expect(result.decisions[1]?.cashMinorUnits).toBe(750_000);
+    });
+
+    it('rejects a fill bar whose tied versions disagree on the session open', () => {
+        // Two dataset versions of the D2 bar share recordedAt/availableAt
+        // and OHLCV but disagree on startAt (the execution time). Picking
+        // either by input order would be guessing, so no fill.
+        const shifted = dataset({
+            id: 'dataset-1-v2', version: 2, contentDigest: otherDigest,
+            bars: dataset().bars.map((item) => item.endAt === DAY2
+                ? { ...item, startAt: '2026-01-02T01:00:00.000Z' }
+                : item)
+        });
+        const result = run({
+            config: configuration({ datasetIds: ['dataset-1', 'dataset-1-v2'] }),
+            datasets: [dataset(), shifted],
+            decisionTimes: [DEC1],
+            strategy: scriptedStrategy({ [DEC1]: [{ instrumentId: 'instrument-1', side: 'buy', quantity: 10 }] })
+        });
+        const order = result.decisions[0]?.orders[0];
+        expect(order?.status).toBe('rejected');
+        expect(order?.filledQuantity).toBe(0);
+        expect(order?.shortfallReasons.join(' ')).toMatch(/conflicting versions/i);
+    });
+});

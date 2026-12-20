@@ -956,12 +956,17 @@ export class PaperPortfolio {
             if (sessionEndAt <= placedAt) {
                 continue;
             }
+            // Mirror the simulator's fill-bar resolution exactly: only
+            // versions recorded within the cutoff with availability
+            // evidence, latest recordedAt then latest availableAt, and
+            // a conflicting tie means the simulator rejects the order.
             const versions = this.allBars
                 .filter(
                     (bar) =>
                         bar.instrumentId === instrumentId &&
                         bar.endAt === sessionEndAt &&
-                        bar.recordedAt <= this.runConfiguration.recordedAtCutoff,
+                        bar.recordedAt <= this.runConfiguration.recordedAtCutoff &&
+                        bar.availableAt !== undefined,
                 )
                 .sort((a, b) => {
                     if (a.recordedAt !== b.recordedAt) {
@@ -970,7 +975,38 @@ export class PaperPortfolio {
                     return (a.availableAt ?? '') < (b.availableAt ?? '') ? 1 : -1;
                 });
             const winner = versions[0];
-            return winner === undefined ? null : winner.startAt;
+            if (winner === undefined) {
+                // No usable fill bar for the next session: the
+                // simulator rejects the order, so there is no fill
+                // session to gate placement or cancellation on.
+                return null;
+            }
+            const tied = versions.filter(
+                (bar) =>
+                    bar.recordedAt === winner.recordedAt &&
+                    (bar.availableAt ?? '') === (winner.availableAt ?? ''),
+            );
+            const fingerprints = new Set(
+                tied.map((bar) =>
+                    JSON.stringify([
+                        bar.startAt, bar.open, bar.high, bar.low, bar.close,
+                        bar.volume ?? null, bar.adjustmentBasis, bar.currency,
+                    ]),
+                ),
+            );
+            if (fingerprints.size > 1) {
+                return null;
+            }
+            if (winner.startAt <= placedAt) {
+                // This session had already opened when the order was
+                // placed (a mid-session decision): its open is in the
+                // past, so the simulator fills at the following
+                // session. Gating on this session's open would refuse
+                // placements and cancellations that are still before
+                // the actual fill.
+                continue;
+            }
+            return winner.startAt;
         }
         return null;
     }

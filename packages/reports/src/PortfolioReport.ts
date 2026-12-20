@@ -323,6 +323,76 @@ function validatePortfolioReport(value: unknown): void {
         throw new RangeError('Portfolio report allocations contain invalid values.');
     }
 
+    // Ratios and concentration are recomputed from the totals and
+    // allocations, never trusted: a tampered or stale figure must fail
+    // closed instead of rendering beside totals it contradicts.
+    const divideOrNull = (numerator: number, denominator: number): number | null =>
+        denominator === 0 ? null : numerator / denominator;
+    const expectedRatios = {
+        liabilitiesToAssets: divideOrNull(report.totalLiabilities, report.totalAssets),
+        netWorthToAssets: divideOrNull(report.netWorth, report.totalAssets),
+        assetsToLiabilities: divideOrNull(report.totalAssets, report.totalLiabilities)
+    };
+    for (const key of ['liabilitiesToAssets', 'netWorthToAssets', 'assetsToLiabilities'] as const) {
+        const actual = report.financialRatios[key];
+        const expected = expectedRatios[key];
+        if (
+            (actual === null) !== (expected === null) ||
+            (actual !== null &&
+                expected !== null &&
+                Math.abs(actual - expected) >
+                    Number.EPSILON * Math.max(1, Math.abs(expected)) * 8)
+        ) {
+            throw new RangeError(
+                'Portfolio report financial ratios do not reconcile to total assets, total liabilities and net worth.',
+            );
+        }
+    }
+    const seenCategories = new Set<string>();
+    for (const allocation of report.allocations) {
+        const category = allocation.category.trim();
+        if (seenCategories.has(category)) {
+            throw new RangeError(
+                `Portfolio report allocations contain a duplicate category "${category}"; categories must be unique.`,
+            );
+        }
+        seenCategories.add(category);
+    }
+    if (diversification.categoryCount !== report.allocations.length) {
+        throw new RangeError(
+            'Portfolio report diversification categoryCount does not match its allocations.',
+        );
+    }
+    if (report.allocations.length > 0) {
+        const weightTolerance = Number.EPSILON * Math.max(8, report.allocations.length * 4);
+        let concentrationIndex = 0;
+        let largestCategoryShare = 0;
+        for (const allocation of report.allocations) {
+            const expectedWeight =
+                report.totalAssets === 0 ? 0 : allocation.value / report.totalAssets;
+            if (Math.abs(allocation.weight - expectedWeight) > weightTolerance) {
+                throw new RangeError(
+                    'Portfolio report allocation weights do not reconcile to allocation values divided by total assets.',
+                );
+            }
+            concentrationIndex += allocation.weight * allocation.weight;
+            largestCategoryShare = Math.max(largestCategoryShare, allocation.weight);
+        }
+        const close = (actual: number | null, expected: number): boolean =>
+            actual !== null &&
+            Math.abs(actual - expected) <=
+                Number.EPSILON * Math.max(1, Math.abs(expected)) * 16;
+        if (
+            !close(diversification.concentrationIndex, concentrationIndex) ||
+            !close(diversification.effectiveCategoryCount, 1 / concentrationIndex) ||
+            !close(diversification.largestCategoryShare, largestCategoryShare)
+        ) {
+            throw new RangeError(
+                'Portfolio report diversification concentration metrics do not reconcile to its allocation weights.',
+            );
+        }
+    }
+
     const allocationValueTotal = report.allocations.reduce((total, allocation) => total + allocation.value, 0);
     const allocationWeightTotal = report.allocations.reduce((total, allocation) => total + allocation.weight, 0);
 
@@ -387,7 +457,7 @@ function isValidPortfolioReportAllocation(value: unknown): value is PortfolioRep
 }
 
 function assertValidDate(name: string, value: Date): void {
-    if (Number.isNaN(value.getTime())) {
+    if (!(value instanceof Date) || Number.isNaN(value.getTime())) {
         throw new RangeError(`${name} must be a valid Date.`);
     }
 }

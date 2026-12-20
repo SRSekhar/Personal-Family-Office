@@ -16,7 +16,7 @@ describe('renderCagrHtmlReport', () => {
         expect(html).toContain('CAGR Report');
         expect(html).toContain('10%');
         expect(html).toContain('Beginning value (INR)');
-        expect(html).toContain('1331');
+        expect(html).toContain('₹1,331.00');
         expect(html).toContain('Elapsed years');
         expect(html).toContain('does not account for deposits, withdrawals, taxes, fees, inflation, or interim cash flows');
         expect(html).not.toMatch(/<script\b/i);

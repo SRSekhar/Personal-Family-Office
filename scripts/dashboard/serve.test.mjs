@@ -1486,6 +1486,10 @@ describe('dashboard simulation run history API', () => {
         expect(missing.status).toBe(404);
         const tooFew = await fetch(`${origin}/api/v1/backtesting/runs/compare?ids=${firstBody.runId}`);
         expect(tooFew.status).toBe(400);
+        const duplicate = await fetch(
+            `${origin}/api/v1/backtesting/runs/compare?ids=${firstBody.runId},${firstBody.runId}`,
+        );
+        expect(duplicate.status).toBe(400);
     });
 
     it('returns 503 for history routes when no run workspace is configured, and still returns the run unpersisted', async () => {

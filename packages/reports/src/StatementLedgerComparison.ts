@@ -56,7 +56,7 @@ export interface StatementLedgerComparisonRow {
     readonly ledgerTransactionId?: string;
     readonly accountId: string;
     readonly instrumentId: string;
-    readonly currency?: Currency;
+    readonly currency: Currency;
     /** Statement cash amount in integer paise, when a statement row is involved. */
     readonly statementPaise?: number;
     /** Ledger cash amount in integer paise, when a ledger transaction is involved. */
@@ -158,24 +158,47 @@ export function compareStatementToLedger(
         }
     }
 
-    const ledgerByReference = new Map<string, InvestmentTransaction>();
-    const ledgerByFingerprint = new Map<string, InvestmentTransaction>();
-    const ledgerByNormalizedFingerprint = new Map<string, InvestmentTransaction>();
+    // One-to-one matching: every ledger transaction can satisfy at most
+    // one statement row. Queues (not single entries) keep duplicate
+    // ledger transactions visible as extra-in-ledger, and a duplicated
+    // statement row cannot re-match an already-consumed ledger entry.
+    const ledgerByReference = new Map<string, InvestmentTransaction[]>();
+    const ledgerByFingerprint = new Map<string, InvestmentTransaction[]>();
+    const ledgerByNormalizedFingerprint = new Map<string, InvestmentTransaction[]>();
+    const enqueue = (
+        map: Map<string, InvestmentTransaction[]>,
+        key: string,
+        transaction: InvestmentTransaction,
+    ): void => {
+        const queue = map.get(key);
+        if (queue === undefined) {
+            map.set(key, [transaction]);
+        } else {
+            queue.push(transaction);
+        }
+    };
     for (const transaction of ledgerInScope) {
         if (transaction.externalReference !== undefined) {
-            ledgerByReference.set(
+            enqueue(
+                ledgerByReference,
                 externalReferenceKey(transaction.accountId, transaction.externalReference),
                 transaction,
             );
         }
-        ledgerByFingerprint.set(investmentTransactionFingerprint(transaction), transaction);
-        ledgerByNormalizedFingerprint.set(
+        enqueue(ledgerByFingerprint, investmentTransactionFingerprint(transaction), transaction);
+        enqueue(
+            ledgerByNormalizedFingerprint,
             investmentTransactionNormalizedFingerprint(transaction),
             transaction,
         );
     }
 
     const matchedLedgerIds = new Set<string>();
+    const takeUnconsumed = (
+        map: Map<string, InvestmentTransaction[]>,
+        key: string,
+    ): InvestmentTransaction | undefined =>
+        map.get(key)?.find((transaction) => !matchedLedgerIds.has(transaction.id.toString()));
     const rows: StatementLedgerComparisonRow[] = [];
     for (const statement of statementTransactions) {
         const statementPaise = toPaise(statement, 'Statement');
@@ -186,35 +209,54 @@ export function compareStatementToLedger(
             currency: statement.currency,
             statementPaise,
         };
+        let referenceMismatchReason: string | undefined;
         if (statement.externalReference !== undefined) {
-            const existing = ledgerByReference.get(
+            const existing = takeUnconsumed(
+                ledgerByReference,
                 externalReferenceKey(statement.accountId, statement.externalReference),
             );
             if (existing !== undefined) {
-                const ledgerPaise = toPaise(existing, 'Ledger');
-                matchedLedgerIds.add(existing.id.toString());
-                if (ledgerPaise === statementPaise) {
-                    rows.push({
-                        ...base,
-                        kind: 'matched',
-                        ledgerTransactionId: existing.id.toString(),
-                        ledgerPaise,
-                        reason: `Statement row matches ledger transaction "${existing.id.toString()}" by external reference "${statement.externalReference}" for the same amount.`,
-                    });
+                if (
+                    existing.currency !== statement.currency ||
+                    existing.instrumentId !== statement.instrumentId ||
+                    existing.type !== statement.type
+                ) {
+                    // A shared reference is not proof of the same event
+                    // when currency, instrument or type disagree; amounts
+                    // in different currencies are never compared as paise.
+                    referenceMismatchReason =
+                        `Statement row shares external reference "${statement.externalReference}" with ledger transaction "${existing.id.toString()}" ` +
+                        `but they disagree on currency, instrument or type (${statement.currency}/${statement.instrumentId}/${statement.type} vs ` +
+                        `${existing.currency}/${existing.instrumentId}/${existing.type}); it is not auto-matched and needs human review.`;
                 } else {
-                    rows.push({
-                        ...base,
-                        kind: 'amount-mismatch',
-                        ledgerTransactionId: existing.id.toString(),
-                        ledgerPaise,
-                        differencePaise: statementPaise - ledgerPaise,
-                        reason: `Statement row and ledger transaction "${existing.id.toString()}" share external reference "${statement.externalReference}" but differ by ${String(statementPaise - ledgerPaise)} paise.`,
-                    });
+                    const ledgerPaise = toPaise(existing, 'Ledger');
+                    matchedLedgerIds.add(existing.id.toString());
+                    if (ledgerPaise === statementPaise) {
+                        rows.push({
+                            ...base,
+                            kind: 'matched',
+                            ledgerTransactionId: existing.id.toString(),
+                            ledgerPaise,
+                            reason: `Statement row matches ledger transaction "${existing.id.toString()}" by external reference "${statement.externalReference}" for the same amount.`,
+                        });
+                    } else {
+                        rows.push({
+                            ...base,
+                            kind: 'amount-mismatch',
+                            ledgerTransactionId: existing.id.toString(),
+                            ledgerPaise,
+                            differencePaise: statementPaise - ledgerPaise,
+                            reason: `Statement row and ledger transaction "${existing.id.toString()}" share external reference "${statement.externalReference}" but differ by ${String(statementPaise - ledgerPaise)} paise.`,
+                        });
+                    }
+                    continue;
                 }
-                continue;
             }
         }
-        const byFingerprint = ledgerByFingerprint.get(investmentTransactionFingerprint(statement));
+        const byFingerprint = takeUnconsumed(
+            ledgerByFingerprint,
+            investmentTransactionFingerprint(statement),
+        );
         if (byFingerprint !== undefined) {
             const ledgerPaise = toPaise(byFingerprint, 'Ledger');
             matchedLedgerIds.add(byFingerprint.id.toString());
@@ -227,7 +269,8 @@ export function compareStatementToLedger(
             });
             continue;
         }
-        const byNormalized = ledgerByNormalizedFingerprint.get(
+        const byNormalized = takeUnconsumed(
+            ledgerByNormalizedFingerprint,
             investmentTransactionNormalizedFingerprint(statement),
         );
         if (byNormalized !== undefined) {
@@ -245,7 +288,9 @@ export function compareStatementToLedger(
         rows.push({
             ...base,
             kind: 'missing-from-ledger',
-            reason: `Statement row has no matching ledger transaction by external reference or business fields; it is missing from the ledger.`,
+            reason:
+                referenceMismatchReason ??
+                `Statement row has no matching ledger transaction by external reference or business fields; it is missing from the ledger.`,
         });
     }
 
@@ -361,9 +406,9 @@ export function validateStatementLedgerComparison(value: unknown): void {
     let extra = 0;
     let amountMismatch = 0;
     let suspected = 0;
-    // Distinct transactions, not row incidences: two statement rows can
-    // match the same ledger transaction (a duplicated statement row),
-    // so the counts below are set sizes.
+    // One-to-one: each statement row and each ledger transaction appears
+    // in at most one row, so a duplicated statement row can never be
+    // hidden by re-matching the same ledger transaction.
     const statementIds = new Set<string>();
     const ledgerIds = new Set<string>();
     for (const [index, rawRow] of (rows as readonly unknown[]).entries()) {
@@ -423,9 +468,9 @@ export function validateStatementLedgerComparison(value: unknown): void {
                 `Statement comparison row ${String(index)} ledgerTransactionId must be non-empty when present.`,
             );
         }
-        if (rawRow['currency'] !== undefined && !isCurrencyText(rawRow['currency'] as string)) {
+        if (typeof rawRow['currency'] !== 'string' || !isCurrencyText(rawRow['currency'])) {
             throw new RangeError(
-                `Statement comparison row ${String(index)} currency must be a supported currency.`,
+                `Statement comparison row ${String(index)} currency must be a supported currency; amounts are never shown without their currency.`,
             );
         }
         for (const key of ['statementPaise', 'ledgerPaise', 'differencePaise'] as const) {
@@ -442,6 +487,16 @@ export function validateStatementLedgerComparison(value: unknown): void {
                     `Statement comparison row ${String(index)}: a matched row names both the statement and the ledger transaction.`,
                 );
             }
+            if (
+                rawRow['statementPaise'] === undefined ||
+                rawRow['ledgerPaise'] === undefined ||
+                rawRow['statementPaise'] !== rawRow['ledgerPaise'] ||
+                rawRow['differencePaise'] !== undefined
+            ) {
+                throw new RangeError(
+                    `Statement comparison row ${String(index)}: a matched row carries equal statement and ledger paise amounts and no difference.`,
+                );
+            }
             matched += 1;
             statementIds.add(statementId);
             ledgerIds.add(ledgerId);
@@ -451,12 +506,30 @@ export function validateStatementLedgerComparison(value: unknown): void {
                     `Statement comparison row ${String(index)}: a missing-from-ledger row names only the statement transaction.`,
                 );
             }
+            if (
+                rawRow['statementPaise'] === undefined ||
+                rawRow['ledgerPaise'] !== undefined ||
+                rawRow['differencePaise'] !== undefined
+            ) {
+                throw new RangeError(
+                    `Statement comparison row ${String(index)}: a missing-from-ledger row carries only the statement paise amount.`,
+                );
+            }
             missing += 1;
             statementIds.add(statementId);
         } else if (kind === 'extra-in-ledger') {
             if (statementId !== undefined || ledgerId === undefined) {
                 throw new RangeError(
                     `Statement comparison row ${String(index)}: an extra-in-ledger row names only the ledger transaction.`,
+                );
+            }
+            if (
+                rawRow['ledgerPaise'] === undefined ||
+                rawRow['statementPaise'] !== undefined ||
+                rawRow['differencePaise'] !== undefined
+            ) {
+                throw new RangeError(
+                    `Statement comparison row ${String(index)}: an extra-in-ledger row carries only the ledger paise amount.`,
                 );
             }
             extra += 1;
@@ -488,10 +561,30 @@ export function validateStatementLedgerComparison(value: unknown): void {
                     `Statement comparison row ${String(index)}: a suspected-match row names both transactions.`,
                 );
             }
+            if (
+                rawRow['statementPaise'] === undefined ||
+                rawRow['ledgerPaise'] === undefined ||
+                rawRow['statementPaise'] !== rawRow['ledgerPaise'] ||
+                rawRow['differencePaise'] !== undefined
+            ) {
+                throw new RangeError(
+                    `Statement comparison row ${String(index)}: a suspected-match row carries equal statement and ledger paise amounts and no difference.`,
+                );
+            }
             suspected += 1;
             statementIds.add(statementId);
             ledgerIds.add(ledgerId);
         }
+    }
+    if (statementIds.size !== matched + missing + amountMismatch + suspected) {
+        throw new RangeError(
+            'Statement comparison lists a statement transaction in more than one row.',
+        );
+    }
+    if (ledgerIds.size !== matched + extra + amountMismatch + suspected) {
+        throw new RangeError(
+            'Statement comparison lists a ledger transaction in more than one row; matching is one-to-one.',
+        );
     }
     const expected: ReadonlyArray<readonly [string, number]> = [
         ['statementCount', statementIds.size],
@@ -538,16 +631,18 @@ export function renderStatementLedgerComparisonHtml(data: StatementLedgerCompari
     const rows = data.rows
         .map(
             (row) =>
-                `<tr><td>${escapeHtml(row.kind)}</td><td>${escapeHtml(row.statementTransactionId ?? '—')}</td><td>${escapeHtml(row.ledgerTransactionId ?? '—')}</td><td>${escapeHtml(row.accountId)}</td><td>${escapeHtml(row.instrumentId)}</td><td>${row.statementPaise === undefined ? '—' : formatPaise(row.statementPaise)}</td><td>${row.ledgerPaise === undefined ? '—' : formatPaise(row.ledgerPaise)}</td><td>${row.differencePaise === undefined ? '—' : formatPaise(row.differencePaise)}</td><td>${escapeHtml(row.reason)}</td></tr>`,
+                `<tr><td>${escapeHtml(row.kind)}</td><td>${escapeHtml(row.statementTransactionId ?? '—')}</td><td>${escapeHtml(row.ledgerTransactionId ?? '—')}</td><td>${escapeHtml(row.accountId)}</td><td>${escapeHtml(row.instrumentId)}</td><td>${escapeHtml(row.currency)}</td><td>${row.statementPaise === undefined ? '—' : formatPaise(row.statementPaise, row.currency)}</td><td>${row.ledgerPaise === undefined ? '—' : formatPaise(row.ledgerPaise, row.currency)}</td><td>${row.differencePaise === undefined ? '—' : formatPaise(row.differencePaise, row.currency)}</td><td>${escapeHtml(row.reason)}</td></tr>`,
         )
         .join('\n');
     return [
         '<section class="statement-ledger-comparison">',
+        '<style>.statement-ledger-comparison{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;line-height:1.5}.statement-ledger-comparison .table-wrap{overflow-x:auto}.statement-ledger-comparison table{width:100%;border-collapse:collapse}.statement-ledger-comparison th,.statement-ledger-comparison td{text-align:left;padding:.6rem;border-bottom:1px solid #dfe5eb;vertical-align:top;overflow-wrap:anywhere}.statement-ledger-comparison footer{color:#526579;font-size:.9rem}@media print{.statement-ledger-comparison .table-wrap{overflow:visible}.statement-ledger-comparison table{font-size:9pt}.statement-ledger-comparison thead{display:table-header-group}.statement-ledger-comparison tr{break-inside:avoid}}</style>',
         `<h2>Statement vs ledger comparison — ${escapeHtml(data.sourceName)}</h2>`,
-        `<p>Window ${escapeHtml(formatTimestamp(data.windowStart))} to ${escapeHtml(formatTimestamp(data.windowEnd))} · generated ${escapeHtml(formatTimestamp(data.generatedAt))} · status ${escapeHtml(data.status)}</p>`,
-        `<p>${String(data.statementCount)} statement rows · ${String(data.ledgerInScopeCount)} ledger transactions in scope · ${String(data.matchedCount)} matched · ${String(data.missingCount)} missing from ledger · ${String(data.extraCount)} extra in ledger · ${String(data.amountMismatchCount)} amount mismatches · ${String(data.suspectedCount)} suspected matches</p>`,
-        '<table><thead><tr><th>Kind</th><th>Statement transaction</th><th>Ledger transaction</th><th>Account</th><th>Instrument</th><th>Statement</th><th>Ledger</th><th>Difference</th><th>Reason</th></tr></thead>',
-        `<tbody>${rows}</tbody></table>`,
+        `<p>Window <time datetime="${escapeHtml(data.windowStart)}">${escapeHtml(data.windowStart)}</time> to <time datetime="${escapeHtml(data.windowEnd)}">${escapeHtml(data.windowEnd)}</time> (UTC) · generated <time datetime="${escapeHtml(data.generatedAt)}">${escapeHtml(data.generatedAt)}</time> (UTC) · status ${escapeHtml(data.status)}</p>`,
+        `<p>${String(data.statementCount)} statement rows · ${String(data.ledgerInScopeCount)} ledger transactions in scope · ${String(data.ledgerOutOfScopeCount)} ledger transactions out of scope · ${String(data.matchedCount)} matched · ${String(data.missingCount)} missing from ledger · ${String(data.extraCount)} extra in ledger · ${String(data.amountMismatchCount)} amount mismatches · ${String(data.suspectedCount)} suspected matches</p>`,
+        '<div class="table-wrap"><table><thead><tr><th>Kind</th><th>Statement transaction</th><th>Ledger transaction</th><th>Account</th><th>Instrument</th><th>Currency</th><th>Statement</th><th>Ledger</th><th>Difference</th><th>Reason</th></tr></thead>',
+        `<tbody>${rows}</tbody></table></div>`,
+        '<footer><strong>Methodology and limitations</strong><p>Matching is one-to-one, in priority order: external reference (same account, instrument, type and currency), exact business fingerprint, then normalized-reference suspected match for human review. Amounts are integer minor units (paise for INR) shown in major units with their currency code; no FX conversion is performed and amounts in different currencies are never compared. This comparison never mutates, deletes or corrects ledger records.</p></footer>',
         '</section>',
     ].join('\n');
 }
@@ -585,7 +680,7 @@ export function renderStatementLedgerComparisonCsv(data: StatementLedgerComparis
                 quote(row.ledgerTransactionId ?? ''),
                 quote(row.accountId),
                 quote(row.instrumentId),
-                quote(row.currency ?? ''),
+                quote(row.currency),
                 row.statementPaise === undefined ? '' : String(row.statementPaise),
                 row.ledgerPaise === undefined ? '' : String(row.ledgerPaise),
                 row.differencePaise === undefined ? '' : String(row.differencePaise),
@@ -616,10 +711,10 @@ function externalReferenceKey(accountId: string, externalReference: string): str
     return JSON.stringify([accountId, externalReference]);
 }
 
-function formatPaise(paise: number): string {
+function formatPaise(paise: number, currency: Currency): string {
     const sign = paise < 0 ? '-' : '';
     const absolute = Math.abs(paise);
-    return `${sign}₹${String(Math.floor(absolute / 100))}.${String(absolute % 100).padStart(2, '0')}`;
+    return `${currency} ${sign}${String(Math.floor(absolute / 100))}.${String(absolute % 100).padStart(2, '0')}`;
 }
 
 function assertUniqueIds(values: readonly string[], label: string): void {
@@ -662,10 +757,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isNonNegativeInteger(value: unknown): value is number {
     return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-}
-
-function formatTimestamp(value: string): string {
-    return value.slice(0, 10);
 }
 
 function escapeHtml(value: string): string {

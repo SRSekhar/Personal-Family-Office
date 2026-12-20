@@ -1,4 +1,5 @@
 import type { IsoTimestamp } from './contracts.js';
+import type { CorporateActionAdjustmentRecord } from './corporate-action-adjustments.js';
 import type { SimulationDecisionResult, SimulationRunResult } from './simulation.js';
 
 /**
@@ -76,6 +77,17 @@ export interface RunTradeStatistics {
     readonly openPositionValueMinorUnits: number;
     /** Sell quantity with no matching buy lot; zero in a valid run. */
     readonly unmatchedSellQuantity: number;
+    /** Remaining FIFO cost basis of open lots, in paise. */
+    readonly openCostBasisMinorUnits: number;
+    /** Open position value minus open cost basis, in paise (may be negative). */
+    readonly unrealizedMinorUnits: number;
+    /**
+     * Dividend cash credits applied during the run, in paise, from the
+     * supplied adjustment records. Attribution identity for a run with
+     * no unmatched sells: totalRealized + unrealized + dividend
+     * credits = final portfolio value - initial capital.
+     */
+    readonly totalDividendCreditMinorUnits: number;
 }
 
 export interface RunMetrics {
@@ -128,69 +140,127 @@ export function computeCagr(input: {
 
 interface Lot {
     quantity: number;
-    /** Cost basis per share in paise (cash actually paid, costs included). */
-    costPerShareMinorUnits: number;
+    /** Remaining cost basis of this lot in paise (cash actually paid, costs included). */
+    costBasisRemainingMinorUnits: number;
 }
 
 export function computeTradeStatistics(input: {
     readonly decisions: readonly SimulationDecisionResult[];
     readonly finalPortfolioValueMinorUnits: number;
     readonly finalCashMinorUnits: number;
+    /**
+     * Corporate-action adjustments actually applied in the run
+     * (CORP-007/008 records). A split restates open lot quantities
+     * (cost basis unchanged) before the orders of its application
+     * decision are matched, so a post-split sell matches the restated
+     * holding instead of reporting unmatched quantity and a fabricated
+     * loss. Dividend credits are totalled for the attribution
+     * identity. Callers that omit this for a run with applied
+     * adjustments get statistics that do not describe that run; the
+     * run-record validator recomputes with the records and refuses a
+     * mismatch.
+     */
+    readonly corporateActionAdjustmentsApplied?: readonly CorporateActionAdjustmentRecord[];
 }): RunTradeStatistics {
     const lotsByInstrument = new Map<string, Lot[]>();
     const closedRealized: number[] = [];
     let unmatchedSellQuantity = 0;
+    let totalDividendCreditMinorUnits = 0;
+    const adjustments = [...(input.corporateActionAdjustmentsApplied ?? [])]
+        .sort((a, b) => (a.appliedAt < b.appliedAt ? -1 : a.appliedAt > b.appliedAt ? 1 : 0));
+    let adjustmentIndex = 0;
+    const applyAdjustmentsThrough = (decisionAt: string): void => {
+        while (adjustmentIndex < adjustments.length) {
+            const record = adjustments[adjustmentIndex];
+            if (record === undefined || record.appliedAt > decisionAt) {
+                break;
+            }
+            adjustmentIndex += 1;
+            if (record.type === 'split' && record.factor !== null && Number.isFinite(record.factor) && record.factor > 0) {
+                for (const lot of lotsByInstrument.get(record.instrumentId) ?? []) {
+                    lot.quantity *= record.factor;
+                }
+            } else if (record.type === 'dividend') {
+                totalDividendCreditMinorUnits += record.cashCreditMinorUnits;
+            }
+        }
+    };
     for (const decision of input.decisions) {
+        applyAdjustmentsThrough(decision.decisionAt);
         for (const order of decision.orders) {
             if (order.filledQuantity <= 0) {
                 continue;
             }
             if (order.side === 'buy') {
                 // Cash actually paid, costs included; netCash is
-                // negative for a buy.
-                const costTotalMinorUnits = -order.netCashMinorUnits;
+                // negative for a buy. The lot carries its whole
+                // remaining cost basis so partial sells allocate exact
+                // integer paise and the final piece takes the residual:
+                // realised P&L across pieces sums exactly to proceeds
+                // minus cost, with no per-piece rounding drift.
                 const lots = lotsByInstrument.get(order.instrumentId) ?? [];
                 lots.push({
                     quantity: order.filledQuantity,
-                    costPerShareMinorUnits: costTotalMinorUnits / order.filledQuantity,
+                    costBasisRemainingMinorUnits: -order.netCashMinorUnits,
                 });
                 lotsByInstrument.set(order.instrumentId, lots);
             } else {
-                // Cash actually received, net of costs.
-                const proceedsPerShareMinorUnits = order.netCashMinorUnits / order.filledQuantity;
                 const lots = lotsByInstrument.get(order.instrumentId) ?? [];
                 let remaining = order.filledQuantity;
-                let realizedMinorUnits = 0;
+                let allocatedCostMinorUnits = 0;
                 while (remaining > 0 && lots.length > 0) {
                     const lot = lots[0];
                     if (lot === undefined) {
                         break;
                     }
                     const matched = Math.min(remaining, lot.quantity);
-                    realizedMinorUnits +=
-                        matched * (proceedsPerShareMinorUnits - lot.costPerShareMinorUnits);
+                    const allocated = matched >= lot.quantity
+                        ? lot.costBasisRemainingMinorUnits
+                        : Math.round(lot.costBasisRemainingMinorUnits * (matched / lot.quantity));
+                    allocatedCostMinorUnits += allocated;
+                    lot.costBasisRemainingMinorUnits -= allocated;
                     lot.quantity -= matched;
                     remaining -= matched;
-                    if (lot.quantity === 0) {
+                    if (lot.quantity <= 0) {
                         lots.shift();
                     }
                 }
                 if (remaining > 0) {
                     unmatchedSellQuantity += remaining;
                 }
-                closedRealized.push(Math.round(realizedMinorUnits));
+                const matchedQuantity = order.filledQuantity - remaining;
+                if (matchedQuantity > 0) {
+                    // Cash actually received, net of costs; only the
+                    // matched share of proceeds is realised P&L. A
+                    // fully unmatched sell closes no trade: it is
+                    // counted in unmatchedSellQuantity only, never as
+                    // a breakeven closed trade.
+                    const matchedProceedsMinorUnits = remaining === 0
+                        ? order.netCashMinorUnits
+                        : Math.round(order.netCashMinorUnits * (matchedQuantity / order.filledQuantity));
+                    closedRealized.push(matchedProceedsMinorUnits - allocatedCostMinorUnits);
+                }
             }
         }
     }
+    // Adjustments applied after the last decision still credit cash /
+    // restate lots for the final attribution.
+    applyAdjustmentsThrough('9999-12-31T23:59:59.999Z');
     const wins = closedRealized.filter((value) => value > 0);
     const losses = closedRealized.filter((value) => value < 0);
     const breakeven = closedRealized.filter((value) => value === 0);
     const grossWinning = wins.reduce((total, value) => total + value, 0);
     const grossLosing = losses.reduce((total, value) => total + value, 0);
     let openTradeCount = 0;
+    let openCostBasisMinorUnits = 0;
     for (const lots of lotsByInstrument.values()) {
         openTradeCount += lots.length;
+        for (const lot of lots) {
+            openCostBasisMinorUnits += lot.costBasisRemainingMinorUnits;
+        }
     }
+    const openPositionValueMinorUnits =
+        input.finalPortfolioValueMinorUnits - input.finalCashMinorUnits;
     return {
         closedTradeCount: closedRealized.length,
         winningTradeCount: wins.length,
@@ -218,9 +288,11 @@ export function computeTradeStatistics(input: {
         largestLossMinorUnitsUnavailableReason:
             losses.length === 0 ? 'Largest loss requires at least one losing trade.' : null,
         openTradeCount,
-        openPositionValueMinorUnits:
-            input.finalPortfolioValueMinorUnits - input.finalCashMinorUnits,
+        openPositionValueMinorUnits,
         unmatchedSellQuantity,
+        openCostBasisMinorUnits,
+        unrealizedMinorUnits: openPositionValueMinorUnits - openCostBasisMinorUnits,
+        totalDividendCreditMinorUnits,
     };
 }
 
@@ -305,6 +377,7 @@ export function computeRunMetrics(result: SimulationRunResult, startAt: IsoTimes
         decisions: result.decisions,
         finalPortfolioValueMinorUnits: result.metrics.finalPortfolioValueMinorUnits,
         finalCashMinorUnits: result.metrics.finalCashMinorUnits,
+        corporateActionAdjustmentsApplied: result.corporateActionAdjustmentsApplied,
     });
     const exposure = computeExposure({ decisions: result.decisions });
     return {

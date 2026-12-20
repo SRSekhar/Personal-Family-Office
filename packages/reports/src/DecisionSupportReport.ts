@@ -871,23 +871,439 @@ function validateDecisionSupportReport(value: unknown): void {
             'Decision-support report requires a non-empty assumptions and limitations list.',
         );
     }
+    // Every rendered section is re-validated and, where an identity
+    // exists, recomputed: a deserialized or tampered report must fail
+    // closed rather than render NaN, stale or contradictory figures.
+    const close = (actual: number, expected: number): boolean =>
+        Number.isFinite(actual) &&
+        Math.abs(actual - expected) <= Number.EPSILON * Math.max(1, Math.abs(expected)) * 16;
+    const finiteOrNull = (value: unknown): value is number | null =>
+        value === null || (typeof value === 'number' && Number.isFinite(value));
+
+    if (
+        !Number.isInteger(performance.cashFlowCount) ||
+        performance.cashFlowCount < 0 ||
+        typeof performance.startDate !== 'string' ||
+        typeof performance.endDate !== 'string' ||
+        !/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}\.\d{3}Z)?$/.test(performance.startDate) ||
+        !/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}\.\d{3}Z)?$/.test(performance.endDate) ||
+        Number.isNaN(Date.parse(performance.startDate)) ||
+        Number.isNaN(Date.parse(performance.endDate)) ||
+        performance.startDate > performance.endDate ||
+        performance.grossContributions < 0 ||
+        performance.grossProceeds < 0 ||
+        !Number.isFinite(performance.netReturnOnContributionsPercentage) ||
+        !finiteOrNull(performance.absoluteReturn) ||
+        !finiteOrNull(performance.annualizedReturn) ||
+        !finiteOrNull(performance.valuationElapsedYears) ||
+        (performance.valuationElapsedYears !== null && performance.valuationElapsedYears < 0)
+    ) {
+        throw new RangeError('Decision-support report performance figures are invalid.');
+    }
+    if (!close(performance.netGain, performance.grossProceeds - performance.grossContributions)) {
+        throw new RangeError(
+            'Decision-support report performance net gain does not reconcile to gross proceeds minus gross contributions.',
+        );
+    }
+    if (
+        performance.grossContributions > 0 &&
+        !close(
+            performance.netReturnOnContributionsPercentage,
+            (performance.netGain / performance.grossContributions) * 100,
+        )
+    ) {
+        throw new RangeError(
+            'Decision-support report net return on contributions does not reconcile to net gain divided by gross contributions.',
+        );
+    }
+
+    const riskValue: unknown = report.risk;
+    if (riskValue === null || typeof riskValue !== 'object') {
+        throw new RangeError('Decision-support report risk must be an object.');
+    }
+    const risk = report.risk;
+    if (
+        !Number.isInteger(risk.observationCount) ||
+        risk.observationCount < 0 ||
+        !Number.isInteger(risk.negativePeriodCount) ||
+        risk.negativePeriodCount < 0 ||
+        risk.negativePeriodCount > risk.observationCount ||
+        !finiteOrNull(risk.cumulativeReturn) ||
+        !finiteOrNull(risk.annualizedVolatility) ||
+        !finiteOrNull(risk.maximumDrawdown) ||
+        !finiteOrNull(risk.worstPeriodReturn) ||
+        !finiteOrNull(risk.annualizedSharpeRatio) ||
+        !finiteOrNull(risk.annualizedSortinoRatio) ||
+        (risk.cumulativeReturn !== null && risk.cumulativeReturn < -1) ||
+        (risk.annualizedVolatility !== null && risk.annualizedVolatility < 0) ||
+        (risk.maximumDrawdown !== null && (risk.maximumDrawdown < 0 || risk.maximumDrawdown > 1)) ||
+        (risk.worstPeriodReturn !== null && risk.worstPeriodReturn < -1) ||
+        (risk.observationCount === 0 &&
+            (risk.cumulativeReturn !== null ||
+                risk.annualizedVolatility !== null ||
+                risk.maximumDrawdown !== null ||
+                risk.worstPeriodReturn !== null ||
+                risk.annualizedSharpeRatio !== null ||
+                risk.annualizedSortinoRatio !== null)) ||
+        (risk.observationCount > 0 &&
+            (risk.cumulativeReturn === null ||
+                risk.maximumDrawdown === null ||
+                risk.worstPeriodReturn === null)) ||
+        (risk.observationCount < 2 &&
+            (risk.annualizedVolatility !== null || risk.annualizedSharpeRatio !== null))
+    ) {
+        throw new RangeError(
+            'Decision-support report risk figures are invalid or inconsistent with the observation count; unavailable risk metrics must stay unavailable.',
+        );
+    }
+
+    if (report.benchmark === null) {
+        if (
+            report.benchmarkUnavailableReason !== null &&
+            (typeof report.benchmarkUnavailableReason !== 'string' ||
+                report.benchmarkUnavailableReason.trim() === '')
+        ) {
+            throw new RangeError(
+                'Decision-support report benchmark unavailable reason must be non-empty when present.',
+            );
+        }
+    } else {
+        const benchmark = report.benchmark;
+        if (
+            typeof benchmark.benchmarkName !== 'string' ||
+            benchmark.benchmarkName.trim() === '' ||
+            !Number.isInteger(benchmark.observationCount) ||
+            benchmark.observationCount < 0 ||
+            !finiteOrNull(benchmark.portfolioCumulativeReturn) ||
+            !finiteOrNull(benchmark.benchmarkCumulativeReturn) ||
+            !finiteOrNull(benchmark.alphaVsBenchmark) ||
+            !finiteOrNull(benchmark.meanActiveReturnAnnualised) ||
+            !finiteOrNull(benchmark.trackingErrorAnnualised) ||
+            !finiteOrNull(benchmark.informationRatio) ||
+            (benchmark.trackingErrorAnnualised !== null && benchmark.trackingErrorAnnualised < 0)
+        ) {
+            throw new RangeError('Decision-support report benchmark figures are invalid.');
+        }
+        if (benchmark.observationCount === 0) {
+            if (
+                benchmark.portfolioCumulativeReturn !== null ||
+                benchmark.benchmarkCumulativeReturn !== null ||
+                benchmark.alphaVsBenchmark !== null ||
+                benchmark.meanActiveReturnAnnualised !== null ||
+                benchmark.trackingErrorAnnualised !== null ||
+                benchmark.informationRatio !== null
+            ) {
+                throw new RangeError(
+                    'Decision-support report benchmark with no observations must report every figure unavailable.',
+                );
+            }
+        } else {
+            if (
+                benchmark.portfolioCumulativeReturn === null ||
+                benchmark.benchmarkCumulativeReturn === null ||
+                benchmark.alphaVsBenchmark === null ||
+                !close(
+                    benchmark.alphaVsBenchmark,
+                    benchmark.portfolioCumulativeReturn - benchmark.benchmarkCumulativeReturn,
+                )
+            ) {
+                throw new RangeError(
+                    'Decision-support report benchmark alpha does not reconcile to portfolio minus benchmark cumulative return.',
+                );
+            }
+            if (benchmark.observationCount < 2) {
+                if (
+                    benchmark.meanActiveReturnAnnualised !== null ||
+                    benchmark.trackingErrorAnnualised !== null ||
+                    benchmark.informationRatio !== null
+                ) {
+                    throw new RangeError(
+                        'Decision-support report benchmark annualised figures must stay unavailable with fewer than two observations.',
+                    );
+                }
+            } else if (
+                benchmark.meanActiveReturnAnnualised === null ||
+                benchmark.trackingErrorAnnualised === null ||
+                (benchmark.trackingErrorAnnualised === 0) !==
+                    (benchmark.informationRatio === null) ||
+                (benchmark.informationRatio !== null &&
+                    benchmark.trackingErrorAnnualised !== 0 &&
+                    !close(
+                        benchmark.informationRatio,
+                        benchmark.meanActiveReturnAnnualised / benchmark.trackingErrorAnnualised,
+                    ))
+            ) {
+                throw new RangeError(
+                    'Decision-support report benchmark information ratio does not reconcile to mean active return divided by tracking error.',
+                );
+            }
+        }
+    }
+
+    // Ratios, allocation weights and concentration recomputed.
+    const divideOrNull = (numerator: number, denominator: number): number | null =>
+        denominator === 0 ? null : numerator / denominator;
+    const expectedRatios = {
+        liabilitiesToAssets: divideOrNull(report.totalLiabilities, report.totalAssets),
+        netWorthToAssets: divideOrNull(report.netWorth, report.totalAssets),
+        assetsToLiabilities: divideOrNull(report.totalAssets, report.totalLiabilities),
+    };
+    const financialRatiosValue: unknown = report.financialRatios;
+    const diversificationValue: unknown = report.diversification;
+    if (
+        financialRatiosValue === null ||
+        typeof financialRatiosValue !== 'object' ||
+        diversificationValue === null ||
+        typeof diversificationValue !== 'object'
+    ) {
+        throw new RangeError(
+            'Decision-support report financial ratios and diversification must be objects.',
+        );
+    }
+    for (const key of ['liabilitiesToAssets', 'netWorthToAssets', 'assetsToLiabilities'] as const) {
+        const actual = report.financialRatios[key];
+        const expected = expectedRatios[key];
+        if (
+            !finiteOrNull(actual) ||
+            (actual === null) !== (expected === null) ||
+            (actual !== null && expected !== null && !close(actual, expected))
+        ) {
+            throw new RangeError(
+                'Decision-support report financial ratios do not reconcile to total assets, total liabilities and net worth.',
+            );
+        }
+    }
+    const seenCategories = new Set<string>();
+    for (const allocation of report.allocations) {
+        const category = allocation.category.trim();
+        if (seenCategories.has(category)) {
+            throw new RangeError(
+                `Decision-support report allocations contain a duplicate category "${category}"; categories must be unique.`,
+            );
+        }
+        seenCategories.add(category);
+    }
+    const diversification = report.diversification;
+    if (diversification.categoryCount !== report.allocations.length) {
+        throw new RangeError(
+            'Decision-support report diversification categoryCount does not match its allocations.',
+        );
+    }
+    if (report.allocations.length === 0) {
+        if (
+            diversification.concentrationIndex !== null ||
+            diversification.effectiveCategoryCount !== null ||
+            diversification.largestCategoryShare !== null
+        ) {
+            throw new RangeError(
+                'Decision-support report empty allocations must have unavailable concentration metrics.',
+            );
+        }
+    } else {
+        const weightTolerance = Number.EPSILON * Math.max(8, report.allocations.length * 4);
+        let concentrationIndex = 0;
+        let largestCategoryShare = 0;
+        for (const allocation of report.allocations) {
+            const expectedWeight =
+                report.totalAssets === 0 ? 0 : allocation.value / report.totalAssets;
+            if (Math.abs(allocation.weight - expectedWeight) > weightTolerance) {
+                throw new RangeError(
+                    'Decision-support report allocation weights do not reconcile to allocation values divided by total assets.',
+                );
+            }
+            concentrationIndex += allocation.weight * allocation.weight;
+            largestCategoryShare = Math.max(largestCategoryShare, allocation.weight);
+        }
+        if (
+            diversification.concentrationIndex === null ||
+            !close(diversification.concentrationIndex, concentrationIndex) ||
+            diversification.effectiveCategoryCount === null ||
+            !close(diversification.effectiveCategoryCount, 1 / concentrationIndex) ||
+            diversification.largestCategoryShare === null ||
+            !close(diversification.largestCategoryShare, largestCategoryShare)
+        ) {
+            throw new RangeError(
+                'Decision-support report diversification concentration metrics do not reconcile to its allocation weights.',
+            );
+        }
+    }
+
+    if (report.goals !== null) {
+        const goalsValue: unknown = report.goals;
+        if (!Array.isArray(goalsValue)) {
+            throw new RangeError('Decision-support report goals must be a list or null.');
+        }
+        const seenGoalIds = new Set<string>();
+        for (const goal of report.goals) {
+            if (
+                typeof goal.goalId !== 'string' ||
+                goal.goalId.trim() === '' ||
+                seenGoalIds.has(goal.goalId) ||
+                typeof goal.goalName !== 'string' ||
+                goal.goalName.trim() === '' ||
+                !Number.isFinite(goal.targetAmount) ||
+                goal.targetAmount <= 0 ||
+                !Number.isFinite(goal.currentAmount) ||
+                goal.currentAmount < 0 ||
+                !Number.isFinite(goal.remainingAmount) ||
+                !Number.isFinite(goal.progressPercentage) ||
+                !Number.isInteger(goal.daysUntilTarget) ||
+                typeof goal.targetReached !== 'boolean' ||
+                typeof goal.overdue !== 'boolean' ||
+                !close(goal.remainingAmount, Math.max(0, goal.targetAmount - goal.currentAmount)) ||
+                !close(goal.progressPercentage, (goal.currentAmount / goal.targetAmount) * 100) ||
+                goal.targetReached !== goal.currentAmount >= goal.targetAmount ||
+                goal.overdue !== (goal.daysUntilTarget < 0 && !goal.targetReached)
+            ) {
+                throw new RangeError(
+                    'Decision-support report goal figures do not reconcile to target and current amounts.',
+                );
+            }
+            seenGoalIds.add(goal.goalId);
+        }
+    }
+
+    if (report.cashFlow !== null) {
+        const cashFlow = report.cashFlow;
+        if (
+            !Number.isInteger(cashFlow.transactionCount) ||
+            cashFlow.transactionCount < 0 ||
+            !Number.isFinite(cashFlow.totalIncome) ||
+            cashFlow.totalIncome < 0 ||
+            !Number.isFinite(cashFlow.totalExpenses) ||
+            cashFlow.totalExpenses < 0 ||
+            !Number.isFinite(cashFlow.netCashFlow) ||
+            !finiteOrNull(cashFlow.savingsRate) ||
+            !close(cashFlow.netCashFlow, cashFlow.totalIncome - cashFlow.totalExpenses) ||
+            (cashFlow.totalIncome === 0) !== (cashFlow.savingsRate === null) ||
+            (cashFlow.savingsRate !== null &&
+                !close(
+                    cashFlow.savingsRate,
+                    ((cashFlow.totalIncome - cashFlow.totalExpenses) / cashFlow.totalIncome) * 100,
+                ))
+        ) {
+            throw new RangeError(
+                'Decision-support report cash-flow and savings-rate figures do not reconcile to income and expenses.',
+            );
+        }
+    }
+
     if (report.fireScenarios !== null) {
+        const fireScenariosValue: unknown = report.fireScenarios;
+        if (!Array.isArray(fireScenariosValue)) {
+            throw new RangeError('Decision-support report FIRE scenarios must be a list or null.');
+        }
         const seenIds = new Set<string>();
         for (const scenario of report.fireScenarios) {
             if (seenIds.has(scenario.id)) {
                 throw new RangeError(`Duplicate FIRE scenario id: ${scenario.id}.`);
             }
             seenIds.add(scenario.id);
+            if (
+                typeof scenario.id !== 'string' ||
+                scenario.id.trim() === '' ||
+                typeof scenario.name !== 'string' ||
+                scenario.name.trim() === '' ||
+                !Number.isFinite(scenario.assumedAnnualReturn) ||
+                scenario.assumedAnnualReturn <= -1 ||
+                !Number.isFinite(scenario.assumedAnnualInflationRate) ||
+                scenario.assumedAnnualInflationRate < 0 ||
+                !Number.isFinite(scenario.withdrawalRate) ||
+                scenario.withdrawalRate <= 0 ||
+                scenario.withdrawalRate > 1 ||
+                !Number.isInteger(scenario.yearsToRetirement) ||
+                scenario.yearsToRetirement < 0 ||
+                !Number.isFinite(scenario.projectedPortfolioAtRetirement) ||
+                scenario.projectedPortfolioAtRetirement < 0 ||
+                !Number.isFinite(scenario.projectedAnnualRetirementSpending) ||
+                scenario.projectedAnnualRetirementSpending < 0 ||
+                !Number.isFinite(scenario.targetCorpusAtRetirement) ||
+                scenario.targetCorpusAtRetirement < 0 ||
+                !Number.isFinite(scenario.surplusOrShortfall) ||
+                typeof scenario.isOnTrack !== 'boolean' ||
+                !close(
+                    scenario.surplusOrShortfall,
+                    scenario.projectedPortfolioAtRetirement - scenario.targetCorpusAtRetirement,
+                ) ||
+                scenario.isOnTrack !== scenario.surplusOrShortfall >= 0
+            ) {
+                throw new RangeError(
+                    'Decision-support report FIRE scenario figures do not reconcile to projected portfolio minus target corpus.',
+                );
+            }
+        }
+    }
+    if (report.requiredFireContribution !== null) {
+        const required = report.requiredFireContribution;
+        if (
+            !Number.isFinite(required.requiredAnnualContribution) ||
+            required.requiredAnnualContribution < 0 ||
+            !Number.isFinite(required.projectedPortfolioAtRetirement) ||
+            required.projectedPortfolioAtRetirement < 0 ||
+            !Number.isFinite(required.targetCorpusAtRetirement) ||
+            required.targetCorpusAtRetirement < 0 ||
+            !Number.isFinite(required.surplusOrShortfall) ||
+            typeof required.isOnTrack !== 'boolean' ||
+            !Number.isFinite(required.assumedAnnualReturn) ||
+            required.assumedAnnualReturn <= -1 ||
+            !Number.isFinite(required.assumedAnnualInflationRate) ||
+            required.assumedAnnualInflationRate < 0 ||
+            !Number.isInteger(required.yearsToRetirement) ||
+            required.yearsToRetirement < 0 ||
+            !close(
+                required.surplusOrShortfall,
+                required.projectedPortfolioAtRetirement - required.targetCorpusAtRetirement,
+            ) ||
+            required.isOnTrack !== required.surplusOrShortfall >= 0
+        ) {
+            throw new RangeError(
+                'Decision-support report required FIRE contribution figures do not reconcile to projected portfolio minus target corpus.',
+            );
         }
     }
     if (report.backtesting !== null) {
-        const known = new Set(report.backtesting.parameterSetIds);
-        for (const entry of report.backtesting.outOfSample) {
+        const backtesting = report.backtesting;
+        const parameterSetIdsValue: unknown = backtesting.parameterSetIds;
+        const outOfSampleValue: unknown = backtesting.outOfSample;
+        if (
+            typeof backtesting.evaluationId !== 'string' ||
+            backtesting.evaluationId.trim() === '' ||
+            !Array.isArray(parameterSetIdsValue) ||
+            backtesting.parameterSetIds.length === 0 ||
+            backtesting.parameterSetIds.some((id) => typeof id !== 'string' || id.trim() === '') ||
+            new Set(backtesting.parameterSetIds).size !== backtesting.parameterSetIds.length ||
+            !Number.isInteger(backtesting.inSampleWindowCount) ||
+            backtesting.inSampleWindowCount < 0 ||
+            !Number.isInteger(backtesting.outOfSampleWindowCount) ||
+            backtesting.outOfSampleWindowCount < 0 ||
+            !Array.isArray(outOfSampleValue) ||
+            (backtesting.stabilityStatement !== null &&
+                (typeof backtesting.stabilityStatement !== 'string' ||
+                    backtesting.stabilityStatement.trim() === '')) ||
+            (backtesting.rankingStatement !== null &&
+                (typeof backtesting.rankingStatement !== 'string' ||
+                    backtesting.rankingStatement.trim() === ''))
+        ) {
+            throw new RangeError('Decision-support report backtesting summary is invalid.');
+        }
+        const known = new Set(backtesting.parameterSetIds);
+        const seenEntries = new Set<string>();
+        for (const entry of backtesting.outOfSample) {
             if (!known.has(entry.parameterSetId)) {
                 throw new RangeError(
                     `Backtesting summary references unknown parameter set ${entry.parameterSetId}.`,
                 );
             }
+            if (
+                seenEntries.has(entry.parameterSetId) ||
+                !finiteOrNull(entry.meanTotalReturn) ||
+                !finiteOrNull(entry.meanMaxDrawdown)
+            ) {
+                throw new RangeError(
+                    'Decision-support report backtesting out-of-sample entries must be unique per parameter set with finite or unavailable means.',
+                );
+            }
+            seenEntries.add(entry.parameterSetId);
         }
     }
 }

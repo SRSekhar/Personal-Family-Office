@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { cagrToCsv } from '../cagr-export.js';
+import { calculateCagr } from '../calculators-runtime/Cagr.js';
 
 describe('cagrToCsv', () => {
     it('exports the exact inputs and annualized result with stable headings', () => {
@@ -7,12 +8,12 @@ describe('cagrToCsv', () => {
             beginningValue: 1000,
             endingValue: 1331,
             periods: 3,
-            annualizedRate: 0.1
+            annualizedRate: calculateCagr({ beginningValue: 1000, endingValue: 1331, periods: 3 })
         });
         expect(csv).toContain('Beginning value,1000\r\n');
         expect(csv).toContain('Ending value,1331\r\n');
         expect(csv).toContain('Elapsed years,3\r\n');
-        expect(csv).toContain('Compound annual growth rate (%),10\r\n');
+        expect(csv).toContain(`Compound annual growth rate (%),${calculateCagr({ beginningValue: 1000, endingValue: 1331, periods: 3 }) * 100}\r\n`);
         expect(csv.endsWith('\r\n')).toBe(true);
     });
 

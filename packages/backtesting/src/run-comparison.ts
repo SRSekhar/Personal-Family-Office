@@ -80,7 +80,9 @@ const METRIC_SPECS: readonly MetricSpec[] = [
     {
         metric: 'maxDrawdown',
         label: 'Maximum drawdown',
-        higherIsBetter: false,
+        // Drawdown is signed in [-1, 0]: -5% is better than -20%, so
+        // higher (closer to zero) is better.
+        higherIsBetter: true,
         read: (run) => ({
             value: run.metrics.maxDrawdown,
             reason: run.metrics.maxDrawdownUnavailableReason,
@@ -253,9 +255,63 @@ export function compareRuns(runs: readonly SimulationRunResult[]): RunComparison
             `Compared runs use different run configurations: ${[...configurationIds].sort().join(', ')}.`,
         );
     }
+    const strategyDigests = new Set(
+        runs.map((run) => `${run.strategy.implementationDigest}:${run.strategy.parametersDigest}`),
+    );
+    if (strategyDigests.size > 1) {
+        warnings.push(
+            'Compared runs use different strategy implementation/parameter digests; deltas may reflect different strategy code or parameters.',
+        );
+    }
+    if (new Set(runs.map((run) => run.metrics.initialCapitalMinorUnits)).size > 1) {
+        warnings.push(
+            'Compared runs use different initial capital; absolute paise deltas are not like-for-like.',
+        );
+    }
+    if (new Set(runs.map((run) => run.recordedAtCutoff)).size > 1) {
+        warnings.push(
+            'Compared runs use different recorded-at cutoffs; deltas may reflect different knowledge states.',
+        );
+    }
+    const windowKeys = new Set(runs.map((run) => {
+        const firstDecision = run.decisions[0]?.decisionAt ?? 'none';
+        const lastDecision = run.decisions[run.decisions.length - 1]?.decisionAt ?? 'none';
+        return `${firstDecision}..${lastDecision}`;
+    }));
+    if (windowKeys.size > 1) {
+        warnings.push(
+            'Compared runs cover different decision windows; deltas may reflect different periods.',
+        );
+    }
+    const assumptionKeys = new Set(runs.map((run) => JSON.stringify(run.executionAssumptions)));
+    if (assumptionKeys.size > 1) {
+        warnings.push(
+            'Compared runs use different execution assumptions (fees, commission, slippage or fill policy).',
+        );
+    }
+    const adjustmentKeys = new Set(runs.map((run) => JSON.stringify(run.corporateActionAdjustments)));
+    if (adjustmentKeys.size > 1) {
+        warnings.push(
+            'Compared runs use different corporate-action adjustment opt-ins.',
+        );
+    }
+    if (new Set(runs.map((run) => run.runId)).size !== runs.length) {
+        warnings.push('The same run id appears more than once in this comparison.');
+    }
     const rows: RunComparisonRow[] = METRIC_SPECS.map((spec) => {
-        const values = runs.map((run) => spec.read(run).value);
-        const unavailableReasons = runs.map((run) => spec.read(run).reason);
+        const values = runs.map((run) => {
+            const value = spec.read(run).value;
+            return value !== null && Number.isFinite(value) ? value : null;
+        });
+        const unavailableReasons = runs.map((run, index) => {
+            const read = spec.read(run);
+            if (read.value !== null && !Number.isFinite(read.value)) {
+                return `Metric value is non-finite (${String(read.value)}), so it is unavailable for comparison.`;
+            }
+            return values[index] === null && read.reason === null
+                ? 'Metric value is unavailable and no reason was recorded.'
+                : read.reason;
+        });
         const firstValue = values[0] ?? null;
         return {
             metric: spec.metric,

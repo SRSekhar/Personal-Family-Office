@@ -202,7 +202,7 @@ describe('compareStatementToLedger', () => {
         ).toThrow('windowStart must not be after windowEnd');
     });
 
-    it('counts two statement rows matching one ledger transaction without breaking validation', () => {
+    it('matches one-to-one: a duplicated statement row is missing, not re-matched', () => {
         const duplicate = purchase('stmt-2', { externalReference: 'ORD-1' });
         const data = compareStatementToLedger({
             statementTransactions: [purchase('stmt-1'), duplicate],
@@ -212,7 +212,9 @@ describe('compareStatementToLedger', () => {
             generatedAt,
             sourceName,
         });
-        expect(data.matchedCount).toBe(2);
+        expect(data.matchedCount).toBe(1);
+        expect(data.missingCount).toBe(1);
+        expect(data.status).toBe('differences-found');
         expect(() => {
             validateStatementLedgerComparison(data);
         }).not.toThrow();

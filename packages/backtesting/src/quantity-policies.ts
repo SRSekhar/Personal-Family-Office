@@ -312,7 +312,8 @@ export function describeSimulationQuantityPolicies(resolved: ResolvedSimulationQ
     } else {
         parts.push(
             `Lot sizes are caller-supplied per instrument (${resolved.lotSizeRules.map((rule) => `${rule.instrumentId}: ${String(rule.lotSize)} shares, ${rule.nonMultiplePolicy}`).join('; ')}); `
-            + 'no lot size is assumed for an instrument without a rule, and no NSE lot size is hardcoded.'
+            + 'no lot size is assumed for an instrument without a rule, and no NSE lot size is hardcoded. '
+            + 'A partial fill is likewise capped down to whole lots, so a fill never strands an odd lot.'
         );
     }
     if (resolved.tickSizeRules.length === 0) {

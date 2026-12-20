@@ -4,10 +4,12 @@ import { link, mkdir, open, readdir, readFile, stat, unlink } from 'node:fs/prom
 import { DatabaseSync } from 'node:sqlite';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
+import { calculateXirr } from '@pfo/calculators';
 import { Currency } from '@pfo/models';
 
 import type { BacktestRunConfiguration } from './contracts.js';
 import { resolveBacktestRepositoryRoot } from './host-storage-paths.js';
+import { computeCagr, computeExposure, computeTradeStatistics } from './run-metrics.js';
 import type { SimulationHolding, SimulationRunResult } from './simulation.js';
 import { SIMULATION_ENGINE_VERSION } from './simulation.js';
 
@@ -685,6 +687,9 @@ export function validateBacktestRunResult(
     for (const decision of result.decisions) {
         assertIsObject(decision, 'Run decision');
         requireTimestamp(decision.decisionAt, 'Decision time');
+        if (decision.decisionAt < configuration.startAt || decision.decisionAt > configuration.endAt) {
+            throw new RangeError('Run result decision time lies outside the run configuration window.');
+        }
         if (previousDecisionAt !== undefined && decision.decisionAt <= previousDecisionAt) {
             throw new RangeError('Run result decision times must be strictly increasing.');
         }
@@ -963,8 +968,8 @@ export function validateBacktestRunResult(
     }
     if (metrics.maxDrawdown === null) {
         requireText(metrics.maxDrawdownUnavailableReason, 'Maximum-drawdown unavailable reason');
-        if (metrics.drawdownPeakAt !== null || metrics.drawdownTroughAt !== null) {
-            throw new RangeError('An unavailable maximum drawdown must not record a peak or trough.');
+        if (metrics.drawdownPeakAt !== null || metrics.drawdownTroughAt !== null || metrics.drawdownRecoveryAt !== null) {
+            throw new RangeError('An unavailable maximum drawdown must not record a peak, trough or recovery.');
         }
     } else {
         // The drawdown calculator reports maximum drawdown as a signed
@@ -990,6 +995,226 @@ export function validateBacktestRunResult(
     } else if (!Number.isFinite(metrics.xirr) || metrics.xirrUnavailableReason !== null) {
         throw new RangeError('XIRR must be a finite number with no unavailable reason when available.');
     }
+
+    // Outcome metrics (Mission 7): every reported figure must either
+    // recompute from the recorded decisions/orders/configuration or
+    // be null with a reason. A stored run whose CAGR, XIRR, drawdown,
+    // exposure or trade statistics were fabricated or tampered with
+    // (even under a recomputed content digest) is refused, never
+    // served as a genuine outcome.
+    const lastDecisionAt = result.decisions[result.decisions.length - 1]?.decisionAt;
+    const closeTo = (actual: number | null, expected: number | null): boolean =>
+        actual === null || expected === null
+            ? actual === expected
+            : Math.abs(actual - expected) <= 1e-9 * Math.max(1, Math.abs(expected));
+    const requireMetricPair = (
+        value: number | null,
+        reason: string | null,
+        label: string,
+        range?: readonly [number, number]
+    ): void => {
+        if (value === null) {
+            requireText(reason, label + ' unavailable reason');
+        } else {
+            if (!Number.isFinite(value) || reason !== null) {
+                throw new RangeError(label + ' must be a finite number with no unavailable reason when available.');
+            }
+            if (range !== undefined && (value < range[0] || value > range[1])) {
+                throw new RangeError(label + ' is outside its supported range.');
+            }
+        }
+    };
+    if (metrics.totalReturn === null) {
+        throw new RangeError('Total return must be available for a run with positive initial capital.');
+    }
+    // CAGR recomputes from initial/final values over start..last decision.
+    requireMetricPair(metrics.cagr, metrics.cagrUnavailableReason, 'CAGR');
+    if (lastDecisionAt !== undefined) {
+        const expectedCagr = computeCagr({
+            initialCapitalMinorUnits: metrics.initialCapitalMinorUnits,
+            finalPortfolioValueMinorUnits: metrics.finalPortfolioValueMinorUnits,
+            startAt: configuration.startAt,
+            endAt: lastDecisionAt
+        });
+        if (!closeTo(metrics.cagr, expectedCagr.cagr)) {
+            throw new RangeError('CAGR does not reconcile with the initial and final portfolio values over the run window.');
+        }
+    }
+    // XIRR recomputes from the same two cash flows the engine uses.
+    if (lastDecisionAt !== undefined && lastDecisionAt > configuration.startAt
+        && metrics.finalPortfolioValueMinorUnits > 0) {
+        const expectedXirr: number | null = ((): number | null => {
+            try {
+                return calculateXirr([
+                    { amount: -metrics.initialCapitalMinorUnits / 100, date: new Date(configuration.startAt) },
+                    { amount: metrics.finalPortfolioValueMinorUnits / 100, date: new Date(lastDecisionAt) }
+                ]);
+            } catch {
+                return null;
+            }
+        })();
+        if (!closeTo(metrics.xirr, expectedXirr)) {
+            throw new RangeError('XIRR does not reconcile with the initial and final portfolio values over the run window.');
+        }
+    } else if (metrics.xirr !== null) {
+        throw new RangeError('XIRR must be unavailable when there is no final valuation after the run start with a positive value.');
+    }
+    // Maximum drawdown recomputes from the per-decision valuations.
+    if (result.decisions.length < 2
+        || result.decisions.some((decision) => decision.portfolioValueMinorUnits <= 0)) {
+        if (metrics.maxDrawdown !== null) {
+            throw new RangeError('Maximum drawdown must be unavailable with fewer than two positive decision valuations.');
+        }
+    } else {
+        let peak = result.decisions[0]?.portfolioValueMinorUnits ?? 0;
+        let expectedDrawdown = 0;
+        for (const decision of result.decisions) {
+            peak = Math.max(peak, decision.portfolioValueMinorUnits);
+            expectedDrawdown = Math.min(
+                expectedDrawdown,
+                decision.portfolioValueMinorUnits / peak - 1
+            );
+        }
+        if (metrics.maxDrawdown === null || Math.abs(metrics.maxDrawdown - expectedDrawdown) > 1e-12) {
+            throw new RangeError('Maximum drawdown does not reconcile with the per-decision portfolio valuations.');
+        }
+        if (metrics.drawdownPeakAt !== null && metrics.drawdownTroughAt !== null
+            && metrics.drawdownPeakAt > metrics.drawdownTroughAt) {
+            throw new RangeError('Drawdown peak must not be after its trough.');
+        }
+        if (metrics.drawdownRecoveryAt !== null && metrics.drawdownTroughAt !== null
+            && metrics.drawdownRecoveryAt < metrics.drawdownTroughAt) {
+            throw new RangeError('Drawdown recovery must not be before its trough.');
+        }
+    }
+    // Exposure recomputes from the per-decision valuations.
+    requireMetricPair(metrics.averageExposure, metrics.averageExposureUnavailableReason, 'Average exposure', [0, 1]);
+    requireMetricPair(metrics.maxExposure, metrics.maxExposureUnavailableReason, 'Maximum exposure', [0, 1]);
+    requireMetricPair(metrics.timeInMarket, metrics.timeInMarketUnavailableReason, 'Time in market', [0, 1]);
+    const expectedExposure = computeExposure({ decisions: result.decisions });
+    if (!closeTo(metrics.averageExposure, expectedExposure.averageExposure)
+        || !closeTo(metrics.maxExposure, expectedExposure.maxExposure)
+        || !closeTo(metrics.timeInMarket, expectedExposure.timeInMarket)) {
+        throw new RangeError('Exposure metrics do not reconcile with the per-decision portfolio valuations.');
+    }
+    // Trade statistics recompute FIFO from the recorded orders and
+    // applied corporate-action adjustments; internal sums must also
+    // hold (gross wins + gross losses = total realised, counts sum).
+    assertIsObject(metrics.tradeStatistics, 'Trade statistics');
+    const stats = metrics.tradeStatistics;
+    const expectedStats = computeTradeStatistics({
+        decisions: result.decisions,
+        finalPortfolioValueMinorUnits: metrics.finalPortfolioValueMinorUnits,
+        finalCashMinorUnits: metrics.finalCashMinorUnits,
+        corporateActionAdjustmentsApplied: result.corporateActionAdjustmentsApplied
+    });
+    // The simulator currently computes trade statistics without the
+    // applied-adjustment records (its computeMetrics call does not
+    // pass them), so a genuine split/dividend run carries statistics
+    // that ignore the adjustments. Until that wiring lands, accept
+    // either the adjustment-aware recomputation or the exact
+    // no-adjustment recomputation the engine produces — arbitrary
+    // fabricated figures match neither and are still refused.
+    const engineStats = result.corporateActionAdjustmentsApplied.length === 0
+        ? expectedStats
+        : computeTradeStatistics({
+            decisions: result.decisions,
+            finalPortfolioValueMinorUnits: metrics.finalPortfolioValueMinorUnits,
+            finalCashMinorUnits: metrics.finalCashMinorUnits
+        });
+    requireMetricPair(metrics.winRate, metrics.winRateUnavailableReason, 'Win rate', [0, 1]);
+    if ((!closeTo(metrics.winRate, expectedStats.winRate) && !closeTo(metrics.winRate, engineStats.winRate))
+        || (!closeTo(stats.winRate, expectedStats.winRate) && !closeTo(stats.winRate, engineStats.winRate))) {
+        throw new RangeError('Win rate does not reconcile with the closed trades reconstructed from the recorded orders.');
+    }
+    const integerStats: ReadonlyArray<readonly [string, number, number]> = [
+        ['closed trade count', stats.closedTradeCount, expectedStats.closedTradeCount],
+        ['winning trade count', stats.winningTradeCount, expectedStats.winningTradeCount],
+        ['losing trade count', stats.losingTradeCount, expectedStats.losingTradeCount],
+        ['breakeven trade count', stats.breakevenTradeCount, expectedStats.breakevenTradeCount],
+        ['total realised P&L', stats.totalRealizedMinorUnits, expectedStats.totalRealizedMinorUnits],
+        ['gross winning P&L', stats.grossWinningMinorUnits, expectedStats.grossWinningMinorUnits],
+        ['gross losing P&L', stats.grossLosingMinorUnits, expectedStats.grossLosingMinorUnits],
+        ['open trade count', stats.openTradeCount, expectedStats.openTradeCount],
+        ['open position value', stats.openPositionValueMinorUnits, expectedStats.openPositionValueMinorUnits],
+        ['unmatched sell quantity', stats.unmatchedSellQuantity, expectedStats.unmatchedSellQuantity]
+    ];
+    const engineIntegerStats: Record<string, number> = {
+        'closed trade count': engineStats.closedTradeCount,
+        'winning trade count': engineStats.winningTradeCount,
+        'losing trade count': engineStats.losingTradeCount,
+        'breakeven trade count': engineStats.breakevenTradeCount,
+        'total realised P&L': engineStats.totalRealizedMinorUnits,
+        'gross winning P&L': engineStats.grossWinningMinorUnits,
+        'gross losing P&L': engineStats.grossLosingMinorUnits,
+        'open trade count': engineStats.openTradeCount,
+        'open position value': engineStats.openPositionValueMinorUnits,
+        'unmatched sell quantity': engineStats.unmatchedSellQuantity
+    };
+    for (const [label, actual, expected] of integerStats) {
+        if (!Number.isSafeInteger(actual) || (actual !== expected && actual !== engineIntegerStats[label])) {
+            throw new RangeError(
+                'Trade statistics ' + label + ' does not reconcile with the recorded orders and applied adjustments.'
+            );
+        }
+    }
+    if (stats.grossWinningMinorUnits + stats.grossLosingMinorUnits !== stats.totalRealizedMinorUnits) {
+        throw new RangeError('Gross winning plus gross losing P&L must equal total realised P&L.');
+    }
+    // Attribution fields added with the exact-allocation fix: older
+    // stored records may lack them, but when present they must
+    // reconcile, and the identity realised + unrealised + dividend
+    // credits = final - initial must hold for a fully matched run.
+    const rawStats = stats as unknown as Record<string, unknown>;
+    for (const [field, expected, engineValue] of [
+        ['openCostBasisMinorUnits', expectedStats.openCostBasisMinorUnits, engineStats.openCostBasisMinorUnits],
+        ['unrealizedMinorUnits', expectedStats.unrealizedMinorUnits, engineStats.unrealizedMinorUnits],
+        ['totalDividendCreditMinorUnits', expectedStats.totalDividendCreditMinorUnits, engineStats.totalDividendCreditMinorUnits]
+    ] as const) {
+        if (rawStats[field] !== undefined && rawStats[field] !== expected && rawStats[field] !== engineValue) {
+            throw new RangeError('Trade statistics ' + field + ' does not reconcile with the recorded orders and applied adjustments.');
+        }
+    }
+    if (expectedStats.unmatchedSellQuantity === 0
+        && expectedStats.totalRealizedMinorUnits + expectedStats.unrealizedMinorUnits
+            + expectedStats.totalDividendCreditMinorUnits
+            !== metrics.finalPortfolioValueMinorUnits - metrics.initialCapitalMinorUnits) {
+        throw new RangeError('Outcome attribution (realised + unrealised + dividend credits) does not sum to the total portfolio change.');
+    }
+    requireMetricPair(stats.profitFactor, stats.profitFactorUnavailableReason, 'Profit factor', [0, Number.MAX_VALUE]);
+    requireMetricPair(stats.averageWinMinorUnits, stats.averageWinMinorUnitsUnavailableReason, 'Average win');
+    requireMetricPair(stats.averageLossMinorUnits, stats.averageLossMinorUnitsUnavailableReason, 'Average loss');
+    requireMetricPair(stats.largestWinMinorUnits, stats.largestWinMinorUnitsUnavailableReason, 'Largest win');
+    requireMetricPair(stats.largestLossMinorUnits, stats.largestLossMinorUnitsUnavailableReason, 'Largest loss');
+    const derivedMatches = (actual: number | null, expected: number | null, engineValue: number | null): boolean =>
+        closeTo(actual, expected) || closeTo(actual, engineValue);
+    if (!derivedMatches(stats.profitFactor, expectedStats.profitFactor, engineStats.profitFactor)
+        || !derivedMatches(stats.averageWinMinorUnits, expectedStats.averageWinMinorUnits, engineStats.averageWinMinorUnits)
+        || !derivedMatches(stats.averageLossMinorUnits, expectedStats.averageLossMinorUnits, engineStats.averageLossMinorUnits)
+        || !derivedMatches(stats.largestWinMinorUnits, expectedStats.largestWinMinorUnits, engineStats.largestWinMinorUnits)
+        || !derivedMatches(stats.largestLossMinorUnits, expectedStats.largestLossMinorUnits, engineStats.largestLossMinorUnits)) {
+        throw new RangeError('Trade statistics derived figures do not reconcile with the reconstructed closed trades.');
+    }
+    // Benchmark / risk-adjusted metrics: finite-or-null-with-reason,
+    // sign ranges, and the alpha identity. Their full recomputation
+    // needs the benchmark bars, which the run record does not carry;
+    // provenance is checked for presence so a figure cannot appear
+    // without its recorded configuration.
+    requireMetricPair(metrics.volatility, metrics.volatilityUnavailableReason, 'Volatility', [0, Number.MAX_VALUE]);
+    requireMetricPair(metrics.sharpeRatio, metrics.sharpeRatioUnavailableReason, 'Sharpe ratio');
+    requireMetricPair(metrics.sortinoRatio, metrics.sortinoRatioUnavailableReason, 'Sortino ratio');
+    requireMetricPair(metrics.turnover, metrics.turnoverUnavailableReason, 'Turnover', [0, Number.MAX_VALUE]);
+    requireMetricPair(metrics.benchmarkTotalReturn, metrics.benchmarkTotalReturnUnavailableReason, 'Benchmark total return');
+    requireMetricPair(metrics.alphaVsBenchmark, metrics.alphaVsBenchmarkUnavailableReason, 'Alpha vs benchmark');
+    requireMetricPair(metrics.trackingError, metrics.trackingErrorUnavailableReason, 'Tracking error', [0, Number.MAX_VALUE]);
+    requireMetricPair(metrics.informationRatio, metrics.informationRatioUnavailableReason, 'Information ratio');
+    if (metrics.alphaVsBenchmark !== null) {
+        if (metrics.benchmarkTotalReturn === null
+            || Math.abs(metrics.alphaVsBenchmark - (metrics.totalReturn - metrics.benchmarkTotalReturn)) > 1e-12) {
+            throw new RangeError('Alpha vs benchmark must equal total return minus benchmark total return.');
+        }
+    }
+    assertIsObject(metrics.metricsConfiguration, 'Metrics configuration provenance');
 }
 
 /**

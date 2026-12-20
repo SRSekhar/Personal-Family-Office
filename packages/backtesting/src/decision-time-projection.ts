@@ -187,6 +187,12 @@ function compareBars(a: BacktestBarObservation, b: BacktestBarObservation): numb
     if (a.startAt !== b.startAt) {
         return a.startAt < b.startAt ? -1 : 1;
     }
+    if (a.interval !== b.interval) {
+        return a.interval < b.interval ? -1 : 1;
+    }
+    if (a.endAt !== b.endAt) {
+        return a.endAt < b.endAt ? -1 : 1;
+    }
     return 0;
 }
 
@@ -405,7 +411,10 @@ function resolveCorporateActionGroup(
         if (a.availableAt !== b.availableAt) {
             return a.availableAt < b.availableAt ? 1 : -1;
         }
-        return 0;
+        // Tied versions that reach here are economically identical
+        // (a conflicting tie is withheld below); the evidence id is
+        // the deterministic tiebreak so input order cannot choose.
+        return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
     });
     const winner = sorted[0];
     if (!winner) {
@@ -472,6 +481,12 @@ export function projectDecisionView(input: DecisionTimeProjectionInput): Decisio
         if (a.startAt !== b.startAt) {
             return a.startAt < b.startAt ? -1 : 1;
         }
+        if (a.endAt !== b.endAt) {
+            return a.endAt < b.endAt ? -1 : 1;
+        }
+        if (a.interval !== b.interval) {
+            return a.interval < b.interval ? -1 : 1;
+        }
         return a.reason < b.reason ? -1 : a.reason > b.reason ? 1 : 0;
     });
 
@@ -498,6 +513,9 @@ export function projectDecisionView(input: DecisionTimeProjectionInput): Decisio
         if (a.instrumentId !== b.instrumentId) {
             return a.instrumentId < b.instrumentId ? -1 : 1;
         }
+        if ((a.membershipId ?? '') !== (b.membershipId ?? '')) {
+            return (a.membershipId ?? '') < (b.membershipId ?? '') ? -1 : 1;
+        }
         return a.reason < b.reason ? -1 : a.reason > b.reason ? 1 : 0;
     });
 
@@ -522,6 +540,12 @@ export function projectDecisionView(input: DecisionTimeProjectionInput): Decisio
         }
         if ((a.effectiveAt ?? '') !== (b.effectiveAt ?? '')) {
             return (a.effectiveAt ?? '') < (b.effectiveAt ?? '') ? -1 : 1;
+        }
+        if (a.eventId !== b.eventId) {
+            return a.eventId < b.eventId ? -1 : 1;
+        }
+        if ((a.evidenceId ?? '') !== (b.evidenceId ?? '')) {
+            return (a.evidenceId ?? '') < (b.evidenceId ?? '') ? -1 : 1;
         }
         return a.reason < b.reason ? -1 : a.reason > b.reason ? 1 : 0;
     });

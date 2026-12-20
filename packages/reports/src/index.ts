@@ -132,6 +132,7 @@ export type {
     LedgerIncomeReconciliationComparison,
     LedgerIncomeReconciliationFinding,
     LedgerIncomeReconciliationFindingCategory,
+    LedgerIncomeCurrencyTotal,
     LedgerIncomeReconciliationFindingKind,
     LedgerIncomeReconciliationReportData,
     LedgerIncomeReconciliationReportInput,
