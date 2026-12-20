@@ -3154,7 +3154,12 @@ function buildServerRestorePayload(backup, validatedRecords, parsed) {
  * preRestoreBackup } on success, { state: 'unavailable' } when the
  * local server cannot be reached (explicit local-only fallback), and
  * throws when the server is reachable but refuses — the caller then
- * aborts the whole restore with nothing changed.
+ * aborts the whole restore with nothing changed. A 401/403 from the
+ * status probe is a refusal, not unreachability: the operator gate
+ * is on and this browser is not signed in, so falling back to a
+ * browser-only restore would silently diverge browser and server
+ * records. Only a network-level failure (or a non-auth error such
+ * as no database configured) takes the local-only fallback.
  */
 async function attemptServerRestore(payload) {
     let statusResponse;
@@ -3162,6 +3167,10 @@ async function attemptServerRestore(payload) {
         statusResponse = await fetch('./api/v1/database/status', { headers: { Accept: 'application/json' } });
     } catch {
         return { state: 'unavailable' };
+    }
+    if (statusResponse.status === 401 || statusResponse.status === 403) {
+        throw new Error('The local server refused the restore because this browser is not signed in to the operator gate (HTTP '
+            + statusResponse.status + '). Sign in and retry. Nothing was imported.');
     }
     if (!statusResponse.ok) return { state: 'unavailable' };
     const status = await statusResponse.json();

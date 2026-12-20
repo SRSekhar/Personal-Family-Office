@@ -17,8 +17,10 @@
  * - Writes a machine-readable status file atomically (temp +
  *   rename) after every run, including failures, so a monitor can
  *   alert on "verification has not succeeded recently" rather than
- *   only on a failing run. The status file contains counts and
- *   timestamps only — no household financial data.
+ *   only on a failing run. The status file contains counts,
+ *   timestamps and problem summaries only — the full verification
+ *   report (backup filenames, per-backup detail) is deliberately
+ *   not embedded, and no household financial data is recorded.
  * - Optionally fails when the newest SQLite backup is older than
  *   --max-backup-age-hours, catching "backups silently stopped"
  *   even when every existing backup still verifies.
@@ -135,6 +137,39 @@ async function loadConfig(path) {
     for (const key of Object.keys(parsed)) {
         if (!CONFIG_KEYS.has(key)) throw usageError(`Unknown config key: ${key}`);
     }
+    // Types are validated, not coerced: a string "24" or boolean for
+    // a numeric limit, or a number/object for a path, is a config
+    // error — silent coercion is how a typo disables a check.
+    for (const key of ['databasePath', 'backupsDir', 'managedBackupsDir', 'statusFile']) {
+        const value = parsed[key];
+        if (
+            value !== undefined &&
+            value !== null &&
+            (typeof value !== 'string' || value.trim() === '')
+        ) {
+            throw usageError(`Config ${key} must be a non-empty string path.`);
+        }
+    }
+    for (const key of ['drill', 'managedDrill']) {
+        const value = parsed[key];
+        if (
+            value !== undefined &&
+            value !== null &&
+            (typeof value !== 'string' || value.trim() === '')
+        ) {
+            throw usageError(`Config ${key} must be a non-empty string or null.`);
+        }
+    }
+    for (const key of ['maxBackupAgeHours', 'lockStaleMinutes']) {
+        const value = parsed[key];
+        if (
+            value !== undefined &&
+            value !== null &&
+            (typeof value !== 'number' || !Number.isFinite(value) || value <= 0)
+        ) {
+            throw usageError(`Config ${key} must be a positive number.`);
+        }
+    }
     return parsed;
 }
 
@@ -156,7 +191,24 @@ function resolveSettings(args, config) {
         lockStaleMinutes: pick(args.lockStaleMinutes, config.lockStaleMinutes, 180),
     };
     for (const key of ['maxBackupAgeHours', 'lockStaleMinutes']) {
-        if (settings[key] !== null) settings[key] = parsePositiveNumber(settings[key], key);
+        if (settings[key] !== null) {
+            if (typeof settings[key] !== 'number') {
+                throw usageError(`${key} must be a positive number.`);
+            }
+            settings[key] = parsePositiveNumber(settings[key], key);
+        }
+    }
+    for (const key of [
+        'databasePath',
+        'backupsDir',
+        'managedBackupsDir',
+        'drill',
+        'managedDrill',
+    ]) {
+        const value = settings[key];
+        if (value !== null && (typeof value !== 'string' || value.trim() === '')) {
+            throw usageError(`${key} must be a non-empty string.`);
+        }
     }
     if (!settings.statusFile || typeof settings.statusFile !== 'string') {
         throw usageError(
@@ -189,30 +241,63 @@ async function writeAtomically(path, text) {
 
 async function acquireLock(lockPath, staleMinutes) {
     await mkdir(dirname(lockPath), { recursive: true });
+    // Ownership token: the lock is only ever deleted by the run that
+    // wrote this exact token (compare-before-delete), so a run whose
+    // lock was replaced as stale cannot delete its successor's lock.
+    const token = randomBytes(16).toString('hex');
     const attempt = async () => {
         const handle = await open(lockPath, 'wx', 0o600);
-        await handle.writeFile(
-            JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }) + '\n',
-        );
-        await handle.close();
+        try {
+            await handle.writeFile(
+                JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), token }) +
+                    '\n',
+            );
+            await handle.sync();
+        } finally {
+            await handle.close();
+        }
     };
     try {
         await attempt();
-        return { acquired: true, replacedStaleLock: false };
+        return { acquired: true, replacedStaleLock: false, token };
     } catch (error) {
         if (error?.code !== 'EEXIST') throw error;
     }
     const details = await stat(lockPath).catch(() => null);
+    const observed = await readFile(lockPath, 'utf8').catch(() => null);
     const ageMinutes = details ? (Date.now() - details.mtimeMs) / 60000 : Infinity;
-    if (ageMinutes <= staleMinutes) return { acquired: false, replacedStaleLock: false };
+    if (ageMinutes <= staleMinutes) return { acquired: false, replacedStaleLock: false, token };
+    // Compare-before-delete: only remove the exact lock observed as
+    // stale. If its content changed since, another run owns it now.
+    const current = await readFile(lockPath, 'utf8').catch(() => null);
+    if (current !== observed) return { acquired: false, replacedStaleLock: false, token };
     await rm(lockPath, { force: true });
     try {
         await attempt();
-        return { acquired: true, replacedStaleLock: true };
+        return { acquired: true, replacedStaleLock: true, token };
     } catch (error) {
-        if (error?.code === 'EEXIST') return { acquired: false, replacedStaleLock: false };
+        if (error?.code === 'EEXIST') return { acquired: false, replacedStaleLock: false, token };
         throw error;
     }
+}
+
+async function releaseLock(lockPath, token) {
+    // Delete only our own lock: if the file now carries a different
+    // token (this run overran the stale threshold and was replaced),
+    // it belongs to the successor run and must be left alone.
+    const current = await readFile(lockPath, 'utf8').catch(() => null);
+    if (current === null) return;
+    let owner;
+    try {
+        owner = JSON.parse(current)?.token ?? null;
+    } catch {
+        owner = null;
+    }
+    if (owner !== token) return;
+    // Re-check immediately before deleting to narrow the race.
+    const again = await readFile(lockPath, 'utf8').catch(() => null);
+    if (again !== current) return;
+    await rm(lockPath, { force: true }).catch(() => {});
 }
 
 function runVerify(settings) {
@@ -306,13 +391,34 @@ async function checkStatus(settings, maxStatusAgeHours) {
         );
         return 1;
     }
-    if (status.format !== STATUS_FORMAT || status.version !== STATUS_VERSION) {
+    if (
+        !status ||
+        typeof status !== 'object' ||
+        Array.isArray(status) ||
+        status.format !== STATUS_FORMAT ||
+        status.version !== STATUS_VERSION
+    ) {
         process.stdout.write('FAIL status: unrecognised verification status format.\n');
         return 1;
     }
-    const finishedMs = Date.parse(status.finishedAt);
-    const ageHours = Number.isNaN(finishedMs) ? Infinity : (Date.now() - finishedMs) / 3600000;
-    if (!status.ok) {
+    const finishedMs =
+        typeof status.finishedAt === 'string' ? Date.parse(status.finishedAt) : Number.NaN;
+    if (Number.isNaN(finishedMs)) {
+        process.stdout.write('FAIL status: verification status has no valid finishedAt.\n');
+        return 1;
+    }
+    // A future finishedAt would read as a negative age and pass the
+    // freshness check forever; it means a wrong clock or a forged /
+    // corrupted status, and fails closed.
+    if (finishedMs > Date.now()) {
+        process.stdout.write(
+            `FAIL status: last verification finishedAt ${status.finishedAt} is in the future; ` +
+                'the clock or status file cannot be trusted.\n',
+        );
+        return 1;
+    }
+    const ageHours = (Date.now() - finishedMs) / 3600000;
+    if (status.ok !== true) {
         process.stdout.write(
             `FAIL status: last verification FAILED at ${status.finishedAt}. See ${settings.statusFile}.\n`,
         );
@@ -419,7 +525,9 @@ async function main(argv) {
             stale,
             replacedStaleLock: lock.replacedStaleLock,
             problems,
-            report,
+            // Deliberately no embedded verification report: the
+            // status file is counts/timestamps/problem summaries
+            // only (see header). Re-run verify-backups for detail.
         };
         await writeAtomically(settings.statusFile, JSON.stringify(status, null, 2) + '\n');
         process.stdout.write(
@@ -430,7 +538,7 @@ async function main(argv) {
         );
         return ok ? 0 : 1;
     } finally {
-        await rm(lockPath, { force: true }).catch(() => {});
+        await releaseLock(lockPath, lock.token);
     }
 }
 

@@ -122,6 +122,58 @@ describe('portfolio explanation', () => {
         expect(citations).toEqual(['equity-share']);
     });
 
+    it('binds every number to a citation in the same sentence', () => {
+        // Citation in a neighbouring sentence does not cover the number.
+        expect(() =>
+            validateExplanationCommentary(
+                'Net worth is 85000. That is the recorded figure [fact:net-worth].',
+                input,
+            ),
+        ).toThrow(/without a citation in the same sentence/);
+        // A number belonging to another fact does not pass by citing the wrong fact.
+        expect(() =>
+            validateExplanationCommentary(
+                'Equity share is 85000 percent [fact:equity-share].',
+                input,
+            ),
+        ).toThrow(/not in the supplied facts or assumptions cited in its sentence/);
+        // Same-sentence citation of the owning fact passes.
+        expect(
+            validateExplanationCommentary(
+                'Net worth is 85000 [fact:net-worth]. Equity is 62.5 percent [fact:equity-share].',
+                input,
+            ),
+        ).toEqual(['net-worth', 'equity-share']);
+    });
+
+    it('rejects spelled-out numbers and guarantee language', () => {
+        expect(() =>
+            validateExplanationCommentary(
+                'Returns of ten percent are expected [fact:net-worth].',
+                input,
+            ),
+        ).toThrow(/spells out a number \("ten"\)/);
+        expect(() =>
+            validateExplanationCommentary(
+                'The portfolio will double from 85000 [fact:net-worth].',
+                input,
+            ),
+        ).toThrow(/spells out a number \("double"\)/);
+        expect(() =>
+            validateExplanationCommentary(
+                'Growth from 85000 [fact:net-worth] is guaranteed.',
+                input,
+            ),
+        ).toThrow(/described an outcome as guaranteed|describes an outcome as guaranteed/);
+        // The honest negation stays allowed.
+        expect(
+            validateExplanationCommentary(
+                'Net worth is 85000 [fact:net-worth] and future returns are not guaranteed.',
+                input,
+            ),
+        ).toEqual(['net-worth']);
+    });
+
     it('refuses empty facts and unavailable facts carrying numbers', async () => {
         await expect(
             explainPortfolio(createStubResearchProvider(), { ...input, facts: [] }),

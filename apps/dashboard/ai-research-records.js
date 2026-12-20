@@ -55,6 +55,62 @@ function extractNumbers(text) {
     return matches.map((m) => Number(m.replace(/,/g, ''))).filter(Number.isFinite);
 }
 
+// Mirror of the canonical fabrication guard in
+// packages/research/src/portfolio-explanation.ts: spelled-out numbers and
+// affirmative guarantee language are refused, and every digit number must
+// be bound to a citation in the same sentence whose cited facts (or the
+// labelled assumptions) contain that number.
+const NUMBER_WORDS = new Set([
+    'zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight',
+    'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen',
+    'sixteen', 'seventeen', 'eighteen', 'nineteen', 'twenty', 'thirty',
+    'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety', 'hundred',
+    'thousand', 'lakh', 'lakhs', 'crore', 'crores', 'million', 'billion',
+    'trillion', 'dozen', 'double', 'triple', 'quadruple', 'twice', 'half',
+    'halves',
+]);
+
+function validateCommentaryNumbers(commentary, factsById, assumptionNumbers, asOfYear) {
+    const words = commentary.replace(/\[fact:[^\]]+\]/g, ' ').toLowerCase().match(/[a-z]+/g) ?? [];
+    for (const word of words) {
+        if (NUMBER_WORDS.has(word)) {
+            throw new RangeError(
+                `Commentary spells out a number ("${word}"); numbers must be written as digits and cited in the same sentence, refusing possibly fabricated commentary.`
+            );
+        }
+    }
+    const guarantee = /\b(guarantee[ds]?|guaranteeing|risk[- ]free|assured returns?)\b/i.exec(commentary);
+    if (guarantee) {
+        const preceding = commentary.slice(0, guarantee.index).trim().split(/\s+/).slice(-3);
+        if (!preceding.some((word) => /^(not|no|never|without|isn't|aren't)$/i.test(word))) {
+            throw new RangeError(
+                'Commentary describes an outcome as guaranteed; no supplied fact supports a guarantee, refusing possibly fabricated commentary.'
+            );
+        }
+    }
+    const sentences = commentary.split(/(?<=[.!?;])\s+|\n+/).filter((s) => s.trim().length > 0);
+    for (const sentence of sentences) {
+        const numbers = extractNumbers(sentence);
+        if (numbers.length === 0) continue;
+        const sentenceCitations = [...sentence.matchAll(/\[fact:([^\]]+)\]/g)].map((m) => m[1]);
+        if (sentenceCitations.length === 0) {
+            throw new RangeError(
+                `Commentary mentions number ${numbers[0]} without a citation in the same sentence; refusing possibly fabricated commentary.`
+            );
+        }
+        const allowed = [
+            ...sentenceCitations.flatMap((id) => factsById.get(id) ?? []),
+            ...assumptionNumbers,
+            asOfYear,
+        ];
+        for (const n of numbers) {
+            if (!allowed.some((candidate) => Math.abs(candidate - n) < 0.005 || candidate === n)) {
+                throw new RangeError(`Commentary mentions number ${n} which is not in the supplied facts or assumptions cited in its sentence; refusing possibly fabricated commentary.`);
+            }
+        }
+    }
+}
+
 function parseExplanation(value, index) {
     const label = `AI research explanation ${index}`;
     if (!isRecord(value)) throw new RangeError(`${label} must be an object.`);
@@ -76,7 +132,8 @@ function parseExplanation(value, index) {
         throw new RangeError(`${label} requires at least one fact and array assumptions/missingInformation/citations.`);
     }
     const factIds = new Set();
-    const allowed = new Set([new Date(asOf).getUTCFullYear()]);
+    const factNumbersById = new Map();
+    const assumptionNumbers = [];
     for (const fact of value.facts) {
         if (!isRecord(fact)) throw new RangeError(`${label} fact must be an object.`);
         rejectUnknownKeys(fact, ['id', 'label', 'displayValue', 'numericValues', 'sourceName', 'asOf', 'freshness'], `${label} fact`);
@@ -95,7 +152,7 @@ function parseExplanation(value, index) {
         if (fact.freshness === 'unavailable' && fact.numericValues.length > 0) {
             throw new RangeError(`Fact ${fact.id} is unavailable and must not carry numeric values.`);
         }
-        for (const n of fact.numericValues) allowed.add(n);
+        factNumbersById.set(fact.id, fact.numericValues);
     }
     const assumptionIds = new Set();
     for (const assumption of value.assumptions) {
@@ -106,7 +163,7 @@ function parseExplanation(value, index) {
         requireText(assumption.sourceName, 'assumption.sourceName');
         if (assumptionIds.has(assumption.id)) throw new RangeError(`Duplicate assumption id: ${assumption.id}.`);
         assumptionIds.add(assumption.id);
-        for (const n of extractNumbers(assumption.text)) allowed.add(n);
+        assumptionNumbers.push(...extractNumbers(assumption.text));
     }
     for (const item of value.missingInformation) requireText(item, `${label} missingInformation`);
     const commentary = requireText(value.commentary, `${label} commentary`);
@@ -117,11 +174,9 @@ function parseExplanation(value, index) {
     for (const citation of citations) {
         if (!factIds.has(citation)) throw new RangeError(`Commentary cites unknown fact: ${citation}.`);
     }
-    for (const n of extractNumbers(commentary)) {
-        if (![...allowed].some((candidate) => Math.abs(candidate - n) < 0.005 || candidate === n)) {
-            throw new RangeError(`Commentary mentions number ${n} which is not in the supplied facts or assumptions; refusing possibly fabricated commentary.`);
-        }
-    }
+    validateCommentaryNumbers(
+        commentary, factNumbersById, assumptionNumbers, new Date(asOf).getUTCFullYear()
+    );
     if (value.citations.length !== citations.length
         || value.citations.some((citation, i) => citation !== citations[i])) {
         throw new RangeError(`${label} citations do not match its commentary.`);

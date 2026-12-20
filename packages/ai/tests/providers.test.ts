@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
 import {
     createAiProvider,
@@ -12,6 +12,23 @@ import {
 import { AiError } from '../src/contracts.js';
 
 const signal = new AbortController().signal;
+
+// Hosted providers may only read their own default key env var
+// (audit slice A), so tests use those names and restore any real
+// values afterwards.
+const ORIGINAL_KEY_ENV = {
+    GEMINI_API_KEY: process.env['GEMINI_API_KEY'],
+    ANTHROPIC_API_KEY: process.env['ANTHROPIC_API_KEY'],
+};
+afterEach(() => {
+    for (const [name, value] of Object.entries(ORIGINAL_KEY_ENV)) {
+        if (value === undefined) {
+            Reflect.deleteProperty(process.env, name);
+        } else {
+            process.env[name] = value;
+        }
+    }
+});
 
 describe('local provider', () => {
     it('answers deterministically with a labelled stub and no tokens', async () => {
@@ -190,7 +207,7 @@ describe('ollama provider', () => {
 
 describe('gemini provider (disabled by default, owner-approval gate)', () => {
     const model = 'gemini-3.1-flash-lite';
-    const envName = 'PFO_TEST_GEMINI_KEY';
+    const envName = 'GEMINI_API_KEY';
 
     function countingFetch(handler: (url: string, init?: RequestInit) => Response): {
         calls: Array<{ url: string; init?: RequestInit }>;
@@ -364,12 +381,12 @@ describe('claude provider gates (ruling 11 revised)', () => {
             fetchImpl,
         });
         await expect(noLimit.complete({ prompt: 'hi' }, signal)).rejects.toThrow('spend limit');
-        delete process.env['PFO_TEST_ANTHROPIC_KEY'];
+        delete process.env['ANTHROPIC_API_KEY'];
         const noKey = createClaudeAiProvider({
             model: 'm',
             ownerApprovedActivation: true,
             monthlySpendLimitUsd: 5,
-            keyEnvVar: 'PFO_TEST_ANTHROPIC_KEY',
+            keyEnvVar: 'ANTHROPIC_API_KEY',
             fetchImpl,
         });
         await expect(noKey.complete({ prompt: 'hi' }, signal)).rejects.toMatchObject({
@@ -386,7 +403,7 @@ describe('claude provider gates (ruling 11 revised)', () => {
         );
     });
     it('stubbed approved call posts Messages shape, key in header only', async () => {
-        process.env['PFO_TEST_ANTHROPIC_KEY'] = 'test-key-not-real';
+        process.env['ANTHROPIC_API_KEY'] = 'test-key-not-real';
         let seenUrl = '';
         let seenInit: RequestInit | undefined;
         const fetchImpl = ((url: unknown, init?: unknown) => {
@@ -407,7 +424,7 @@ describe('claude provider gates (ruling 11 revised)', () => {
             model: 'claude-sonnet-5-5',
             ownerApprovedActivation: true,
             monthlySpendLimitUsd: 5,
-            keyEnvVar: 'PFO_TEST_ANTHROPIC_KEY',
+            keyEnvVar: 'ANTHROPIC_API_KEY',
             fetchImpl,
         });
         const res = await provider.complete(
@@ -424,6 +441,6 @@ describe('claude provider gates (ruling 11 revised)', () => {
         expect(body['model']).toBe('claude-sonnet-5-5');
         expect(body['max_tokens']).toBe(256);
         expect(JSON.stringify(body)).not.toContain('test-key-not-real');
-        delete process.env['PFO_TEST_ANTHROPIC_KEY'];
+        delete process.env['ANTHROPIC_API_KEY'];
     });
 });

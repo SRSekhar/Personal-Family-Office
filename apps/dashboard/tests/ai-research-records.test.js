@@ -101,6 +101,30 @@ describe('AI research records mirror (gap wave T)', () => {
         })).toThrow(/forbidden execution field/);
     });
 
+    it('binds numbers to same-sentence citations and rejects spelled-out numbers', () => {
+        const withCommentary = (commentary) => ({
+            version: 1,
+            explanations: [{ ...explanation, commentary }],
+            recommendations: [],
+        });
+        expect(() => parseAiResearchRecords(
+            withCommentary('Net worth is 1000000. Recorded figure [fact:net-worth].')
+        )).toThrow(/without a citation in the same sentence/);
+        expect(() => parseAiResearchRecords(
+            withCommentary('Returns of ten percent are expected [fact:net-worth].')
+        )).toThrow(/spells out a number/);
+        expect(() => parseAiResearchRecords(
+            withCommentary('Growth from 1000000 [fact:net-worth] is guaranteed.')
+        )).toThrow(/guaranteed/);
+        expect(parseAiResearchRecords(
+            withCommentary('Net worth is 1000000 [fact:net-worth] and returns are not guaranteed.')
+        ).explanations).toHaveLength(1);
+        // Canonical parser agrees on the tightened guard.
+        expect(() => parseCanonical(
+            withCommentary('Returns of ten percent are expected [fact:net-worth].')
+        )).toThrow(/spells out a number/);
+    });
+
     it('appends through storage and preserves absence in backups', () => {
         const storage = memoryStorage();
         expect(readAiResearchRecords(storage)).toEqual(emptyAiResearchRecords());

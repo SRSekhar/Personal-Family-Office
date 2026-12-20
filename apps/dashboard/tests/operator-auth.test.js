@@ -51,3 +51,22 @@ describe('operator authentication status wiring', () => {
         expect(html).not.toContain('By default it has no login or session system');
     });
 });
+
+describe('server restore auth refusal (audit fix B)', () => {
+    it('aborts on 401/403 instead of falling back to a browser-only restore', async () => {
+        const app = await readDashboardFile('app.js');
+        const start = app.indexOf('async function attemptServerRestore');
+        expect(start).toBeGreaterThan(-1);
+        const body = app.slice(start, app.indexOf('\n}\n', start));
+        // Network failure is the only unreachable fallback...
+        expect(body).toContain("return { state: 'unavailable' }");
+        // ...while an auth refusal throws before that fallback, so
+        // the caller aborts with nothing imported.
+        const authCheck = body.indexOf('statusResponse.status === 401 || statusResponse.status === 403');
+        const fallback = body.indexOf('if (!statusResponse.ok) return { state:');
+        expect(authCheck).toBeGreaterThan(-1);
+        expect(fallback).toBeGreaterThan(authCheck);
+        expect(body.slice(authCheck, fallback)).toContain('throw new Error');
+        expect(body.slice(authCheck, fallback)).toContain('Nothing was imported');
+    });
+});

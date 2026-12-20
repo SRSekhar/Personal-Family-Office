@@ -9,8 +9,10 @@ import type { AiErrorCode, AiRequestLogEntry, AiRequestOutcome } from './contrac
  *
  * - SHA-256 digests of the prompt and response, so an entry can
  *   prove what was sent without revealing it;
- * - a redacted excerpt (first 500 characters) with credential-like
- *   material replaced and the redacted field names listed;
+ * - the names of any credential-like patterns detected (the
+ *   matched text itself is never stored; `promptExcerpt` is always
+ *   empty — audit slice A — because even a redacted excerpt can
+ *   carry household financial detail);
  * - token counts, latency, provider/model identity and outcome.
  *
  * Redaction covers credential-shaped content: `key=`, `token=`,
@@ -84,9 +86,7 @@ export function createAiRequestLogger(maxEntries = 1000): AiRequestLogger {
             return dropped;
         },
         append(entry): AiRequestLogEntry {
-            const { text: excerpt, redactedFields } = redactSensitiveText(
-                entry.prompt.slice(0, 500),
-            );
+            const { redactedFields } = redactSensitiveText(entry.prompt);
             const logged: AiRequestLogEntry = {
                 id: randomUUID(),
                 at: entry.at,
@@ -97,7 +97,7 @@ export function createAiRequestLogger(maxEntries = 1000): AiRequestLogger {
                 ...(entry.responseText !== undefined
                     ? { responseDigest: sha256Hex(entry.responseText) }
                     : {}),
-                promptExcerpt: excerpt,
+                promptExcerpt: '',
                 redactedFields,
                 ...(entry.promptTokens !== undefined ? { promptTokens: entry.promptTokens } : {}),
                 ...(entry.completionTokens !== undefined

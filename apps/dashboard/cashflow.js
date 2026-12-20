@@ -1,5 +1,5 @@
 import {
-    calculateCashFlowSavingsRate, findPotentialDuplicateCashFlowEntry, cashFlowAnnualSummaryToCsv, cashFlowCategorySummaryToCsv, cashFlowFilteredSummaryToCsv, cashFlowMonthlySummaryToCsv, cashFlowToCsv, filterCashFlowEntries,
+    calculateCashFlowSavingsRate, cashFlowCsvCell, findPotentialDuplicateCashFlowEntry, cashFlowAnnualSummaryToCsv, cashFlowCategorySummaryToCsv, cashFlowFilteredSummaryToCsv, cashFlowMonthlySummaryToCsv, cashFlowToCsv, filterCashFlowEntries,
     sortCashFlowEntries, summarizeCashFlow, summarizeCashFlowByCategory, validateCashFlowBudgets,
     summarizeCashFlowByMonth, summarizeCashFlowByYear, validateCashFlowEntries
 } from './cashflow-ledger.js';
@@ -1452,7 +1452,7 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
             message('Annual comparison contains a numeric difference outside the supported range; export is unavailable.', true);
             return;
         }
-        const csv = csvRows.map((row) => row.map((value) => '"' + String(value ?? '').replaceAll('"', '""') + '"').join(',')).join('\r\n') + '\r\n';
+        const csv = csvRows.map((row) => row.map(cashFlowCsvCell).join(',')).join('\r\n') + '\r\n';
         download('pfo-cash-flow-annual-comparison.csv', csv, 'text/csv;charset=utf-8');
         message('Annual cash-flow comparison exported to this device.');
     });
@@ -1487,10 +1487,7 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
             message('Monthly comparison contains a numeric difference outside the supported range; export is unavailable.', true);
             return;
         }
-        const csv = csvRows.map((row) => row.map((value) => {
-            const cell = String(value);
-            return '"' + (typeof value !== 'number' && /^[=+@-]/.test(cell.trimStart()) ? "'" + cell : cell).replaceAll('"', '""') + '"';
-        }).join(',')).join('\\r\\n') + '\\r\\n';
+        const csv = csvRows.map((row) => row.map(cashFlowCsvCell).join(',')).join('\r\n') + '\r\n';
         download('pfo-cash-flow-monthly-comparison-' + currentMonth + '-vs-' + baseMonth + '.csv', csv, 'text/csv;charset=utf-8');
         message('Monthly cash-flow comparison exported to this device.');
     });
@@ -1546,10 +1543,7 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
             message('Monthly category comparison contains a numeric difference outside the supported range; export is unavailable.', true);
             return;
         }
-        const csv = csvRows.map((row) => row.map((value) => {
-            const cell = String(value ?? '');
-            return '"' + (typeof value !== 'number' && /^[=+@-]/.test(cell.trimStart()) ? "'" + cell : cell).replaceAll('"', '""') + '"';
-        }).join(',')).join('\\r\\n') + '\\r\\n';
+        const csv = csvRows.map((row) => row.map(cashFlowCsvCell).join(',')).join('\r\n') + '\r\n';
         download('pfo-cash-flow-monthly-category-comparison-' + currentMonth + '-vs-' + baseMonth + '.csv', csv, 'text/csv;charset=utf-8');
         message('Monthly category comparison exported to this device.');
     });

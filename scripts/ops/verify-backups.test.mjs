@@ -258,6 +258,65 @@ describe('verify-backups CLI', () => {
         expect(tampered.stdout).toContain('digest does not match');
     }, 30000);
 
+    it('requires digest and byteLength on every entry and contains listed paths', async () => {
+        const sqlite = await makeSqliteBackup();
+        const managed = await makeManagedBackup();
+        const args = [
+            '--database-path',
+            sqlite.databasePath,
+            '--managed-backups-dir',
+            managed.managedDir,
+            '--json',
+        ];
+        const manifestPath = join(managed.managedDir, managed.id, 'manifest.json');
+        const original = await readFile(manifestPath, 'utf8');
+        const tamper = async (mutate) => {
+            const manifest = JSON.parse(original);
+            mutate(manifest);
+            await writeFile(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+            const result = await runCli(args);
+            expect(result.code).toBe(1);
+            const report = JSON.parse(result.stdout);
+            expect(report.managed[0].ok).toBe(false);
+            return report.managed[0].problems.join(' ');
+        };
+        // Catalog without a byte length verifies nothing: fail.
+        expect(await tamper((m) => { delete m.catalogByteLength; })).toMatch(/Catalog.*byteLength/);
+        expect(await tamper((m) => { delete m.catalogSha256; })).toMatch(/Catalog.*digest/);
+        // Artifact without a digest: fail, not pass by omission.
+        expect(await tamper((m) => { delete m.artifacts[0].digest; })).toMatch(/Artifact.*digest/);
+        expect(await tamper((m) => { m.artifacts[0].byteLength = 'many'; })).toMatch(/Artifact.*byteLength/);
+        // A listed path escaping the bundle is refused unread.
+        expect(
+            await tamper((m) => { m.artifacts[0].relativePath = '../../manifest.json'; }),
+        ).toMatch(/escapes the backup directory/);
+        expect(
+            await tamper((m) => { m.catalogFile = '../catalog.sqlite'; }),
+        ).toMatch(/catalogFile is not catalog\.sqlite/);
+        // Restored manifest verifies again.
+        await writeFile(manifestPath, original, 'utf8');
+        expect((await runCli(args)).code).toBe(0);
+    }, 60000);
+
+    it('reports a throwing drill inside the JSON report instead of crashing', async () => {
+        const { databasePath, backup } = await makeSqliteBackup();
+        const bytes = await readFile(backup.path);
+        await writeFile(backup.path, bytes.subarray(0, Math.floor(bytes.byteLength / 2)));
+        const result = await runCli([
+            '--database-path',
+            databasePath,
+            '--drill',
+            'latest',
+            '--json',
+        ]);
+        expect(result.code).toBe(1);
+        const report = JSON.parse(result.stdout);
+        expect(report.ok).toBe(false);
+        expect(report.drills).toHaveLength(1);
+        expect(report.drills[0].ok).toBe(false);
+        expect(report.drills[0].problems.length).toBeGreaterThan(0);
+    }, 30000);
+
     it('emits machine-readable JSON and rejects unknown arguments', async () => {
         const { databasePath } = await makeSqliteBackup();
         const result = await runCli(['--database-path', databasePath, '--json']);

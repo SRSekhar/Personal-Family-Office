@@ -25,8 +25,8 @@
  * - Cost and usage tracking in an append-only ledger with
  *   recomputed totals and a content digest; serialization and
  *   parsing validate the digest before anything is trusted.
- * - Request logging that records digests and redacted excerpts,
- *   never raw credentials, tokens or account identifiers.
+ * - Request logging that records digests only — never a raw or
+ *   redacted prompt excerpt, credential, token or identifier.
  * - Timeouts and retries for transient failures only, with an
  *   explicit retry policy; aborts are always honoured.
  * - Provider health checks (`checkHealth()`), user-controlled AI
@@ -108,6 +108,13 @@ export interface AiCompletionResponse {
 export interface AiProvider {
     readonly kind: AiProviderKind;
     readonly modelId: string;
+    /**
+     * Owner-approved monthly spend ceiling (USD) for hosted
+     * providers, when configured. The client enforces it pre-call
+     * against recorded usage; absent means no hosted call may pass
+     * the client's spend check.
+     */
+    readonly monthlySpendLimitUsd?: number;
     describe(): string;
     complete(request: AiCompletionRequest, signal: AbortSignal): Promise<AiCompletionResponse>;
     checkHealth(signal?: AbortSignal): Promise<AiHealthStatus>;
@@ -121,7 +128,8 @@ export type AiErrorCode =
     | 'provider-error'
     | 'rate-limited'
     | 'unauthorized'
-    | 'prompt-rejected';
+    | 'prompt-rejected'
+    | 'spend-limit-exceeded';
 
 export class AiError extends Error {
     public readonly code: AiErrorCode;
@@ -187,6 +195,11 @@ export interface AiRequestLogEntry {
     readonly purpose: string;
     readonly promptDigest: string;
     readonly responseDigest?: string;
+    /**
+     * Always empty (audit slice A): log entries carry digests only,
+     * never a raw or redacted prompt excerpt. Retained in the shape
+     * so older persisted entries remain readable.
+     */
     readonly promptExcerpt: string;
     readonly redactedFields: readonly string[];
     readonly promptTokens?: number;
@@ -219,7 +232,20 @@ export interface AiClientConfig {
     /** Ordered provider chain; the first provider that answers wins. */
     readonly providers: readonly AiProvider[];
     readonly enablement: AiEnablementConfig;
+    /**
+     * Overall deadline for one completion, across every attempt and
+     * fallback. Each attempt's AbortSignal is linked to the caller
+     * signal and this deadline, so a timed-out paid attempt is
+     * cancelled rather than left running beside its retry.
+     */
     readonly timeoutMs?: number;
+    /**
+     * Fallback monthly spend ceiling (USD) for hosted providers
+     * that do not expose their own `monthlySpendLimitUsd`. The
+     * client refuses a hosted call when no finite positive limit
+     * or no USD pricing is known.
+     */
+    readonly monthlySpendLimitUsd?: number;
     readonly retry?: AiRetryPolicy;
 }
 

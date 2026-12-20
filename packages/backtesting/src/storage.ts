@@ -220,6 +220,166 @@ const DIGEST_PATTERN = /^[a-f0-9]{64}$/u;
 const SCHEMA_VERSION = 1;
 
 /**
+ * The exact catalog schema. Restore verifies a backup catalog against a
+ * fingerprint of this DDL (every table, index, trigger and view, with its
+ * definition), so a bundle carrying extra or altered schema objects —
+ * a rogue trigger or view riding along with otherwise valid data — is
+ * refused rather than restored into a live store.
+ */
+const CATALOG_SCHEMA_DDL = `
+            CREATE TABLE IF NOT EXISTS backtest_storage_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            ) STRICT;
+            CREATE TABLE IF NOT EXISTS dataset_artifacts (
+                raw_digest TEXT PRIMARY KEY CHECK(length(raw_digest) = 64),
+                byte_length INTEGER NOT NULL CHECK(byte_length >= 0),
+                relative_path TEXT NOT NULL UNIQUE,
+                created_at TEXT NOT NULL
+            ) STRICT;
+            CREATE TABLE IF NOT EXISTS dataset_versions (
+                dataset_id TEXT NOT NULL,
+                version INTEGER NOT NULL CHECK(version > 0),
+                metadata_json TEXT NOT NULL,
+                raw_digest TEXT NOT NULL REFERENCES dataset_artifacts(raw_digest),
+                normalized_digest TEXT NOT NULL CHECK(length(normalized_digest) = 64),
+                byte_length INTEGER NOT NULL CHECK(byte_length >= 0),
+                observation_count INTEGER NOT NULL CHECK(observation_count > 0),
+                imported_at TEXT NOT NULL,
+                PRIMARY KEY(dataset_id, version)
+            ) STRICT;
+            CREATE TABLE IF NOT EXISTS dataset_bars (
+                dataset_id TEXT NOT NULL,
+                dataset_version INTEGER NOT NULL,
+                instrument_id TEXT NOT NULL,
+                provider_instrument_id TEXT,
+                interval TEXT NOT NULL CHECK(interval = '1d'),
+                start_at TEXT NOT NULL,
+                end_at TEXT NOT NULL,
+                open_price REAL NOT NULL,
+                high_price REAL NOT NULL,
+                low_price REAL NOT NULL,
+                close_price REAL NOT NULL,
+                currency TEXT NOT NULL,
+                volume REAL,
+                adjustment_basis TEXT NOT NULL,
+                market_time_zone TEXT NOT NULL,
+                available_at TEXT,
+                recorded_at TEXT NOT NULL,
+                PRIMARY KEY(dataset_id, dataset_version, instrument_id, end_at),
+                FOREIGN KEY(dataset_id, dataset_version)
+                    REFERENCES dataset_versions(dataset_id, version) ON DELETE RESTRICT
+            ) STRICT;
+            CREATE INDEX IF NOT EXISTS idx_backtest_bars_instrument_end
+                ON dataset_bars(instrument_id, end_at);
+
+            -- Dataset records are append-only even when callers bypass the TypeScript API.
+            CREATE TRIGGER IF NOT EXISTS trg_dataset_artifacts_no_update
+                BEFORE UPDATE ON dataset_artifacts
+                BEGIN SELECT RAISE(ABORT, 'dataset artifacts are immutable'); END;
+            CREATE TRIGGER IF NOT EXISTS trg_dataset_artifacts_no_delete
+                BEFORE DELETE ON dataset_artifacts
+                BEGIN SELECT RAISE(ABORT, 'dataset artifacts are immutable'); END;
+            CREATE TRIGGER IF NOT EXISTS trg_dataset_versions_no_update
+                BEFORE UPDATE ON dataset_versions
+                BEGIN SELECT RAISE(ABORT, 'dataset versions are immutable'); END;
+            CREATE TRIGGER IF NOT EXISTS trg_dataset_versions_no_delete
+                BEFORE DELETE ON dataset_versions
+                BEGIN SELECT RAISE(ABORT, 'dataset versions are immutable'); END;
+            CREATE TRIGGER IF NOT EXISTS trg_dataset_bars_no_update
+                BEFORE UPDATE ON dataset_bars
+                BEGIN SELECT RAISE(ABORT, 'dataset observations are immutable'); END;
+            CREATE TRIGGER IF NOT EXISTS trg_dataset_bars_no_delete
+                BEFORE DELETE ON dataset_bars
+                BEGIN SELECT RAISE(ABORT, 'dataset observations are immutable'); END;
+        `;
+
+interface SchemaObjectRow {
+    readonly type: string;
+    readonly name: string;
+    readonly tbl_name: string;
+    readonly sql: string | null;
+}
+
+function schemaFingerprint(database: DatabaseSync): string {
+    const rows = database.prepare(
+        'SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name'
+    ).all() as unknown as SchemaObjectRow[];
+    const userVersion = database.prepare('PRAGMA user_version').get() as { user_version: number };
+    const applicationId = database.prepare('PRAGMA application_id').get() as { application_id: number };
+    return JSON.stringify({
+        userVersion: userVersion.user_version,
+        applicationId: applicationId.application_id,
+        objects: rows.map((row) => ({
+            type: row.type,
+            name: row.name,
+            table: row.tbl_name,
+            // Whitespace-insensitive: formatting drift in how the DDL was
+            // written is not a schema change; any object or definition
+            // difference is.
+            sql: row.sql === null ? null : row.sql.replace(/\s+/g, ' ').trim()
+        }))
+    });
+}
+
+let expectedSchemaFingerprint: string | null = null;
+
+function assertExactCatalogSchema(database: DatabaseSync, label: string): void {
+    if (expectedSchemaFingerprint === null) {
+        const reference = new DatabaseSync(':memory:');
+        try {
+            reference.exec(CATALOG_SCHEMA_DDL);
+            expectedSchemaFingerprint = schemaFingerprint(reference);
+        } finally {
+            reference.close();
+        }
+    }
+    if (schemaFingerprint(database) !== expectedSchemaFingerprint) {
+        throw new Error(
+            `${label} schema does not exactly match the expected catalog schema; `
+            + 'extra, missing or altered tables, indexes, triggers or views are refused.'
+        );
+    }
+}
+
+/**
+ * Publish a staged file without ever clobbering an existing destination:
+ * a hard link fails with EEXIST instead of replacing, closing the
+ * check-then-rename race. Cross-device staged files fall back to an
+ * exclusive copy, which is likewise no-clobber.
+ */
+async function publishFileNoClobber(stagedPath: string, destination: string): Promise<void> {
+    try {
+        await link(stagedPath, destination);
+    } catch (error) {
+        const code = error instanceof Error && 'code' in error ? error.code : null;
+        if (code !== 'EXDEV' && code !== 'EPERM' && code !== 'ENOTSUP') { throw error; }
+        await copyFile(stagedPath, destination, constants.COPYFILE_EXCL);
+    }
+    await unlink(stagedPath);
+}
+
+/**
+ * Publish a staged directory without clobbering: the destination is
+ * created exclusively first (rename onto an existing empty directory
+ * would silently replace it), then the staged entries move into it.
+ * `onCreated` runs as soon as the destination exists so the caller can
+ * roll it back if a later step fails.
+ */
+async function publishDirectoryNoClobber(
+    stagedDirectory: string,
+    destination: string,
+    onCreated: () => void
+): Promise<void> {
+    await mkdir(destination, { recursive: false, mode: 0o700 });
+    onCreated();
+    for (const entry of await readdir(stagedDirectory)) {
+        await rename(join(stagedDirectory, entry), join(destination, entry));
+    }
+    await rm(stagedDirectory, { recursive: true, force: true });
+}
+
+/**
  * Backup bundle (`PFO-BACKTEST-BACKUP`) format versions. Version 1 bundles
  * carry no findings log. Version 2 adds the `findingsLog` manifest entry
  * (null when no log was stored). Version 3 adds the
@@ -835,6 +995,7 @@ export class BacktestDatasetStore {
             catalogSchemaVersion: number;
             catalogFile: string;
             catalogSha256: string;
+            catalogByteLength?: unknown;
             datasetVersions: Array<{
                 dataset_id: string; version: number; raw_digest: string; normalized_digest: string;
                 byte_length: number; observation_count: number; imported_at: string;
@@ -888,12 +1049,22 @@ export class BacktestDatasetStore {
         if (!catalogDetails.isFile() || catalogDetails.size > BACKTEST_STORAGE_LIMITS.maxBackupCatalogBytes) {
             throw new RangeError('Backtest backup catalog exceeds the supported size limit.');
         }
-        if ((await hashFile(backupCatalogPath)).digest !== manifest.catalogSha256) {
+        const catalogHash = await hashFile(backupCatalogPath);
+        if (catalogHash.digest !== manifest.catalogSha256) {
             throw new Error('Backtest backup catalog digest verification failed.');
         }
+        // Bundles written before catalogByteLength existed omit it;
+        // when present it must be exact, like every other entry.
+        if (manifest.catalogByteLength !== undefined
+            && manifest.catalogByteLength !== catalogHash.byteLength) {
+            throw new Error('Backtest backup catalog byte length verification failed.');
+        }
 
-        const backupDatabase = new DatabaseSync(backupCatalogPath);
+        // Read-only: verifying a bundle must never mutate the source
+        // catalog (no WAL recovery writes, no journal churn).
+        const backupDatabase = new DatabaseSync(backupCatalogPath, { readOnly: true });
         try {
+            assertExactCatalogSchema(backupDatabase, 'Backtest backup catalog');
             const integrity = backupDatabase.prepare('PRAGMA integrity_check').all() as Array<{ integrity_check: string }>;
             const foreignKeyErrors = backupDatabase.prepare('PRAGMA foreign_key_check').all();
             const schema = backupDatabase.prepare(
@@ -925,7 +1096,7 @@ export class BacktestDatasetStore {
         await mkdir(dirname(paths.catalogPath), { recursive: true, mode: 0o700 });
         await mkdir(dirname(paths.artifactDirectory), { recursive: true, mode: 0o700 });
         await mkdir(stagedArtifactDirectory, { recursive: false, mode: 0o700 });
-        let artifactsPublished = false;
+        const artifactsState = { published: false };
         let catalogPublished = false;
         let stagedFindingsLogPath: string | null = null;
         let findingsLogPublished = false;
@@ -1087,8 +1258,9 @@ export class BacktestDatasetStore {
                 }
             }
 
-            const stagedDatabase = new DatabaseSync(stagedCatalogPath);
+            const stagedDatabase = new DatabaseSync(stagedCatalogPath, { readOnly: true });
             try {
+                assertExactCatalogSchema(stagedDatabase, 'Staged restored catalog');
                 const integrity = stagedDatabase.prepare('PRAGMA integrity_check').all() as Array<{ integrity_check: string }>;
                 const foreignKeyErrors = stagedDatabase.prepare('PRAGMA foreign_key_check').all();
                 if (integrity.length !== 1 || integrity[0]?.integrity_check !== 'ok' || foreignKeyErrors.length > 0) {
@@ -1102,31 +1274,32 @@ export class BacktestDatasetStore {
             // the import-outcome-report collection and the
             // account-integration documents next; the catalog becomes
             // visible only afterwards.
-            await rename(stagedArtifactDirectory, paths.artifactDirectory);
-            artifactsPublished = true;
+            await publishDirectoryNoClobber(stagedArtifactDirectory, paths.artifactDirectory, () => {
+                artifactsState.published = true;
+            });
             options.faultInjector?.('restore-artifacts-published');
             if (stagedFindingsLogPath !== null) {
-                await rename(stagedFindingsLogPath, findingsLogDestination);
+                await publishFileNoClobber(stagedFindingsLogPath, findingsLogDestination);
                 findingsLogPublished = true;
                 stagedFindingsLogPath = null;
                 secureFilePermissions(findingsLogDestination);
             }
             if (stagedImportOutcomeReportsPath !== null) {
-                await rename(stagedImportOutcomeReportsPath, importOutcomeReportsDestination);
+                await publishFileNoClobber(stagedImportOutcomeReportsPath, importOutcomeReportsDestination);
                 importOutcomeReportsPublished = true;
                 stagedImportOutcomeReportsPath = null;
                 secureFilePermissions(importOutcomeReportsDestination);
             }
             if (stagedAccountConnectionsPath !== null && accountConnectionsDestination !== null) {
                 await mkdir(dirname(accountConnectionsDestination), { recursive: true, mode: 0o700 });
-                await rename(stagedAccountConnectionsPath, accountConnectionsDestination);
+                await publishFileNoClobber(stagedAccountConnectionsPath, accountConnectionsDestination);
                 accountConnectionsPublished = true;
                 stagedAccountConnectionsPath = null;
                 secureFilePermissions(accountConnectionsDestination);
             }
             if (stagedAccountSyncHistoryPath !== null && accountSyncHistoryDestination !== null) {
                 await mkdir(dirname(accountSyncHistoryDestination), { recursive: true, mode: 0o700 });
-                await rename(stagedAccountSyncHistoryPath, accountSyncHistoryDestination);
+                await publishFileNoClobber(stagedAccountSyncHistoryPath, accountSyncHistoryDestination);
                 accountSyncHistoryPublished = true;
                 stagedAccountSyncHistoryPath = null;
                 secureFilePermissions(accountSyncHistoryDestination);
@@ -1158,7 +1331,7 @@ export class BacktestDatasetStore {
                 await unlink(stagedAccountSyncHistoryPath).catch(() => undefined);
             }
             await rm(stagedArtifactDirectory, { recursive: true, force: true }).catch(() => undefined);
-            if (artifactsPublished && !catalogPublished) {
+            if (artifactsState.published && !catalogPublished) {
                 await rm(paths.artifactDirectory, { recursive: true, force: true }).catch(() => undefined);
             }
             if (findingsLogPublished && !catalogPublished) {
@@ -1197,73 +1370,7 @@ export class BacktestDatasetStore {
     }
 
     private initializeSchema(): void {
-        this.database.exec(`
-            CREATE TABLE IF NOT EXISTS backtest_storage_meta (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL
-            ) STRICT;
-            CREATE TABLE IF NOT EXISTS dataset_artifacts (
-                raw_digest TEXT PRIMARY KEY CHECK(length(raw_digest) = 64),
-                byte_length INTEGER NOT NULL CHECK(byte_length >= 0),
-                relative_path TEXT NOT NULL UNIQUE,
-                created_at TEXT NOT NULL
-            ) STRICT;
-            CREATE TABLE IF NOT EXISTS dataset_versions (
-                dataset_id TEXT NOT NULL,
-                version INTEGER NOT NULL CHECK(version > 0),
-                metadata_json TEXT NOT NULL,
-                raw_digest TEXT NOT NULL REFERENCES dataset_artifacts(raw_digest),
-                normalized_digest TEXT NOT NULL CHECK(length(normalized_digest) = 64),
-                byte_length INTEGER NOT NULL CHECK(byte_length >= 0),
-                observation_count INTEGER NOT NULL CHECK(observation_count > 0),
-                imported_at TEXT NOT NULL,
-                PRIMARY KEY(dataset_id, version)
-            ) STRICT;
-            CREATE TABLE IF NOT EXISTS dataset_bars (
-                dataset_id TEXT NOT NULL,
-                dataset_version INTEGER NOT NULL,
-                instrument_id TEXT NOT NULL,
-                provider_instrument_id TEXT,
-                interval TEXT NOT NULL CHECK(interval = '1d'),
-                start_at TEXT NOT NULL,
-                end_at TEXT NOT NULL,
-                open_price REAL NOT NULL,
-                high_price REAL NOT NULL,
-                low_price REAL NOT NULL,
-                close_price REAL NOT NULL,
-                currency TEXT NOT NULL,
-                volume REAL,
-                adjustment_basis TEXT NOT NULL,
-                market_time_zone TEXT NOT NULL,
-                available_at TEXT,
-                recorded_at TEXT NOT NULL,
-                PRIMARY KEY(dataset_id, dataset_version, instrument_id, end_at),
-                FOREIGN KEY(dataset_id, dataset_version)
-                    REFERENCES dataset_versions(dataset_id, version) ON DELETE RESTRICT
-            ) STRICT;
-            CREATE INDEX IF NOT EXISTS idx_backtest_bars_instrument_end
-                ON dataset_bars(instrument_id, end_at);
-
-            -- Dataset records are append-only even when callers bypass the TypeScript API.
-            CREATE TRIGGER IF NOT EXISTS trg_dataset_artifacts_no_update
-                BEFORE UPDATE ON dataset_artifacts
-                BEGIN SELECT RAISE(ABORT, 'dataset artifacts are immutable'); END;
-            CREATE TRIGGER IF NOT EXISTS trg_dataset_artifacts_no_delete
-                BEFORE DELETE ON dataset_artifacts
-                BEGIN SELECT RAISE(ABORT, 'dataset artifacts are immutable'); END;
-            CREATE TRIGGER IF NOT EXISTS trg_dataset_versions_no_update
-                BEFORE UPDATE ON dataset_versions
-                BEGIN SELECT RAISE(ABORT, 'dataset versions are immutable'); END;
-            CREATE TRIGGER IF NOT EXISTS trg_dataset_versions_no_delete
-                BEFORE DELETE ON dataset_versions
-                BEGIN SELECT RAISE(ABORT, 'dataset versions are immutable'); END;
-            CREATE TRIGGER IF NOT EXISTS trg_dataset_bars_no_update
-                BEFORE UPDATE ON dataset_bars
-                BEGIN SELECT RAISE(ABORT, 'dataset observations are immutable'); END;
-            CREATE TRIGGER IF NOT EXISTS trg_dataset_bars_no_delete
-                BEFORE DELETE ON dataset_bars
-                BEGIN SELECT RAISE(ABORT, 'dataset observations are immutable'); END;
-        `);
+        this.database.exec(CATALOG_SCHEMA_DDL);
         const existing = this.database.prepare(
             "SELECT value FROM backtest_storage_meta WHERE key = 'schema_version'"
         ).get() as { value?: string } | undefined;
@@ -1835,18 +1942,21 @@ export class BacktestDatasetStore {
         const stagingDirectory = destination + '.staging-' + randomUUID();
         await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
         await mkdir(stagingDirectory, { recursive: false, mode: 0o700 });
+        const bundleState = { published: false };
         try {
             const catalogBackupPath = join(stagingDirectory, 'catalog.sqlite');
             await backup(this.database, catalogBackupPath);
             secureCatalogFilePermissions(catalogBackupPath);
-            const catalogDigest = (await hashFile(catalogBackupPath)).digest;
-            const backupDatabase = new DatabaseSync(catalogBackupPath);
+            const catalogHash = await hashFile(catalogBackupPath);
+            const catalogDigest = catalogHash.digest;
+            const backupDatabase = new DatabaseSync(catalogBackupPath, { readOnly: true });
             let artifactRows: ArtifactRecord[];
             let datasetRows: Array<{
                 dataset_id: string; version: number; raw_digest: string; normalized_digest: string;
                 byte_length: number; observation_count: number; imported_at: string;
             }>;
             try {
+                assertExactCatalogSchema(backupDatabase, 'Backtest catalog snapshot');
                 const integrity = backupDatabase.prepare('PRAGMA integrity_check').all() as Array<{ integrity_check: string }>;
                 const foreignKeyErrors = backupDatabase.prepare('PRAGMA foreign_key_check').all();
                 if (integrity.length !== 1 || integrity[0]?.integrity_check !== 'ok' || foreignKeyErrors.length > 0) {
@@ -2037,6 +2147,7 @@ export class BacktestDatasetStore {
                 createdAt: new Date().toISOString(),
                 catalogFile: 'catalog.sqlite',
                 catalogSha256: catalogDigest,
+                catalogByteLength: catalogHash.byteLength,
                 datasetVersions: datasetRows,
                 artifacts: manifestArtifacts,
                 findingsLog: findingsLogEntry,
@@ -2057,7 +2168,9 @@ export class BacktestDatasetStore {
                 await manifestHandle.close();
             }
             this.faultInjector?.('before-backup-publish');
-            await rename(stagingDirectory, destination);
+            await publishDirectoryNoClobber(stagingDirectory, destination, () => {
+                bundleState.published = true;
+            });
             return {
                 path: destination,
                 datasetVersions: datasetRows.length,
@@ -2070,6 +2183,9 @@ export class BacktestDatasetStore {
             };
         } catch (error) {
             await rm(stagingDirectory, { recursive: true, force: true }).catch(() => undefined);
+            if (bundleState.published) {
+                await rm(destination, { recursive: true, force: true }).catch(() => undefined);
+            }
             throw error;
         }
     }

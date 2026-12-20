@@ -3,7 +3,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-import { generateLicenseInventory } from './Generate-LicenseInventory.mjs';
+import {
+    generateLicenseInventory,
+    generateLicenseInventoryReport,
+} from './Generate-LicenseInventory.mjs';
 
 async function addPackage(
     pnpmStore: string,
@@ -140,4 +143,37 @@ describe('generateLicenseInventory', () => {
         }
     });
 
+
+    it('reports review-required packages that are not pinned for packed inspection', async () => {
+        const temporaryDirectory = await mkdtemp(join(tmpdir(), 'pfo-license-inventory-'));
+        const pnpmStore = join(temporaryDirectory, 'node_modules', '.pnpm');
+
+        try {
+            await mkdir(pnpmStore, { recursive: true });
+            // Pinned flagged package: review-required but already inspected.
+            await addPackage(pnpmStore, 'minimatch@11.0.13', 'minimatch', {
+                name: 'minimatch',
+                version: '11.0.13',
+                license: 'BlueOak-1.0.0'
+            }, { 'LICENSE.md': 'Blue Oak license text' });
+            // Unpinned flagged package: must fail the CLI gate.
+            await addPackage(pnpmStore, 'surprise@1.0.0', 'surprise', {
+                name: 'surprise',
+                version: '1.0.0',
+                license: 'GPL-3.0-only'
+            });
+            await addPackage(pnpmStore, 'plain@1.0.0', 'plain', {
+                name: 'plain',
+                version: '1.0.0',
+                license: 'MIT'
+            });
+
+            const report = await generateLicenseInventoryReport(pnpmStore);
+
+            expect(report.reviewRequired).toEqual(['minimatch@11.0.13', 'surprise@1.0.0']);
+            expect(report.unpinnedFlagged).toEqual(['surprise@1.0.0']);
+        } finally {
+            await rm(temporaryDirectory, { recursive: true, force: true });
+        }
+    });
 });

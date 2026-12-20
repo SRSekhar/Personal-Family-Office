@@ -214,6 +214,7 @@ const SESSION_FIXTURE = {
 interface RecordedRequest {
     readonly url: string;
     readonly method: string;
+    readonly redirect: string | undefined;
     readonly authorization: string | undefined;
     readonly atMs: number;
 }
@@ -261,6 +262,7 @@ function createStubFetch(
         recorded.push({
             url,
             method: init?.method ?? 'GET',
+            redirect: init?.redirect,
             authorization: init?.headers?.['Authorization'],
             atMs: Date.now(),
         });
@@ -386,6 +388,8 @@ describe('Kite Connect login flow', () => {
         );
         expect(recorded[0]?.url).toBe('https://api.kite.trade/session/token');
         expect(recorded[0]?.method).toBe('POST');
+        // Credentialed calls never follow redirects.
+        expect(recorded[0]?.redirect).toBe('error');
         // The session expires at 06:00 IST the next day.
         expect(session.expiresAt).toBe('2026-12-02T00:30:00.000Z');
     });
@@ -437,6 +441,7 @@ describe('Kite Connect read-only endpoints', () => {
         expect(accounts[1]?.kind).toBe('mutual-fund');
         expect(recorded[0]?.authorization).toBe('token test-api-key:preset-access-token');
         expect(recorded[0]?.url).toBe('https://api.kite.trade/user/profile');
+        expect(recorded[0]?.redirect).toBe('error');
     });
 
     it('maps equity holdings from the documented shape', async () => {

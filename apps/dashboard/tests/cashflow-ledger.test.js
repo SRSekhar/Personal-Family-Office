@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
     calculateCashFlowSavingsRate,
     cashFlowAnnualSummaryToCsv,
+    cashFlowCsvCell,
     cashFlowCategorySummaryToCsv,
     cashFlowFilteredSummaryToCsv,
     cashFlowMonthlySummaryToCsv,
@@ -264,6 +265,20 @@ describe('annual cash-flow summary CSV', () => {
             + '"2026","100000","22500","77500","77.5","3"\r\n'
             + '"2025","50000","10000","40000","80","2"\r\n'
         );
+    });
+
+    it('shared cell escapes formula-like annual-comparison category text', () => {
+        // The annual-comparison export renders category rows through
+        // cashFlowCsvCell; formula-like categories must be neutralised
+        // exactly like every other cash-flow export.
+        expect(cashFlowCsvCell('=HYPERLINK("https://example.invalid","x")'))
+            .toBe('"\'=HYPERLINK(""https://example.invalid"",""x"")"');
+        expect(cashFlowCsvCell('  @SUM(1+1)')).toBe('"\'  @SUM(1+1)"');
+        expect(cashFlowCsvCell('+2+2')).toBe('"\'+2+2"');
+        expect(cashFlowCsvCell('-2+2')).toBe('"\'-2+2"');
+        expect(cashFlowCsvCell(-20000)).toBe('"-20000"');
+        expect(cashFlowCsvCell('')).toBe('""');
+        expect(cashFlowCsvCell(null)).toBe('""');
     });
 
     it('exports a header-only CSV when there are no transactions and leaves savings rate empty when income is zero', () => {

@@ -166,6 +166,30 @@ function minimalXlsx(sheetXml: string): Uint8Array {
     ]);
 }
 
+/** Patch fields of one entry's central-directory record in place. */
+function patchCentralEntry(
+    archive: Uint8Array,
+    name: string,
+    patch: (view: DataView, recordOffset: number) => void,
+): Uint8Array {
+    const bytes = new Uint8Array(archive);
+    const nameBytes = new TextEncoder().encode(name);
+    outer: for (let at = 0; at + nameBytes.length <= bytes.length; at += 1) {
+        for (let i = 0; i < nameBytes.length; i += 1) {
+            if (bytes[at + i] !== nameBytes[i]) {
+                continue outer;
+            }
+        }
+        const recordOffset = at - 46;
+        const view = new DataView(bytes.buffer);
+        if (recordOffset >= 0 && view.getUint32(recordOffset, true) === 0x02014b50) {
+            patch(view, recordOffset);
+            return bytes;
+        }
+    }
+    throw new Error(`central entry ${name} not found`);
+}
+
 describe('readSpreadsheetGrid', () => {
     it('reads dates, numbers and text deterministically', () => {
         const grid = readSpreadsheetGrid(tradeWorkbook());
@@ -238,6 +262,62 @@ describe('readSpreadsheetGrid', () => {
         const buffer = writeWorkbook(workbook, { bookType: 'xlsx', type: 'buffer' }) as Uint8Array;
         const grid = readSpreadsheetGrid(buffer);
         expect(grid.rows[0]?.[0]).toBe('2026-01-05');
+    });
+
+    it('refuses a sparse sheet whose range spans too many total cells', () => {
+        // One stored cell, but the declared range is 100,001 rows x
+        // 256 columns: row/column caps pass individually, the grid
+        // would still materialise 25.6M cells.
+        const sheetXml =
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+            '<dimension ref="A1:IV100001"/><sheetData><row r="1">' +
+            '<c r="A1" t="str"><v>TradeDate</v></c></row></sheetData></worksheet>';
+        expect(() => readSpreadsheetGrid(minimalXlsx(sheetXml))).toThrow('total cells');
+    });
+
+    it('refuses zip-bomb archives from the central directory before parsing', () => {
+        const sheetXml =
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+            '<dimension ref="A1:A1"/><sheetData><row r="1">' +
+            '<c r="A1" t="str"><v>TradeDate</v></c></row></sheetData></worksheet>';
+        const honest = minimalXlsx(sheetXml);
+        // A tiny archive declaring a 200 MiB sheet part (deflate, so
+        // the stored-size cross-check does not fire first).
+        const bomb = patchCentralEntry(honest, 'xl/worksheets/sheet1.xml', (view, at) => {
+            view.setUint16(at + 10, 8, true);
+            view.setUint32(at + 24, 200 * 1024 * 1024, true);
+        });
+        expect(() => readSpreadsheetGrid(bomb)).toThrow('uncompressed bytes');
+        // Entries individually under the per-entry cap but over the
+        // total cap in aggregate.
+        let aggregate = honest;
+        for (const name of ['[Content_Types].xml', 'xl/workbook.xml', 'xl/worksheets/sheet1.xml']) {
+            aggregate = patchCentralEntry(aggregate, name, (view, at) => {
+                view.setUint16(at + 10, 8, true);
+                view.setUint32(at + 24, 50 * 1024 * 1024, true);
+            });
+        }
+        expect(() => readSpreadsheetGrid(aggregate)).toThrow('total uncompressed bytes');
+        // ZIP64 sentinel hides real sizes from the scan: refused.
+        const zip64 = new Uint8Array(honest);
+        new DataView(zip64.buffer).setUint16(zip64.length - 22 + 10, 0xffff, true);
+        expect(() => readSpreadsheetGrid(zip64)).toThrow('ZIP64');
+        // Duplicate part names are ambiguous to every reader.
+        const duplicate = zipStore([
+            ['xl/workbook.xml', '<workbook/>'],
+            ['xl/workbook.xml', '<workbook/>'],
+        ]);
+        expect(() => readSpreadsheetGrid(duplicate)).toThrow('duplicate ZIP entry');
+        // Entry-count cap.
+        const many = zipStore(
+            Array.from(
+                { length: 513 },
+                (_, index) => [`part-${String(index)}.xml`, '<x/>'] as const,
+            ),
+        );
+        expect(() => readSpreadsheetGrid(many)).toThrow('entries');
     });
 
     it('refuses empty input and non-workbook bytes', () => {

@@ -152,6 +152,11 @@ function validateWorkspacePayload(payload) {
             ...(validated.aiResearchRecords === undefined
                 ? {}
                 : { aiResearchRecords: validated.aiResearchRecords }),
+            // Optional v16 document (owner ruling 2026-12-19 switcher):
+            // selected AI provider + per-provider gate config. Absence
+            // is preserved; presence was strict-validated by
+            // validateBackupPayload (credential fields refused), so it
+            // must be stored, not silently dropped on save/restore.
             ...(validated.aiProviderSelection === undefined
                 ? {}
                 : { aiProviderSelection: validated.aiProviderSelection }),
@@ -879,7 +884,8 @@ export const WORKSPACE_COLLECTION_KEYS = ['records', 'goals', 'cashFlowEntries',
 export const WORKSPACE_OPTIONAL_COLLECTION_KEYS = ['investmentLedgerImportSessions', 'ledgerReconciliationRuns',
     'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'ledgerFindingEvidence',
     'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets',
-    'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'aiProviderSelection', 'excludedCollections'];
+    'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords',
+    'aiProviderSelection', 'excludedCollections'];
 
 /** Per-collection record counts; null when a collection is absent. */
 export function workspaceCollectionCounts(payload) {
@@ -895,7 +901,11 @@ export function workspaceCollectionCounts(payload) {
                             + (value.interFamilyBalances?.length ?? 0)
                         : Array.isArray(value?.explanations)
                             ? value.explanations.length + (value.recommendations?.length ?? 0)
-                            : null;
+                            // aiProviderSelection is one selection
+                            // document, counted as 1 when present.
+                            : typeof value?.selectedProvider === 'string'
+                                ? 1
+                                : null;
     }
     return counts;
 }
@@ -978,9 +988,7 @@ export class WorkspaceDatabase {
         if (typeof databasePath !== 'string' || !databasePath.trim()) throw new TypeError('A SQLite database path is required.');
         const path = resolve(databasePath); this.#databasePath = path;
         mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-        // A pre-existing zero-byte file is truncation/corruption, not a
-        // fresh database: SQLite would silently reinitialise it and mask
-        // the loss. Fail closed like other corruption.
+        // Zero-byte file is truncation/corruption, not a fresh database (integrity audit).
         if (existsSync(path) && statSync(path).size === 0) {
             throw new WorkspaceCorruptionError('The SQLite workspace file is empty (zero bytes); it may have been truncated.');
         }
@@ -991,8 +999,7 @@ export class WorkspaceDatabase {
             throw error;
         }
         try {
-            // Schema check before WAL conversion/chmod so refusing a
-            // future-schema file does not modify it.
+            // Schema check before WAL conversion/chmod (integrity audit).
             assertSupportedSchemaVersion(this.#database);
             this.#secureFilePermissions();
             this.#database.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;');
@@ -1053,7 +1060,7 @@ export class WorkspaceDatabase {
     }
     checkIntegrity() {
         // Full integrity_check (not quick_check): the workspace payload
-        // is capped at 32 MiB, so the thorough scan — including index
+        // is capped at 10 MiB, so the thorough scan — including index
         // content — is cheap, and quick_check can miss index corruption.
         // foreign_key_check is included so a future FK-bearing table is
         // covered without another call-site change.
@@ -1130,6 +1137,7 @@ export class WorkspaceDatabase {
             interFamilyBalanceCount: validated.consolidatedFamilyWealthRecords?.interFamilyBalances.length ?? null,
             aiExplanationCount: validated.aiResearchRecords?.explanations.length ?? null,
             aiRecommendationCount: validated.aiResearchRecords?.recommendations.length ?? null,
+            selectedAiProvider: validated.aiProviderSelection?.selectedProvider ?? null,
             aiSelectedProvider: validated.aiProviderSelection?.selectedProvider ?? null };
     }
     getFamilyWealth() {
@@ -1406,6 +1414,10 @@ export class WorkspaceDatabase {
                         ? {}
                         : { aiResearchRecords: payload.aiResearchRecords.explanations.length
                             + payload.aiResearchRecords.recommendations.length }),
+                    // Optional, absent-preserved: only counted (as the
+                    // one selection document) when present, so the
+                    // online-backup tripwire stays 37 for payloads
+                    // that never carried a selection.
                     ...(payload.aiProviderSelection === undefined
                         ? {}
                         : { aiProviderSelection: 1 })

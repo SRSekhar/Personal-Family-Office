@@ -127,7 +127,11 @@ export async function retryWithBackoff<T>(
             return { result, attempts: attempt + 1 };
         } catch (error) {
             lastError = error;
-            if (!isRetryableError(error) || attempt === options.maxAttempts - 1) {
+            if (
+                !isRetryableError(error) ||
+                attempt === options.maxAttempts - 1 ||
+                options.signal?.aborted
+            ) {
                 throw error;
             }
             const delay = computeRetryDelayMs(attempt, options.baseDelayMs, options.maxDelayMs);

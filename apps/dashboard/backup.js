@@ -25,7 +25,7 @@ import { validateEstateNominations, validateFamilyObligations, validateInsurance
 import { validateIlliquidAssetCollection } from './illiquid-assets.js';
 import { parseConsolidatedFamilyWealthRecords } from './family-shared-ownership.js';
 import { parseAiResearchRecords } from './ai-research-records.js';
-import { parseAiProviderSelection } from './ai-provider-selection.js';
+import { parseAiProviderSelectionForRestore } from './ai-provider-selection.js';
 
 /**
  * Collections a workspace backup deliberately does not carry, with the
@@ -142,7 +142,9 @@ function validateOptionalAiProviderSelection(value) {
         throw new Error('The backup AI provider selection is invalid: a present selection must name selectedProvider. No records were imported.');
     }
     try {
-        return parseAiProviderSelection(value);
+        // A backup file is not owner approval: restore/import forces
+        // paid activation off for every hosted provider (audit slice A).
+        return parseAiProviderSelectionForRestore(value);
     } catch (error) {
         throw new Error(`The backup AI provider selection is invalid: ${error instanceof Error ? error.message : String(error)} No records were imported.`, { cause: error });
     }

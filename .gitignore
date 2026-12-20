@@ -114,3 +114,27 @@ test-results/
 *.db
 *.db-wal
 *.db-shm
+
+# ============================================================================
+# Secrets and private exports
+# Key material, credential files and household backup/export bundles must
+# never be committed, even by accident via `git add .`.
+# ============================================================================
+*.pem
+*.key
+*.p12
+*.pfx
+*.keystore
+*.jks
+id_rsa*
+id_ed25519*
+credentials.json
+*credentials*.json
+service-account*.json
+*.enc
+*-backup.json
+*-backup-*.json
+*.pfo-backup*
+pfo-*.raw.json
+account-connections.json
+account-sync-runs.json

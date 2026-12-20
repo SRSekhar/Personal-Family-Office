@@ -23,7 +23,7 @@ describe('redaction', () => {
 });
 
 describe('request logger', () => {
-    it('stores digests and redacted excerpts, never raw secrets', () => {
+    it('stores digests only, never a raw or redacted excerpt', () => {
         const logger = createAiRequestLogger();
         const entry = logger.append({
             at: '2026-12-01T00:00:00Z',
@@ -40,7 +40,8 @@ describe('request logger', () => {
         expect(entry.promptDigest).toBe(
             sha256Hex('Summarise with token=should-not-appear-in-logs.'),
         );
-        expect(entry.promptExcerpt).not.toContain('should-not-appear-in-logs');
+        // Digest only (audit slice A): no raw or redacted excerpt.
+        expect(entry.promptExcerpt).toBe('');
         expect(entry.redactedFields).toContain('credential-assignment');
         expect(entry.responseDigest).toBe(sha256Hex('Stub answer.'));
     });
@@ -60,6 +61,6 @@ describe('request logger', () => {
         logger.append({ ...base, prompt: 'three' });
         expect(logger.entries()).toHaveLength(2);
         expect(logger.droppedEntries).toBe(1);
-        expect(logger.entries()[0]?.promptExcerpt).toBe('two');
+        expect(logger.entries()[0]?.promptExcerpt).toBe('');
     });
 });
