@@ -103,7 +103,9 @@ export function validateExplanationInput(input: PortfolioExplanationInput): void
         if (Number.isNaN(Date.parse(fact.asOf))) {
             throw new RangeError(`Fact ${fact.id} asOf must be an ISO date or timestamp.`);
         }
-        if (ids.has(fact.id)) {throw new RangeError(`Duplicate fact id: ${fact.id}.`);}
+        if (ids.has(fact.id)) {
+            throw new RangeError(`Duplicate fact id: ${fact.id}.`);
+        }
         ids.add(fact.id);
         for (const value of fact.numericValues) {
             if (!Number.isFinite(value)) {
@@ -145,10 +147,7 @@ export function renderDeterministicSection(input: PortfolioExplanationInput): st
         );
     }
     if (input.missingInformation.length > 0) {
-        lines.push(
-            'Missing information:',
-            ...input.missingInformation.map((item) => `- ${item}`),
-        );
+        lines.push('Missing information:', ...input.missingInformation.map((item) => `- ${item}`));
     }
     return lines.join('\n');
 }
@@ -180,9 +179,15 @@ function extractNumbers(text: string): number[] {
 
 function allowedNumbers(input: PortfolioExplanationInput): Set<number> {
     const allowed = new Set<number>();
-    for (const fact of input.facts) {for (const value of fact.numericValues) {allowed.add(value);}}
+    for (const fact of input.facts) {
+        for (const value of fact.numericValues) {
+            allowed.add(value);
+        }
+    }
     for (const assumption of input.assumptions) {
-        for (const value of extractNumbers(assumption.text)) {allowed.add(value);}
+        for (const value of extractNumbers(assumption.text)) {
+            allowed.add(value);
+        }
     }
     // Calendar years from the as-of date are not financial claims.
     allowed.add(new Date(input.asOf).getUTCFullYear());
@@ -283,7 +288,8 @@ export function createStubResearchProvider(): ResearchCompletionPort {
     };
 }
 
-export type ResearchProviderKind = 'local' | 'ollama' | 'bedrock' | 'claude' | 'openai-compatible';
+export type ResearchProviderKind =
+    'local' | 'ollama' | 'bedrock' | 'claude' | 'openai-compatible' | 'gemini';
 
 export interface ResearchProviderConfig {
     readonly kind: ResearchProviderKind;
@@ -352,6 +358,8 @@ export function describeResearchProvider(
         modelId: config.modelId,
         availability: 'configuration-only',
         detail:
-            'Hosted provider is configuration-only: not activated, holds no credential, makes no network call. Explicit owner authorization and the secure credential flow are required before any live use.',
+            config.kind === 'gemini'
+                ? 'Gemini is configuration-only and disabled by default: no credential held, no network call, no paid activation. Activation requires explicit owner approval of pricing, data handling and a monthly spend limit (docs/ai/gemini-provider-decision.md), with the key supplied only via a named environment variable.'
+                : 'Hosted provider is configuration-only: not activated, holds no credential, makes no network call. Explicit owner authorization and the secure credential flow are required before any live use.',
     };
 }

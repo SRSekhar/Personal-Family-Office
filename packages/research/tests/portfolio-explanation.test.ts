@@ -50,7 +50,11 @@ const input: PortfolioExplanationInput = {
         },
     ],
     assumptions: [
-        { id: 'a1', text: 'Inflation assumed at 6 percent by the operator', sourceName: 'operator' },
+        {
+            id: 'a1',
+            text: 'Inflation assumed at 6 percent by the operator',
+            sourceName: 'operator',
+        },
     ],
     missingInformation: ['No verified valuation for the property holding'],
 };
@@ -59,8 +63,18 @@ function portReturning(text: string): ResearchCompletionPort {
     return {
         kind: 'local',
         modelId: 'test-model',
-        complete(): Promise<{ text: string; providerKind: string; modelId: string; finishReason: string }> {
-            return Promise.resolve({ text, providerKind: 'local', modelId: 'test-model', finishReason: 'stop' });
+        complete(): Promise<{
+            text: string;
+            providerKind: string;
+            modelId: string;
+            finishReason: string;
+        }> {
+            return Promise.resolve({
+                text,
+                providerKind: 'local',
+                modelId: 'test-model',
+                finishReason: 'stop',
+            });
         },
     };
 }
@@ -115,7 +129,12 @@ describe('portfolio explanation', () => {
         expect(() =>
             renderDeterministicSection({
                 ...input,
-                facts: [{ ...input.facts[2] as NonNullable<(typeof input.facts)[number]>, numericValues: [12] }],
+                facts: [
+                    {
+                        ...(input.facts[2] as NonNullable<(typeof input.facts)[number]>),
+                        numericValues: [12],
+                    },
+                ],
             }),
         ).toThrow(/unavailable/);
     });
@@ -124,8 +143,18 @@ describe('portfolio explanation', () => {
         const port: ResearchCompletionPort = {
             kind: 'ollama',
             modelId: 'm',
-            complete(): Promise<{ text: string; providerKind: string; modelId: string; finishReason: string }> {
-                return Promise.resolve({ text: 'x [fact:net-worth]', providerKind: 'ollama', modelId: 'm', finishReason: 'unavailable' });
+            complete(): Promise<{
+                text: string;
+                providerKind: string;
+                modelId: string;
+                finishReason: string;
+            }> {
+                return Promise.resolve({
+                    text: 'x [fact:net-worth]',
+                    providerKind: 'ollama',
+                    modelId: 'm',
+                    finishReason: 'unavailable',
+                });
             },
         };
         await expect(explainPortfolio(port, input)).rejects.toThrow(/did not complete/);
@@ -203,9 +232,9 @@ describe('advisory recommendation', () => {
             /unknown fact/,
         );
         expect(() => createAdvisoryRecommendation({ ...base, risks: [] })).toThrow(/risks/);
-        expect(() =>
-            createAdvisoryRecommendation({ ...base, expiresAt: base.createdAt }),
-        ).toThrow(/expiresAt/);
+        expect(() => createAdvisoryRecommendation({ ...base, expiresAt: base.createdAt })).toThrow(
+            /expiresAt/,
+        );
     });
 
     it('expired advice cannot be submitted or reviewed; effective status expires', () => {
@@ -225,5 +254,49 @@ describe('advisory recommendation', () => {
         expect(parsed).toEqual(pending);
         const smuggled = JSON.stringify({ ...pending, orderId: '123' });
         expect(() => parseAdvisoryRecommendation(smuggled)).toThrow(/forbidden execution/);
+    });
+});
+
+describe('gemini research provider boundary', () => {
+    it('is configuration-only and disabled by default', () => {
+        const status = describeResearchProvider({
+            kind: 'gemini',
+            modelId: 'gemini-3.1-flash-lite',
+        });
+        expect(status.availability).toBe('configuration-only');
+        expect(status.detail).toContain('disabled by default');
+        expect(status.detail).toContain('monthly spend limit');
+    });
+
+    it('commentary from a gemini port still passes the fabrication/citation guard', async () => {
+        const fabricated: ResearchCompletionPort = {
+            kind: 'gemini',
+            modelId: 'gemini-3.1-flash-lite',
+            complete: () =>
+                Promise.resolve({
+                    text: 'Net worth will grow 42% next year [fact:net-worth].',
+                    providerKind: 'gemini',
+                    modelId: 'gemini-3.1-flash-lite',
+                    finishReason: 'stop',
+                }),
+        };
+        await expect(explainPortfolio(fabricated, input)).rejects.toThrow(
+            'not in the supplied facts',
+        );
+        const cited: ResearchCompletionPort = {
+            kind: 'gemini',
+            modelId: 'gemini-3.1-flash-lite',
+            complete: () =>
+                Promise.resolve({
+                    text: 'Net worth is ₹85,000.00 [fact:net-worth]; review the labelled assumptions.',
+                    providerKind: 'gemini',
+                    modelId: 'gemini-3.1-flash-lite',
+                    finishReason: 'stop',
+                }),
+        };
+        const explanation = await explainPortfolio(cited, input);
+        expect(explanation.providerKind).toBe('gemini');
+        expect(explanation.advisoryOnly).toBe(true);
+        expect(explanation.citations).toEqual(['net-worth']);
     });
 });

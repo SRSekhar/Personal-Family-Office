@@ -144,7 +144,11 @@ export function createLocalAiProvider(): AiProvider {
             return Promise.resolve().then(() => {
                 validateCompletionRequest(request);
                 if (signal.aborted) {
-                    throw new AiError('provider-timeout', 'Completion was aborted before it started.', 'local');
+                    throw new AiError(
+                        'provider-timeout',
+                        'Completion was aborted before it started.',
+                        'local',
+                    );
                 }
                 return {
                     text:
@@ -317,6 +321,297 @@ export function createOpenAiCompatibleAiProvider(config: unknown): AiProvider {
         },
         checkHealth(): Promise<AiHealthStatus> {
             return Promise.resolve(notConfiguredHealth('openai-compatible', modelId, detail));
+        },
+    };
+    return provider;
+}
+
+export interface GeminiAiProviderConfig {
+    /** Model id, caller-chosen; never defaulted (see decision brief). */
+    readonly model: string;
+    /** Official endpoint only; defaults to the Gemini Developer API v1beta base. */
+    readonly endpoint?: string;
+    /**
+     * Name of the environment variable holding the API key. The key
+     * itself is never accepted in config, stored, or logged; it is
+     * read transiently from the environment at call time.
+     */
+    readonly keyEnvVar?: string;
+    /**
+     * Explicit owner approval of paid activation. Default false:
+     * without it the provider makes no network call and incurs no
+     * charge, whatever else is configured.
+     */
+    readonly ownerApprovedActivation?: boolean;
+    /**
+     * Owner-approved monthly spend limit in USD. Required before
+     * activation; recorded for audit and enforced as a gate (the
+     * provider refuses to call without one). Google-side caps must
+     * also be set in AI Studio / Cloud Billing; see decision brief.
+     */
+    readonly monthlySpendLimitUsd?: number;
+    /** Test seam; defaults to the global fetch. Tests stub this; no network in tests. */
+    readonly fetchImpl?: typeof fetch;
+}
+
+const GEMINI_OFFICIAL_HOST = 'generativelanguage.googleapis.com';
+const GEMINI_DEFAULT_ENDPOINT = `https://${GEMINI_OFFICIAL_HOST}/v1beta`;
+
+/**
+ * Google Gemini adapter, disabled by default (owner ruling
+ * 2026-12-19: research + implement, no paid activation or charges
+ * until pricing, data handling and spending limits are approved;
+ * see docs/ai/gemini-provider-decision.md).
+ *
+ * Gates, all fail-closed, checked before any network attempt:
+ * 1. `ownerApprovedActivation` must be explicitly true.
+ * 2. `monthlySpendLimitUsd` must be set to a positive number.
+ * 3. The key must be present in the named environment variable at
+ *    call time; it is never accepted in config, stored on the
+ *    provider, returned, or logged.
+ * The endpoint host is pinned to Google's official API host so a
+ * misconfiguration cannot send the key (or household prompts) to a
+ * third party. Every request sends `store: false` so the project
+ * log copy is opted out per request; abuse-monitoring retention
+ * under Google's paid terms cannot be opted out and is disclosed
+ * in the decision brief. Output is advisory; callers must run the
+ * research fabrication/citation guard before presenting it.
+ */
+export function createGeminiAiProvider(config: unknown): AiProvider {
+    const parsed = parseRemoteConfig(config, 'gemini', [
+        'model',
+        'endpoint',
+        'keyEnvVar',
+        'ownerApprovedActivation',
+        'monthlySpendLimitUsd',
+        'fetchImpl',
+    ]);
+    const modelId = validateModelId(parsed['model'], 'Gemini model');
+    const endpoint =
+        parsed['endpoint'] === undefined
+            ? GEMINI_DEFAULT_ENDPOINT
+            : validateHttpsEndpoint(parsed['endpoint'], 'Gemini endpoint');
+    const endpointUrl = new URL(endpoint);
+    if (endpointUrl.hostname !== GEMINI_OFFICIAL_HOST) {
+        throw new AiError(
+            'invalid-config',
+            `Gemini endpoint host must be ${GEMINI_OFFICIAL_HOST}, got '${endpointUrl.hostname}'. Refusing to send a key or household prompts to a non-official host.`,
+            'gemini',
+        );
+    }
+    if (endpointUrl.username !== '' || endpointUrl.password !== '') {
+        throw new AiError(
+            'invalid-config',
+            'Gemini endpoint must not contain credentials.',
+            'gemini',
+        );
+    }
+    const keyEnvVar = parsed['keyEnvVar'] ?? 'GEMINI_API_KEY';
+    if (typeof keyEnvVar !== 'string' || !/^[A-Z][A-Z0-9_]*$/.test(keyEnvVar)) {
+        throw new AiError(
+            'invalid-config',
+            'Gemini keyEnvVar must be an environment variable name (uppercase letters, digits, underscores).',
+            'gemini',
+        );
+    }
+    const ownerApprovedActivation = parsed['ownerApprovedActivation'] ?? false;
+    if (typeof ownerApprovedActivation !== 'boolean') {
+        throw new AiError(
+            'invalid-config',
+            'Gemini ownerApprovedActivation must be a boolean when supplied.',
+            'gemini',
+        );
+    }
+    const monthlySpendLimitUsd = parsed['monthlySpendLimitUsd'];
+    if (
+        monthlySpendLimitUsd !== undefined &&
+        (typeof monthlySpendLimitUsd !== 'number' ||
+            !Number.isFinite(monthlySpendLimitUsd) ||
+            monthlySpendLimitUsd <= 0)
+    ) {
+        throw new AiError(
+            'invalid-config',
+            'Gemini monthlySpendLimitUsd must be a positive number when supplied.',
+            'gemini',
+        );
+    }
+    const fetchCandidate: unknown = parsed['fetchImpl'];
+    if (fetchCandidate !== undefined && typeof fetchCandidate !== 'function') {
+        throw new AiError(
+            'invalid-config',
+            'Gemini provider requires a fetch implementation.',
+            'gemini',
+        );
+    }
+    const fetchImpl = (fetchCandidate as typeof fetch | undefined) ?? globalThis.fetch;
+    const base = endpoint.replace(/\/$/, '');
+    const gateDetail = !ownerApprovedActivation
+        ? 'activation not owner-approved (default off)'
+        : monthlySpendLimitUsd === undefined
+          ? 'no owner-approved monthly spend limit recorded'
+          : `owner-approved with monthly spend limit USD ${String(monthlySpendLimitUsd)}`;
+
+    const provider: AiProvider = {
+        kind: 'gemini',
+        modelId,
+        describe(): string {
+            return `Google Gemini adapter (model ${modelId}, endpoint ${base}): ${gateDetail}; key read transiently from environment variable ${keyEnvVar} at call time, never stored.`;
+        },
+        async complete(
+            request: AiCompletionRequest,
+            signal: AbortSignal,
+        ): Promise<AiCompletionResponse> {
+            validateCompletionRequest(request);
+            const isAborted = (): boolean => signal.aborted;
+            if (isAborted()) {
+                throw new AiError(
+                    'provider-timeout',
+                    'Completion was aborted before it started.',
+                    'gemini',
+                );
+            }
+            if (!ownerApprovedActivation) {
+                throw new AiError(
+                    'provider-unavailable',
+                    'Gemini provider is disabled: paid activation has not been owner-approved. No network call was made and no charge incurred. See docs/ai/gemini-provider-decision.md.',
+                    'gemini',
+                );
+            }
+            if (monthlySpendLimitUsd === undefined) {
+                throw new AiError(
+                    'provider-unavailable',
+                    'Gemini provider is disabled: no owner-approved monthly spend limit is recorded. No network call was made.',
+                    'gemini',
+                );
+            }
+            const key = process.env[keyEnvVar];
+            if (key === undefined || key.length === 0) {
+                throw new AiError(
+                    'unauthorized',
+                    `Gemini API key is not present in environment variable ${keyEnvVar}; refusing to call without it.`,
+                    'gemini',
+                );
+            }
+            const startedAt = Date.now();
+            const body: Record<string, unknown> = {
+                contents: [{ role: 'user', parts: [{ text: request.prompt }] }],
+                store: false,
+            };
+            if (request.systemPrompt !== undefined) {
+                body['systemInstruction'] = { parts: [{ text: request.systemPrompt }] };
+            }
+            const generationConfig: Record<string, unknown> = {};
+            if (request.maxTokens !== undefined) {
+                generationConfig['maxOutputTokens'] = request.maxTokens;
+            }
+            if (request.temperature !== undefined) {
+                generationConfig['temperature'] = request.temperature;
+            }
+            if (Object.keys(generationConfig).length > 0) {
+                body['generationConfig'] = generationConfig;
+            }
+            let response: Response;
+            try {
+                response = await fetchImpl(
+                    `${base}/models/${encodeURIComponent(modelId)}:generateContent`,
+                    {
+                        method: 'POST',
+                        headers: {
+                            'content-type': 'application/json',
+                            'x-goog-api-key': key,
+                        },
+                        body: JSON.stringify(body),
+                        signal,
+                    },
+                );
+            } catch (error) {
+                if (isAborted()) {
+                    throw new AiError('provider-timeout', 'Gemini request was aborted.', 'gemini');
+                }
+                throw new AiError(
+                    'provider-unavailable',
+                    `Gemini API could not be reached (${error instanceof Error ? error.message : 'unknown error'}).`,
+                    'gemini',
+                );
+            }
+            if (!response.ok) {
+                const code =
+                    response.status === 429
+                        ? 'rate-limited'
+                        : response.status === 401 || response.status === 403
+                          ? 'unauthorized'
+                          : 'provider-error';
+                throw new AiError(
+                    code,
+                    `Gemini API answered HTTP ${String(response.status)}; no completion is presented.`,
+                    'gemini',
+                );
+            }
+            const parsedBody: unknown = await response.json().catch(() => undefined);
+            const candidates =
+                isRecord(parsedBody) && Array.isArray(parsedBody['candidates'])
+                    ? parsedBody['candidates']
+                    : [];
+            const first: unknown = candidates[0];
+            const content = isRecord(first) ? first['content'] : undefined;
+            const parts =
+                isRecord(content) && Array.isArray(content['parts']) ? content['parts'] : [];
+            const text = parts
+                .map((part) =>
+                    isRecord(part) && typeof part['text'] === 'string' ? part['text'] : '',
+                )
+                .join('');
+            if (text.length === 0) {
+                throw new AiError(
+                    'provider-error',
+                    'Gemini API returned no completion text; refusing to present an empty or fabricated response.',
+                    'gemini',
+                );
+            }
+            const finish = isRecord(first) ? first['finishReason'] : undefined;
+            const usage =
+                isRecord(parsedBody) && isRecord(parsedBody['usageMetadata'])
+                    ? parsedBody['usageMetadata']
+                    : {};
+            const promptTokens = usage['promptTokenCount'];
+            const candidateTokens = usage['candidatesTokenCount'];
+            const thoughtTokens = usage['thoughtsTokenCount'];
+            return {
+                text,
+                providerKind: 'gemini',
+                modelId,
+                finishReason: finish === 'MAX_TOKENS' ? 'length' : 'stop',
+                usage: {
+                    promptTokens: typeof promptTokens === 'number' ? promptTokens : 0,
+                    completionTokens:
+                        (typeof candidateTokens === 'number' ? candidateTokens : 0) +
+                        (typeof thoughtTokens === 'number' ? thoughtTokens : 0),
+                },
+                latencyMs: Date.now() - startedAt,
+            };
+        },
+        checkHealth(): Promise<AiHealthStatus> {
+            // Health never calls the API: a probe would incur charge
+            // and transmit data. Report configuration state only.
+            if (!ownerApprovedActivation || monthlySpendLimitUsd === undefined) {
+                return Promise.resolve(
+                    notConfiguredHealth(
+                        'gemini',
+                        modelId,
+                        `Gemini adapter is disabled (${gateDetail}); health check makes no network call.`,
+                    ),
+                );
+            }
+            const keyPresent = (process.env[keyEnvVar] ?? '').length > 0;
+            return Promise.resolve({
+                providerKind: 'gemini',
+                modelId,
+                status: 'degraded',
+                detail: keyPresent
+                    ? 'Gemini activation owner-approved and key present in environment; live reachability is not probed because a probe would incur charge.'
+                    : `Gemini activation owner-approved but key is absent from environment variable ${keyEnvVar}.`,
+                checkedAt: new Date().toISOString(),
+            });
         },
     };
     return provider;
@@ -539,6 +834,8 @@ export function createAiProvider(kind: AiProviderKind, config?: unknown): AiProv
             return createClaudeAiProvider(config);
         case 'openai-compatible':
             return createOpenAiCompatibleAiProvider(config);
+        case 'gemini':
+            return createGeminiAiProvider(config);
         case 'ollama':
             if (!isRecord(config)) {
                 throw new AiError(
