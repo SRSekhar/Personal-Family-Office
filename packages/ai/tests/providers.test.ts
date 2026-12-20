@@ -69,7 +69,7 @@ describe('config-only remote providers', () => {
 
     it('claude and openai-compatible adapters validate the same way', async () => {
         expect(() =>
-            createClaudeAiProvider({ endpoint: 'https://api.anthropic.test', model: '' }),
+            createClaudeAiProvider({ endpoint: 'https://api.anthropic.com', model: '' }),
         ).toThrow('model');
         expect(() =>
             createOpenAiCompatibleAiProvider({
@@ -79,7 +79,7 @@ describe('config-only remote providers', () => {
             }),
         ).toThrow('unknown field');
         const claude = createClaudeAiProvider({
-            endpoint: 'https://api.anthropic.test',
+            endpoint: 'https://api.anthropic.com',
             model: 'claude-x',
         });
         expect((await claude.checkHealth()).status).toBe('not-configured');
