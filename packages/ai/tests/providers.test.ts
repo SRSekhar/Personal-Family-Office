@@ -4,6 +4,7 @@ import {
     createAiProvider,
     createBedrockAiProvider,
     createClaudeAiProvider,
+    createGeminiAiProvider,
     createLocalAiProvider,
     createOllamaAiProvider,
     createOpenAiCompatibleAiProvider,
@@ -102,8 +103,8 @@ describe('ollama provider', () => {
     const model = 'llama3.2';
 
     function stubFetch(handler: (url: string, init?: RequestInit) => Response): typeof fetch {
-        return ((url: unknown, init?: unknown): Promise<Response> =>
-            Promise.resolve().then(() => handler(String(url), init as RequestInit)));
+        return (url: unknown, init?: unknown): Promise<Response> =>
+            Promise.resolve().then(() => handler(String(url), init as RequestInit));
     }
 
     it('refuses non-loopback hosts and credentials in the config', () => {
@@ -184,5 +185,154 @@ describe('ollama provider', () => {
         await expect(down.complete({ prompt: 'x' }, signal)).rejects.toMatchObject({
             code: 'provider-unavailable',
         });
+    });
+});
+
+describe('gemini provider (disabled by default, owner-approval gate)', () => {
+    const model = 'gemini-3.1-flash-lite';
+    const envName = 'PFO_TEST_GEMINI_KEY';
+
+    function countingFetch(handler: (url: string, init?: RequestInit) => Response): {
+        calls: Array<{ url: string; init?: RequestInit }>;
+        fetchImpl: typeof fetch;
+    } {
+        const calls: Array<{ url: string; init?: RequestInit }> = [];
+        const fetchImpl = ((url: unknown, init?: unknown): Promise<Response> => {
+            calls.push({ url: String(url), init: init as RequestInit });
+            return Promise.resolve().then(() => handler(String(url), init as RequestInit));
+        }) as typeof fetch;
+        return { calls, fetchImpl };
+    }
+
+    it('makes no network call and incurs no charge without owner approval', async () => {
+        const { calls, fetchImpl } = countingFetch(() => new Response('{}', { status: 200 }));
+        const provider = createGeminiAiProvider({ model, fetchImpl });
+        expect(provider.kind).toBe('gemini');
+        expect((await provider.checkHealth()).status).toBe('not-configured');
+        await expect(provider.complete({ prompt: 'hi' }, signal)).rejects.toMatchObject({
+            code: 'provider-unavailable',
+        });
+        expect(calls).toHaveLength(0);
+    });
+
+    it('refuses activation without a spend limit, and without the env key', async () => {
+        const { calls, fetchImpl } = countingFetch(() => new Response('{}', { status: 200 }));
+        const noLimit = createGeminiAiProvider({
+            model,
+            ownerApprovedActivation: true,
+            fetchImpl,
+        });
+        await expect(noLimit.complete({ prompt: 'hi' }, signal)).rejects.toThrow('spend limit');
+        Reflect.deleteProperty(process.env, envName);
+        const noKey = createGeminiAiProvider({
+            model,
+            ownerApprovedActivation: true,
+            monthlySpendLimitUsd: 5,
+            keyEnvVar: envName,
+            fetchImpl,
+        });
+        await expect(noKey.complete({ prompt: 'hi' }, signal)).rejects.toMatchObject({
+            code: 'unauthorized',
+        });
+        expect(calls).toHaveLength(0);
+    });
+
+    it('rejects credentials in config, non-official hosts, and unknown fields', () => {
+        expect(() => createGeminiAiProvider({ model, apiKey: 'nope' })).toThrow('credential');
+        expect(() =>
+            createGeminiAiProvider({ model, endpoint: 'https://models.example.test/v1beta' }),
+        ).toThrow('generativelanguage.googleapis.com');
+        expect(() => createGeminiAiProvider({ model, surprise: 1 })).toThrow('unknown field');
+        expect(() => createGeminiAiProvider({ model: '' })).toThrow('model');
+        expect(() => createGeminiAiProvider({ model, monthlySpendLimitUsd: 0 })).toThrow(
+            'monthlySpendLimitUsd',
+        );
+    });
+
+    it('when owner-approved, sends store:false to the official host with the env key, never exposing it', async () => {
+        process.env[envName] = 'test-key-not-a-real-credential';
+        try {
+            const { calls, fetchImpl } = countingFetch(
+                () =>
+                    new Response(
+                        JSON.stringify({
+                            candidates: [
+                                {
+                                    content: { parts: [{ text: 'Advisory text.' }] },
+                                    finishReason: 'STOP',
+                                },
+                            ],
+                            usageMetadata: {
+                                promptTokenCount: 11,
+                                candidatesTokenCount: 7,
+                                thoughtsTokenCount: 3,
+                            },
+                        }),
+                        { status: 200 },
+                    ),
+            );
+            const provider = createGeminiAiProvider({
+                model,
+                ownerApprovedActivation: true,
+                monthlySpendLimitUsd: 5,
+                keyEnvVar: envName,
+                fetchImpl,
+            });
+            const response = await provider.complete(
+                { prompt: 'Explain.', systemPrompt: 'Cite facts.' },
+                signal,
+            );
+            expect(response).toMatchObject({
+                providerKind: 'gemini',
+                modelId: model,
+                text: 'Advisory text.',
+                finishReason: 'stop',
+                usage: { promptTokens: 11, completionTokens: 10 },
+            });
+            expect(calls).toHaveLength(1);
+            expect(calls[0]?.url).toBe(
+                `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+            );
+            const headers = calls[0]?.init?.headers as Record<string, string>;
+            expect(headers['x-goog-api-key']).toBe('test-key-not-a-real-credential');
+            const body = JSON.parse(calls[0]?.init?.body as string) as Record<string, unknown>;
+            expect(body['store']).toBe(false);
+            expect(provider.describe()).not.toContain('test-key-not-a-real-credential');
+            expect((await provider.checkHealth()).detail).not.toContain(
+                'test-key-not-a-real-credential',
+            );
+        } finally {
+            Reflect.deleteProperty(process.env, envName);
+        }
+    });
+
+    it('maps 429 to rate-limited and empty text to provider-error', async () => {
+        process.env[envName] = 'test-key-not-a-real-credential';
+        try {
+            const limited = createGeminiAiProvider({
+                model,
+                ownerApprovedActivation: true,
+                monthlySpendLimitUsd: 5,
+                keyEnvVar: envName,
+                fetchImpl: countingFetch(() => new Response('{}', { status: 429 })).fetchImpl,
+            });
+            await expect(limited.complete({ prompt: 'hi' }, signal)).rejects.toMatchObject({
+                code: 'rate-limited',
+            });
+            const empty = createGeminiAiProvider({
+                model,
+                ownerApprovedActivation: true,
+                monthlySpendLimitUsd: 5,
+                keyEnvVar: envName,
+                fetchImpl: countingFetch(
+                    () => new Response(JSON.stringify({ candidates: [] }), { status: 200 }),
+                ).fetchImpl,
+            });
+            await expect(empty.complete({ prompt: 'hi' }, signal)).rejects.toMatchObject({
+                code: 'provider-error',
+            });
+        } finally {
+            Reflect.deleteProperty(process.env, envName);
+        }
     });
 });
