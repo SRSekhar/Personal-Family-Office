@@ -9,6 +9,9 @@ import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { partitionedCorporateActions } from './investment-corporate-actions.js';
 import { readAiResearchRecords } from './ai-research-records.js';
 import { generateAndPersistExplanation } from './ai-explanation-producer.js';
+import {
+    aiProviderGateStatuses, readAiProviderSelection, switchAiProvider, writeAiProviderSelection,
+} from './ai-provider-selection.js';
 
 const $ = (selector) => document.querySelector(selector);
 const KEYS = {
@@ -75,7 +78,10 @@ async function onGenerate(event) {
             recordedAtCutoff: asOfDate,
             ...partitionedCorporateActions(asOfDate),
         });
-        const kind = $('#ai-explanation-provider')?.value ?? 'local';
+        const kind = $('#ai-explanation-provider')?.value ?? 'muse';
+        if (kind !== 'local' && kind !== 'ollama') {
+            throw new Error(`${kind} is selected but paid activation is not approved (owner approval + spend limit + env key required); zero network calls made. Switch to local stub or Ollama to generate now.`);
+        }
         const provider = kind === 'ollama'
             ? {
                 kind,
@@ -99,8 +105,34 @@ async function onGenerate(event) {
     }
 }
 
+function renderProviderSelection() {
+    const select = $('#ai-explanation-provider');
+    const gate = $('#ai-provider-gate-status');
+    if (!select) return;
+    try {
+        const selection = readAiProviderSelection(window.localStorage);
+        select.value = selection.selectedProvider;
+        if (gate) {
+            gate.textContent = aiProviderGateStatuses(selection)
+                .filter((s) => ['muse', 'gemini', 'claude'].includes(s.kind))
+                .map((s) => `${s.kind}${s.selected ? ' (selected)' : ''}: ${s.detail}`)
+                .join(' ');
+        }
+    } catch (error) {
+        if (gate) gate.textContent = `Stored AI provider selection is invalid and was left untouched: ${error.message}`;
+    }
+}
+
 if (typeof document !== 'undefined') {
     document.querySelector('#ai-explanation-form')?.addEventListener('submit', onGenerate);
+    document.querySelector('#ai-explanation-provider')?.addEventListener('change', (event) => {
+        try {
+            const current = readAiProviderSelection(window.localStorage);
+            writeAiProviderSelection(window.localStorage, switchAiProvider(current, event.target.value));
+        } catch { /* invalid stored selection left untouched; status shows it */ }
+        renderProviderSelection();
+    });
+    renderProviderSelection();
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', renderLatest);
     } else {

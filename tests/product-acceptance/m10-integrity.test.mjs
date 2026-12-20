@@ -48,6 +48,8 @@ const OPTIONAL_V16 = [
     'consolidatedFamilyWealthRecords',
     // Gap wave T: persisted AI explanations/recommendations.
     'aiResearchRecords',
+    // Ruling 11 switcher: selected AI provider + per-provider gate config.
+    'aiProviderSelection',
 ];
 
 function minimalV16Payload() {
@@ -57,10 +59,10 @@ function minimalV16Payload() {
 }
 
 describe('backup/restore collection coverage (tripwires)', () => {
-    it('pins 33 required + 13 optional v16 collections', () => {
+    it('pins 33 required + 14 optional v16 collections', () => {
         expect(REQUIRED_V16).toHaveLength(33);
-        expect(OPTIONAL_V16).toHaveLength(13);
-        expect(new Set([...REQUIRED_V16, ...OPTIONAL_V16]).size).toBe(46);
+        expect(OPTIONAL_V16).toHaveLength(14);
+        expect(new Set([...REQUIRED_V16, ...OPTIONAL_V16]).size).toBe(47);
     });
 
     it('accepts a minimal complete v16 payload and preserves optional absence', () => {

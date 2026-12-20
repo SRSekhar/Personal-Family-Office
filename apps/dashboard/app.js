@@ -2,6 +2,7 @@ import { BACKUP_EXCLUDED_COLLECTIONS, summarizeValidatedBackup, validateBackupPa
 import { parseAccountConnectionCollection, parseAccountSyncHistory, serializeAccountConnectionCollection, serializeAccountSyncHistory } from './account-connections.js';
 import { CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE, readConsolidatedFamilyWealthRecords, serializeConsolidatedFamilyWealthRecords } from './family-shared-ownership.js';
 import { AI_RESEARCH_RECORDS_STORAGE_NAMESPACE, parseAiResearchRecords, serializeAiResearchRecords } from './ai-research-records.js';
+import { AI_PROVIDER_SELECTION_KEY, parseAiProviderSelection } from './ai-provider-selection.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { validateInvestmentCashCollections } from './investment-cash-ledger.js';
 import { validateInvestmentAllocationCollections } from './investment-allocation.js';
@@ -2212,6 +2213,8 @@ function readOptionalBackupCollections() {
     // Present-but-corrupt storage throws instead of dropping records.
     const aiResearchRaw = localStorage.getItem(AI_RESEARCH_RECORDS_STORAGE_NAMESPACE);
     if (aiResearchRaw !== null) collections.aiResearchRecords = parseAiResearchRecords(JSON.parse(aiResearchRaw));
+    const aiSelectionRaw = localStorage.getItem(AI_PROVIDER_SELECTION_KEY);
+    if (aiSelectionRaw !== null) collections.aiProviderSelection = parseAiProviderSelection(JSON.parse(aiSelectionRaw));
     return collections;
 }
 
@@ -2247,6 +2250,9 @@ function persistOptionalBackupCollections(backup) {
     if (backup.includesAiResearchRecords) {
         localStorage.setItem(AI_RESEARCH_RECORDS_STORAGE_NAMESPACE,
             serializeAiResearchRecords(backup.aiResearchRecords));
+    }
+    if (backup.includesAiProviderSelection) {
+        localStorage.setItem(AI_PROVIDER_SELECTION_KEY, JSON.stringify(backup.aiProviderSelection));
     }
 }
 
@@ -3135,7 +3141,7 @@ function buildServerRestorePayload(backup, validatedRecords, parsed) {
         ledgerReconciliationFindings: backup.ledgerReconciliationFindings,
         investmentLedgerImportOutcomes: backup.investmentLedgerImportOutcomes,
     };
-    for (const key of ['investmentLedgerImportSessions', 'ledgerReconciliationRuns', 'ledgerFindingEvidence', 'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'excludedCollections']) {
+    for (const key of ['investmentLedgerImportSessions', 'ledgerReconciliationRuns', 'ledgerFindingEvidence', 'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'aiProviderSelection', 'excludedCollections']) {
         if (backup[key] !== undefined) payload[key] = backup[key];
     }
     return payload;
@@ -3573,7 +3579,8 @@ function importData(file, options = {}) {
                     ...(backup.includesIlliquidAssets ? [ILLIQUID_ASSETS_STORAGE_NAMESPACE] : []),
                     ...(backup.includesInstrumentClassifications ? [INSTRUMENT_CLASSIFICATIONS_STORAGE_NAMESPACE] : []),
                     ...(backup.includesConsolidatedFamilyWealthRecords ? [CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE] : []),
-                    ...(backup.includesAiResearchRecords ? [AI_RESEARCH_RECORDS_STORAGE_NAMESPACE] : [])];
+                    ...(backup.includesAiResearchRecords ? [AI_RESEARCH_RECORDS_STORAGE_NAMESPACE] : []),
+                    ...(backup.includesAiProviderSelection ? [AI_PROVIDER_SELECTION_KEY] : [])];
                 let previousValues;
                 try {
                     previousValues = storageKeys.map((key) => [key, localStorage.getItem(key)]);

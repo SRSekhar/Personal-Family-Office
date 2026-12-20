@@ -2301,10 +2301,11 @@
                 <form id="ai-explanation-form" class="panel-card">
                     <h3>Portfolio explanation (advisory only)</h3>
                     <p class="form-note">Deterministic figures from your recorded positions, explained by the local stub (no model called) or an Ollama server on this machine only. Hosted AI providers are never activated and no credential is accepted. Commentary that invents a number is refused, not stored.</p>
-                    <label class="field-label" for="ai-explanation-provider">Provider<select id="ai-explanation-provider"><option value="local">Local deterministic stub (no network)</option><option value="ollama">Ollama on this machine (loopback only)</option></select></label>
+                    <label class="field-label" for="ai-explanation-provider">Provider<select id="ai-explanation-provider"><option value="muse" selected>Muse (Meta) — selected; paid activation off</option><option value="gemini">Gemini (Google) — paid activation off</option><option value="claude">Claude (Anthropic) — paid activation off</option><option value="local">Local deterministic stub (no network)</option><option value="ollama">Ollama on this machine (loopback only)</option><option value="bedrock">Bedrock — configuration only</option></select></label>
                     <label class="field-label" for="ai-explanation-endpoint">Ollama endpoint (loopback, e.g. http://127.0.0.1:11434)<input id="ai-explanation-endpoint" type="text" placeholder="http://127.0.0.1:11434"></label>
                     <label class="field-label" for="ai-explanation-model">Ollama model<input id="ai-explanation-model" type="text" placeholder="llama3.1"></label>
                     <div class="button-row"><button class="button button-primary button-small" type="submit">Generate explanation</button></div>
+                    <p class="form-note" id="ai-provider-gate-status" role="status" aria-live="polite"></p>
                     <p class="form-note" id="ai-explanation-status" role="status" aria-live="polite"></p>
                     <div id="ai-explanation-output" aria-live="polite"></div>
                 </form>

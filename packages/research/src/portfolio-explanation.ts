@@ -358,8 +358,8 @@ export function describeResearchProvider(
         modelId: config.modelId,
         availability: 'configuration-only',
         detail:
-            config.kind === 'gemini'
-                ? 'Gemini is configuration-only and disabled by default: no credential held, no network call, no paid activation. Activation requires explicit owner approval of pricing, data handling and a monthly spend limit (docs/ai/gemini-provider-decision.md), with the key supplied only via a named environment variable.'
+            config.kind === 'gemini' || config.kind === 'muse' || config.kind === 'claude'
+                ? `${config.kind} is switchable, configuration-only and disabled by default until paid activation is explicitly owner-approved with pricing, data handling and a monthly spend limit (docs/ai/${config.kind}-provider-decision.md); key only via a named environment variable, zero calls while gated off.`
                 : 'Hosted provider is configuration-only: not activated, holds no credential, makes no network call. Explicit owner authorization and the secure credential flow are required before any live use.',
     };
 }
