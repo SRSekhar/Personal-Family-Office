@@ -1030,6 +1030,8 @@ export function createAiProvider(kind: AiProviderKind, config?: unknown): AiProv
             return createOpenAiCompatibleAiProvider(config);
         case 'gemini':
             return createGeminiAiProvider(config);
+        case 'muse':
+            return createMuseAiProvider(config);
         case 'ollama':
             if (!isRecord(config)) {
                 throw new AiError(
