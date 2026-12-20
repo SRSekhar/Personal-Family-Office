@@ -949,10 +949,12 @@ describe('walk-forward optional descriptive ranking step (cycle 5)', () => {
 
 describe('walk-forward audit probes (leakage + digest reproducibility)', () => {
     it('rejects an out-of-sample window before any in-sample window', () => {
+        const [firstWindow, secondWindow, thirdWindow] = windows;
+        if (!firstWindow || !secondWindow || !thirdWindow) { throw new Error('fixture windows missing'); }
         const reordered = [
-            { ...windows[0]!, id: 'window-oos-first', kind: 'out-of-sample' as const },
-            { ...windows[1]!, id: 'window-is-late', kind: 'in-sample' as const },
-            windows[2]!
+            { ...firstWindow, id: 'window-oos-first', kind: 'out-of-sample' as const },
+            { ...secondWindow, id: 'window-is-late', kind: 'in-sample' as const },
+            thirdWindow
         ];
         expect(() => evaluate({ windows: reordered })).toThrow(/in-sample.*before|before.*out-of-sample/i);
     });

@@ -623,7 +623,7 @@ describe('outcome attribution audit probes', () => {
     it('partial sells of one lot sum exactly to total profit (no rounding drift)', () => {
         // Buy 3 for 100 paise total; sell 1 three times for 34 each.
         // True profit = 102 - 100 = 2 paise, not 3 x round(2/3) = 3.
-        const sellOne = (decisionAt: string) => decision({
+        const sellOne = (decisionAt: string): ReturnType<typeof decision> => decision({
             decisionAt,
             orders: [order({
                 side: 'sell', signalAt: decisionAt, requestedQuantity: 1, filledQuantity: 1,
