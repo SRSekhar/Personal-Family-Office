@@ -19,13 +19,28 @@
  * rollback is the pre-upgrade verified backup. Exit 0 only when
  * every step passes.
  *
- * Usage: node scripts/ops/future-schema-rollback-drill.mjs [--json]
+ * Usage:
+ *   node scripts/ops/future-schema-rollback-drill.mjs [--json]
+ *     [--status-file <path>]
+ *   node scripts/ops/future-schema-rollback-drill.mjs --check-status
+ *     --status-file <path> [--max-status-age-hours 2160]
+ *
+ * --status-file atomically records the drill result (counts, step
+ * names/outcomes, timestamps — no household data) so the monitoring
+ * endpoint and schedulers can alert when the drill has failed or
+ * has not run recently, instead of the drill being a manual ritual
+ * nobody can prove happened. --check-status exits 0 only when the
+ * last recorded drill passed and is fresh; a future-dated or
+ * malformed status fails closed. Exit codes: 0 ok, 1 drill/status
+ * failure, 2 usage error.
  */
 
-import { createHash } from 'node:crypto';
-import { copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import {
+    copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import process from 'node:process';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
@@ -38,6 +53,107 @@ import {
 
 export const CURRENT_SCHEMA_VERSION = 16;
 export const FUTURE_SCHEMA_VERSION = CURRENT_SCHEMA_VERSION + 1;
+export const DRILL_STATUS_FORMAT = 'PFO-ROLLBACK-DRILL-STATUS';
+export const DRILL_STATUS_VERSION = 1;
+
+/** Machine-readable drill status; step detail text is not recorded. */
+export function buildDrillStatus(result, { finishedAt = new Date() } = {}) {
+    return {
+        format: DRILL_STATUS_FORMAT,
+        version: DRILL_STATUS_VERSION,
+        finishedAt: finishedAt.toISOString(),
+        ok: result.ok === true,
+        schemaVersion: CURRENT_SCHEMA_VERSION,
+        futureSchemaVersion: FUTURE_SCHEMA_VERSION,
+        steps: result.steps.map((step) => ({ name: step.name, ok: step.ok === true })),
+    };
+}
+
+/** Atomic status write (temp + rename in the same directory). */
+export function writeDrillStatus(statusFile, status) {
+    const target = resolve(statusFile);
+    mkdirSync(dirname(target), { recursive: true });
+    const temp = join(
+        dirname(target),
+        `.pfo-rollback-drill-status-${process.pid}-${randomBytes(6).toString('hex')}.tmp`,
+    );
+    writeFileSync(temp, JSON.stringify(status, null, 2) + '\n');
+    renameSync(temp, target);
+    return target;
+}
+
+/**
+ * Scheduler monitor mode: 0 only when the last recorded drill passed
+ * and is within maxAgeHours. Missing/malformed/future-dated status
+ * fails closed (1), mirroring scheduled-backup-verification.
+ */
+export function checkDrillStatus(statusFile, maxAgeHours, { now = () => Date.now() } = {}) {
+    let status;
+    try {
+        status = JSON.parse(readFileSync(resolve(statusFile), 'utf8'));
+    } catch {
+        return { code: 1, message: 'FAIL status: no readable rollback drill status; run the drill with --status-file.' };
+    }
+    if (!status || typeof status !== 'object' || Array.isArray(status)
+        || status.format !== DRILL_STATUS_FORMAT || status.version !== DRILL_STATUS_VERSION
+        || !Array.isArray(status.steps)) {
+        return { code: 1, message: 'FAIL status: unrecognised rollback drill status format.' };
+    }
+    const finishedMs = typeof status.finishedAt === 'string'
+        ? Date.parse(status.finishedAt) : Number.NaN;
+    if (!Number.isFinite(finishedMs)) {
+        return { code: 1, message: 'FAIL status: rollback drill status has no valid finishedAt.' };
+    }
+    if (finishedMs > now() + 5 * 60 * 1000) {
+        return { code: 1, message: 'FAIL status: rollback drill finishedAt is in the future; the clock or status file cannot be trusted.' };
+    }
+    const failed = status.steps.filter((step) => !step || step.ok !== true);
+    if (status.ok !== true || failed.length > 0) {
+        return { code: 1, message: `FAIL status: last rollback drill FAILED at ${status.finishedAt}.` };
+    }
+    const ageHours = (now() - finishedMs) / 3600000;
+    if (ageHours > maxAgeHours) {
+        return {
+            code: 1,
+            message: `FAIL status: last successful rollback drill is ${ageHours.toFixed(1)}h old (limit ${maxAgeHours}h); re-run before upgrading.`,
+        };
+    }
+    return {
+        code: 0,
+        message: `PASS status: last rollback drill succeeded at ${status.finishedAt} (${ageHours.toFixed(1)}h ago).`,
+    };
+}
+
+export function parseDrillArgs(argv) {
+    const args = { json: false, statusFile: null, checkStatus: false, maxStatusAgeHours: 2160 };
+    for (let i = 0; i < argv.length; i += 1) {
+        const arg = argv[i];
+        const takeValue = (name) => {
+            const value = argv[i + 1];
+            if (value === undefined || value.startsWith('--')) {
+                throw new Error(`${name} requires a value.`);
+            }
+            i += 1;
+            return value;
+        };
+        if (arg === '--json') args.json = true;
+        else if (arg === '--status-file') args.statusFile = takeValue(arg);
+        else if (arg === '--check-status') args.checkStatus = true;
+        else if (arg === '--max-status-age-hours') {
+            const parsed = Number(takeValue(arg));
+            if (!Number.isFinite(parsed) || parsed <= 0) {
+                throw new Error('--max-status-age-hours must be a positive number.');
+            }
+            args.maxStatusAgeHours = parsed;
+        } else {
+            throw new Error(`Unknown argument: ${arg}`);
+        }
+    }
+    if (args.checkStatus && !args.statusFile) {
+        throw new Error('--check-status requires --status-file.');
+    }
+    return args;
+}
 
 function minimalV16Payload() {
     const payload = {
@@ -138,10 +254,26 @@ export function runFutureSchemaRollbackDrill() {
     return { ok: steps.every((step) => step.ok), steps };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-    const json = process.argv.includes('--json');
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+    let args;
+    try {
+        args = parseDrillArgs(process.argv.slice(2));
+    } catch (error) {
+        process.stderr.write(`Usage error: ${error.message}\n`);
+        process.exit(2);
+    }
+    if (args.checkStatus) {
+        const check = checkDrillStatus(args.statusFile, args.maxStatusAgeHours);
+        process.stdout.write(check.message + '\n');
+        process.exit(check.code);
+    }
     const result = runFutureSchemaRollbackDrill();
-    if (json) {
+    if (args.statusFile) {
+        // Record failures too: a monitor must see the failed drill,
+        // not keep reading the previous success.
+        writeDrillStatus(args.statusFile, buildDrillStatus(result));
+    }
+    if (args.json) {
         process.stdout.write(JSON.stringify(result, null, 2) + '\n');
     } else {
         for (const step of result.steps) {
