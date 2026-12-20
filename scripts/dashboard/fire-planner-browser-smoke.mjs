@@ -98,6 +98,7 @@ try {
         }))
     });
     const cancelledDemoImportDialog = await cancelledDemoImport;
+    process.stdout.write('::warning::checkpoint-100\n');
     assert.match(cancelledDemoImportDialog.message(), /Backup import preview/);
     await cancelledDemoImportDialog.dismiss();
     await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('Import cancelled.'));
@@ -128,6 +129,7 @@ try {
 
     await page.evaluate(() => {
         const originalSetItem = globalThis.Storage.prototype.setItem;
+    process.stdout.write('::warning::checkpoint-130\n');
         globalThis.__pfoOriginalSetItem = originalSetItem;
         let failNextPrivateWrite = true;
         globalThis.Storage.prototype.setItem = function (key, value) {
@@ -187,6 +189,7 @@ try {
         'main-content',
         'activating the skip link should move focus to the main content landmark'
     );
+    process.stdout.write('::warning::checkpoint-180\n');
     process.stdout.write('PASS: keyboard skip link is first in tab order and moves focus to main content.\n');
 
     const comparisonControls = page.locator('#investment-period-comparison-form').locator('input, select, textarea, button');
@@ -248,6 +251,7 @@ try {
     ]);
     const ratiosHtml = await assertOfflineReport(ratiosHtmlDownload, 'pfo-os-balance-sheet-ratios.html', 'Balance-sheet ratios');
     assert.ok(ratiosHtml.includes('18.64%'), 'ratio report should reconcile the liabilities-to-assets ratio');
+    process.stdout.write('::warning::checkpoint-250\n');
     assert.ok(ratiosHtml.includes('do not measure liquidity'), 'ratio report should disclose interpretation limits');
     await assertOpensWithoutNetwork(browser, join(temporaryDirectory, 'pfo-os-balance-sheet-ratios.html'), 'Balance-sheet ratios');
     process.stdout.write('PASS: balance-sheet ratios report reconciles sample totals and opens offline.\n');
@@ -348,6 +352,7 @@ try {
     const filteredCsvDownload = page.waitForEvent('download');
     await page.locator('#export-view-csv-button').click();
     const filteredCsv = await filteredCsvDownload;
+    process.stdout.write('::warning::checkpoint-350\n');
     assert.equal(filteredCsv.suggestedFilename(), 'pfo-os-financial-records-view.csv');
     const filteredCsvPath = join(temporaryDirectory, filteredCsv.suggestedFilename());
     await filteredCsv.saveAs(filteredCsvPath);
@@ -498,6 +503,7 @@ try {
     assert.equal(await page.locator('#fire-comparison').isVisible(), true, 'scenario comparison panel should open');
     await page.getByRole('button', { name: 'Copy current assumptions into all scenarios' }).click();
     await page.locator('#fire-compare-a-name').fill('Conservative');
+    process.stdout.write('::warning::checkpoint-500\n');
     await page.locator('#fire-compare-a-contribution').fill('200000');
     await page.locator('#fire-compare-b-name').fill('Baseline');
     await page.locator('#fire-compare-b-contribution').fill('300000');
@@ -698,6 +704,7 @@ try {
         'goal progress should show the full accumulated amount when it exceeds the target');
     assert.equal(await page.locator('#goal-progress-bar').getAttribute('value'), '100',
         'the native progress element should cap its visual value at its maximum');
+    process.stdout.write('::warning::checkpoint-700\n');
     assert.equal(await page.locator('#goal-progress-bar').getAttribute('aria-valuetext'), '150 percent of target',
         'assistive technology should receive the uncapped percentage-of-target wording');
     assert.match(await page.locator('#goal-status').innerText(), /Goal reached/,
@@ -3884,7 +3891,7 @@ try {
     await context.close();
 } catch (error) {
     process.stderr.write('FIRE planner browser smoke test failed.\n');
-    process.stdout.write('::error::' + String(error?.stack ?? error).replaceAll('%','%25').replaceAll('\n','%0A') + '\n');
+    process.stdout.write('::error::' + String(error?.message ?? error).replaceAll('%','%25').replaceAll('\n','%0A') + '\n');
     throw error;
 } finally {
     if (browser) await browser.close();
