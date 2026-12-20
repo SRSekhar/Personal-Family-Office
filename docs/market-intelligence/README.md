@@ -33,7 +33,12 @@ mutate household records.
 
 ## Status
 
-Foundation module with synthetic fixtures and tests. Live ingestion
-connectors (X API, Telegram, licensed feeds), dashboard surfacing and
-persistence are future workstreams gated on permission/licence evidence
+Foundation module with synthetic fixtures and tests, surfaced in the
+dashboard as a synthetic-only workspace. Lab runs/ideas persist as the
+optional schema-v16 `marketIntelligenceRecords` collection: localStorage
+records migrate into the workspace payload on save/export, absent in
+older backups preserves existing records on restore, and present records
+are strict-validated (synthetic/advisory only; credential or execution
+fields and duplicate ids refused). Live ingestion connectors (X API,
+Telegram, licensed feeds) remain gated on permission/licence evidence
 and owner approval for any paid provider.

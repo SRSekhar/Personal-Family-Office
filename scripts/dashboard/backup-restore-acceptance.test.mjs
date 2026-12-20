@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { BACKUP_EXCLUDED_COLLECTIONS, validateBackupPayload } from '../../apps/dashboard/backup.js';
+import { BACKUP_EXCLUDED_COLLECTIONS, summarizeValidatedBackup, validateBackupPayload } from '../../apps/dashboard/backup.js';
+import { createLabIdea, runSyntheticLabAnalysis } from '../../apps/dashboard/market-intelligence-lab.js';
 import {
     createAccountConnection,
     createAccountConnectionCollection,
@@ -353,5 +354,79 @@ describe('aiProviderSelection threading (audit fix B)', () => {
             richPayload({ aiProviderSelection: { selectedProvider: 'nope', providers: {} } }),
             current.updatedAt)).toThrow(/AI provider/);
         expect(database.getWorkspace().payload.aiProviderSelection).toEqual(selection);
+    });
+});
+
+describe('marketIntelligenceRecords threading (Lab persistence)', () => {
+    const labRecords = () => ({
+        version: 1,
+        runs: [runSyntheticLabAnalysis({ id: 'lab-run-1', createdAt: '2026-12-20T00:00:00.000Z' })],
+        ideas: [createLabIdea({
+            id: 'lab-idea-1', createdAt: '2026-12-20T00:00:00.000Z', ticker: 'SYNALPHA',
+            thesis: 'Synthetic thesis', sources: ['synthetic fixture'],
+            assumptions: ['demand holds'], risks: ['valuation'], counterarguments: ['growth may slow'],
+        })],
+    });
+
+    it('validates, stores, counts, backs up, previews and preserve-restores Lab records', async () => {
+        const { database } = await createDatabase();
+        const records = labRecords();
+        const payload = richPayload({ marketIntelligenceRecords: records });
+        const validated = validateBackupPayload(payload, 'INR');
+        expect(validated.includesMarketIntelligenceRecords).toBe(true);
+        expect(validated.marketIntelligenceRecords).toEqual(records);
+        const summary = summarizeValidatedBackup(validated);
+        expect(summary.marketIntelligenceRunCount).toBe(1);
+        expect(summary.marketIntelligenceIdeaCount).toBe(1);
+
+        const saved = database.saveWorkspace(payload, null);
+        expect(saved.marketIntelligenceRunCount).toBe(1);
+        expect(saved.marketIntelligenceIdeaCount).toBe(1);
+        expect(database.getWorkspace().payload.marketIntelligenceRecords).toEqual(records);
+        expect(workspaceCollectionCounts(database.getWorkspace().payload).marketIntelligenceRecords).toBe(2);
+        const candidate = validateRestoreCandidate(payload);
+        expect(candidate.ok).toBe(true);
+        expect(candidate.collectionCounts.marketIntelligenceRecords).toBe(2);
+
+        const backup = await database.createOnlineBackup();
+        expect(backup.collectionCounts.marketIntelligenceRecords).toBe(2);
+
+        // Older backup without the collection preserves Lab records.
+        const older = richPayload();
+        const before = database.getWorkspace();
+        const restored = database.restoreWorkspace(
+            older, familyRecordFor(database, older), before.updatedAt);
+        expect(restored.collectionCounts.marketIntelligenceRecords).toBe(2);
+        expect(database.getWorkspace().payload.marketIntelligenceRecords).toEqual(records);
+    });
+
+    it('fails closed on present-but-invalid Lab records and preserves stored ones', async () => {
+        const { database } = await createDatabase();
+        const records = labRecords();
+        database.saveWorkspace(richPayload({ marketIntelligenceRecords: records }), null);
+        const current = database.getWorkspace();
+        for (const bad of [
+            null,
+            { version: 2, runs: [], ideas: [] },
+            { version: 1, runs: [], ideas: [{ ...records.ideas[0], apiKey: 'x' }] },
+            { version: 1, runs: [{ ...records.runs[0], syntheticOnly: false }], ideas: [] },
+            { version: 1, runs: records.runs, ideas: [{ ...records.ideas[0], id: 'lab-run-1' }] },
+        ]) {
+            expect(() => database.saveWorkspace(
+                richPayload({ marketIntelligenceRecords: bad }), current.updatedAt))
+                .toThrow(/Market Intelligence Lab/);
+        }
+        expect(database.getWorkspace().payload.marketIntelligenceRecords).toEqual(records);
+    });
+
+    it('absent collection stays absent (older payloads round-trip unchanged)', async () => {
+        const { database } = await createDatabase();
+        const payload = richPayload();
+        expect(validateBackupPayload(payload, 'INR').includesMarketIntelligenceRecords).toBeUndefined();
+        database.saveWorkspace(payload, null);
+        expect(database.getWorkspace().payload.marketIntelligenceRecords).toBeUndefined();
+        expect(workspaceCollectionCounts(database.getWorkspace().payload).marketIntelligenceRecords).toBeNull();
+        const backup = await database.createOnlineBackup();
+        expect(backup.collectionCounts.marketIntelligenceRecords).toBeUndefined();
     });
 });

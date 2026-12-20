@@ -160,6 +160,9 @@ function validateWorkspacePayload(payload) {
             ...(validated.aiProviderSelection === undefined
                 ? {}
                 : { aiProviderSelection: validated.aiProviderSelection }),
+            ...(validated.marketIntelligenceRecords === undefined
+                ? {}
+                : { marketIntelligenceRecords: validated.marketIntelligenceRecords }),
             ...(validated.excludedCollections === undefined
                 ? {}
                 : { excludedCollections: validated.excludedCollections }),
@@ -885,7 +888,7 @@ export const WORKSPACE_OPTIONAL_COLLECTION_KEYS = ['investmentLedgerImportSessio
     'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'ledgerFindingEvidence',
     'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets',
     'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords',
-    'aiProviderSelection', 'excludedCollections'];
+    'aiProviderSelection', 'marketIntelligenceRecords', 'excludedCollections'];
 
 /** Per-collection record counts; null when a collection is absent. */
 export function workspaceCollectionCounts(payload) {
@@ -895,7 +898,9 @@ export function workspaceCollectionCounts(payload) {
         const value = payload?.[key];
         counts[key] = Array.isArray(value) ? value.length
             : Array.isArray(value?.connections) ? value.connections.length
-                : Array.isArray(value?.runs) ? value.runs.length
+                : Array.isArray(value?.ideas)
+                    ? (value.runs?.length ?? 0) + value.ideas.length
+                    : Array.isArray(value?.runs) ? value.runs.length
                     : Array.isArray(value?.sharedAssets)
                         ? value.sharedAssets.length + (value.sharedLiabilities?.length ?? 0)
                             + (value.interFamilyBalances?.length ?? 0)
@@ -1138,7 +1143,9 @@ export class WorkspaceDatabase {
             aiExplanationCount: validated.aiResearchRecords?.explanations.length ?? null,
             aiRecommendationCount: validated.aiResearchRecords?.recommendations.length ?? null,
             selectedAiProvider: validated.aiProviderSelection?.selectedProvider ?? null,
-            aiSelectedProvider: validated.aiProviderSelection?.selectedProvider ?? null };
+            aiSelectedProvider: validated.aiProviderSelection?.selectedProvider ?? null,
+            marketIntelligenceRunCount: validated.marketIntelligenceRecords?.runs.length ?? null,
+            marketIntelligenceIdeaCount: validated.marketIntelligenceRecords?.ideas.length ?? null };
     }
     getFamilyWealth() {
         const row = this.#database.prepare('SELECT payload_json, updated_at FROM family_wealth_record WHERE singleton = 1').get();
@@ -1420,7 +1427,13 @@ export class WorkspaceDatabase {
                     // that never carried a selection.
                     ...(payload.aiProviderSelection === undefined
                         ? {}
-                        : { aiProviderSelection: 1 })
+                        : { aiProviderSelection: 1 }),
+                    // Optional, absent-preserved: only counted when
+                    // present, so the tripwire stays 37 otherwise.
+                    ...(payload.marketIntelligenceRecords === undefined
+                        ? {}
+                        : { marketIntelligenceRecords: payload.marketIntelligenceRecords.runs.length
+                            + payload.marketIntelligenceRecords.ideas.length })
                 }
             };
         } catch (error) {

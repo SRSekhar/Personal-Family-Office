@@ -102,8 +102,21 @@ function parseLabRun(value) {
         if (!isRecord(result)) fail('Lab result must be an object.');
         rejectUnknown(result, ['documentId', 'title', 'mentions', 'sentiment', 'sentimentBasis', 'warnings', 'evidenceStatus'], 'Lab result');
         text(result.documentId, 'result documentId');
+        text(result.title, 'result title');
+        text(result.sentimentBasis, 'result sentimentBasis');
+        text(result.evidenceStatus, 'result evidenceStatus');
         if (!['positive', 'negative', 'neutral'].includes(result.sentiment)) fail('Lab result sentiment is invalid.');
         if (!Array.isArray(result.mentions) || !Array.isArray(result.warnings)) fail('Lab result mentions/warnings must be lists.');
+        for (const mention of result.mentions) {
+            if (!isRecord(mention)) fail('Lab mention must be an object.');
+            rejectUnknown(mention, ['ticker', 'company'], 'Lab mention');
+            if (!REGISTRY.some((entry) => entry.ticker === mention.ticker && entry.company === mention.company)) {
+                fail('Lab mention is not in the synthetic registry.');
+            }
+        }
+        for (const warning of result.warnings) {
+            if (!WARNING_PATTERNS.some(([kind]) => kind === warning)) fail(`Lab warning "${String(warning)}" is unknown.`);
+        }
     }
     return value;
 }
@@ -156,6 +169,10 @@ export function parseLabRecords(value) {
         ids.add(record.id);
     }
     return { version: MARKET_INTELLIGENCE_LAB_VERSION, runs, ideas };
+}
+
+export function serializeLabRecords(records) {
+    return JSON.stringify(parseLabRecords(records));
 }
 
 export function readLabRecords(storage) {

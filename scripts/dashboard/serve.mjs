@@ -1166,12 +1166,13 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                                     body.payload[key] = stored.payload[key];
                                 }
                             }
-                            for (const key of ['accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'aiProviderSelection', 'excludedCollections']) {
+                            for (const key of ['accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'aiProviderSelection', 'marketIntelligenceRecords', 'excludedCollections']) {
                                 const incoming = body.payload[key];
                                 const incomingEmpty = incoming === undefined
                                     || (Array.isArray(incoming) && incoming.length === 0)
                                     || (Array.isArray(incoming?.connections) && incoming.connections.length === 0)
-                                    || (Array.isArray(incoming?.runs) && incoming.runs.length === 0)
+                                    || (Array.isArray(incoming?.runs) && incoming.runs.length === 0
+                                        && (incoming?.ideas === undefined || incoming.ideas.length === 0))
                                     || (Array.isArray(incoming?.sharedAssets) && incoming.sharedAssets.length === 0
                                         && (incoming.sharedLiabilities?.length ?? 0) === 0
                                         && (incoming.interFamilyBalances?.length ?? 0) === 0)
