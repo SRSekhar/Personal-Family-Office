@@ -9,7 +9,7 @@
  */
 
 export {};
-export { analyzeInvestmentLedger, partitionStoredCorporateActionsForAnalysis, storedCorporateActionToLedgerAction } from './InvestmentLedgerAnalysis.js';
+export { analyzeInvestmentLedger, partitionStoredCorporateActionsForAnalysis, resolveTradeCorrections, storedCorporateActionToLedgerAction } from './InvestmentLedgerAnalysis.js';
 export type {
     CorporateActionDividendCredit,
     InvestmentCorporateAction,
@@ -18,6 +18,7 @@ export type {
     InvestmentValuationObservation,
     InvestmentValuationSourceType,
     PossibleDividendDoubleCount,
+    ResolvedTradeCorrection,
     SymbolChangeContinuityEntry,
     UnappliedCorporateAction,
 } from './InvestmentLedgerAnalysis.js';

@@ -442,6 +442,7 @@ function renderPreview() {
                                 renouncedQuantity: record.renouncedQuantity,
                                 renouncedProceedsMinorUnits: record.renouncedProceedsMinorUnits,
                             }),
+                            recordDate: record.effectiveAt,
                             date: record.allotmentAt,
                             recordedAt: record.recordedAt,
                         }],

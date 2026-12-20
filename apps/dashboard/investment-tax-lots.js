@@ -88,6 +88,9 @@ export function buildTaxLotReport({ accounts, instruments, transactions, valuati
         ...(action.renouncedProceedsMinorUnits === undefined
             ? {}
             : { renouncedProceedsMinorUnits: action.renouncedProceedsMinorUnits }),
+        ...(action.recordDate === undefined
+            ? {}
+            : { recordDate: toDate(action.recordDate, 'Corporate action record date') }),
         date: toDate(action.date, 'Corporate action date'),
         recordedAt: toDate(action.recordedAt, 'Corporate action recorded-at date'),
         ...(action.eventId === undefined ? {} : { eventId: action.eventId }),

@@ -56,6 +56,7 @@ describe('dashboard tax lots adapter (Mission 10 B)', () => {
                 accountId: 'acc-1', exercisedQuantity: 3,
                 subscriptionPriceMinorUnits: 8000,
                 renouncedQuantity: 1, renouncedProceedsMinorUnits: 1500,
+                recordDate: '2024-02-01T00:00:00.000Z',
                 date: '2024-03-01T00:00:00.000Z', recordedAt: '2024-03-02T00:00:00.000Z',
                 eventId: 'rights-1', evidenceId: 'ev-rights-1',
             }],
