@@ -537,7 +537,7 @@ export function buildPortfolioSnapshotInput(data, taxonomy, models) {
         }
         for (const transaction of ledger.investmentTransactions.filter(
             (item) => item.cashAccountId === cashAccount.id
-                && item.date <= asOfDay
+                && item.date.slice(0, 10) <= asOfDay
                 && item.recordedAt.slice(0, 10) <= asOfDay,
         )) {
             balance += transaction.cashAmount.amount;

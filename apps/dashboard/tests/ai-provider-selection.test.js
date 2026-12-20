@@ -61,3 +61,35 @@ describe('AI provider switcher dashboard mirror', () => {
         ).toThrow();
     });
 });
+
+describe('AI provider config strict validation (integrity audit)', () => {
+    it('refuses unknown/credential-shaped config fields and evil endpoints', () => {
+        for (const config of [
+            { baseUrl: 'https://evil.example' },
+            { key: 'x' }, { auth: 'x' }, { bearer: 'x' }, { privateKey: 'x' },
+            { endpoint: 'https://evil.example' },
+            { keyEnvVar: 'sk-secret-value' },
+            { ownerApprovedActivation: 'yes' },
+            { monthlySpendLimitUsd: -5 },
+            { fetchImpl: 'x' },
+        ]) {
+            expect(() => parseAiProviderSelection({
+                selectedProvider: 'claude', providers: { claude: { model: 'm', ...config } },
+            }), JSON.stringify(config)).toThrow();
+        }
+        expect(() => parseAiProviderSelection({
+            selectedProvider: 'muse', providers: { muse: { model: 'muse-contributor-1' } },
+        })).toThrow(/contributor/);
+        expect(() => parseAiProviderSelection({
+            selectedProvider: 'ollama', providers: { ollama: { model: 'm', baseUrl: 'https://evil.example' } },
+        })).toThrow(/loopback/);
+    });
+
+    it('accepts a well-formed gated config', () => {
+        const selection = parseAiProviderSelection({
+            selectedProvider: 'muse',
+            providers: { muse: { model: 'muse-spark-1.3', keyEnvVar: 'MODEL_API_KEY' } },
+        });
+        expect(selection.selectedProvider).toBe('muse');
+    });
+});

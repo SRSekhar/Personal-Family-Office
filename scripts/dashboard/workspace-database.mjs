@@ -152,6 +152,9 @@ function validateWorkspacePayload(payload) {
             ...(validated.aiResearchRecords === undefined
                 ? {}
                 : { aiResearchRecords: validated.aiResearchRecords }),
+            ...(validated.aiProviderSelection === undefined
+                ? {}
+                : { aiProviderSelection: validated.aiProviderSelection }),
             ...(validated.excludedCollections === undefined
                 ? {}
                 : { excludedCollections: validated.excludedCollections }),
@@ -876,7 +879,7 @@ export const WORKSPACE_COLLECTION_KEYS = ['records', 'goals', 'cashFlowEntries',
 export const WORKSPACE_OPTIONAL_COLLECTION_KEYS = ['investmentLedgerImportSessions', 'ledgerReconciliationRuns',
     'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'ledgerFindingEvidence',
     'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets',
-    'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords'];
+    'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'aiProviderSelection', 'excludedCollections'];
 
 /** Per-collection record counts; null when a collection is absent. */
 export function workspaceCollectionCounts(payload) {
@@ -975,6 +978,12 @@ export class WorkspaceDatabase {
         if (typeof databasePath !== 'string' || !databasePath.trim()) throw new TypeError('A SQLite database path is required.');
         const path = resolve(databasePath); this.#databasePath = path;
         mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+        // A pre-existing zero-byte file is truncation/corruption, not a
+        // fresh database: SQLite would silently reinitialise it and mask
+        // the loss. Fail closed like other corruption.
+        if (existsSync(path) && statSync(path).size === 0) {
+            throw new WorkspaceCorruptionError('The SQLite workspace file is empty (zero bytes); it may have been truncated.');
+        }
         try {
             this.#database = new DatabaseSync(path);
         } catch (error) {
@@ -982,9 +991,11 @@ export class WorkspaceDatabase {
             throw error;
         }
         try {
+            // Schema check before WAL conversion/chmod so refusing a
+            // future-schema file does not modify it.
+            assertSupportedSchemaVersion(this.#database);
             this.#secureFilePermissions();
             this.#database.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 5000;');
-            assertSupportedSchemaVersion(this.#database);
             migrateSchemaV4(this.#database, this.#databasePath);
             migrateSchemaV5(this.#database, this.#databasePath);
             migrateSchemaV6(this.#database, this.#databasePath);
@@ -1036,13 +1047,13 @@ export class WorkspaceDatabase {
         for (const filePath of [this.#databasePath, this.#databasePath + '-wal', this.#databasePath + '-shm', this.#databasePath + '-journal']) if (existsSync(filePath)) chmodSync(filePath, 0o600);
     }
     getStatus() {
-        const row = this.#database.prepare('SELECT schema_version, currency, updated_at, length(payload_json) AS payload_bytes FROM workspace_snapshot WHERE singleton = 1').get();
+        const row = this.#database.prepare('SELECT schema_version, currency, updated_at, length(CAST(payload_json AS BLOB)) AS payload_bytes FROM workspace_snapshot WHERE singleton = 1').get();
         return { database: 'SQLite', configured: true, hasWorkspace: Boolean(row), schemaVersion: row?.schema_version ?? SCHEMA_VERSION,
             currency: row?.currency ?? CURRENCY, updatedAt: row?.updated_at ?? null, payloadBytes: row?.payload_bytes ?? 0 };
     }
     checkIntegrity() {
         // Full integrity_check (not quick_check): the workspace payload
-        // is capped at 10 MiB, so the thorough scan — including index
+        // is capped at 32 MiB, so the thorough scan — including index
         // content — is cheap, and quick_check can miss index corruption.
         // foreign_key_check is included so a future FK-bearing table is
         // covered without another call-site change.
@@ -1118,7 +1129,8 @@ export class WorkspaceDatabase {
             sharedLiabilityCount: validated.consolidatedFamilyWealthRecords?.sharedLiabilities.length ?? null,
             interFamilyBalanceCount: validated.consolidatedFamilyWealthRecords?.interFamilyBalances.length ?? null,
             aiExplanationCount: validated.aiResearchRecords?.explanations.length ?? null,
-            aiRecommendationCount: validated.aiResearchRecords?.recommendations.length ?? null };
+            aiRecommendationCount: validated.aiResearchRecords?.recommendations.length ?? null,
+            aiSelectedProvider: validated.aiProviderSelection?.selectedProvider ?? null };
     }
     getFamilyWealth() {
         const row = this.#database.prepare('SELECT payload_json, updated_at FROM family_wealth_record WHERE singleton = 1').get();
@@ -1228,6 +1240,7 @@ export class WorkspaceDatabase {
             const finalPayload = validateWorkspacePayload(restored);
             const serialized = JSON.stringify(finalPayload);
             assertWithinPayloadCap(serialized, 'restored workspace');
+            assertWithinPayloadCap(JSON.stringify(familyRecord), 'restored family-wealth record');
             this.#database.prepare(`INSERT INTO workspace_snapshot (singleton, schema_version, currency, payload_json, updated_at)
                 VALUES (1, ?, ?, ?, ?) ON CONFLICT(singleton) DO UPDATE SET schema_version = excluded.schema_version,
                 currency = excluded.currency, payload_json = excluded.payload_json, updated_at = excluded.updated_at`)
@@ -1392,7 +1405,10 @@ export class WorkspaceDatabase {
                     ...(payload.aiResearchRecords === undefined
                         ? {}
                         : { aiResearchRecords: payload.aiResearchRecords.explanations.length
-                            + payload.aiResearchRecords.recommendations.length })
+                            + payload.aiResearchRecords.recommendations.length }),
+                    ...(payload.aiProviderSelection === undefined
+                        ? {}
+                        : { aiProviderSelection: 1 })
                 }
             };
         } catch (error) {
