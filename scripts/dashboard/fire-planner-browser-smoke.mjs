@@ -46,6 +46,7 @@ async function assertOpensWithoutNetwork(browserInstance, reportPath, expectedTe
 }
 
 try {
+    process.stdout.write('::warning::checkpoint-start\n');
     temporaryDirectory = await mkdtemp(join(tmpdir(), 'pfo-fire-browser-'));
     server = createDashboardServer(undefined, { databasePath: join(temporaryDirectory, 'pfo-os.sqlite') });
     server.listen(0, '127.0.0.1');
@@ -72,8 +73,11 @@ try {
     // request completes in milliseconds. Playwright likewise discourages
     // networkidle as a readiness signal. The locator assertion below still
     // verifies the rendered sample-workspace content.
+    process.stdout.write('::warning::checkpoint-before-goto\n');
     await page.goto(baseUrl, { waitUntil: 'load' });
+    process.stdout.write('::warning::checkpoint-after-goto\n');
     await page.locator('#historical-snapshots-source').waitFor();
+    process.stdout.write('::warning::checkpoint-after-source\n');
     assert.equal(await page.locator('#historical-snapshots-source').innerText(), 'Fictional development fixture · not saved');
     assert.equal(await page.locator('#historical-snapshot-rows tr').count(), 3,
         'local development sample workspace should show fictional multi-year history points only');
