@@ -1,7 +1,11 @@
 import type { Currency, InvestmentTransaction } from '@pfo/models';
 import { InvestmentTransactionType } from '@pfo/models';
 
-import { validateAndResolveCorporateActions } from './InvestmentLedgerAnalysis.js';
+import {
+    assertNoInterveningQuantityAction,
+    resolveTradeCorrections,
+    validateAndResolveCorporateActions,
+} from './InvestmentLedgerAnalysis.js';
 import type {
     InvestmentCorporateAction,
     InvestmentLedgerAccountRef,
@@ -355,11 +359,23 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
     const effectiveCorporateActions = validateAndResolveCorporateActions(
         corporateActions, accountById, instrumentById, recordedAtCutoff,
     );
+    // Trade amount corrections fold into their basis trade (shared
+    // resolver with the canonical engine): no spurious disposal lot
+    // or reset acquisition date from a correction event.
+    const warnings: string[] = [];
+    const tradeCorrections = resolveTradeCorrections(
+        transactions, asOfDate, recordedAtCutoff,
+    );
+    for (const resolved of tradeCorrections.byBasisId.values()) {
+        warnings.push(
+            `Trade correction(s) ${resolved.correctionIds.join(', ')} folded into basis transaction ${resolved.basisTransactionId}: basis quantity restated to ${String(resolved.correctedQuantity)} at the basis unit price and acquisition/disposal date; no separate correction lot or disposal is booked.`,
+        );
+    }
+    const rightsRecordQuantity = new Map<number, number>();
 
     const lotsByPosition = new Map<string, MutableLot[]>();
     const allLots: MutableLot[] = [];
     const disposals: TaxDisposal[] = [];
-    const warnings: string[] = [];
     const dividendIncomeByCurrency = new Map<Currency, number>();
     const addDividendIncome = (currency: Currency, paise: number): void => {
         dividendIncomeByCurrency.set(currency, (dividendIncomeByCurrency.get(currency) ?? 0) + paise);
@@ -381,7 +397,8 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
 
     type Event =
         | { kind: 'transaction'; date: Date; recordedAt: Date; order: number; index: number; transaction: InvestmentTransaction }
-        | { kind: 'action'; date: Date; recordedAt: Date; order: number; index: number; action: InvestmentCorporateAction };
+        | { kind: 'action'; date: Date; recordedAt: Date; order: number; index: number; action: InvestmentCorporateAction }
+        | { kind: 'rights-record'; date: Date; recordedAt: Date; order: number; index: number; action: InvestmentCorporateAction };
     const events: Event[] = [
         ...transactions.map((transaction, index) => ({
             kind: 'transaction' as const, date: transaction.date,
@@ -391,14 +408,39 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
             kind: 'action' as const, date: action.date,
             recordedAt: action.recordedAt, order: 1, index, action,
         })),
+        // Record-date entitlement snapshot, after same-day
+        // transactions and actions; sorted by record date itself.
+        ...effectiveCorporateActions.flatMap((action, index) =>
+            action.kind === 'rights'
+                ? [{
+                    kind: 'rights-record' as const,
+                    date: action.recordDate as Date,
+                    recordedAt: action.recordDate as Date,
+                    order: 2, index, action,
+                }]
+                : []),
     ].sort((a, b) => a.date.getTime() - b.date.getTime()
+        || a.order - b.order
         || a.recordedAt.getTime() - b.recordedAt.getTime()
-        || a.order - b.order || a.index - b.index);
+        || a.index - b.index);
 
     const visible = (date: Date, recordedAt: Date): boolean =>
         date.getTime() <= asOfDate.getTime() && recordedAt.getTime() <= recordedAtCutoff.getTime();
 
     for (const event of events) {
+        if (event.kind === 'rights-record') {
+            if (event.action.recordedAt.getTime() <= recordedAtCutoff.getTime()
+                && event.date.getTime() <= asOfDate.getTime()) {
+                const lots = positionLots(
+                    event.action.accountId as string, event.action.instrumentId,
+                );
+                rightsRecordQuantity.set(
+                    event.index,
+                    openQuantity(lots.filter((lot) => lot.remainingQuantity > QUANTITY_TOLERANCE)),
+                );
+            }
+            continue;
+        }
         if (event.kind === 'action') {
             const { action } = event;
             const instrument = instrumentById.get(action.instrumentId);
@@ -410,10 +452,21 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
             if (action.kind === 'rights') {
                 // Ruling 3A: complete evidence only; new lot at
                 // subscription cost dated allotment (action.date).
+                // Entitlement is reconstructed from holdings at the
+                // evidenced record date, never the allotment-date
+                // open quantity (trades in between do not change it).
+                assertNoInterveningQuantityAction(
+                    action, effectiveCorporateActions, asOfDate, recordedAtCutoff,
+                );
                 const accountId = action.accountId as string;
                 const lots = positionLots(accountId, action.instrumentId);
-                const open = openQuantity(lots.filter((lot) => lot.remainingQuantity > QUANTITY_TOLERANCE));
-                const entitlement = open * (action.ratio as number);
+                const recordQuantity = rightsRecordQuantity.get(event.index);
+                if (recordQuantity === undefined) {
+                    throw new RangeError(
+                        `Rights corporate action ${sourceId} has no record-date holdings snapshot; entitlement is not evidenced and is refused rather than measured at allotment.`,
+                    );
+                }
+                const entitlement = recordQuantity * (action.ratio as number);
                 if (Math.abs(entitlement - Math.round(entitlement)) > 1e-6) {
                     throw new RangeError(`Rights corporate action ${sourceId} entitlement is not a whole number of shares; refused without rounding.`);
                 }
@@ -444,7 +497,7 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                             quantityDelta: exercised,
                             unitCostPaise: action.subscriptionPriceMinorUnits as number,
                             sourceId,
-                            note: `Rights exercised ${String(exercised)} of ${String(Math.round(entitlement))} entitled at subscription price; lapsed ${String(Math.round(entitlement) - exercised - renounced)} carries no invented value.`,
+                            note: `Rights exercised ${String(exercised)} of ${String(Math.round(entitlement))} entitled (record-date holdings ${String(recordQuantity)} at ${(action.recordDate as Date).toISOString()}) at subscription price; lapsed ${String(Math.round(entitlement) - exercised - renounced)} carries no invented value.`,
                         }],
                     };
                     lots.push(lot);
@@ -574,12 +627,17 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
             throw new RangeError('Investment account, instrument and transaction currencies must match; FX conversion is not performed.');
         }
         if (!visible(transaction.date, transaction.recordedAt)) {continue;}
+        if (tradeCorrections.correctionTransactionIds.has(transaction.id.toString())) {
+            continue;
+        }
+        const corrected = tradeCorrections.byBasisId.get(transaction.id.toString());
 
         const lots = positionLots(transaction.accountId, transaction.instrumentId);
         const txId = transaction.id.toString();
         switch (transaction.type) {
             case InvestmentTransactionType.Purchase: {
-                const quantity = transaction.quantity as number;
+                const quantity = corrected?.correctedQuantity ?? transaction.quantity ?? 0;
+                if (quantity <= QUANTITY_TOLERANCE) {break;}
                 const unitCostPaise = wholePaise(
                     (transaction.unitPrice as { amount: number }).amount,
                     `Purchase ${txId} unit price`,
@@ -602,7 +660,9 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                         quantityDelta: quantity,
                         unitCostPaise,
                         sourceId: txId,
-                        note: 'Acquired by purchase at unit price; fees/taxes not capitalised (canonical cost basis).',
+                        note: corrected === undefined
+                            ? 'Acquired by purchase at unit price; fees/taxes not capitalised (canonical cost basis).'
+                            : `Acquired by purchase at unit price, quantity restated by correction(s) ${corrected.correctionIds.join(', ')} folded into this basis lot; fees/taxes not capitalised (canonical cost basis).`,
                     }],
                 };
                 lots.push(lot);
@@ -610,7 +670,8 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                 break;
             }
             case InvestmentTransactionType.Sale: {
-                let remaining = transaction.quantity as number;
+                let remaining = corrected?.correctedQuantity ?? transaction.quantity ?? 0;
+                if (remaining <= QUANTITY_TOLERANCE) {break;}
                 const saleUnitPaise = wholePaise(
                     (transaction.unitPrice as { amount: number }).amount,
                     `Sale ${txId} unit price`,
@@ -659,7 +720,9 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                         quantityDelta: -slice,
                         unitCostPaise: lot.unitCostPaise,
                         sourceId: txId,
-                        note: `FIFO disposal of ${String(slice)} units; holding ${String(days)} days.`,
+                        note: corrected === undefined
+                                ? `FIFO disposal of ${String(slice)} units; holding ${String(days)} days.`
+                                : `FIFO disposal of ${String(slice)} units (basis quantity restated by correction(s) ${corrected.correctionIds.join(', ')}); holding ${String(days)} days.`,
                     });
                 }
                 break;
@@ -892,6 +955,8 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
             `Bonus shares carry zero cost; acquisition date rule: ${taxRules.bonusAcquisitionDate}.`,
             `Transfers between own accounts: ${taxRules.transferTreatment}.`,
             `Holding period is whole days from acquisition date to disposal/as-of date; long-term when strictly greater than the rule threshold for the instrument asset class.`,
+            `Trade amount corrections fold into their basis trade at the basis price/date; correction events book no separate lot or disposal.`,
+            `Rights entitlement is measured from holdings at the evidenced record date; exercised shares are a subscription-cost lot dated allotment.`,
             `No indexation, grandfathering, loss carry-forward, or tax-rate computation is performed; this report classifies gains only.`,
         ],
         warnings,

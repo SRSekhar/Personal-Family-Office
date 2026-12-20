@@ -201,6 +201,17 @@ export interface InvestmentCorporateAction {
     /** Rights only: evidenced renunciation. */
     readonly renouncedQuantity?: number;
     readonly renouncedProceedsMinorUnits?: number;
+    /**
+     * Rights only, REQUIRED: record/ex date at which entitlement is
+     * measured. Entitlement is reconstructed from holdings at this
+     * date (engine ordering: after same-day transactions and actions),
+     * never from the open quantity at allotment (`date`), which
+     * trades between record date and allotment would distort. A
+     * rights action without a record date fails closed: the
+     * entitlement basis is not evidenced and is never guessed.
+     */
+    readonly recordDate?: Date;
+    /** Allotment date for rights; effective date for other kinds. */
     readonly date: Date;
     readonly recordedAt: Date;
     readonly eventId?: string;
@@ -345,13 +356,24 @@ export function validateAndResolveCorporateActions(
             if (!accountById.has(action.accountId)) {
                 throw new RangeError(`Corporate action ${String(index)} references unknown account "${action.accountId}".`);
             }
+            if (!(action.recordDate instanceof Date) || !Number.isFinite(action.recordDate.getTime())) {
+                throw new RangeError(
+                    `Corporate action ${String(index)} of kind rights requires an evidenced recordDate: entitlement is measured from holdings at the record date, never guessed from the allotment-date position.`,
+                );
+            }
+            if (action.date instanceof Date && Number.isFinite(action.date.getTime())
+                && action.recordDate.getTime() > action.date.getTime()) {
+                throw new RangeError(
+                    `Corporate action ${String(index)} of kind rights recordDate must not be after the allotment date.`,
+                );
+            }
         } else if (action.kind === 'dividend') {
             if (action.ratio !== undefined) {
                 throw new RangeError(
                     `Corporate action ${String(index)} of kind dividend must not carry ratio.`,
                 );
             }
-            if (carriesRightsFields) {
+            if (carriesRightsFields || action.recordDate !== undefined) {
                 throw new RangeError(
                     `Corporate action ${String(index)} of kind dividend must not carry rights-only fields.`,
                 );
@@ -374,7 +396,7 @@ export function validateAndResolveCorporateActions(
                     `Corporate action ${String(index)} of kind ${action.kind} must not carry amountPerShareMinorUnits.`,
                 );
             }
-            if (carriesRightsFields) {
+            if (carriesRightsFields || action.recordDate !== undefined) {
                 throw new RangeError(
                     `Corporate action ${String(index)} of kind ${action.kind} must not carry rights-only fields.`,
                 );
@@ -405,6 +427,9 @@ export function validateAndResolveCorporateActions(
         action.subscriptionPriceMinorUnits ?? null,
         action.renouncedQuantity ?? null,
         action.renouncedProceedsMinorUnits ?? null,
+        action.recordDate instanceof Date && Number.isFinite(action.recordDate.getTime())
+            ? action.recordDate.toISOString()
+            : null,
     ]);
 
     // Supersession: one current version per eventId, kept at its
@@ -452,6 +477,191 @@ export function validateAndResolveCorporateActions(
     return resolved;
 }
 
+
+/**
+ * One basis trade restated by its visible amount corrections
+ * (owner ruling 1C). `correctedQuantity` is the quantity the basis
+ * event economically represents once every visible correction
+ * linked to it is folded in; `correctionIds` names the folded
+ * correction transactions in input order.
+ */
+export interface ResolvedTradeCorrection {
+    readonly basisTransactionId: string;
+    readonly correctedQuantity: number;
+    readonly correctionIds: readonly string[];
+}
+
+/**
+ * Fold append-only trade amount corrections into their basis trade
+ * (fix2 slice B). A correction candidate is a Purchase/Sale quantity
+ * delta at the basis unit price, dated the basis date, linked by
+ * `correctionOfTransactionId`. Treating it as an ordinary trade
+ * books spurious FIFO economics: an excess-sale correction opens a
+ * new lot at the sale price with a reset acquisition date instead
+ * of restoring the lots the basis sale consumed, and an
+ * excess-purchase correction books a disposal (consuming earlier
+ * lots when they exist) instead of shrinking the basis lot. The
+ * engines therefore process the basis event once, at its corrected
+ * quantity, and skip the correction events as lot events. Cash is
+ * untouched: correction cash remains a real ledger cash movement
+ * for cash/performance consumers, which read transactions directly.
+ *
+ * Fail closed, never guessed: a visible correction whose basis is
+ * absent or not yet visible, corrects another correction, mismatches
+ * account/instrument/currency/date/type, carries a different unit
+ * price than the basis (a price/cost-basis correction has no
+ * approved lot allocation), or drives the corrected quantity
+ * negative is refused with the correction named. Corrections to
+ * non-trade events (dividend/fee/tax/interest/deposit/withdrawal
+ * amount deltas) are not folded: they keep their type
+ * classification and are processed ordinarily. A correction that is
+ * not visible at the as-of/recorded-at cutoff does not restate the
+ * basis, preserving point-in-time reproducibility.
+ */
+export function resolveTradeCorrections(
+    transactions: readonly InvestmentTransaction[],
+    asOfDate: Date,
+    recordedAtCutoff: Date,
+): {
+    readonly byBasisId: ReadonlyMap<string, ResolvedTradeCorrection>;
+    readonly correctionTransactionIds: ReadonlySet<string>;
+} {
+    const byId = new Map(transactions.map((t) => [t.id.toString(), t] as const));
+    const visible = (t: InvestmentTransaction): boolean =>
+        t.date instanceof Date && Number.isFinite(t.date.getTime())
+        && t.recordedAt instanceof Date && Number.isFinite(t.recordedAt.getTime())
+        && t.date.getTime() <= asOfDate.getTime()
+        && t.recordedAt.getTime() <= recordedAtCutoff.getTime();
+    const isTrade = (t: InvestmentTransaction): boolean =>
+        t.type === InvestmentTransactionType.Purchase
+        || t.type === InvestmentTransactionType.Sale;
+    const folded = new Map<string, { correctedQuantity: number; correctionIds: string[] }>();
+    const correctionTransactionIds = new Set<string>();
+    for (const transaction of transactions) {
+        const basisId = transaction.correctionOfTransactionId;
+        if (basisId === undefined || !visible(transaction)) {
+            continue;
+        }
+        const correctionId = transaction.id.toString();
+        const basis = byId.get(basisId);
+        if (basis === undefined) {
+            throw new RangeError(
+                `Correction transaction "${correctionId}" corrects unknown basis transaction "${basisId}"; the correction is refused rather than treated as an ordinary trade.`,
+            );
+        }
+        if (basis.correctionOfTransactionId !== undefined) {
+            throw new RangeError(
+                `Correction transaction "${correctionId}" corrects another correction "${basisId}"; correct the original basis instead.`,
+            );
+        }
+        if (!isTrade(basis)) {
+            if (transaction.type !== basis.type) {
+                throw new RangeError(
+                    `Correction transaction "${correctionId}" type must match its non-trade basis "${basisId}" type.`,
+                );
+            }
+            continue;
+        }
+        if (!visible(basis)) {
+            throw new RangeError(
+                `Correction transaction "${correctionId}" is visible but its basis "${basisId}" is not visible at the recorded-at cutoff; the correction is refused rather than applied without its basis.`,
+            );
+        }
+        if (!isTrade(transaction)
+            || transaction.accountId !== basis.accountId
+            || transaction.instrumentId !== basis.instrumentId
+            || transaction.currency !== basis.currency
+            || transaction.date.getTime() !== basis.date.getTime()) {
+            throw new RangeError(
+                `Correction transaction "${correctionId}" must be a Purchase/Sale quantity delta matching basis "${basisId}" account, instrument, currency and event date.`,
+            );
+        }
+        const basisQuantity = basis.quantity;
+        const correctionQuantity = transaction.quantity;
+        const basisPrice = basis.unitPrice?.amount;
+        const correctionPrice = transaction.unitPrice?.amount;
+        if (basisQuantity === undefined || !Number.isFinite(basisQuantity) || basisQuantity <= 0
+            || correctionQuantity === undefined || !Number.isFinite(correctionQuantity)
+            || correctionQuantity <= 0
+            || basisPrice === undefined || !Number.isFinite(basisPrice)
+            || correctionPrice === undefined || !Number.isFinite(correctionPrice)) {
+            throw new RangeError(
+                `Correction transaction "${correctionId}" and basis "${basisId}" require positive finite quantities and unit prices.`,
+            );
+        }
+        if (Math.abs(correctionPrice - basisPrice) > 1e-9) {
+            throw new RangeError(
+                `Correction transaction "${correctionId}" unit price differs from basis "${basisId}": a unit-price/cost-basis correction has no approved lot allocation and remains flag-for-review.`,
+            );
+        }
+        // Holdings delta of the correction, restated in basis terms:
+        // excess purchase (Sale correction) and excess sale
+        // (Purchase correction) shrink the basis quantity; shortfall
+        // corrections grow it.
+        const holdingsDelta = transaction.type === InvestmentTransactionType.Purchase
+            ? correctionQuantity
+            : -correctionQuantity;
+        const basisDelta = basis.type === InvestmentTransactionType.Purchase
+            ? holdingsDelta
+            : -holdingsDelta;
+        const entry = folded.get(basisId) ?? {
+            correctedQuantity: basisQuantity,
+            correctionIds: [],
+        };
+        entry.correctedQuantity += basisDelta;
+        entry.correctionIds.push(correctionId);
+        folded.set(basisId, entry);
+        correctionTransactionIds.add(correctionId);
+    }
+    const byBasisId = new Map<string, ResolvedTradeCorrection>();
+    for (const [basisId, entry] of folded) {
+        if (entry.correctedQuantity < -QUANTITY_TOLERANCE) {
+            throw new RangeError(
+                `Corrections ${entry.correctionIds.join(', ')} drive basis transaction "${basisId}" to a negative corrected quantity ${String(entry.correctedQuantity)}; refused rather than inventing lots.`,
+            );
+        }
+        byBasisId.set(basisId, {
+            basisTransactionId: basisId,
+            correctedQuantity: Math.abs(entry.correctedQuantity) <= QUANTITY_TOLERANCE
+                ? 0
+                : entry.correctedQuantity,
+            correctionIds: entry.correctionIds,
+        });
+    }
+    return { byBasisId, correctionTransactionIds };
+}
+
+/**
+ * Refuse a rights application whose entitlement basis was restated
+ * between record date and allotment by a split/bonus: the evidenced
+ * exercised quantity and the record-date entitlement would be in
+ * different share terms, and no conversion is invented.
+ */
+export function assertNoInterveningQuantityAction(
+    action: InvestmentCorporateAction,
+    effectiveCorporateActions: readonly InvestmentCorporateAction[],
+    asOfDate: Date,
+    recordedAtCutoff: Date,
+): void {
+    const recordDate = action.recordDate as Date;
+    for (const other of effectiveCorporateActions) {
+        if (other === action || other.instrumentId !== action.instrumentId) {
+            continue;
+        }
+        if (other.kind !== 'split' && other.kind !== 'bonus') {
+            continue;
+        }
+        if (other.date.getTime() > recordDate.getTime()
+            && other.date.getTime() <= action.date.getTime()
+            && other.date.getTime() <= asOfDate.getTime()
+            && other.recordedAt.getTime() <= recordedAtCutoff.getTime()) {
+            throw new RangeError(
+                `Rights corporate action ${action.eventId === undefined ? `for instrument "${action.instrumentId}"` : `event "${action.eventId}"`} cannot be applied: a ${other.kind} between the record date and allotment restates share terms, so record-date entitlement and evidenced exercised quantity are not comparable; refused rather than converting without evidenced adjusted terms.`,
+            );
+        }
+    }
+}
+
 /**
  * Builds deterministic account/instrument positions from immutable ledger
  * events using FIFO cost basis. Prices are selected only from observations
@@ -489,6 +699,12 @@ export function analyzeInvestmentLedger({
     const effectiveCorporateActions = validateAndResolveCorporateActions(
         corporateActions, accountById, instrumentById, recordedAtCutoff,
     );
+    const tradeCorrections = resolveTradeCorrections(
+        transactions, asOfDate, recordedAtCutoff,
+    );
+    // Record-date open quantity per rights action (by index into
+    // effectiveCorporateActions), captured in timeline order.
+    const rightsRecordQuantity = new Map<number, number>();
 
     for (const [index, unapplied] of unappliedCorporateActions.entries()) {
         // Runtime guard for untrusted (plain-JS) callers: the static
@@ -518,7 +734,8 @@ export function analyzeInvestmentLedger({
 
     type LedgerEvent =
         | { readonly kind: 'transaction'; readonly date: Date; readonly recordedAt: Date; readonly order: number; readonly index: number; readonly transaction: InvestmentTransaction }
-        | { readonly kind: 'action'; readonly date: Date; readonly recordedAt: Date; readonly order: number; readonly index: number; readonly action: InvestmentCorporateAction };
+        | { readonly kind: 'action'; readonly date: Date; readonly recordedAt: Date; readonly order: number; readonly index: number; readonly action: InvestmentCorporateAction }
+        | { readonly kind: 'rights-record'; readonly date: Date; readonly recordedAt: Date; readonly order: number; readonly index: number; readonly action: InvestmentCorporateAction };
 
     const events: LedgerEvent[] = [
         ...transactions.map((transaction, index) => ({
@@ -536,18 +753,61 @@ export function analyzeInvestmentLedger({
             order: 1,
             index,
             action
-        }))
+        })),
+        // Entitlement snapshot at the record date, after same-day
+        // transactions and actions (order 2). Sorting uses the
+        // record date itself, not the later evidence recorded-at.
+        ...effectiveCorporateActions.flatMap((action, index) =>
+            action.kind === 'rights'
+                ? [{
+                    kind: 'rights-record' as const,
+                    date: action.recordDate as Date,
+                    recordedAt: action.recordDate as Date,
+                    order: 2,
+                    index,
+                    action
+                }]
+                : [])
     ];
+    // Same-day ordering: transactions, then corporate actions,
+    // then the rights record-date snapshot, so entitlement sees
+    // every same-day event regardless of recorded-at times.
     events.sort((left, right) =>
         left.date.getTime() - right.date.getTime()
-        || left.recordedAt.getTime() - right.recordedAt.getTime()
         || left.order - right.order
+        || left.recordedAt.getTime() - right.recordedAt.getTime()
         || left.index - right.index
     );
 
     for (const event of events) {
+        if (event.kind === 'rights-record') {
+            if (event.action.recordedAt.getTime() <= recordedAtCutoff.getTime()
+                && event.date.getTime() <= asOfDate.getTime()) {
+                const position = [...positions.values()].find(
+                    (candidate) => candidate.instrument.id.toString() === event.action.instrumentId
+                        && candidate.account.id.toString() === event.action.accountId,
+                );
+                rightsRecordQuantity.set(
+                    event.index,
+                    position === undefined
+                        ? 0
+                        : position.lots.reduce((total, lot) => total + lot.remainingQuantity, 0),
+                );
+            }
+            continue;
+        }
         if (event.kind === 'action') {
-            applyCorporateAction(event.action, positions, asOfDate, recordedAtCutoff);
+            if (event.action.kind === 'rights'
+                && event.action.date.getTime() <= asOfDate.getTime()
+                && event.action.recordedAt.getTime() <= recordedAtCutoff.getTime()) {
+                assertNoInterveningQuantityAction(
+                    event.action, effectiveCorporateActions, asOfDate, recordedAtCutoff,
+                );
+            }
+            applyCorporateAction(
+                event.action, positions, asOfDate, recordedAtCutoff,
+                rightsRecordQuantity.get(event.index),
+            );
             continue;
         }
         const { transaction } = event;
@@ -589,6 +849,16 @@ export function analyzeInvestmentLedger({
             || transaction.recordedAt.getTime() > recordedAtCutoff.getTime()) {
             continue;
         }
+        // Folded trade corrections are not lot events: the basis
+        // event below is processed at its corrected quantity.
+        if (tradeCorrections.correctionTransactionIds.has(transaction.id.toString())) {
+            continue;
+        }
+        const corrected = tradeCorrections.byBasisId.get(transaction.id.toString());
+        if (corrected !== undefined && corrected.correctedQuantity === 0
+            && !positions.has(positionKey(transaction.accountId, transaction.instrumentId))) {
+            continue;
+        }
 
         const key = positionKey(transaction.accountId, transaction.instrumentId);
         let position = positions.get(key);
@@ -612,13 +882,15 @@ export function analyzeInvestmentLedger({
 
         switch (transaction.type) {
             case InvestmentTransactionType.Purchase: {
-                const quantity = requiredQuantity(transaction);
+                const quantity = corrected?.correctedQuantity ?? requiredQuantity(transaction);
                 const unitPrice = requiredUnitPrice(transaction).amount;
-                position.lots.push({ remainingQuantity: quantity, unitCost: unitPrice });
+                if (quantity > QUANTITY_TOLERANCE) {
+                    position.lots.push({ remainingQuantity: quantity, unitCost: unitPrice });
+                }
                 break;
             }
             case InvestmentTransactionType.Sale: {
-                const quantity = requiredQuantity(transaction);
+                const quantity = corrected?.correctedQuantity ?? requiredQuantity(transaction);
                 const salePrice = requiredUnitPrice(transaction).amount;
                 const cost = consumeFifoLots(position.lots, quantity);
                 position.realizedGain += (salePrice * quantity) - cost;
@@ -730,7 +1002,8 @@ function applyCorporateAction(
     action: InvestmentCorporateAction,
     positions: ReadonlyMap<string, MutablePosition>,
     asOfDate: Date,
-    recordedAtCutoff: Date
+    recordedAtCutoff: Date,
+    rightsRecordQuantity?: number
 ): void {
     if (action.date.getTime() > asOfDate.getTime()
         || action.recordedAt.getTime() > recordedAtCutoff.getTime()) {
@@ -840,10 +1113,12 @@ function applyCorporateAction(
             (candidate) => candidate.instrument.id.toString() === action.instrumentId
                 && candidate.account.id.toString() === action.accountId,
         );
-        const openQuantity = position === undefined
-            ? 0
-            : position.lots.reduce((total, lot) => total + lot.remainingQuantity, 0);
-        const entitlement = openQuantity * (action.ratio as number);
+        if (rightsRecordQuantity === undefined) {
+            throw new RangeError(
+                `Corporate action ${label} cannot be applied: no record-date holdings snapshot was captured, so entitlement is not evidenced; refused rather than measuring from the allotment-date position.`,
+            );
+        }
+        const entitlement = rightsRecordQuantity * (action.ratio as number);
         const residual = entitlement - Math.round(entitlement);
         if (Math.abs(residual) > 1e-6) {
             throw new RangeError(
@@ -1200,6 +1475,10 @@ export function storedCorporateActionToLedgerAction(
                 renouncedQuantity: record.renouncedQuantity,
                 renouncedProceedsMinorUnits: record.renouncedProceedsMinorUnits as number,
             }),
+            // effectiveAt is the evidenced record/ex date:
+            // entitlement is reconstructed from holdings then, not
+            // from the open quantity at allotment.
+            recordDate: new Date(record.effectiveAt),
             date: new Date(record.allotmentAt as string),
             recordedAt: new Date(record.recordedAt),
             eventId: record.eventId,

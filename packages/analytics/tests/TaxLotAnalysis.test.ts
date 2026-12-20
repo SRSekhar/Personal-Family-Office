@@ -262,6 +262,7 @@ describe('rights tax lots (owner ruling 3A)', () => {
                 accountId: ids.accountId, exercisedQuantity: 3,
                 subscriptionPriceMinorUnits: 8000,
                 renouncedQuantity: 1, renouncedProceedsMinorUnits: 1500,
+                recordDate: new Date('2026-02-01'),
                 date: new Date('2026-03-01'), recordedAt: new Date('2026-03-02'),
                 eventId: 'rights-1',
             }],
@@ -384,5 +385,159 @@ describe('audit slice A regressions', () => {
             expect.objectContaining({ currency: Currency.USD, realizedShortTermPaise: 50000 }),
         ]);
         expect(report.warnings.join(' ')).toContain('never added together');
+    });
+});
+
+describe('fix2 slice B: correction lots and rights record date', () => {
+    const correction = (
+        ids: Ids, basis: InvestmentTransaction, type: InvestmentTransactionType,
+        cash: number, quantity: number, unitPrice: number,
+    ): InvestmentTransaction => tx(ids, type, basis.date.toISOString(), cash, quantity, unitPrice, {
+        recordedAt: new Date('2026-06-01T00:00:00.000Z'),
+        correctionOfTransactionId: basis.id.toString(),
+        provenance: { source: 'reconciliation-proposal', sourceId: 'proposal-fix2b' },
+    });
+    const rightsAction = (ids: Ids, extra: object = {}): Record<string, unknown> => ({
+        instrumentId: ids.instrumentId, kind: 'rights', ratio: 0.5,
+        accountId: ids.accountId, exercisedQuantity: 3,
+        subscriptionPriceMinorUnits: 8000,
+        renouncedQuantity: 1, renouncedProceedsMinorUnits: 1500,
+        recordDate: new Date('2026-02-01'),
+        date: new Date('2026-03-01'), recordedAt: new Date('2026-03-02'),
+        eventId: 'rights-fix2b',
+        ...extra,
+    });
+
+    it('excess-sale correction restores original lots instead of opening a sale-price lot', () => {
+        const ids = setup();
+        const buy = tx(ids, InvestmentTransactionType.Purchase, '2024-01-01', -1000, 10, 100);
+        const sale = tx(ids, InvestmentTransactionType.Sale, '2026-01-10', 1500, 10, 150);
+        const fix = correction(ids, sale, InvestmentTransactionType.Purchase, -600, 4, 150);
+        const report = base(ids, [buy, sale, fix]);
+        // True sale is 6 @150 against the 2024 lot: gain 300, 4 remain @100.
+        expect(report.disposals).toHaveLength(1);
+        expect(report.disposals[0]).toMatchObject({
+            quantity: 6, proceedsPaise: 90000, costBasisPaise: 60000,
+            gainPaise: 30000, classification: 'long-term',
+        });
+        expect(report.lots).toHaveLength(1);
+        expect(report.lots[0]).toMatchObject({
+            remainingQuantity: 4, unitCostPaise: 10000,
+            acquisitionDate: '2024-01-01T00:00:00.000Z',
+        });
+        expect(report.warnings.join(' ')).toContain('folded into basis transaction');
+        const positions = analyzeInvestmentLedger({
+            accounts: [ids.account], instruments: [ids.instrument],
+            transactions: [buy, sale, fix], valuations: [],
+            asOfDate: new Date('2026-12-19T00:00:00.000Z'),
+        });
+        expect(positions[0]?.quantity).toBe(4);
+        expect(positions[0]?.costBasis.amount).toBe(400);
+        expect(positions[0]?.realizedGain.amount).toBe(300);
+    });
+
+    it('excess-purchase correction shrinks the basis lot, never consuming earlier lots', () => {
+        const ids = setup();
+        const earlier = tx(ids, InvestmentTransactionType.Purchase, '2024-01-01', -500, 10, 50);
+        const buy = tx(ids, InvestmentTransactionType.Purchase, '2024-06-01', -1000, 10, 100);
+        const fix = correction(ids, buy, InvestmentTransactionType.Sale, 400, 4, 100);
+        const sale = tx(ids, InvestmentTransactionType.Sale, '2025-01-10', 1500, 10, 150);
+        const report = base(ids, [earlier, buy, fix, sale]);
+        // No correction disposal; the real sale consumes the 50-cost lot.
+        expect(report.disposals).toHaveLength(1);
+        expect(report.disposals[0]).toMatchObject({ quantity: 10, gainPaise: 100000 });
+        const open = report.lots.filter((lot) => lot.remainingQuantity > 0);
+        expect(open).toHaveLength(1);
+        expect(open[0]).toMatchObject({ remainingQuantity: 6, unitCostPaise: 10000 });
+    });
+
+    it('shortfall corrections grow the basis event at its own price and date', () => {
+        const ids = setup();
+        const buy = tx(ids, InvestmentTransactionType.Purchase, '2024-01-01', -600, 6, 100);
+        const fix = correction(ids, buy, InvestmentTransactionType.Purchase, -400, 4, 100);
+        const report = base(ids, [buy, fix]);
+        expect(report.lots).toHaveLength(1);
+        expect(report.lots[0]).toMatchObject({
+            originalQuantity: 10, remainingQuantity: 10, unitCostPaise: 10000,
+            acquisitionDate: '2024-01-01T00:00:00.000Z',
+        });
+    });
+
+    it('correction recorded after the cutoff does not restate point-in-time lots', () => {
+        const ids = setup();
+        const buy = tx(ids, InvestmentTransactionType.Purchase, '2024-01-01', -1000, 10, 100);
+        const sale = tx(ids, InvestmentTransactionType.Sale, '2026-01-10', 1500, 10, 150);
+        const fix = correction(ids, sale, InvestmentTransactionType.Purchase, -600, 4, 150);
+        const report = base(ids, [buy, sale, fix], {
+            recordedAtCutoff: new Date('2026-03-01T00:00:00.000Z'),
+        });
+        expect(report.disposals[0]).toMatchObject({ quantity: 10, gainPaise: 50000 });
+        expect(report.lots[0]?.remainingQuantity).toBe(0);
+    });
+
+    it('fails closed on price-mismatched, negative and unknown-basis corrections', () => {
+        const ids = setup();
+        const buy = tx(ids, InvestmentTransactionType.Purchase, '2024-01-01', -1000, 10, 100);
+        const priceFix = correction(ids, buy, InvestmentTransactionType.Sale, 480, 4, 120);
+        expect(() => base(ids, [buy, priceFix])).toThrow(/flag-for-review/);
+        const negativeFix = correction(ids, buy, InvestmentTransactionType.Sale, 1200, 12, 100);
+        expect(() => base(ids, [buy, negativeFix])).toThrow(/negative corrected quantity/);
+        const orphan = tx(ids, InvestmentTransactionType.Purchase, '2024-01-01', -400, 4, 100, {
+            correctionOfTransactionId: 'no-such-basis',
+            provenance: { source: 'reconciliation-proposal', sourceId: 'proposal-x' },
+        });
+        expect(() => base(ids, [buy, orphan])).toThrow(/unknown basis/);
+    });
+
+    it('rights entitlement is reconstructed at record date, not allotment', () => {
+        const ids = setup();
+        const transactions = [
+            tx(ids, InvestmentTransactionType.Purchase, '2026-01-05', -1000, 10, 100),
+            // Sold after record date: allotment open quantity is 4
+            // (entitlement would be 2), record-date entitlement is 5.
+            tx(ids, InvestmentTransactionType.Sale, '2026-02-15', 720, 6, 120),
+        ];
+        const report = base(ids, transactions, { corporateActions: [rightsAction(ids)] });
+        const lot = report.lots.find((entry) => entry.unitCostPaise === 8000);
+        expect(lot?.remainingQuantity).toBe(3);
+        expect(lot?.history[0]?.note).toContain('record-date holdings 10');
+        const positions = analyzeInvestmentLedger({
+            accounts: [ids.account], instruments: [ids.instrument],
+            transactions, valuations: [],
+            corporateActions: [rightsAction(ids) as never],
+            asOfDate: new Date('2026-12-19T00:00:00.000Z'),
+        });
+        expect(positions[0]?.quantity).toBe(7);
+        expect(positions[0]?.costBasis.amount).toBe(640);
+    });
+
+    it('shares bought after record date create no entitlement', () => {
+        const ids = setup();
+        const transactions = [
+            tx(ids, InvestmentTransactionType.Purchase, '2026-01-05', -1000, 10, 100),
+            tx(ids, InvestmentTransactionType.Purchase, '2026-02-15', -2400, 20, 120),
+        ];
+        expect(() => base(ids, transactions, {
+            corporateActions: [rightsAction(ids, { exercisedQuantity: 6, renouncedQuantity: 0, renouncedProceedsMinorUnits: 0 })],
+        })).toThrow(/exceeds evidenced entitlement/);
+    });
+
+    it('rights without record date and intervening split fail closed labelled', () => {
+        const ids = setup();
+        const buy = [tx(ids, InvestmentTransactionType.Purchase, '2026-01-05', -1000, 10, 100)];
+        const noRecord = rightsAction(ids);
+        delete noRecord['recordDate'];
+        expect(() => base(ids, buy, { corporateActions: [noRecord] }))
+            .toThrow(/requires an evidenced recordDate/);
+        expect(() => base(ids, buy, {
+            corporateActions: [
+                rightsAction(ids),
+                {
+                    instrumentId: ids.instrumentId, kind: 'split', ratio: 2,
+                    date: new Date('2026-02-15'), recordedAt: new Date('2026-02-15'),
+                    eventId: 'split-between',
+                },
+            ],
+        })).toThrow(/between the record date and allotment/);
     });
 });

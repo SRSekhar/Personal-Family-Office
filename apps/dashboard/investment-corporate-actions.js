@@ -797,6 +797,7 @@ export function storedCorporateActionToPortfolioAction(record) {
                 renouncedQuantity: record.renouncedQuantity,
                 renouncedProceedsMinorUnits: record.renouncedProceedsMinorUnits,
             }),
+            recordDate: record.effectiveAt,
             date: record.allotmentAt,
             recordedAt: record.recordedAt,
             eventId: record.eventId,

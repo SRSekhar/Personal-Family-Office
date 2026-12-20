@@ -119,6 +119,9 @@ export function toLedgerAnalysisInput({ accounts, instruments, transactions, val
             : { externalReference: transaction.externalReference }),
         ...(transaction.notes === undefined ? {} : { notes: transaction.notes }),
         ...(transaction.provenance === undefined ? {} : { provenance: transaction.provenance }),
+        ...(transaction.correctionOfTransactionId === undefined
+            ? {}
+            : { correctionOfTransactionId: transaction.correctionOfTransactionId }),
     }));
     const valuationObservations = valuations.map((valuation) => ({
         instrumentId: valuation.instrumentId,
@@ -144,6 +147,9 @@ export function toLedgerAnalysisInput({ accounts, instruments, transactions, val
         ...(action.renouncedProceedsMinorUnits === undefined
             ? {}
             : { renouncedProceedsMinorUnits: action.renouncedProceedsMinorUnits }),
+        ...(action.recordDate === undefined
+            ? {}
+            : { recordDate: toDate(action.recordDate, 'Corporate action record date') }),
         date: toDate(action.date, 'Corporate action date'),
         recordedAt: toDate(action.recordedAt, 'Corporate action recorded-at date'),
         ...(action.eventId === undefined ? {} : { eventId: action.eventId }),
