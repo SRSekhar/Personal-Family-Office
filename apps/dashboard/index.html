@@ -55,6 +55,7 @@
     <script type="module" src="./intelligence-providers-workspace.js"></script>
     <script type="module" src="./illiquid-assets-workspace.js"></script>
     <script type="module" src="./ai-explanation-workspace.js"></script>
+    <script type="module" src="./market-intelligence-workspace.js"></script>
     <script type="module" src="./family-shared-ownership-workspace.js"></script>
 </head>
 <body>
@@ -2310,7 +2311,24 @@
                     <p class="form-note" id="ai-provider-gate-status" role="status" aria-live="polite"></p>
                     <p class="form-note" id="ai-explanation-status" role="status" aria-live="polite"></p>
                     <div id="ai-explanation-output" aria-live="polite"></div>
+                    <div id="ai-explanation-history" aria-live="polite"></div>
                 </form>
+                <div class="panel-card" id="market-intelligence-lab">
+                    <h3>Market Intelligence Lab (synthetic only)</h3>
+                    <p class="form-note">Labelled synthetic fixtures only: no live feed, no scraping of X/Telegram, no paid AI provider, no orders. Live ingestion needs recorded licence/consent and owner approval first. Ideas must carry sources, assumptions, risks and counterarguments.</p>
+                    <div class="button-row"><button class="button button-primary button-small" id="market-lab-run" type="button">Run synthetic analysis</button></div>
+                    <p class="form-note" id="market-lab-status" role="status" aria-live="polite"></p>
+                    <div id="market-lab-output" aria-live="polite"></div>
+                    <form id="market-lab-idea-form">
+                        <label class="field-label" for="market-lab-ticker">Synthetic ticker<select id="market-lab-ticker"><option value="SYNALPHA">SYNALPHA — Synthetic Alpha Ltd</option><option value="SYNBETA">SYNBETA — Synthetic Beta Ltd</option></select></label>
+                        <label class="field-label" for="market-lab-thesis">Thesis<input id="market-lab-thesis" type="text"></label>
+                        <label class="field-label" for="market-lab-sources">Sources<input id="market-lab-sources" type="text" placeholder="Synthetic fixture document"></label>
+                        <label class="field-label" for="market-lab-assumptions">Assumptions<input id="market-lab-assumptions" type="text"></label>
+                        <label class="field-label" for="market-lab-risks">Risks<input id="market-lab-risks" type="text"></label>
+                        <label class="field-label" for="market-lab-counter">Counterarguments<input id="market-lab-counter" type="text"></label>
+                        <div class="button-row"><button class="button button-secondary button-small" type="submit">Save synthetic idea</button></div>
+                    </form>
+                </div>
                 <p class="form-note">Run simulations from these datasets in <a href="#backtesting-runs">Simulation runs</a>, or open a simulated account in <a href="#paper-portfolio">Paper portfolio</a>. Results are historical research, not investment advice and not a prediction of future returns.</p>
             </section>
 

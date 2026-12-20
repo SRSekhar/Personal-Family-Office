@@ -47,6 +47,20 @@ function renderLatest() {
         return;
     }
     status.textContent = `Latest explanation ${latest.createdAt.slice(0, 10)} · provider ${latest.providerKind} · model ${latest.modelId} · advisory only`;
+    const history = $('#ai-explanation-history');
+    if (history) {
+        history.replaceChildren();
+        const heading = document.createElement('p');
+        heading.className = 'form-note';
+        heading.textContent = `Persisted explanations: ${records.explanations.length} (newest last; stored locally, included in backup)`;
+        history.append(heading);
+        for (const record of records.explanations.slice(-5)) {
+            const line = document.createElement('p');
+            line.className = 'form-note';
+            line.textContent = `${record.createdAt.slice(0, 10)} · ${record.providerKind}/${record.modelId} · ${record.citations.length} cited fact(s) · ${record.promptVersion}`;
+            history.append(line);
+        }
+    }
     for (const text of [latest.deterministicSection, latest.commentary]) {
         const paragraph = document.createElement('p');
         paragraph.className = 'form-note';
@@ -112,8 +126,14 @@ function renderProviderSelection() {
     try {
         const selection = readAiProviderSelection(window.localStorage);
         select.value = selection.selectedProvider;
+        const ollama = selection.selectedProvider === 'ollama';
+        for (const id of ['#ai-explanation-endpoint', '#ai-explanation-model']) {
+            const field = $(id);
+            if (field) field.disabled = !ollama;
+        }
         if (gate) {
-            gate.textContent = aiProviderGateStatuses(selection)
+            gate.textContent = `Selected: ${selection.selectedProvider}. Switching never activates a paid provider and makes zero network calls. `
+                + aiProviderGateStatuses(selection)
                 .filter((s) => ['muse', 'gemini', 'claude'].includes(s.kind))
                 .map((s) => `${s.kind}${s.selected ? ' (selected)' : ''}: ${s.detail}`)
                 .join(' ');
