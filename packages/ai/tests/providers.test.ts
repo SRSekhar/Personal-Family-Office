@@ -336,3 +336,94 @@ describe('gemini provider (disabled by default, owner-approval gate)', () => {
         }
     });
 });
+
+describe('claude provider gates (ruling 11 revised)', () => {
+    it('disabled by default: zero fetch calls, health not-configured, no probe', async () => {
+        let calls = 0;
+        const fetchImpl = (() => {
+            calls += 1;
+            return Promise.reject(new Error('must not be called'));
+        }) as typeof fetch;
+        const provider = createClaudeAiProvider({ model: 'claude-sonnet-5-5', fetchImpl });
+        await expect(provider.complete({ prompt: 'hi' }, signal)).rejects.toMatchObject({
+            code: 'provider-unavailable',
+        });
+        expect((await provider.checkHealth()).status).toBe('not-configured');
+        expect(calls).toBe(0);
+        expect(provider.describe()).toContain('default off');
+    });
+    it('approved without spend limit or key still makes zero calls', async () => {
+        let calls = 0;
+        const fetchImpl = (() => {
+            calls += 1;
+            return Promise.reject(new Error('x'));
+        }) as typeof fetch;
+        const noLimit = createClaudeAiProvider({
+            model: 'm',
+            ownerApprovedActivation: true,
+            fetchImpl,
+        });
+        await expect(noLimit.complete({ prompt: 'hi' }, signal)).rejects.toThrow('spend limit');
+        delete process.env['PFO_TEST_ANTHROPIC_KEY'];
+        const noKey = createClaudeAiProvider({
+            model: 'm',
+            ownerApprovedActivation: true,
+            monthlySpendLimitUsd: 5,
+            keyEnvVar: 'PFO_TEST_ANTHROPIC_KEY',
+            fetchImpl,
+        });
+        await expect(noKey.complete({ prompt: 'hi' }, signal)).rejects.toMatchObject({
+            code: 'unauthorized',
+        });
+        expect(calls).toBe(0);
+    });
+    it('pins official host and refuses credentials in config', () => {
+        expect(() =>
+            createClaudeAiProvider({ model: 'm', endpoint: 'https://evil.example.test' }),
+        ).toThrow('api.anthropic.com');
+        expect(() => createClaudeAiProvider({ model: 'm', monthlySpendLimitUsd: 0 })).toThrow(
+            'positive',
+        );
+    });
+    it('stubbed approved call posts Messages shape, key in header only', async () => {
+        process.env['PFO_TEST_ANTHROPIC_KEY'] = 'test-key-not-real';
+        let seenUrl = '';
+        let seenInit: RequestInit | undefined;
+        const fetchImpl = ((url: unknown, init?: unknown) => {
+            seenUrl = String(url);
+            seenInit = init as RequestInit;
+            return Promise.resolve(
+                new Response(
+                    JSON.stringify({
+                        content: [{ type: 'text', text: 'Advisory summary [fact-1].' }],
+                        usage: { input_tokens: 12, output_tokens: 7 },
+                        stop_reason: 'end_turn',
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } },
+                ),
+            );
+        }) as typeof fetch;
+        const provider = createClaudeAiProvider({
+            model: 'claude-sonnet-5-5',
+            ownerApprovedActivation: true,
+            monthlySpendLimitUsd: 5,
+            keyEnvVar: 'PFO_TEST_ANTHROPIC_KEY',
+            fetchImpl,
+        });
+        const res = await provider.complete(
+            { prompt: 'Explain.', systemPrompt: 'Cite facts.', maxTokens: 256 },
+            signal,
+        );
+        expect(res.text).toContain('Advisory');
+        expect(res.usage).toEqual({ promptTokens: 12, completionTokens: 7 });
+        expect(seenUrl).toBe('https://api.anthropic.com/v1/messages');
+        const headers = seenInit?.headers as Record<string, string>;
+        expect(headers['x-api-key']).toBe('test-key-not-real');
+        expect(headers['anthropic-version']).toBe('2023-06-01');
+        const body = JSON.parse(seenInit?.body as string) as Record<string, unknown>;
+        expect(body['model']).toBe('claude-sonnet-5-5');
+        expect(body['max_tokens']).toBe(256);
+        expect(JSON.stringify(body)).not.toContain('test-key-not-real');
+        delete process.env['PFO_TEST_ANTHROPIC_KEY'];
+    });
+});
