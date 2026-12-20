@@ -686,7 +686,6 @@ try {
     assertNoPageErrors(pageErrors, 'template, pending review and commit');
 
     // 5. Portfolio overview and asset-class views from the seeded ledger.
-    await page.goto(baseUrl + '#consolidated-performance', { waitUntil: 'load' });
     await page.goto(baseUrl + '#investment-portfolio-overview', { waitUntil: 'load' });
     await page.locator('#investment-portfolio-overview-as-of').fill('2026-11-30');
     await page.locator('#investment-portfolio-overview-as-of').dispatchEvent('change');
@@ -1376,7 +1375,6 @@ try {
     assertNoPageErrors(pageErrors, 'financial intelligence shell');
 
     // 6. FIRE planner from typed assumptions.
-    await page.goto(baseUrl + '#fire-simulator', { waitUntil: 'load' });
     await page.goto(baseUrl + '#fire-planner', { waitUntil: 'load' });
     await page.locator('#fire-current-portfolio').fill('2500000');
     await page.locator('#fire-annual-contribution').fill('300000');
