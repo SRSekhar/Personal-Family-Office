@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import process from 'node:process';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { WorkspaceConflictError, WorkspaceDatabase, WorkspaceValidationError, resolveDatabasePath } from './workspace-database.mjs';
+import { WORKSPACE_PAYLOAD_MAX_BYTES, WorkspaceConflictError, WorkspaceDatabase, WorkspaceValidationError, resolveDatabasePath } from './workspace-database.mjs';
 
 const directories = [];
 const databases = [];
@@ -1270,5 +1270,22 @@ describe('SQLite workspace persistence schema v16', () => {
         unchanged.close();
         expect(readdirSync(directory).filter((name) => name.includes('.pre-v'))).toHaveLength(0);
     });
+
+
+    it('accepts a payload past the old 10 MiB cap and refuses past 32 MiB without truncation (ruling 8A)', async () => {
+        expect(WORKSPACE_PAYLOAD_MAX_BYTES).toBe(32 * 1024 * 1024);
+        const database = await createDatabase();
+        const bigRecord = (id, chars) => ({ id, name: 'x'.repeat(chars), category: 'Cash', type: 'asset', value: 1 });
+        // ~12 MiB of record names: beyond the old cap, within the new one.
+        const large = payload({ records: Array.from({ length: 12 }, (_, i) => bigRecord(`big-${i}`, 1024 * 1024)) });
+        const saved = database.saveWorkspace(large, null);
+        expect(database.getWorkspace().payload.records).toHaveLength(12);
+        // ~40 MiB: refused by name, previous workspace untouched.
+        const oversized = payload({ records: Array.from({ length: 40 }, (_, i) => bigRecord(`huge-${i}`, 1024 * 1024)) });
+        expect(() => database.saveWorkspace(oversized, saved.updatedAt)).toThrow(/32 MiB/);
+        const after = database.getWorkspace();
+        expect(after.updatedAt).toBe(saved.updatedAt);
+        expect(after.payload.records).toHaveLength(12);
+    }, 30000);
 
 });

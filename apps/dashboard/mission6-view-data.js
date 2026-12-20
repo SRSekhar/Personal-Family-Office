@@ -62,7 +62,7 @@ export const IMPORT_ROUTES = [
     {
         id: 'workspace-backup',
         name: 'Workspace backup (JSON)',
-        format: 'PFO OS JSON backup (.json, at most 10 MiB)',
+        format: 'PFO OS JSON backup (.json, at most 32 MiB)',
         destination: 'Financial records, saved goals, cash flow, budgets, snapshots',
         anchor: '#overview',
         note: 'Replaces financial records; goals are preserved unless the backup includes them.',

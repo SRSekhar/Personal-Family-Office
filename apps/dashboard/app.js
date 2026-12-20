@@ -243,7 +243,16 @@ function savePrivateRecords(nextRecords, allowRecovery = false) {
 
 function fireInput() {
     const form = $('#fire-planner-form');
-    const n = (name) => Number(form.elements[name].value);
+    // Owner ruling 7A: return/inflation/withdrawal start empty and are
+    // never silently assumed — a blank field must fail closed here,
+    // not become Number('') === 0.
+    const n = (name) => {
+        const raw = form.elements[name].value.trim();
+        if (raw === '') throw new RangeError('Choose every FIRE assumption explicitly — return, inflation and withdrawal rate are not assumed for you.');
+        const value = Number(raw);
+        if (!Number.isFinite(value)) throw new RangeError('FIRE assumptions must be numbers.');
+        return value;
+    };
     return {
         currentPortfolio: n('currentPortfolio'), annualContribution: n('annualContribution'),
         yearsToRetirement: n('yearsToRetirement'), expectedAnnualReturn: n('expectedAnnualReturn') / 100,
@@ -449,7 +458,8 @@ function copyFireAssumptionsToScenarios() {
 }
 function resetFire() {
     const form = $('#fire-planner-form');
-    const defaults = {currentPortfolio:0,annualContribution:0,yearsToRetirement:10,expectedAnnualReturn:7,annualInflationRate:3,annualRetirementSpendingToday:0,withdrawalRate:4,contributionTiming:'end'};
+    // Ruling 7A: reset restores empty assumption fields, not prefills.
+    const defaults = {currentPortfolio:0,annualContribution:0,yearsToRetirement:10,expectedAnnualReturn:'',annualInflationRate:'',annualRetirementSpendingToday:0,withdrawalRate:'',contributionTiming:'end'};
     for (const [name,value] of Object.entries(defaults)) form.elements[name].value = String(value);
     fireError(); $('#fire-results').hidden = true; $('#fire-required-result').hidden = true; $('#fire-compare-results').hidden = true; $('#fire-gap-analysis-metrics').replaceChildren(); setCompareValidation(); lastFireReportScenarios = []; lastComparisonReportScenarios = [];
     for (const key of ['a', 'b', 'c']) {
@@ -3179,9 +3189,10 @@ function importData(file, options = {}) {
     }
     if (!file) return;
     // Reject before FileReader allocates/decodes the entire backup; no workspace data is touched.
-    const maximumBackupBytes = 10 * 1024 * 1024;
+    // Aligned with the 32 MiB workspace payload cap (ruling 8A).
+    const maximumBackupBytes = 32 * 1024 * 1024;
     if (file.size > maximumBackupBytes) {
-        showToast('Backup file exceeds the 10 MiB limit. No records were imported.');
+        showToast('Backup file exceeds the 32 MiB limit. No records were imported.');
         return;
     }
     const reader = new FileReader();

@@ -385,6 +385,13 @@ try {
     process.stdout.write('PASS: financial summary can open a print-ready window and invoke Save as PDF workflow.\n');
     process.stdout.write('PASS: financial summary report downloads with totals, records, and valuation-date limitation.\n');
 
+    // Ruling 7A: assumption fields start empty; choose explicitly.
+    assert.equal(await page.locator('#fire-return').inputValue(), '', 'return must start empty, never prefilled');
+    assert.equal(await page.locator('#fire-inflation').inputValue(), '', 'inflation must start empty, never prefilled');
+    assert.equal(await page.locator('#fire-withdrawal').inputValue(), '', 'withdrawal rate must start empty, never prefilled');
+    await page.locator('#fire-return').fill('7');
+    await page.locator('#fire-inflation').fill('3');
+    await page.locator('#fire-withdrawal').fill('4');
     await page.getByRole('button', { name: 'Solve required annual contribution' }).click();
     assert.equal(await page.locator('#fire-required-result').isVisible(), true,
         'required-contribution result should be visible before editing assumptions');
@@ -399,9 +406,9 @@ try {
     await page.locator('#fire-annual-contribution').fill('300000');
     await page.getByLabel('Years until retirement').fill('10');
     await page.locator('#fire-return').fill('7');
-    await page.getByLabel('Annual inflation (%)').fill('3');
+    await page.locator('#fire-inflation').fill('3');
     await page.getByLabel("Annual spending in today's money (₹)").fill('600000');
-    await page.getByLabel('Initial withdrawal rate (%)').fill('4');
+    await page.locator('#fire-withdrawal').fill('4');
 
     await page.keyboard.press('Tab');
     await page.keyboard.press('Tab');
@@ -438,6 +445,13 @@ try {
     process.stdout.write('PASS: keyboard-submitted invalid contribution solve clears stale results and retains focus.\n');
 
     await page.getByLabel("Annual spending in today's money (₹)").fill('600000');
+    // Ruling 7A: assumption fields start empty; choose explicitly.
+    assert.equal(await page.locator('#fire-return').inputValue(), '', 'return must start empty, never prefilled');
+    assert.equal(await page.locator('#fire-inflation').inputValue(), '', 'inflation must start empty, never prefilled');
+    assert.equal(await page.locator('#fire-withdrawal').inputValue(), '', 'withdrawal rate must start empty, never prefilled');
+    await page.locator('#fire-return').fill('7');
+    await page.locator('#fire-inflation').fill('3');
+    await page.locator('#fire-withdrawal').fill('4');
     await page.getByRole('button', { name: 'Solve required annual contribution' }).click();
     assert.equal(await page.locator('#fire-results').isVisible(), true, 'valid solver results should appear');
     assert.equal(await page.locator('#fire-required-result').isVisible(), true,
@@ -2008,9 +2022,9 @@ try {
 
     await page.locator('#import-file').setInputFiles({
         name: 'oversized-backup.json', mimeType: 'application/json',
-        buffer: Buffer.alloc(10 * 1024 * 1024 + 1, 0x20)
+        buffer: Buffer.alloc(32 * 1024 * 1024 + 1, 0x20)
     });
-    await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('exceeds the 10 MiB limit'));
+    await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('exceeds the 32 MiB limit'));
     assert.deepEqual(await page.evaluate(() => ({
         records: globalThis.localStorage.getItem('pfo-os.dashboard.private.v1'),
         goals: globalThis.localStorage.getItem('pfo-os.dashboard.goals.v1'),
@@ -2421,9 +2435,9 @@ try {
     await page.locator('#fire-annual-contribution').fill('500000');
     await page.getByLabel('Years until retirement').fill('0');
     await page.locator('#fire-return').fill('7');
-    await page.getByLabel('Annual inflation (%)').fill('3');
+    await page.locator('#fire-inflation').fill('3');
     await page.getByLabel("Annual spending in today's money (₹)").fill('600000');
-    await page.getByLabel('Initial withdrawal rate (%)').fill('4');
+    await page.locator('#fire-withdrawal').fill('4');
     await page.getByRole('button', { name: 'Calculate readiness' }).focus();
     await page.keyboard.press('Enter');
     assert.equal(await page.locator('#fire-results').isVisible(), true,
@@ -2441,14 +2455,14 @@ try {
         'reset should restore the annual contribution default');
     assert.equal(await page.locator('#fire-years').inputValue(), '10',
         'reset should restore the years-to-retirement default');
-    assert.equal(await page.locator('#fire-return').inputValue(), '7',
-        'reset should restore the expected return default');
-    assert.equal(await page.locator('#fire-inflation').inputValue(), '3',
-        'reset should restore the inflation default');
+    assert.equal(await page.locator('#fire-return').inputValue(), '',
+        'reset should clear the expected return to empty (ruling 7A, no prefill)');
+    assert.equal(await page.locator('#fire-inflation').inputValue(), '',
+        'reset should clear inflation to empty (ruling 7A, no prefill)');
     assert.equal(await page.locator('#fire-spending').inputValue(), '0',
         'reset should restore the retirement spending default');
-    assert.equal(await page.locator('#fire-withdrawal').inputValue(), '4',
-        'reset should restore the withdrawal-rate default');
+    assert.equal(await page.locator('#fire-withdrawal').inputValue(), '',
+        'reset should clear the withdrawal rate to empty (ruling 7A, no prefill)');
     assert.equal(await page.locator('#fire-contribution-timing').inputValue(), 'end',
         'reset should restore end-of-year contribution timing');
     assert.equal(await page.locator('#fire-results').isHidden(), true,
@@ -2463,7 +2477,7 @@ try {
         'reset should hide the comparison report action');
     assert.equal(await page.locator('#fire-validation').isHidden(), true,
         'reset should clear validation messages');
-    process.stdout.write('PASS: FIRE reset restores defaults and clears stale results and report actions.\n');
+    process.stdout.write('PASS: FIRE reset restores defaults, clears assumptions to empty, and clears stale results and report actions.\n');
 
     await page.locator('#cagr-beginning-value').fill('1000');
     await page.locator('#cagr-ending-value').fill('1331');
