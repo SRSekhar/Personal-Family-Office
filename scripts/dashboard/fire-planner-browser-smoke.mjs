@@ -120,7 +120,6 @@ try {
         'cancelling a CSV import from the sample workspace must not switch workspaces');
     assert.ok(!(await page.locator('#records-body').innerText()).includes('Should not appear'),
         'cancelling a CSV import must not change the sample records');
-    process.stdout.write('::warning::checkpoint-line-123\n');
     process.stdout.write('PASS: cancelling CSV replacement preserves the current workspace and all saved data.\n');
 
     await page.evaluate(() => {
@@ -184,7 +183,6 @@ try {
         'main-content',
         'activating the skip link should move focus to the main content landmark'
     );
-    process.stdout.write('::warning::checkpoint-line-186\n');
     process.stdout.write('PASS: keyboard skip link is first in tab order and moves focus to main content.\n');
 
     const comparisonControls = page.locator('#investment-period-comparison-form').locator('input, select, textarea, button');
@@ -203,7 +201,6 @@ try {
     assert.equal(await page.locator('#workspace-label').innerText(), 'SAMPLE WORKSPACE');
     assert.equal(await comparisonControls.evaluateAll((controls) => controls.every((control) => control.disabled)), true,
         'switching back to demo must disable historical comparison controls');
-    process.stdout.write('::warning::checkpoint-line-204\n');
     process.stdout.write('PASS: historical comparison is isolated to the local private workspace.\\n');
     const [historyHtmlDownload] = await Promise.all([
         page.waitForEvent('download'),
@@ -214,7 +211,6 @@ try {
     assert.ok(historyHtml.includes('44,75,000'), 'history report should include the latest captured net worth');
     assert.ok(historyHtml.includes('missing dates are not interpolated'), 'history report must not imply missing years were captured');
     await assertOpensWithoutNetwork(browser, join(temporaryDirectory, 'pfo-os-sample-historical-net-worth.html'), 'Historical net worth');
-    process.stdout.write('::warning::checkpoint-line-214\n');
     process.stdout.write('PASS: historical net worth report includes captured snapshots and opens offline.\\n');
     const [allocationHtmlDownload] = await Promise.all([
         page.waitForEvent('download'),
@@ -241,7 +237,6 @@ try {
         'exported effective category count should match the dashboard value');
     assert.ok(allocationHtml.includes('does not measure holding-level diversification'), 'allocation report should disclose concentration limitations');
     await assertOpensWithoutNetwork(browser, join(temporaryDirectory, 'pfo-os-asset-allocation.html'), 'Asset allocation by category');
-    process.stdout.write('::warning::checkpoint-line-240\n');
     process.stdout.write('PASS: asset allocation report includes category totals and opens offline without network dependencies.\n');
     const [ratiosHtmlDownload] = await Promise.all([
         page.waitForEvent('download'),
@@ -251,7 +246,6 @@ try {
     assert.ok(ratiosHtml.includes('18.64%'), 'ratio report should reconcile the liabilities-to-assets ratio');
     assert.ok(ratiosHtml.includes('do not measure liquidity'), 'ratio report should disclose interpretation limits');
     await assertOpensWithoutNetwork(browser, join(temporaryDirectory, 'pfo-os-balance-sheet-ratios.html'), 'Balance-sheet ratios');
-    process.stdout.write('::warning::checkpoint-line-249\n');
     process.stdout.write('PASS: balance-sheet ratios report reconciles sample totals and opens offline.\n');
     const historyDetailsTrigger = page.locator('[data-history-details="2025-12-31"]');
     await historyDetailsTrigger.click();
@@ -289,7 +283,6 @@ try {
     assert.equal(await page.evaluate(() => globalThis.document.activeElement?.getAttribute('data-history-details')), '2025-12-31',
         'closing narrow-viewport details should restore focus to the trigger');
     await page.setViewportSize({ width: 1280, height: 900 });
-    process.stdout.write('::warning::checkpoint-line-286\n');
     process.stdout.write('PASS: historical trend and snapshot details reflow and retain focus at a 320 CSS-pixel viewport.\\n');
 
     await page.setViewportSize({ width: 320, height: 900 });
@@ -307,7 +300,6 @@ try {
             `${label} should not cause document-level horizontal overflow at a 320 CSS-pixel viewport`);
     }
     await page.setViewportSize({ width: 1280, height: 900 });
-    process.stdout.write('::warning::checkpoint-line-303\n');
     process.stdout.write('PASS: FIRE planner, Goal Tracker, and return-risk panels contain content at a 320 CSS-pixel viewport.\\n');
 
     await page.goto(`${baseUrl}#fire-planner`, { waitUntil: 'load' });
@@ -315,7 +307,6 @@ try {
     assert.equal(await page.locator('#page-breadcrumb').innerText(), 'FIRE planner',
         'initial URL fragment should synchronize the breadcrumb');
     assert.equal(await page.locator('.nav-item[href="#fire-planner"]').getAttribute('aria-current'), 'page');
-    process.stdout.write('::warning::checkpoint-line-310\n');
     process.stdout.write('PASS: initial URL fragment synchronizes sidebar and breadcrumb.\n');
 
     await page.locator('.nav-item[href="#records"]').click();
@@ -324,7 +315,6 @@ try {
     assert.equal(await page.locator('#page-breadcrumb').innerText(), 'Financial records');
     assert.equal(await page.locator('.nav-item[href="#fire-planner"]').getAttribute('aria-current'), null,
         'only the current navigation item should expose aria-current');
-    process.stdout.write('::warning::checkpoint-line-318\n');
     process.stdout.write('PASS: sidebar navigation updates active state and breadcrumb.\n');
 
     await page.goBack();
@@ -337,7 +327,6 @@ try {
         && globalThis.document.querySelector('.nav-item[href="#records"]')?.getAttribute('aria-current') === 'page');
     assert.equal(await page.locator('#page-breadcrumb').innerText(), 'Financial records',
         'browser Forward should restore the matching breadcrumb');
-    process.stdout.write('::warning::checkpoint-line-330\n');
     process.stdout.write('PASS: browser Back and Forward keep navigation state synchronized.\n');
     const fullCsvDownload = page.waitForEvent('download');
     await page.locator('#export-csv-button').click();
@@ -349,7 +338,6 @@ try {
     assert.match(fullCsvText, /^Name,Category,Type,Value,Currency\r\n/);
     assert.ok(fullCsvText.includes('Savings account'), 'full CSV should include the matching demo record');
     assert.ok(fullCsvText.includes('Mutual fund portfolio'), 'full CSV should include records beyond the first row');
-    process.stdout.write('::warning::checkpoint-line-341\n');
     process.stdout.write('PASS: full CSV export downloads and contains the complete record set.\n');
 
     await page.locator('#record-search').fill('Savings account');
@@ -362,7 +350,6 @@ try {
     const filteredCsvText = await readFile(filteredCsvPath, 'utf8');
     assert.ok(filteredCsvText.includes('Savings account'), 'filtered CSV should include matching records');
     assert.ok(!filteredCsvText.includes('Mutual fund portfolio'), 'filtered CSV must exclude non-matching records');
-    process.stdout.write('::warning::checkpoint-line-353\n');
     process.stdout.write('PASS: filtered CSV export contains only matching records.\n');
     await page.locator('#record-search').fill('');
     const financialReportDownload = page.waitForEvent('download');
@@ -383,7 +370,6 @@ try {
     assert.ok(financialReportHtml.includes('@page{margin:14mm}'), 'financial report should define printable page margins');
     assert.ok(financialReportHtml.includes('thead{display:table-header-group}'), 'printed report should repeat table headings');
     await assertOpensWithoutNetwork(browser, join(temporaryDirectory, 'pfo-os-financial-summary.html'), 'Financial overview');
-    process.stdout.write('::warning::checkpoint-line-373\n');
     process.stdout.write('PASS: financial summary opens from a local file without network access.\\n');
     const [printReportPage] = await Promise.all([
         page.waitForEvent('popup'),
@@ -396,9 +382,7 @@ try {
     assert.ok((await page.locator('#toast').innerText()).includes('Choose Save as PDF'),
         'dashboard should explain how to save the print-ready report as PDF');
     await printReportPage.close();
-    process.stdout.write('::warning::checkpoint-line-385\n');
     process.stdout.write('PASS: financial summary can open a print-ready window and invoke Save as PDF workflow.\n');
-    process.stdout.write('::warning::checkpoint-line-386\n');
     process.stdout.write('PASS: financial summary report downloads with totals, records, and valuation-date limitation.\n');
 
     // Ruling 7A: assumption fields start empty; choose explicitly.
@@ -416,7 +400,6 @@ try {
         'editing a shared assumption must hide the stale required-contribution result');
     assert.equal(await page.locator('#fire-results').isHidden(), true,
         'editing a shared assumption must hide stale readiness results');
-    process.stdout.write('::warning::checkpoint-line-403\n');
     process.stdout.write('PASS: editing FIRE assumptions invalidates stale required-contribution and readiness results.\n');
 
     await page.getByLabel('Current investable portfolio (₹)').fill('10000000');
@@ -443,7 +426,6 @@ try {
     assert.equal(await page.locator('#fire-results').isVisible(), true, 'readiness results should appear');
     assert.notEqual((await page.locator('#fire-projected-portfolio').innerText()).trim(), '—');
     assert.notEqual((await page.locator('#fire-target-corpus').innerText()).trim(), '—');
-    process.stdout.write('::warning::checkpoint-line-429\n');
     process.stdout.write('PASS: FIRE readiness calculates and displays results.\n');
 
     // Bypass the input event intentionally so this specifically exercises the invalid-submit stale-result guard.
@@ -460,7 +442,6 @@ try {
         'an invalid required-contribution solve must clear stale results');
     assert.equal(await page.locator('#fire-required-result').isHidden(), true,
         'an invalid solve must clear the previous required-contribution message');
-    process.stdout.write('::warning::checkpoint-line-445\n');
     process.stdout.write('PASS: keyboard-submitted invalid contribution solve clears stale results and retains focus.\n');
 
     await page.getByLabel("Annual spending in today's money (₹)").fill('600000');
@@ -470,7 +451,6 @@ try {
     assert.equal(await page.locator('#fire-required-result').isVisible(), true,
         'required annual contribution should be displayed');
     assert.match(await page.locator('#fire-required-result').innerText(), /Required constant annual contribution:/);
-    process.stdout.write('::warning::checkpoint-line-454\n');
     process.stdout.write('PASS: required annual contribution solver returns a visible result.\n');
 
     let reachedSingleReportDownload = false;
@@ -489,9 +469,7 @@ try {
     ]);
     await assertOfflineReport(singleDownload, 'pfo-fire-scenario-report.html', 'Annual spending today:');
     await assertOpensWithoutNetwork(browser, join(temporaryDirectory, 'pfo-fire-scenario-report.html'), 'Annual spending today:');
-    process.stdout.write('::warning::checkpoint-line-472\n');
     process.stdout.write('PASS: single-scenario FIRE report opens from a local file without network access.\\n');
-    process.stdout.write('::warning::checkpoint-line-473\n');
     process.stdout.write('PASS: single-scenario report downloads as standalone, script-free HTML.\n');
 
     await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -512,7 +490,6 @@ try {
     await page.evaluate(() => { globalThis.Element.prototype.scrollIntoView = globalThis.__originalScrollIntoView; });
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     assert.equal(await page.locator('#fire-comparison').isVisible(), true, 'scenario comparison panel should open');
-    process.stdout.write('::warning::checkpoint-line-493\n');
     process.stdout.write('PASS: scenario navigation respects the reduced-motion preference.\n');
     assert.equal(await page.locator('#fire-comparison').isVisible(), true, 'scenario comparison panel should open');
     await page.getByRole('button', { name: 'Copy current assumptions into all scenarios' }).click();
@@ -541,7 +518,6 @@ try {
     assert.equal(await page.locator('#fire-compare-results').isVisible(), true, 'comparison results should appear');
     assert.equal(await page.locator('#fire-compare-body tr').count(), 3, 'comparison should render all three scenarios');
     assert.match(await page.locator('#fire-compare-body').innerText(), /Conservative[\s\S]*Baseline[\s\S]*Higher saving/);
-    process.stdout.write('::warning::checkpoint-line-521\n');
     process.stdout.write('PASS: three-scenario comparison renders each scenario in entered order.\n');
 
     await page.keyboard.press('Tab');
@@ -586,9 +562,7 @@ try {
     assert.match(comparisonHtml, /not a forecast, investment recommendation, or guarantee/iu,
         'comparison report should disclose that results are illustrations, not guarantees');
     await assertOpensWithoutNetwork(browser, join(temporaryDirectory, 'pfo-fire-comparison-report.html'), 'Conservative');
-    process.stdout.write('::warning::checkpoint-line-565\n');
     process.stdout.write('PASS: comparison FIRE report opens from a local file without network access.\\n');
-    process.stdout.write('::warning::checkpoint-line-566\n');
     process.stdout.write('PASS: comparison report downloads with all scenario assumptions and no remote dependencies.\n');
 
     await page.locator('#fire-compare-a-contribution').fill('250000');
@@ -605,7 +579,6 @@ try {
         'an invalidated comparison must not retain a downloadable report snapshot');
     assert.match(await page.locator('#toast').innerText(), /Calculate a scenario before downloading its report/,
         'attempting to use an invalidated comparison report should explain that a fresh comparison is required');
-    process.stdout.write('::warning::checkpoint-line-582\n');
     process.stdout.write('PASS: editing comparison assumptions invalidates the old report snapshot.\n');
     await page.locator('#fire-compare-run').click();
     assert.equal(await page.locator('#fire-compare-results').isVisible(), true,
@@ -649,9 +622,7 @@ try {
     assert.ok(narrowReportButton && narrowReportButton.x >= 0
         && narrowReportButton.x + narrowReportButton.width <= narrowComparison.viewportWidth,
     `comparison report action should fit within the narrow viewport: ${JSON.stringify(narrowReportButton)}`);
-    process.stdout.write('::warning::checkpoint-line-625\n');
     process.stdout.write('PASS: narrow comparison layout contains table overflow without widening the page.\n');
-    process.stdout.write('::warning::checkpoint-line-626\n');
     process.stdout.write('PASS: comparison recalculation and report-action keyboard focus work at 320px.\n');
     await page.setViewportSize({ width: 1280, height: 800 });
 
@@ -682,7 +653,6 @@ try {
     assert.equal(await page.locator('#fire-projected-portfolio').isVisible(), true,
         'FIRE results should remain available at a 400%-zoom-equivalent viewport');
     await page.setViewportSize({ width: initialCssViewportWidth, height: 800 });
-    process.stdout.write('::warning::checkpoint-line-656\n');
     process.stdout.write('PASS: FIRE planner reflows and remains operable at a 320 CSS-pixel viewport (400% zoom equivalent from 1280px); this is not a browser-chrome zoom test.\n');
 
     const futureDate = new Date();
@@ -715,7 +685,6 @@ try {
     assert.equal(await page.locator('#goal-results').isHidden(), true,
         'invalid keyboard submission must not restore stale goal results');
     await page.locator('#goal-target').fill('1000000');
-    process.stdout.write('::warning::checkpoint-line-688\n');
     process.stdout.write('PASS: invalid keyboard-submitted goal assumptions clear stale results and focus the required target field.\\n');
 
     await page.locator('#goal-current').fill('1500000');
@@ -731,12 +700,10 @@ try {
         'a goal above its target should be marked as reached');
     assert.equal((await page.locator('#goal-remaining-result').innerText()).replace(/[^0-9]/g, ''), '0',
         'amount remaining should not become negative after exceeding the target');
-    process.stdout.write('::warning::checkpoint-line-703\n');
     process.stdout.write('PASS: over-target goal progress stays accurate while the native progress bar and accessible value remain valid.\\n');
 
     await page.locator('#goal-reset-button').click();
     assert.equal(await page.locator('#goal-results').isHidden(), true, 'reset should clear goal results');
-    process.stdout.write('::warning::checkpoint-line-707\n');
     process.stdout.write('PASS: goal tracker calculates accessible progress and reset clears its results.\n');
 
     await page.goto(`${baseUrl}#return-risk-analysis`, { waitUntil: 'load' });
@@ -836,7 +803,6 @@ try {
     await page.locator('#return-risk-form button[type="submit"]').click();
     assert.equal(await page.locator('#return-risk-validation').isVisible(), true,
         'invalid calendar dates should show an actionable validation message');
-    process.stdout.write('::warning::checkpoint-line-806\n');
     process.stdout.write('PASS: return risk calculator validates dates, calculates metrics, exports CSV, and invalidates stale results.\n');
 
     const cashFlowDate = await page.evaluate(() => {
@@ -3914,7 +3880,6 @@ try {
     await context.close();
 } catch (error) {
     process.stderr.write('FIRE planner browser smoke test failed.\n');
-    process.stdout.write('::error::' + String(error?.message ?? error).replaceAll('%','%25').replaceAll('\n','%0A') + '\n');
     throw error;
 } finally {
     if (browser) await browser.close();
