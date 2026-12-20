@@ -4,6 +4,7 @@ import { validateInstrumentClassifications } from '@pfo/models';
 
 import {
     applyInstrumentClassificationsToRiskHoldings,
+    summarizeClassificationCoverage,
     toRiskHoldingClassification,
 } from '../src/InstrumentClassificationRisk.js';
 import { resolveInstrumentClassification } from '@pfo/models';
@@ -38,5 +39,32 @@ describe('classification → risk holding adapter', () => {
         ]);
         expect(result.unclassifiedInstrumentIds).toEqual(['mystery']);
         expect(result.resolvedByInstrumentId.get('eq-1')?.sector?.provenance).toBe('user-entered');
+    });
+});
+
+describe('classification coverage/staleness', () => {
+    it('reports unclassified and stale value per dimension without redistribution', () => {
+        const coverage = summarizeClassificationCoverage([
+            { instrumentId: 'eq-1', valueMinorUnits: 600 },
+            { instrumentId: 'gold-1', valueMinorUnits: 300 },
+            { instrumentId: 'mystery', valueMinorUnits: 100 },
+            { instrumentId: 'unvalued', valueMinorUnits: null },
+        ], classifications, '2027-06-01');
+        const sector = coverage.dimensions.find((d) => d.dimension === 'sector');
+        if (!sector) {throw new Error('sector coverage missing');}
+        expect(sector.classifiedValueMinorUnits).toBe(600);
+        expect(sector.unclassifiedValueMinorUnits).toBe(400);
+        expect(sector.classifiedShare).toBeCloseTo(0.6);
+        expect(sector.staleValueMinorUnits).toBe(600); // effective 2026-01-01, >365d before as-of
+        expect(sector.staleInstrumentIds).toEqual(['eq-1']);
+        expect(sector.unclassifiedInstrumentIds).toContain('mystery');
+        expect(coverage.unvaluedInstrumentIds).toEqual(['unvalued']);
+        const geography = coverage.dimensions.find((d) => d.dimension === 'geography');
+        if (!geography) {throw new Error('geography coverage missing');}
+        expect(geography.classifiedValueMinorUnits).toBe(300);
+    });
+    it('refuses negative values and bad stale thresholds', () => {
+        expect(() => summarizeClassificationCoverage([{ instrumentId: 'eq-1', valueMinorUnits: -1 }], classifications, '2026-06-01')).toThrow(/non-negative/);
+        expect(() => summarizeClassificationCoverage([], classifications, '2026-06-01', { staleAfterDays: -1 })).toThrow(/stale threshold/);
     });
 });

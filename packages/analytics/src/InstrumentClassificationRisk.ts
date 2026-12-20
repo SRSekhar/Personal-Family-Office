@@ -2,6 +2,7 @@ import {
     resolveInstrumentClassification,
     type InstrumentAssetClass,
     type InstrumentCapBand,
+    type ClassificationDimension,
     type InstrumentClassification,
     type ResolvedInstrumentClassification,
 } from '@pfo/models';
@@ -121,4 +122,100 @@ export function applyInstrumentClassificationsToRiskHoldings<T extends Classifia
         return filled as T;
     });
     return { holdings: result, conflicts, unclassifiedInstrumentIds, resolvedByInstrumentId };
+}
+
+export interface ClassificationCoverageHolding {
+    readonly instrumentId: string;
+    /** Valued amount in minor units; null/undefined = unvalued (counted, never valued). */
+    readonly valueMinorUnits?: number | null;
+}
+
+export interface DimensionCoverage {
+    readonly dimension: ClassificationDimension;
+    readonly classifiedValueMinorUnits: number;
+    readonly unclassifiedValueMinorUnits: number;
+    /** Classified value whose latest effective record is older than the stale threshold. */
+    readonly staleValueMinorUnits: number;
+    readonly classifiedShare: number | null;
+    readonly unclassifiedInstrumentIds: readonly string[];
+    readonly staleInstrumentIds: readonly string[];
+}
+
+export interface ClassificationCoverage {
+    readonly asOf: string;
+    readonly staleAfterDays: number;
+    readonly valuedTotalMinorUnits: number;
+    readonly unvaluedInstrumentIds: readonly string[];
+    readonly dimensions: readonly DimensionCoverage[];
+}
+
+const COVERAGE_DIMENSIONS: readonly ClassificationDimension[] = [
+    'assetClass', 'sector', 'capBand', 'fundCategory', 'geography',
+];
+
+/**
+ * Coverage/staleness of the classification master over valued
+ * holdings, per dimension. Unclassified value is reported as
+ * unclassified — never redistributed over classified buckets — and
+ * a dimension value effective longer ago than `staleAfterDays`
+ * (default 365) is labelled stale so consumers can warn instead of
+ * presenting an old classification as current fact.
+ */
+export function summarizeClassificationCoverage(
+    holdings: readonly ClassificationCoverageHolding[],
+    classifications: readonly InstrumentClassification[],
+    asOf: string,
+    options: { readonly staleAfterDays?: number; readonly recordedAtCutoff?: string } = {},
+): ClassificationCoverage {
+    const staleAfterDays = options.staleAfterDays ?? 365;
+    if (!Number.isSafeInteger(staleAfterDays) || staleAfterDays < 0) {
+        throw new RangeError('Classification stale threshold must be a non-negative whole number of days.');
+    }
+    const asOfMs = Date.parse(`${asOf}T00:00:00.000Z`);
+    if (!Number.isFinite(asOfMs)) {throw new TypeError('Classification coverage as-of must be YYYY-MM-DD.');}
+    const byInstrument = new Map<string, number | null>();
+    for (const holding of holdings) {
+        const value = holding.valueMinorUnits ?? null;
+        if (value !== null && (!Number.isSafeInteger(value) || value < 0)) {
+            throw new RangeError('Classification coverage values must be non-negative integer minor units or null.');
+        }
+        const existing = byInstrument.get(holding.instrumentId);
+        byInstrument.set(holding.instrumentId,
+            existing === undefined ? value : (existing === null || value === null ? null : existing + value));
+    }
+    let valuedTotalMinorUnits = 0;
+    const unvaluedInstrumentIds: string[] = [];
+    for (const [instrumentId, value] of byInstrument) {
+        if (value === null) {unvaluedInstrumentIds.push(instrumentId);}
+        else {valuedTotalMinorUnits += value;}
+    }
+    const dimensions = COVERAGE_DIMENSIONS.map((dimension) => {
+        let classified = 0; let unclassified = 0; let stale = 0;
+        const unclassifiedInstrumentIds: string[] = [];
+        const staleInstrumentIds: string[] = [];
+        for (const [instrumentId, value] of byInstrument) {
+            const resolved = resolveInstrumentClassification(classifications, instrumentId, asOf, options);
+            const entry = resolved[dimension];
+            if (entry === undefined) {
+                unclassifiedInstrumentIds.push(instrumentId);
+                if (value !== null) {unclassified += value;}
+                continue;
+            }
+            if (value !== null) {classified += value;}
+            const ageDays = (asOfMs - Date.parse(`${entry.effectiveFrom}T00:00:00.000Z`)) / 86_400_000;
+            if (ageDays > staleAfterDays) {
+                staleInstrumentIds.push(instrumentId);
+                if (value !== null) {stale += value;}
+            }
+        }
+        return {
+            dimension,
+            classifiedValueMinorUnits: classified,
+            unclassifiedValueMinorUnits: unclassified,
+            staleValueMinorUnits: stale,
+            classifiedShare: valuedTotalMinorUnits > 0 ? classified / valuedTotalMinorUnits : null,
+            unclassifiedInstrumentIds, staleInstrumentIds,
+        };
+    });
+    return { asOf, staleAfterDays, valuedTotalMinorUnits, unvaluedInstrumentIds, dimensions };
 }

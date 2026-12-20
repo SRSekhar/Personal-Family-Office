@@ -1,5 +1,5 @@
 import { summarizePortfolioRisk } from './analytics-runtime/PortfolioRiskSummary.js';
-import { resolveInstrumentClassification, toRiskHoldingClassification, validateInstrumentClassifications } from './instrument-classification.js';
+import { resolveInstrumentClassification, summarizeClassificationCoverage, toRiskHoldingClassification, validateInstrumentClassifications } from './instrument-classification.js';
 
 /**
  * Mission 10 Workstream E — dashboard mapping + rendering for the
@@ -86,6 +86,14 @@ export function renderPortfolioRiskHtml(summary, currency = 'INR') {
     parts.push(summary.maximumDrawdown === null
         ? '<p class="form-note">Drawdown/volatility unavailable — ' + escape(summary.historyUnavailableReason ?? '') + '</p>'
         : '<p class="form-note">Historical maximum drawdown ' + pct(summary.maximumDrawdown) + ' · annualized volatility ' + (summary.annualizedVolatility === null ? 'unavailable' : pct(summary.annualizedVolatility)) + ' (supplied history only, not a forecast)</p>');
+    if (summary.classificationCoverage) {
+        const parts2 = summary.classificationCoverage.dimensions
+            .filter((d) => ['assetClass', 'sector', 'capBand'].includes(d.dimension))
+            .map((d) => d.dimension + ' ' + (d.classifiedShare === null ? 'n/a' : pct(d.classifiedShare) + ' classified')
+                + (d.unclassifiedValueMinorUnits ? ' (' + money(d.unclassifiedValueMinorUnits, currency) + ' unclassified)' : '')
+                + (d.staleValueMinorUnits ? ' ⚠ ' + money(d.staleValueMinorUnits, currency) + ' stale classification (effective over ' + summary.classificationCoverage.staleAfterDays + ' days ago)' : ''));
+        parts.push('<p class="form-note">Classification coverage: ' + escape(parts2.join(' · ')) + '. Unclassified holdings are labelled, never inferred.</p>');
+    }
     if (summary.classificationConflicts?.length) parts.push('<h4>Classification conflicts</h4><ul>' + summary.classificationConflicts.map((c) => '<li>⚠ ' + escape(c.explanation) + '</li>').join('') + '</ul>');
     if (summary.warnings.length) parts.push('<h4>Warnings</h4><ul>' + summary.warnings.map((w) => '<li>⚠ ' + escape(w.explanation) + '</li>').join('') + '</ul>');
     else parts.push('<p class="form-note">No guardrail warnings at current thresholds.</p>');
@@ -134,8 +142,12 @@ export function analyzePortfolioRisk(positions, instruments, asOfDate, options =
     // Positions carry no cash accounts, so liquidity is not recorded
     // here: unavailable, never a structural ₹0 emergency warning. A
     // caller that supplies recorded cash may override explicitly.
+    const holdings = riskHoldingsFromPositions(positions, instruments, asOfDate, classifications);
     return {
-        ...summarizePortfolioRisk({ holdings: riskHoldingsFromPositions(positions, instruments, asOfDate, classifications), liquidityRecorded: false, ...summaryOptions }),
+        ...summarizePortfolioRisk({ holdings, liquidityRecorded: false, ...summaryOptions }),
         classificationConflicts: classificationConflicts(positions, instruments, asOfDate, classifications),
+        classificationCoverage: summarizeClassificationCoverage(holdings,
+            validateInstrumentClassifications(classifications, { instruments }),
+            asOfDate.toISOString().slice(0, 10)),
     };
 }

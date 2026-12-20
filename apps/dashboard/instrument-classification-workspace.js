@@ -63,10 +63,12 @@ function todayLocal() {
     const pad = (n) => String(n).padStart(2, '0');
     return now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
 }
-function dimensionText(resolved, dimension) {
+function dimensionText(resolved, dimension, asOf) {
     const entry = resolved[dimension];
-    if (!entry) return '— missing';
-    return entry.value + ' (' + entry.provenance + ', from ' + entry.effectiveFrom + ')';
+    if (!entry) return '— missing (unclassified)';
+    const ageDays = (Date.parse(asOf + 'T00:00:00.000Z') - Date.parse(entry.effectiveFrom + 'T00:00:00.000Z')) / 86400000;
+    const stale = ageDays > 365 ? ', ⚠ stale — effective over 365 days ago, re-confirm' : '';
+    return entry.value + ' (' + entry.provenance + ', from ' + entry.effectiveFrom + stale + ')';
 }
 
 function render() {
@@ -101,7 +103,7 @@ function render() {
             const resolved = resolveInstrumentClassification(classifications, instrument.id, asOf);
             const row = document.createElement('tr');
             const cells = [instrument.name,
-                ...CLASSIFICATION_DIMENSIONS.map((dimension) => dimensionText(resolved, dimension))];
+                ...CLASSIFICATION_DIMENSIONS.map((dimension) => dimensionText(resolved, dimension, asOf))];
             for (const text of cells) {
                 const cell = document.createElement('td');
                 cell.textContent = text;

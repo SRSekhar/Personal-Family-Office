@@ -8,7 +8,7 @@ const money = (value) => new Intl.NumberFormat('en-IN', {
 const percent = (value) => new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(value * 100) + '%';
 
 /** Render an offline asset allocation report from grouped, validated category totals. */
-export function renderAssetAllocationReportHtml({ entries, generatedAt }) {
+export function renderAssetAllocationReportHtml({ entries, generatedAt, classificationCoverage }) {
     if (!Array.isArray(entries) || entries.length === 0) {
         throw new TypeError('At least one asset category is required.');
     }
@@ -60,6 +60,7 @@ export function renderAssetAllocationReportHtml({ entries, generatedAt }) {
 <div class="metric"><span>Largest category share</span><strong>${percent(concentration.largestCategoryShare)}</strong></div>
 </div></section>
 <section><h2>Category breakdown</h2><div class="table-wrap"><table><thead><tr><th scope="col">Category</th><th scope="col">Recorded value</th><th scope="col">Share of assets</th></tr></thead><tbody>${rows}</tbody></table></div></section>
+${classificationCoverage ? `<section><h2>Instrument classification coverage</h2><p class="muted">Sector, market-cap and asset-class figures come only from recorded classifications. Unclassified value is labelled and never inferred or redistributed; classifications effective over ${classificationCoverage.staleAfterDays} days ago are flagged stale.</p><div class="table-wrap"><table><thead><tr><th scope="col">Dimension</th><th scope="col">Classified</th><th scope="col">Unclassified</th><th scope="col">Stale</th></tr></thead><tbody>${classificationCoverage.dimensions.map((d) => `<tr><th scope="row">${escapeHtml(d.dimension)}</th><td>${d.classifiedShare === null ? 'n/a' : percent(d.classifiedShare)}</td><td>${money(d.unclassifiedValueMinorUnits / 100)}</td><td>${d.staleValueMinorUnits ? '⚠ ' + money(d.staleValueMinorUnits / 100) : money(0)}</td></tr>`).join('')}</tbody></table></div></section>` : ''}
 <footer><strong>Scope and limitations</strong><p>Category concentration summarizes only the categories recorded in this balance sheet. It does not measure holding-level diversification, correlations, liquidity, asset quality, or overall portfolio risk. Values reflect the records at export time; no external data, forecasts, financial scores, or recommendations are included.</p><p>This standalone report contains no executable scripts, remote assets, or network dependencies. Keep it private because it may contain sensitive financial information.</p></footer>
 </main></body></html>`;
 }
