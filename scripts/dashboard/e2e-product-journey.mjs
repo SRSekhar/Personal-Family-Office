@@ -1381,6 +1381,7 @@ try {
     await page.locator('#fire-annual-contribution').fill('300000');
     await page.locator('#fire-return').fill('7');
     await page.locator('#fire-inflation').fill('3.5');
+    await page.locator('#fire-withdrawal').fill('4');
     await page.locator('#fire-planner-form button[type="submit"]').click();
     await page.waitForFunction(() => !globalThis.document.querySelector('#fire-results')?.hidden);
     assert.notEqual((await page.locator('#fire-target-corpus').innerText()).trim(), '—');

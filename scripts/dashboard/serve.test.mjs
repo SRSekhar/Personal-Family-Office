@@ -365,10 +365,10 @@ describe('local dashboard preview server', () => {
 
         const oversized = await fetch(`${origin}/api/v1/workspace`, {
             method: 'PUT', headers: { 'Content-Type': 'application/json' },
-            body: new Uint8Array(10 * 1024 * 1024 + 1).fill(0x20)
+            body: new Uint8Array(32 * 1024 * 1024 + 64 * 1024 + 1).fill(0x20)
         });
         expect(oversized.status).toBe(413);
-        expect((await oversized.json()).error).toContain('10 MiB limit');
+        expect((await oversized.json()).error).toContain('32.06 MiB limit');
 
         const after = await (await fetch(`${origin}/api/v1/workspace`)).json();
         expect(after).toEqual(committed);

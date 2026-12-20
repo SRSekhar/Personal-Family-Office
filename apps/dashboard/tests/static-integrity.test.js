@@ -112,6 +112,21 @@ describe('FIRE planner interaction contracts', () => {
         expect(app).toContain("$('#fire-required-button').addEventListener('click', () => calculateFire(true));");
     });
 
+    it('never prefills return, inflation or withdrawal assumptions (ruling 7A)', async () => {
+        const [html, app] = await Promise.all([
+            readDashboardFile('index.html'),
+            readDashboardFile('app.js')
+        ]);
+        for (const id of ['fire-return', 'fire-inflation', 'fire-withdrawal']) {
+            const tag = html.match(new RegExp(`<input id="${id}"[^>]*>`))?.[0] ?? '';
+            expect(tag).toContain('required');
+            expect(tag).not.toContain('value=');
+        }
+        expect(app).toContain("expectedAnnualReturn:'',annualInflationRate:''");
+        expect(app).toContain("withdrawalRate:''");
+        expect(app).toContain('not assumed for you');
+    });
+
     it('respects reduced-motion preferences when revealing the scenario comparison', async () => {
         const app = await readDashboardFile('app.js');
         expect(app).toContain("window.matchMedia('(prefers-reduced-motion: reduce)').matches");

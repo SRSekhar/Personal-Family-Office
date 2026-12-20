@@ -152,9 +152,6 @@ function validateWorkspacePayload(payload) {
             ...(validated.aiResearchRecords === undefined
                 ? {}
                 : { aiResearchRecords: validated.aiResearchRecords }),
-            ...(validated.aiProviderSelection === undefined
-                ? {}
-                : { aiProviderSelection: validated.aiProviderSelection }),
             ...(validated.excludedCollections === undefined
                 ? {}
                 : { excludedCollections: validated.excludedCollections }),
@@ -879,7 +876,7 @@ export const WORKSPACE_COLLECTION_KEYS = ['records', 'goals', 'cashFlowEntries',
 export const WORKSPACE_OPTIONAL_COLLECTION_KEYS = ['investmentLedgerImportSessions', 'ledgerReconciliationRuns',
     'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'ledgerFindingEvidence',
     'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets',
-    'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'aiProviderSelection'];
+    'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords'];
 
 /** Per-collection record counts; null when a collection is absent. */
 export function workspaceCollectionCounts(payload) {
@@ -1395,10 +1392,7 @@ export class WorkspaceDatabase {
                     ...(payload.aiResearchRecords === undefined
                         ? {}
                         : { aiResearchRecords: payload.aiResearchRecords.explanations.length
-                            + payload.aiResearchRecords.recommendations.length }),
-                    ...(payload.aiProviderSelection === undefined
-                        ? {}
-                        : { aiProviderSelection: 1 })
+                            + payload.aiResearchRecords.recommendations.length })
                 }
             };
         } catch (error) {
