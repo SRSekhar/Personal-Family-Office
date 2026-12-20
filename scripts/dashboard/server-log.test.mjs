@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createServerLogger, isSafeRequestId, logRequest, newRequestId } from './server-log.mjs';
+import { createServerLogger, isSafeRequestId, logRequest, newRequestId, redactLogFields } from './server-log.mjs';
 
 describe('server structured logging and correlation ids', () => {
     it('accepts only safe correlation ids', () => {
@@ -83,5 +83,34 @@ describe('server structured logging and correlation ids', () => {
                 'ts',
             ].sort(),
         );
+    });
+
+    it('redacts sensitive keys, truncates strings and bounds cycles', () => {
+        const cyclic = { status: 200 };
+        cyclic.self = cyclic;
+        const redacted = redactLogFields({
+            status: 200,
+            operatorToken: 'super-secret',
+            nested: { accountId: 'acct-1', balance: 12345, note: 'x'.repeat(400) },
+            cyclic,
+        });
+        expect(redacted.status).toBe(200);
+        expect(redacted.operatorToken).toBe('[redacted]');
+        expect(redacted.nested.accountId).toBe('[redacted]');
+        expect(redacted.nested.balance).toBe('[redacted]');
+        expect(redacted.nested.note.length).toBeLessThan(300);
+        expect(redacted.nested.note).toContain('[truncated]');
+        expect(redacted.cyclic.self).toBe('[circular]');
+        expect(JSON.stringify(redacted)).not.toContain('super-secret');
+    });
+
+    it('applies redaction inside the logger itself', () => {
+        const lines = [];
+        const logger = createServerLogger({ output: { write: (text) => lines.push(text) } });
+        logger.info('test.event', { apiKey: 'LLM_secret', schemaVersion: 16 });
+        const event = JSON.parse(lines[0]);
+        expect(event.apiKey).toBe('[redacted]');
+        expect(event.schemaVersion).toBe(16);
+        expect(lines[0]).not.toContain('LLM_secret');
     });
 });

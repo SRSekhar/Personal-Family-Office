@@ -541,3 +541,28 @@ describe('fix2 slice B: correction lots and rights record date', () => {
         })).toThrow(/between the record date and allotment/);
     });
 });
+
+describe('analyzeTaxLots at scale', () => {
+    it('disposes FIFO lots in linear time (20k buys then 20k sells)', () => {
+        // Same quadratic-scan regression guard as the ledger
+        // engine: sales used to rescan consumed lots and re-reduce
+        // the open quantity on every disposal.
+        const ids = setup();
+        const lots = 20_000;
+        const transactions: InvestmentTransaction[] = [];
+        for (let i = 0; i < lots; i += 1) {
+            transactions.push(tx(ids, InvestmentTransactionType.Purchase, '2025-01-01T00:00:00.000Z', -100, 1, 100));
+        }
+        for (let i = 0; i < lots; i += 1) {
+            transactions.push(tx(ids, InvestmentTransactionType.Sale, '2025-06-01T00:00:00.000Z', 110, 1, 110));
+        }
+        const started = performance.now();
+        const result = base(ids, transactions);
+        const elapsedMs = performance.now() - started;
+        expect(result.disposals).toHaveLength(lots);
+        expect((result.summary.realizedShortTermPaise ?? 0)
+            + (result.summary.realizedLongTermPaise ?? 0))
+            .toBe(lots * 1000);
+        expect(elapsedMs).toBeLessThan(15_000);
+    }, 30_000);
+});

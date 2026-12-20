@@ -36,6 +36,14 @@ const COLLECTIONS = {
 
 function encodeText(value) {
     const text = String(value);
+    // Fast path: formula-like text starts (after optional
+    // whitespace) with = + @ or -; most cells start with an
+    // alphanumeric, so only run the regex when the first
+    // character could begin a formula or the safe-text prefix.
+    const first = text.charCodeAt(0);
+    const couldBeFormula = first === 61 || first === 43 || first === 64 || first === 45
+        || first === 126 || first <= 32;
+    if (!couldBeFormula) return text;
     if (!/^\s*[=+@-]/u.test(text) && !text.startsWith(TEXT_PREFIX)) return text;
     const bytes = new TextEncoder().encode(text);
     let binary = '';
@@ -53,42 +61,76 @@ function decodeText(value) {
 }
 function quote(value) {
     const text = String(value ?? '');
-    return '"' + text.replaceAll('"', '""') + '"';
+    return '"' + (text.includes('"') ? text.replaceAll('"', '""') : text) + '"';
 }
 function parseRows(source) {
+    // Slice-based scanning: fields are copied as whole substrings
+    // between structural characters instead of char-by-char string
+    // concatenation, which dominated 100k-row import time
+    // (measured 2026-12-20; see
+    // docs/operations/PERFORMANCE_AND_RELIABILITY.md). The state
+    // machine and every error message are unchanged.
     const rows = [];
     let row = [];
-    let field = '';
+    let parts = [];
     let quoted = false;
     let closed = false;
+    let fieldStarted = false;
+    let segmentStart = 0;
+    const pushField = (end) => {
+        if (end > segmentStart) parts.push(source.slice(segmentStart, end));
+        row.push(parts.join(''));
+        parts = [];
+        fieldStarted = false;
+    };
+    const pushRow = (end) => {
+        pushField(end);
+        rows.push(row);
+        row = [];
+    };
     for (let i = 0; i < source.length; i += 1) {
         const char = source[i];
         if (quoted) {
             if (char === '"') {
-                if (source[i + 1] === '"') { field += '"'; i += 1; }
-                else { quoted = false; closed = true; }
-            } else field += char;
+                if (source[i + 1] === '"') {
+                    if (i > segmentStart) parts.push(source.slice(segmentStart, i));
+                    parts.push('"');
+                    i += 1;
+                    segmentStart = i + 1;
+                } else {
+                    if (i > segmentStart) parts.push(source.slice(segmentStart, i));
+                    segmentStart = i + 1;
+                    quoted = false;
+                    closed = true;
+                }
+            }
             continue;
         }
         if (closed) {
-            if (char === ',') { row.push(field); field = ''; closed = false; }
+            if (char === ',') { pushField(i); closed = false; segmentStart = i + 1; }
             else if (char === '\r' || char === '\n') {
-                row.push(field); rows.push(row); row = []; field = ''; closed = false;
+                pushRow(i); closed = false;
                 if (char === '\r' && source[i + 1] === '\n') i += 1;
+                segmentStart = i + 1;
             } else throw new Error('CSV contains characters after a closing quote.');
             continue;
         }
         if (char === '"') {
-            if (field.length) throw new Error('CSV contains a quote inside an unquoted field.');
+            if (fieldStarted || i > segmentStart) throw new Error('CSV contains a quote inside an unquoted field.');
             quoted = true;
-        } else if (char === ',') { row.push(field); field = ''; }
+            fieldStarted = true;
+            segmentStart = i + 1;
+        } else if (char === ',') { pushField(i); segmentStart = i + 1; }
         else if (char === '\r' || char === '\n') {
-            row.push(field); rows.push(row); row = []; field = '';
+            pushRow(i);
             if (char === '\r' && source[i + 1] === '\n') i += 1;
-        } else field += char;
+            segmentStart = i + 1;
+        } else {
+            fieldStarted = true;
+        }
     }
     if (quoted) throw new Error('CSV contains an unterminated quoted field.');
-    if (field.length || row.length || closed) { row.push(field); rows.push(row); }
+    if (fieldStarted || row.length || closed) { pushRow(source.length); }
     return rows;
 }
 function readCell(value, type, label) {
@@ -119,11 +161,23 @@ export function exportInvestmentCollectionCsv(collection, records) {
     const schema = COLLECTIONS[collection];
     if (!schema) throw new Error('Unsupported investment CSV collection.');
     if (!Array.isArray(records)) throw new TypeError('Investment CSV records must be an array.');
-    const rows = records.map((record, index) => {
+    // Build lines directly instead of nested per-cell arrays:
+    // at 100k rows the intermediate arrays dominated GC time.
+    const lines = new Array(records.length + 2);
+    lines[0] = '#PFO-INVESTMENT-CSV,1,' + collection;
+    lines[1] = schema.map(([field]) => quote(field)).join(',');
+    for (let index = 0; index < records.length; index += 1) {
+        const record = records[index];
         if (!record || typeof record !== 'object' || Array.isArray(record)) throw new Error('Investment CSV row ' + (index + 1) + ' must be an object.');
-        return schema.map(([field, type]) => quote(writeCell(record[field], type, field)));
-    });
-    return ['#PFO-INVESTMENT-CSV,1,' + collection, schema.map(([field]) => quote(field)).join(','), ...rows.map((row) => row.join(','))].join('\r\n') + '\r\n';
+        let line = '';
+        for (let cell = 0; cell < schema.length; cell += 1) {
+            const [field, type] = schema[cell];
+            if (cell > 0) line += ',';
+            line += quote(writeCell(record[field], type, field));
+        }
+        lines[index + 2] = line;
+    }
+    return lines.join('\r\n') + '\r\n';
 }
 
 /** Parse a PFO-native collection and retain every row-level decoding error for a downloadable report. */

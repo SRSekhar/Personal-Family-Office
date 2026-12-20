@@ -1,3 +1,5 @@
+import { isCanonicalTimestamp } from './canonical-timestamp.js';
+
 const CURRENCIES = new Set(['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'JPY', 'AUD', 'CAD', 'CHF']);
 const ACCOUNT_TYPES = new Set(['Brokerage', 'MutualFund', 'Retirement', 'ProvidentFund', 'FixedDeposit', 'Other']);
 const INSTRUMENT_TYPES = new Set(['Equity', 'MutualFund', 'ETF', 'Bond', 'FixedDeposit', 'PublicProvidentFund', 'NationalPensionSystem', 'EmployeesProvidentFund', 'Gold', 'Silver', 'RealEstateInvestment', 'Cryptocurrency', 'AlternativeInvestment', 'Other']);
@@ -28,7 +30,7 @@ function requireText(value, label) {
     return value.trim();
 }
 function requireDate(value, label) {
-    if (typeof value !== 'string' || !Number.isFinite(Date.parse(value)) || new Date(value).toISOString() !== value) {
+    if (!isCanonicalTimestamp(value)) {
         throw new Error(label + ' must be a canonical ISO-8601 timestamp.');
     }
     return value;
