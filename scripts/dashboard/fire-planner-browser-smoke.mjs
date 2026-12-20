@@ -445,13 +445,7 @@ try {
     process.stdout.write('PASS: keyboard-submitted invalid contribution solve clears stale results and retains focus.\n');
 
     await page.getByLabel("Annual spending in today's money (₹)").fill('600000');
-    // Ruling 7A: assumption fields start empty; choose explicitly.
-    assert.equal(await page.locator('#fire-return').inputValue(), '', 'return must start empty, never prefilled');
-    assert.equal(await page.locator('#fire-inflation').inputValue(), '', 'inflation must start empty, never prefilled');
-    assert.equal(await page.locator('#fire-withdrawal').inputValue(), '', 'withdrawal rate must start empty, never prefilled');
-    await page.locator('#fire-return').fill('7');
-    await page.locator('#fire-inflation').fill('3');
-    await page.locator('#fire-withdrawal').fill('4');
+    // Assumption fields still hold the explicitly chosen 7/3/4 from above.
     await page.getByRole('button', { name: 'Solve required annual contribution' }).click();
     assert.equal(await page.locator('#fire-results').isVisible(), true, 'valid solver results should appear');
     assert.equal(await page.locator('#fire-required-result').isVisible(), true,
