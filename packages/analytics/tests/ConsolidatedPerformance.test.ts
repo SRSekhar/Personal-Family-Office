@@ -440,9 +440,10 @@ describe('analyzeConsolidatedPerformance', () => {
             amountPaise: 10_000,
         }));
 
-        // A withdrawal that takes cash negative is not missing
-        // funding: deposits covered the purchase, so the identity
-        // still holds and the return is formed.
+        // A withdrawal that takes cash negative is an
+        // over-withdrawal: deposits covered the purchase, so the
+        // return identity still holds and the figure is formed —
+        // but it is flagged, never silently clean.
         const withdrawn = analyzeConsolidatedPerformance({
             accounts: [f.account],
             instruments: [f.instrument],
@@ -456,7 +457,71 @@ describe('analyzeConsolidatedPerformance', () => {
         });
         expect(withdrawn.cashBalancePaise).toBe(-5_000);
         expect(withdrawn.absoluteReturn.value).toBeCloseTo(0.1, 10);
-        expect(withdrawn.warnings).toEqual([]);
+        expect(withdrawn.warnings).toContainEqual(expect.objectContaining({
+            kind: 'negative-funded-cash',
+            accountId: f.accountId,
+            amountPaise: 5_000,
+        }));
+        expect(withdrawn.warnings[0]?.message).toContain('over-withdrawn');
+    });
+
+    it('flags over-withdrawal and refuses returns on a negative terminal value', () => {
+        // Audit probe: deposit 1000, buy 1000, sell 1000, withdraw
+        // 1500. Cash is -500 and terminal value -500: impossible
+        // records must not produce a clean 0% absolute return or a
+        // negative terminal-valuation flow.
+        const f = fixture();
+        const result = analyzeConsolidatedPerformance({
+            accounts: [f.account],
+            instruments: [f.instrument],
+            transactions: [
+                f.txn(InvestmentTransactionType.Deposit, '2024-01-01T00:00:00Z', 1000, undefined, undefined, ''),
+                f.txn(InvestmentTransactionType.Purchase, '2024-01-02T00:00:00Z', -1000, 10, 100),
+                f.txn(InvestmentTransactionType.Sale, '2024-06-01T00:00:00Z', 1000, 10, 100),
+                f.txn(InvestmentTransactionType.Withdrawal, '2024-07-01T00:00:00Z', -1500, undefined, undefined, ''),
+            ],
+            valuations: [f.valuation(100, '2025-01-01T00:00:00Z')],
+            asOfDate: new Date('2025-01-01T00:00:00Z'),
+        });
+        expect(result.cashBalancePaise).toBe(-50_000);
+        expect(result.absoluteReturn.value).toBeNull();
+        expect(result.xirr.value).toBeNull();
+        expect(result.absoluteReturn.unavailableReason).toContain('Terminal value is negative');
+        expect(result.warnings).toContainEqual(expect.objectContaining({
+            kind: 'negative-funded-cash',
+            accountId: f.accountId,
+            amountPaise: 50_000,
+        }));
+        expect(result.externalCashFlows.some((flow) => flow.kind === 'terminal-valuation')).toBe(false);
+        expect(result.externalCashFlows.every((flow) => flow.kind !== 'terminal-valuation' || flow.amountPaise > 0)).toBe(true);
+    });
+
+    it('solves XIRR for dividend reinvestment and warns absolute return may be diluted', () => {
+        // Hand-derived ACT/365 years: -1000, +100 dividend, -100
+        // reinvested, terminal 11 shares x 120 = 1320. At 10%:
+        // -1000*1.331 + 100*1.21 - 100*1.1 + 1320 = 0, unique root.
+        // Absolute return counts the reinvested 100 as fresh
+        // money: (100 + 1320 - 1100) / 1100, with a warning.
+        const f = fixture();
+        const result = analyzeConsolidatedPerformance({
+            accounts: [f.account],
+            instruments: [f.instrument],
+            transactions: [
+                f.txn(InvestmentTransactionType.Purchase, '2021-01-01T00:00:00Z', -1000, 10, 100),
+                f.txn(InvestmentTransactionType.Dividend, '2022-01-01T00:00:00Z', 100),
+                f.txn(InvestmentTransactionType.Purchase, '2023-01-01T00:00:00Z', -100, 1, 100),
+            ],
+            valuations: [f.valuation(120, '2024-01-01T00:00:00Z')],
+            asOfDate: new Date('2024-01-01T00:00:00Z'),
+        });
+        expect(result.cashFlowBasis).toBe('transaction');
+        expect(result.xirr.value).toBeCloseTo(0.1, 9);
+        expect(result.absoluteReturn.value).toBeCloseTo(320 / 1100, 12);
+        expect(result.warnings).toContainEqual(expect.objectContaining({
+            kind: 'reinvested-receipts',
+            accountId: f.accountId,
+            amountPaise: 10_000,
+        }));
     });
 
     it('refuses a foreign-currency flow even when it has no position', () => {

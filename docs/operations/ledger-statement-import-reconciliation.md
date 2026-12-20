@@ -151,8 +151,17 @@ dashboard.
 Partial-import outcome reports now have a durable home. An
 `InvestmentLedgerImportOutcomeCollection` is the append-only
 collection of outcome reports for a source (one JSON document,
-10 MiB limit, recomputed counts, an exact duplicate outcome —
-same source, parse time and `sessionChecksum` — refused).
+10 MiB limit, recomputed counts). One import session (source, parse
+time, `sessionChecksum`) produces a report per partial commit /
+resume / re-run, each covering every submitted row; an exact
+duplicate report (same session and `committedAt`) is refused, and
+reports of one session must describe the same submitted rows.
+Collection committed/skipped counts are each row's final outcome
+across its session's reports — never a sum over reports, which
+would double-count rows across a partial commit and its resume.
+Collections stored with the old per-report-sum counts still
+validate and restore; the next append rewrites final-outcome
+counts.
 `BacktestDatasetStore.saveImportOutcomeReports()` /
 `loadImportOutcomeReports()` persist it beside the catalog as
 `import-outcome-reports.json` (owner-only 0600, atomic staging +

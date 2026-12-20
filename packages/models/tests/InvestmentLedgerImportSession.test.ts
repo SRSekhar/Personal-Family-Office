@@ -52,6 +52,36 @@ function purchase(id: string, overrides: Record<string, unknown> = {}): Investme
     });
 }
 
+function dividend(id: string): InvestmentTransaction {
+    return new InvestmentTransaction({
+        id: Identifier.create(id),
+        accountId: 'account-1',
+        instrumentId: 'instrument-1',
+        type: InvestmentTransactionType.Dividend,
+        cashAmount: new Money(250, Currency.INR),
+        date: new Date('2026-02-01T00:00:00.000Z'),
+        recordedAt: new Date('2026-02-01T00:00:00.000Z'),
+        cashAccountId: 'cash-1',
+        notes: 'Synthetic dividend',
+    });
+}
+
+function correction(id: string): InvestmentTransaction {
+    return new InvestmentTransaction({
+        id: Identifier.create(id),
+        accountId: 'account-1',
+        instrumentId: 'instrument-1',
+        type: InvestmentTransactionType.Dividend,
+        cashAmount: new Money(-50, Currency.INR),
+        date: new Date('2026-02-01T00:00:00.000Z'),
+        recordedAt: new Date('2026-02-03T00:00:00.000Z'),
+        cashAccountId: 'cash-1',
+        notes: 'Correction of over-recorded dividend',
+        provenance: { source: 'reconciliation-proposal', sourceId: 'proposal-1' },
+        correctionOfTransactionId: 'tx-div',
+    });
+}
+
 function jsonText(transactions: InvestmentTransaction[]): string {
     return serializeInvestmentLedgerJson(
         exportInvestmentLedgerToJson(new InvestmentLedger(transactions), {
@@ -322,5 +352,150 @@ describe('partial commit, apply and resume', () => {
         expect(() => {
             bindReuploadedPreviewToImportSession(session, renamed);
         }).toThrow('different-file.json');
+    });
+});
+
+describe('correction transactions through an import session', () => {
+    it('stores, rebuilds and commits a correction with its link and proposal provenance', () => {
+        const session = sessionFor([dividend('tx-div'), correction('tx-corr')]);
+
+        // The stored preview record carries the link and provenance.
+        const stored = session.preview.candidates[1];
+        expect(stored?.correctionOfTransactionId).toBe('tx-div');
+        expect(stored?.provenanceSource).toBe('reconciliation-proposal');
+        expect(stored?.provenanceSourceId).toBe('proposal-1');
+        // Survives the JSON persistence round-trip.
+        const restored = JSON.parse(JSON.stringify(session)) as typeof session;
+        expect(() => {
+            validateInvestmentLedgerImportSession(restored);
+        }).not.toThrow();
+
+        const preview = investmentLedgerImportSessionPreview(restored);
+        expect(preview.candidates[1]?.correctionOfTransactionId).toBe('tx-div');
+        expect(preview.candidates[1]?.provenance).toEqual({
+            source: 'reconciliation-proposal',
+            sourceId: 'proposal-1',
+        });
+
+        // The server stamps import-session provenance on the commit;
+        // the correction keeps its proposal provenance.
+        const stamp = { source: 'import-session', sourceId: 'session-1' } as const;
+        const { ledger, report } = commitInvestmentLedgerImportPartial(
+            InvestmentLedger.empty(),
+            preview,
+            { sourceName, importedAt, provenance: stamp },
+        );
+        expect(report.rows.map((row) => row.outcome)).toEqual(['committed', 'committed']);
+        const basis = ledger.transactions.find((tx) => tx.id.toString() === 'tx-div');
+        const landed = ledger.transactions.find((tx) => tx.id.toString() === 'tx-corr');
+        expect(basis?.provenance).toEqual(stamp);
+        expect(landed?.correctionOfTransactionId).toBe('tx-div');
+        expect(landed?.provenance).toEqual({
+            source: 'reconciliation-proposal',
+            sourceId: 'proposal-1',
+        });
+
+        const completed = applyImportOutcomeReportToSession(session, report, importedAt);
+        expect(completed.status).toBe('completed');
+
+        // Repeating the commit reports both rows already-committed.
+        const repeated = resumeInvestmentLedgerImport(ledger, preview, report, {
+            sourceName,
+            importedAt: new Date('2026-12-01T09:00:00.000Z'),
+            provenance: stamp,
+        });
+        expect(repeated.report.alreadyCommittedCount).toBe(2);
+        expect(repeated.ledger.size).toBe(2);
+    });
+
+    it('fails closed when a stored candidate gains an unknown field or orphan provenance id', () => {
+        const session = sessionFor([dividend('tx-div'), correction('tx-corr')]);
+        const unknownField = JSON.parse(JSON.stringify(session)) as {
+            preview: { candidates: Array<Record<string, unknown>> };
+        };
+        const first = unknownField.preview.candidates[0] as Record<string, unknown>;
+        first['surpriseField'] = 'x';
+        expect(() => {
+            validateInvestmentLedgerImportSession(unknownField);
+        }).toThrow('unknown field');
+
+        const orphan = JSON.parse(JSON.stringify(session)) as {
+            preview: { candidates: Array<Record<string, unknown>> };
+        };
+        const basis = orphan.preview.candidates[0] as Record<string, unknown>;
+        basis['provenanceSourceId'] = 'proposal-9';
+        expect(() => {
+            validateInvestmentLedgerImportSession(orphan);
+        }).toThrow('provenanceSourceId requires a provenanceSource');
+    });
+});
+
+describe('re-upload binding covers provenance-bearing fields', () => {
+    it('refuses a re-upload changed only in notes, cash linkage or provenance', () => {
+        const original = purchase('tx-1', {
+            notes: 'original note',
+            cashAccountId: 'cash-1',
+            provenance: { source: 'manual', sourceId: 'operator-a' },
+        });
+        const session = sessionFor([original]);
+        const variants: InvestmentTransaction[] = [
+            purchase('tx-1', {
+                notes: 'changed note',
+                cashAccountId: 'cash-1',
+                provenance: { source: 'manual', sourceId: 'operator-a' },
+            }),
+            purchase('tx-1', {
+                notes: 'original note',
+                cashAccountId: 'cash-2',
+                provenance: { source: 'manual', sourceId: 'operator-a' },
+            }),
+            purchase('tx-1', {
+                notes: 'original note',
+                cashAccountId: 'cash-1',
+                provenance: { source: 'manual', sourceId: 'operator-b' },
+            }),
+            purchase('tx-1', { notes: 'original note', cashAccountId: 'cash-1' }),
+        ];
+        for (const variant of variants) {
+            const reuploaded = previewInvestmentLedgerJsonImport(jsonText([variant]), {
+                sourceName,
+                parsedAt: new Date('2026-12-05T10:00:00.000Z'),
+            });
+            expect(() => {
+                bindReuploadedPreviewToImportSession(session, reuploaded);
+            }).toThrow('changed since');
+        }
+        // The identical file still binds.
+        const identical = previewInvestmentLedgerJsonImport(jsonText([original]), {
+            sourceName,
+            parsedAt: new Date('2026-12-05T10:00:00.000Z'),
+        });
+        expect(() => {
+            bindReuploadedPreviewToImportSession(session, identical);
+        }).not.toThrow();
+    });
+
+    it('refuses a re-upload whose correction link changed', () => {
+        const session = sessionFor([dividend('tx-div'), correction('tx-corr')]);
+        const data = exportInvestmentLedgerToJson(
+            new InvestmentLedger([dividend('tx-div'), correction('tx-corr')]),
+            { sourceName, exportedAt },
+        );
+        const relinked = {
+            ...data,
+            transactions: data.transactions.map((record) =>
+                record.id === 'tx-corr'
+                    ? { ...record, correctionOfTransactionId: 'tx-other' }
+                    : record,
+            ),
+        };
+        const reuploaded = previewInvestmentLedgerJsonImport(JSON.stringify(relinked), {
+            sourceName,
+            parsedAt: new Date('2026-12-05T10:00:00.000Z'),
+        });
+        expect(reuploaded.errorCount).toBe(0);
+        expect(() => {
+            bindReuploadedPreviewToImportSession(session, reuploaded);
+        }).toThrow('changed since');
     });
 });

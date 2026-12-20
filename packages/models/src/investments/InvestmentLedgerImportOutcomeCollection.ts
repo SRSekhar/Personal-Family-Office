@@ -15,19 +15,39 @@ import {
  * with recomputed counts — that the backup bundle carries
  * (`PFO-BACKTEST-BACKUP` format version 3) and restore verifies.
  *
- * Append-only, like the findings log: a report is identified by its
- * source, parse time and session checksum, and an exact duplicate
- * (same source, same `parsedAt`, same `sessionChecksum`) is refused
- * instead of stored twice — re-running the same import must not
- * double-count its outcome. There is no delete, prune or expire
- * operation: outcome history is audit history. Counts are always
- * recomputed from the stored reports, so a hand-edited count fails
- * validation instead of being trusted.
+ * Append-only, like the findings log. One import session — identified
+ * by source, parse time and session checksum — legitimately produces
+ * several reports over its life: the partial commit, then each resume
+ * (and any re-run), each covering every submitted row again with the
+ * rows' then-current outcomes. A report is therefore identified by
+ * its session plus `committedAt`, and an exact duplicate (same
+ * source, same `parsedAt`, same `sessionChecksum`, same
+ * `committedAt`) is refused instead of stored twice. Reports of one
+ * session must describe the same submitted rows (same candidate
+ * count and per-row transaction identity); a conflicting report for
+ * the session is refused. There is no delete, prune or expire
+ * operation: outcome history is audit history.
  *
- * `committedCount` counts rows that landed in the ledger
- * (`committed`, `committed-with-review` and `already-committed`);
- * `skippedCount` counts rows that did not (`skipped-invalid`,
- * `skipped-duplicate`, `skipped-suspected-duplicate`).
+ * Collection counts are each submitted row's FINAL outcome across
+ * its session's reports (latest `committedAt` wins), never a sum
+ * over reports: summing would count a row committed in the partial
+ * commit again as `already-committed` on resume, and count a
+ * not-approved row as skipped even after a resume lands it.
+ * Re-running the same import therefore cannot double-count its
+ * outcome. `committedCount` counts rows whose final outcome landed
+ * in the ledger (`committed`, `committed-with-review`,
+ * `already-committed`); `skippedCount` counts rows whose final
+ * outcome did not (`skipped-invalid`, `skipped-duplicate`,
+ * `skipped-suspected-duplicate`, `skipped-not-approved`).
+ *
+ * Counts are always recomputed from the stored reports, so a
+ * hand-edited count fails validation instead of being trusted. One
+ * migration allowance: collections written before final-outcome
+ * counting stored per-report sums; validation still accepts counts
+ * that match that legacy definition exactly, so an old backup
+ * restores instead of failing, and the next append rewrites the
+ * counts on the final-outcome basis. New collections are only ever
+ * written with final-outcome counts.
  */
 
 export const INVESTMENT_LEDGER_IMPORT_OUTCOME_COLLECTION_MAX_BYTES = 10 * 1024 * 1024;
@@ -81,9 +101,10 @@ export function appendImportOutcomeReportToCollection(
         )
     ) {
         throw new RangeError(
-            `Import outcome report collection already contains the outcome for "${report.sourceName}" parsed at ${report.parsedAt}; an import outcome is recorded once.`,
+            `Import outcome report collection already contains the outcome for "${report.sourceName}" parsed at ${report.parsedAt} committed at ${report.committedAt}; the same outcome report is recorded once. A later resume of the session is a new report with a later committedAt.`,
         );
     }
+    assertSessionReportsConsistent([...collection.reports, report]);
     return withCounts({ ...collection, reports: [...collection.reports, report] });
 }
 
@@ -129,9 +150,8 @@ export function validateInvestmentLedgerImportOutcomeCollection(value: unknown):
     if (!Array.isArray(reports)) {
         throw new RangeError('Import outcome report collection reports must be an array.');
     }
-    let committedCount = 0;
-    let skippedCount = 0;
     const seen = new Set<string>();
+    const validatedReports: InvestmentLedgerImportOutcomeReport[] = [];
     for (const raw of reports as readonly unknown[]) {
         validateInvestmentLedgerImportOutcomeReport(raw);
         const report = raw as InvestmentLedgerImportOutcomeReport;
@@ -147,27 +167,25 @@ export function validateInvestmentLedgerImportOutcomeCollection(value: unknown):
             );
         }
         seen.add(key);
-        committedCount +=
-            report.committedCount + report.committedWithReviewCount + report.alreadyCommittedCount;
-        skippedCount +=
-            report.skippedInvalidCount +
-            report.skippedDuplicateCount +
-            report.skippedSuspectedCount +
-            report.skippedNotApprovedCount;
+        validatedReports.push(report);
     }
+    assertSessionReportsConsistent(validatedReports);
     if (value['reportCount'] !== reports.length) {
         throw new RangeError(
             'Import outcome report collection reportCount does not match its reports.',
         );
     }
-    if (value['committedCount'] !== committedCount) {
+    const counts = finalOutcomeCounts(validatedReports);
+    const legacy = legacySummedCounts(validatedReports);
+    const matchesFinal =
+        value['committedCount'] === counts.committedCount &&
+        value['skippedCount'] === counts.skippedCount;
+    const matchesLegacy =
+        value['committedCount'] === legacy.committedCount &&
+        value['skippedCount'] === legacy.skippedCount;
+    if (!matchesFinal && !matchesLegacy) {
         throw new RangeError(
-            'Import outcome report collection committedCount does not match its reports.',
-        );
-    }
-    if (value['skippedCount'] !== skippedCount) {
-        throw new RangeError(
-            'Import outcome report collection skippedCount does not match its reports.',
+            'Import outcome report collection committedCount/skippedCount do not match its reports (final per-row outcomes across the partial and resume reports).',
         );
     }
 }
@@ -198,23 +216,117 @@ export function parseImportOutcomeReportCollection(
 function withCounts(
     collection: InvestmentLedgerImportOutcomeCollection,
 ): InvestmentLedgerImportOutcomeCollection {
+    const counts = finalOutcomeCounts(collection.reports);
+    return {
+        ...collection,
+        reportCount: collection.reports.length,
+        committedCount: counts.committedCount,
+        skippedCount: counts.skippedCount,
+    };
+}
+
+const LANDED_OUTCOMES: ReadonlySet<string> = new Set([
+    'committed',
+    'committed-with-review',
+    'already-committed',
+]);
+
+function sessionKeyOf(report: InvestmentLedgerImportOutcomeReport): string {
+    return JSON.stringify([report.sourceName, report.parsedAt, report.sessionChecksum]);
+}
+
+/**
+ * Each submitted row's final outcome: reports of one session are
+ * applied in `committedAt` order (a partial commit, then its
+ * resumes), so a row's outcome in the session's latest report is
+ * the one that counts. Distinct sessions never share rows.
+ */
+function finalOutcomeCounts(reports: readonly InvestmentLedgerImportOutcomeReport[]): {
+    committedCount: number;
+    skippedCount: number;
+} {
+    const ordered = reports
+        .map((report, position) => ({ report, position }))
+        .sort((a, b) =>
+            a.report.committedAt < b.report.committedAt
+                ? -1
+                : a.report.committedAt > b.report.committedAt
+                  ? 1
+                  : a.position - b.position,
+        );
+    const finalOutcomeByRow = new Map<string, string>();
+    for (const { report } of ordered) {
+        const sessionKey = sessionKeyOf(report);
+        for (const row of report.rows) {
+            finalOutcomeByRow.set(JSON.stringify([sessionKey, row.index]), row.outcome);
+        }
+    }
     let committedCount = 0;
     let skippedCount = 0;
-    for (const report of collection.reports) {
+    for (const outcome of finalOutcomeByRow.values()) {
+        if (LANDED_OUTCOMES.has(outcome)) {
+            committedCount += 1;
+        } else {
+            skippedCount += 1;
+        }
+    }
+    return { committedCount, skippedCount };
+}
+
+/**
+ * The pre-fix definition (sum over reports), accepted by validation
+ * only so collections stored before final-outcome counting still
+ * restore; never written by create/append.
+ */
+function legacySummedCounts(reports: readonly InvestmentLedgerImportOutcomeReport[]): {
+    committedCount: number;
+    skippedCount: number;
+} {
+    let committedCount = 0;
+    let skippedCount = 0;
+    for (const report of reports) {
         committedCount +=
             report.committedCount + report.committedWithReviewCount + report.alreadyCommittedCount;
         skippedCount +=
             report.skippedInvalidCount +
             report.skippedDuplicateCount +
             report.skippedSuspectedCount +
-            report.skippedNotApprovedCount;
+            // Reports persisted before partial approval omit this count.
+            ((report.skippedNotApprovedCount as number | undefined) ?? 0);
     }
-    return {
-        ...collection,
-        reportCount: collection.reports.length,
-        committedCount,
-        skippedCount,
-    };
+    return { committedCount, skippedCount };
+}
+
+/**
+ * Reports of one session must describe the same submitted rows:
+ * same candidate count and, per row index, the same transaction
+ * identity. A report that reuses a session identity for different
+ * rows would make final-outcome counting meaningless, so it is
+ * refused rather than merged.
+ */
+function assertSessionReportsConsistent(
+    reports: readonly InvestmentLedgerImportOutcomeReport[],
+): void {
+    const rowsBySession = new Map<string, readonly string[]>();
+    for (const report of reports) {
+        const sessionKey = sessionKeyOf(report);
+        const rowIdentities = report.rows.map((row) =>
+            JSON.stringify([row.transactionId ?? null, row.fingerprint ?? null]),
+        );
+        const existing = rowsBySession.get(sessionKey);
+        if (existing === undefined) {
+            rowsBySession.set(sessionKey, rowIdentities);
+            continue;
+        }
+        if (
+            existing.length !== rowIdentities.length ||
+            existing.some((identity, index) => identity !== rowIdentities[index])
+        ) {
+            throw new RangeError(
+                `Import outcome report collection contains conflicting reports for the import session "${report.sourceName}" parsed at ${report.parsedAt}: reports of one session must describe the same submitted rows.`,
+            );
+        }
+    }
 }
 
 function requireCanonicalTimestampString(value: unknown, label: string): void {

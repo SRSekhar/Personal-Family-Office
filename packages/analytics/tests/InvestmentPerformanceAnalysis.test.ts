@@ -81,7 +81,7 @@ describe('analyzeInvestmentPerformance', () => {
                 flow(200, '2025-06-01T00:00:00.000Z'),
                 flow(-110, '2026-01-01T00:00:00.000Z')
             ]
-        })).toThrow('exactly one sign change');
+        })).toThrow('has no root');
     });
 
     it('rejects malformed input and numeric overflow', () => {

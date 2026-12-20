@@ -50,9 +50,9 @@ describe('summarizePortfolioRisk', () => {
     it('drawdown/volatility from dated history; unavailable when short', () => {
         const history = [
             { date: '2026-01-31', valueMinorUnits: 100_000 },
-            { date: '2026-02-28', valueMinorUnits: 120_000 },
-            { date: '2026-03-31', valueMinorUnits: 90_000 },
-            { date: '2026-04-30', valueMinorUnits: 99_000 },
+            { date: '2026-02-28', valueMinorUnits: 120_000, netExternalFlowMinorUnits: 0 },
+            { date: '2026-03-31', valueMinorUnits: 90_000, netExternalFlowMinorUnits: 0 },
+            { date: '2026-04-30', valueMinorUnits: 99_000, netExternalFlowMinorUnits: 0 },
         ];
         const r = summarizePortfolioRisk({ holdings, valueHistory: history });
         expect(r.maximumDrawdown).toBeCloseTo(0.25); // 120k -> 90k
@@ -60,6 +60,64 @@ describe('summarizePortfolioRisk', () => {
         const short = summarizePortfolioRisk({ holdings, valueHistory: history.slice(0, 2) });
         expect(short.maximumDrawdown).toBeNull();
         expect(short.historyUnavailableReason).toMatch(/at least 3/);
+    });
+
+    it('flow-adjusts history: contributions/withdrawals are not market returns', () => {
+        // Flat market: +100k contribution doubles the value, then a
+        // 100k withdrawal halves it. Raw values would report 50%
+        // drawdown and large volatility; flow-adjusted returns are
+        // 0% and 0%.
+        const flat = summarizePortfolioRisk({ holdings, valueHistory: [
+            { date: '2026-01-31', valueMinorUnits: 100_000 },
+            { date: '2026-02-28', valueMinorUnits: 200_000, netExternalFlowMinorUnits: 100_000 },
+            { date: '2026-03-31', valueMinorUnits: 100_000, netExternalFlowMinorUnits: -100_000 },
+        ] });
+        expect(flat.maximumDrawdown).toBe(0);
+        expect(flat.annualizedVolatility).toBe(0);
+        // Hand-derived: (220-100)/100-1 = +20%, then market -10%
+        // (220 -> 198 pre-flow) less a 99 withdrawal = 99:
+        // (99+99)/220-1 = -10%. Wealth 1.2 -> 1.08, drawdown 10%.
+        // Sample SD of [+.2,-.1] is sqrt(.045); annualised x sqrt(12).
+        const mixed = summarizePortfolioRisk({ holdings, valueHistory: [
+            { date: '2026-01-31', valueMinorUnits: 100_000 },
+            { date: '2026-02-28', valueMinorUnits: 220_000, netExternalFlowMinorUnits: 100_000 },
+            { date: '2026-03-31', valueMinorUnits: 99_000, netExternalFlowMinorUnits: -99_000 },
+        ] });
+        expect(mixed.maximumDrawdown).toBeCloseTo(0.1, 12);
+        expect(mixed.annualizedVolatility).toBeCloseTo(Math.sqrt(0.045) * Math.sqrt(12), 12);
+    });
+
+    it('refuses contaminated or invalid history as unavailable, never raw', () => {
+        const noFlows = summarizePortfolioRisk({ holdings, valueHistory: [
+            { date: '2026-01-31', valueMinorUnits: 100_000 },
+            { date: '2026-02-28', valueMinorUnits: 200_000 },
+            { date: '2026-03-31', valueMinorUnits: 100_000 },
+        ] });
+        expect(noFlows.maximumDrawdown).toBeNull();
+        expect(noFlows.annualizedVolatility).toBeNull();
+        expect(noFlows.historyUnavailableReason).toMatch(/no net external flow/);
+        const bogusFirstDate = summarizePortfolioRisk({ holdings, valueHistory: [
+            { date: 'bogus', valueMinorUnits: 100_000 },
+            { date: '2026-02-28', valueMinorUnits: 110_000, netExternalFlowMinorUnits: 0 },
+            { date: '2026-03-31', valueMinorUnits: 99_000, netExternalFlowMinorUnits: 0 },
+        ] });
+        expect(bogusFirstDate.maximumDrawdown).toBeNull();
+        expect(bogusFirstDate.historyUnavailableReason).toMatch(/not a valid/);
+        const zeroIntermediate = summarizePortfolioRisk({ holdings, valueHistory: [
+            { date: '2026-01-31', valueMinorUnits: 100_000 },
+            { date: '2026-02-28', valueMinorUnits: 0, netExternalFlowMinorUnits: 0 },
+            { date: '2026-03-31', valueMinorUnits: 50_000, netExternalFlowMinorUnits: 50_000 },
+        ] });
+        expect(zeroIntermediate.maximumDrawdown).toBeNull();
+        expect(zeroIntermediate.historyUnavailableReason).toMatch(/value is zero/);
+        // Ending 10k after a 50k contribution implies pre-flow -40k.
+        const impossible = summarizePortfolioRisk({ holdings, valueHistory: [
+            { date: '2026-01-31', valueMinorUnits: 100_000 },
+            { date: '2026-02-28', valueMinorUnits: 110_000, netExternalFlowMinorUnits: 0 },
+            { date: '2026-03-31', valueMinorUnits: 10_000, netExternalFlowMinorUnits: 50_000 },
+        ] });
+        expect(impossible.maximumDrawdown).toBeNull();
+        expect(impossible.historyUnavailableReason).toMatch(/below -100%/);
     });
 
     it('fails closed on duplicates, fractional paise, unavailable-with-value', () => {

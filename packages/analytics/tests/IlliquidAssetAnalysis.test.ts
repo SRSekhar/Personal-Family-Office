@@ -160,4 +160,192 @@ describe('analyzeIlliquidAssets', () => {
         expect(early.totals.unvaluedAssetIds).toEqual(['prop-1']);
         expect(early.assets[0]?.netIncomeMinorUnits).toBe(2_500_000);
     });
+    it('reports family-share cost/income/gain and subtracts a shared loan once', () => {
+        // Audit probe: two 60%-owned properties (40% external residual),
+        // value 2,000,000 each, the SAME loan of 1,500,000 linked to both.
+        const coOwned = (id: string): Record<string, unknown> => ({
+            id,
+            kind: 'property',
+            name: `Synthetic ${id}`,
+            currency: 'INR',
+            ownershipBasis: 'actual',
+            shares: [{ memberId: 'self', basisPoints: 6000 }],
+            residualOwnerLabel: 'External co-owner (synthetic)',
+            acquisition: {
+                date: '2020-01-15T00:00:00.000Z',
+                purchaseCostMinorUnits: 1_000_000,
+                registrationCostMinorUnits: 0,
+                otherAcquisitionCostMinorUnits: 0,
+                evidence: 'Synthetic sale deed',
+            },
+            improvements: [],
+            linkedLoanIds: ['loan-1'],
+            incomeExpenseEvents: [
+                {
+                    id: `${id}-rent`,
+                    date: '2026-11-01T00:00:00.000Z',
+                    kind: 'rental-income',
+                    amountMinorUnits: 100_000,
+                    description: 'Rent',
+                    evidence: 'Receipt',
+                },
+            ],
+            valuations: [
+                {
+                    id: `${id}-val`,
+                    asOf: '2026-12-01T00:00:00.000Z',
+                    recordedAt: '2026-12-02T00:00:00.000Z',
+                    valueMinorUnits: 2_000_000,
+                    valuationBasis: 'verified',
+                    valuationSource: 'Synthetic valuation report',
+                    uncertainty: { lowMinorUnits: 1_900_000, highMinorUnits: 2_100_000 },
+                },
+            ],
+        });
+        const result = analyzeIlliquidAssets(
+            parseIlliquidAssetRegistry({
+                version: 1,
+                assets: [coOwned('prop-a'), coOwned('prop-b')],
+            }),
+            {
+                asOf: '2026-12-19T00:00:00.000Z',
+                currency: 'INR',
+                loanBalances: [
+                    {
+                        loanId: 'loan-1',
+                        balanceMinorUnits: 1_500_000,
+                        asOf: '2026-12-15T00:00:00.000Z',
+                        source: 'Synthetic loan statement',
+                    },
+                ],
+            },
+        );
+        // Family value 60% of 4,000,000; loan subtracted once, not per asset.
+        expect(result.totals.verifiedFamilyValueMinorUnits).toBe(2_400_000);
+        expect(result.totals.equityMinorUnits).toBe(900_000);
+        // Totals are family-share, matching the value basis.
+        expect(result.totals.costBasisMinorUnits).toBe(1_200_000);
+        expect(result.totals.netIncomeMinorUnits).toBe(120_000);
+        expect(result.byKind[0]?.costBasisMinorUnits).toBe(1_200_000);
+        for (const asset of result.assets) {
+            // Whole-asset fields stay whole-asset; familyShare* are 60%.
+            expect(asset.costBasisMinorUnits).toBe(1_000_000);
+            expect(asset.familyShareCostBasisMinorUnits).toBe(600_000);
+            expect(asset.familyShareValueMinorUnits).toBe(1_200_000);
+            expect(asset.unrealizedGainMinorUnits).toBe(1_000_000);
+            expect(asset.familyShareUnrealizedGainMinorUnits).toBe(600_000);
+            expect(asset.netIncomeMinorUnits).toBe(100_000);
+            expect(asset.familyShareNetIncomeMinorUnits).toBe(60_000);
+            // Shared loan: no invented per-asset allocation.
+            expect(asset.equityMinorUnits).toBeNull();
+            expect(asset.familyShareEquityMinorUnits).toBeNull();
+            expect(asset.equityUnavailableReason).toContain('loan-1');
+        }
+        expect(result.assets[0]?.equityUnavailableReason).toContain('prop-b');
+        expect(result.assets[1]?.equityUnavailableReason).toContain('prop-a');
+        expect(result.warnings.some((w) => w.includes('subtracts each distinct loan once'))).toBe(
+            true,
+        );
+    });
+
+    it('family-share equity for an unshared loan and family-share realised gain', () => {
+        const single = {
+            id: 'prop-single',
+            kind: 'property',
+            name: 'Synthetic single',
+            currency: 'INR',
+            ownershipBasis: 'actual',
+            shares: [{ memberId: 'self', basisPoints: 6000 }],
+            residualOwnerLabel: 'External co-owner (synthetic)',
+            acquisition: {
+                date: '2020-01-15T00:00:00.000Z',
+                purchaseCostMinorUnits: 1_000_000,
+                registrationCostMinorUnits: 0,
+                otherAcquisitionCostMinorUnits: 0,
+                evidence: 'Synthetic sale deed',
+            },
+            improvements: [],
+            linkedLoanIds: ['loan-9'],
+            incomeExpenseEvents: [],
+            valuations: [
+                {
+                    id: 'val-single',
+                    asOf: '2026-12-01T00:00:00.000Z',
+                    recordedAt: '2026-12-02T00:00:00.000Z',
+                    valueMinorUnits: 2_000_000,
+                    valuationBasis: 'verified',
+                    valuationSource: 'Synthetic valuation report',
+                    uncertainty: { lowMinorUnits: 1_900_000, highMinorUnits: 2_100_000 },
+                },
+            ],
+        };
+        const sold = {
+            id: 'pe-sold',
+            kind: 'private-equity',
+            name: 'Synthetic sold stake',
+            currency: 'INR',
+            ownershipBasis: 'actual',
+            shares: [{ memberId: 'self', basisPoints: 6000 }],
+            residualOwnerLabel: 'External co-owner (synthetic)',
+            acquisition: {
+                date: '2022-01-01T00:00:00.000Z',
+                purchaseCostMinorUnits: 1_000_000,
+                registrationCostMinorUnits: 0,
+                otherAcquisitionCostMinorUnits: 0,
+                evidence: 'Synthetic subscription agreement',
+            },
+            improvements: [],
+            linkedLoanIds: [],
+            incomeExpenseEvents: [
+                {
+                    id: 'sold-exp',
+                    date: '2026-01-01T00:00:00.000Z',
+                    kind: 'expense',
+                    amountMinorUnits: 50_001,
+                    description: 'Fees',
+                    evidence: 'Bill',
+                },
+            ],
+            valuations: [],
+            disposal: {
+                date: '2026-06-01T00:00:00.000Z',
+                proceedsMinorUnits: 3_000_000,
+                disposalCostMinorUnits: 0,
+                evidence: 'Synthetic exit statement',
+            },
+        };
+        const result = analyzeIlliquidAssets(
+            parseIlliquidAssetRegistry({ version: 1, assets: [single, sold] }),
+            {
+                asOf: '2026-12-19T00:00:00.000Z',
+                currency: 'INR',
+                loanBalances: [
+                    {
+                        loanId: 'loan-9',
+                        balanceMinorUnits: 500_000,
+                        asOf: '2026-12-15T00:00:00.000Z',
+                        source: 'Synthetic loan statement',
+                    },
+                ],
+            },
+        );
+        const prop = result.assets.find((a) => a.id === 'prop-single');
+        // Whole-asset equity 2,000,000-500,000; family equity is the
+        // 60% family value minus the family's loan in full.
+        expect(prop?.equityMinorUnits).toBe(1_500_000);
+        expect(prop?.familyShareEquityMinorUnits).toBe(700_000);
+        expect(result.totals.equityMinorUnits).toBe(700_000);
+        const pe = result.assets.find((a) => a.id === 'pe-sold');
+        // Realised gain 2,000,000 whole-asset; family share 60%.
+        expect(pe?.realizedGainMinorUnits).toBe(2_000_000);
+        expect(pe?.familyShareRealizedGainMinorUnits).toBe(1_200_000);
+        expect(result.totals.realizedGainMinorUnits).toBe(1_200_000);
+        // Negative net income is share-allocated with sign preserved:
+        // 60% of -50,001 by largest remainder is -30,001.
+        expect(pe?.netIncomeMinorUnits).toBe(-50_001);
+        expect(pe?.familyShareNetIncomeMinorUnits).toBe(-30_001);
+        expect(result.totals.netIncomeMinorUnits).toBe(-30_001);
+        // Disposed asset cost does not enter current cost totals.
+        expect(result.totals.costBasisMinorUnits).toBe(600_000);
+    });
 });

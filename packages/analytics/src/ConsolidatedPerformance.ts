@@ -47,6 +47,7 @@ export interface ConsolidatedPerformanceWarning {
         | 'possible-dividend-double-count'
         | 'unapplied-corporate-action'
         | 'negative-funded-cash'
+        | 'reinvested-receipts'
         | 'unfunded-account';
     readonly message: string;
     readonly accountId?: string;
@@ -186,9 +187,10 @@ export interface ConsolidatedPerformance {
     readonly snapshots: readonly ConsolidatedSnapshot[];
     /**
      * Caveats the figures carry: possible dividend double counts,
-     * unapplied corporate actions, negative funded cash and (on a
-     * mixed basis) accounts without funding records. Empty when
-     * the records raise none of these.
+     * unapplied corporate actions, negative funded cash (including
+     * over-withdrawal), reinvested receipts on the transaction
+     * basis and (on a mixed basis) accounts without funding
+     * records. Empty when the records raise none of these.
      */
     readonly warnings: readonly ConsolidatedPerformanceWarning[];
     readonly assumptionsAndLimitations: readonly string[];
@@ -424,15 +426,34 @@ export function analyzeConsolidatedPerformance(
 
     const flows: ExternalCashFlow[] = [];
     const fundedCashByAccount = new Map<string, number>();
-    // Per funded account, the cash timeline excluding withdrawals:
-    // deposits plus internal movements. If it ends negative,
+    // Per funded account, two cash timelines. The investment
+    // timeline excludes withdrawals: if it ends negative,
     // purchases exceeded recorded funding and internal receipts —
     // a contribution is missing (or margin was used), so the
-    // return denominator cannot be trusted.
+    // return denominator cannot be trusted. The actual timeline
+    // includes withdrawals: if it goes negative the account was
+    // over-withdrawn (more cash left than was ever in it), which
+    // is flagged even when the return identity still holds.
     const fundedTimelines = new Map<
         string,
         Array<{ dateMs: number; recordedMs: number; paise: number }>
     >();
+    const actualCashTimelines = new Map<
+        string,
+        Array<{ dateMs: number; recordedMs: number; paise: number }>
+    >();
+    // Transaction-basis accounts: receipts followed by later
+    // contributions may be reinvested income counted again as
+    // fresh external money in the absolute-return denominator.
+    const unfundedFlowEvents = new Map<
+        string,
+        Array<{ dateMs: number; paise: number }>
+    >();
+    const noteUnfundedFlow = (accountId: string, dateMs: number, paise: number): void => {
+        const events = unfundedFlowEvents.get(accountId) ?? [];
+        events.push({ dateMs, paise });
+        unfundedFlowEvents.set(accountId, events);
+    };
     const noteFundedCash = (
         accountId: string,
         dateMs: number,
@@ -444,6 +465,9 @@ export function analyzeConsolidatedPerformance(
             accountId,
             (fundedCashByAccount.get(accountId) ?? 0) + paise,
         );
+        const actual = actualCashTimelines.get(accountId) ?? [];
+        actual.push({ dateMs, recordedMs, paise });
+        actualCashTimelines.set(accountId, actual);
         if (countsTowardInvestmentCash) {
             const timeline = fundedTimelines.get(accountId) ?? [];
             timeline.push({ dateMs, recordedMs, paise });
@@ -475,6 +499,7 @@ export function analyzeConsolidatedPerformance(
                 amountPaise: paise,
                 kind: paise < 0 ? 'contribution' : 'receipt',
             });
+            noteUnfundedFlow(t.accountId, t.date.getTime(), paise);
         }
     }
     for (const credit of dividendCredits) {
@@ -487,6 +512,7 @@ export function analyzeConsolidatedPerformance(
                 amountPaise: credit.amountPaise,
                 kind: 'receipt',
             });
+            noteUnfundedFlow(credit.accountId, Date.parse(credit.date), credit.amountPaise);
         }
     }
     flows.sort((a, b) => a.date.localeCompare(b.date));
@@ -495,23 +521,34 @@ export function analyzeConsolidatedPerformance(
             ? null
             : [...fundedCashByAccount.values()].reduce((sum, paise) => sum + paise, 0);
 
-    // Negative funded investment cash: end-negative refuses the
-    // return figures; a temporary dip that later recovered only
-    // warns, because recorded funding may simply have landed
-    // after a purchase date.
+    // Negative funded cash. Investment cash (excluding
+    // withdrawals) ending negative refuses the return figures; a
+    // temporary dip that later recovered only warns, because
+    // recorded funding may simply have landed after a purchase
+    // date. Actual cash (including withdrawals) going negative is
+    // an over-withdrawal: flagged with a warning, but the return
+    // identity still holds while terminal value stays
+    // non-negative, so figures are formed and labelled, not
+    // silently clean. A negative terminal value refuses returns
+    // below and is never emitted as a terminal-valuation flow.
     const warnings: ConsolidatedPerformanceWarning[] = [];
     const underfundedAccountIds: string[] = [];
-    for (const accountId of [...fundedAccountIds].sort()) {
-        const timeline = [...(fundedTimelines.get(accountId) ?? [])].sort(
-            (a, b) =>
-                a.dateMs - b.dateMs || a.recordedMs - b.recordedMs || b.paise - a.paise,
-        );
+    const timelineStats = (
+        timeline: Array<{ dateMs: number; recordedMs: number; paise: number }> | undefined,
+    ): { end: number; minimum: number } => {
         let running = 0;
         let minimum = 0;
-        for (const entry of timeline) {
+        for (const entry of [...(timeline ?? [])].sort(
+            (a, b) => a.dateMs - b.dateMs || a.recordedMs - b.recordedMs || b.paise - a.paise,
+        )) {
             running += entry.paise;
             minimum = Math.min(minimum, running);
         }
+        return { end: running, minimum };
+    };
+    for (const accountId of [...fundedAccountIds].sort()) {
+        const { end: running, minimum } = timelineStats(fundedTimelines.get(accountId));
+        const actual = timelineStats(actualCashTimelines.get(accountId));
         if (running < 0) {
             underfundedAccountIds.push(accountId);
             warnings.push({
@@ -521,6 +558,14 @@ export function analyzeConsolidatedPerformance(
                 message:
                     `Account ${accountId} spent ${String(-running)} paise more than its recorded deposits and internal receipts, so a contribution may be missing from the records (or margin was used). Absolute return and XIRR are unavailable until the funding records are complete.`,
             });
+        } else if (actual.end < 0) {
+            warnings.push({
+                kind: 'negative-funded-cash',
+                accountId,
+                amountPaise: -actual.end,
+                message:
+                    `Account ${accountId} was over-withdrawn: withdrawals took its cash to ${String(actual.end)} paise, ${String(-actual.end)} paise more than its recorded deposits and internal receipts ever held. A deposit or receipt may be missing from the records (or margin was used); the return figures include the negative cash exactly as recorded.`,
+            });
         } else if (minimum < 0) {
             warnings.push({
                 kind: 'negative-funded-cash',
@@ -528,6 +573,44 @@ export function analyzeConsolidatedPerformance(
                 amountPaise: -minimum,
                 message:
                     `Account ${accountId} investment cash was temporarily negative by up to ${String(-minimum)} paise before later deposits or receipts covered it; if that shortfall was owner money rather than settlement timing, the return figures are misstated.`,
+            });
+        } else if (actual.minimum < 0) {
+            warnings.push({
+                kind: 'negative-funded-cash',
+                accountId,
+                amountPaise: -actual.minimum,
+                message:
+                    `Account ${accountId} cash was temporarily over-withdrawn by up to ${String(-actual.minimum)} paise before later deposits or receipts covered it; if a funding record is missing rather than settlement timing, the return figures are misstated.`,
+            });
+        }
+    }
+    // Reinvested receipts on the transaction basis: a receipt
+    // (sale/dividend/interest/dividend credit) followed by a later
+    // contribution may be the same money reinvested, yet the
+    // absolute-return denominator counts the contribution as
+    // fresh external money, diluting the figure. XIRR is
+    // money-weighted and unaffected in kind; warn, never adjust.
+    for (const accountId of [...unfundedFlowEvents.keys()].sort()) {
+        const events = [...(unfundedFlowEvents.get(accountId) ?? [])]
+            .sort((a, b) => a.dateMs - b.dateMs);
+        let receiptsPaise = 0;
+        let reinvestedPaise = 0;
+        for (const event of events) {
+            if (event.paise > 0) {
+                receiptsPaise += event.paise;
+            } else if (receiptsPaise > 0) {
+                const reinvested = Math.min(receiptsPaise, -event.paise);
+                reinvestedPaise += reinvested;
+                receiptsPaise -= reinvested;
+            }
+        }
+        if (reinvestedPaise > 0) {
+            warnings.push({
+                kind: 'reinvested-receipts',
+                accountId,
+                amountPaise: reinvestedPaise,
+                message:
+                    `Account ${accountId} has no Deposit/Withdrawal funding records, and up to ${String(reinvestedPaise)} paise of contributions follow earlier receipts (sales/dividends/interest), so reinvested income may be counted as fresh external money in the absolute-return denominator, diluting it. XIRR remains money-weighted over the same flows; record funding events for account-level absolute return.`,
             });
         }
     }
@@ -597,6 +680,10 @@ export function analyzeConsolidatedPerformance(
         const reason = `Account(s) ${underfundedAccountIds.join(', ')} spent more than their recorded deposits and internal receipts, so contributions are understated and no return is formed until the funding records are complete.`;
         absoluteReturn = { value: null, unavailableReason: reason };
         xirr = { value: null, unavailableReason: reason };
+    } else if (terminalPaise < 0) {
+        const reason = `Terminal value is negative (${String(terminalPaise)} paise: holdings plus funded cash), which no portfolio can be worth; withdrawals or spending exceed the recorded funding and holdings, so no return is formed until the records are complete.`;
+        absoluteReturn = { value: null, unavailableReason: reason };
+        xirr = { value: null, unavailableReason: reason };
     } else if (investedPaise === 0) {
         const reason = 'No external contributions are recorded, so no return denominator exists.';
         absoluteReturn = { value: null, unavailableReason: reason };
@@ -622,7 +709,7 @@ export function analyzeConsolidatedPerformance(
             };
         }
     }
-    if (terminalPaise !== null && terminalPaise !== 0) {
+    if (terminalPaise !== null && terminalPaise > 0) {
         flows.push({
             date: input.asOfDate.toISOString(),
             amountPaise: terminalPaise,
@@ -771,7 +858,7 @@ export function analyzeConsolidatedPerformance(
                 : cashFlowBasis === 'mixed'
                   ? 'Cash-flow basis is per account: funded accounts use Deposits/Withdrawals with purchases/sales internal and ledger cash (including corporate-action dividend credits) in terminal value; accounts without funding records treat purchases/fees/taxes as contributions and sales/dividends/interest plus corporate-action dividend credits as receipts. Ledger cash covers funded accounts only.'
                   : 'No Deposit/Withdrawal funding records exist, so purchases/fees/taxes are treated as contributions and sales/dividends/interest plus corporate-action dividend credits as receipts. Record funding events for account-level XIRR.',
-            'Warnings list possible dividend double counts, unapplied corporate actions, negative funded cash and unfunded accounts; warned records remain included exactly as supplied and are never auto-corrected.',
+            'Warnings list possible dividend double counts, unapplied corporate actions, negative funded cash (including over-withdrawal), reinvested receipts on the transaction basis and unfunded accounts; warned records remain included exactly as supplied and are never auto-corrected.',
             `Valuation quality: provider valuations within ${String(staleAfterDays)} days are "actual", manual ones "estimated", older ones "stale", missing ones "unavailable". The portfolio label is the worst open-position label.`,
             'XIRR is money-weighted and reflects contribution timing (SIP-aware); absolute return is (receipts + current value - contributions) / contributions and is not annualised. Time-weighted return chains snapshot sub-periods with each period\'s net external flow removed at period end.',
             'All amounts are integer paise from the canonical FIFO ledger projection; sub-paise values are refused, never rounded. Historical figures describe supplied records only — not forecasts or advice.',

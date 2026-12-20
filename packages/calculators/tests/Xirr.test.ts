@@ -46,12 +46,48 @@ describe('calculateXirr', () => {
         ])).toBeCloseTo(10, 8);
     });
 
-    it('rejects cash flows with multiple sign changes to avoid ambiguous IRRs', () => {
+    it('solves dividend reinvestment (three sign changes) when the root is unique', () => {
+        // Hand-derived: at 10%, future values are
+        // -1000*1.331 + 100*1.21 - 100*1.1 + 1320 = 0 exactly, and
+        // NPV'(x) in discount factor x has no real root, so the
+        // 10% root is the only one. Dates are exact ACT/365 years.
+        expect(calculateXirr([
+            { date: new Date('2021-01-01T00:00:00.000Z'), amount: -1000 },
+            { date: new Date('2022-01-01T00:00:00.000Z'), amount: 100 },
+            { date: new Date('2023-01-01T00:00:00.000Z'), amount: -100 },
+            { date: new Date('2024-01-01T00:00:00.000Z'), amount: 1320 }
+        ])).toBeCloseTo(0.1, 9);
+    });
+
+    it('rejects a multi-sign-change stream with two distinct roots as ambiguous', () => {
+        // Classic two-IRR stream: NPV = 0 at both 10% and 20%
+        // (-100 + 230/1.1 - 132/1.21 = 0; -100 + 230/1.2 - 132/1.44 = 0).
+        // Neither root may be silently chosen.
+        expect(() => calculateXirr([
+            { date: new Date('2021-01-01T00:00:00.000Z'), amount: -100 },
+            { date: new Date('2022-01-01T00:00:00.000Z'), amount: 230 },
+            { date: new Date('2023-01-01T00:00:00.000Z'), amount: -132 }
+        ])).toThrow(/2 distinct roots/);
+    });
+
+    it('rejects a multi-sign-change stream with no root instead of inventing one', () => {
+        // -100 + 200/sqrt(1+r) - 110/(1+r): discriminant of the
+        // quadratic in 1/sqrt(1+r) is negative, NPV < 0 everywhere.
         expect(() => calculateXirr([
             { date: new Date('2021-01-01T00:00:00.000Z'), amount: -100 },
             { date: new Date('2021-07-02T00:00:00.000Z'), amount: 200 },
             { date: new Date('2022-01-01T00:00:00.000Z'), amount: -110 }
-        ])).toThrow(/exactly one sign change/);
+        ])).toThrow(/has no root/);
+    });
+
+    it('rejects a tangent (double) root as uncertifiable rather than guessing', () => {
+        // -100 + 200/(1+r) - 100/(1+r)^2 = -100 * (r/(1+r))^2 <= 0,
+        // touching zero only at r = 0 without crossing.
+        expect(() => calculateXirr([
+            { date: new Date('2021-01-01T00:00:00.000Z'), amount: -100 },
+            { date: new Date('2022-01-01T00:00:00.000Z'), amount: 200 },
+            { date: new Date('2023-01-01T00:00:00.000Z'), amount: -100 }
+        ])).toThrow(/unique root could not be certified/);
     });
 
     it.each([

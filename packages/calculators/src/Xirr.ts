@@ -19,9 +19,18 @@ interface DatedAmount {
 /**
  * Calculates an annualized money-weighted return for irregularly dated cash flows.
  *
- * The solver uses ACT/365 day fractions and bisection. To avoid silently
- * choosing among multiple possible IRRs, the dated cash-flow series must have
- * exactly one sign change after same-date flows are netted.
+ * The solver uses ACT/365 day fractions and bisection. A series with
+ * exactly one sign change (after same-date flows are netted) has a
+ * unique root and is bisected directly. A series with several sign
+ * changes — the ordinary dividend-reinvestment pattern
+ * (contribute, receive, reinvest, terminal value) — goes through
+ * rigorous root isolation in log-rate space: interval bounds on NPV
+ * and its derivative certify each sub-interval as root-free,
+ * monotone with exactly one root, or neither (subdivide). The rate
+ * is returned only when exactly one root is certified; zero roots,
+ * several roots, or an isolation that cannot certify uniqueness
+ * (e.g. a tangent/double root) throw, so an ambiguous IRR is
+ * labelled unavailable by callers, never silently chosen.
  *
  * @returns A decimal rate, where 0.1 represents 10% per year.
  * @throws RangeError for invalid cash flows, ambiguous sign patterns, an
@@ -57,12 +66,6 @@ export function calculateXirr(cashFlows: readonly XirrCashFlow[]): number {
         }
     }
 
-    if (signChanges !== 1) {
-        throw new RangeError(
-            'Cash flows must have exactly one sign change; multiple sign changes can produce ambiguous IRRs.'
-        );
-    }
-
     const firstFlow = aggregatedFlows[0];
     if (firstFlow === undefined) {
         throw new RangeError('At least two non-zero cash-flow dates are required.');
@@ -77,6 +80,10 @@ export function calculateXirr(cashFlows: readonly XirrCashFlow[]): number {
         amount: flow.amount / maxAbsoluteAmount,
         years: (flow.timestamp - baseTimestamp) / MILLISECONDS_PER_DAY / DAYS_PER_YEAR
     }));
+
+    if (signChanges > 1) {
+        return solveUniqueRootAmongSignChanges(normalizedFlows);
+    }
 
     const netPresentValue = (rate: number): number => {
         const growthBase = 1 + rate;
@@ -182,6 +189,138 @@ export function calculateXirr(cashFlows: readonly XirrCashFlow[]): number {
     }
 
     throw new RangeError('XIRR did not converge within the iteration limit.');
+}
+
+interface NormalizedFlow {
+    readonly amount: number;
+    readonly years: number;
+}
+
+const MAX_ISOLATION_NODES = 100_000;
+const MIN_LOG_RATE_WIDTH = 1e-13;
+const MAX_LOG_RATE_WIDTH = 400;
+
+/**
+ * Root isolation for multi-sign-change series, in u = ln(1 + rate)
+ * space where NPV(u) = sum(amount * exp(-years * u)). Every root
+ * lies inside a finite interval: far enough right the first flow
+ * dominates the rest, far enough left the last flow does (bounds
+ * below make the remainder smaller than the dominant term by a
+ * factor of e). Inside, recursive subdivision with term-wise
+ * interval bounds on NPV and dNPV/du certifies sub-intervals.
+ * Returns exp(u) - 1 only for a certified unique root.
+ */
+function solveUniqueRootAmongSignChanges(flows: readonly NormalizedFlow[]): number {
+    const first = flows[0] as NormalizedFlow;
+    const second = flows[1] as NormalizedFlow;
+    const last = flows[flows.length - 1] as NormalizedFlow;
+    const beforeLast = flows[flows.length - 2] as NormalizedFlow;
+    const restAfterFirst = flows.slice(1).reduce((sum, flow) => sum + Math.abs(flow.amount), 0);
+    const restBeforeLast = flows.slice(0, -1).reduce((sum, flow) => sum + Math.abs(flow.amount), 0);
+    const upperU = Math.log(restAfterFirst / Math.abs(first.amount)) / second.years + 1;
+    const lowerU = -(Math.log(restBeforeLast / Math.abs(last.amount)) / (last.years - beforeLast.years) + 1);
+    if (!Number.isFinite(lowerU) || !Number.isFinite(upperU) || upperU - lowerU > MAX_LOG_RATE_WIDTH) {
+        throw new RangeError(
+            'XIRR is unavailable: the cash-flow stream has multiple sign changes and its root cannot be isolated in the supported numeric range.'
+        );
+    }
+
+    // Sign-preserving scaled NPV: dividing by exp(shift) > 0 keeps
+    // every term within double range for any u in the interval.
+    const scaledNpv = (u: number): number => {
+        let shift = Number.NEGATIVE_INFINITY;
+        for (const flow of flows) {shift = Math.max(shift, -flow.years * u);}
+        let value = 0;
+        for (const flow of flows) {value += flow.amount * Math.exp(-flow.years * u - shift);}
+        return value;
+    };
+    // Term-wise range of sum(coeff * exp(-years * u)) over [lo, hi],
+    // scaled by a common positive factor; null when 0 cannot be
+    // excluded with a relative margin (floating-point honesty).
+    const rangeExcludesZero = (lo: number, hi: number, derivative: boolean): boolean => {
+        let shift = Number.NEGATIVE_INFINITY;
+        for (const flow of flows) {shift = Math.max(shift, -flow.years * lo, -flow.years * hi);}
+        let low = 0;
+        let high = 0;
+        let scale = 0;
+        for (const flow of flows) {
+            const coeff = derivative ? -flow.years * flow.amount : flow.amount;
+            const atLo = coeff * Math.exp(-flow.years * lo - shift);
+            const atHi = coeff * Math.exp(-flow.years * hi - shift);
+            low += Math.min(atLo, atHi);
+            high += Math.max(atLo, atHi);
+            scale += Math.max(Math.abs(atLo), Math.abs(atHi));
+        }
+        const margin = 1e-12 * scale;
+        return low > margin || high < -margin;
+    };
+
+    interface Interval { readonly lo: number; readonly hi: number; readonly flo: number; readonly fhi: number }
+    const brackets: Array<{ lo: number; hi: number; flo: number }> = [];
+    const pointRoots: number[] = [];
+    const stack: Interval[] = [{ lo: lowerU, hi: upperU, flo: scaledNpv(lowerU), fhi: scaledNpv(upperU) }];
+    let nodes = 0;
+    while (stack.length > 0) {
+        const interval = stack.pop() as Interval;
+        nodes++;
+        if (nodes > MAX_ISOLATION_NODES) {
+            throw new RangeError(
+                'XIRR is unavailable: the cash-flow stream has multiple sign changes and a unique root could not be certified.'
+            );
+        }
+        if (rangeExcludesZero(interval.lo, interval.hi, false)) {
+            continue; // Certified root-free.
+        }
+        if (rangeExcludesZero(interval.lo, interval.hi, true)) {
+            // Monotone on the interval: at most one root, present
+            // exactly when the endpoint signs straddle (or touch) 0.
+            if (hasOppositeSigns(interval.flo, interval.fhi)) {
+                brackets.push({ lo: interval.lo, hi: interval.hi, flo: interval.flo });
+            } else if (interval.flo === 0 && !pointRoots.includes(interval.lo)) {
+                pointRoots.push(interval.lo);
+            } else if (interval.fhi === 0 && !pointRoots.includes(interval.hi)) {
+                pointRoots.push(interval.hi);
+            }
+            continue;
+        }
+        if (interval.hi - interval.lo <= MIN_LOG_RATE_WIDTH) {
+            if (hasOppositeSigns(interval.flo, interval.fhi)) {
+                brackets.push({ lo: interval.lo, hi: interval.hi, flo: interval.flo });
+                continue;
+            }
+            throw new RangeError(
+                'XIRR is unavailable: the cash-flow stream has multiple sign changes and a unique root could not be certified (possible tangent or coincident roots).'
+            );
+        }
+        const mid = interval.lo + ((interval.hi - interval.lo) / 2);
+        const fmid = scaledNpv(mid);
+        stack.push({ lo: interval.lo, hi: mid, flo: interval.flo, fhi: fmid });
+        stack.push({ lo: mid, hi: interval.hi, flo: fmid, fhi: interval.fhi });
+    }
+
+    const rootCount = brackets.length + pointRoots.length;
+    if (rootCount === 0) {
+        throw new RangeError(
+            'XIRR is unavailable: this cash-flow stream (multiple sign changes) has no root; receipts never cover contributions at any rate above -100%.'
+        );
+    }
+    if (rootCount > 1) {
+        throw new RangeError(
+            `XIRR is unavailable: this cash-flow stream has ${String(rootCount)} distinct roots, so no single money-weighted return exists.`
+        );
+    }
+    const point = pointRoots[0];
+    if (point !== undefined) {
+        return Math.exp(point) - 1;
+    }
+    let { lo, hi, flo } = brackets[0] as { lo: number; hi: number; flo: number };
+    for (let iteration = 0; iteration < MAX_BISECTION_ITERATIONS && hi - lo > MIN_LOG_RATE_WIDTH; iteration++) {
+        const mid = lo + ((hi - lo) / 2);
+        const fmid = scaledNpv(mid);
+        if (fmid === 0) {return Math.exp(mid) - 1;}
+        if (hasOppositeSigns(flo, fmid)) {hi = mid;} else {lo = mid; flo = fmid;}
+    }
+    return Math.exp(lo + ((hi - lo) / 2)) - 1;
 }
 
 function aggregateCashFlows(cashFlows: readonly XirrCashFlow[]): DatedAmount[] {

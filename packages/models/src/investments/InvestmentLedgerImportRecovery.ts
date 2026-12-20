@@ -10,6 +10,7 @@ import { verifyPreviewChecksum } from './InvestmentLedgerImportExport.js';
 import {
     InvestmentTransaction,
     validateInvestmentTransactionProvenance,
+    type InvestmentTransactionInput,
     type InvestmentTransactionProvenance,
 } from './InvestmentTransaction.js';
 
@@ -38,13 +39,22 @@ import {
  *   reviewed.
  * - `resumeInvestmentLedgerImport` restarts an interrupted or
  *   unpersisted partial import from its outcome report. Rows the report
- *   says were committed are verified against the ledger: present with an
- *   identical fingerprint they are reported `already-committed` and are
- *   never committed twice; absent they are committed now; present with a
- *   different fingerprint the resume fails closed with a conflict error
- *   instead of guessing. The report is bound to its preview by
- *   `sessionChecksum`, so resuming a different file under an old report
- *   is refused.
+ *   says were committed are verified against the ledger: present with
+ *   identical full identity (business fields, notes, cash-account
+ *   linkage, provenance and correction link — not the business
+ *   fingerprint alone) they are reported `already-committed` and are
+ *   never committed twice; absent they are committed now; present but
+ *   different in any of those fields the resume fails closed with a
+ *   conflict error instead of guessing. The report is bound to its
+ *   preview by `sessionChecksum`, so resuming a different file under
+ *   an old report is refused.
+ * - Amount-correction rows keep their `correctionOfTransactionId`
+ *   link and reconciliation-proposal provenance end to end. A
+ *   correction commits only once its basis transaction is in the
+ *   ledger (already there, or landed by this same commit, whatever
+ *   order the file lists them in); until then it is reported
+ *   `skipped-not-approved` and stays eligible for resume, instead of
+ *   failing the whole batch or landing unlinked.
  *
  * Nothing here mutates a ledger, deletes data, or corrects a record. A
  * correction is a new ledger event, entered separately. The input ledger
@@ -70,14 +80,22 @@ export type InvestmentLedgerImportRowOutcome =
 export interface InvestmentLedgerImportPartialOptions extends InvestmentTransactionImportOptions {
     readonly approvedRowIndexes?: readonly number[];
     /**
-     * Provenance stamped on every transaction this commit lands
+     * Provenance stamped on the transactions this commit lands
      * (Mission 9, sequence 6/7): the import-session path passes
      * `{ source: 'import-session', sourceId: sessionId }` so a
      * committed transaction can answer where it came from. It
-     * overrides any provenance the candidate record carried,
+     * overrides any provenance an ordinary candidate record carried,
      * because this commit is how the event entered this ledger.
+     * The one exception is an amount-correction candidate
+     * (`correctionOfTransactionId`): its reconciliation-proposal
+     * provenance is part of the correction's validity and audit
+     * trail, so it is preserved verbatim and never stamped over —
+     * stamping it `import-session` would both violate the
+     * correction rule and erase which proposal authorised it.
      * Provenance is not part of the business fingerprint, so
-     * duplicate detection and resume are unaffected.
+     * duplicate detection is unaffected; resume verification does
+     * compare it, so a resume must pass the same stamp as the
+     * commit it resumes.
      */
     readonly provenance?: InvestmentTransactionProvenance;
 }
@@ -112,9 +130,11 @@ export interface InvestmentLedgerImportOutcomeReport {
     /**
      * Checksum binding this report to its preview: FNV-1a over the
      * canonical JSON of the preview's per-row identities (index,
-     * transaction id, exact fingerprint, import error reason). It
-     * detects an accidental mismatch between a report and the preview
-     * it is resumed against; it is not a cryptographic digest.
+     * transaction id, exact fingerprint, import error reason, plus
+     * notes, cash-account linkage, provenance and correction link
+     * when present). It detects an accidental mismatch between a
+     * report and the preview it is resumed against; it is not a
+     * cryptographic digest.
      */
     readonly sessionChecksum: string;
     readonly reviewedBy?: string;
@@ -183,7 +203,19 @@ export function resumeInvestmentLedgerImport(
     // Verify every previously committed row against the ledger before
     // committing anything: present-and-identical is already-committed,
     // absent is re-committed below, present-but-different is a conflict
-    // that fails the whole resume closed.
+    // that fails the whole resume closed. Identity is the full
+    // transaction — business fields, notes, cash-account linkage,
+    // provenance (with this resume's stamp applied exactly as the
+    // original commit applied it, correction provenance preserved)
+    // and correction link — not the business fingerprint alone, which
+    // would certify a row differing in any of those as committed.
+    // `recordedAt` is the one exclusion, as in the session checksum:
+    // a statement import stamps it with the import time, so a
+    // re-uploaded file legitimately carries a new one.
+    const stamp = options.provenance === undefined
+        ? undefined
+        : validateInvestmentTransactionProvenance(options.provenance);
+    const candidateByIndex = candidateInputsByIndex(preview);
     const alreadyCommittedIds = new Set<string>();
     const priorTransactions = new Map<string, InvestmentTransaction>();
     for (const transaction of existingLedger.transactions) {
@@ -202,9 +234,18 @@ export function resumeInvestmentLedgerImport(
         if (existing === undefined) {
             continue;
         }
-        if (investmentTransactionFingerprint(existing) !== row.fingerprint) {
+        const candidate = candidateByIndex.get(row.index);
+        const expected = candidate === undefined
+            ? undefined
+            : new InvestmentTransaction(inputWithCommitProvenance(candidate, stamp));
+        if (
+            investmentTransactionFingerprint(existing) !== row.fingerprint ||
+            expected === undefined ||
+            expected.id.toString() !== transactionId ||
+            transactionIdentity(existing) !== transactionIdentity(expected)
+        ) {
             throw new RangeError(
-                `Ledger import resume conflict: transaction "${transactionId}" is already in the ledger with different business fields than the prior outcome report records; resolve it by hand instead of resuming.`,
+                `Ledger import resume conflict: transaction "${transactionId}" is already in the ledger with different fields (business fields, notes, cash-account linkage, provenance or correction link) than this import committed; resolve it by hand instead of resuming.`,
             );
         }
         alreadyCommittedIds.add(transactionId);
@@ -399,9 +440,7 @@ function commitPartialInternal(
         candidatePosition += 1;
         transactionByIndex.set(
             index,
-            new InvestmentTransaction(
-                provenance === undefined ? input : { ...input, provenance },
-            ),
+            new InvestmentTransaction(inputWithCommitProvenance(input, provenance)),
         );
     }
 
@@ -493,42 +532,109 @@ function commitPartialInternal(
     // changed between preview and commit it rejects the newly conflicting
     // rows itself, and those rejections are reported per row instead of
     // failing the whole batch.
-    const importResult = importInvestmentTransactions(
+    //
+    // Correction rows go through the gate after every ordinary row:
+    // a correction may only land once its basis transaction is in the
+    // ledger, and the file may list the correction before its basis
+    // (or approve the correction without approving the basis). A
+    // correction whose basis is still absent after the ordinary rows
+    // land is held as skipped-not-approved — eligible for a later
+    // resume once the basis exists — never landed unlinked and never
+    // allowed to fail the whole batch.
+    const acceptedOutcome = new Map<string, InvestmentLedgerImportRowOutcome>();
+    const recordImportResult = (
+        result: ReturnType<typeof importInvestmentTransactions>,
+        submitted: ReadonlyArray<{ originalIndex: number; inputIndex: number }>,
+    ): void => {
+        for (const transaction of result.accepted) {
+            acceptedOutcome.set(transaction.id.toString(), 'committed');
+        }
+        for (const transaction of result.acceptedWithReview) {
+            acceptedOutcome.set(transaction.id.toString(), 'committed-with-review');
+        }
+        for (const rejection of result.rejected) {
+            const originalIndex = submitted[rejection.index]?.originalIndex;
+            if (originalIndex === undefined) {
+                throw new RangeError('Ledger import result references an unknown candidate.');
+            }
+            const transaction = transactionByIndex.get(originalIndex) as InvestmentTransaction;
+            const transactionId = transaction.id.toString();
+            const fingerprint = investmentTransactionFingerprint(transaction);
+            const outcome =
+                rejection.classification === 'duplicate-id' ||
+                rejection.classification === 'duplicate-external-reference'
+                    ? 'skipped-duplicate'
+                    : rejection.classification === 'invalid-transaction'
+                      ? 'skipped-invalid'
+                      : 'skipped-suspected-duplicate';
+            decided.set(originalIndex, {
+                index: originalIndex,
+                outcome,
+                reason: rejection.reason,
+                ...(outcome === 'skipped-invalid' ? {} : { transactionId, fingerprint }),
+            });
+        }
+    };
+    const gateInput = (inputIndex: number): InvestmentTransactionInput =>
+        inputWithCommitProvenance(
+            preview.candidates[inputIndex] as (typeof preview.candidates)[number],
+            provenance,
+        );
+    const ordinary = committable.filter(
+        ({ originalIndex }) =>
+            (transactionByIndex.get(originalIndex) as InvestmentTransaction)
+                .correctionOfTransactionId === undefined,
+    );
+    const corrections = committable.filter(
+        ({ originalIndex }) =>
+            (transactionByIndex.get(originalIndex) as InvestmentTransaction)
+                .correctionOfTransactionId !== undefined,
+    );
+    let importResult = importInvestmentTransactions(
         existingLedger,
-        committable.map(({ inputIndex }) => {
-            const candidate = preview.candidates[inputIndex] as (typeof preview.candidates)[number];
-            return provenance === undefined ? candidate : { ...candidate, provenance };
-        }),
+        ordinary.map(({ inputIndex }) => gateInput(inputIndex)),
         options,
     );
-    const acceptedOutcome = new Map<string, InvestmentLedgerImportRowOutcome>();
-    for (const transaction of importResult.accepted) {
-        acceptedOutcome.set(transaction.id.toString(), 'committed');
-    }
-    for (const transaction of importResult.acceptedWithReview) {
-        acceptedOutcome.set(transaction.id.toString(), 'committed-with-review');
-    }
-    for (const rejection of importResult.rejected) {
-        const originalIndex = committable[rejection.index]?.originalIndex;
-        if (originalIndex === undefined) {
-            throw new RangeError('Ledger import result references an unknown candidate.');
-        }
-        const transaction = transactionByIndex.get(originalIndex) as InvestmentTransaction;
+    recordImportResult(importResult, ordinary);
+    for (const correction of corrections) {
+        const transaction = transactionByIndex.get(
+            correction.originalIndex,
+        ) as InvestmentTransaction;
         const transactionId = transaction.id.toString();
-        const fingerprint = investmentTransactionFingerprint(transaction);
-        const outcome =
-            rejection.classification === 'duplicate-id' ||
-            rejection.classification === 'duplicate-external-reference'
-                ? 'skipped-duplicate'
-                : rejection.classification === 'invalid-transaction'
-                  ? 'skipped-invalid'
-                  : 'skipped-suspected-duplicate';
-        decided.set(originalIndex, {
-            index: originalIndex,
-            outcome,
-            reason: rejection.reason,
-            ...(outcome === 'skipped-invalid' ? {} : { transactionId, fingerprint }),
-        });
+        const basisId = transaction.correctionOfTransactionId as string;
+        if (!importResult.ledger.has(basisId)) {
+            decided.set(correction.originalIndex, {
+                index: correction.originalIndex,
+                outcome: 'skipped-not-approved',
+                reason: `Correction transaction "${transactionId}" corrects basis transaction "${basisId}", which is not in the ledger yet; commit the basis transaction first, then resume this import to commit the correction.`,
+                transactionId,
+                fingerprint: investmentTransactionFingerprint(transaction),
+            });
+            continue;
+        }
+        try {
+            const correctionResult = importInvestmentTransactions(
+                importResult.ledger,
+                [gateInput(correction.inputIndex)],
+                options,
+            );
+            recordImportResult(correctionResult, [correction]);
+            importResult = correctionResult;
+        } catch (error) {
+            // The ledger refuses a correction whose link does not match
+            // its basis (account, instrument, currency, date, type) or
+            // that corrects another correction. That row can never land
+            // as-is: report it skipped-invalid per row instead of
+            // failing the whole batch.
+            if (!(error instanceof RangeError)) {
+                throw error;
+            }
+            decided.set(correction.originalIndex, {
+                index: correction.originalIndex,
+                outcome: 'skipped-invalid',
+                reason: error.message,
+            });
+        }
     }
     for (const { originalIndex } of committable) {
         if (decided.has(originalIndex)) {
@@ -624,10 +730,108 @@ function matchingDuplicateGroups(
 }
 
 /**
+ * Candidate input with the commit's provenance stamp applied.
+ * Ordinary candidates take the stamp (this commit is how they entered
+ * the ledger). A correction candidate keeps its own
+ * reconciliation-proposal provenance verbatim: the stamp must never
+ * overwrite it, and a correction without proposal provenance fails
+ * closed here instead of being laundered into validity by the stamp.
+ */
+function inputWithCommitProvenance(
+    input: InvestmentTransactionInput,
+    stamp: InvestmentTransactionProvenance | undefined,
+): InvestmentTransactionInput {
+    if (input.correctionOfTransactionId !== undefined) {
+        const provenance = input.provenance === undefined
+            ? undefined
+            : validateInvestmentTransactionProvenance(input.provenance);
+        if (provenance?.source !== 'reconciliation-proposal') {
+            throw new RangeError(
+                'Investment transaction correctionOfTransactionId requires reconciliation-proposal provenance naming the correction proposal.',
+            );
+        }
+        return { ...input, provenance };
+    }
+    return stamp === undefined ? input : { ...input, provenance: stamp };
+}
+
+/** Preview candidates aligned to their submitted row indexes. */
+function candidateInputsByIndex(
+    preview: InvestmentLedgerImportPreview,
+): ReadonlyMap<number, InvestmentTransactionInput> {
+    const errorIndexes = new Set(preview.errors.map((error) => error.index));
+    const byIndex = new Map<number, InvestmentTransactionInput>();
+    let candidatePosition = 0;
+    for (let index = 0; index < preview.candidateCount; index += 1) {
+        if (errorIndexes.has(index)) {
+            continue;
+        }
+        const input = preview.candidates[candidatePosition];
+        if (input === undefined) {
+            throw new RangeError(
+                `Ledger import preview is inconsistent: row ${String(index)} has no error and no candidate.`,
+            );
+        }
+        candidatePosition += 1;
+        byIndex.set(index, input);
+    }
+    return byIndex;
+}
+
+/**
+ * Full canonical identity of a transaction: every field except
+ * `recordedAt` (the statement-import time stamp, excluded for the
+ * same reason as in the session checksum), including the ones the
+ * business fingerprint deliberately excludes (notes, cash-account
+ * linkage, provenance, correction link). Used to verify an
+ * already-committed row on resume, where "same business event" is
+ * not enough — the row in the ledger must be the row this import
+ * committed.
+ */
+function transactionIdentity(transaction: InvestmentTransaction): string {
+    return JSON.stringify([
+        transaction.id.toString(),
+        transaction.accountId,
+        transaction.instrumentId,
+        transaction.type,
+        transaction.date.toISOString(),
+        transaction.cashAccountId ?? null,
+        transaction.cashAccountLinkedAt?.toISOString() ?? null,
+        transaction.quantity ?? null,
+        transaction.unitPrice === undefined
+            ? null
+            : [transaction.unitPrice.amount, transaction.unitPrice.currency],
+        [transaction.cashAmount.amount, transaction.cashAmount.currency],
+        transaction.externalReference ?? null,
+        transaction.notes ?? null,
+        transaction.destinationAccountId ?? null,
+        transaction.provenance === undefined
+            ? null
+            : [transaction.provenance.source, transaction.provenance.sourceId ?? null],
+        transaction.correctionOfTransactionId ?? null,
+    ]);
+}
+
+/**
  * Content-bound session checksum: format, source name and per-row
- * identities only. `parsedAt` is deliberately excluded so re-uploading
- * the identical file after a restart (which parses at a new time)
- * binds to the same session, while any content change is refused.
+ * identities. A row identity is its index, transaction id, business
+ * fingerprint and error reason, plus — whenever the row carries any
+ * of them — its notes, cash-account linkage, provenance and
+ * correction link, which the business fingerprint excludes: a
+ * re-upload that changes only those fields is a changed file and is
+ * refused, not bound as identical. `parsedAt` is deliberately
+ * excluded so re-uploading the identical file after a restart (which
+ * parses at a new time) binds to the same session; `recordedAt` is
+ * excluded for the same reason — a statement import stamps it with
+ * the import time, so binding it would refuse every statement
+ * re-upload. (The stored preview remains the commit authority, and
+ * its preview checksum does bind `recordedAt`.)
+ *
+ * Rows carrying none of the extra fields keep the legacy four-element
+ * identity, so sessions and outcome reports created before the extra
+ * fields were bound still verify; a session whose rows do carry them
+ * was under-bound and now fails closed instead of resuming against a
+ * checksum that never covered its content.
  */
 export function computeInvestmentLedgerImportSessionChecksum(
     preview: InvestmentLedgerImportPreview,
@@ -635,7 +839,7 @@ export function computeInvestmentLedgerImportSessionChecksum(
     const errorByIndex = new Map<number, string>(
         preview.errors.map((error) => [error.index, error.reason] as const),
     );
-    const identities: Array<readonly [number, string | null, string | null, string | null]> = [];
+    const identities: Array<readonly unknown[]> = [];
     let candidatePosition = 0;
     for (let index = 0; index < preview.candidateCount; index += 1) {
         const errorReason = errorByIndex.get(index);
@@ -651,11 +855,20 @@ export function computeInvestmentLedgerImportSessionChecksum(
         }
         candidatePosition += 1;
         const transaction = new InvestmentTransaction(input);
+        const extras: ReadonlyArray<string | null> = [
+            transaction.notes ?? null,
+            transaction.cashAccountId ?? null,
+            transaction.cashAccountLinkedAt?.toISOString() ?? null,
+            transaction.provenance?.source ?? null,
+            transaction.provenance?.sourceId ?? null,
+            transaction.correctionOfTransactionId ?? null,
+        ];
         identities.push([
             index,
             transaction.id.toString(),
             investmentTransactionFingerprint(transaction),
             null,
+            ...(extras.every((extra) => extra === null) ? [] : [extras]),
         ]);
     }
     return fnv1aHex(

@@ -16,7 +16,19 @@
  *   adjust a point value.
  * - Equity = value − linked-loan balances supplied by the caller. A
  *   linked loan with no supplied balance makes equity unavailable
- *   (named), never zero.
+ *   (named), never zero. A loan linked to more than one current asset
+ *   (cross-collateralised) is subtracted exactly once in the equity
+ *   total; per-asset equity for such an asset is unavailable with the
+ *   shared loan named, because no allocation of one loan across
+ *   assets is invented.
+ * - Per-asset cost/income/gain/equity fields describe the whole
+ *   asset; the `familyShare*` fields are the family's basis-point
+ *   share (named residual excluded) and every total — cost basis,
+ *   equity, net income, realised gain, by-kind cost — sums the
+ *   family-share fields, on the same basis as the family value
+ *   totals. The equity total is the including-estimates family-share
+ *   value minus each distinct linked-loan balance once (loan balances
+ *   are the family's liability in full; they are not share-adjusted).
  * - Depreciation is straight-line over the caller-supplied useful
  *   life, pro-rated by days, capped at the depreciable amount, and
  *   labelled an accounting assumption. Book value is not a market
@@ -40,7 +52,7 @@ import {
     type IlliquidValuation,
 } from '@pfo/models';
 
-export const ILLIQUID_ANALYSIS_VERSION = 'illiquid-assets-v1';
+export const ILLIQUID_ANALYSIS_VERSION = 'illiquid-assets-v2';
 export const ILLIQUID_DEFAULT_STALE_AFTER_DAYS = 365;
 
 export interface IlliquidLoanBalanceInput {
@@ -86,6 +98,20 @@ export interface IlliquidAssetResult {
     readonly realizedGainMinorUnits: number | null;
     /** Family-owned share of value (residual excluded); null when unvalued. */
     readonly familyShareValueMinorUnits: number | null;
+    /** Family share of cost basis (residual excluded). */
+    readonly familyShareCostBasisMinorUnits: number;
+    /** Family-share value − family-share cost basis; null when unvalued. */
+    readonly familyShareUnrealizedGainMinorUnits: number | null;
+    /**
+     * Family-share value − linked-loan balances in full; null when
+     * unvalued, a balance is missing, or a linked loan is shared with
+     * another current asset (see equityUnavailableReason).
+     */
+    readonly familyShareEquityMinorUnits: number | null;
+    /** Family share of cumulative net income (residual excluded). */
+    readonly familyShareNetIncomeMinorUnits: number;
+    /** Family share of realised gain; null when not disposed. */
+    readonly familyShareRealizedGainMinorUnits: number | null;
     readonly residualShareValueMinorUnits: number | null;
     readonly memberShareValueMinorUnits: Readonly<Record<string, number>> | null;
     readonly warnings: readonly string[];
@@ -97,6 +123,7 @@ export interface IlliquidKindTotal {
     readonly valuedCount: number;
     readonly verifiedFamilyValueMinorUnits: number;
     readonly includingEstimatesFamilyValueMinorUnits: number;
+    /** Sum of family-share cost basis of current assets of this kind. */
     readonly costBasisMinorUnits: number;
 }
 
@@ -115,10 +142,18 @@ export interface IlliquidAnalysis {
         readonly uncertaintyLowFamilyMinorUnits: number;
         readonly uncertaintyHighFamilyMinorUnits: number;
         readonly residualExcludedValueMinorUnits: number;
+        /** Sum of family-share cost basis of current assets. */
         readonly costBasisMinorUnits: number;
+        /**
+         * Including-estimates family-share value minus each distinct
+         * linked-loan balance once; null when any current asset is
+         * unvalued or a linked-loan balance is missing.
+         */
         readonly equityMinorUnits: number | null;
         readonly equityUnavailableReason: string | null;
+        /** Sum of family-share cumulative net income (incl. disposed). */
         readonly netIncomeMinorUnits: number;
+        /** Sum of family-share realised gain of disposed assets. */
         readonly realizedGainMinorUnits: number;
     };
     readonly byKind: readonly IlliquidKindTotal[];
@@ -132,6 +167,7 @@ const LIMITATIONS: readonly string[] = [
     'Verified totals exclude manual-estimate valuations; including-estimates totals are labelled as such. Uncertainty bands are disclosed alongside point values and never adjust them.',
     'Depreciated book value is an accounting assumption supplied by the caller, not a market value, and is excluded from net-worth totals. Rental yield shown is cumulative net income over cost basis, not an annualised return.',
     'One currency per analysis; other-currency assets are excluded by name. No tax, stamp-duty or capital-gains computation is performed.',
+    'Totals are family-share figures: cost basis, net income and realised gain are allocated by ownership basis points with the named residual excluded, matching the family value totals. Per-asset fields without the familyShare prefix describe the whole asset. Linked-loan balances are subtracted in full (once per distinct loan) from family-share value to give equity; a loan shared by several assets is never subtracted per asset or allocated between them.',
 ];
 
 function requireIso(value: string, label: string): number {
@@ -162,6 +198,22 @@ function costBasisAt(asset: IlliquidAsset, cutoffIso: string): {
         }
     }
     return { costBasisMinorUnits: cost, expensedImprovementMinorUnits: expensed };
+}
+
+/** Family share (residual excluded) of a signed whole-asset amount. */
+function familyShareOf(
+    amountMinorUnits: number,
+    shares: IlliquidAsset['shares'],
+    residualBasisPoints: number,
+): number {
+    if (residualBasisPoints === 0 || amountMinorUnits === 0) {
+        return amountMinorUnits;
+    }
+    const allocation = allocateIlliquidByShares(
+        Math.abs(amountMinorUnits), shares, residualBasisPoints);
+    const familyAbsolute = Math.abs(amountMinorUnits) -
+        (allocation.get(ILLIQUID_RESIDUAL_OWNER_ID) ?? 0);
+    return amountMinorUnits < 0 ? -familyAbsolute : familyAbsolute;
 }
 
 export function analyzeIlliquidAssets(
@@ -208,7 +260,23 @@ export function analyzeIlliquidAssets(
     let totalCostBasis = 0;
     let totalNetIncome = 0;
     let totalRealizedGain = 0;
-    let equityTotal = 0;
+    // Distinct linked loans of current in-currency assets, and which
+    // assets link each one. A loan linked to several current assets is
+    // subtracted once in the equity total, never once per asset.
+    const currentLoanAssetIds = new Map<string, string[]>();
+    for (const asset of registry.assets) {
+        if (asset.currency !== options.currency) {
+            continue;
+        }
+        if (asset.disposal !== undefined && asset.disposal.date <= options.asOf) {
+            continue;
+        }
+        for (const loanId of asset.linkedLoanIds) {
+            const assetIds = currentLoanAssetIds.get(loanId) ?? [];
+            assetIds.push(asset.id);
+            currentLoanAssetIds.set(loanId, assetIds);
+        }
+    }
     let equityComplete = true;
     const unvaluedAssetIds: string[] = [];
     let currentAssetCount = 0;
@@ -290,22 +358,47 @@ export function analyzeIlliquidAssets(
             }
         }
 
+        const familyShareCostBasis = familyShareOf(
+            costBasisMinorUnits, asset.shares, residualBasisPoints);
+        const familyShareNetIncome = familyShareOf(
+            netIncome, asset.shares, residualBasisPoints);
+
         let linkedLoanBalance: number | null = null;
         let equity: number | null = null;
+        let familyShareEquity: number | null = null;
         let equityUnavailableReason: string | null = null;
         if (!disposed) {
             const missing = asset.linkedLoanIds.filter((loanId) => !loanBalances.has(loanId));
+            const sharedLoanIds = asset.linkedLoanIds.filter(
+                (loanId) => (currentLoanAssetIds.get(loanId)?.length ?? 0) > 1);
             if (missing.length > 0) {
                 equityUnavailableReason =
                     `No balance supplied for linked loan(s) ${missing.join(', ')}; equity is unavailable, never assumed.`;
                 assetWarnings.push(equityUnavailableReason);
+                equityComplete = false;
             } else {
                 linkedLoanBalance = asset.linkedLoanIds.reduce(
                     (sum, loanId) => sum + (loanBalances.get(loanId)?.balanceMinorUnits ?? 0), 0);
-                if (value === null) {
+                if (value === null || familyShareValue === null) {
                     equityUnavailableReason = 'Asset is unvalued; equity is unavailable.';
+                    equityComplete = false;
+                } else if (sharedLoanIds.length > 0) {
+                    // One loan secured on several assets: subtracting it
+                    // from each asset would double-count the liability,
+                    // and splitting it would invent an allocation. The
+                    // equity total subtracts it once; per-asset equity
+                    // is unavailable and the sharing is named.
+                    equityUnavailableReason =
+                        `Linked loan(s) ${sharedLoanIds.join(', ')} also secured on ` +
+                        `${sharedLoanIds.flatMap((loanId) =>
+                            (currentLoanAssetIds.get(loanId) ?? [])
+                                .filter((assetId) => assetId !== asset.id)).join(', ')}; ` +
+                        'per-asset equity is unavailable rather than allocating one loan ' +
+                        'across assets — the equity total subtracts each distinct loan once.';
+                    assetWarnings.push(equityUnavailableReason);
                 } else {
                     equity = value - linkedLoanBalance;
+                    familyShareEquity = familyShareValue - linkedLoanBalance;
                 }
             }
         }
@@ -327,6 +420,9 @@ export function analyzeIlliquidAssets(
                 disposal.disposalCostMinorUnits -
                 costBasisMinorUnits
             : null;
+        const familyShareRealizedGain = realizedGain === null
+            ? null
+            : familyShareOf(realizedGain, asset.shares, residualBasisPoints);
 
         results.push({
             id: asset.id,
@@ -351,32 +447,39 @@ export function analyzeIlliquidAssets(
             otherIncomeMinorUnits: otherIncome,
             expenseMinorUnits: expenses,
             netIncomeMinorUnits: netIncome,
-            netIncomeOnCostRatio: costBasisMinorUnits > 0 ? netIncome / costBasisMinorUnits : null,
+            netIncomeOnCostRatio: familyShareCostBasis > 0
+                ? familyShareNetIncome / familyShareCostBasis : null,
             accumulatedDepreciationMinorUnits: accumulatedDepreciation,
             bookValueMinorUnits: bookValue,
             depreciationAssumptionLabel: asset.depreciation?.assumptionLabel ?? null,
             realizedGainMinorUnits: realizedGain,
             familyShareValueMinorUnits: familyShareValue,
+            familyShareCostBasisMinorUnits: familyShareCostBasis,
+            familyShareUnrealizedGainMinorUnits: familyShareValue === null
+                ? null : familyShareValue - familyShareCostBasis,
+            familyShareEquityMinorUnits: familyShareEquity,
+            familyShareNetIncomeMinorUnits: familyShareNetIncome,
+            familyShareRealizedGainMinorUnits: familyShareRealizedGain,
             residualShareValueMinorUnits: residualShareValue,
             memberShareValueMinorUnits: memberShareValue,
             warnings: assetWarnings,
         });
         warnings.push(...assetWarnings.map((warning) => `${asset.id}: ${warning}`));
 
-        totalNetIncome += netIncome;
-        if (realizedGain !== null) {
-            totalRealizedGain += realizedGain;
+        totalNetIncome += familyShareNetIncome;
+        if (familyShareRealizedGain !== null) {
+            totalRealizedGain += familyShareRealizedGain;
         }
         if (disposed) {
             continue;
         }
         currentAssetCount += 1;
-        totalCostBasis += costBasisMinorUnits;
+        totalCostBasis += familyShareCostBasis;
         const kindTotal = kindTotals.get(asset.kind) ?? {
             assetCount: 0, valuedCount: 0, verified: 0, includingEstimates: 0, costBasis: 0,
         };
         kindTotal.assetCount += 1;
-        kindTotal.costBasis += costBasisMinorUnits;
+        kindTotal.costBasis += familyShareCostBasis;
         if (value !== null && latestValuation && familyShareValue !== null) {
             valuedCount += 1;
             kindTotal.valuedCount += 1;
@@ -404,12 +507,14 @@ export function analyzeIlliquidAssets(
             unvaluedAssetIds.push(asset.id);
         }
         kindTotals.set(asset.kind, kindTotal);
-        if (equity === null) {
-            equityComplete = false;
-        } else {
-            equityTotal += equity;
-        }
     }
+
+    // Equity total: family-share value (including estimates, matching
+    // the per-asset equity basis) minus each distinct linked loan of a
+    // current asset exactly once, however many assets link it.
+    const distinctLinkedLoanBalance = [...currentLoanAssetIds.keys()].reduce(
+        (sum, loanId) => sum + (loanBalances.get(loanId)?.balanceMinorUnits ?? 0), 0);
+    const equityTotal = includingEstimatesFamily - distinctLinkedLoanBalance;
 
     return {
         version: ILLIQUID_ANALYSIS_VERSION,
