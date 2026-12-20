@@ -289,7 +289,7 @@ export function createStubResearchProvider(): ResearchCompletionPort {
 }
 
 export type ResearchProviderKind =
-    'local' | 'ollama' | 'bedrock' | 'claude' | 'openai-compatible' | 'gemini';
+    'local' | 'ollama' | 'bedrock' | 'claude' | 'muse' | 'openai-compatible' | 'gemini';
 
 export interface ResearchProviderConfig {
     readonly kind: ResearchProviderKind;
