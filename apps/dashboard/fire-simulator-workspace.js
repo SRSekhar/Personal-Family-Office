@@ -2,9 +2,11 @@
  * FIRE lifecycle simulator workspace (Mission 10, Workstream D).
  * All calculation delegates to the canonical calculators runtime
  * (FireSimulator.js); this module only collects caller-supplied
- * assumptions and renders results. No return, inflation, withdrawal
- * or volatility default is prefilled — the user must choose and see
- * every assumption. Results are simulations, not guarantees.
+ * assumptions and renders results. No return, inflation, withdrawal,
+ * contribution-growth or volatility default is prefilled — the user
+ * must choose and see every assumption. Liabilities are deducted from
+ * investable assets by the calculator and labelled in the results, as
+ * is any 1200-month truncation. Results are simulations, not guarantees.
  */
 import {
     simulateFireLifecycle,
@@ -45,8 +47,13 @@ function readInput() {
     add('major-purchase', 'Major purchase', 'firesim-purchase', 'firesim-purchase-month');
     add('property-sale', 'Property sale', 'firesim-property-sale', 'firesim-property-month');
     add('chit-redirect', 'Chit contribution redirect', 'firesim-chit', 'firesim-chit-start', 'firesim-chit-months');
+    // Local calendar date, not UTC: in IST the UTC date is still
+    // yesterday until 05:30, which would date the simulation a day early.
+    const now = new Date();
+    const pad = (value) => String(value).padStart(2, '0');
+    const asOfDate = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
     return {
-        asOfDate: new Date().toISOString().slice(0, 10),
+        asOfDate,
         currentAgeYears: requiredNumber('firesim-age', 'Current age'),
         investableAssetsPaise: toPaise('firesim-investable'),
         illiquidAssetsPaise: toPaise('firesim-illiquid'),
@@ -111,15 +118,26 @@ function run(mode) {
     try {
         const input = readInput();
         const result = simulateFireLifecycle(input);
-        line(results, `Net worth ${rupees(result.netWorthPaise)} · investable ${rupees(result.investableAssetsPaise)} · target corpus today ${rupees(result.targetCorpusTodayPaise)}`);
+        line(results, `Net worth ${rupees(result.netWorthPaise)} · investable ${rupees(result.investableAssetsPaise)} · ` +
+            `liabilities deducted ${rupees(result.liabilitiesPaise)} · opening simulated balance ` +
+            `${rupees(result.openingBalancePaise)} (investable − liabilities; illiquid excluded) · ` +
+            `target corpus today ${rupees(result.targetCorpusTodayPaise)}`);
+        for (const warning of result.warnings) {line(results, `Warning: ${warning}`);}
         line(results, result.financialIndependenceDate
             ? `Projected FI date ${result.financialIndependenceDate} at age ${result.financialIndependenceAgeYears.toFixed(1)} (${result.reachedByTargetAge ? 'by' : 'after'} target age ${input.targetAgeYears})`
             : 'FI target not reached by the target age under these assumptions; withdrawal from the target age is shown below.');
-        line(results, `Balance at target age ${rupees(result.balanceAtTargetAgePaise)} vs target corpus ${rupees(result.targetCorpusAtTargetAgePaise)}`);
+        const targetMonth = (input.targetAgeYears - input.currentAgeYears) * 12;
+        line(results, result.simulatedMonths >= targetMonth
+            ? `Balance at target age ${rupees(result.balanceAtTargetAgePaise)} vs target corpus ${rupees(result.targetCorpusAtTargetAgePaise)}`
+            : `Ending balance at age ${result.simulationEndAgeYears.toFixed(1)} ${rupees(result.balanceAtTargetAgePaise)} ` +
+                `(run ended before target age ${input.targetAgeYears}) vs target corpus at target age ${rupees(result.targetCorpusAtTargetAgePaise)}`);
         line(results, `Required starting monthly contribution for target age: ${rupees(requiredMonthlyContributionForFire(input))}`);
         line(results, result.depletionAgeYears
             ? `Withdrawal phase depletes at age ${result.depletionAgeYears.toFixed(1)} under these assumptions.`
-            : `Balance at life expectancy ${rupees(result.balanceAtLifeExpectancyPaise)} (not depleted).`);
+            : result.truncated
+                ? `Balance at simulation cap age ${result.simulationEndAgeYears.toFixed(1)} ${rupees(result.balanceAtLifeExpectancyPaise)} ` +
+                    `(not depleted by the cap; life expectancy age ${input.lifeExpectancyAgeYears} was not simulated, so survival to it is unknown).`
+                : `Balance at life expectancy ${rupees(result.balanceAtLifeExpectancyPaise)} (not depleted).`);
         if (mode === 'sensitivity') {
             const rows = fireSensitivityTable(input, { returnDelta: 0.01, inflationDelta: 0.01, contributionDeltaRate: 0.1 });
             renderTable(results, ['Scenario (your base ± delta)', 'FI age', 'Balance at target age'],
@@ -132,7 +150,11 @@ function run(mode) {
                 annualVolatility: requiredPct('firesim-mc-volatility', 'Monte Carlo volatility (%)'),
             });
             line(results, `Monte Carlo (${mc.trials} seeded paths, volatility ${(mc.annualVolatility * 100).toFixed(1)}% supplied by you): ` +
-                `${(mc.survivedShare * 100).toFixed(1)}% of simulated paths not depleted before life expectancy; ` +
+                `${(mc.survivedShare * 100).toFixed(1)}% of simulated paths not depleted ` +
+                (mc.truncated
+                    ? `by the simulation cap at age ${mc.simulationEndAgeYears.toFixed(1)} (life expectancy age ` +
+                        `${input.lifeExpectancyAgeYears} not simulated; survival to it is unknown); `
+                    : 'before life expectancy; ') +
                 `median ending balance ${rupees(mc.medianBalanceAtLifeExpectancyPaise)}, 10th percentile ${rupees(mc.tenthPercentileBalancePaise)}. ` +
                 'A share of simulated paths, not a probability of real outcomes.');
         }

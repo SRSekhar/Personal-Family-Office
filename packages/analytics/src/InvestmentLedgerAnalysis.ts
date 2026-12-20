@@ -285,6 +285,174 @@ interface MutablePosition {
 const QUANTITY_TOLERANCE = 1e-10;
 
 /**
+ * Fail-closed corporate-action validation shared by the canonical
+ * ledger engine and the tax-lot engine, so the two can never drift
+ * on which actions are admissible. Returns the actions to apply:
+ *
+ * - Every action is shape-checked (kind, positive finite ratio for
+ *   split/bonus/rights, positive integer paise for dividend,
+ *   complete rights evidence, no fields belonging to another kind,
+ *   known instrument/account, valid dates, non-empty ids).
+ * - Supersession is preserved: records sharing an `eventId` are
+ *   versions of one event (the stored-evidence correction model);
+ *   only the latest version recorded at or before
+ *   `recordedAtCutoff` is applied. Two versions recorded at the
+ *   same instant with different economics are ambiguous and refused.
+ * - Semantic duplicates fail closed: two distinct events (different
+ *   or absent `eventId`) with the same instrument, kind, effective
+ *   calendar date (UTC) and economics are refused regardless of
+ *   `recordedAt`/`evidenceId`, so re-importing the same split,
+ *   bonus, dividend or rights evidence under a new event id cannot
+ *   restate or credit holdings twice.
+ */
+export function validateAndResolveCorporateActions(
+    corporateActions: readonly InvestmentCorporateAction[],
+    accountById: ReadonlyMap<string, InvestmentLedgerAccountRef>,
+    instrumentById: ReadonlyMap<string, InvestmentLedgerInstrumentRef>,
+    recordedAtCutoff: Date,
+): InvestmentCorporateAction[] {
+    for (const [index, action] of corporateActions.entries()) {
+        if (!instrumentById.has(action.instrumentId)) {
+            throw new RangeError(
+                `Corporate action ${String(index)} references unknown instrument "${action.instrumentId}".`,
+            );
+        }
+        if (!CORPORATE_ACTION_KINDS.has(action.kind)) {
+            throw new RangeError(
+                `Corporate action ${String(index)} kind must be 'split', 'bonus', 'dividend' or 'rights'.`,
+            );
+        }
+        const carriesRightsFields = action.accountId !== undefined
+            || action.exercisedQuantity !== undefined
+            || action.subscriptionPriceMinorUnits !== undefined
+            || action.renouncedQuantity !== undefined
+            || action.renouncedProceedsMinorUnits !== undefined;
+        if (action.kind === 'rights') {
+            if (typeof action.ratio !== 'number' || !Number.isFinite(action.ratio) || action.ratio <= 0
+                || typeof action.accountId !== 'string' || action.accountId.trim().length === 0
+                || !Number.isSafeInteger(action.exercisedQuantity) || (action.exercisedQuantity as number) < 0
+                || !Number.isSafeInteger(action.subscriptionPriceMinorUnits) || (action.subscriptionPriceMinorUnits as number) <= 0
+                || action.amountPerShareMinorUnits !== undefined
+                || (action.renouncedQuantity === undefined) !== (action.renouncedProceedsMinorUnits === undefined)
+                || (action.renouncedQuantity !== undefined
+                    && (!Number.isSafeInteger(action.renouncedQuantity) || action.renouncedQuantity < 0
+                        || !Number.isSafeInteger(action.renouncedProceedsMinorUnits)
+                        || (action.renouncedProceedsMinorUnits as number) < 0))) {
+                throw new RangeError(
+                    `Corporate action ${String(index)} of kind rights requires complete evidence: positive entitlement ratio, accountId, whole exercisedQuantity, positive integer subscriptionPriceMinorUnits, and evidenced renunciation fields together.`,
+                );
+            }
+            if (!accountById.has(action.accountId)) {
+                throw new RangeError(`Corporate action ${String(index)} references unknown account "${action.accountId}".`);
+            }
+        } else if (action.kind === 'dividend') {
+            if (action.ratio !== undefined) {
+                throw new RangeError(
+                    `Corporate action ${String(index)} of kind dividend must not carry ratio.`,
+                );
+            }
+            if (carriesRightsFields) {
+                throw new RangeError(
+                    `Corporate action ${String(index)} of kind dividend must not carry rights-only fields.`,
+                );
+            }
+            if (typeof action.amountPerShareMinorUnits !== 'number'
+                || !Number.isSafeInteger(action.amountPerShareMinorUnits)
+                || action.amountPerShareMinorUnits <= 0) {
+                throw new RangeError(
+                    `Corporate action ${String(index)} amountPerShareMinorUnits must be a positive integer number of paise.`,
+                );
+            }
+        } else {
+            if (typeof action.ratio !== 'number' || !Number.isFinite(action.ratio) || action.ratio <= 0) {
+                throw new RangeError(
+                    `Corporate action ${String(index)} ratio must be a positive finite number.`,
+                );
+            }
+            if (action.amountPerShareMinorUnits !== undefined) {
+                throw new RangeError(
+                    `Corporate action ${String(index)} of kind ${action.kind} must not carry amountPerShareMinorUnits.`,
+                );
+            }
+            if (carriesRightsFields) {
+                throw new RangeError(
+                    `Corporate action ${String(index)} of kind ${action.kind} must not carry rights-only fields.`,
+                );
+            }
+        }
+        if (!(action.date instanceof Date) || !Number.isFinite(action.date.getTime())
+            || !(action.recordedAt instanceof Date) || !Number.isFinite(action.recordedAt.getTime())) {
+            throw new RangeError(`Corporate action ${String(index)} dates must be valid.`);
+        }
+        if (action.eventId !== undefined
+            && (typeof action.eventId !== 'string' || action.eventId.trim().length === 0)) {
+            throw new RangeError(`Corporate action ${String(index)} eventId must be a non-empty string.`);
+        }
+        if (action.evidenceId !== undefined
+            && (typeof action.evidenceId !== 'string' || action.evidenceId.trim().length === 0)) {
+            throw new RangeError(`Corporate action ${String(index)} evidenceId must be a non-empty string.`);
+        }
+    }
+
+    const semanticKey = (action: InvestmentCorporateAction): string => JSON.stringify([
+        action.instrumentId,
+        action.kind,
+        action.date.toISOString().slice(0, 10),
+        action.ratio ?? null,
+        action.amountPerShareMinorUnits ?? null,
+        action.accountId ?? null,
+        action.exercisedQuantity ?? null,
+        action.subscriptionPriceMinorUnits ?? null,
+        action.renouncedQuantity ?? null,
+        action.renouncedProceedsMinorUnits ?? null,
+    ]);
+
+    // Supersession: one current version per eventId, kept at its
+    // own input position so same-instant ordering is deterministic.
+    const byEventId = new Map<string, Array<{ action: InvestmentCorporateAction; index: number }>>();
+    const resolvedWithIndex: Array<{ action: InvestmentCorporateAction; index: number }> = [];
+    for (const [index, action] of corporateActions.entries()) {
+        if (action.eventId === undefined) {
+            resolvedWithIndex.push({ action, index });
+        } else {
+            const versions = byEventId.get(action.eventId) ?? [];
+            versions.push({ action, index });
+            byEventId.set(action.eventId, versions);
+        }
+    }
+    for (const [eventId, versions] of byEventId) {
+        const visibleVersions = versions.filter(
+            (version) => version.action.recordedAt.getTime() <= recordedAtCutoff.getTime(),
+        );
+        const candidates = visibleVersions.length > 0 ? visibleVersions : versions;
+        const latestRecordedAt = Math.max(...candidates.map((v) => v.action.recordedAt.getTime()));
+        const latest = candidates.filter((v) => v.action.recordedAt.getTime() === latestRecordedAt);
+        if (new Set(latest.map((v) => semanticKey(v.action))).size > 1) {
+            throw new RangeError(
+                `Corporate action event "${eventId}" has ambiguous corrections recorded at the same instant with different economics; refused.`,
+            );
+        }
+        resolvedWithIndex.push(latest[0] as { action: InvestmentCorporateAction; index: number });
+    }
+    const resolved = resolvedWithIndex
+        .sort((a, b) => a.index - b.index)
+        .map((entry) => entry.action);
+
+    // Semantic duplicates across distinct events fail closed.
+    const seen = new Map<string, InvestmentCorporateAction>();
+    for (const action of resolved) {
+        const key = semanticKey(action);
+        if (seen.has(key)) {
+            throw new RangeError(
+                `Corporate action duplicates an earlier ${action.kind} action for instrument "${action.instrumentId}" on the same date; identical corporate-action arguments must not be applied twice, regardless of recorded-at or event id.`,
+            );
+        }
+        seen.set(key, action);
+    }
+    return resolved;
+}
+
+/**
  * Builds deterministic account/instrument positions from immutable ledger
  * events using FIFO cost basis. Prices are selected only from observations
  * dated on or before asOfDate. No market-data lookup, FX conversion, tax
@@ -318,95 +486,9 @@ export function analyzeInvestmentLedger({
     const instrumentById = new Map(instruments.map((item) => [item.id.toString(), item] as const));
     const positions = new Map<string, MutablePosition>();
 
-    const seenCorporateActions = new Set<string>();
-    for (const [index, action] of corporateActions.entries()) {
-        if (!instrumentById.has(action.instrumentId)) {
-            throw new RangeError(
-                `Corporate action ${String(index)} references unknown instrument "${action.instrumentId}".`,
-            );
-        }
-        if (!CORPORATE_ACTION_KINDS.has(action.kind)) {
-            throw new RangeError(
-                `Corporate action ${String(index)} kind must be 'split', 'bonus', 'dividend' or 'rights'.`,
-            );
-        }
-        if (action.kind === 'rights') {
-            if (typeof action.ratio !== 'number' || !Number.isFinite(action.ratio) || action.ratio <= 0
-                || typeof action.accountId !== 'string' || action.accountId.trim().length === 0
-                || !Number.isSafeInteger(action.exercisedQuantity) || (action.exercisedQuantity as number) < 0
-                || !Number.isSafeInteger(action.subscriptionPriceMinorUnits) || (action.subscriptionPriceMinorUnits as number) <= 0
-                || action.amountPerShareMinorUnits !== undefined
-                || (action.renouncedQuantity !== undefined
-                    && (!Number.isSafeInteger(action.renouncedQuantity) || action.renouncedQuantity < 0
-                        || !Number.isSafeInteger(action.renouncedProceedsMinorUnits)
-                        || (action.renouncedProceedsMinorUnits as number) < 0))) {
-                throw new RangeError(
-                    `Corporate action ${String(index)} of kind rights requires complete evidence: positive entitlement ratio, accountId, whole exercisedQuantity, positive integer subscriptionPriceMinorUnits, and evidenced renunciation fields together.`,
-                );
-            }
-            if (!accountById.has(action.accountId)) {
-                throw new RangeError(`Corporate action ${String(index)} references unknown account "${action.accountId}".`);
-            }
-        } else if (action.kind === 'dividend') {
-            if (action.ratio !== undefined) {
-                throw new RangeError(
-                    `Corporate action ${String(index)} of kind dividend must not carry ratio.`,
-                );
-            }
-            if (typeof action.amountPerShareMinorUnits !== 'number'
-                || !Number.isSafeInteger(action.amountPerShareMinorUnits)
-                || action.amountPerShareMinorUnits <= 0) {
-                throw new RangeError(
-                    `Corporate action ${String(index)} amountPerShareMinorUnits must be a positive integer number of paise.`,
-                );
-            }
-        } else {
-            if (typeof action.ratio !== 'number' || !Number.isFinite(action.ratio) || action.ratio <= 0) {
-                throw new RangeError(
-                    `Corporate action ${String(index)} ratio must be a positive finite number.`,
-                );
-            }
-            if (action.amountPerShareMinorUnits !== undefined) {
-                throw new RangeError(
-                    `Corporate action ${String(index)} of kind ${action.kind} must not carry amountPerShareMinorUnits.`,
-                );
-            }
-        }
-        if (!(action.date instanceof Date) || !Number.isFinite(action.date.getTime())
-            || !(action.recordedAt instanceof Date) || !Number.isFinite(action.recordedAt.getTime())) {
-            throw new RangeError(`Corporate action ${String(index)} dates must be valid.`);
-        }
-        if (action.eventId !== undefined
-            && (typeof action.eventId !== 'string' || action.eventId.trim().length === 0)) {
-            throw new RangeError(`Corporate action ${String(index)} eventId must be a non-empty string.`);
-        }
-        if (action.evidenceId !== undefined
-            && (typeof action.evidenceId !== 'string' || action.evidenceId.trim().length === 0)) {
-            throw new RangeError(`Corporate action ${String(index)} evidenceId must be a non-empty string.`);
-        }
-        // Identical arguments applied twice would double-count the
-        // action (a split restated twice, a dividend credited twice),
-        // so an exact duplicate is refused instead of applied.
-        const duplicateKey = JSON.stringify([
-            action.instrumentId,
-            action.kind,
-            action.date.getTime(),
-            action.recordedAt.getTime(),
-            action.ratio ?? null,
-            action.amountPerShareMinorUnits ?? null,
-            action.accountId ?? null,
-            action.exercisedQuantity ?? null,
-            action.subscriptionPriceMinorUnits ?? null,
-            action.renouncedQuantity ?? null,
-            action.renouncedProceedsMinorUnits ?? null,
-        ]);
-        if (seenCorporateActions.has(duplicateKey)) {
-            throw new RangeError(
-                `Corporate action ${String(index)} duplicates an earlier ${action.kind} action for instrument "${action.instrumentId}" on the same date; identical corporate-action arguments must not be applied twice.`,
-            );
-        }
-        seenCorporateActions.add(duplicateKey);
-    }
+    const effectiveCorporateActions = validateAndResolveCorporateActions(
+        corporateActions, accountById, instrumentById, recordedAtCutoff,
+    );
 
     for (const [index, unapplied] of unappliedCorporateActions.entries()) {
         // Runtime guard for untrusted (plain-JS) callers: the static
@@ -447,7 +529,7 @@ export function analyzeInvestmentLedger({
             index,
             transaction
         })),
-        ...corporateActions.map((action, index) => ({
+        ...effectiveCorporateActions.map((action, index) => ({
             kind: 'action' as const,
             date: action.date,
             recordedAt: action.recordedAt,

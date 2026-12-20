@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { applyLinkedAllocation, forecastRuleEntry, goalPlanInputs, recurringRulesFromEntries, removeLinkedAllocation, rupeesToPaiseExact } from './planning-workspace.js';
+import { isValidSavedGoal } from './goals-storage.js';
 
 describe('planning workspace adapter', () => {
     it('converts rupees to paise exactly and rejects sub-paise', () => {
@@ -64,5 +65,39 @@ describe('planning workspace adapter', () => {
         expect(() => applyLinkedAllocation(goals, 'nope',
             { sourceId: 's', label: 'S', allocatedPaise: 1 })).toThrow(/No saved goal/);
         expect(() => removeLinkedAllocation(goals, 'g1', 'savings')).toThrow(/no allocation/);
+    });
+
+    it('supplies recorded source balances (trimmed) for the double-count guard', () => {
+        const { inputs, sourceBalancesPaise, warnings } = goalPlanInputs([
+            { id: 'a', name: 'A', targetAmount: 100, currentAmount: 0, targetDate: '2027-12-31',
+                linkedAllocations: [{ sourceId: ' acct ', label: 'Acct', allocatedPaise: 10000, sourceBalancePaise: 10000 }] },
+            { id: 'b', name: 'B', targetAmount: 100, currentAmount: 0, targetDate: '2027-12-31',
+                linkedAllocations: [{ sourceId: 'acct', label: 'Acct', allocatedPaise: 10000, sourceBalancePaise: 10000 }] },
+            { id: 'c', name: 'C', targetAmount: 100, currentAmount: 50, targetDate: '2027-12-31' },
+        ]);
+        expect(inputs[0].allocations[0].sourceId).toBe('acct');
+        expect(sourceBalancesPaise).toEqual({ acct: 10000, 'goal-current:c': 5000 });
+        expect(warnings).toEqual([]);
+    });
+
+    it('conflicting recorded balances drop the source and warn, never guess', () => {
+        const { sourceBalancesPaise, warnings } = goalPlanInputs([
+            { id: 'a', name: 'A', targetAmount: 100, currentAmount: 0, targetDate: '2027-12-31',
+                linkedAllocations: [{ sourceId: 'acct', label: 'Acct', allocatedPaise: 1, sourceBalancePaise: 10000 }] },
+            { id: 'b', name: 'B', targetAmount: 100, currentAmount: 0, targetDate: '2027-12-31',
+                linkedAllocations: [{ sourceId: ' acct', label: 'Acct', allocatedPaise: 1, sourceBalancePaise: 20000 }] },
+        ]);
+        expect(sourceBalancesPaise).toEqual({});
+        expect(warnings.join(' ')).toMatch(/conflicting recorded balances/);
+    });
+
+    it('saved-goal validation accepts a source balance and refuses a bad one', () => {
+        const goal = { id: 'g', name: 'G', targetAmount: 100, currentAmount: 0,
+            targetDate: '2027-12-31', createdAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+            linkedAllocations: [{ sourceId: 'acct', label: 'Acct', allocatedPaise: 1, sourceBalancePaise: 100 }] };
+        expect(isValidSavedGoal(goal)).toBe(true);
+        expect(isValidSavedGoal({ ...goal, linkedAllocations: [
+            { ...goal.linkedAllocations[0], sourceBalancePaise: -1 }] })).toBe(false);
     });
 });

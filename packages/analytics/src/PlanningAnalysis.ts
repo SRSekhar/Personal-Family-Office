@@ -102,6 +102,23 @@ export function analyzeGoalPlans(input: {
     const seen = new Set<string>();
     const allocatedBySource = new Map<string, number>();
     const warnings: string[] = [];
+    // Source identity is whitespace-insensitive: ' acct' and 'acct' are
+    // the same source for the double-count guard (audit S3 finding 1).
+    const sourceBalances = new Map<string, number>();
+    if (input.sourceBalancesPaise !== undefined) {
+        for (const [rawSourceId, balance] of Object.entries(input.sourceBalancesPaise)) {
+            const sourceId = rawSourceId.trim();
+            requireId(sourceId, 'Source balance id');
+            requirePaise(balance, `Source balance ${sourceId}`, true);
+            const existing = sourceBalances.get(sourceId);
+            if (existing !== undefined && existing !== balance) {
+                throw new RangeError(
+                    `Conflicting balances supplied for source ${sourceId}; refusing to guess which is real.`
+                );
+            }
+            sourceBalances.set(sourceId, balance);
+        }
+    }
 
     const goals = input.goals.map((goal: GoalPlanInput) => {
         requireId(goal.id, 'Goal id');
@@ -116,19 +133,20 @@ export function analyzeGoalPlans(input: {
         if (!Array.isArray(goal.allocations)) {throw new TypeError('Goal allocations must be an array.');}
         const goalWarnings: string[] = [];
         let current = 0;
+        const allocations: GoalAllocation[] = [];
         for (const allocation of goal.allocations as readonly GoalAllocation[]) {
             requireId(allocation.sourceId, 'Allocation source id');
             requireId(allocation.label, 'Allocation label');
             requirePaise(allocation.allocatedPaise, 'Allocated amount', true);
+            const sourceId = allocation.sourceId.trim();
+            allocations.push({ ...allocation, sourceId, label: allocation.label.trim() });
             current += allocation.allocatedPaise;
             if (!Number.isSafeInteger(current)) {throw new RangeError('Goal current amount exceeds supported range.');}
-            allocatedBySource.set(
-                allocation.sourceId,
-                (allocatedBySource.get(allocation.sourceId) ?? 0) + allocation.allocatedPaise
-            );
-            if (input.sourceBalancesPaise === undefined
-                || !(allocation.sourceId in input.sourceBalancesPaise)) {
-                goalWarnings.push(`balance-not-verified:${allocation.sourceId}`);
+            const allocatedTotal = (allocatedBySource.get(sourceId) ?? 0) + allocation.allocatedPaise;
+            if (!Number.isSafeInteger(allocatedTotal)) {throw new RangeError('Allocated amount exceeds supported range.');}
+            allocatedBySource.set(sourceId, allocatedTotal);
+            if (!sourceBalances.has(sourceId)) {
+                goalWarnings.push(`balance-not-verified:${sourceId}`);
             }
         }
         const remaining = Math.max(0, goal.targetPaise - current);
@@ -156,22 +174,17 @@ export function analyzeGoalPlans(input: {
             requiredMonthlyPaise,
             plannedMonthlyPaise: planned,
             status,
-            allocations: goal.allocations,
+            allocations,
             warnings: [...new Set(goalWarnings)]
         };
     });
 
-    if (input.sourceBalancesPaise !== undefined) {
-        for (const [sourceId, allocated] of allocatedBySource) {
-            const balance = input.sourceBalancesPaise[sourceId];
-            if (balance !== undefined) {
-                requirePaise(balance, `Source balance ${sourceId}`, true);
-                if (allocated > balance) {
-                    throw new RangeError(
-                        `Allocations from ${sourceId} (${String(allocated)} paise) exceed its balance (${String(balance)} paise); refusing to double-count.`
-                    );
-                }
-            }
+    for (const [sourceId, allocated] of allocatedBySource) {
+        const balance = sourceBalances.get(sourceId);
+        if (balance !== undefined && allocated > balance) {
+            throw new RangeError(
+                `Allocations from ${sourceId} (${String(allocated)} paise) exceed its balance (${String(balance)} paise); refusing to double-count.`
+            );
         }
     }
     if (goals.length === 0) {warnings.push('no-goals-recorded');}

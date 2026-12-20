@@ -64,6 +64,18 @@ export function taxLotsProvider(report, asOf) {
     if (report.ruleSet?.status === 'assumption-requires-owner-confirmation') {
         warnings.push('Tax rule thresholds are assumptions requiring owner confirmation — not confirmed tax law.');
     }
+    if (Array.isArray(report.summaryByCurrency) && report.summaryByCurrency.length > 1) {
+        return unavailable(
+            'Realised gain spans multiple currencies ('
+            + report.summaryByCurrency.map((entry) => entry.currency).join(', ')
+            + ') and is reported per currency in the tax-lots workspace; no FX conversion is assumed.',
+            warnings,
+        );
+    }
+    if (report.summary.realizedShortTermPaise === null
+        || report.summary.realizedLongTermPaise === null) {
+        return unavailable('Realised gain is unavailable as a single-currency figure.', warnings);
+    }
     const realised = (report.summary.realizedShortTermPaise ?? 0)
         + (report.summary.realizedLongTermPaise ?? 0);
     if (!Number.isInteger(realised)) return unavailable('Realised gain is not a whole-paise figure.', warnings);

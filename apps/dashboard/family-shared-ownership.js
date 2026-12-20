@@ -282,8 +282,22 @@ export function consolidateFamilyNetWorth({ memberIds, manualHoldings = [], reco
     const parsed = parseConsolidatedFamilyWealthRecords(records);
     const manualIds = new Set();
     for (const holding of manualHoldings) {
-        const acc = requireMember(holding.memberId, `Manual holding '${holding.id}'`);
-        manualIds.add(holding.id);
+        const manualId = typeof holding.id === 'string' ? holding.id.trim() : '';
+        if (manualId === '') throw new RangeError('Manual holding requires a non-empty id.');
+        if (manualIds.has(manualId)) {
+            throw new RangeError(
+                `Duplicate manual holding id '${manualId}'; refusing to double-count it.`);
+        }
+        if (!Number.isSafeInteger(holding.valueMinorUnits) || holding.valueMinorUnits < 0) {
+            throw new RangeError(
+                `Manual holding '${manualId}' value must be a non-negative integer in minor units.`);
+        }
+        if (!['verified', 'manual-estimate'].includes(holding.valuationBasis)) {
+            throw new RangeError(
+                `Manual holding '${manualId}' valuationBasis must be 'verified' or 'manual-estimate'.`);
+        }
+        const acc = requireMember(holding.memberId, `Manual holding '${manualId}'`);
+        manualIds.add(manualId);
         if (holding.valuationBasis === 'verified') acc.manualVerified += holding.valueMinorUnits;
         else acc.manualEstimated += holding.valueMinorUnits;
         const bucket = holding.ownershipBasis === 'actual' ? 'actual'

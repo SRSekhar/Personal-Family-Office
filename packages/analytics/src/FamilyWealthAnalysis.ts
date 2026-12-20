@@ -488,10 +488,27 @@ function validateHolding(raw: unknown, index: number): ValidatedHolding {
         );
     }
     if (valueMinorUnits !== null) {
-        requireSafeInteger(valueMinorUnits, `${label} valueMinorUnits`);
+        // A holding value is never negative (audit S4 finding 3); cash,
+        // manual holdings and liabilities already refuse negatives.
+        requireNonNegativeSafeInteger(valueMinorUnits, `${label} valueMinorUnits`);
     }
     if (unrealizedPnlMinorUnits !== null) {
         requireSafeInteger(unrealizedPnlMinorUnits, `${label} unrealizedPnlMinorUnits`);
+    }
+    const costBasisMinorUnits = requireNonNegativeSafeInteger(
+        raw['costBasisMinorUnits'],
+        `${label} costBasisMinorUnits`,
+    );
+    if (valueMinorUnits !== null && unrealizedPnlMinorUnits !== null) {
+        const unrealizedPnl = unrealizedPnlMinorUnits as number;
+        const expectedUnrealized = (valueMinorUnits as number) - costBasisMinorUnits;
+        if (unrealizedPnl !== expectedUnrealized) {
+            throw new RangeError(
+                `${label} unrealised P&L (${String(unrealizedPnl)}) does not equal `
+                + `value minus cost basis (${String(expectedUnrealized)}); `
+                + 'refusing an unreconciled holding.',
+            );
+        }
     }
     const instrumentName = requireOptionalNonEmptyString(
         raw['instrumentName'],
@@ -510,10 +527,7 @@ function validateHolding(raw: unknown, index: number): ValidatedHolding {
         ...(assetClass !== undefined ? { assetClass } : {}),
         ...(sector !== undefined ? { sector } : {}),
         quantity: requirePositiveFiniteNumber(raw['quantity'], `${label} quantity`),
-        costBasisMinorUnits: requireNonNegativeSafeInteger(
-            raw['costBasisMinorUnits'],
-            `${label} costBasisMinorUnits`,
-        ),
+        costBasisMinorUnits,
         valueMinorUnits: valueMinorUnits as number | null,
         unrealizedPnlMinorUnits: unrealizedPnlMinorUnits as number | null,
         realizedPnlMinorUnits: requireSafeInteger(
@@ -709,6 +723,7 @@ export function analyzeFamilyWealth(input: FamilyWealthAnalysisInput): FamilyWea
         }
     }
 
+    const seenManualHoldingIds = new Set<string>();
     const manualHoldings: Array<{
         readonly memberId: string;
         readonly accountId: string | undefined;
@@ -723,6 +738,18 @@ export function analyzeFamilyWealth(input: FamilyWealthAnalysisInput): FamilyWea
             throw new RangeError(`${label} must be an object.`);
         }
         const typed = raw as ManualAssetHolding;
+        const manualId = typeof (typed.id as unknown) === 'string'
+            ? (typed.id as unknown as string).trim()
+            : typeof typed.id.toString === 'function' ? typed.id.toString().trim() : '';
+        if (manualId === '') {
+            throw new RangeError(`${label} requires a non-empty id.`);
+        }
+        if (seenManualHoldingIds.has(manualId)) {
+            throw new RangeError(
+                `Duplicate manual holding id '${manualId}'; refusing to double-count it.`,
+            );
+        }
+        seenManualHoldingIds.add(manualId);
         if (typeof typed.memberId !== 'string' || !memberById.has(typed.memberId)) {
             throw new RangeError(`${label} references unknown member '${typed.memberId}'.`);
         }

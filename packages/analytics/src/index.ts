@@ -152,6 +152,7 @@ export type {
 } from './PortfolioPositionMapper.js';
 export { analyzeTaxLots, ASSUMPTION_DEFAULT_TAX_RULE_SET } from './TaxLotAnalysis.js';
 export type {
+    TaxCurrencyGainsSummary,
     TaxDisposal,
     TaxGainsSummary,
     TaxHoldingClassification,

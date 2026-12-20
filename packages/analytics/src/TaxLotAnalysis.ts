@@ -1,6 +1,7 @@
 import type { Currency, InvestmentTransaction } from '@pfo/models';
 import { InvestmentTransactionType } from '@pfo/models';
 
+import { validateAndResolveCorporateActions } from './InvestmentLedgerAnalysis.js';
 import type {
     InvestmentCorporateAction,
     InvestmentLedgerAccountRef,
@@ -172,6 +173,7 @@ export interface TaxDisposal {
     readonly instrumentId: string;
     readonly instrumentName: string;
     readonly assetClass: string | null;
+    readonly currency: Currency;
     readonly acquisitionDate: string;
     readonly disposalDate: string;
     readonly holdingDays: number;
@@ -187,6 +189,7 @@ export interface TaxUnrealizedLot {
     readonly accountId: string;
     readonly instrumentId: string;
     readonly instrumentName: string;
+    readonly currency: Currency;
     readonly acquisitionDate: string;
     readonly holdingDays: number;
     /** Classification if disposed on the as-of date. */
@@ -199,7 +202,13 @@ export interface TaxUnrealizedLot {
     readonly valuationAsOf: string | null;
 }
 
-export interface TaxGainsSummary {
+/**
+ * Gains totals for ONE currency, in that currency's minor units
+ * (the `*Paise` names are the historical INR naming; no FX
+ * conversion is ever performed to merge currencies).
+ */
+export interface TaxCurrencyGainsSummary {
+    readonly currency: Currency;
     readonly realizedShortTermPaise: number;
     readonly realizedLongTermPaise: number;
     readonly unrealizedShortTermPaise: number;
@@ -207,6 +216,25 @@ export interface TaxGainsSummary {
     /** Open lots with no valuation: excluded from unrealized totals. */
     readonly unvaluedLotCount: number;
     readonly dividendIncomePaise: number;
+}
+
+/**
+ * Headline summary. When every contributing figure is in a single
+ * currency, `currency` names it and the totals are that currency's.
+ * When figures span multiple currencies the totals are `null`
+ * (fail closed — different currencies are never added together and
+ * labelled paise); use `summaryByCurrency` on the report instead.
+ * With no contributing figures, `currency` is null and totals are 0.
+ */
+export interface TaxGainsSummary {
+    readonly currency: Currency | null;
+    readonly realizedShortTermPaise: number | null;
+    readonly realizedLongTermPaise: number | null;
+    readonly unrealizedShortTermPaise: number | null;
+    readonly unrealizedLongTermPaise: number | null;
+    /** Open lots with no valuation: excluded from unrealized totals. */
+    readonly unvaluedLotCount: number;
+    readonly dividendIncomePaise: number | null;
 }
 
 export interface TaxLotReport {
@@ -222,6 +250,8 @@ export interface TaxLotReport {
     readonly disposals: readonly TaxDisposal[];
     readonly unrealized: readonly TaxUnrealizedLot[];
     readonly summary: TaxGainsSummary;
+    /** Per-currency totals, sorted by currency; never FX-merged. */
+    readonly summaryByCurrency: readonly TaxCurrencyGainsSummary[];
     readonly assumptions: readonly string[];
     readonly warnings: readonly string[];
 }
@@ -303,6 +333,9 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
     if (!(asOfDate instanceof Date) || !Number.isFinite(asOfDate.getTime())) {
         throw new RangeError('Tax lot analysis requires a valid as-of date.');
     }
+    if (!(recordedAtCutoff instanceof Date) || !Number.isFinite(recordedAtCutoff.getTime())) {
+        throw new RangeError('Tax lot analysis requires a valid recorded-at cutoff.');
+    }
     validateRuleSet(taxRules);
 
     const accountById = new Map(accounts.map((a) => [a.id.toString(), a] as const));
@@ -310,50 +343,27 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
     if (accountById.size !== accounts.length || instrumentById.size !== instruments.length) {
         throw new RangeError('Tax lot analysis requires unique account and instrument ids.');
     }
-
-    // Same fail-closed corporate-action guards as the canonical
-    // ledger engine, checked before any lot is mutated: an unknown
-    // kind must never fall into the bonus branch, and an exact
-    // duplicate (e.g. the same split supplied twice) must be
-    // refused instead of restating lots twice.
-    const corporateActionKinds: ReadonlySet<string> = new Set(['split', 'bonus', 'dividend', 'rights']);
-    const seenCorporateActions = new Set<string>();
-    for (const [index, action] of corporateActions.entries()) {
-        if (!corporateActionKinds.has(action.kind)) {
-            throw new RangeError(
-                `Corporate action ${String(index)} kind must be 'split', 'bonus', 'dividend' or 'rights'.`,
-            );
-        }
-        if (!(action.date instanceof Date) || !Number.isFinite(action.date.getTime())
-            || !(action.recordedAt instanceof Date) || !Number.isFinite(action.recordedAt.getTime())) {
-            throw new RangeError(`Corporate action ${String(index)} dates must be valid.`);
-        }
-        const duplicateKey = JSON.stringify([
-            action.instrumentId,
-            action.kind,
-            action.date.getTime(),
-            action.recordedAt.getTime(),
-            action.ratio ?? null,
-            action.amountPerShareMinorUnits ?? null,
-            action.accountId ?? null,
-            action.exercisedQuantity ?? null,
-            action.subscriptionPriceMinorUnits ?? null,
-            action.renouncedQuantity ?? null,
-            action.renouncedProceedsMinorUnits ?? null,
-        ]);
-        if (seenCorporateActions.has(duplicateKey)) {
-            throw new RangeError(
-                `Corporate action ${String(index)} duplicates an earlier ${action.kind} action for instrument "${action.instrumentId}" on the same date; identical corporate-action arguments must not be applied twice.`,
-            );
-        }
-        seenCorporateActions.add(duplicateKey);
+    if (new Set(transactions.map((t) => t.id.toString())).size !== transactions.length) {
+        throw new RangeError('Investment ledger contains duplicate transaction IDs.');
     }
+
+    // The canonical engine's fail-closed corporate-action guards,
+    // shared verbatim (kind, ratio, dividend paise, complete rights
+    // evidence, known instrument/account, semantic-duplicate refusal
+    // with eventId supersession preserved) so the two engines cannot
+    // disagree on admissible actions.
+    const effectiveCorporateActions = validateAndResolveCorporateActions(
+        corporateActions, accountById, instrumentById, recordedAtCutoff,
+    );
 
     const lotsByPosition = new Map<string, MutableLot[]>();
     const allLots: MutableLot[] = [];
     const disposals: TaxDisposal[] = [];
     const warnings: string[] = [];
-    let dividendIncomePaise = 0;
+    const dividendIncomeByCurrency = new Map<Currency, number>();
+    const addDividendIncome = (currency: Currency, paise: number): void => {
+        dividendIncomeByCurrency.set(currency, (dividendIncomeByCurrency.get(currency) ?? 0) + paise);
+    };
     let lotSequence = 0;
 
     const positionLots = (accountId: string, instrumentId: string): MutableLot[] => {
@@ -377,7 +387,7 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
             kind: 'transaction' as const, date: transaction.date,
             recordedAt: transaction.recordedAt, order: 0, index, transaction,
         })),
-        ...corporateActions.map((action, index) => ({
+        ...effectiveCorporateActions.map((action, index) => ({
             kind: 'action' as const, date: action.date,
             recordedAt: action.recordedAt, order: 1, index, action,
         })),
@@ -459,7 +469,7 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                             `Dividend corporate action ${sourceId} credit is not a whole number of paise; refused.`,
                         );
                     }
-                    dividendIncomePaise += Math.round(credit);
+                    addDividendIncome(instrument.currency, Math.round(credit));
                 } else if (action.kind === 'split') {
                     const ratio = action.ratio as number;
                     // Two-phase: validate every lot before mutating any.
@@ -631,6 +641,7 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                         instrumentId: transaction.instrumentId,
                         instrumentName: instrument.name,
                         assetClass: instrument.assetClass ?? null,
+                        currency: instrument.currency,
                         acquisitionDate: lot.acquisitionDate.toISOString(),
                         disposalDate: transaction.date.toISOString(),
                         holdingDays: days,
@@ -656,8 +667,12 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
             case InvestmentTransactionType.Transfer: {
                 let remaining = transaction.quantity as number;
                 const destinationId = transaction.destinationAccountId as string;
-                if (!accountById.has(destinationId)) {
+                const destinationAccount = accountById.get(destinationId);
+                if (destinationAccount === undefined) {
                     throw new RangeError(`Investment transfer references unknown destination account "${destinationId}".`);
+                }
+                if (destinationAccount.currency !== transaction.currency) {
+                    throw new RangeError('Investment transfer source and destination accounts must share a currency; FX conversion is not performed.');
                 }
                 if (openQuantity(lots) + QUANTITY_TOLERANCE < remaining) {
                     throw new RangeError(`Transfer ${txId} exceeds open quantity; refused.`);
@@ -722,7 +737,7 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                 break;
             }
             case InvestmentTransactionType.Dividend:
-                dividendIncomePaise += wholePaise(transaction.cashAmount.amount, `Dividend ${txId} amount`);
+                addDividendIncome(instrument.currency, wholePaise(transaction.cashAmount.amount, `Dividend ${txId} amount`));
                 break;
             case InvestmentTransactionType.Interest:
             case InvestmentTransactionType.Fee:
@@ -744,6 +759,23 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
     // Latest usable valuation per instrument.
     const valuationByInstrument = new Map<string, InvestmentValuationObservation>();
     for (const valuation of valuations) {
+        const valuedInstrument = instrumentById.get(valuation.instrumentId);
+        if (valuedInstrument === undefined) {
+            throw new RangeError(`Valuation references unknown instrument "${valuation.instrumentId}".`);
+        }
+        const price: unknown = valuation.price;
+        if (price === null || typeof price !== 'object'
+            || !Number.isFinite((price as { amount?: unknown }).amount)
+            || (price as { amount: number }).amount < 0) {
+            throw new RangeError('Investment valuation price must be a non-negative finite Money value.');
+        }
+        if (valuation.price.currency !== valuedInstrument.currency) {
+            throw new RangeError('Investment valuation currency must match the instrument currency.');
+        }
+        if (!(valuation.asOf instanceof Date) || !Number.isFinite(valuation.asOf.getTime())
+            || !(valuation.recordedAt instanceof Date) || !Number.isFinite(valuation.recordedAt.getTime())) {
+            throw new RangeError('Investment valuation dates must be valid.');
+        }
         if (!visible(valuation.asOf, valuation.recordedAt)) {continue;}
         const existing = valuationByInstrument.get(valuation.instrumentId);
         if (existing === undefined
@@ -762,7 +794,8 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
         if (valuation === undefined) {
             return {
                 lotId: lot.lotId, accountId: lot.accountId, instrumentId: lot.instrumentId,
-                instrumentName: lot.instrumentName, acquisitionDate: lot.acquisitionDate.toISOString(),
+                instrumentName: lot.instrumentName, currency: lot.currency,
+                acquisitionDate: lot.acquisitionDate.toISOString(),
                 holdingDays: days, classification: classify(taxRules, lot.assetClass, days),
                 quantity: lot.remainingQuantity, costBasisPaise,
                 marketValuePaise: null, unrealizedGainPaise: null, valuationAsOf: null,
@@ -775,7 +808,8 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
         }
         return {
             lotId: lot.lotId, accountId: lot.accountId, instrumentId: lot.instrumentId,
-            instrumentName: lot.instrumentName, acquisitionDate: lot.acquisitionDate.toISOString(),
+            instrumentName: lot.instrumentName, currency: lot.currency,
+            acquisitionDate: lot.acquisitionDate.toISOString(),
             holdingDays: days, classification: classify(taxRules, lot.assetClass, days),
             quantity: lot.remainingQuantity, costBasisPaise,
             marketValuePaise: Math.round(marketValue),
@@ -797,6 +831,41 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
     }
 
     const sum = (values: readonly number[]): number => values.reduce((a, b) => a + b, 0);
+    const summaryCurrencies = new Set<Currency>([
+        ...disposals.map((d) => d.currency),
+        ...unrealized.map((u) => u.currency),
+        ...dividendIncomeByCurrency.keys(),
+    ]);
+    const summaryByCurrency: TaxCurrencyGainsSummary[] = [...summaryCurrencies]
+        .sort((a, b) => a.localeCompare(b))
+        .map((currency) => ({
+            currency,
+            realizedShortTermPaise: sum(disposals.filter((d) => d.currency === currency && d.classification === 'short-term').map((d) => d.gainPaise)),
+            realizedLongTermPaise: sum(disposals.filter((d) => d.currency === currency && d.classification === 'long-term').map((d) => d.gainPaise)),
+            unrealizedShortTermPaise: sum(unrealized.filter((u) => u.currency === currency && u.classification === 'short-term').map((u) => u.unrealizedGainPaise ?? 0)),
+            unrealizedLongTermPaise: sum(unrealized.filter((u) => u.currency === currency && u.classification === 'long-term').map((u) => u.unrealizedGainPaise ?? 0)),
+            unvaluedLotCount: unvalued.filter((u) => u.currency === currency).length,
+            dividendIncomePaise: dividendIncomeByCurrency.get(currency) ?? 0,
+        }));
+    if (summaryByCurrency.length > 1) {
+        warnings.push(
+            `Tax figures span ${summaryByCurrency.map((entry) => entry.currency).join(', ')}; totals are reported per currency in summaryByCurrency and are never added together or converted (no FX rate is assumed).`,
+        );
+    }
+    const onlySummary = summaryByCurrency.length === 1 ? summaryByCurrency[0] : undefined;
+    const summary: TaxGainsSummary = summaryByCurrency.length === 0
+        ? {
+            currency: null, realizedShortTermPaise: 0, realizedLongTermPaise: 0,
+            unrealizedShortTermPaise: 0, unrealizedLongTermPaise: 0,
+            unvaluedLotCount: 0, dividendIncomePaise: 0,
+        }
+        : onlySummary !== undefined
+            ? { ...onlySummary }
+            : {
+                currency: null, realizedShortTermPaise: null, realizedLongTermPaise: null,
+                unrealizedShortTermPaise: null, unrealizedLongTermPaise: null,
+                unvaluedLotCount: unvalued.length, dividendIncomePaise: null,
+            };
     return {
         asOfDate: asOfDate.toISOString(),
         ruleSet: {
@@ -815,14 +884,8 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
         })),
         disposals,
         unrealized,
-        summary: {
-            realizedShortTermPaise: sum(disposals.filter((d) => d.classification === 'short-term').map((d) => d.gainPaise)),
-            realizedLongTermPaise: sum(disposals.filter((d) => d.classification === 'long-term').map((d) => d.gainPaise)),
-            unrealizedShortTermPaise: sum(unrealized.filter((u) => u.classification === 'short-term').map((u) => u.unrealizedGainPaise ?? 0)),
-            unrealizedLongTermPaise: sum(unrealized.filter((u) => u.classification === 'long-term').map((u) => u.unrealizedGainPaise ?? 0)),
-            unvaluedLotCount: unvalued.length,
-            dividendIncomePaise,
-        },
+        summary,
+        summaryByCurrency,
         assumptions: [
             `FIFO lot relief, matching the canonical ledger projection.`,
             `Fees and taxes are not capitalised into lot cost basis (canonical treatment).`,

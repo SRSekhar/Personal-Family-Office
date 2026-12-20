@@ -130,3 +130,31 @@ describe('forecastCashFlow', () => {
         })).toThrow(/ends before it starts/);
     });
 });
+
+describe('analyzeGoalPlans double-count guard identity (audit S3-1)', () => {
+    const goal = (id: string, sourceId: string): { id: string; name: string; targetPaise: number; deadlineMonth: string; allocations: Array<{ sourceId: string; label: string; allocatedPaise: number }> } => ({
+        id, name: id, targetPaise: 10000, deadlineMonth: '2027-12',
+        allocations: [{ sourceId, label: 'Acct', allocatedPaise: 10000 }],
+    });
+    it('trims sourceIds so padded duplicates cannot bypass the guard', () => {
+        expect(() => analyzeGoalPlans({
+            asOfMonth: '2027-01',
+            goals: [goal('a', 'acct'), goal('b', ' acct ')],
+            sourceBalancesPaise: { ' acct': 10000 },
+        })).toThrow(/refusing to double-count/);
+    });
+    it('refuses conflicting balances for one trimmed source', () => {
+        expect(() => analyzeGoalPlans({
+            asOfMonth: '2027-01', goals: [goal('a', 'acct')],
+            sourceBalancesPaise: { acct: 10000, ' acct ': 20000 },
+        })).toThrow(/Conflicting balances/);
+    });
+    it('returns trimmed allocations and no warning when balance supplied', () => {
+        const result = analyzeGoalPlans({
+            asOfMonth: '2027-01', goals: [goal('a', ' acct ')],
+            sourceBalancesPaise: { acct: 10000 },
+        });
+        expect(result.goals[0]?.allocations[0]?.sourceId).toBe('acct');
+        expect(result.goals[0]?.warnings).toEqual([]);
+    });
+});

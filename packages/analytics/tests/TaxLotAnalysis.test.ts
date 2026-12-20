@@ -143,7 +143,7 @@ describe('analyzeTaxLots (Mission 10 B)', () => {
         expect(bonus?.remainingQuantity).toBe(10);
         expect(report.summary.dividendIncomePaise).toBe(10000); // 20 shares x 500 paise
         expect(report.warnings.join(' ')).toContain('rights-1');
-        expect(report.summary.unrealizedShortTermPaise + report.summary.unrealizedLongTermPaise)
+        expect((report.summary.unrealizedShortTermPaise ?? 0) + (report.summary.unrealizedLongTermPaise ?? 0))
             .toBe(20 * 6000 - 100000);
     });
 
@@ -244,7 +244,7 @@ describe('analyzeTaxLots (Mission 10 B)', () => {
             asOfDate: new Date('2026-12-19T00:00:00.000Z'),
             corporateActions: actions,
         });
-        const realized = report.summary.realizedShortTermPaise + report.summary.realizedLongTermPaise;
+        const realized = (report.summary.realizedShortTermPaise ?? 0) + (report.summary.realizedLongTermPaise ?? 0);
         expect(realized).toBe(Math.round((positions[0]?.realizedGain.amount ?? 0) * 100));
         const openBasis = report.lots.reduce((sum, lot) => sum + lot.remainingCostBasisPaise, 0);
         expect(openBasis).toBe(Math.round((positions[0]?.costBasis.amount ?? 0) * 100));
@@ -272,5 +272,117 @@ describe('rights tax lots (owner ruling 3A)', () => {
         expect(lot?.acquisitionDate).toContain('2026-03-01');
         expect(lot?.history[0]?.type).toBe('rights-created');
         expect(report.warnings.join(' ')).toContain('renounced 1 entitlement');
+    });
+});
+
+describe('audit slice A regressions', () => {
+    const buy = (ids: Ids): InvestmentTransaction => tx(ids, InvestmentTransactionType.Purchase, '2025-01-01', -1000, 10, 100);
+    const action = (ids: Ids, extra: object): Record<string, unknown> => ({
+        instrumentId: ids.instrumentId,
+        date: new Date('2025-06-01'), recordedAt: new Date('2025-06-01'),
+        ...extra,
+    });
+
+    it('fails closed on invalid corporate-action economics (canonical guards)', () => {
+        const ids = setup();
+        const invalid: object[] = [
+            { kind: 'split', ratio: -2 }, { kind: 'split', ratio: Number.NaN },
+            { kind: 'split', ratio: 0 }, { kind: 'bonus', ratio: -0.5 },
+            { kind: 'dividend', amountPerShareMinorUnits: -500 },
+            { kind: 'dividend', amountPerShareMinorUnits: 2.5 },
+            { kind: 'dividend', ratio: 2, amountPerShareMinorUnits: 500 },
+            { kind: 'split', ratio: 2, amountPerShareMinorUnits: 500 },
+            { kind: 'rights', ratio: Number.NaN, accountId: ids.accountId, exercisedQuantity: 999, subscriptionPriceMinorUnits: 8000 },
+            { kind: 'rights', ratio: 0.5, accountId: ids.accountId, exercisedQuantity: 10, subscriptionPriceMinorUnits: 8000, renouncedQuantity: -5, renouncedProceedsMinorUnits: 0 },
+            { kind: 'rights', ratio: 0.5, accountId: 'no-such-account', exercisedQuantity: 1, subscriptionPriceMinorUnits: 8000 },
+            { kind: 'rights', ratio: 0.5, accountId: ids.accountId, exercisedQuantity: 1, subscriptionPriceMinorUnits: 8000, renouncedProceedsMinorUnits: 100 },
+        ];
+        for (const extra of invalid) {
+            expect(() => base(ids, [buy(ids)], { corporateActions: [action(ids, extra)] }))
+                .toThrow(RangeError);
+        }
+    });
+
+    it('semantic duplicate corporate action refused despite different eventId/recordedAt', () => {
+        const ids = setup();
+        const split = action(ids, { kind: 'split', ratio: 2, eventId: 'split-a' });
+        expect(() => base(ids, [buy(ids)], {
+            corporateActions: [
+                split,
+                { ...split, eventId: 'split-b', evidenceId: 'ev-b', recordedAt: new Date('2025-06-02') },
+            ],
+        })).toThrow(/duplicates an earlier split/);
+    });
+
+    it('same-eventId correction supersedes instead of double-applying', () => {
+        const ids = setup();
+        const report = base(ids, [buy(ids)], {
+            corporateActions: [
+                action(ids, { kind: 'split', ratio: 2, eventId: 'split-a' }),
+                action(ids, {
+                    kind: 'split', ratio: 4, eventId: 'split-a',
+                    recordedAt: new Date('2025-06-02'),
+                }),
+            ],
+        });
+        // Only the corrected 4:1 version applies: 10 -> 40, not 80.
+        expect(report.lots[0]?.remainingQuantity).toBe(40);
+    });
+
+    it('fails closed: duplicate transaction id, transfer and valuation currency', () => {
+        const ids = setup();
+        const purchase = buy(ids);
+        expect(() => base(ids, [purchase, purchase])).toThrow(/duplicate transaction IDs/);
+        const usdAccountId = Identifier.create();
+        expect(() => base(ids, [
+            buy(ids),
+            tx(ids, InvestmentTransactionType.Transfer, '2025-06-01', 0, 4, undefined,
+                { destinationAccountId: usdAccountId.toString() }),
+        ], {
+            accounts: [ids.account, { id: usdAccountId, currency: Currency.USD }],
+        })).toThrow(/must share a currency/);
+        expect(() => base(ids, [buy(ids)], {
+            valuations: [{
+                instrumentId: ids.instrumentId, price: new Money(60, Currency.USD),
+                asOf: new Date('2026-12-01'), recordedAt: new Date('2026-12-01'),
+                sourceType: 'manual', sourceName: 'fixture',
+            }],
+        })).toThrow(/valuation currency must match/);
+    });
+
+    it('multi-currency summary is per-currency, never added together', () => {
+        const ids = setup();
+        const usdAccountId = Identifier.create();
+        const usdInstrumentId = Identifier.create();
+        const usdTx = (type: InvestmentTransactionType, date: string, cash: number, qty: number, price: number): InvestmentTransaction =>
+            new InvestmentTransaction({
+                id: Identifier.create(), accountId: usdAccountId.toString(),
+                instrumentId: usdInstrumentId.toString(), type,
+                date: new Date(date), recordedAt: new Date(date),
+                cashAmount: new Money(cash, Currency.USD),
+                quantity: qty, unitPrice: new Money(price, Currency.USD),
+            });
+        const report = analyzeTaxLots({
+            accounts: [ids.account, { id: usdAccountId, currency: Currency.USD }],
+            instruments: [
+                { id: ids.instrument.id, name: 'INR Equity', currency: Currency.INR, assetClass: 'Equity' },
+                { id: usdInstrumentId, name: 'USD Equity', currency: Currency.USD, assetClass: 'Equity' },
+            ],
+            transactions: [
+                buy(ids),
+                tx(ids, InvestmentTransactionType.Sale, '2025-06-01', 1500, 10, 150),
+                usdTx(InvestmentTransactionType.Purchase, '2025-01-01', -1000, 10, 100),
+                usdTx(InvestmentTransactionType.Sale, '2025-06-01', 1500, 10, 150),
+            ],
+            valuations: [],
+            asOfDate: new Date('2026-12-19T00:00:00.000Z'),
+        });
+        expect(report.summary.currency).toBeNull();
+        expect(report.summary.realizedShortTermPaise).toBeNull();
+        expect(report.summaryByCurrency).toEqual([
+            expect.objectContaining({ currency: Currency.INR, realizedShortTermPaise: 50000 }),
+            expect.objectContaining({ currency: Currency.USD, realizedShortTermPaise: 50000 }),
+        ]);
+        expect(report.warnings.join(' ')).toContain('never added together');
     });
 });

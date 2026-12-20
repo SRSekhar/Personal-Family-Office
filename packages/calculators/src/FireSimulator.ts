@@ -7,6 +7,22 @@
  * expected return, inflation, withdrawal rate or volatility anywhere
  * in this module. Results are simulations under stated assumptions,
  * not forecasts, recommendations or guarantees.
+ *
+ * Balance basis: the simulated balance starts at investable assets
+ * MINUS liabilities (liabilities are treated as repaid from investable
+ * assets at the start, so they affect the FI date, depletion, the
+ * required-contribution solver and Monte Carlo). Illiquid assets are
+ * excluded from the simulated balance (they enter only via an explicit
+ * property-sale event) but are included in net worth. Modelling a
+ * loan-EMI event for a liability already deducted this way would
+ * double-count it; results carry a warning saying so whenever
+ * liabilities are non-zero.
+ *
+ * Horizon cap: at most MAX_MONTHS (1200) months are simulated. When
+ * the life-expectancy horizon exceeds the cap the result is flagged
+ * `truncated` with warnings, and the ending-balance fields are the
+ * balance at the simulation end — never silently relabelled as a
+ * balance at life expectancy or at the target age.
  */
 
 export type FireEventKind =
@@ -62,24 +78,55 @@ export interface FireSimulationYearRow {
 export interface FireSimulationResult {
     readonly netWorthPaise: number;
     readonly investableAssetsPaise: number;
+    /** Liabilities deducted from investable assets to form the opening balance. */
+    readonly liabilitiesPaise: number;
+    /**
+     * Opening simulated balance: investable assets minus liabilities.
+     * Illiquid assets are excluded. May be negative when liabilities
+     * exceed investable assets.
+     */
+    readonly openingBalancePaise: number;
     readonly targetCorpusTodayPaise: number;
     /** Months until balance first reaches the (inflating) target corpus, or null. */
     readonly monthsToFinancialIndependence: number | null;
     readonly financialIndependenceDate: string | null;
     readonly financialIndependenceAgeYears: number | null;
     readonly reachedByTargetAge: boolean;
+    /**
+     * Balance at the target age. When the run ended before the target
+     * age (depletion, or the 1200-month cap) this is the ending balance
+     * at `simulationEndAgeYears` instead, and `warnings` says so.
+     */
     readonly balanceAtTargetAgePaise: number;
     readonly targetCorpusAtTargetAgePaise: number;
     /**
      * Age at which the balance is exhausted (negative) in the withdrawal
-     * phase, or null if it never goes negative through life expectancy.
+     * phase, or null if it never goes negative through the simulation
+     * end (life expectancy, or the 1200-month cap when `truncated`).
      * Withdrawal starts at FI or at the target age, whichever is first,
      * so a never-FI plan still gets a depletion age.
      */
     readonly depletionAgeYears: number | null;
+    /**
+     * Ending balance. This is the balance at life expectancy only when
+     * the full horizon was simulated without depletion; after depletion
+     * or truncation it is the balance at `simulationEndAgeYears`, and
+     * `warnings` says so.
+     */
     readonly balanceAtLifeExpectancyPaise: number;
+    /** Total contributions, including chit redirects received after FI. */
     readonly totalContributionsPaise: number;
     readonly totalWithdrawalsPaise: number;
+    /** Months from current age to life expectancy. */
+    readonly horizonMonths: number;
+    /** Months actually simulated (<= horizonMonths, <= 1200; less after depletion). */
+    readonly simulatedMonths: number;
+    /** Age at the last simulated month. */
+    readonly simulationEndAgeYears: number;
+    /** True when the horizon exceeds the 1200-month cap and was cut short. */
+    readonly truncated: boolean;
+    /** Labelling warnings: liabilities basis, truncation, ending-balance caveats. */
+    readonly warnings: readonly string[];
     readonly rows: readonly FireSimulationYearRow[];
     readonly assumptions: Readonly<FireSimulationInput>;
     readonly disclaimer: string;
@@ -87,9 +134,12 @@ export interface FireSimulationResult {
 
 export const FIRE_SIMULATION_DISCLAIMER =
     'Simulation under caller-supplied assumptions only — not a forecast, recommendation or guarantee. ' +
+    'Liabilities are deducted from investable assets at the start; illiquid assets are excluded from the simulated balance. ' +
     'Excludes taxes, fees and sequence-of-returns risk except where Monte Carlo volatility is explicitly supplied.';
 
 const MAX_MONTHS = 1200;
+/** Ages are bounded so a horizon is a human lifespan, not an unbounded projection. */
+const MAX_AGE_YEARS = 120;
 
 function assertPaise(name: string, value: number, allowZero = true): void {
     if (!Number.isSafeInteger(value) || value < (allowZero ? 0 : 1)) {
@@ -102,18 +152,47 @@ function assertRate(name: string, value: number, minExclusive: number): void {
     }
 }
 
+function daysInMonth(year: number, month: number): number {
+    // month is 1-12. Day 0 of the following month is this month's last day.
+    return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+/**
+ * Strict calendar-date check. `Date.parse` alone rolls impossible
+ * dates over (2026-02-31 parses as 2026-03-03), so the components are
+ * checked against the real calendar, including leap years.
+ */
+function isRealCalendarDate(value: unknown): value is string {
+    if (typeof value !== 'string') {return false;}
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+    if (match === null) {return false;}
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    return month >= 1 && month <= 12 && day >= 1 && day <= daysInMonth(year, month);
+}
+
 export function validateFireSimulationInput(input: FireSimulationInput): FireSimulationInput {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(input.asOfDate) || Number.isNaN(Date.parse(input.asOfDate))) {
-        throw new RangeError('asOfDate must be a valid YYYY-MM-DD date.');
+    // Widen to unknown so an untyped caller passing null gets a
+    // RangeError instead of a raw TypeError dereferencing asOfDate.
+    const candidate: unknown = input;
+    if (candidate === null || typeof candidate !== 'object' || !isRealCalendarDate(input.asOfDate)) {
+        throw new RangeError('asOfDate must be a valid YYYY-MM-DD calendar date.');
     }
-    if (!Number.isInteger(input.currentAgeYears) || input.currentAgeYears < 0 || input.currentAgeYears > 120) {
-        throw new RangeError('currentAgeYears must be an integer between 0 and 120.');
+    if (!Number.isInteger(input.currentAgeYears) || input.currentAgeYears < 0 || input.currentAgeYears > MAX_AGE_YEARS) {
+        throw new RangeError(`currentAgeYears must be an integer between 0 and ${String(MAX_AGE_YEARS)}.`);
     }
-    if (!Number.isInteger(input.targetAgeYears) || input.targetAgeYears <= input.currentAgeYears) {
-        throw new RangeError('targetAgeYears must be an integer greater than currentAgeYears.');
+    if (!Number.isInteger(input.targetAgeYears) || input.targetAgeYears <= input.currentAgeYears ||
+        input.targetAgeYears > MAX_AGE_YEARS) {
+        throw new RangeError(
+            `targetAgeYears must be an integer greater than currentAgeYears and at most ${String(MAX_AGE_YEARS)}.`,
+        );
     }
-    if (!Number.isInteger(input.lifeExpectancyAgeYears) || input.lifeExpectancyAgeYears <= input.targetAgeYears) {
-        throw new RangeError('lifeExpectancyAgeYears must be an integer greater than targetAgeYears.');
+    if (!Number.isInteger(input.lifeExpectancyAgeYears) || input.lifeExpectancyAgeYears <= input.targetAgeYears ||
+        input.lifeExpectancyAgeYears > MAX_AGE_YEARS) {
+        throw new RangeError(
+            `lifeExpectancyAgeYears must be an integer greater than targetAgeYears and at most ${String(MAX_AGE_YEARS)}.`,
+        );
     }
     assertPaise('investableAssetsPaise', input.investableAssetsPaise);
     assertPaise('illiquidAssetsPaise', input.illiquidAssetsPaise);
@@ -164,8 +243,16 @@ export function validateFireSimulationInput(input: FireSimulationInput): FireSim
 
 function addMonths(asOfDate: string, months: number): string {
     const [y = 1970, m = 1, d = 1] = asOfDate.split('-').map(Number);
-    const date = new Date(Date.UTC(y, m - 1 + months, d));
-    return date.toISOString().slice(0, 10);
+    // Clamp the day to the target month's last day instead of letting
+    // Date.UTC roll over (2026-01-31 + 1 month is 2026-02-28, not
+    // 2026-03-03). The clamp is from the original day, so +2 months
+    // from Jan 31 is Mar 31, not Mar 28.
+    const monthIndex = (m - 1) + months;
+    const targetYear = y + Math.floor(monthIndex / 12);
+    const targetMonth = (monthIndex % 12) + 1;
+    const targetDay = Math.min(d, daysInMonth(targetYear, targetMonth));
+    const pad = (value: number): string => String(value).padStart(2, '0');
+    return `${String(targetYear).padStart(4, '0')}-${pad(targetMonth)}-${pad(targetDay)}`;
 }
 
 interface MonthFlows { contribution: number; eventNet: number }
@@ -185,7 +272,12 @@ function flowsForMonth(input: FireSimulationInput, month: number, accumulating: 
         if (!active) {continue;}
         switch (event.kind) {
             case 'loan-emi': eventNet -= event.amountPaise; break;
-            case 'chit-redirect': if (accumulating) {contribution += event.amountPaise;} break;
+            // A chit redirect is money that arrives on its own schedule
+            // regardless of FI status, so it counts in every phase —
+            // after FI it offsets withdrawals instead of vanishing.
+            // (The regular monthly contribution, by contrast, stops
+            // once accumulation ends.)
+            case 'chit-redirect': contribution += event.amountPaise; break;
             case 'major-purchase': case 'one-off-outflow': eventNet -= event.amountPaise; break;
             case 'property-sale': case 'one-off-inflow': eventNet += event.amountPaise; break;
             default: throw new RangeError(`Event ${event.id}: unknown kind ${String(event.kind)}.`);
@@ -200,6 +292,21 @@ function targetCorpusAt(input: FireSimulationInput, month: number): number {
     return Math.round((inflatedMonthly * 12) / input.withdrawalRate);
 }
 
+function liabilitiesWarning(input: FireSimulationInput): string | null {
+    if (input.liabilitiesPaise === 0) {return null;}
+    return `Liabilities of ${String(input.liabilitiesPaise)} paise are deducted from investable assets ` +
+        'at the start (opening balance = investable assets - liabilities); illiquid assets are excluded ' +
+        'from the simulated balance. Modelling a loan-EMI event for the same liability would double-count it.';
+}
+
+function truncationWarning(input: FireSimulationInput, horizonMonths: number): string {
+    const capAge = input.currentAgeYears + MAX_MONTHS / 12;
+    return `Simulation truncated at the ${String(MAX_MONTHS)}-month cap: the ${String(horizonMonths)}-month ` +
+        `horizon to life expectancy age ${String(input.lifeExpectancyAgeYears)} was simulated only to age ` +
+        `${String(capAge)}. Ending balances are at the simulation end, not at life expectancy, and ` +
+        'survival to life expectancy is unknown.';
+}
+
 /**
  * Core lifecycle run. `monthlyReturnAt` lets Monte Carlo inject seeded
  * stochastic returns; the deterministic path uses the constant
@@ -209,9 +316,14 @@ function runLifecycle(
     input: FireSimulationInput,
     monthlyReturnAt: (month: number) => number,
 ): FireSimulationResult {
-    const totalMonths = Math.min(MAX_MONTHS, (input.lifeExpectancyAgeYears - input.currentAgeYears) * 12);
+    const horizonMonths = (input.lifeExpectancyAgeYears - input.currentAgeYears) * 12;
+    const totalMonths = Math.min(MAX_MONTHS, horizonMonths);
+    const truncated = horizonMonths > MAX_MONTHS;
     const targetMonth = (input.targetAgeYears - input.currentAgeYears) * 12;
-    let balance = input.investableAssetsPaise;
+    // Liabilities are repaid from investable assets at the start, so
+    // they move the FI date, depletion, solver and Monte Carlo alike.
+    const openingBalance = input.investableAssetsPaise - input.liabilitiesPaise;
+    let balance = openingBalance;
     const state: { monthsToFI: number | null; depletionMonth: number | null } = {
         monthsToFI: balance >= targetCorpusAt(input, 0) ? 0 : null,
         depletionMonth: null,
@@ -220,6 +332,8 @@ function runLifecycle(
     let balanceAtTargetAgeCaptured = false;
     let totalContributions = 0;
     let totalWithdrawals = 0;
+    let simulatedMonths = 0;
+    let wentNegative = balance < 0;
     const rows: FireSimulationYearRow[] = [];
     let yearContrib = 0; let yearWithdraw = 0; let yearEvents = 0;
 
@@ -231,7 +345,13 @@ function runLifecycle(
         // running to life expectancy and masking an exhausted balance.
         const accumulating = state.monthsToFI === null && month < targetMonth;
         const { contribution, eventNet } = flowsForMonth(input, month, accumulating);
-        balance = Math.round(balance * (1 + monthlyReturnAt(month))) + contribution + eventNet;
+        // Return applies only to a positive balance. A negative balance
+        // (e.g. liabilities exceeding investable assets) is a shortfall,
+        // not an investment: compounding it at the portfolio return
+        // would invent a borrowing cost no caller supplied. It is
+        // carried at 0% and labelled in `warnings`.
+        balance = (balance > 0 ? Math.round(balance * (1 + monthlyReturnAt(month))) : balance) +
+            contribution + eventNet;
         totalContributions += contribution; yearContrib += contribution; yearEvents += eventNet;
         if (!accumulating) {
             const withdrawal = Math.round(
@@ -239,6 +359,8 @@ function runLifecycle(
             );
             balance -= withdrawal; totalWithdrawals += withdrawal; yearWithdraw += withdrawal;
         }
+        simulatedMonths = month + 1;
+        if (balance < 0) {wentNegative = true;}
         if (state.monthsToFI === null && balance >= targetCorpusAt(input, month + 1)) {state.monthsToFI = month + 1;}
         if (month + 1 === targetMonth) {
             balanceAtTargetAge = balance;
@@ -271,13 +393,40 @@ function runLifecycle(
     }
     if (!balanceAtTargetAgeCaptured) {
         // The run ended (depletion or the month cap) before the target
-        // age; report the ending balance rather than the opening one.
+        // age; report the ending balance rather than the opening one,
+        // and label it as such in `warnings` below.
         balanceAtTargetAge = balance;
     }
     if (!Number.isSafeInteger(balance)) {throw new RangeError('Simulation result outside supported numeric range.');}
+    const simulationEndAgeYears = input.currentAgeYears + simulatedMonths / 12;
+    const warnings: string[] = [];
+    const liabilityNote = liabilitiesWarning(input);
+    if (liabilityNote !== null) {warnings.push(liabilityNote);}
+    if (wentNegative) {
+        warnings.push(
+            'The balance went negative; no return or borrowing cost is applied to a negative balance ' +
+            'because no borrowing rate was supplied.',
+        );
+    }
+    if (truncated) {warnings.push(truncationWarning(input, horizonMonths));}
+    if (!balanceAtTargetAgeCaptured) {
+        warnings.push(
+            `balanceAtTargetAgePaise is the ending balance at age ${String(simulationEndAgeYears)} ` +
+            `(the run ended before the target age ${String(input.targetAgeYears)}), not a balance at the target age.`,
+        );
+    }
+    if (simulatedMonths < horizonMonths) {
+        warnings.push(
+            `balanceAtLifeExpectancyPaise is the ending balance at age ${String(simulationEndAgeYears)} ` +
+            `(depletion or the month cap), not a balance at life expectancy age ` +
+            `${String(input.lifeExpectancyAgeYears)}.`,
+        );
+    }
     return {
         netWorthPaise: input.investableAssetsPaise + input.illiquidAssetsPaise - input.liabilitiesPaise,
         investableAssetsPaise: input.investableAssetsPaise,
+        liabilitiesPaise: input.liabilitiesPaise,
+        openingBalancePaise: openingBalance,
         targetCorpusTodayPaise: targetCorpusAt(input, 0),
         monthsToFinancialIndependence: state.monthsToFI,
         financialIndependenceDate: state.monthsToFI === null ? null : addMonths(input.asOfDate, state.monthsToFI),
@@ -289,6 +438,11 @@ function runLifecycle(
         balanceAtLifeExpectancyPaise: balance,
         totalContributionsPaise: totalContributions,
         totalWithdrawalsPaise: totalWithdrawals,
+        horizonMonths,
+        simulatedMonths,
+        simulationEndAgeYears,
+        truncated,
+        warnings,
         rows,
         assumptions: input,
         disclaimer: FIRE_SIMULATION_DISCLAIMER,
@@ -385,10 +539,31 @@ export interface FireMonteCarloResult {
     readonly trials: number;
     readonly seed: number;
     readonly annualVolatility: number;
-    /** Share of simulated paths not depleted before life expectancy. A simulation share, not a probability of real outcomes. */
+    /**
+     * Share of simulated paths not depleted by the simulation end.
+     * That end is life expectancy only when `truncated` is false; when
+     * the 1200-month cap binds it is the cap age, and survival to life
+     * expectancy is unknown (see `warnings`). A simulation share, not a
+     * probability of real outcomes.
+     */
     readonly survivedShare: number;
+    /**
+     * Median ending balance across paths (at depletion or simulation
+     * end, whichever came first per path). A balance at life
+     * expectancy only for paths that simulated the full horizon.
+     */
     readonly medianBalanceAtLifeExpectancyPaise: number;
     readonly tenthPercentileBalancePaise: number;
+    /** Months from current age to life expectancy. */
+    readonly horizonMonths: number;
+    /** Months each path simulated at most (<= horizonMonths, <= 1200). */
+    readonly simulatedMonths: number;
+    /** Age at the last simulated month (the cap age when truncated). */
+    readonly simulationEndAgeYears: number;
+    /** True when the horizon exceeds the 1200-month cap and was cut short. */
+    readonly truncated: boolean;
+    /** Labelling warnings: liabilities basis and truncation caveats. */
+    readonly warnings: readonly string[];
     readonly disclaimer: string;
 }
 
@@ -442,6 +617,18 @@ export function simulateFireMonteCarlo(
         if (result.depletionAgeYears === null && result.balanceAtLifeExpectancyPaise >= 0) {survived += 1;}
     }
     finals.sort((a, b) => a - b);
+    const horizonMonths = (input.lifeExpectancyAgeYears - input.currentAgeYears) * 12;
+    const simulatedMonths = Math.min(MAX_MONTHS, horizonMonths);
+    const truncated = horizonMonths > MAX_MONTHS;
+    const warnings: string[] = [];
+    const liabilityNote = liabilitiesWarning(input);
+    if (liabilityNote !== null) {warnings.push(liabilityNote);}
+    if (truncated) {
+        warnings.push(truncationWarning(input, horizonMonths));
+        warnings.push(
+            'survivedShare is the share of paths not depleted by the simulation cap, not by life expectancy.',
+        );
+    }
     return {
         trials: options.trials,
         seed: options.seed,
@@ -449,6 +636,11 @@ export function simulateFireMonteCarlo(
         survivedShare: survived / options.trials,
         medianBalanceAtLifeExpectancyPaise: finals[Math.floor(finals.length / 2)] ?? 0,
         tenthPercentileBalancePaise: finals[Math.floor(finals.length * 0.1)] ?? 0,
+        horizonMonths,
+        simulatedMonths,
+        simulationEndAgeYears: input.currentAgeYears + simulatedMonths / 12,
+        truncated,
+        warnings,
         disclaimer: FIRE_SIMULATION_DISCLAIMER,
     };
 }

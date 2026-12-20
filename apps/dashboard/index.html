@@ -354,13 +354,13 @@
                     <label class="field-label" for="firesim-illiquid">Illiquid assets (₹)<input id="firesim-illiquid" type="number" min="0" step="any" required value="0"></label>
                     <label class="field-label" for="firesim-liabilities">Liabilities (₹)<input id="firesim-liabilities" type="number" min="0" step="any" required value="0"></label>
                     <label class="field-label" for="firesim-monthly">Monthly contribution / SIP (₹)<input id="firesim-monthly" type="number" min="0" step="any" required value="0"></label>
-                    <label class="field-label" for="firesim-growth">Annual contribution growth (%)<input id="firesim-growth" type="number" step="any" required value="0"></label>
+                    <label class="field-label" for="firesim-growth">Annual contribution growth — your assumption (%)<input id="firesim-growth" type="number" step="any" required placeholder="Choose explicitly"></label>
                     <label class="field-label" for="firesim-return">Expected annual return — your assumption (%)<input id="firesim-return" type="number" min="-99.99" step="any" required placeholder="Choose explicitly"></label>
                     <label class="field-label" for="firesim-inflation">Annual inflation — your assumption (%)<input id="firesim-inflation" type="number" min="0" step="any" required placeholder="Choose explicitly"></label>
                     <label class="field-label" for="firesim-expenses">Monthly expenses today (₹)<input id="firesim-expenses" type="number" min="0.01" step="any" required></label>
                     <label class="field-label" for="firesim-withdrawal">Withdrawal rate — your assumption (%)<input id="firesim-withdrawal" type="number" min="0.01" max="100" step="any" required placeholder="Choose explicitly"></label>
-                    <label class="field-label" for="firesim-target-age">Target FI age<input id="firesim-target-age" type="number" min="1" step="1" required></label>
-                    <label class="field-label" for="firesim-life-age">Life expectancy age<input id="firesim-life-age" type="number" min="1" step="1" required></label>
+                    <label class="field-label" for="firesim-target-age">Target FI age<input id="firesim-target-age" type="number" min="1" max="120" step="1" required></label>
+                    <label class="field-label" for="firesim-life-age">Life expectancy age<input id="firesim-life-age" type="number" min="1" max="120" step="1" required></label>
                     <label class="field-label" for="firesim-loan-emi">Loan EMI (₹/month, optional)<input id="firesim-loan-emi" type="number" min="0" step="any" value="0"></label>
                     <label class="field-label" for="firesim-loan-start">Loan starts in (months)<input id="firesim-loan-start" type="number" min="0" step="1" value="0"></label>
                     <label class="field-label" for="firesim-loan-months">Loan duration (months)<input id="firesim-loan-months" type="number" min="0" step="1" value="0"></label>
@@ -615,9 +615,10 @@
                         <label for="planning-allocation-source" class="field-label">Source id<input id="planning-allocation-source" type="text" required placeholder="savings-account"></label>
                         <label for="planning-allocation-label" class="field-label">Source label<input id="planning-allocation-label" type="text" required placeholder="Savings account"></label>
                         <label for="planning-allocation-amount" class="field-label">Allocated amount (₹, exact to paise)<input id="planning-allocation-amount" type="number" min="0" step="0.01" required></label>
+                        <label for="planning-allocation-balance" class="field-label">Source balance (₹, exact to paise)<input id="planning-allocation-balance" type="number" min="0" step="0.01" required></label>
                         <div class="button-row"><button class="button button-primary button-small" type="submit">Save allocation</button></div>
                         <ul id="planning-allocation-rows"></ul>
-                        <p class="form-note">Allocations replace any existing entry with the same source id on that goal. Cross-goal totals above a source balance fail closed in the plan.</p>
+                        <p class="form-note">Allocations replace any existing entry with the same source id on that goal. Cross-goal allocations above the recorded source balance fail closed in the plan; allocations saved without a balance are flagged unverified.</p>
                     </form>
                 </div>
                 <p class="validation-message" id="planning-message" role="status" hidden></p>

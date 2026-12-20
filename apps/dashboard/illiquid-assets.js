@@ -11,8 +11,15 @@
  * restore. Analysis of record is `analyzeIlliquidAssets` in
  * `@pfo/analytics`; `summarizeIlliquidAssets` here is presentation
  * arithmetic only (latest recorded valuation, cost basis, net income)
- * and never substitutes cost for a missing valuation.
+ * and never substitutes cost for a missing valuation. Summary totals
+ * are the family's ownership share only (named residual excluded,
+ * largest-remainder allocation matching the canonical engine) and are
+ * separated by currency: the headline totals are INR only, other
+ * currencies are reported per-currency and never summed into INR
+ * (audit S4 finding 2).
  */
+
+import { allocateByOwnershipShares } from './family-shared-ownership.js';
 
 export const ILLIQUID_ASSETS_STORAGE_NAMESPACE = 'pfo-os.illiquid-assets.v1';
 export const ILLIQUID_ASSET_KINDS = ['property', 'gold', 'vehicle', 'private-equity', 'other-illiquid'];
@@ -247,10 +254,23 @@ export function readIlliquidAssets(storage) {
 /** Presentation summary; canonical analysis lives in @pfo/analytics. */
 export function summarizeIlliquidAssets(assets, asOfIso) {
     validateIlliquidAssetCollection(assets);
+    const familyShare = (asset, amountMinorUnits) => {
+        if (amountMinorUnits === null) return null;
+        const residualBasisPoints = 10000
+            - asset.shares.reduce((sum, share) => sum + share.basisPoints, 0);
+        const sign = amountMinorUnits < 0 ? -1 : 1;
+        const parts = allocateByOwnershipShares(
+            Math.abs(amountMinorUnits), asset.shares, residualBasisPoints);
+        let family = 0;
+        for (const [ownerId, amount] of parts) {
+            if (ownerId !== '__residual__') family += amount;
+        }
+        return sign * family;
+    };
     const rows = assets.map((asset) => {
         const disposed = asset.disposal !== undefined && asset.disposal.date <= asOfIso;
         const cutoff = disposed ? asset.disposal.date : asOfIso;
-        const costBasisMinorUnits = asset.acquisition.purchaseCostMinorUnits
+        const fullCostBasisMinorUnits = asset.acquisition.purchaseCostMinorUnits
             + asset.acquisition.registrationCostMinorUnits
             + asset.acquisition.otherAcquisitionCostMinorUnits
             + asset.improvements
@@ -261,30 +281,59 @@ export function summarizeIlliquidAssets(assets, asOfIso) {
             .sort((a, b) => (a.asOf < b.asOf ? -1 : a.asOf > b.asOf ? 1
                 : a.recordedAt < b.recordedAt ? -1 : 1))
             .at(-1) ?? null;
-        const netIncomeMinorUnits = asset.incomeExpenseEvents
+        const fullNetIncomeMinorUnits = asset.incomeExpenseEvents
             .filter((event) => event.date <= cutoff)
             .reduce((sum, event) => sum + (event.kind === 'expense'
                 ? -event.amountMinorUnits : event.amountMinorUnits), 0);
+        const fullValueMinorUnits = disposed ? null : latestValuation?.valueMinorUnits ?? null;
         return {
             id: asset.id, kind: asset.kind, name: asset.name, currency: asset.currency,
-            disposed, costBasisMinorUnits, latestValuation,
-            valueMinorUnits: disposed ? null : latestValuation?.valueMinorUnits ?? null,
-            netIncomeMinorUnits,
+            disposed,
+            // Headline row figures are the family ownership share; the
+            // full-asset figures are kept alongside, never summed in.
+            costBasisMinorUnits: familyShare(asset, fullCostBasisMinorUnits),
+            fullCostBasisMinorUnits,
+            latestValuation,
+            valueMinorUnits: familyShare(asset, fullValueMinorUnits),
+            fullValueMinorUnits,
+            netIncomeMinorUnits: familyShare(asset, fullNetIncomeMinorUnits),
+            fullNetIncomeMinorUnits,
+            residualOwnerLabel: asset.residualOwnerLabel ?? null,
             linkedLoanIds: asset.linkedLoanIds,
         };
     });
     const current = rows.filter((row) => !row.disposed);
+    const byCurrency = {};
+    for (const row of rows) {
+        byCurrency[row.currency] ??= {
+            verifiedValueMinorUnits: 0, includingEstimatesValueMinorUnits: 0,
+            costBasisMinorUnits: 0, netIncomeMinorUnits: 0,
+        };
+        const bucket = byCurrency[row.currency];
+        bucket.netIncomeMinorUnits += row.netIncomeMinorUnits;
+        if (!row.disposed) {
+            bucket.costBasisMinorUnits += row.costBasisMinorUnits;
+            bucket.includingEstimatesValueMinorUnits += row.valueMinorUnits ?? 0;
+            if (row.latestValuation?.valuationBasis === 'verified') {
+                bucket.verifiedValueMinorUnits += row.valueMinorUnits ?? 0;
+            }
+        }
+    }
+    const inr = byCurrency.INR ?? {
+        verifiedValueMinorUnits: 0, includingEstimatesValueMinorUnits: 0,
+        costBasisMinorUnits: 0, netIncomeMinorUnits: 0,
+    };
     return {
         rows,
         currentCount: current.length,
         valuedCount: current.filter((row) => row.valueMinorUnits !== null).length,
-        verifiedValueMinorUnits: current
-            .filter((row) => row.latestValuation?.valuationBasis === 'verified')
-            .reduce((sum, row) => sum + (row.valueMinorUnits ?? 0), 0),
-        includingEstimatesValueMinorUnits: current
-            .reduce((sum, row) => sum + (row.valueMinorUnits ?? 0), 0),
-        costBasisMinorUnits: current.reduce((sum, row) => sum + row.costBasisMinorUnits, 0),
-        netIncomeMinorUnits: rows.reduce((sum, row) => sum + row.netIncomeMinorUnits, 0),
+        // Headline totals: INR family share only. Other currencies live
+        // in byCurrency and are never converted or summed into INR.
+        verifiedValueMinorUnits: inr.verifiedValueMinorUnits,
+        includingEstimatesValueMinorUnits: inr.includingEstimatesValueMinorUnits,
+        costBasisMinorUnits: inr.costBasisMinorUnits,
+        netIncomeMinorUnits: inr.netIncomeMinorUnits,
+        byCurrency,
     };
 }
 
