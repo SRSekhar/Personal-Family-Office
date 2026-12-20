@@ -8,3 +8,4 @@ export * from './sync.js';
 export * from './diagnostics.js';
 export * from './manual.js';
 export * from './kite-connect.js';
+export * from './integration-boundaries.js';
