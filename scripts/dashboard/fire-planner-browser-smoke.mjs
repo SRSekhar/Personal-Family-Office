@@ -642,6 +642,10 @@ try {
         `FIRE planner should not create page-level horizontal overflow at a 400%-zoom-equivalent viewport: ${JSON.stringify(zoomEquivalentViewport)}`);
     await page.getByLabel('Current investable portfolio (₹)').fill('10000000');
     await page.getByLabel("Annual spending in today's money (₹)").fill('600000');
+    // Reload cleared the assumption fields (ruling 7A: no prefills).
+    await page.locator('#fire-return').fill('7');
+    await page.locator('#fire-inflation').fill('3');
+    await page.locator('#fire-withdrawal').fill('4');
     await page.getByRole('button', { name: 'Calculate readiness' }).focus();
     await page.keyboard.press('Enter');
     assert.equal(await page.locator('#fire-results').isVisible(), true,
