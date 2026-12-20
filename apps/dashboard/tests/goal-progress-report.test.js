@@ -5,7 +5,7 @@ const goals = [
     {
         name: 'Emergency fund', targetAmount: 100000, currentAmount: 25000,
         amountRemaining: 75000, progressPercent: 25, targetDate: '2027-12-31',
-        daysRemaining: 431, status: 'In progress', monthlyContributionNeeded: 6000
+        daysRemaining: 431, status: 'In progress', monthlyContributionNeeded: 5000
     },
     {
         name: 'Debt payoff', targetAmount: 50000, currentAmount: 50000,

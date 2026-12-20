@@ -820,3 +820,30 @@ describe('unified eligibility resolution (Mission 7 integration)', () => {
         }).not.toThrow();
     });
 });
+
+describe('dataset eligibility contradictory evidence (audit probe)', () => {
+    it('refuses restricted/unreviewed/unreadable licence status even when explicit eligibility claims backtesting', () => {
+        for (const licenseStatus of ['restricted', 'unreviewed'] as const) {
+            const assessment = resolveDatasetEligibility(
+                source({ licenseStatus, eligibility: 'licensed_for_backtesting' }),
+            );
+            expect(isEligibleForRun(assessment.eligibility)).toBe(false);
+            expect(() => {
+                assertEligibleForRun(source({ licenseStatus, eligibility: 'licensed_for_backtesting' }));
+            }).toThrow(/not eligible for backtest execution/i);
+        }
+        const unreadable = resolveDatasetEligibility(
+            source({ licenseStatus: 'bogus' as never, eligibility: 'licensed_for_backtesting' }),
+        );
+        expect(unreadable.eligibility).toBe('unknown');
+        expect(isEligibleForRun(unreadable.eligibility)).toBe(false);
+    });
+
+    it('refuses a malformed explicit eligibility even when licenseStatus is reviewed', () => {
+        const assessment = resolveDatasetEligibility(
+            source({ eligibility: 'licensed-for-everything' as never }),
+        );
+        expect(assessment.eligibility).toBe('unknown');
+        expect(isEligibleForRun(assessment.eligibility)).toBe(false);
+    });
+});

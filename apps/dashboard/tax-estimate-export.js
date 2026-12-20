@@ -1,3 +1,5 @@
+import { estimateProgressiveTaxMath } from './calculators-runtime/ProgressiveTaxMath.js';
+
 function assertFiniteNonNegative(name, value) {
     if (!Number.isFinite(value) || value < 0) {
         throw new RangeError(`${name} must be a finite, non-negative amount.`);
@@ -43,6 +45,16 @@ export function taxEstimateToCsv({ taxableIncome, brackets, result }) {
     assertFiniteNonNegative('After-tax income', result.afterTaxIncome);
     if (result.effectiveTaxRate !== null) assertRate('Effective tax rate', result.effectiveTaxRate);
     assertRate('Marginal tax rate', result.marginalRatePercent);
+
+    // Reconcile against the canonical calculator: a stale or tampered
+    // result must never export beside brackets it contradicts.
+    const canonical = estimateProgressiveTaxMath(taxableIncome, brackets);
+    if (result.estimatedTax !== canonical.estimatedTax
+        || result.afterTaxIncome !== canonical.afterTaxIncome
+        || result.effectiveTaxRate !== canonical.effectiveTaxRate
+        || result.marginalRatePercent !== canonical.marginalRatePercent) {
+        throw new RangeError('Tax estimate result does not reconcile to the taxable income and supplied brackets.');
+    }
 
     const lines = [
         'Metric,Value',

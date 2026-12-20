@@ -110,8 +110,16 @@ export interface LedgerIncomeReconciliationComparison {
     readonly sourceReference?: string;
 }
 
+export interface LedgerIncomeCurrencyTotal {
+    readonly currency: Currency;
+    /** Ledger income in integer minor units of this currency only. */
+    readonly ledgerPaise: number;
+    /** Expected income in integer minor units of this currency only. */
+    readonly expectedPaise: number;
+}
+
 export interface LedgerIncomeReconciliationReportData {
-    readonly schemaVersion: 1;
+    readonly schemaVersion: 2;
     readonly sourceName: string;
     readonly windowStart: string;
     readonly windowEnd: string;
@@ -126,8 +134,12 @@ export interface LedgerIncomeReconciliationReportData {
     readonly unmatchedCount: number;
     readonly ambiguousCount: number;
     readonly findingCount: number;
-    readonly totalLedgerPaise: number;
-    readonly totalExpectedPaise: number;
+    /**
+     * Totals grouped by currency. There is deliberately no combined
+     * grand total: summing minor units across currencies without FX
+     * conversion would fabricate a figure.
+     */
+    readonly totalsByCurrency: readonly LedgerIncomeCurrencyTotal[];
     readonly comparisons: readonly LedgerIncomeReconciliationComparison[];
     readonly findings: readonly LedgerIncomeReconciliationFinding[];
 }
@@ -419,8 +431,8 @@ export function createLedgerIncomeReconciliationReport(
                     category: 'mismatch',
                     reason:
                         ledgerPaise === 0
-                            ? `Expected ${entry.type.toLowerCase()} income of ${formatPaise(entry.expectedPaise)} for account "${entry.accountId}" and instrument "${entry.instrumentId}" has no matching ledger income in the window.`
-                            : `Ledger ${entry.type.toLowerCase()} income for account "${entry.accountId}" and instrument "${entry.instrumentId}" is ${formatPaise(ledgerPaise)} but ${formatPaise(entry.expectedPaise)} was expected (difference ${formatPaise(difference)}).`,
+                            ? `Expected ${entry.type.toLowerCase()} income of ${formatPaise(entry.expectedPaise, entry.currency)} for account "${entry.accountId}" and instrument "${entry.instrumentId}" has no matching ledger income in the window.`
+                            : `Ledger ${entry.type.toLowerCase()} income for account "${entry.accountId}" and instrument "${entry.instrumentId}" is ${formatPaise(ledgerPaise, entry.currency)} but ${formatPaise(entry.expectedPaise, entry.currency)} was expected (difference ${formatPaise(difference, entry.currency)}).`,
                     accountId: entry.accountId,
                     instrumentId: entry.instrumentId,
                     currency: entry.currency,
@@ -471,8 +483,8 @@ export function createLedgerIncomeReconciliationReport(
                 category: 'mismatch',
                 reason:
                     ledgerPaise === 0
-                        ? `Expected ${entry.type.toLowerCase()} income of ${formatPaise(entry.expectedPaise)} for account "${entry.accountId}" has no matching ledger income in the window.`
-                        : `Ledger ${entry.type.toLowerCase()} income for account "${entry.accountId}" is ${formatPaise(ledgerPaise)} but ${formatPaise(entry.expectedPaise)} was expected (difference ${formatPaise(difference)}).`,
+                        ? `Expected ${entry.type.toLowerCase()} income of ${formatPaise(entry.expectedPaise, entry.currency)} for account "${entry.accountId}" has no matching ledger income in the window.`
+                        : `Ledger ${entry.type.toLowerCase()} income for account "${entry.accountId}" is ${formatPaise(ledgerPaise, entry.currency)} but ${formatPaise(entry.expectedPaise, entry.currency)} was expected (difference ${formatPaise(difference, entry.currency)}).`,
                 accountId: entry.accountId,
                 currency: entry.currency,
                 type: entry.type,
@@ -501,7 +513,7 @@ export function createLedgerIncomeReconciliationReport(
         findings.push({
             kind: 'unexpected-ledger-income',
             category: 'unmatched',
-            reason: `Ledger ${parts[2].toLowerCase()} income of ${formatPaise(group.paise)} for account "${parts[0]}" and instrument "${parts[1]}" has no expected income to match against.`,
+            reason: `Ledger ${parts[2].toLowerCase()} income of ${formatPaise(group.paise, parts[3] as unknown as Currency)} for account "${parts[0]}" and instrument "${parts[1]}" has no expected income to match against.`,
             accountId: parts[0],
             instrumentId: parts[1],
             currency: parts[3] as unknown as Currency,
@@ -533,16 +545,9 @@ export function createLedgerIncomeReconciliationReport(
     const mismatchCount = findings.filter((finding) => finding.category === 'mismatch').length;
     const unmatchedCount = findings.filter((finding) => finding.category === 'unmatched').length;
     const ambiguousCount = findings.filter((finding) => finding.category === 'ambiguous').length;
-    let totalLedgerPaise = 0;
-    let totalExpectedPaise = 0;
-    for (const comparison of comparisons) {
-        if (comparison.status !== 'unexpected-ledger') {
-            totalExpectedPaise += comparison.expectedPaise;
-        }
-        totalLedgerPaise += comparison.ledgerPaise;
-    }
+    const totalsByCurrency = computeTotalsByCurrency(comparisons);
     return {
-        schemaVersion: 1,
+        schemaVersion: 2,
         sourceName,
         windowStart: windowStart.toISOString(),
         windowEnd: windowEnd.toISOString(),
@@ -557,8 +562,7 @@ export function createLedgerIncomeReconciliationReport(
         unmatchedCount,
         ambiguousCount,
         findingCount: findings.length,
-        totalLedgerPaise,
-        totalExpectedPaise,
+        totalsByCurrency,
         comparisons,
         findings,
     };
@@ -586,8 +590,7 @@ export function validateLedgerIncomeReconciliationReport(value: unknown): void {
                 'unmatchedCount',
                 'ambiguousCount',
                 'findingCount',
-                'totalLedgerPaise',
-                'totalExpectedPaise',
+                'totalsByCurrency',
                 'comparisons',
                 'findings',
             ].includes(key),
@@ -597,8 +600,10 @@ export function validateLedgerIncomeReconciliationReport(value: unknown): void {
             `Income reconciliation report has unknown field(s): ${unknownKeys.sort().join(', ')}.`,
         );
     }
-    if (value['schemaVersion'] !== 1) {
-        throw new RangeError('Income reconciliation report schemaVersion must be 1.');
+    if (value['schemaVersion'] !== 2) {
+        throw new RangeError(
+            'Income reconciliation report schemaVersion must be 2 (per-currency totals); version 1 summed minor units across currencies and is refused.',
+        );
     }
     requireNonEmptyString(value['sourceName'], 'Income reconciliation report sourceName');
     requireCanonicalTimestampString(
@@ -629,8 +634,6 @@ export function validateLedgerIncomeReconciliationReport(value: unknown): void {
         'unmatchedCount',
         'ambiguousCount',
         'findingCount',
-        'totalLedgerPaise',
-        'totalExpectedPaise',
     ] as const) {
         if (!isNonNegativeInteger(value[key])) {
             throw new RangeError(
@@ -677,6 +680,23 @@ export function validateLedgerIncomeReconciliationReport(value: unknown): void {
             'Income reconciliation report finding category counts do not match its findings.',
         );
     }
+    const expectedTotals = computeTotalsByCurrency(
+        comparisons as readonly LedgerIncomeReconciliationComparison[],
+    );
+    if (JSON.stringify(value['totalsByCurrency']) !== JSON.stringify(expectedTotals)) {
+        throw new RangeError(
+            'Income reconciliation report totalsByCurrency does not match its comparisons; totals are per currency and never summed across currencies.',
+        );
+    }
+    if (
+        (value['inScopeIncomeCount'] as number) + (value['excludedIncomeCount'] as number) !==
+            value['incomeTransactionCount'] ||
+        value['incomeTransactionCount'] > (value['transactionCount'] as number)
+    ) {
+        throw new RangeError(
+            'Income reconciliation report transaction counts do not reconcile (in-scope + excluded must equal income transactions, within all transactions).',
+        );
+    }
     if ((value['status'] === 'reconciled') !== (findings.length === 0)) {
         throw new RangeError('Income reconciliation report status does not match its findings.');
     }
@@ -712,7 +732,7 @@ export function renderLedgerIncomeReconciliationReportHtml(
     const comparisonRows = data.comparisons
         .map(
             (comparison) =>
-                `<tr><td>${escapeHtml(comparison.accountId)}</td><td>${escapeHtml(comparison.instrumentId ?? '—')}</td><td>${escapeHtml(comparison.type)}</td><td>${escapeHtml(comparison.currency)}</td><td>${formatPaise(comparison.ledgerPaise)}</td><td>${formatPaise(comparison.expectedPaise)}</td><td>${formatPaise(comparison.differencePaise)}</td><td>${escapeHtml(comparison.status)}</td></tr>`,
+                `<tr><td>${escapeHtml(comparison.accountId)}</td><td>${escapeHtml(comparison.instrumentId ?? '—')}</td><td>${escapeHtml(comparison.type)}</td><td>${escapeHtml(comparison.currency)}</td><td>${formatPaise(comparison.ledgerPaise, comparison.currency)}</td><td>${formatPaise(comparison.expectedPaise, comparison.currency)}</td><td>${formatPaise(comparison.differencePaise, comparison.currency)}</td><td>${escapeHtml(comparison.status)}</td></tr>`,
         )
         .join('\n');
     const findingRows = data.findings
@@ -721,22 +741,35 @@ export function renderLedgerIncomeReconciliationReportHtml(
                 `<tr><th scope="row">${escapeHtml(finding.kind)}</th><td>${escapeHtml(finding.category)}</td><td>${escapeHtml(finding.reason)}</td><td>${finding.transactionIds.map((id) => escapeHtml(id)).join('<br>') || '—'}</td></tr>`,
         )
         .join('\n');
+    const totalsText =
+        data.totalsByCurrency.length === 0
+            ? 'No income comparisons in scope.'
+            : data.totalsByCurrency
+                  .map(
+                      (total) =>
+                          `${escapeHtml(total.currency)}: ledger income ${formatPaise(total.ledgerPaise, total.currency)} · expected income ${formatPaise(total.expectedPaise, total.currency)}`,
+                  )
+                  .join(' · ');
     return [
         '<!DOCTYPE html>',
         '<html lang="en"><head><meta charset="utf-8">',
-        `<title>Ledger income reconciliation — ${escapeHtml(data.sourceName)}</title></head><body>`,
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        `<title>Ledger income reconciliation — ${escapeHtml(data.sourceName)}</title>`,
+        '<style>:root{color-scheme:light;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}body{margin:0;padding:clamp(1rem,4vw,2.5rem);line-height:1.5}main{max-width:1100px;margin:0 auto}.table-wrap{overflow-x:auto}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:.6rem;border-bottom:1px solid #dfe5eb;vertical-align:top;overflow-wrap:anywhere}footer{color:#526579;font-size:.9rem;margin-top:1.5rem}@media print{body{padding:0}.table-wrap{overflow:visible}table{font-size:9pt}thead{display:table-header-group}tr{break-inside:avoid}}</style>',
+        '</head><body><main>',
         `<h1>Ledger income reconciliation — ${escapeHtml(data.sourceName)}</h1>`,
-        `<p>Window ${escapeHtml(data.windowStart.slice(0, 10))} to ${escapeHtml(data.windowEnd.slice(0, 10))} · generated ${escapeHtml(data.generatedAt.slice(0, 10))} · status ${escapeHtml(data.status)}</p>`,
-        `<p>Ledger income ${formatPaise(data.totalLedgerPaise)} · expected income ${formatPaise(data.totalExpectedPaise)} · ${String(data.findingCount)} finding(s)</p>`,
+        `<p>Window <time datetime="${escapeHtml(data.windowStart)}">${escapeHtml(data.windowStart)}</time> to <time datetime="${escapeHtml(data.windowEnd)}">${escapeHtml(data.windowEnd)}</time> (UTC) · generated <time datetime="${escapeHtml(data.generatedAt)}">${escapeHtml(data.generatedAt)}</time> (UTC) · status ${escapeHtml(data.status)}</p>`,
+        `<p>${totalsText} · ${String(data.findingCount)} finding(s)</p>`,
         '<h2>Comparisons</h2>',
-        '<table><thead><tr><th>Account</th><th>Instrument</th><th>Type</th><th>Currency</th><th>Ledger</th><th>Expected</th><th>Difference</th><th>Status</th></tr></thead><tbody>',
+        '<div class="table-wrap"><table><thead><tr><th>Account</th><th>Instrument</th><th>Type</th><th>Currency</th><th>Ledger</th><th>Expected</th><th>Difference</th><th>Status</th></tr></thead><tbody>',
         comparisonRows,
-        '</tbody></table>',
+        '</tbody></table></div>',
         '<h2>Findings</h2>',
-        '<table><thead><tr><th>Kind</th><th>Category</th><th>Reason</th><th>Transactions</th></tr></thead><tbody>',
+        '<div class="table-wrap"><table><thead><tr><th>Kind</th><th>Category</th><th>Reason</th><th>Transactions</th></tr></thead><tbody>',
         findingRows,
-        '</tbody></table>',
-        '</body></html>',
+        '</tbody></table></div>',
+        '<footer><strong>Methodology and limitations</strong><p>Ledger dividend and interest income inside the window is grouped by account, instrument, type and currency and compared with caller-supplied expected totals in integer minor units (paise for INR), shown in major units with their currency code. Totals are reported per currency only: no FX conversion is performed and minor units are never summed across currencies. Ambiguous, unknown or currency-mismatched expectations are reported as findings, never guessed. This report never mutates ledger records.</p></footer>',
+        '</main></body></html>',
     ].join('\n');
 }
 
@@ -922,6 +955,24 @@ function validateComparison(value: unknown): void {
     ) {
         throw new RangeError('Income reconciliation comparison status is not supported.');
     }
+    if ((value['ledgerPaise'] as number) < 0 || (value['expectedPaise'] as number) < 0) {
+        throw new RangeError(
+            'Income reconciliation comparison ledger and expected amounts cannot be negative.',
+        );
+    }
+    const derivedStatus =
+        value['differencePaise'] === 0
+            ? 'matched'
+            : value['ledgerPaise'] === 0
+              ? 'missing-expected'
+              : value['expectedPaise'] === 0
+                ? 'unexpected-ledger'
+                : 'mismatch';
+    if (value['status'] !== derivedStatus) {
+        throw new RangeError(
+            'Income reconciliation comparison status does not match its ledger and expected amounts.',
+        );
+    }
     if (!Array.isArray(value['transactionIds'])) {
         throw new RangeError('Income reconciliation comparison transactionIds must be an array.');
     }
@@ -996,12 +1047,40 @@ function assertUniqueIds(ids: readonly string[], label: string): void {
     }
 }
 
-function formatPaise(paise: number): string {
+function computeTotalsByCurrency(
+    comparisons: readonly LedgerIncomeReconciliationComparison[],
+): LedgerIncomeCurrencyTotal[] {
+    const byCurrency = new Map<Currency, { ledgerPaise: number; expectedPaise: number }>();
+    for (const comparison of comparisons) {
+        const total = byCurrency.get(comparison.currency) ?? {
+            ledgerPaise: 0,
+            expectedPaise: 0,
+        };
+        total.ledgerPaise += comparison.ledgerPaise;
+        if (comparison.status !== 'unexpected-ledger') {
+            total.expectedPaise += comparison.expectedPaise;
+        }
+        if (
+            !Number.isSafeInteger(total.ledgerPaise) ||
+            !Number.isSafeInteger(total.expectedPaise)
+        ) {
+            throw new RangeError(
+                'Income reconciliation totals exceed the safe integer minor-unit range.',
+            );
+        }
+        byCurrency.set(comparison.currency, total);
+    }
+    return [...byCurrency.entries()]
+        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+        .map(([currency, total]) => ({ currency, ...total }));
+}
+
+function formatPaise(paise: number, currency: Currency): string {
     const sign = paise < 0 ? '-' : '';
     const absolute = Math.abs(paise);
-    const rupees = Math.floor(absolute / 100);
+    const major = Math.floor(absolute / 100);
     const remainder = absolute % 100;
-    return `${sign}₹${String(rupees)}.${String(remainder).padStart(2, '0')}`;
+    return `${currency} ${sign}${String(major)}.${String(remainder).padStart(2, '0')}`;
 }
 
 function csvTextCell(value: string): string {

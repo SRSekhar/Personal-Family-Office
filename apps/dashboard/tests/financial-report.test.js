@@ -14,9 +14,9 @@ describe('renderFinancialReportHtml', () => {
 
         expect(html).toContain('<!doctype html>');
         expect(html).toContain('Total assets');
-        expect(html).toContain('₹5,00,000');
-        expect(html).toContain('₹80,000');
-        expect(html).toContain('₹4,20,000');
+        expect(html).toContain('₹5,00,000.00');
+        expect(html).toContain('₹80,000.00');
+        expect(html).toContain('₹4,20,000.00');
         expect(html).toContain('Savings account');
         expect(html).toContain('Mutual fund portfolio');
         expect(html).toContain('Home loan');
@@ -24,7 +24,7 @@ describe('renderFinancialReportHtml', () => {
         expect(html).toContain('75.0%');
         expect(html).toContain('Liability breakdown');
         expect(html).toContain('Share of liabilities');
-        expect(html).toContain('Reconciliation: ₹5,00,000 assets − ₹80,000 liabilities = ₹4,20,000 net worth.');
+        expect(html).toContain('Reconciliation: ₹5,00,000.00 assets − ₹80,000.00 liabilities = ₹4,20,000.00 net worth.');
         expect(html).toContain('does not track valuation dates');
         expect(html).toContain('@page{margin:14mm}');
         expect(html).toContain('thead{display:table-header-group}');

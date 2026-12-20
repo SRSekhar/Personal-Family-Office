@@ -185,6 +185,22 @@ export function validateMonthlyFamilyOfficeReport(value: unknown): void {
     if (report.analysis.asOf !== report.valuationDate) {
         throw new RangeError('valuationDate must match the analysis as-of timestamp.');
     }
+    // Freshness: the labelled period must be the calendar month
+    // (Asia/Kolkata, the household timezone) containing the valuation
+    // date, so a November valuation can never render under a January
+    // period heading.
+    const valuationPeriod = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+    })
+        .format(new Date(report.valuationDate))
+        .slice(0, 7);
+    if (valuationPeriod !== report.period) {
+        throw new RangeError(
+            `period ${report.period} does not contain the valuation date ${report.valuationDate} (Asia/Kolkata month ${valuationPeriod}); label the report with the valuation month.`,
+        );
+    }
     if (report.currency !== report.analysis.currency) {
         throw new RangeError('Report currency must match the analysis currency.');
     }

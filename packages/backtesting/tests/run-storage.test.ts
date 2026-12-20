@@ -585,3 +585,49 @@ describe('BacktestRunWorkspace', () => {
         expect((await workspace.checkIntegrity()).ok).toBe(true);
     });
 });
+
+describe('run-record outcome integrity audit probes', () => {
+    it('refuses a fabricated CAGR / trade-statistics / exposure outcome', async () => {
+        const { store } = await createStore();
+        const genuine = runResult();
+        const fabricatedCagr = {
+            ...genuine,
+            metrics: { ...genuine.metrics, cagr: 9.99, cagrUnavailableReason: null },
+        };
+        await expect(store.storeRun(fabricatedCagr, configuration(), provenance))
+            .rejects.toThrow(/CAGR/i);
+        const fabricatedStats = {
+            ...genuine,
+            metrics: {
+                ...genuine.metrics,
+                tradeStatistics: {
+                    ...genuine.metrics.tradeStatistics,
+                    totalRealizedMinorUnits: 999_999,
+                },
+            },
+        };
+        await expect(store.storeRun(fabricatedStats, configuration(), provenance))
+            .rejects.toThrow(/realised|realized|gross/i);
+        const fabricatedExposure = {
+            ...genuine,
+            metrics: { ...genuine.metrics, averageExposure: 0.01, averageExposureUnavailableReason: null },
+        };
+        await expect(store.storeRun(fabricatedExposure, configuration(), provenance))
+            .rejects.toThrow(/exposure/i);
+        expect(store.listRuns()).toHaveLength(0);
+    });
+
+    it('refuses a decision outside the run window', async () => {
+        const { store } = await createStore();
+        const genuine = runResult();
+        const shifted = {
+            ...genuine,
+            decisions: genuine.decisions.map((decision, index) => index === 0
+                ? { ...decision, decisionAt: '2025-12-01T10:05:00.000Z',
+                    orders: decision.orders.map((o) => ({ ...o, signalAt: '2025-12-01T10:05:00.000Z' })) }
+                : decision),
+        };
+        await expect(store.storeRun(shifted, configuration(), provenance))
+            .rejects.toThrow(/window|decision/i);
+    });
+});

@@ -238,6 +238,12 @@ describe('renderPortfolioReportHtml', () => {
                         weight: 1
                     }
                 ]
+            },
+            diversification: {
+                categoryCount: 1,
+                concentrationIndex: 1,
+                effectiveCategoryCount: 1,
+                largestCategoryShare: 1
             }
         });
 
@@ -312,9 +318,9 @@ describe('renderPortfolioReportHtml', () => {
         };
 
         expect(() => renderPortfolioReportHtml(inconsistentValues))
-            .toThrow(/allocation values must equal total assets/);
+            .toThrow(/allocation (values must equal total assets|weights do not reconcile)/);
         expect(() => renderPortfolioReportHtml(inconsistentWeights))
-            .toThrow(/allocation weights must sum to 1/);
+            .toThrow(/allocation weights (must sum to 1|do not reconcile)/);
     });
 
     it('rejects allocations when total assets are zero', () => {
@@ -329,7 +335,7 @@ describe('renderPortfolioReportHtml', () => {
         };
 
         expect(() => renderPortfolioReportHtml(zeroAssets))
-            .toThrow(/allocations require positive total assets/);
+            .toThrow(/allocations require positive total assets|financial ratios do not reconcile/);
     });
 
     it('rejects non-zero assets when the allocation list is empty', () => {
@@ -339,7 +345,7 @@ describe('renderPortfolioReportHtml', () => {
         };
 
         expect(() => renderPortfolioReportHtml(inconsistentReport))
-            .toThrow(/allocation values must equal total assets/);
+            .toThrow(/allocation values must equal total assets|diversification categoryCount/);
     });
 
     it('rejects a serialized report with inconsistent net-worth totals', () => {

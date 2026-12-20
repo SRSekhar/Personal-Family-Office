@@ -692,3 +692,51 @@ describe('runWalkForwardEvaluation with a stability request', () => {
         ).toThrow(/at least 2/);
     });
 });
+
+describe('stability audit probes (fail-closed on malformed aggregates)', () => {
+    it('reports a non-finite mean unjudgeable, never passing', () => {
+        const evaluation = syntheticEvaluation();
+        const aggregates = evaluation.aggregates.map((item) =>
+            item.parameterSetId === 'params-a' && item.kind === 'out-of-sample'
+                ? { ...item, totalReturn: summary(Number.NaN, Number.NaN) }
+                : item);
+        const assessment = assessWalkForwardStability({
+            evaluation: { ...evaluation, aggregates },
+            thresholds: { returnFloor: threshold(0), dispersionCap: threshold(0.01) },
+            minimumOutOfSampleValues: 2,
+        });
+        const verdicts = assessment.verdicts.filter((v) => v.parameterSetId === 'params-a');
+        expect(verdicts).toHaveLength(2);
+        expect(verdicts.every((v) => !v.judged && v.breached === null)).toBe(true);
+    });
+
+    it('rejects duplicate parameter-set ids and unknown threshold forms', () => {
+        const evaluation = syntheticEvaluation();
+        expect(() => assessWalkForwardStability({
+            evaluation: { ...evaluation, parameterSetIds: ['params-a', 'params-a'] },
+            thresholds: { returnFloor: threshold(0) },
+            minimumOutOfSampleValues: 2,
+        })).toThrow(/unique|twice/i);
+        expect(() => assessWalkForwardStability({
+            evaluation,
+            thresholds: { returnFloor: threshold(0), returnfloor: threshold(0) } as never,
+            minimumOutOfSampleValues: 2,
+        })).toThrow(/unknown/i);
+    });
+
+    it('cross-set form is unjudgeable when a set is below the minimum values', () => {
+        const evaluation = syntheticEvaluation();
+        const aggregates = evaluation.aggregates.map((item) =>
+            item.kind === 'out-of-sample'
+                ? { ...item, totalReturn: { ...item.totalReturn, availableCount: 2 } }
+                : item);
+        const assessment = assessWalkForwardStability({
+            evaluation: { ...evaluation, aggregates },
+            thresholds: { crossSetDispersionCap: threshold(0.01) },
+            minimumOutOfSampleValues: 5,
+        });
+        expect(assessment.verdicts).toHaveLength(1);
+        expect(assessment.verdicts[0]?.judged).toBe(false);
+        expect(assessment.verdicts[0]?.breached).toBeNull();
+    });
+});

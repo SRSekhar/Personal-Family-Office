@@ -21,6 +21,30 @@ const money = (value) => new Intl.NumberFormat('en-IN', {
 }).format(value);
 const percent = (value) => new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(value) + '%';
 
+function assertGoalReconciles(goal, asOfDate) {
+    const expectedDays = Math.trunc(
+        (Date.parse(goal.targetDate + 'T00:00:00.000Z')
+            - Date.parse(asOfDate + 'T00:00:00.000Z')) / 86400000
+    );
+    if (goal.daysRemaining !== expectedDays) {
+        throw new RangeError('Goal days remaining does not reconcile to the as-of and target dates.');
+    }
+    const expectedStatus = goal.currentAmount >= goal.targetAmount
+        ? 'Goal reached'
+        : expectedDays < 0 ? 'Past target date' : 'In progress';
+    if (goal.status !== expectedStatus) {
+        throw new RangeError('Goal status does not reconcile to the amounts and target date.');
+    }
+    const monthsRemaining = expectedDays > 0
+        ? Math.max(1, Math.ceil(expectedDays / (365.2425 / 12))) : 0;
+    const expectedMonthly = goal.amountRemaining === 0
+        ? 0
+        : monthsRemaining > 0 ? goal.amountRemaining / monthsRemaining : null;
+    if (goal.monthlyContributionNeeded !== expectedMonthly) {
+        throw new RangeError('Goal monthly pace does not reconcile to the amount remaining and months to the target date (no returns assumed).');
+    }
+}
+
 export function renderGoalProgressReportHtml({ asOfDate, generatedAt, goals }) {
     if (!isCalendarDate(asOfDate)) throw new RangeError('A valid report as-of date is required.');
     if (typeof generatedAt !== 'string' || !Number.isFinite(Date.parse(generatedAt))) {
@@ -46,6 +70,7 @@ export function renderGoalProgressReportHtml({ asOfDate, generatedAt, goals }) {
             throw new RangeError('Every goal must have a valid status.');
         }
         if (goal.monthlyContributionNeeded !== null) assertNonNegative('Monthly contribution needed', goal.monthlyContributionNeeded);
+        assertGoalReconciles(goal, asOfDate);
     }
     const cards = goals.map((goal) => {
         const boundedProgress = Math.max(0, Math.min(100, goal.progressPercent));

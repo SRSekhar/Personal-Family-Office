@@ -203,6 +203,13 @@ function validateRequest(request: unknown): {
         );
     }
     const supplied = raw.thresholds as Record<string, unknown>;
+    for (const key of Object.keys(supplied)) {
+        if (!['returnFloor', 'dispersionCap', 'drawdownCap', 'crossSetDispersionCap'].includes(key)) {
+            throw new RangeError(
+                `Walk-forward stability thresholds contain unknown form '${key}'; unknown forms are never silently ignored.`,
+            );
+        }
+    }
     const thresholds: WalkForwardStabilityThresholds = {};
     let formCount = 0;
     for (const form of [
@@ -251,7 +258,16 @@ function summaryAvailable(
             reason: `${subject} has no metric summary, so no statistic exists to judge it by.`,
         };
     }
-    if (summary.mean === null) {
+    if (
+        !Number.isSafeInteger(summary.availableCount) || summary.availableCount < 0
+        || !Number.isSafeInteger(summary.unavailableCount) || summary.unavailableCount < 0
+    ) {
+        return {
+            available: false,
+            reason: `${subject} reports malformed available/unavailable counts, so no statistic exists to judge it by.`,
+        };
+    }
+    if (summary.mean === null || !Number.isFinite(summary.mean)) {
         return {
             available: false,
             reason:
@@ -299,6 +315,40 @@ export function assessWalkForwardStability(input: {
         throw new RangeError(
             'Walk-forward stability assessment requires an evaluation with a per-kind aggregates list.',
         );
+    }
+    const seenParameterSetIds = new Set<string>();
+    for (const parameterSetId of result.parameterSetIds) {
+        if (typeof parameterSetId !== 'string' || parameterSetId.trim() === '') {
+            throw new RangeError(
+                'Walk-forward stability assessment requires every parameter set id to be a non-empty string.',
+            );
+        }
+        if (seenParameterSetIds.has(parameterSetId)) {
+            throw new RangeError(
+                `Walk-forward stability assessment cannot judge parameter set ${parameterSetId} twice; parameter set ids must be unique.`,
+            );
+        }
+        seenParameterSetIds.add(parameterSetId);
+    }
+    const aggregateKeys = new Set<string>();
+    for (const aggregate of result.aggregates) {
+        const aggregateValue: unknown = aggregate;
+        if (
+            typeof aggregateValue !== 'object' || aggregateValue === null
+            || typeof (aggregateValue as { parameterSetId?: unknown }).parameterSetId !== 'string'
+            || !seenParameterSetIds.has((aggregateValue as { parameterSetId: string }).parameterSetId)
+        ) {
+            throw new RangeError(
+                'Walk-forward stability assessment requires every aggregate to belong to a parameter set of the evaluation.',
+            );
+        }
+        const key = `${aggregate.parameterSetId}::${aggregate.kind}`;
+        if (aggregateKeys.has(key)) {
+            throw new RangeError(
+                `Walk-forward stability assessment found duplicate aggregates for parameter set ${aggregate.parameterSetId} (${aggregate.kind}); each set has exactly one aggregate per kind.`,
+            );
+        }
+        aggregateKeys.add(key);
     }
     const { thresholds, minimumOutOfSampleValues } = validateRequest({
         thresholds: input.thresholds,
@@ -390,7 +440,26 @@ export function assessWalkForwardStability(input: {
                 );
             } else {
                 const summary = stability.outOfSampleMeanTotalReturn;
-                if (summary.standardDeviation === null) {
+                const belowMinimumSets = result.parameterSetIds.filter((parameterSetId) => {
+                    const aggregate = result.aggregates.find(
+                        (item) => item.parameterSetId === parameterSetId && item.kind === 'out-of-sample',
+                    );
+                    return aggregate === undefined
+                        || !Number.isSafeInteger(aggregate.totalReturn.availableCount)
+                        || aggregate.totalReturn.availableCount < minimumOutOfSampleValues
+                        || aggregate.totalReturn.mean === null
+                        || !Number.isFinite(aggregate.totalReturn.mean);
+                });
+                if (belowMinimumSets.length > 0) {
+                    verdicts.push(
+                        unjudgeableVerdict(
+                            null,
+                            'cross-set-dispersion-cap',
+                            threshold,
+                            `${subject} cannot be judged cross-set: parameter set(s) ${belowMinimumSets.join(', ')} have fewer than ${String(minimumOutOfSampleValues)} available out-of-sample total return value(s) or no available mean.`,
+                        ),
+                    );
+                } else if (summary.standardDeviation === null || !Number.isFinite(summary.standardDeviation) || summary.standardDeviation < 0) {
                     verdicts.push(
                         unjudgeableVerdict(
                             null,
@@ -533,7 +602,7 @@ function judgeDispersionCap(
             `${subject} has only ${String(summary.availableCount)} available out-of-sample total return value(s); at least ${String(minimumOutOfSampleValues)} are required before this form may judge it.`,
         );
     }
-    if (summary.standardDeviation === null) {
+    if (summary.standardDeviation === null || !Number.isFinite(summary.standardDeviation) || summary.standardDeviation < 0) {
         return unjudgeableVerdict(
             parameterSetId,
             'dispersion-cap',
@@ -577,6 +646,14 @@ function judgeDrawdownCap(
         );
     }
     const mean = summary.mean as number;
+    if (mean > 0 || mean < -1) {
+        return unjudgeableVerdict(
+            parameterSetId,
+            'drawdown-cap',
+            threshold,
+            `${subject} reports an out-of-sample mean maximum drawdown of ${formatRate(mean)}, outside the signed drawdown range [-100%, 0%], so it cannot be judged.`,
+        );
+    }
     const breached = mean < threshold.value;
     return {
         parameterSetId,

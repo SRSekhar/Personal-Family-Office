@@ -273,7 +273,9 @@ describe('Workflow B end to end', () => {
             ],
         });
         expect(income.status).toBe('reconciled');
-        expect(income.totalLedgerPaise).toBe(25_000);
+        expect(income.totalsByCurrency).toEqual([
+            { currency: Currency.INR, ledgerPaise: 25_000, expectedPaise: 25_000 },
+        ]);
 
         // 8. Record both runs in the reconciliation history.
         let history = createLedgerReconciliationHistory({

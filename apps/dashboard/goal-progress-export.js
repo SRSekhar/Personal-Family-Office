@@ -17,6 +17,26 @@ function isCalendarDate(value) {
     return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }
 
+function assertGoalReconciles(goal) {
+    // No as-of date travels with the CSV rows, so days remaining is
+    // taken as supplied; status and monthly pace must still reconcile
+    // to the amounts and that day count under the canonical formula.
+    const expectedStatus = goal.currentAmount >= goal.targetAmount
+        ? 'Goal reached'
+        : goal.daysRemaining < 0 ? 'Past target date' : 'In progress';
+    if (goal.status !== expectedStatus) {
+        throw new RangeError('Goal status does not reconcile to the amounts and days remaining.');
+    }
+    const monthsRemaining = goal.daysRemaining > 0
+        ? Math.max(1, Math.ceil(goal.daysRemaining / (365.2425 / 12))) : 0;
+    const expectedMonthly = goal.amountRemaining === 0
+        ? 0
+        : monthsRemaining > 0 ? goal.amountRemaining / monthsRemaining : null;
+    if (goal.monthlyContributionNeeded !== expectedMonthly) {
+        throw new RangeError('Goal monthly pace does not reconcile to the amount remaining and months to the target date (no returns assumed).');
+    }
+}
+
 /** Export validated saved-goal progress with spreadsheet-safe user-entered names. */
 export function goalProgressToCsv(goals) {
     if (!Array.isArray(goals)) throw new TypeError('Goals must be an array.');
@@ -41,6 +61,7 @@ export function goalProgressToCsv(goals) {
         if (goal.monthlyContributionNeeded !== null) {
             assertFiniteNonNegative('Monthly contribution needed', goal.monthlyContributionNeeded);
         }
+        assertGoalReconciles(goal);
         return [
             escapeCsvText(goal.name),
             String(goal.targetAmount),

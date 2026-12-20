@@ -806,12 +806,23 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                         sendJson(response, 400, { error: 'compare requires between 2 and 10 run ids in the ids query parameter.' });
                         return;
                     }
+                    if (new Set(idList).size !== idList.length) {
+                        sendJson(response, 400, { error: 'compare requires distinct run ids; the same run cannot be compared with itself.' });
+                        return;
+                    }
                     const records = [];
                     for (const id of idList) {
                         try {
                             records.push(await runWorkspace.loadRun(id));
-                        } catch {
-                            sendJson(response, 404, { error: `Stored run ${id} was not found.` });
+                        } catch (error) {
+                            // A corrupt/tampered record is refused, but
+                            // it is not "not found": masking integrity
+                            // failure as 404 would hide tampering.
+                            if (error instanceof Error && (/was not found/.test(error.message) || /lowercase SHA-256/.test(error.message))) {
+                                sendJson(response, 404, { error: `Stored run ${id} was not found.` });
+                            } else {
+                                sendJson(response, 500, { error: `Stored run ${id} failed integrity verification and was not served.` });
+                            }
                             return;
                         }
                     }
@@ -830,8 +841,12 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     const record = await runWorkspace.loadRun(runId);
                     const verification = await runWorkspace.verifyRun(runId);
                     sendJson(response, 200, { record, verification });
-                } catch {
-                    sendJson(response, 404, { error: `Stored run ${runId} was not found.` });
+                } catch (error) {
+                    if (error instanceof Error && (/was not found/.test(error.message) || /lowercase SHA-256/.test(error.message))) {
+                        sendJson(response, 404, { error: `Stored run ${runId} was not found.` });
+                    } else {
+                        sendJson(response, 500, { error: `Stored run ${runId} failed integrity verification and was not served.` });
+                    }
                 }
                 return;
             }

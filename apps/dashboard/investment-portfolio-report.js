@@ -47,6 +47,33 @@ function validatePosition(position, index) {
     if (position.valuationSourceType !== null && !['manual', 'provider'].includes(position.valuationSourceType)) {
         throw new RangeError(label + ' valuation source type is unsupported.');
     }
+    // Reconcile the position arithmetic and valuation provenance: a
+    // market value, unrealised gain or provenance label that contradicts
+    // quantity, price and cost basis must fail closed, not render.
+    const close = (actual, expected) => Math.abs(actual - expected)
+        <= Number.EPSILON * Math.max(1, Math.abs(expected)) * 16;
+    const valued = position.marketPrice !== null;
+    if (valued !== (position.marketValue !== null)
+        || valued !== (position.unrealizedGain !== null)
+        || valued !== (position.valuationAsOf !== null)
+        || valued !== (position.valuationSource !== null)
+        || valued !== (position.valuationSourceType !== null)
+        || (position.valuationSource !== null && !position.valuationSource.trim())) {
+        throw new RangeError(label + ' valuation price, value, unrealised gain and provenance must be present together or unavailable together.');
+    }
+    if (position.quantity === 0) {
+        if (position.openLotCount !== 0 || position.costBasis !== 0) {
+            throw new RangeError(label + ' is closed but does not reconcile to zero open lots and zero open cost basis.');
+        }
+    } else if (position.openLotCount < 1) {
+        throw new RangeError(label + ' is open but does not reconcile to at least one open lot.');
+    }
+    if (valued && !close(position.marketValue, position.quantity * position.marketPrice)) {
+        throw new RangeError(label + ' market value does not reconcile to quantity multiplied by market price.');
+    }
+    if (valued && !close(position.unrealizedGain, position.marketValue - position.costBasis)) {
+        throw new RangeError(label + ' unrealised gain does not reconcile to market value minus open cost basis.');
+    }
 }
 
 function validatePerformance(result, index) {
@@ -63,6 +90,10 @@ function validatePerformance(result, index) {
         finite(result.holdingsValue, label + ' holdings value', { minimum: 0 });
         finite(result.cashFlowCount, label + ' cash-flow count', { minimum: 2 });
         if (!Number.isInteger(result.cashFlowCount)) throw new RangeError(label + ' cash-flow count must be an integer.');
+        if (Math.abs(result.terminalValue - (result.cashBalance + result.holdingsValue))
+            > Number.EPSILON * Math.max(1, Math.abs(result.terminalValue)) * 16) {
+            throw new RangeError(label + ' terminal value does not reconcile to cash balance plus holdings value.');
+        }
     } else if (typeof result.reason !== 'string' || !result.reason.trim()) {
         throw new RangeError(label + ' must include an unavailable reason.');
     }

@@ -123,8 +123,9 @@ describe('createLedgerIncomeReconciliationReport', () => {
     it('matches hand-computed income and reports the one mismatch', () => {
         const report = createLedgerIncomeReconciliationReport(baseInput());
         expect(report.status).toBe('differences-found');
-        expect(report.totalLedgerPaise).toBe(90_000);
-        expect(report.totalExpectedPaise).toBe(80_000);
+        expect(report.totalsByCurrency).toEqual([
+            { currency: Currency.INR, ledgerPaise: 90_000, expectedPaise: 80_000 },
+        ]);
         expect(report.inScopeIncomeCount).toBe(4);
         expect(report.excludedIncomeCount).toBe(0);
         const infyDividend = report.comparisons.find(
@@ -274,7 +275,9 @@ describe('createLedgerIncomeReconciliationReport', () => {
             ],
         });
         expect(report.excludedIncomeCount).toBe(2);
-        expect(report.totalLedgerPaise).toBe(90_000);
+        expect(report.totalsByCurrency).toEqual([
+            { currency: Currency.INR, ledgerPaise: 90_000, expectedPaise: 80_000 },
+        ]);
     });
 
     it('reports unknown references and non-whole-paise amounts as findings', () => {
@@ -382,7 +385,7 @@ describe('income reconciliation rendering and serialization', () => {
         const report = createLedgerIncomeReconciliationReport(baseInput());
         const html = renderLedgerIncomeReconciliationReportHtml(report);
         expect(html).not.toContain('<script');
-        expect(html).toContain('₹900.00');
+        expect(html).toContain('INR 900.00');
         expect(html).toContain('income-mismatch');
         const csv = renderLedgerIncomeReconciliationReportCsv(report);
         expect(csv).toContain('accountId,instrumentId,type,currency,ledgerPaise');

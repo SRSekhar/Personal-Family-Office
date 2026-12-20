@@ -19,7 +19,7 @@ function metrics(overrides: Partial<SimulationMetrics> = {}): SimulationMetrics 
         totalReturnUnavailableReason: null,
         totalCostsMinorUnits: 5000,
         totalSlippageMinorUnits: 200,
-        maxDrawdown: 0.05,
+        maxDrawdown: -0.05,
         maxDrawdownUnavailableReason: null,
         drawdownPeakAt: null,
         drawdownTroughAt: null,
@@ -53,6 +53,9 @@ function metrics(overrides: Partial<SimulationMetrics> = {}): SimulationMetrics 
             openTradeCount: 0,
             openPositionValueMinorUnits: 0,
             unmatchedSellQuantity: 0,
+            openCostBasisMinorUnits: 0,
+            unrealizedMinorUnits: 0,
+            totalDividendCreditMinorUnits: 0,
         },
         averageExposure: 0.8,
         averageExposureUnavailableReason: null,
@@ -171,7 +174,7 @@ describe('run comparison', () => {
                 totalReturn: 0.05,
                 cagr: 0.04,
                 xirr: 0.05,
-                maxDrawdown: 0.08,
+                maxDrawdown: -0.08,
                 sharpeRatio: 0.9,
                 winRate: 0.4,
                 alphaVsBenchmark: 0.01,
@@ -199,6 +202,9 @@ describe('run comparison', () => {
                     openTradeCount: 1,
                     openPositionValueMinorUnits: 50_000,
                     unmatchedSellQuantity: 0,
+                    openCostBasisMinorUnits: 40_000,
+                    unrealizedMinorUnits: 10_000,
+                    totalDividendCreditMinorUnits: 0,
                 },
             }),
         });
@@ -209,8 +215,8 @@ describe('run comparison', () => {
         expect(row(comparison, 'totalReturn').values).toEqual([0.1, 0.05]);
         expect(row(comparison, 'totalReturn').deltasVsFirst).toEqual([0, -0.05]);
         expect(row(comparison, 'cagr').deltasVsFirst).toEqual([0, -0.04]);
-        expect(row(comparison, 'maxDrawdown').deltasVsFirst).toEqual([0, 0.03]);
-        expect(row(comparison, 'maxDrawdown').higherIsBetter).toBe(false);
+        expect(row(comparison, 'maxDrawdown').deltasVsFirst).toEqual([0, -0.03]);
+        expect(row(comparison, 'maxDrawdown').higherIsBetter).toBe(true);
         expect(row(comparison, 'sharpeRatio').deltasVsFirst[1]).toBeCloseTo(-0.3, 10);
         expect(row(comparison, 'winRate').deltasVsFirst[1]).toBeCloseTo(-0.2, 10);
         expect(row(comparison, 'alphaVsBenchmark').deltasVsFirst).toEqual([0, -0.03]);
@@ -264,5 +270,37 @@ describe('run comparison', () => {
         expect(() => compareRuns([fakeRun({}), fakeRun({ currency: Currency.USD })])).toThrow(
             /same currency/i,
         );
+    });
+});
+
+describe('run comparison audit probes', () => {
+    it('signed drawdown: higher (closer to zero) is better', () => {
+        const comparison = compareRuns([
+            fakeRun({ metrics: metrics({ maxDrawdown: -0.2 }) }),
+            fakeRun({ runId: 'run-b', configurationId: 'config-b', metrics: metrics({ maxDrawdown: -0.05 }) }),
+        ]);
+        const drawdown = comparison.rows.find((r) => r.metric === 'maxDrawdown');
+        expect(drawdown?.higherIsBetter).toBe(true);
+        expect(drawdown?.deltasVsFirst[1]).toBeCloseTo(0.15);
+    });
+
+    it('non-finite metric values are unavailable, never NaN deltas', () => {
+        const comparison = compareRuns([
+            fakeRun({}),
+            fakeRun({ runId: 'run-b', configurationId: 'config-b', metrics: metrics({ cagr: Number.NaN }) }),
+        ]);
+        const cagr = comparison.rows.find((r) => r.metric === 'cagr');
+        expect(cagr?.values[1]).toBeNull();
+        expect(cagr?.deltasVsFirst[1]).toBeNull();
+        expect(cagr?.unavailableReasons[1]).toMatch(/non-finite/i);
+    });
+
+    it('warns when initial capital differs (deltas are not like-for-like)', () => {
+        const comparison = compareRuns([
+            fakeRun({}),
+            fakeRun({ runId: 'run-b', configurationId: 'config-b',
+                metrics: metrics({ initialCapitalMinorUnits: 2_000_000 }) }),
+        ]);
+        expect(comparison.warnings.join(' ')).toMatch(/initial capital/i);
     });
 });

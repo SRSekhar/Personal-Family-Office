@@ -1,3 +1,5 @@
+import { calculateCagr } from './calculators-runtime/Cagr.js';
+
 function assertPositiveFinite(name, value) {
     if (!Number.isFinite(value) || value <= 0) {
         throw new RangeError(`${name} must be a positive finite number.`);
@@ -11,6 +13,9 @@ export function cagrToCsv({ beginningValue, endingValue, periods, annualizedRate
     assertPositiveFinite('Elapsed years', periods);
     if (!Number.isFinite(annualizedRate) || annualizedRate <= -1) {
         throw new RangeError('Annualized rate must be finite and greater than -100 percent.');
+    }
+    if (annualizedRate !== calculateCagr({ beginningValue, endingValue, periods })) {
+        throw new RangeError('CAGR result does not reconcile to the supplied beginning value, ending value and elapsed years.');
     }
     const annualizedPercentage = annualizedRate * 100;
     if (!Number.isFinite(annualizedPercentage)) {

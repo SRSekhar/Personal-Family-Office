@@ -46,6 +46,15 @@ import type { BacktestDatasetSource, DatasetPermittedUse } from './contracts.js'
  * - `licensed_for_backtesting` — the licence permits simulation use.
  *   This is the only state that permits a run.
  *
+ * Contradictory evidence fails closed at this boundary: the canonical
+ * state is intersected with the `licenseStatus` mapping, so a source
+ * recorded `restricted` or `unreviewed` (or with an unreadable status,
+ * or a malformed explicit `eligibility`) is never eligible merely
+ * because another field claims `licensed_for_backtesting`. A licence
+ * review records both fields in agreement (`applyLicenceReview` sets
+ * `reviewed` together with the eligibility), so consistent sources
+ * are unaffected.
+ *
  * Legacy meaning preserved: a dataset whose `licenseStatus` is
  * `reviewed` and which carries no explicit `eligibility` and no
  * explicit `permittedUses` keeps the meaning `reviewed` already had
@@ -104,9 +113,40 @@ function eligibilityFromLegacyFields(
  * `unknown`: no licence evidence, no use permitted.
  */
 export function resolveDatasetEligibility(source: unknown): DatasetEligibilityAssessment {
-    const eligibility = resolveCanonicalEligibility(
+    const canonicalEligibility = resolveCanonicalEligibility(
         source as Parameters<typeof resolveCanonicalEligibility>[0],
     );
+    // Fail-closed intersection with the licence-status evidence: the
+    // canonical resolver treats an explicit `eligibility` as
+    // authoritative over `licenseStatus`, so without this step a
+    // source recorded `restricted`/`unreviewed` (or with an unreadable
+    // status, or a malformed explicit eligibility) could resolve
+    // eligible on the strength of one field while another field
+    // forbids or fails to establish the use. The more restrictive
+    // state governs; `restricted` names the outcome whenever it is
+    // recorded, whatever else is claimed.
+    const recordedFields = (typeof source === 'object' && source !== null)
+        ? source as Partial<BacktestDatasetSource> & Record<string, unknown>
+        : null;
+    const statusEligibility: DatasetEligibility =
+        recordedFields?.licenseStatus === 'restricted'
+            ? 'restricted'
+            : recordedFields?.licenseStatus === 'reviewed'
+                ? 'licensed_for_backtesting'
+                : 'unknown';
+    let eligibility: DatasetEligibility =
+        statusEligibility === 'restricted'
+            || ELIGIBILITY_USES[statusEligibility].length < ELIGIBILITY_USES[canonicalEligibility].length
+            ? statusEligibility
+            : canonicalEligibility;
+    if (
+        recordedFields !== null
+        && recordedFields.eligibility !== undefined
+        && !isDatasetEligibility(recordedFields.eligibility)
+        && eligibility !== 'restricted'
+    ) {
+        eligibility = 'unknown';
+    }
     if (typeof source !== 'object' || source === null) {
         return {
             eligibility,
@@ -148,8 +188,7 @@ export function resolveDatasetEligibility(source: unknown): DatasetEligibilityAs
     if (
         licenseStatus !== 'restricted' &&
         licenseStatus !== 'unreviewed' &&
-        licenseStatus !== 'reviewed' &&
-        !isDatasetEligibility(recorded.eligibility)
+        licenseStatus !== 'reviewed'
     ) {
         return {
             eligibility,
@@ -158,7 +197,18 @@ export function resolveDatasetEligibility(source: unknown): DatasetEligibilityAs
             permittedUses,
         };
     }
-    if (governedByPermittedUses) {
+    if (recorded.eligibility !== undefined && !isDatasetEligibility(recorded.eligibility)) {
+        return {
+            eligibility,
+            reason: `Dataset source '${name}' records a malformed eligibility under '${licenseName}'; eligibility cannot be established and no use is permitted.`,
+            licenseStatus: statusForAssessment,
+            permittedUses,
+        };
+    }
+    // Only a reviewed licence can be governed by its permitted uses:
+    // a restricted/unreviewed status refuses outright below, whatever
+    // the other fields claim, and its reason must say so.
+    if (governedByPermittedUses && licenseStatus === 'reviewed') {
         if (fromPermittedUses === 'licensed_for_backtesting') {
             return {
                 eligibility,
