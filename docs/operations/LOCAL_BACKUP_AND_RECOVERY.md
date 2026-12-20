@@ -24,14 +24,73 @@ These are manual recommendations, not enforced application settings. Increase fr
 ## Retention and security
 
 A practical manual starting policy is:
+
 - Keep the latest four weekly exports.
 - Keep one month-end export for each of the last twelve months.
 - Keep milestone exports before migrations or major corrections until the change is verified.
 - Periodically test an older retained export before deleting it.
 
-Do not store real exports in this public Git repository, issue trackers, chat transcripts, or unencrypted shared folders. PFO OS JSON exports and the SQLite database are not encrypted by this feature. Protect them with device/full-disk encryption and appropriate account access controls. PFO OS does not upload, encrypt, rotate, or delete backups for you.
+Do not store real exports in this public Git repository, issue trackers, chat transcripts, or unencrypted shared folders. PFO OS JSON exports and the SQLite database are not encrypted by default. Protect them with device/full-disk encryption and appropriate account access controls, or encrypt a portable export with the encrypted-export option below before copying it to independent storage. PFO OS does not upload, rotate, or delete backups for you.
 
-The SQLite database uses WAL journaling. Do not copy only the live `.sqlite` file while the server is running. Use **Create verified SQLite file backup** to create an online snapshot through Node's SQLite backup API. The server writes a unique file under `<database path>.backups`, verifies SQLite integrity and the complete schema-v16 payload (all 33 collections), flushes the file, and only then publishes it. Existing backup files are never overwritten. This is a manual action; scheduling, rotation, retention enforcement, encryption and remote copy are not provided. Continue to create portable JSON exports as an independent backup format.
+The SQLite database uses WAL journaling. Do not copy only the live `.sqlite` file while the server is running. Use **Create verified SQLite file backup** to create an online snapshot through Node's SQLite backup API. The server writes a unique file under `<database path>.backups`, verifies SQLite integrity and the complete schema-v16 payload (all 33 collections), flushes the file, and only then publishes it. Existing backup files are never overwritten. Creating a backup is a manual action; verification of existing backups can be scheduled non-destructively (below), but rotation, retention enforcement and remote copy are not provided. Continue to create portable JSON exports as an independent backup format.
+
+## Encrypted export option (ruling 9A)
+
+A portable JSON export can be encrypted locally before it leaves the
+device. Nothing is uploaded; the encrypted file is yours to copy to
+independent storage.
+
+```sh
+# Encrypt (interactive no-echo passphrase prompt, asked twice)
+node scripts/ops/encrypted-export.mjs encrypt \
+  --in ~/pfo-backups/pfo-export-2026-12-19.json \
+  --out ~/pfo-backups/pfo-export-2026-12-19.json.pfoenc
+
+# Restore drill: decrypt in memory and run the restore validator.
+# Writes nothing.
+node scripts/ops/encrypted-export.mjs verify \
+  --in ~/pfo-backups/pfo-export-2026-12-19.json.pfoenc
+
+# Decrypt when actually restoring, then import the JSON in the
+# dashboard and delete the plaintext afterwards.
+node scripts/ops/encrypted-export.mjs decrypt \
+  --in ~/pfo-backups/pfo-export-2026-12-19.json.pfoenc \
+  --out ~/pfo-backups/pfo-export-2026-12-19.json
+```
+
+Cryptography: AES-256-GCM with a key derived by scrypt
+(N=2^17, r=8, p=1, random 16-byte salt, random 12-byte nonce),
+using Node.js built-ins only. The envelope header is authenticated,
+so tampering fails decryption. The passphrase (minimum 12
+characters) is taken from an interactive prompt or the
+`PFO_EXPORT_PASSPHRASE` environment variable — never from a
+command-line argument — and is never stored or logged. Outputs are
+written atomically with mode `0600` and never overwrite an existing
+file without `--force`. A wrong passphrase fails closed and leaves
+no output file.
+
+**There is no recovery without the passphrase.** Store it in a
+password manager or equivalent, separately from the encrypted file.
+Run the `verify` drill after creating each encrypted export, and
+periodically thereafter, so a forgotten passphrase is discovered
+while other backups still exist.
+
+## Scheduled verification (ruling 9A)
+
+Existing backups can be verified on a schedule without touching
+live data or deleting anything:
+
+```sh
+node scripts/ops/scheduled-backup-verification.mjs \
+  --config ~/.config/pfo-os/backup-verification.json
+node scripts/ops/scheduled-backup-verification.mjs --check-status \
+  --status-file ~/.local/state/pfo-os/backup-verification-status.json
+```
+
+See `LOCAL_DEPLOYMENT_AND_OPS.md` for cron/systemd examples, the
+status-file format, stale-backup detection, and the overlap lock.
+Retention and rotation remain manual owner decisions; scheduling
+never deletes a backup.
 
 ## Create a portable backup
 
@@ -111,11 +170,11 @@ Each pre-migration JSON artifact is created before the schema transaction change
 
 - Browser-local storage and SQLite are separate persistence systems; they are not one atomic transaction.
 - SQLite automatic saves are optional/debounced and bounded retries do not guarantee persistence during a prolonged outage.
-- SQLite and JSON exports are not encrypted by this feature.
+- SQLite and JSON exports are not encrypted by default; use the encrypted-export option before copying an export to less-trusted storage.
 - The SQLite database defaults outside the repository and is not a cloud backup or multi-device synchronization service.
 - Browser-local storage is tied to the browser profile and can be lost if that profile is cleared.
 - Automatic SQLite saves do not create historical backup generations.
-- Online SQLite backup is manual and user-initiated. Automated scheduling, rotation, retention enforcement, encryption, remote backup and scheduled restore drills are not implemented.
+- Online SQLite backup creation is manual and user-initiated. Verification/drills can be scheduled non-destructively and exports can be encrypted locally, but automatic backup creation, rotation, retention enforcement, remote backup and cloud upload are not implemented.
 - A structurally valid backup does not guarantee financial correctness. Review restored values against trusted source records.
 
 ## Schema-v13 investment history and evidence collections

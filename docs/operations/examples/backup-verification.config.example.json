@@ -1,0 +1,6 @@
+{
+    "drill": "latest",
+    "lockStaleMinutes": 180,
+    "maxBackupAgeHours": 192,
+    "statusFile": "/home/you/.local/state/pfo-os/backup-verification-status.json"
+}
