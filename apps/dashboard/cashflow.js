@@ -849,14 +849,37 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
             budgetMessage('Enter a valid month, category, and monthly limit greater than zero.', true);
             return;
         }
+        if (Math.abs(amount * 100 - Math.round(amount * 100)) > 1e-6) {
+            budgetMessage('Monthly limit must be exact to paise; sub-paise limits are refused, not rounded.', true);
+            return;
+        }
         const normalized = category.toLocaleLowerCase('en-US');
+        const keyOf = (budget) => budget.month + '|' + budget.category.toLocaleLowerCase('en-US');
+        if (editingBudgetKey !== null && !budgets.some((budget) => keyOf(budget) === editingBudgetKey)) {
+            budgetMessage('The budget being edited no longer exists; nothing was saved. Reload the budget list and try again.', true);
+            resetBudgetForm();
+            return;
+        }
+        // Renaming a budget onto another existing category must not
+        // silently delete that category's limit.
+        const clobbered = budgets.find((budget) => budget.month === month
+            && budget.category.toLocaleLowerCase('en-US') === normalized
+            && keyOf(budget) !== editingBudgetKey);
+        if (editingBudgetKey !== null && clobbered) {
+            budgetMessage('A ' + clobbered.category + ' budget already exists for ' + month
+                + '; renaming onto it would delete its limit, so nothing was saved. Edit or delete that budget first.', true);
+            return;
+        }
+        const replacedExisting = editingBudgetKey === null && Boolean(clobbered);
         const next = budgets.filter((budget) => !(budget.month === month
             && (budget.category.toLocaleLowerCase('en-US') === normalized
-                || editingBudgetKey === budget.month + '|' + budget.category.toLocaleLowerCase('en-US'))));
+                || editingBudgetKey === keyOf(budget))));
         next.push({ month, category, amount });
         if (saveBudgets(next)) {
             resetBudgetForm();
-            budgetMessage('Monthly category budget saved. Actuals use recorded expenses only.');
+            budgetMessage(replacedExisting
+                ? 'Monthly category budget updated; the previous limit for this category and month was replaced. Actuals use recorded expenses only.'
+                : 'Monthly category budget saved. Actuals use recorded expenses only.');
             renderBudgets();
         }
     });
@@ -1222,6 +1245,15 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
         };
         if (!entry.date || !entry.category || !entry.description || !Number.isFinite(entry.amount) || entry.amount <= 0) {
             message('Enter a valid date, category, description, and amount greater than zero.', true);
+            return;
+        }
+        if (Math.abs(entry.amount * 100 - Math.round(entry.amount * 100)) > 1e-6) {
+            message('Amount must be exact to paise; sub-paise amounts are refused, not rounded.', true);
+            return;
+        }
+        if (editingId !== null && !entries.some((item) => item.id === editingId)) {
+            message('The transaction being edited no longer exists; nothing was saved.', true);
+            resetForm();
             return;
         }
         const duplicate = findPotentialDuplicateCashFlowEntry(entries, entry, editingId);

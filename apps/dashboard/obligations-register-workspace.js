@@ -16,7 +16,13 @@ import {
     formatNomineesText,
     latestValuationAlertInputs,
     parseNomineesText,
+    parseRupeesToPaise,
+    parseSharePercentToBasisPoints,
+    removeEstateNomination,
+    removeFamilyObligation,
     removeInsurancePolicy,
+    upsertEstateNomination,
+    upsertFamilyObligation,
     upsertInsurancePolicy,
     readRegisterCollection,
     summarizeInsuranceRegister,
@@ -81,14 +87,25 @@ function render() {
         `${summary.activePolicyCount} active policies · cover ${rupees(summary.totalSumAssuredPaise)} · `
         + `annualised premium ${rupees(summary.annualPremiumPaise)} · ${summary.policiesWithoutNominee} without a nominee recorded`;
     renderPolicyRows(root, state.insurancePolicies);
-    listInto(root.querySelector('#estate-nomination-rows'), state.estateNominations.map((nomination) =>
-        `${nomination.assetLabel}${nomination.accountReference ? ` (${nomination.accountReference})` : ''} — `
-        + `${nomination.nomineeName} ${(nomination.shareBasisPoints / 100).toFixed(2)}%`
-        + `${nomination.willReference ? `, will reference: ${nomination.willReference}` : ''}`
-        + `${nomination.nominationRecordedDate ? `, recorded ${nomination.nominationRecordedDate}` : ''}`),
-    'No estate nomination records yet.');
+    renderEditableRows(root.querySelector('#estate-nomination-rows'), state.estateNominations,
+        'nomination', 'No estate nomination records yet.', (nomination) =>
+            `${nomination.assetLabel}${nomination.accountReference ? ` (${nomination.accountReference})` : ''} — `
+            + `${nomination.nomineeName} ${(nomination.shareBasisPoints / 100).toFixed(2)}%`
+            + `${nomination.willReference ? `, will reference: ${nomination.willReference}` : ''}`
+            + `${nomination.nominationRecordedDate ? `, recorded ${nomination.nominationRecordedDate}` : ''}`
+            + `${nomination.notes ? `, notes: ${nomination.notes}` : ''} `);
+    renderEditableRows(root.querySelector('#family-obligation-rows'), state.familyObligations,
+        'obligation', 'No obligations recorded yet.', (obligation) =>
+            `${obligation.label} (${obligation.kind}) — ${rupees(obligation.amountPaise)}, due ${obligation.dueDate}`
+            + `${obligation.recurrence !== 'none' ? `, repeats ${obligation.recurrence}` : ''}`
+            + `${obligation.endDate ? ` until ${obligation.endDate}` : ''}`
+            + `${obligation.sourceLabel ? `, source: ${obligation.sourceLabel}` : ''}`
+            + `${obligation.notes ? `, notes: ${obligation.notes}` : ''} `);
     const asOf = todayText();
-    const horizon = new Date(Date.now() + 90 * 86400000).toISOString().slice(0, 10);
+    const horizonDate = new Date();
+    horizonDate.setDate(horizonDate.getDate() + 90);
+    const pad = (n) => String(n).padStart(2, '0');
+    const horizon = `${horizonDate.getFullYear()}-${pad(horizonDate.getMonth() + 1)}-${pad(horizonDate.getDate())}`;
     const calendar = deriveObligationsCalendar(state, asOf, horizon);
     listInto(root.querySelector('#obligations-calendar-rows'), calendar.map((event) =>
         `${event.date} · ${event.kind} · ${event.label} · ${rupees(event.amountPaise)}`),
@@ -102,6 +119,35 @@ function render() {
 }
 
 let editingPolicyId = null;
+let editingNominationId = null;
+let editingObligationId = null;
+
+function renderEditableRows(host, entries, kind, emptyText, describe) {
+    if (!host) return;
+    host.replaceChildren();
+    if (entries.length === 0) {
+        const item = document.createElement('li');
+        item.textContent = emptyText;
+        host.append(item);
+        return;
+    }
+    for (const entry of entries) {
+        const item = document.createElement('li');
+        const text = document.createElement('span');
+        text.textContent = describe(entry);
+        item.append(text);
+        for (const [action, label] of [['edit', 'Edit'], ['delete', 'Delete']]) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = label;
+            button.dataset.registerKind = kind;
+            button.dataset.registerAction = action;
+            button.dataset.registerId = entry.id;
+            item.append(button);
+        }
+        host.append(item);
+    }
+}
 
 function renderPolicyRows(root, policies) {
     const host = root.querySelector('#insurance-policy-rows');
@@ -148,10 +194,28 @@ function field(root, id) {
     return root.querySelector(`#${id}`)?.value.trim() ?? '';
 }
 
-function paiseField(root, id) {
-    const value = Number(field(root, id));
-    if (!Number.isFinite(value) || value < 0) throw new Error('Enter an amount in rupees (0 or more).');
-    return Math.round(value * 100);
+function paiseField(root, id, label) {
+    return parseRupeesToPaise(field(root, id), label);
+}
+
+function clearFields(root, ids) {
+    for (const id of ids) {
+        const control = root.querySelector(`#${id}`);
+        if (control) control.value = '';
+    }
+}
+
+function setField(root, id, value) {
+    const control = root.querySelector(`#${id}`);
+    if (control) control.value = value ?? '';
+}
+
+/** The entry being edited, or null for a new one; stale edits refuse. */
+function editingEntry(entries, editingId, label) {
+    if (editingId === null) return null;
+    const existing = entries.find((entry) => entry.id === editingId);
+    if (!existing) throw new Error(`That ${label} is no longer recorded; nothing was saved.`);
+    return existing;
 }
 
 function newId(prefix) {
@@ -168,30 +232,33 @@ function wire(root) {
         }
     };
     root.querySelector('#insurance-policy-add').addEventListener('click', guard(() => {
-        const nomineesText = field(root, 'insurance-nominees');
         const state = readAll();
-        const existing = editingPolicyId === null ? null
-            : state.insurancePolicies.find((policy) => policy.id === editingPolicyId);
+        const existing = editingEntry(state.insurancePolicies, editingPolicyId, 'policy');
         saveCollection('insurancePolicies', upsertInsurancePolicy(state.insurancePolicies, {
             id: existing?.id ?? newId('policy'),
             policyType: field(root, 'insurance-policy-type'),
             insurer: field(root, 'insurance-insurer'),
             policyName: field(root, 'insurance-policy-name'),
             insuredLabel: field(root, 'insurance-insured-label'),
-            sumAssuredPaise: paiseField(root, 'insurance-sum-assured'),
-            premiumPaise: paiseField(root, 'insurance-premium'),
+            sumAssuredPaise: paiseField(root, 'insurance-sum-assured', 'the sum assured'),
+            premiumPaise: paiseField(root, 'insurance-premium', 'the premium'),
             premiumFrequency: field(root, 'insurance-premium-frequency'),
             nextPremiumDate: field(root, 'insurance-next-premium-date'),
             ...(field(root, 'insurance-maturity-date') ? { maturityDate: field(root, 'insurance-maturity-date') } : {}),
             ...(field(root, 'insurance-renewal-date') ? { renewalDate: field(root, 'insurance-renewal-date') } : {}),
-            status: existing?.status ?? 'active',
-            // Multi-nominee shares edited as text; blank preserves
-            // recorded shares on edit, means none on a new policy.
-            nominees: nomineesText ? parseNomineesText(nomineesText)
-                : existing?.nominees ?? [],
+            status: field(root, 'insurance-policy-status') || existing?.status || 'active',
+            // The textarea is populated on edit, so blank means the
+            // owner removed every nominee — never silently preserved.
+            nominees: parseNomineesText(field(root, 'insurance-nominees')),
+            ...(field(root, 'insurance-notes') ? { notes: field(root, 'insurance-notes') } : {}),
         }));
         editingPolicyId = null;
         root.querySelector('#insurance-policy-add').textContent = 'Add policy';
+        clearFields(root, ['insurance-policy-name', 'insurance-insurer', 'insurance-insured-label',
+            'insurance-sum-assured', 'insurance-premium', 'insurance-next-premium-date',
+            'insurance-maturity-date', 'insurance-renewal-date', 'insurance-nominees', 'insurance-notes']);
+        setField(root, 'insurance-policy-status', 'active');
+        message.textContent = existing ? 'Policy changes saved.' : 'Policy added.';
     }));
     root.querySelector('#insurance-policy-rows').addEventListener('click', guard((event) => {
         const button = event.target.closest('[data-policy-action]');
@@ -200,51 +267,124 @@ function wire(root) {
         const policy = state.insurancePolicies.find((item) => item.id === button.dataset.policyId);
         if (!policy) throw new Error('That policy is no longer recorded.');
         if (button.dataset.policyAction === 'delete') {
-            if (editingPolicyId === policy.id) editingPolicyId = null;
+            if (editingPolicyId === policy.id) {
+                editingPolicyId = null;
+                root.querySelector('#insurance-policy-add').textContent = 'Add policy';
+            }
             saveCollection('insurancePolicies', removeInsurancePolicy(state.insurancePolicies, policy.id));
+            message.textContent = `Deleted policy ${policy.policyName}.`;
             return;
         }
         editingPolicyId = policy.id;
-        const set = (id, value) => { root.querySelector(`#${id}`).value = value ?? ''; };
-        set('insurance-policy-name', policy.policyName);
-        set('insurance-insurer', policy.insurer);
-        set('insurance-policy-type', policy.policyType);
-        set('insurance-insured-label', policy.insuredLabel);
-        set('insurance-sum-assured', policy.sumAssuredPaise / 100);
-        set('insurance-premium', policy.premiumPaise / 100);
-        set('insurance-premium-frequency', policy.premiumFrequency);
-        set('insurance-next-premium-date', policy.nextPremiumDate);
-        set('insurance-maturity-date', policy.maturityDate);
-        set('insurance-renewal-date', policy.renewalDate);
-        set('insurance-nominees', formatNomineesText(policy.nominees));
+        setField(root, 'insurance-policy-name', policy.policyName);
+        setField(root, 'insurance-insurer', policy.insurer);
+        setField(root, 'insurance-policy-type', policy.policyType);
+        setField(root, 'insurance-insured-label', policy.insuredLabel);
+        setField(root, 'insurance-sum-assured', policy.sumAssuredPaise / 100);
+        setField(root, 'insurance-premium', policy.premiumPaise / 100);
+        setField(root, 'insurance-premium-frequency', policy.premiumFrequency);
+        setField(root, 'insurance-next-premium-date', policy.nextPremiumDate);
+        setField(root, 'insurance-maturity-date', policy.maturityDate);
+        setField(root, 'insurance-renewal-date', policy.renewalDate);
+        setField(root, 'insurance-policy-status', policy.status);
+        setField(root, 'insurance-nominees', formatNomineesText(policy.nominees));
+        setField(root, 'insurance-notes', policy.notes);
         root.querySelector('#insurance-policy-add').textContent = 'Save policy changes';
-        message.textContent = `Editing ${policy.policyName} — nominee shares are shown for editing (Name | basisPoints | relationship per line).`;
+        message.textContent = `Editing ${policy.policyName} — nominee shares are shown for editing (Name | basisPoints | relationship per line; blank removes all nominees).`;
     }));
     root.querySelector('#estate-nomination-add').addEventListener('click', guard(() => {
         const state = readAll();
-        saveCollection('estateNominations', [...state.estateNominations, {
-            id: newId('nomination'),
+        const existing = editingEntry(state.estateNominations, editingNominationId, 'nomination record');
+        saveCollection('estateNominations', upsertEstateNomination(state.estateNominations, {
+            id: existing?.id ?? newId('nomination'),
             assetLabel: field(root, 'estate-asset-label'),
             ...(field(root, 'estate-account-reference') ? { accountReference: field(root, 'estate-account-reference') } : {}),
             nomineeName: field(root, 'estate-nominee-name'),
-            shareBasisPoints: Math.round(Number(field(root, 'estate-share-percent')) * 100),
+            shareBasisPoints: parseSharePercentToBasisPoints(field(root, 'estate-share-percent')),
             ...(field(root, 'estate-will-reference') ? { willReference: field(root, 'estate-will-reference') } : {}),
             ...(field(root, 'estate-recorded-date') ? { nominationRecordedDate: field(root, 'estate-recorded-date') } : {}),
-        }]);
+            ...(field(root, 'estate-notes') ? { notes: field(root, 'estate-notes') } : {}),
+        }));
+        editingNominationId = null;
+        root.querySelector('#estate-nomination-add').textContent = 'Add nomination record';
+        clearFields(root, ['estate-asset-label', 'estate-account-reference', 'estate-nominee-name',
+            'estate-share-percent', 'estate-will-reference', 'estate-recorded-date', 'estate-notes']);
+        message.textContent = existing ? 'Nomination record changes saved.' : 'Nomination record added.';
     }));
     root.querySelector('#family-obligation-add').addEventListener('click', guard(() => {
         const amount = field(root, 'obligation-amount');
         const state = readAll();
-        saveCollection('familyObligations', [...state.familyObligations, {
-            id: newId('obligation'),
+        const existing = editingEntry(state.familyObligations, editingObligationId, 'obligation');
+        saveCollection('familyObligations', upsertFamilyObligation(state.familyObligations, {
+            id: existing?.id ?? newId('obligation'),
             kind: field(root, 'obligation-kind'),
             label: field(root, 'obligation-label'),
-            amountPaise: amount === '' ? null : paiseField(root, 'obligation-amount'),
+            amountPaise: amount === '' ? null : paiseField(root, 'obligation-amount', 'the amount'),
             dueDate: field(root, 'obligation-due-date'),
             recurrence: field(root, 'obligation-recurrence'),
             ...(field(root, 'obligation-end-date') ? { endDate: field(root, 'obligation-end-date') } : {}),
-        }]);
+            ...(field(root, 'obligation-source-label') ? { sourceLabel: field(root, 'obligation-source-label') } : {}),
+            ...(field(root, 'obligation-notes') ? { notes: field(root, 'obligation-notes') } : {}),
+        }));
+        editingObligationId = null;
+        root.querySelector('#family-obligation-add').textContent = 'Add obligation';
+        clearFields(root, ['obligation-label', 'obligation-amount', 'obligation-due-date',
+            'obligation-end-date', 'obligation-source-label', 'obligation-notes']);
+        message.textContent = existing ? 'Obligation changes saved.' : 'Obligation added.';
     }));
+    for (const [rowsId, kind] of [['#estate-nomination-rows', 'nomination'], ['#family-obligation-rows', 'obligation']]) {
+        root.querySelector(rowsId)?.addEventListener('click', guard((event) => {
+            const button = event.target.closest('[data-register-action]');
+            if (!button || button.dataset.registerKind !== kind) return;
+            const state = readAll();
+            if (kind === 'nomination') {
+                const nomination = state.estateNominations.find((item) => item.id === button.dataset.registerId);
+                if (!nomination) throw new Error('That nomination record is no longer recorded.');
+                if (button.dataset.registerAction === 'delete') {
+                    if (editingNominationId === nomination.id) {
+                        editingNominationId = null;
+                        root.querySelector('#estate-nomination-add').textContent = 'Add nomination record';
+                    }
+                    saveCollection('estateNominations', removeEstateNomination(state.estateNominations, nomination.id));
+                    message.textContent = 'Deleted nomination record.';
+                    return;
+                }
+                editingNominationId = nomination.id;
+                setField(root, 'estate-asset-label', nomination.assetLabel);
+                setField(root, 'estate-account-reference', nomination.accountReference);
+                setField(root, 'estate-nominee-name', nomination.nomineeName);
+                setField(root, 'estate-share-percent', nomination.shareBasisPoints / 100);
+                setField(root, 'estate-will-reference', nomination.willReference);
+                setField(root, 'estate-recorded-date', nomination.nominationRecordedDate);
+                setField(root, 'estate-notes', nomination.notes);
+                root.querySelector('#estate-nomination-add').textContent = 'Save nomination changes';
+                message.textContent = `Editing nomination for ${nomination.assetLabel}.`;
+            } else {
+                const obligation = state.familyObligations.find((item) => item.id === button.dataset.registerId);
+                if (!obligation) throw new Error('That obligation is no longer recorded.');
+                if (button.dataset.registerAction === 'delete') {
+                    if (editingObligationId === obligation.id) {
+                        editingObligationId = null;
+                        root.querySelector('#family-obligation-add').textContent = 'Add obligation';
+                    }
+                    saveCollection('familyObligations', removeFamilyObligation(state.familyObligations, obligation.id));
+                    message.textContent = `Deleted obligation ${obligation.label}.`;
+                    return;
+                }
+                editingObligationId = obligation.id;
+                setField(root, 'obligation-kind', obligation.kind);
+                setField(root, 'obligation-label', obligation.label);
+                setField(root, 'obligation-amount', obligation.amountPaise === null ? '' : obligation.amountPaise / 100);
+                setField(root, 'obligation-due-date', obligation.dueDate);
+                setField(root, 'obligation-recurrence', obligation.recurrence);
+                setField(root, 'obligation-end-date', obligation.endDate);
+                setField(root, 'obligation-source-label', obligation.sourceLabel);
+                setField(root, 'obligation-notes', obligation.notes);
+                root.querySelector('#family-obligation-add').textContent = 'Save obligation changes';
+                message.textContent = `Editing obligation ${obligation.label}.`;
+            }
+        }));
+    }
 }
 
 function initialize() {

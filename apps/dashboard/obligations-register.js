@@ -220,14 +220,24 @@ export function addMonthsClamped(dateText, months) {
 function expandOccurrences(firstDate, recurrence, endDate, windowFrom, windowTo) {
     const occurrences = [];
     const step = RECURRENCE_MONTHS[recurrence];
-    let current = firstDate;
-    // Bounded expansion: at most ~10 years of monthly occurrences.
-    for (let guard = 0; guard < 240; guard += 1) {
+    if (!step) {
+        return firstDate >= windowFrom && firstDate <= windowTo
+            && (endDate === undefined || firstDate <= endDate) ? [firstDate] : [];
+    }
+    // Skip arithmetically to the window: a monthly obligation that
+    // started decades ago must still show its current occurrences
+    // (iterating from the start date exhausted any fixed guard).
+    const [firstYear, firstMonth] = firstDate.split('-').map(Number);
+    const [fromYear, fromMonth] = windowFrom.split('-').map(Number);
+    const monthsBeforeWindow = (fromYear - firstYear) * 12 + (fromMonth - firstMonth);
+    let index = Math.max(0, Math.floor(monthsBeforeWindow / step) - 1);
+    // Bounded by the window itself (callers use <= ~1 year windows);
+    // the guard only stops pathological multi-century windows.
+    for (let guard = 0; guard < 2400; guard += 1, index += 1) {
+        const current = addMonthsClamped(firstDate, step * index);
         if (current > windowTo) break;
         if (endDate !== undefined && current > endDate) break;
         if (current >= windowFrom) occurrences.push(current);
-        if (!step) break;
-        current = addMonthsClamped(firstDate, step * (guard + 1));
     }
     return occurrences;
 }
@@ -416,6 +426,73 @@ export function removeInsurancePolicy(insurancePolicies, policyId) {
     return validateInsurancePolicies(policies.filter((item) => item.id !== policyId));
 }
 
+function upsertEntry(entries, entry, validate) {
+    const existing = validate(entries) ?? [];
+    const [validated] = validate([entry]);
+    const next = existing.some((item) => item.id === validated.id)
+        ? existing.map((item) => (item.id === validated.id ? validated : item))
+        : [...existing, validated];
+    return validate(next);
+}
+
+function removeEntry(entries, entryId, validate, label) {
+    const existing = validate(entries) ?? [];
+    if (!existing.some((item) => item.id === entryId)) {
+        throw new Error(`No ${label} with id '${entryId}' is recorded.`);
+    }
+    return validate(existing.filter((item) => item.id !== entryId));
+}
+
+/** Insert or replace one estate nomination by id; revalidates. */
+export function upsertEstateNomination(estateNominations, nomination) {
+    return upsertEntry(estateNominations, nomination, validateEstateNominations);
+}
+
+/** Remove one estate nomination by id; unknown id is refused. */
+export function removeEstateNomination(estateNominations, nominationId) {
+    return removeEntry(estateNominations, nominationId, validateEstateNominations, 'estate nomination');
+}
+
+/** Insert or replace one family obligation by id; revalidates. */
+export function upsertFamilyObligation(familyObligations, obligation) {
+    return upsertEntry(familyObligations, obligation, validateFamilyObligations);
+}
+
+/** Remove one family obligation by id; unknown id is refused. */
+export function removeFamilyObligation(familyObligations, obligationId) {
+    return removeEntry(familyObligations, obligationId, validateFamilyObligations, 'family obligation');
+}
+
+/**
+ * Strict editor amount parsing: rupees text to integer paise.
+ * Empty, negative, exponent or sub-paise (more than 2 decimal
+ * places) input is refused, never rounded or read as zero
+ * (owner sub-paise ruling).
+ */
+export function parseRupeesToPaise(text, label = 'amount') {
+    const value = String(text ?? '').trim();
+    if (!/^\d+(\.\d{1,2})?$/.test(value)) {
+        throw new Error(`Enter ${label} in rupees with at most 2 decimal places (0 or more); sub-paise amounts are refused, not rounded.`);
+    }
+    const [rupees, fraction = ''] = value.split('.');
+    const paise = Number(rupees) * 100 + Number(fraction.padEnd(2, '0'));
+    if (!Number.isSafeInteger(paise)) throw new Error(`Enter ${label} as a smaller rupee amount.`);
+    return paise;
+}
+
+/** Strict share-percent text (at most 2 decimals) to basis points. */
+export function parseSharePercentToBasisPoints(text) {
+    const value = String(text ?? '').trim();
+    if (!/^\d+(\.\d{1,2})?$/.test(value)) {
+        throw new Error('Enter the share as a percentage with at most 2 decimal places.');
+    }
+    const basisPoints = parseRupeesToPaise(value, 'the share percentage');
+    if (basisPoints < 1 || basisPoints > 10000) {
+        throw new Error('Enter the share as a percentage above 0 and at most 100.');
+    }
+    return basisPoints;
+}
+
 /**
  * Latest recorded valuation per ledger instrument, shaped for
  * deriveLocalAlerts' stale-valuation input. Instruments with no
@@ -455,8 +532,9 @@ export function latestValuationAlertInputs(valuations = [], instruments = []) {
 export function parseNomineesText(text) {
     const lines = String(text ?? '').split('\n').map((line) => line.trim()).filter(Boolean);
     const nominees = lines.map((line) => {
-        const [name, share, relationship] = line.split('|').map((part) => part?.trim());
-        if (!name || !/^\d+$/.test(share ?? '')) {
+        const parts = line.split('|').map((part) => part.trim());
+        const [name, share, relationship] = parts;
+        if (parts.length > 3 || !name || !/^\d+$/.test(share ?? '')) {
             throw new Error(`Nominee line '${line}' must look like Name | shareBasisPoints | relationship.`);
         }
         return {

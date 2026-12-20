@@ -22,7 +22,7 @@ export function isValidSavedGoal(goal) {
         && typeof goal.updatedAt === 'string' && Number.isFinite(Date.parse(goal.updatedAt))
         && (goal.priority === undefined || ['high', 'medium', 'low'].includes(goal.priority))
         && (goal.monthlyContributionPaise === undefined
-            || (Number.isInteger(goal.monthlyContributionPaise) && goal.monthlyContributionPaise >= 0))
+            || (Number.isSafeInteger(goal.monthlyContributionPaise) && goal.monthlyContributionPaise >= 0))
         && (goal.annualContributionGrowthRate === undefined
             || (typeof goal.annualContributionGrowthRate === 'number'
                 && Number.isFinite(goal.annualContributionGrowthRate) && goal.annualContributionGrowthRate >= 0))
@@ -33,10 +33,16 @@ export function isValidSavedGoal(goal) {
                 && goal.linkedAllocations.every((allocation) => allocation
                     && typeof allocation.sourceId === 'string' && allocation.sourceId.trim() !== '' && allocation.sourceId.length <= 80
                     && typeof allocation.label === 'string' && allocation.label.trim() !== '' && allocation.label.length <= 80
-                    && Number.isInteger(allocation.allocatedPaise) && allocation.allocatedPaise >= 0
+                    && Number.isSafeInteger(allocation.allocatedPaise) && allocation.allocatedPaise >= 0
                     && (allocation.sourceBalancePaise === undefined
-                        || (Number.isInteger(allocation.sourceBalancePaise)
-                            && allocation.sourceBalancePaise >= 0))))));
+                        || (Number.isSafeInteger(allocation.sourceBalancePaise)
+                            && allocation.sourceBalancePaise >= 0)))
+                // One allocation per source per goal: a second row for the
+                // same (trimmed) source would be summed into goal progress
+                // while replace/remove-by-source assume uniqueness, which
+                // is exactly the double-count the guard exists to prevent.
+                && new Set(goal.linkedAllocations.map((allocation) => allocation.sourceId.trim())).size
+                    === goal.linkedAllocations.length)));
 }
 
 export function readSavedGoals(storage) {
