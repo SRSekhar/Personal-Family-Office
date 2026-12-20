@@ -54,12 +54,13 @@
  */
 
 export type AiProviderKind =
-    'local' | 'bedrock' | 'claude' | 'openai-compatible' | 'ollama' | 'gemini';
+    'local' | 'bedrock' | 'claude' | 'muse' | 'openai-compatible' | 'ollama' | 'gemini';
 
 export const AI_PROVIDER_KINDS: readonly AiProviderKind[] = [
     'local',
     'bedrock',
     'claude',
+    'muse',
     'openai-compatible',
     'ollama',
     'gemini',

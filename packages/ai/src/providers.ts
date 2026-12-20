@@ -617,6 +617,200 @@ export function createGeminiAiProvider(config: unknown): AiProvider {
     return provider;
 }
 
+export interface MuseAiProviderConfig {
+    readonly model: string;
+    /** Explicit owner approval to activate paid use; default false. */
+    readonly ownerApprovedActivation?: boolean;
+    /** Required positive monthly spend ceiling (USD) before any call. */
+    readonly monthlySpendLimitUsd?: number;
+    /** Name of env var holding the key; the key itself is never config. */
+    readonly keyEnvVar?: string;
+    readonly fetchImpl?: typeof fetch;
+    readonly envImpl?: Record<string, string | undefined>;
+}
+
+export const MUSE_MODEL_API_BASE_URL = 'https://api.meta.ai/v1';
+
+/**
+ * Meta Muse provider via the Meta Model API (OpenAI-compatible
+ * Chat Completions at api.meta.ai). Config-only and DISABLED by
+ * default: a call requires explicit ownerApprovedActivation, a
+ * positive monthlySpendLimitUsd, and a key present transiently in
+ * the named environment variable at call time. Contributor models
+ * (content used to train Meta models) are refused outright; only
+ * standard models whose content is not used to improve Meta
+ * products may be configured. Health never probes (no charge).
+ * See docs/ai/muse-provider-decision.md.
+ */
+export function createMuseAiProvider(config: unknown): AiProvider {
+    // Test seams are not config: strip before credential scan so an
+    // env map naming MODEL_API_KEY is not mistaken for a stored key.
+    const seams = isRecord(config)
+        ? { fetchImpl: config['fetchImpl'], envImpl: config['envImpl'] }
+        : {};
+    const configOnly = isRecord(config)
+        ? Object.fromEntries(
+              Object.entries(config).filter(([k]) => k !== 'fetchImpl' && k !== 'envImpl'),
+          )
+        : config;
+    const parsed = parseRemoteConfig(configOnly, 'muse', [
+        'model',
+        'ownerApprovedActivation',
+        'monthlySpendLimitUsd',
+        'keyEnvVar',
+    ]);
+    const modelId = validateModelId(parsed['model'], 'Muse model');
+    if (modelId.toLowerCase().includes('contributor')) {
+        throw new AiError(
+            'invalid-config',
+            'Muse contributor models are refused: their content may be used to train Meta models. Configure a standard model only.',
+        );
+    }
+    const approved = parsed['ownerApprovedActivation'] === true;
+    const limit = parsed['monthlySpendLimitUsd'];
+    if (limit !== undefined && (typeof limit !== 'number' || !(limit > 0))) {
+        throw new AiError(
+            'invalid-config',
+            'Muse monthlySpendLimitUsd must be a positive number when supplied.',
+        );
+    }
+    const keyEnvVar = parsed['keyEnvVar'] ?? 'MODEL_API_KEY';
+    if (typeof keyEnvVar !== 'string' || !/^[A-Z][A-Z0-9_]*$/.test(keyEnvVar)) {
+        throw new AiError(
+            'invalid-config',
+            'Muse keyEnvVar must be an environment variable name.',
+        );
+    }
+    const fetchImpl = (seams.fetchImpl as typeof fetch | undefined) ?? globalThis.fetch;
+    const envImpl =
+        (seams.envImpl as Record<string, string | undefined> | undefined) ?? process.env;
+    const detail = approved
+        ? `Muse adapter (model ${modelId}) owner-approved with spend limit; key read transiently from ${keyEnvVar}.`
+        : `Muse adapter is configuration-only and disabled (model ${modelId}); owner activation approval, spend limit and key are required before any call.`;
+    const provider: AiProvider = {
+        kind: 'muse',
+        modelId,
+        describe(): string {
+            return `Meta Muse adapter (model ${modelId}, ${MUSE_MODEL_API_BASE_URL}): ${detail}`;
+        },
+        async complete(
+            request: AiCompletionRequest,
+            signal: AbortSignal,
+        ): Promise<AiCompletionResponse> {
+            validateCompletionRequest(request);
+            if (!approved) {
+                throw new AiError(
+                    'provider-unavailable',
+                    'Muse provider is disabled: explicit owner activation approval is required. No network call was made.',
+                    'muse',
+                );
+            }
+            if (typeof limit !== 'number') {
+                throw new AiError(
+                    'provider-unavailable',
+                    'Muse provider requires a positive monthlySpendLimitUsd before any call. No network call was made.',
+                    'muse',
+                );
+            }
+            const key = envImpl[keyEnvVar];
+            if (key === undefined || key.length === 0) {
+                throw new AiError(
+                    'unauthorized',
+                    `Muse key environment variable ${keyEnvVar} is not set. No network call was made.`,
+                    'muse',
+                );
+            }
+            if (signal.aborted) {
+                throw new AiError('provider-timeout', 'Completion was aborted.', 'muse');
+            }
+            const startedAt = Date.now();
+            const messages: Array<{ role: string; content: string }> = [];
+            if (request.systemPrompt !== undefined) {
+                messages.push({ role: 'developer', content: request.systemPrompt });
+            }
+            messages.push({ role: 'user', content: request.prompt });
+            const body: Record<string, unknown> = { model: modelId, messages };
+            if (request.maxTokens !== undefined) {
+                body['max_tokens'] = request.maxTokens;
+            }
+            if (request.temperature !== undefined) {
+                body['temperature'] = request.temperature;
+            }
+            let response: Response;
+            try {
+                response = await fetchImpl(`${MUSE_MODEL_API_BASE_URL}/chat/completions`, {
+                    method: 'POST',
+                    headers: {
+                        'content-type': 'application/json',
+                        authorization: `Bearer ${key}`,
+                    },
+                    body: JSON.stringify(body),
+                    signal,
+                });
+            } catch (error) {
+                if (error instanceof Error && error.name === 'AbortError') {
+                    throw new AiError('provider-timeout', 'Muse request was aborted.', 'muse');
+                }
+                throw new AiError(
+                    'provider-unavailable',
+                    `Muse Model API could not be reached (${error instanceof Error ? error.message : 'unknown error'}).`,
+                    'muse',
+                );
+            }
+            if (!response.ok) {
+                throw new AiError(
+                    response.status === 401 || response.status === 403
+                        ? 'unauthorized'
+                        : response.status === 429
+                          ? 'rate-limited'
+                          : 'provider-error',
+                    `Muse Model API answered HTTP ${String(response.status)}.`,
+                    'muse',
+                );
+            }
+            const parsedBody: unknown = await response.json();
+            const choices =
+                isRecord(parsedBody) && Array.isArray(parsedBody['choices'])
+                    ? parsedBody['choices']
+                    : [];
+            const first: unknown = choices[0];
+            const message =
+                isRecord(first) && isRecord(first['message']) ? first['message'] : undefined;
+            const text = message?.['content'];
+            if (typeof text !== 'string') {
+                throw new AiError(
+                    'provider-error',
+                    'Muse Model API returned a malformed completion response.',
+                    'muse',
+                );
+            }
+            const usage = isRecord(parsedBody) && isRecord(parsedBody['usage'])
+                ? parsedBody['usage']
+                : {};
+            return {
+                text,
+                providerKind: 'muse',
+                modelId,
+                finishReason:
+                    isRecord(first) && first['finish_reason'] === 'length' ? 'length' : 'stop',
+                usage: {
+                    promptTokens:
+                        typeof usage['prompt_tokens'] === 'number' ? usage['prompt_tokens'] : 0,
+                    completionTokens:
+                        typeof usage['completion_tokens'] === 'number'
+                            ? usage['completion_tokens']
+                            : 0,
+                },
+                latencyMs: Date.now() - startedAt,
+            };
+        },
+        checkHealth(): Promise<AiHealthStatus> {
+            return Promise.resolve(notConfiguredHealth('muse', modelId, detail));
+        },
+    };
+    return provider;
+}
+
 export interface OllamaAiProviderConfig {
     /** Loopback base URL only; defaults to http://127.0.0.1:11434. Remote hosts are refused. */
     readonly baseUrl?: string;
@@ -836,6 +1030,8 @@ export function createAiProvider(kind: AiProviderKind, config?: unknown): AiProv
             return createOpenAiCompatibleAiProvider(config);
         case 'gemini':
             return createGeminiAiProvider(config);
+        case 'muse':
+            return createMuseAiProvider(config);
         case 'ollama':
             if (!isRecord(config)) {
                 throw new AiError(
