@@ -143,7 +143,7 @@ describe('analyzeTaxLots (Mission 10 B)', () => {
         expect(bonus?.remainingQuantity).toBe(10);
         expect(report.summary.dividendIncomePaise).toBe(10000); // 20 shares x 500 paise
         expect(report.warnings.join(' ')).toContain('rights-1');
-        expect(report.summary.unrealizedShortTermPaise + report.summary.unrealizedLongTermPaise)
+        expect((report.summary.unrealizedShortTermPaise ?? 0) + (report.summary.unrealizedLongTermPaise ?? 0))
             .toBe(20 * 6000 - 100000);
     });
 
@@ -244,7 +244,7 @@ describe('analyzeTaxLots (Mission 10 B)', () => {
             asOfDate: new Date('2026-12-19T00:00:00.000Z'),
             corporateActions: actions,
         });
-        const realized = report.summary.realizedShortTermPaise + report.summary.realizedLongTermPaise;
+        const realized = (report.summary.realizedShortTermPaise ?? 0) + (report.summary.realizedLongTermPaise ?? 0);
         expect(realized).toBe(Math.round((positions[0]?.realizedGain.amount ?? 0) * 100));
         const openBasis = report.lots.reduce((sum, lot) => sum + lot.remainingCostBasisPaise, 0);
         expect(openBasis).toBe(Math.round((positions[0]?.costBasis.amount ?? 0) * 100));
@@ -276,8 +276,8 @@ describe('rights tax lots (owner ruling 3A)', () => {
 });
 
 describe('audit slice A regressions', () => {
-    const buy = (ids: Ids) => tx(ids, InvestmentTransactionType.Purchase, '2025-01-01', -1000, 10, 100);
-    const action = (ids: Ids, extra: object) => ({
+    const buy = (ids: Ids): InvestmentTransaction => tx(ids, InvestmentTransactionType.Purchase, '2025-01-01', -1000, 10, 100);
+    const action = (ids: Ids, extra: object): Record<string, unknown> => ({
         instrumentId: ids.instrumentId,
         date: new Date('2025-06-01'), recordedAt: new Date('2025-06-01'),
         ...extra,
@@ -354,7 +354,7 @@ describe('audit slice A regressions', () => {
         const ids = setup();
         const usdAccountId = Identifier.create();
         const usdInstrumentId = Identifier.create();
-        const usdTx = (type: InvestmentTransactionType, date: string, cash: number, qty: number, price: number) =>
+        const usdTx = (type: InvestmentTransactionType, date: string, cash: number, qty: number, price: number): InvestmentTransaction =>
             new InvestmentTransaction({
                 id: Identifier.create(), accountId: usdAccountId.toString(),
                 instrumentId: usdInstrumentId.toString(), type,

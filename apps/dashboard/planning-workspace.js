@@ -16,19 +16,19 @@ export function rupeesToPaiseExact(amount) {
 export function goalPlanInputs(goals) {
     const inputs = [];
     const warnings = [];
-    const sourceBalancesPaise = {};
+    const sourceBalancesPaise = new Map();
     const conflictedSources = new Set();
     const recordBalance = (sourceId, balancePaise) => {
         if (conflictedSources.has(sourceId)) return;
-        if (sourceId in sourceBalancesPaise && sourceBalancesPaise[sourceId] !== balancePaise) {
-            delete sourceBalancesPaise[sourceId];
+        if (sourceBalancesPaise.has(sourceId) && sourceBalancesPaise.get(sourceId) !== balancePaise) {
+            sourceBalancesPaise.delete(sourceId);
             conflictedSources.add(sourceId);
             warnings.push(
                 `source ${sourceId}: conflicting recorded balances; `
                 + 'double-count guard cannot verify this source');
             return;
         }
-        sourceBalancesPaise[sourceId] = balancePaise;
+        sourceBalancesPaise.set(sourceId, balancePaise);
     };
     for (const goal of goals) {
         const targetPaise = rupeesToPaiseExact(goal.targetAmount);
@@ -69,7 +69,7 @@ export function goalPlanInputs(goals) {
                 ? { plannedMonthlyPaise: goal.monthlyContributionPaise } : {})
         });
     }
-    return { inputs, warnings, sourceBalancesPaise };
+    return { inputs, warnings, sourceBalancesPaise: Object.fromEntries(sourceBalancesPaise) };
 }
 
 export function recurringRulesFromEntries(entries) {

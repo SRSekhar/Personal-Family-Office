@@ -132,7 +132,7 @@ describe('forecastCashFlow', () => {
 });
 
 describe('analyzeGoalPlans double-count guard identity (audit S3-1)', () => {
-    const goal = (id: string, sourceId: string) => ({
+    const goal = (id: string, sourceId: string): { id: string; name: string; targetPaise: number; deadlineMonth: string; allocations: Array<{ sourceId: string; label: string; allocatedPaise: number }> } => ({
         id, name: id, targetPaise: 10000, deadlineMonth: '2027-12',
         allocations: [{ sourceId, label: 'Acct', allocatedPaise: 10000 }],
     });
