@@ -1,4 +1,5 @@
 import { isValidSavedGoal } from './goals-storage.js';
+import { isExactPaiseAmount } from './exact-paise.js';
 import { summarizeCashFlow, validateCashFlowEntries, validateCashFlowBudgets } from './cashflow-ledger.js';
 import { calculateFinancialTotals } from './financial-totals.js';
 import { validateHistoricalSnapshots } from './historical-snapshots.js';
@@ -25,8 +26,8 @@ import { validateEstateNominations, validateFamilyObligations, validateInsurance
 import { validateIlliquidAssetCollection } from './illiquid-assets.js';
 import { parseConsolidatedFamilyWealthRecords } from './family-shared-ownership.js';
 import { parseAiResearchRecords } from './ai-research-records.js';
-import { parseAiProviderSelectionForRestore } from './ai-provider-selection.js';
-import { parseLabRecords } from './market-intelligence-lab.js';
+import { parseAiProviderSelection, parseAiProviderSelectionForRestore } from './ai-provider-selection.js';
+import { labRecordCount, parseLabRecords, parseLabRecordsForRestore } from './market-intelligence-lab.js';
 
 /**
  * Collections a workspace backup deliberately does not carry, with the
@@ -137,7 +138,7 @@ function validateOptionalConsolidatedFamilyWealth(value) {
     }
 }
 
-function validateOptionalAiProviderSelection(value) {
+function validateOptionalAiProviderSelection(value, forRestore = true) {
     // Present-but-null/empty must not silently default to Muse and
     // overwrite the existing selection on restore.
     if (!value || typeof value !== 'object' || Array.isArray(value) || value.selectedProvider === undefined) {
@@ -145,21 +146,21 @@ function validateOptionalAiProviderSelection(value) {
     }
     try {
         // A backup file is not owner approval: restore/import forces
-        // paid activation off for every hosted provider (audit slice A).
-        return parseAiProviderSelectionForRestore(value);
+        // paid activation off. Ordinary owner save/get preserves it.
+        return forRestore ? parseAiProviderSelectionForRestore(value) : parseAiProviderSelection(value);
     } catch (error) {
         throw new Error(`The backup AI provider selection is invalid: ${error instanceof Error ? error.message : String(error)} No records were imported.`, { cause: error });
     }
 }
 
-function validateOptionalMarketIntelligenceRecords(value) {
+function validateOptionalMarketIntelligenceRecords(value, forRestore = true) {
     // Present-but-null/empty must not silently wipe existing Lab
     // records on restore; absent preserves them.
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
         throw new Error('The backup Market Intelligence Lab records are invalid: a present collection must be an object. No records were imported.');
     }
     try {
-        return parseLabRecords(value);
+        return forRestore ? parseLabRecordsForRestore(value) : parseLabRecords(value);
     } catch (error) {
         throw new Error(`The backup Market Intelligence Lab records are invalid: ${error instanceof Error ? error.message : String(error)} No records were imported.`, { cause: error });
     }
@@ -184,7 +185,8 @@ function validateAccountLinkCollectionWithReferences(accountLinks, familyRegistr
     return accountLinks;
 }
 
-export function validateBackupPayload(payload, expectedCurrency) {
+export function validateBackupPayload(payload, expectedCurrency, options = {}) {
+    const forRestore = options.forRestore !== false;
     if (!payload || ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].includes(payload.schemaVersion) || !Array.isArray(payload.records)
         || ([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].includes(payload.schemaVersion) && !Array.isArray(payload.goals))
         || ([3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].includes(payload.schemaVersion) && (!Array.isArray(payload.cashFlowEntries) || !Array.isArray(payload.budgets)))
@@ -221,7 +223,8 @@ export function validateBackupPayload(payload, expectedCurrency) {
     const excludedCollections = validateExcludedCollectionsMetadata(payload.excludedCollections);
     const records = payload.records.map((item) => {
         if (!item || typeof item.name !== 'string' || item.name.trim() === '' || typeof item.category !== 'string' || item.category.trim() === ''
-            || !['asset', 'liability'].includes(item.type) || !Number.isFinite(item.value) || item.value < 0) throw new Error('The backup contains an invalid financial record.');
+            || !['asset', 'liability'].includes(item.type) || !Number.isFinite(item.value) || item.value < 0
+            || !isExactPaiseAmount(item.value)) throw new Error('The backup contains an invalid financial record.');
         return { name: item.name.trim(), category: item.category.trim(), type: item.type, value: item.value };
     });
     calculateFinancialTotals(records);
@@ -321,14 +324,14 @@ export function validateBackupPayload(payload, expectedCurrency) {
         ? validateOptionalAiResearchRecords(payload.aiResearchRecords)
         : undefined;
     const aiProviderSelection = payload.schemaVersion === 16 && payload.aiProviderSelection !== undefined
-        ? validateOptionalAiProviderSelection(payload.aiProviderSelection)
+        ? validateOptionalAiProviderSelection(payload.aiProviderSelection, forRestore)
         : undefined;
     // Lab persistence: synthetic runs/ideas are an optional v16
     // collection. Absent preserves existing records; present is
     // strict-validated (synthetic/advisory only, no credential or
     // execution fields, duplicate ids refused).
     const marketIntelligenceRecords = payload.schemaVersion === 16 && payload.marketIntelligenceRecords !== undefined
-        ? validateOptionalMarketIntelligenceRecords(payload.marketIntelligenceRecords)
+        ? validateOptionalMarketIntelligenceRecords(payload.marketIntelligenceRecords, forRestore)
         : undefined;
     return {
         ...(excludedCollections === undefined ? {} : { excludedCollections }),
@@ -504,7 +507,16 @@ export function summarizeValidatedBackup(backup) {
         } : {}),
         ...(backup.includesMarketIntelligenceRecords === true ? { includesMarketIntelligenceRecords: true,
             marketIntelligenceRunCount: backup.marketIntelligenceRecords.runs.length,
-            marketIntelligenceIdeaCount: backup.marketIntelligenceRecords.ideas.length
+            marketIntelligenceIdeaCount: backup.marketIntelligenceRecords.ideas.length,
+            marketIntelligenceRecordCount: labRecordCount(backup.marketIntelligenceRecords),
+            marketIntelligenceDocumentCount: backup.marketIntelligenceRecords.documents?.length ?? 0,
+            marketIntelligenceResearchCount: backup.marketIntelligenceRecords.researchDocs?.length ?? 0,
+            marketIntelligenceCostEntryCount: backup.marketIntelligenceRecords.costLedger?.length ?? 0,
+            marketIntelligenceProviderGate: backup.marketIntelligenceRecords.providerGate
+                ? { provider: backup.marketIntelligenceRecords.providerGate.provider,
+                    ownerApprovedActivation: backup.marketIntelligenceRecords.providerGate.ownerApprovedActivation,
+                    monthlySpendLimitUsd: backup.marketIntelligenceRecords.providerGate.monthlySpendLimitUsd }
+                : null
         } : {}),
         ...(Array.isArray(backup.excludedCollections) ? { excludedCollections: backup.excludedCollections } : {}),
         ...(backup.includesInvestmentLedger === true ? {

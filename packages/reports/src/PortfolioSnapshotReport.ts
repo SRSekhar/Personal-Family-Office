@@ -23,6 +23,7 @@
  */
 
 import {
+    BONUS_ZERO_COST_BASIS_DISCLOSURE,
     validatePortfolioSnapshot,
     type PortfolioAllocation,
     type PortfolioInstitutionAllocation,
@@ -267,6 +268,7 @@ export function renderPortfolioSnapshotReportHtml(report: PortfolioSnapshotRepor
         </section>
         <footer>
             <p>Generated <time datetime="${escapeHtml(report.generatedAt)}">${escapeHtml(formatTimestamp(report.generatedAt))}</time> (UTC).</p>
+            <p>Methodology — where bonus corporate actions are reflected in the ledger positions behind this snapshot: ${escapeHtml(BONUS_ZERO_COST_BASIS_DISCLOSURE)}</p>
             <ul>${limitationsHtml}</ul>
             <p>Informational summary based on the supplied records and their stated valuations. Not investment, tax, or legal advice.</p>
         </footer>

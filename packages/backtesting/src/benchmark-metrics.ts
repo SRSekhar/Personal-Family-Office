@@ -7,6 +7,7 @@ import type {
     IsoTimestamp
 } from './contracts.js';
 import type { SimulationDecisionResult } from './simulation.js';
+import { assertEligibleForRun } from './dataset-eligibility.js';
 import { validateBacktestDataset } from './validation.js';
 
 /**
@@ -286,6 +287,11 @@ function benchmarkDatasetFrom(value: unknown): BacktestDataset {
 
 function validateBenchmarkDataset(dataset: BacktestDataset, configuration: BacktestRunConfiguration): void {
     validateBacktestDataset(dataset);
+    // The benchmark is a dataset put to backtesting/analysis use, so
+    // it passes the same fail-closed eligibility gate as strategy
+    // datasets: a restricted (e.g. NSE bhavcopy) or display-only
+    // benchmark must not enter a run through the metrics side door.
+    assertEligibleForRun(dataset.source);
     if (dataset.instrument.currency !== configuration.currency) {
         throw new RangeError(
             `Benchmark dataset ${dataset.id} currency ${dataset.instrument.currency} does not match the run currency ${configuration.currency}; no FX conversion is performed.`

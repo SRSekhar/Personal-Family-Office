@@ -3,13 +3,23 @@ import { describe, expect, it } from 'vitest';
 import {
     analyzeSyntheticDocument,
     appendLabIdea,
+    appendLabRecord,
     appendLabRun,
+    attributeLabVirtualPortfolio,
+    buildLabResearchDoc,
     createLabIdea,
+    effectiveLabRegistry,
+    ingestLabDocument,
+    labCostStatus,
+    parseLabProviderGate,
     parseLabRecords,
+    parseLabRecordsForRestore,
     readLabRecords,
     runSyntheticLabAnalysis,
     serializeLabRecords,
+    setLabProviderGate,
     syntheticLabDocuments,
+    upsertLabRegistryEntry,
 } from '../market-intelligence-lab.js';
 
 const storage = () => {
@@ -36,7 +46,7 @@ describe('Market Intelligence Lab dashboard (synthetic only)', () => {
         expect(() => analyzeSyntheticDocument({
             id: 'x', title: 't', body: 'RELIANCE up', synthetic: false, sourceKind: 'x-api',
         })).toThrow(/synthetic fixture documents only/);
-        expect(() => createLabIdea({ ...idea, ticker: 'RELIANCE' })).toThrow(/synthetic registry/);
+        expect(() => createLabIdea({ ...idea, ticker: 'RELIANCE' })).toThrow(/Lab registry/);
     });
 
     it('requires sources, assumptions, risks and counterarguments', () => {
@@ -79,5 +89,93 @@ describe('Market Intelligence Lab dashboard (synthetic only)', () => {
         const extraField = structuredClone(records);
         extraField.runs[0].results[0].mentions[0].orderId = 'x';
         expect(() => parseLabRecords(extraField)).toThrow(/refused/);
+    });
+});
+
+describe('Market Intelligence Lab operational records', () => {
+    it('ingests permitted documents, refuses scraped/consent-less sources', () => {
+        const doc = ingestLabDocument({
+            id: 'd1', sourceKind: 'official-filing', sourceLabel: 'exchange filing',
+            publishedAt: '2026-12-20T00:00:00.000Z', title: 'Acme results',
+            body: 'ACME profit growth of 12%.', permissionEvidence: 'exchange filing reference recorded',
+        });
+        expect(doc.synthetic).toBe(false);
+        const raw = { ...doc }; delete raw.synthetic;
+        expect(() => ingestLabDocument({ ...raw, sourceKind: 'scraped' })).toThrow(/not permitted/);
+        expect(() => ingestLabDocument({ ...raw, sourceKind: 'telegram-consent', permissionEvidence: undefined })).toThrow(/evidence/);
+    });
+
+    it('registry, research doc with critic, virtual attribution, gate and cost status persist', () => {
+        const store = storage();
+        upsertLabRegistryEntry(store, { ticker: 'ACME', company: 'Acme Industries', aliases: ['Acme'], synthetic: false });
+        const records0 = readLabRecords(store);
+        const doc = ingestLabDocument({
+            id: 'd1', sourceKind: 'official-filing', sourceLabel: 'exchange filing',
+            publishedAt: '2026-12-20T00:00:00.000Z', title: 'Acme results',
+            body: 'ACME profit growth of 12% and strong expansion.', permissionEvidence: 'exchange filing reference recorded',
+        });
+        appendLabRecord(store, 'documents', doc);
+        const research = buildLabResearchDoc({
+            id: 'r1', createdAt: '2026-12-20T00:00:00.000Z', ticker: 'ACME',
+            documents: [doc], registry: effectiveLabRegistry(records0),
+        });
+        expect(research.perspectives).toHaveLength(3);
+        expect(research.criticVerdict).toBe('usable-with-caution');
+        appendLabRecord(store, 'researchDocs', research);
+        appendLabRecord(store, 'virtualPositions', {
+            id: 'v1', ticker: 'ACME', quantity: 10, entryPricePaise: 10000, currentPricePaise: 12000, ideaId: null,
+        });
+        const report = attributeLabVirtualPortfolio(readLabRecords(store).virtualPositions);
+        expect(report.totalGainPaise).toBe(20000);
+        appendLabIdea(store, createLabIdea({ ...idea, id: 'idea-real', ticker: 'ACME' }, effectiveLabRegistry(readLabRecords(store))));
+        expect(readLabRecords(store).ideas[0].syntheticOnly).toBe(false);
+        setLabProviderGate(store, {
+            provider: 'gemini', ownerApprovedActivation: true, monthlySpendLimitUsd: 5, keyEnvVar: 'GEMINI_API_KEY',
+        });
+        const records = readLabRecords(store);
+        expect(labCostStatus(records.providerGate, [], 0.01, '2026-12-20').activationReady).toBe(true);
+        expect(labCostStatus(records.providerGate, [{
+            id: 'c1', at: '2026-12-01T00:00:00.000Z', provider: 'gemini', model: 'm',
+            promptTokens: 1, completionTokens: 1, costUsd: 4.99, estimatedBeforeCallUsd: 4.99,
+        }], 0.02, '2026-12-20').activationReady).toBe(false);
+        // Restore forces paid activation off; a backup is not approval.
+        expect(parseLabRecordsForRestore(records).providerGate.ownerApprovedActivation).toBe(false);
+        expect(JSON.parse(serializeLabRecords(records))).toEqual(records);
+    });
+});
+
+describe('QA regressions', () => {
+    it('cost ledger appends and round-trips (promptTokens not forbidden)', () => {
+        const store = storage();
+        appendLabRecord(store, 'costLedger', {
+            id: 'cost-1', at: '2026-12-20T00:00:00.000Z', provider: 'gemini', model: 'm',
+            promptTokens: 10, completionTokens: 5, costUsd: 0.01, estimatedBeforeCallUsd: 0.02,
+        });
+        expect(readLabRecords(store).costLedger).toHaveLength(1);
+        expect(JSON.parse(serializeLabRecords(readLabRecords(store))).costLedger[0].promptTokens).toBe(10);
+    });
+    it('refuses forged research, virtual NaN shape, foreign env var, credential values', () => {
+        expect(() => parseLabRecords({
+            version: 1, runs: [], ideas: [],
+            researchDocs: [{
+                id: 'r', createdAt: '2026-12-20T00:00:00.000Z', ticker: 'SYNALPHA', syntheticOnly: false,
+                advisoryOnly: true, documentIds: ['ghost'],
+                perspectives: [{ perspective: 'fundamental', observations: ['x'], basis: 'b' }],
+                warnings: [], evidence: [{ claimValue: '999%', status: 'verified', detail: 'x' }],
+                criticVerdict: 'usable-with-caution', criticFindings: [],
+            }],
+        })).toThrow(/provenance|not persisted/);
+        expect(() => parseLabRecords({
+            version: 1, runs: [], ideas: [],
+            virtualPositions: [{ id: 'v', ticker: 'SYNALPHA', quantity: 1, ideaId: { evil: 1 } }],
+        })).toThrow(/entryPricePaise|ideaId/);
+        expect(() => parseLabProviderGate({
+            provider: 'gemini', ownerApprovedActivation: true, monthlySpendLimitUsd: 5, keyEnvVar: 'PATH',
+        })).toThrow(/GEMINI_API_KEY/);
+        expect(() => ingestLabDocument({
+            id: 'd', sourceKind: 'owner-provided', sourceLabel: 'owner',
+            publishedAt: '2026-12-20T00:00:00.000Z', title: 't',
+            body: 'GEMINI_API_KEY=AIzaSyFAKEFAKEFAKE',
+        })).toThrow(/credential-shaped/);
     });
 });

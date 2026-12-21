@@ -29,3 +29,39 @@ correction restores the original lots and an excess-purchase
 correction shrinks the basis lot. Correction events book no
 separate lot or disposal; their cash remains a ledger cash
 movement. A unit-price correction remains flag-for-review.
+
+## Drilldown (fin-intel slice B)
+
+Every figure drills to lots, events and evidence. The tax-lot
+report carries `rightsEvents` for every applied issue — including
+partial exercise, renounced-only and entirely lapsed outcomes,
+which create no lot but must not vanish — with record-date
+holdings, ratio, entitlement, exercised/renounced/lapsed
+(reconciling to entitlement), subscription cost, evidenced
+renunciation proceeds, the lot created (if any) and the evidence
+id. Renunciation proceeds are a separate summary figure
+(`rightsRenunciationProceedsPaise`, per currency), never netted
+into gains or classified; their tax treatment is unconfirmed
+until the owner confirms the rule set, whose status
+(`assumption-requires-owner-confirmation` by default) is shown
+with every classified figure. Proceeds evidenced with zero
+renounced quantity fail closed in both engines. The canonical
+ledger position carries the same events as `rightsEvents`.
+
+Dividend income likewise drills through `dividendEvents`
+(corporate-action credits with shares held and amount per share;
+ledger Dividend transactions with amount only), summing exactly
+to the summary, and a corporate-action credit plausibly
+duplicating a ledger dividend warns naming both sources.
+Disposals and unrealised lots carry unit proceeds/cost, the
+long-term threshold applied, and valuation unit price, date and
+source. Lot history records split quantity/unit-cost before and
+after, bonus/rights entitlement basis quantity and evidence id,
+and transfer counterparties; a partial-transfer lot's history
+reconciles to its own quantity and drills to acquisition and
+corporate-action adjustments through `parentLotId`. Record-date
+convention: the entitlement snapshot is taken after same-day
+transactions and corporate actions, so shares bought on the
+record date count and shares sold on it do not; a transfer out
+between record date and allotment does not move the entitlement
+from the evidenced account.

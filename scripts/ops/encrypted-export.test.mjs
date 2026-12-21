@@ -1,12 +1,17 @@
 import { execFile } from 'node:child_process';
 import { Buffer } from 'node:buffer';
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { decryptEnvelope, encryptBytes, ENCRYPTED_EXPORT_FORMAT } from './encrypted-export.mjs';
+import {
+    decryptEnvelope,
+    encryptBytes,
+    inspectVerifiedPlaintext,
+    ENCRYPTED_EXPORT_FORMAT,
+} from './encrypted-export.mjs';
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), 'encrypted-export.mjs');
 const PASSPHRASE = 'correct horse battery staple 9A';
@@ -240,5 +245,102 @@ describe('encrypted export', () => {
         ]);
         expect(argvPassphrase.code).toBe(2);
         expect(argvPassphrase.stderr).toContain('process listings');
+    }, 60000);
+
+    it('verify FAILS non-backup JSON instead of passing a decrypt-only drill', async () => {
+        const directory = await tempDir();
+        const input = join(directory, 'note.json');
+        const encrypted = join(directory, 'note.json.pfoenc');
+        await writeFile(input, JSON.stringify({ hello: 'synthetic' }), 'utf8');
+        expect((await runCli(['encrypt', '--in', input, '--out', encrypted])).code).toBe(0);
+
+        const verified = await runCli(['verify', '--in', encrypted]);
+        expect(verified.code).not.toBe(0);
+        expect(verified.stdout).not.toContain('PASS verify');
+        expect(verified.stdout).toContain('not a portable workspace backup');
+        expect(verified.stderr).toBe('');
+
+        const verifiedJson = await runCli(['verify', '--in', encrypted, '--json']);
+        expect(verifiedJson.code).not.toBe(0);
+        const report = JSON.parse(verifiedJson.stdout);
+        expect(report.ok).toBe(false);
+        expect(report.backup.note).toContain('not a portable workspace backup');
+    }, 60000);
+
+    it('only a plaintext parse SyntaxError means not-JSON; validator SyntaxError fails', async () => {
+        const notJson = await inspectVerifiedPlaintext(Buffer.from('not json at all', 'utf8'));
+        expect(notJson.ok).toBe(false);
+        expect(notJson.backup.note).toContain('not JSON');
+
+        const brokenValidator = await inspectVerifiedPlaintext(
+            Buffer.from(JSON.stringify({ schemaVersion: 16 }), 'utf8'),
+            async () => {
+                throw new SyntaxError('synthetic validator load failure');
+            },
+        );
+        expect(brokenValidator.ok).toBe(false);
+        expect(brokenValidator.backup.note).toContain('backup validation failed');
+    });
+
+    it('redacts --passphrase=<value> and unknown flag values, and rejects unknown commands', async () => {
+        const secret = 'synthetic-secret-value';
+        const passphraseEquals = await runCli([
+            'encrypt',
+            '--in',
+            'in.json',
+            '--out',
+            'out.pfoenc',
+            `--passphrase=${secret}`,
+        ]);
+        expect(passphraseEquals.code).toBe(2);
+        expect(passphraseEquals.stderr).toContain('process listings');
+        expect(passphraseEquals.stderr).not.toContain(secret);
+
+        const unknownFlag = await runCli(['encrypt', `--bogus=${secret}`]);
+        expect(unknownFlag.code).toBe(2);
+        expect(unknownFlag.stderr).toContain('--bogus=<redacted>');
+        expect(unknownFlag.stderr).not.toContain(secret);
+
+        const unknownCommand = await runCli(['encrpyt']);
+        expect(unknownCommand.code).toBe(2);
+        expect(unknownCommand.stderr).toContain('Unknown command');
+
+        const help = await runCli(['--help']);
+        expect(help.code).toBe(0);
+        expect(help.stdout).toContain('Usage:');
+    }, 60000);
+
+    it('refuses same input/output even with --force, including symlink aliases', async () => {
+        const directory = await tempDir();
+        const input = join(directory, 'backup.json');
+        const original = JSON.stringify(BACKUP);
+        await writeFile(input, original, 'utf8');
+
+        const samePath = await runCli(['encrypt', '--in', input, '--out', input, '--force']);
+        expect(samePath.code).not.toBe(0);
+        expect(samePath.stderr).toContain('same file');
+        expect(await readFile(input, 'utf8')).toBe(original);
+
+        const alias = join(directory, 'alias.json');
+        await symlink(input, alias);
+        const symlinkAlias = await runCli(['encrypt', '--in', input, '--out', alias, '--force']);
+        expect(symlinkAlias.code).not.toBe(0);
+        expect(symlinkAlias.stderr).toContain('same file');
+        expect(await readFile(input, 'utf8')).toBe(original);
+
+        const encrypted = join(directory, 'backup.json.pfoenc');
+        expect((await runCli(['encrypt', '--in', input, '--out', encrypted])).code).toBe(0);
+        const envelopeBefore = await readFile(encrypted, 'utf8');
+        const decryptSame = await runCli([
+            'decrypt',
+            '--in',
+            encrypted,
+            '--out',
+            encrypted,
+            '--force',
+        ]);
+        expect(decryptSame.code).not.toBe(0);
+        expect(decryptSame.stderr).toContain('same file');
+        expect(await readFile(encrypted, 'utf8')).toBe(envelopeBefore);
     }, 60000);
 });

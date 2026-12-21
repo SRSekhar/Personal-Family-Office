@@ -173,6 +173,8 @@ export interface ConsolidatedPerformance {
     readonly xirr: ReturnFigure;
     /** Time-weighted return over the supplied historical snapshots. */
     readonly timeWeightedReturn: ReturnFigure;
+    /** Sub-periods chained into timeWeightedReturn; empty when unavailable. */
+    readonly timeWeightedSubPeriods: ReadonlyArray<{ fromDate: string; toDate: string; startValuePaise: number; endValuePaise: number; netExternalFlowPaise: number; periodReturn: number }>;
     readonly valuationQuality: ValuationQuality;
     readonly externalCashFlows: readonly ExternalCashFlow[];
     /** Descriptive contribution cadence; no SIP is inferred. */
@@ -410,9 +412,24 @@ export function analyzeConsolidatedPerformance(
             amountPaise: credit.amountPaise,
         })),
     );
+    // Rights cash actually moved at allotment: subscription payment
+    // out, renunciation proceeds in. Exercised shares are already in
+    // holdings/cost basis, so the payment must leave funded cash (or
+    // count as a transaction-basis contribution) exactly once, and
+    // proceeds must enter cash/receipts exactly once — otherwise
+    // rights shares look free and return is overstated.
+    const rightsCashFlows = positions.flatMap((position) =>
+        position.corporateActionRightsCashFlows.map((flow) => ({
+            accountId: position.accountId,
+            date: flow.date,
+            subscriptionPaise: flow.subscriptionPaise,
+            renunciationProceedsPaise: flow.renunciationProceedsPaise,
+        })),
+    );
     const activeAccountIds = new Set<string>([
         ...visible.map((t) => t.accountId),
         ...dividendCredits.map((credit) => credit.accountId),
+        ...rightsCashFlows.map((flow) => flow.accountId),
     ]);
     const unfundedAccountIds = [...activeAccountIds]
         .filter((accountId) => !fundedAccountIds.has(accountId))
@@ -513,6 +530,34 @@ export function analyzeConsolidatedPerformance(
                 kind: 'receipt',
             });
             noteUnfundedFlow(credit.accountId, Date.parse(credit.date), credit.amountPaise);
+        }
+    }
+    for (const flow of rightsCashFlows) {
+        const dateMs = Date.parse(flow.date);
+        if (fundedAccountIds.has(flow.accountId)) {
+            if (flow.subscriptionPaise > 0) {
+                noteFundedCash(flow.accountId, dateMs, dateMs, -flow.subscriptionPaise, true);
+            }
+            if (flow.renunciationProceedsPaise > 0) {
+                noteFundedCash(flow.accountId, dateMs, dateMs, flow.renunciationProceedsPaise, true);
+            }
+        } else {
+            if (flow.subscriptionPaise > 0) {
+                flows.push({
+                    date: flow.date,
+                    amountPaise: -flow.subscriptionPaise,
+                    kind: 'contribution',
+                });
+                noteUnfundedFlow(flow.accountId, dateMs, -flow.subscriptionPaise);
+            }
+            if (flow.renunciationProceedsPaise > 0) {
+                flows.push({
+                    date: flow.date,
+                    amountPaise: flow.renunciationProceedsPaise,
+                    kind: 'receipt',
+                });
+                noteUnfundedFlow(flow.accountId, dateMs, flow.renunciationProceedsPaise);
+            }
         }
     }
     flows.sort((a, b) => a.date.localeCompare(b.date));
@@ -721,6 +766,7 @@ export function analyzeConsolidatedPerformance(
     // snapshots, removing each period's net external flow from the
     // ending value (flow assumed at period end — disclosed).
     let timeWeightedReturn: ReturnFigure;
+    const timeWeightedSubPeriods: Array<{ fromDate: string; toDate: string; startValuePaise: number; endValuePaise: number; netExternalFlowPaise: number; periodReturn: number }> = [];
     const history = [...(input.historicalSnapshots ?? [])].sort(
         (a, b) => a.date.getTime() - b.date.getTime(),
     );
@@ -733,16 +779,28 @@ export function analyzeConsolidatedPerformance(
     } else {
         let chained = 1;
         let failure: string | null = null;
-        for (let i = 1; i < history.length; i += 1) {
-            const prev = history[i - 1] as HistoricalValuationSnapshot;
-            const curr = history[i] as HistoricalValuationSnapshot;
+        for (const snapshot of history) {
             if (
-                !Number.isSafeInteger(prev.valuePaise) ||
-                !Number.isSafeInteger(curr.valuePaise) ||
-                !Number.isSafeInteger(curr.netExternalFlowPaise)
+                !Number.isSafeInteger(snapshot.valuePaise) ||
+                !Number.isSafeInteger(snapshot.netExternalFlowPaise)
             ) {
                 throw new RangeError('Historical snapshots must carry integer paise values.');
             }
+            if (!(snapshot.date instanceof Date) || !Number.isFinite(snapshot.date.getTime())) {
+                failure = 'A historical snapshot has an invalid date, so no time-weighted return is formed.';
+                break;
+            }
+            if (snapshot.date.getTime() > asOfMs) {
+                // A snapshot after the as-of date is future
+                // information: chaining it would report a return
+                // from after the analysis date (look-ahead).
+                failure = 'A historical snapshot is dated after the as-of date, so no time-weighted return is formed from future valuations.';
+                break;
+            }
+        }
+        for (let i = 1; failure === null && i < history.length; i += 1) {
+            const prev = history[i - 1] as HistoricalValuationSnapshot;
+            const curr = history[i] as HistoricalValuationSnapshot;
             if (prev.valuePaise <= 0) {
                 failure = 'A historical snapshot has a non-positive value, so no sub-period return can be formed from it.';
                 break;
@@ -761,8 +819,17 @@ export function analyzeConsolidatedPerformance(
                 failure = 'A historical snapshot implies a negative pre-flow portfolio value (a sub-period return below -100%), so the snapshot values or external flows are inconsistent and no time-weighted return is formed.';
                 break;
             }
-            chained *= (curr.valuePaise - curr.netExternalFlowPaise) / prev.valuePaise;
+            const periodReturn = (curr.valuePaise - curr.netExternalFlowPaise) / prev.valuePaise - 1;
+            chained *= 1 + periodReturn;
+            if (!Number.isFinite(chained)) {
+                failure = 'The chained time-weighted return is outside the supported numeric range, so no time-weighted return is formed.';
+                break;
+            }
+            timeWeightedSubPeriods.push({ fromDate: prev.date.toISOString(), toDate: curr.date.toISOString(),
+                startValuePaise: prev.valuePaise, endValuePaise: curr.valuePaise,
+                netExternalFlowPaise: curr.netExternalFlowPaise, periodReturn });
         }
+        if (failure !== null) { timeWeightedSubPeriods.length = 0; }
         timeWeightedReturn =
             failure === null
                 ? { value: chained - 1, unavailableReason: null }
@@ -819,6 +886,7 @@ export function analyzeConsolidatedPerformance(
         absoluteReturn,
         xirr,
         timeWeightedReturn,
+        timeWeightedSubPeriods,
         valuationQuality: totals.valuationQuality,
         externalCashFlows: Object.freeze(flows),
         contributionCadence: {

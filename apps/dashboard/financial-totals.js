@@ -1,3 +1,5 @@
+import { isExactPaiseAmount } from './exact-paise.js';
+
 export function calculateFinancialTotals(records) {
     if (!Array.isArray(records)) {
         throw new TypeError('Financial records must be an array.');
@@ -8,8 +10,8 @@ export function calculateFinancialTotals(records) {
 
     for (const record of records) {
         if (!record || !['asset', 'liability'].includes(record.type)
-            || !Number.isFinite(record.value) || record.value < 0) {
-            throw new TypeError('Financial records must have a valid type and a finite non-negative value.');
+            || !Number.isFinite(record.value) || record.value < 0 || !isExactPaiseAmount(record.value)) {
+            throw new TypeError('Financial records must have a valid type and a finite non-negative value exact to paise; sub-paise amounts are refused, not rounded.');
         }
 
         if (record.type === 'asset') {

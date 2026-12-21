@@ -42,3 +42,26 @@ are strict-validated (synthetic/advisory only; credential or execution
 fields and duplicate ids refused). Live ingestion connectors (X API,
 Telegram, licensed feeds) remain gated on permission/licence evidence
 and owner approval for any paid provider.
+
+## Operational Lab (2026-12-20)
+
+The Lab now operates on permitted real documents, not only synthetic
+fixtures (which remain labelled demo data): owner-provided and
+official-filing ingestion, permitted RSS parsing, and consent-bound
+official X API / Telegram Bot API adapters over injected transports
+(no scraping; chats without recorded consent are refused unread).
+The ticker registry is owner-managed; research documents persist
+fundamental/technical/contrarian perspectives, evidence records with
+provenance, and an independent critic verdict (synthetic or
+manipulation-flagged evidence is refused for ideas). Virtual
+positions attribute gains in integer paise from caller-supplied
+prices only.
+
+Hosted AI (Gemini adapter included, pinned host, `store: false`, key
+from `GEMINI_API_KEY` env only) remains triple-gated: explicit owner
+activation, a positive monthly spend limit, and a hard pre-call cost
+estimate from owner-supplied pricing that must fit the remaining
+limit or the call is refused before any network attempt. Actual
+usage is recorded in the cost ledger. Restoring a backup forces
+paid activation off — a backup file is not owner approval. No paid
+provider is activated by this change.

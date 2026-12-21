@@ -542,3 +542,75 @@ describe('analyzeFamilyWealth audit S4-3/S4-4 regressions', () => {
         })).toThrow(/Duplicate manual holding id 'manual-dup'/);
     });
 });
+
+describe('family net-worth reconciliation and drill-down (fin-intel C)', () => {
+    it('proves assets − liabilities = net worth per member and family, both views', () => {
+        const result = analyzeFamilyWealth(completeInput());
+        for (const member of result.reconciliation.members) {
+            expect(member.verified.identityHolds).toBe(true);
+            expect(member.verified.differenceMinorUnits).toBe(0);
+            expect(member.includingEstimates.identityHolds).toBe(true);
+            expect(member.verified.assetsMinorUnits).toBe(
+                (member.verified.components.holdingsMinorUnits ?? 0)
+                + member.verified.components.manualAssetsMinorUnits
+                + (member.verified.components.cashMinorUnits ?? 0),
+            );
+        }
+        expect(result.reconciliation.family.verified.identityHolds).toBe(true);
+        expect(result.reconciliation.family.includingEstimates.identityHolds).toBe(true);
+        expect(result.reconciliation.family.memberSumEqualsFamily).toBe(true);
+        expect(result.reconciliation.family.memberSumVerifiedMinorUnits)
+            .toBe(result.family.netWorthVerified.value);
+        expect(result.reconciliation.family.exceptions.join(' '))
+            .toMatch(/Shared-ownership residual/);
+    });
+
+    it('drills allocation rows to holdings/manual/cash that sum to each row', () => {
+        const result = analyzeFamilyWealth(completeInput());
+        const allocation = result.allocationVerified;
+        expect(allocation).not.toBeNull();
+        for (const row of allocation?.rows ?? []) {
+            expect(row.holdings.reduce((sum, h) => sum + h.valueMinorUnits, 0))
+                .toBe(row.valueMinorUnits);
+        }
+        expect(allocation?.reconciliation.identityHolds).toBe(true);
+        const cashRow = allocation?.rows.find((row) => row.assetClass === 'cash');
+        expect(cashRow?.holdings.every((h) => h.source === 'cash')).toBe(true);
+        expect(cashRow?.holdings.map((h) => h.accountId)).toContain('acct-asha-broker');
+        const equityRow = allocation?.rows.find((row) => row.assetClass === 'equity');
+        expect(equityRow?.holdings.map((h) => h.instrumentId).sort())
+            .toEqual(['HDFCBANK', 'RELIANCE']);
+        expect(equityRow?.holdings[0]?.memberId).toBe('member-asha');
+    });
+
+    it('reconciles sector coverage and drills concentration to holdings', () => {
+        const result = analyzeFamilyWealth(completeInput());
+        expect(result.sectorConcentration?.reconciliation.identityHolds).toBe(true);
+        expect(result.sectorConcentration?.reconciliation.sectorValueMinorUnits)
+            .toBe(3_400_000);
+        for (const sector of result.sectorConcentration?.sectors ?? []) {
+            expect(sector.holdings.reduce((sum, h) => sum + h.valueMinorUnits, 0))
+                .toBe(sector.valueMinorUnits);
+        }
+        for (const instrument of result.instrumentConcentration?.topInstruments ?? []) {
+            expect(instrument.holdings.reduce((sum, h) => sum + h.valueMinorUnits, 0))
+                .toBe(instrument.valueMinorUnits);
+        }
+    });
+
+    it('does not assert the identity when cash is unavailable', () => {
+        const base = completeInput();
+        const result = analyzeFamilyWealth({
+            ...base,
+            cash: base.cash.map((entry) => entry.accountId === 'acct-asha-broker'
+                ? { ...entry, cashMinorUnits: null }
+                : entry),
+        });
+        expect(result.reconciliation.family.verified.identityHolds).toBeNull();
+        expect(result.reconciliation.family.verified.assetsMinorUnits).toBeNull();
+        expect(result.reconciliation.family.memberSumEqualsFamily).toBeNull();
+        const asha = result.reconciliation.members
+            .find((m) => m.memberId === 'member-asha');
+        expect(asha?.exceptions.join(' ')).toMatch(/Cash is unavailable/);
+    });
+});

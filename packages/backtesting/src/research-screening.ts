@@ -7,6 +7,7 @@ import type {
 } from './contracts.js';
 import type { InstrumentMaster } from './instrument-master.js';
 import type { RunReadinessFinding } from './run-readiness-quality-gate.js';
+import { resolveDatasetEligibility } from './dataset-eligibility.js';
 import { checkInstrumentReadiness } from './run-readiness-quality-gate.js';
 import { validateHistoricalDataset } from './market-data-validation.js';
 
@@ -225,13 +226,22 @@ export function screenInstruments(input: ScreenInstrumentsInput): ScreeningRepor
             // the evidence the adjustment cross-check cannot run and
             // a split-distorted benchmark return would be reported
             // as if the series were one continuous price history.
+            // Eligibility gate, same as candidates: screening is an
+            // analysis use, so a restricted/display-only/unreviewed
+            // benchmark must not enter through the benchmark side
+            // door while candidates are gated.
+            const benchmarkEligibility = resolveDatasetEligibility(benchmarkRecord.source);
+            if (benchmarkEligibility.eligibility !== 'licensed_for_analysis'
+                && benchmarkEligibility.eligibility !== 'licensed_for_backtesting') {
+                unavailableReason = `Benchmark dataset ${benchmarkId} is not eligible for analysis use (eligibility is '${benchmarkEligibility.eligibility}'): ${benchmarkEligibility.reason} No alpha is computed from it.`;
+            }
             const benchmarkReport = validateHistoricalDataset(benchmarkDataset as BacktestDataset, {
                 asOf: checkedAt,
                 ...(input.corporateActions !== undefined
                     ? { corporateActions: input.corporateActions }
                     : {}),
             });
-            if (!benchmarkReport.valid) {
+            if (unavailableReason === null && !benchmarkReport.valid) {
                 unavailableReason = `Benchmark dataset ${benchmarkId} fails dataset validation (${benchmarkReport.defects
                     .filter((item) => item.severity === 'error')
                     .map((item) => item.message)

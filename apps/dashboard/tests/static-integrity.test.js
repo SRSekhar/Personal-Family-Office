@@ -501,6 +501,14 @@ describe('dashboard export reliability', () => {
         const exportData = app.slice(app.indexOf('function exportData()'), app.indexOf('function exportCsv()'));
 
         expect(exportData).toContain("link.download = 'pfo-os-full-workspace-backup.json';");
+        // Compact JSON: pretty-printing can push a near-cap workspace
+        // past the 32 MiB import limit, so the export would not
+        // re-import. Both backup exports stay compact.
+        expect(exportData).toContain('new Blob([JSON.stringify(payload)]');
+        const sqliteExport = app.slice(app.indexOf('async function exportSavedDatabaseBackup()'),
+            app.indexOf('const DATABASE_AUTO_SAVE_RETRY_DELAYS_MS'));
+        expect(sqliteExport).toContain('new Blob([JSON.stringify(payload)]');
+        expect(app).not.toContain('JSON.stringify(payload, null, 2)');
         expect(exportData).toContain('document.body.append(link);');
         expect(exportData).toContain('link.remove();');
         expect(exportData).toMatch(/setTimeout\(\(\) => URL\.revokeObjectURL\(url\), 1000\)/);

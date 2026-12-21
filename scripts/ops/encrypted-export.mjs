@@ -30,7 +30,9 @@
  * Fail-closed behaviour:
  * - Wrong passphrase or any tampering: generic authentication
  *   failure, no output file is created or left behind.
- * - Existing output files are never overwritten without --force.
+ * - Existing output files are never overwritten without --force,
+ *   and input and output must never be the same file (by path,
+ *   symlink, or hard link), even with --force.
  * - Outputs are written atomically (temp file in the same
  *   directory, fsync, rename) with mode 0600.
  * - KDF parameters in a presented envelope are bounds-checked
@@ -59,7 +61,7 @@ import {
     scrypt,
     timingSafeEqual,
 } from 'node:crypto';
-import { open, readFile, rename, rm, stat } from 'node:fs/promises';
+import { open, readFile, realpath, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
@@ -421,10 +423,21 @@ async function obtainPassphrase(envName, { confirm }) {
     return first;
 }
 
+// Argument values are never echoed back in usage errors: a value
+// after '=' may be a passphrase pasted by mistake, and stderr ends
+// up in logs. Only the flag name is shown.
+function redactArgument(arg) {
+    const equals = arg.indexOf('=');
+    return equals === -1 ? arg : `${arg.slice(0, equals)}=<redacted>`;
+}
+
 function parseArgs(argv) {
     const [command, ...rest] = argv;
-    if (!['encrypt', 'decrypt', 'verify'].includes(command)) {
+    if (command === undefined || ['help', '--help', '-h'].includes(command)) {
         throw usageError('help');
+    }
+    if (!['encrypt', 'decrypt', 'verify'].includes(command)) {
+        throw usageError('Unknown command. Run with --help for usage.');
     }
     const args = {
         command,
@@ -449,11 +462,13 @@ function parseArgs(argv) {
         else if (arg === '--passphrase-env') args.passphraseEnv = takeValue(arg);
         else if (arg === '--force') args.force = true;
         else if (arg === '--json') args.json = true;
-        else if (arg === '--passphrase') {
+        else if (arg === '--passphrase' || arg.startsWith('--passphrase=')) {
             throw usageError(
                 '--passphrase is refused: passphrases must not appear in process listings. Use --passphrase-env or the interactive prompt.',
             );
-        } else throw usageError(`Unknown argument: ${arg}`);
+        } else if (arg.startsWith('--')) {
+            throw usageError(`Unknown argument: ${redactArgument(arg)}`);
+        } else throw usageError('Unknown argument.');
     }
     if (!args.input) throw usageError('--in is required.');
     if (command !== 'verify' && !args.output) throw usageError('--out is required.');
@@ -476,6 +491,35 @@ Options:
 Passphrases are never accepted as arguments, stored, or logged.
 `;
 
+async function assertDistinctInputOutput(input, output) {
+    const refuse = () => {
+        throw new EncryptedExportError(
+            `Input and output are the same file (${basename(input)}); refusing to overwrite the input.`,
+        );
+    };
+    if (resolve(input) === resolve(output)) refuse();
+    const [inputDetails, outputDetails] = await Promise.all([
+        stat(input).catch(() => null),
+        stat(output).catch(() => null),
+    ]);
+    if (
+        inputDetails &&
+        outputDetails &&
+        inputDetails.dev === outputDetails.dev &&
+        inputDetails.ino !== 0 &&
+        inputDetails.ino === outputDetails.ino
+    ) {
+        refuse();
+    }
+    // Symlink aliases whose stat identity is unavailable (ino 0 on
+    // some platforms) still resolve to one canonical path.
+    const [inputReal, outputReal] = await Promise.all([
+        realpath(input).catch(() => null),
+        realpath(output).catch(() => null),
+    ]);
+    if (inputReal !== null && inputReal === outputReal) refuse();
+}
+
 async function readEnvelope(path) {
     let text;
     try {
@@ -497,6 +541,74 @@ async function readEnvelope(path) {
     }
 }
 
+/**
+ * Inspect decrypted plaintext for `verify`: a portable backup is
+ * validated with the restore validator; other plaintext (non-JSON,
+ * or JSON that is not a backup) is a successful decrypt-only drill.
+ * Only a SyntaxError from parsing the plaintext itself means "not
+ * JSON" — a SyntaxError (or any error) from loading or running the
+ * validator is a validation failure, never a pass.
+ */
+export async function inspectVerifiedPlaintext(
+    plaintext,
+    loadBackupValidator = () => import('../../apps/dashboard/backup.js'),
+) {
+    let payload;
+    try {
+        payload = JSON.parse(plaintext.toString('utf8'));
+    } catch (error) {
+        if (error instanceof SyntaxError) {
+            return {
+                ok: false,
+                backup: { note: 'Plaintext is not JSON; decrypted but NOT a restorable backup. Verify FAILED.' },
+            };
+        }
+        return {
+            ok: false,
+            backup: {
+                note: `Decrypted, but backup validation failed: ${error instanceof Error ? error.message : String(error)}`,
+            },
+        };
+    }
+    if (
+        !payload ||
+        typeof payload !== 'object' ||
+        Array.isArray(payload) ||
+        !('schemaVersion' in payload)
+    ) {
+        return {
+            ok: false,
+            backup: {
+                note: 'Plaintext is JSON but not a portable workspace backup; verify FAILED.',
+            },
+        };
+    }
+    if (plaintext.length > 32 * 1024 * 1024) {
+        return { ok: false, backup: { note: 'Decrypted backup exceeds the 32 MiB restore cap; verify FAILED.' } };
+    }
+    try {
+        const { validateBackupPayload, summarizeValidatedBackup } = await loadBackupValidator();
+        // Expected currency is the workspace currency, fixed — never
+        // the payload's own claim, which would validate any currency
+        // against itself.
+        const validated = validateBackupPayload(payload, 'INR');
+        return {
+            ok: true,
+            backup: {
+                schemaVersion: payload.schemaVersion,
+                ...summarizeValidatedBackup(validated),
+            },
+        };
+    } catch (error) {
+        return {
+            ok: false,
+            backup: {
+                note: `Decrypted, but backup validation failed: ${error instanceof Error ? error.message : String(error)}`,
+            },
+        };
+    }
+}
+
 async function main(argv) {
     let args;
     try {
@@ -510,6 +622,7 @@ async function main(argv) {
         return 2;
     }
     try {
+        if (args.output) await assertDistinctInputOutput(args.input, args.output);
         if (args.command === 'encrypt') {
             const details = await stat(args.input).catch(() => null);
             if (!details?.isFile() || details.size > MAX_PLAINTEXT_BYTES) {
@@ -553,38 +666,15 @@ async function main(argv) {
             return 0;
         }
         // verify: in-memory restore drill, writes nothing.
+        const inspected = await inspectVerifiedPlaintext(plaintext);
         const report = {
-            ok: true,
+            ok: inspected.ok,
             format: envelope.format,
             version: envelope.version,
             createdAt: envelope.createdAt,
             plaintextBytes: plaintext.byteLength,
-            backup: null,
+            backup: inspected.backup,
         };
-        try {
-            const payload = JSON.parse(plaintext.toString('utf8'));
-            if (payload && typeof payload === 'object' && 'schemaVersion' in payload) {
-                const { validateBackupPayload, summarizeValidatedBackup } =
-                    await import('../../apps/dashboard/backup.js');
-                // Expected currency is the workspace currency, fixed —
-                // never the payload's own claim, which would validate
-                // any currency against itself.
-                const validated = validateBackupPayload(payload, 'INR');
-                report.backup = {
-                    schemaVersion: payload.schemaVersion,
-                    ...summarizeValidatedBackup(validated),
-                };
-            }
-        } catch (error) {
-            if (error instanceof SyntaxError) {
-                report.backup = { note: 'Plaintext is not JSON; decrypted successfully only.' };
-            } else {
-                report.ok = false;
-                report.backup = {
-                    note: `Decrypted, but backup validation failed: ${error instanceof Error ? error.message : String(error)}`,
-                };
-            }
-        }
         plaintext.fill(0);
         if (args.json) process.stdout.write(JSON.stringify(report, null, 2) + '\n');
         else if (report.ok && report.backup && !report.backup.note) {

@@ -30,6 +30,21 @@ export interface RiskAnalysisResult {
     /** Annualized Sortino ratio; null without a target return, observations, or downside deviation. */
     readonly annualizedSortinoRatio: number | null;
     readonly negativePeriodCount: number;
+    /** Per-observation drill-down: return, compounded wealth index, running peak and drawdown at that date. */
+    readonly series: readonly RiskSeriesPoint[];
+    /** Dates of the peak and trough forming maximumDrawdown; null when no drawdown. */
+    readonly maximumDrawdownPeakDate: string | null;
+    readonly maximumDrawdownTroughDate: string | null;
+    /** First date after the trough wealth regained the peak; null if unrecovered. */
+    readonly maximumDrawdownRecoveryDate: string | null;
+}
+
+export interface RiskSeriesPoint {
+    readonly date: string;
+    readonly returnRate: number;
+    readonly wealthIndex: number;
+    readonly peakWealthIndex: number;
+    readonly drawdown: number;
 }
 
 /**
@@ -64,7 +79,11 @@ export function analyzeReturnSeries(
     let previousDate: string | null = null;
     let wealthIndex = 1;
     let peakWealth = 1;
+    let peakDate: string | null = null;
     let maximumDrawdown = 0;
+    let maximumDrawdownPeakDate: string | null = null;
+    let maximumDrawdownTroughDate: string | null = null;
+    const series: RiskSeriesPoint[] = [];
     let worstPeriodReturn = Number.POSITIVE_INFINITY;
     let negativePeriodCount = 0;
     const returns: number[] = [];
@@ -96,8 +115,14 @@ export function analyzeReturnSeries(
         if (!Number.isFinite(wealthIndex)) {
             throw new RangeError('Compounded wealth index exceeds the supported numeric range.');
         }
-        peakWealth = Math.max(peakWealth, wealthIndex);
-        maximumDrawdown = Math.max(maximumDrawdown, peakWealth === 0 ? 0 : 1 - wealthIndex / peakWealth);
+        if (wealthIndex > peakWealth) { peakWealth = wealthIndex; peakDate = observation.date; }
+        const drawdown = peakWealth === 0 ? 0 : 1 - wealthIndex / peakWealth;
+        if (drawdown > maximumDrawdown) {
+            maximumDrawdown = drawdown;
+            maximumDrawdownPeakDate = peakDate;
+            maximumDrawdownTroughDate = observation.date;
+        }
+        series.push({ date: observation.date, returnRate: observation.returnRate, wealthIndex, peakWealthIndex: peakWealth, drawdown });
     }
 
     const annualizedVolatility = returns.length < 2
@@ -118,7 +143,14 @@ export function analyzeReturnSeries(
         worstPeriodReturn: returns.length === 0 ? null : worstPeriodReturn,
         annualizedSharpeRatio,
         annualizedSortinoRatio,
-        negativePeriodCount
+        negativePeriodCount,
+        series,
+        maximumDrawdownPeakDate: maximumDrawdown > 0 ? maximumDrawdownPeakDate : null,
+        maximumDrawdownTroughDate: maximumDrawdown > 0 ? maximumDrawdownTroughDate : null,
+        maximumDrawdownRecoveryDate: maximumDrawdown > 0 && maximumDrawdownTroughDate !== null
+            ? (series.find((point) => point.date > maximumDrawdownTroughDate
+                && point.drawdown === 0)?.date ?? null)
+            : null
     };
 }
 

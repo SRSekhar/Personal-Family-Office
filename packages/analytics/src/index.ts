@@ -9,9 +9,11 @@
  */
 
 export {};
-export { analyzeInvestmentLedger, partitionStoredCorporateActionsForAnalysis, resolveTradeCorrections, storedCorporateActionToLedgerAction } from './InvestmentLedgerAnalysis.js';
+export { analyzeInvestmentLedger, BONUS_ZERO_COST_BASIS_DISCLOSURE, partitionStoredCorporateActionsForAnalysis, resolveTradeCorrections, storedCorporateActionToLedgerAction } from './InvestmentLedgerAnalysis.js';
 export type {
     CorporateActionDividendCredit,
+    CorporateActionRightsEvent,
+    CorporateActionRightsCashFlow,
     InvestmentCorporateAction,
     InvestmentLedgerAnalysisInput,
     InvestmentLedgerPosition,
@@ -76,6 +78,7 @@ export type {
     FamilyWealthAnalysisInput,
     FamilyWealthCashInput,
     FamilyWealthChangeSincePrior,
+    FamilyWealthDrillDownHolding,
     FamilyWealthFamilyResult,
     FamilyWealthHoldingInput,
     FamilyWealthInstrumentConcentration,
@@ -84,6 +87,8 @@ export type {
     FamilyWealthMetric,
     FamilyWealthOwnershipSplit,
     FamilyWealthPerformance,
+    FamilyWealthReconciliation,
+    FamilyWealthReconciliationIdentity,
     FamilyWealthPriorSnapshot,
     FamilyWealthSectorConcentration,
 } from './FamilyWealthAnalysis.js';
@@ -93,8 +98,11 @@ export {
     CONSOLIDATED_FAMILY_WEALTH_VERSION,
 } from './ConsolidatedFamilyWealthAnalysis.js';
 export type {
+    ConsolidatedDrillDownLine,
     ConsolidatedFamilyResult,
     ConsolidatedFamilyWealthAnalysis,
+    ConsolidatedReconciliation,
+    ConsolidatedReconciliationIdentity,
     ConsolidatedMemberResult,
     ConsolidatedOwnershipSplit,
     ConsolidatedOwnershipSplitEntry,
@@ -162,7 +170,10 @@ export type {
     TaxLotAnalysisInput,
     TaxLotHistoryEvent,
     TaxLotInstrumentRef,
+    TaxDividendEvent,
     TaxLotReport,
+    TaxLotSourceKind,
+    TaxRightsEvent,
     TaxRuleSet,
     TaxUnrealizedLot,
 } from './TaxLotAnalysis.js';

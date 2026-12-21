@@ -222,3 +222,65 @@ describe('beneficial-vs-legal-title split (gap wave T)', () => {
         expect(result.limitations.join(' ')).toMatch(/legal title/);
     });
 });
+
+describe('consolidated reconciliation drill-down (fin-intel C)', () => {
+    it('proves the identity and drills every record to member allocations', () => {
+        const analysis = analyzeConsolidatedFamilyWealth(['self', 'spouse'], records);
+        expect(analysis.reconciliation.verified).toEqual({
+            assetsMinorUnits: 10_000_000,
+            liabilitiesMinorUnits: 30_000_000,
+            netWorthMinorUnits: -20_000_000,
+            differenceMinorUnits: 0,
+            identityHolds: true,
+        });
+        expect(analysis.reconciliation.includingEstimates.identityHolds).toBe(true);
+        expect(analysis.reconciliation.memberSumEqualsFamily).toBe(true);
+        expect(analysis.reconciliation.exceptions.join(' ')).toMatch(/Inter-family/);
+        expect(analysis.reconciliation.exceptions.join(' ')).toMatch(/illiquid/i);
+
+        const home = analysis.drillDown.find((line) => line.id === 'asset-property-1');
+        expect(home).toMatchObject({
+            kind: 'shared-asset', illiquid: true, countedInFamilyNetWorth: true,
+            familyShareMinorUnits: 800_000_000, residualMinorUnits: 0,
+        });
+        expect(home?.memberAllocations).toEqual([
+            { memberId: 'self', amountMinorUnits: 400_000_000 },
+            { memberId: 'spouse', amountMinorUnits: 400_000_000 },
+        ]);
+        const loan = analysis.drillDown.find((line) => line.id === 'liability-home-loan');
+        expect(loan?.familyShareMinorUnits).toBe(30_000_000);
+        const interFamily = analysis.drillDown.find((line) => line.id === 'ifb-1');
+        expect(interFamily?.countedInFamilyNetWorth).toBe(false);
+        expect(interFamily?.exclusionReason).toMatch(/nets to zero/);
+        // Counted drill-down lines reconstruct the family totals.
+        const countedAssets = analysis.drillDown
+            .filter((line) => line.kind === 'shared-asset' && line.countedInFamilyNetWorth
+                && line.valuationBasis === 'verified')
+            .reduce((sum, line) => sum + line.familyShareMinorUnits, 0);
+        expect(countedAssets).toBe(analysis.family.sharedAssetsVerifiedMinorUnits);
+    });
+
+    it('discloses residual shares in drill-down without counting them', () => {
+        const analysis = analyzeConsolidatedFamilyWealth(['self'], {
+            version: 1,
+            sharedAssets: [{
+                id: 'asset-plot', description: 'Co-owned plot (synthetic)',
+                assetClass: 'real-estate', valueMinorUnits: 1_000_001,
+                ownershipBasis: 'beneficial', valuationBasis: 'verified',
+                valuationSource: 'deed (synthetic)', asOf: '2026-12-01T00:00:00.000Z',
+                recordedAt: '2026-12-01T00:00:00.000Z', illiquid: true,
+                uncertainty: { lowMinorUnits: 900_000, highMinorUnits: 1_100_000 },
+                shares: [{ memberId: 'self', basisPoints: 6000 }],
+                residualOwnerLabel: 'External co-owner',
+            }],
+            sharedLiabilities: [],
+            interFamilyBalances: [],
+        });
+        const line = analysis.drillDown[0];
+        expect(line?.familyShareMinorUnits).toBe(600_001);
+        expect(line?.residualMinorUnits).toBe(400_000);
+        expect((line?.familyShareMinorUnits ?? 0) + (line?.residualMinorUnits ?? 0))
+            .toBe(line?.totalMinorUnits);
+        expect(analysis.reconciliation.exceptions.join(' ')).toMatch(/residual/);
+    });
+});

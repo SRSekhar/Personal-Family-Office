@@ -1486,10 +1486,16 @@ describe('amount discrepancy correction proposals (owner ruling 1C)', () => {
     async function discrepancyDatabase() {
         const { database } = await createDatabase();
         const payload = seedPayload();
+        payload.investmentCashAccounts = [{
+            id: 'cash-1', investmentAccountId: 'account-1', name: 'Broker cash',
+            currency: 'INR', createdAt: '2026-01-01T00:00:00.000Z',
+        }];
         payload.investmentTransactions = [{
             id: 'tx-div', accountId: 'account-1', instrumentId: 'instrument-1',
             type: 'Dividend', date: '2026-01-10T00:00:00.000Z',
             recordedAt: '2026-01-10T00:00:00.000Z',
+            cashAccountId: 'cash-1',
+            cashAccountLinkedAt: '2026-01-11T00:00:00.000Z',
             cashAmount: { amount: 250, currency: 'INR' },
             externalReference: 'DIV-1',
         }];
@@ -1533,6 +1539,11 @@ describe('amount discrepancy correction proposals (owner ruling 1C)', () => {
             type: 'Dividend', cashAmountPaise: -1000, currency: 'INR',
             correctionOfTransactionId: 'tx-div',
             provenanceSource: 'reconciliation-proposal',
+            // The candidate carries the basis cash-account link; the
+            // link timestamp is the correction's own recordedAt (a
+            // link cannot predate the record carrying it).
+            cashAccountId: 'cash-1',
+            cashAccountLinkedAt: generated.proposal.candidate.recordedAt,
         });
         // Generating changes no ledger transaction; evidence persisted.
         let payload = database.getWorkspace().payload;
@@ -1564,6 +1575,8 @@ describe('amount discrepancy correction proposals (owner ruling 1C)', () => {
         expect(correction).toMatchObject({
             type: 'Dividend', cashAmount: { amount: -10, currency: 'INR' },
             correctionOfTransactionId: 'tx-div',
+            cashAccountId: 'cash-1',
+            cashAccountLinkedAt: correction.recordedAt,
         });
 
         const rerun = await runStatementReconciliation(
@@ -1644,5 +1657,241 @@ describe('amount discrepancy correction proposals (owner ruling 1C)', () => {
             database, 'EV-1', { createdBy: 'operator', attachment }, run.updatedAt,
         )).rejects.toThrow('unit-price discrepancy cannot be corrected');
         expect(database.getWorkspace().payload.investmentTransactions).toHaveLength(1);
+    });
+
+    it('refuses a second apply for the same discrepancy instead of double-correcting', async () => {
+        const { database, run } = await discrepancyDatabase();
+        // Two evidence attachments for the same discrepancy each
+        // generate their own proposal while the net ledger amount
+        // still matches actualPaise.
+        const first = await generateAmountDiscrepancyCorrectionProposal(
+            database, 'EV-1',
+            { createdBy: 'operator', attachment: discrepancyAttachment({ findingRef: { runId: run.run.runId } }) },
+            run.updatedAt,
+        );
+        const secondAttachment = discrepancyAttachment({
+            attachmentId: 'EV-2',
+            findingRef: { runId: run.run.runId },
+            evidence: {
+                sourceName: 'Synthetic broker statement',
+                documentLabel: 'January statement (duplicate copy)',
+                capturedAt: '2026-02-02T00:00:00.000Z',
+                recordedBy: 'operator',
+            },
+        });
+        const second = await generateAmountDiscrepancyCorrectionProposal(
+            database, 'EV-2', { createdBy: 'operator', attachment: secondAttachment },
+            first.updatedAt,
+        );
+        expect(second.proposal.proposalId).not.toBe(first.proposal.proposalId);
+        let approved = await transitionCorrectionProposal(
+            database, first.proposal.proposalId, 'approve', { by: 'reviewer' }, second.updatedAt,
+        );
+        approved = await transitionCorrectionProposal(
+            database, second.proposal.proposalId, 'approve', { by: 'reviewer' }, approved.updatedAt,
+        );
+        const applied = await applyCorrectionProposal(
+            database, first.proposal.proposalId, { appliedBy: 'reviewer' }, approved.updatedAt,
+        );
+        // Net basis + corrections is now the statement amount, not
+        // the discrepancy actualPaise: the second apply is refused.
+        await expect(applyCorrectionProposal(
+            database, second.proposal.proposalId, { appliedBy: 'reviewer' }, applied.updatedAt,
+        )).rejects.toThrow('double-correct');
+        const payload = database.getWorkspace().payload;
+        expect(payload.investmentTransactions).toHaveLength(2);
+        const { proposals } = await listCorrectionProposals(database);
+        expect(proposals.find((item) => item.proposalId === second.proposal.proposalId).status)
+            .toBe('approved');
+    });
+
+    it('refuses apply when the owner selection was withdrawn after generation', async () => {
+        const { database, run } = await discrepancyDatabase();
+        const generated = await generateAmountDiscrepancyCorrectionProposal(
+            database, 'EV-1',
+            { createdBy: 'operator', attachment: discrepancyAttachment({ findingRef: { runId: run.run.runId } }) },
+            run.updatedAt,
+        );
+        const approved = await transitionCorrectionProposal(
+            database, generated.proposal.proposalId, 'approve',
+            { by: 'reviewer' }, generated.updatedAt,
+        );
+        // The owner withdraws the selection in the finding evidence
+        // before apply; apply must consult the stored evidence.
+        const payload = JSON.parse(JSON.stringify(database.getWorkspace().payload));
+        const attachment = payload.ledgerFindingEvidence[0];
+        attachment.discrepancy = {
+            expectedPaise: 24000, actualPaise: 25000, currency: 'INR', ownerSelection: null,
+        };
+        attachment.history.push({
+            at: '2026-02-03T00:00:00.000Z', by: 'operator', action: 'selection-withdrawn',
+        });
+        const saved = database.saveWorkspace(payload, approved.updatedAt);
+        await expect(applyCorrectionProposal(
+            database, generated.proposal.proposalId, { appliedBy: 'reviewer' }, saved.updatedAt,
+        )).rejects.toThrow('no longer correct-ledger-to-statement');
+        expect(database.getWorkspace().payload.investmentTransactions).toHaveLength(1);
+        const { proposals } = await listCorrectionProposals(database);
+        expect(proposals[0].status).toBe('approved');
+    });
+
+    it('generates and applies Deposit and Withdrawal corrections with instrumentId empty', async () => {
+        for (const { type, basisAmount, statementAmount } of [
+            { type: 'Deposit', basisAmount: 500, statementAmount: 450 },
+            { type: 'Withdrawal', basisAmount: -200, statementAmount: -180 },
+        ]) {
+            const { database } = await createDatabase();
+            const payload = seedPayload();
+            payload.investmentTransactions = [{
+                id: 'tx-cash', accountId: 'account-1', instrumentId: '',
+                type, date: '2026-01-10T00:00:00.000Z',
+                recordedAt: '2026-01-10T00:00:00.000Z',
+                cashAmount: { amount: basisAmount, currency: 'INR' },
+                externalReference: 'CASH-1',
+            }];
+            payload.investmentStatementEvidence = [{
+                id: 'statement-1', kind: 'transactions', accountId: 'account-1',
+                currency: 'INR', periodStart: '2026-01-01T00:00:00.000Z',
+                periodEnd: '2026-01-31T00:00:00.000Z',
+                statementAsOf: '2026-01-31T00:00:00.000Z',
+                recordedAt: '2026-02-01T00:00:00.000Z',
+                sourceName: 'Synthetic broker statement',
+                rows: [{
+                    sourceRowId: 'row-cash', effectiveAt: '2026-01-10T00:00:00.000Z',
+                    instrumentId: '', type,
+                    cashAmount: { amount: statementAmount, currency: 'INR' },
+                    externalReference: 'CASH-1',
+                }],
+            }];
+            const saved = database.saveWorkspace(payload, null);
+            const run = await runStatementReconciliation(
+                database, { statementId: 'statement-1', checkedBy: 'operator' }, saved.updatedAt,
+            );
+            expect(run.run.rows[0]).toMatchObject({
+                status: 'mismatch', transactionId: 'tx-cash',
+                expectedPaise: statementAmount * 100, actualPaise: basisAmount * 100,
+            });
+            const attachment = discrepancyAttachment({
+                findingRef: { runId: run.run.runId, sourceRowId: 'row-cash', transactionId: 'tx-cash' },
+                discrepancy: {
+                    expectedPaise: statementAmount * 100, actualPaise: basisAmount * 100,
+                },
+            });
+            const generated = await generateAmountDiscrepancyCorrectionProposal(
+                database, 'EV-1', { createdBy: 'operator', attachment }, run.updatedAt,
+            );
+            expect(generated.proposal.candidate).toMatchObject({
+                type, instrumentId: '',
+                cashAmountPaise: (statementAmount - basisAmount) * 100,
+                correctionOfTransactionId: 'tx-cash',
+            });
+            const approved = await transitionCorrectionProposal(
+                database, generated.proposal.proposalId, 'approve',
+                { by: 'reviewer' }, generated.updatedAt,
+            );
+            const applied = await applyCorrectionProposal(
+                database, generated.proposal.proposalId,
+                { appliedBy: 'reviewer' }, approved.updatedAt,
+            );
+            const correction = database.getWorkspace().payload.investmentTransactions
+                .find((item) => item.id === applied.appliedTransactionId);
+            expect(correction).toMatchObject({
+                type, instrumentId: '',
+                cashAmount: { amount: statementAmount - basisAmount, currency: 'INR' },
+                correctionOfTransactionId: 'tx-cash',
+            });
+        }
+    });
+
+    it('allows an excess-purchase correction with earlier lots, folded into the basis lot', async () => {
+        const { database } = await createDatabase();
+        const payload = seedPayload();
+        payload.investmentTransactions = [
+            {
+                id: 'tx-earlier', accountId: 'account-1', instrumentId: 'instrument-1',
+                type: 'Purchase', date: '2026-01-02T00:00:00.000Z',
+                recordedAt: '2026-01-02T00:00:00.000Z', quantity: 5,
+                unitPrice: { amount: 100, currency: 'INR' },
+                cashAmount: { amount: -500, currency: 'INR' },
+                externalReference: 'REF-0',
+            },
+            {
+                id: 'tx-buy', accountId: 'account-1', instrumentId: 'instrument-1',
+                type: 'Purchase', date: '2026-01-06T00:00:00.000Z',
+                recordedAt: '2026-01-06T00:00:00.000Z', quantity: 2,
+                unitPrice: { amount: 100, currency: 'INR' },
+                cashAmount: { amount: -200, currency: 'INR' },
+                externalReference: 'REF-2',
+            },
+        ];
+        payload.investmentStatementEvidence = [{
+            id: 'statement-1', kind: 'transactions', accountId: 'account-1',
+            currency: 'INR', periodStart: '2026-01-01T00:00:00.000Z',
+            periodEnd: '2026-01-31T00:00:00.000Z',
+            statementAsOf: '2026-01-31T00:00:00.000Z',
+            recordedAt: '2026-02-01T00:00:00.000Z',
+            sourceName: 'Synthetic broker statement',
+            rows: [{
+                sourceRowId: 'row-buy', effectiveAt: '2026-01-06T00:00:00.000Z',
+                instrumentId: 'instrument-1', type: 'Purchase', quantity: 1,
+                unitPrice: { amount: 100, currency: 'INR' },
+                cashAmount: { amount: -100, currency: 'INR' },
+                externalReference: 'REF-2',
+            }],
+        }];
+        const saved = database.saveWorkspace(payload, null);
+        const run = await runStatementReconciliation(
+            database, { statementId: 'statement-1', checkedBy: 'operator' }, saved.updatedAt,
+        );
+        const attachment = discrepancyAttachment({
+            findingRef: { runId: run.run.runId, sourceRowId: 'row-buy', transactionId: 'tx-buy' },
+            discrepancy: { expectedPaise: -10000, actualPaise: -20000 },
+        });
+        const generated = await generateAmountDiscrepancyCorrectionProposal(
+            database, 'EV-1', { createdBy: 'operator', attachment }, run.updatedAt,
+        );
+        expect(generated.proposal.candidate).toMatchObject({
+            type: 'Sale', quantity: 1, unitPricePaise: 10000, cashAmountPaise: 10000,
+            correctionOfTransactionId: 'tx-buy',
+        });
+        const approved = await transitionCorrectionProposal(
+            database, generated.proposal.proposalId, 'approve',
+            { by: 'reviewer' }, generated.updatedAt,
+        );
+        const applied = await applyCorrectionProposal(
+            database, generated.proposal.proposalId,
+            { appliedBy: 'reviewer' }, approved.updatedAt,
+        );
+        const transactions = database.getWorkspace().payload.investmentTransactions;
+        expect(transactions).toHaveLength(3);
+        expect(transactions.find((item) => item.id === 'tx-earlier'))
+            .toMatchObject({ quantity: 5, cashAmount: { amount: -500, currency: 'INR' } });
+        // Folding: the correction shrinks the basis lot to quantity 1
+        // instead of booking a disposal against the earlier lot.
+        const models = await import('../../packages/models/dist/index.js');
+        const analytics = await import('../../packages/analytics/dist/index.js');
+        const { Identifier } = await import('../../packages/core/dist/index.js');
+        const ledgerTransactions = transactions.map((item) => new models.InvestmentTransaction({
+            id: Identifier.create(item.id),
+            accountId: item.accountId,
+            instrumentId: item.instrumentId,
+            type: item.type,
+            cashAmount: new models.Money(item.cashAmount.amount, item.cashAmount.currency),
+            date: new Date(item.date),
+            recordedAt: new Date(item.recordedAt),
+            quantity: item.quantity,
+            unitPrice: new models.Money(item.unitPrice.amount, item.unitPrice.currency),
+            externalReference: item.externalReference,
+            ...(item.provenance === undefined ? {} : { provenance: item.provenance }),
+            ...(item.correctionOfTransactionId === undefined
+                ? {} : { correctionOfTransactionId: item.correctionOfTransactionId }),
+        }));
+        const folded = analytics.resolveTradeCorrections(
+            ledgerTransactions, new Date('2026-12-31T00:00:00.000Z'),
+            new Date('2027-01-01T00:00:00.000Z'),
+        );
+        expect(folded.byBasisId.get('tx-buy')?.correctedQuantity).toBe(1);
+        expect(folded.correctionTransactionIds.has(applied.appliedTransactionId)).toBe(true);
+        expect(folded.byBasisId.has('tx-earlier')).toBe(false);
     });
 });

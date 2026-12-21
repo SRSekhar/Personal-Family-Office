@@ -227,6 +227,10 @@ describe('analyzeConsolidatedPerformance', () => {
             ],
         });
         expect(result.timeWeightedReturn.value).toBeCloseTo(1.1 * 0.9 - 1, 10);
+        expect(result.timeWeightedSubPeriods).toHaveLength(2);
+        expect(result.timeWeightedSubPeriods[0]?.periodReturn).toBeCloseTo(0.1, 10);
+        expect(result.timeWeightedSubPeriods[0]?.netExternalFlowPaise).toBe(50_000);
+        expect(result.externalCashFlows.some((flow) => flow.kind === 'terminal-valuation')).toBe(true);
     });
 
     it('reports SIP-style contribution cadence descriptively', () => {
@@ -560,5 +564,88 @@ describe('analyzeConsolidatedPerformance', () => {
         });
         expect(result.timeWeightedReturn.value).toBeNull();
         expect(result.timeWeightedReturn.unavailableReason).toContain('below -100%');
+    });
+});
+
+describe('rights cash + TWR look-ahead (QA calc audit)', () => {
+    it('counts rights subscription as contribution and renunciation as receipt (transaction basis)', () => {
+        const f = fixture();
+        // Buy 10 @100. Rights 1-for-1 record 2024-02-01, allotment
+        // 2024-03-01: exercise 6 @50 (pay 300), renounce 4 for 40.
+        // Holdings 16 @100 = 1600 terminal. Contributions 1000+300,
+        // receipts 40, absolute (40+1600-1300)/1300.
+        const result = analyzeConsolidatedPerformance({
+            accounts: [f.account],
+            instruments: [f.instrument],
+            transactions: [f.txn(InvestmentTransactionType.Purchase, '2024-01-01T00:00:00Z', -1000, 10, 100)],
+            valuations: [f.valuation(100, '2025-01-01T00:00:00Z')],
+            asOfDate: new Date('2025-01-01T00:00:00Z'),
+            corporateActions: [{
+                instrumentId: f.instrumentId,
+                kind: 'rights',
+                ratio: 1,
+                accountId: f.accountId,
+                exercisedQuantity: 6,
+                subscriptionPriceMinorUnits: 5000,
+                renouncedQuantity: 4,
+                renouncedProceedsMinorUnits: 4000,
+                recordDate: new Date('2024-02-01T00:00:00Z'),
+                date: new Date('2024-03-01T00:00:00Z'),
+                recordedAt: new Date('2024-03-01T00:00:00Z'),
+                eventId: 'rights-qa-1',
+            }],
+        });
+        expect(result.investedPaise).toBe(130_000);
+        expect(result.withdrawnPaise).toBe(4_000);
+        expect(result.currentValuePaise).toBe(160_000);
+        expect(result.absoluteReturn.value).toBeCloseTo((4_000 + 160_000 - 130_000) / 130_000, 10);
+    });
+
+    it('deducts rights subscription from funded cash and credits renunciation proceeds', () => {
+        const f = fixture();
+        const result = analyzeConsolidatedPerformance({
+            accounts: [f.account],
+            instruments: [f.instrument],
+            transactions: [
+                f.txn(InvestmentTransactionType.Deposit, '2024-01-01T00:00:00Z', 2000, undefined, undefined, ''),
+                f.txn(InvestmentTransactionType.Purchase, '2024-01-02T00:00:00Z', -1000, 10, 100),
+            ],
+            valuations: [f.valuation(100, '2025-01-01T00:00:00Z')],
+            asOfDate: new Date('2025-01-01T00:00:00Z'),
+            corporateActions: [{
+                instrumentId: f.instrumentId,
+                kind: 'rights',
+                ratio: 1,
+                accountId: f.accountId,
+                exercisedQuantity: 6,
+                subscriptionPriceMinorUnits: 5000,
+                renouncedQuantity: 4,
+                renouncedProceedsMinorUnits: 4000,
+                recordDate: new Date('2024-02-01T00:00:00Z'),
+                date: new Date('2024-03-01T00:00:00Z'),
+                recordedAt: new Date('2024-03-01T00:00:00Z'),
+                eventId: 'rights-qa-2',
+            }],
+        });
+        // Cash: 2000 - 1000 - 300 + 40 = 740.
+        expect(result.cashBalancePaise).toBe(74_000);
+        expect(result.investedPaise).toBe(200_000);
+    });
+
+    it('refuses time-weighted return from a snapshot after the as-of date', () => {
+        const f = fixture();
+        const result = analyzeConsolidatedPerformance({
+            accounts: [f.account],
+            instruments: [f.instrument],
+            transactions: [f.txn(InvestmentTransactionType.Purchase, '2024-01-01T00:00:00Z', -1000, 10, 100)],
+            valuations: [f.valuation(100, '2025-01-01T00:00:00Z')],
+            asOfDate: new Date('2025-01-01T00:00:00Z'),
+            historicalSnapshots: [
+                { date: new Date('2024-01-01T00:00:00Z'), valuePaise: 100_000, netExternalFlowPaise: 100_000 },
+                { date: new Date('2026-01-01T00:00:00Z'), valuePaise: 200_000, netExternalFlowPaise: 0 },
+            ],
+        });
+        expect(result.timeWeightedReturn.value).toBeNull();
+        expect(result.timeWeightedReturn.unavailableReason).toContain('after the as-of date');
     });
 });

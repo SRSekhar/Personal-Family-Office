@@ -108,6 +108,7 @@ export function buildTaxLotReport({ accounts, instruments, transactions, valuati
     });
 }
 
+const GROUP_FORMATTER = new Intl.NumberFormat('en-IN');
 /** Exact minor units for a currency, Indian grouping, sign preserved. */
 export function formatMinorUnits(minorUnits, currency) {
     if (minorUnits === null || minorUnits === undefined) return 'Unavailable';
@@ -118,7 +119,7 @@ export function formatMinorUnits(minorUnits, currency) {
     const absolute = Math.abs(minorUnits);
     const major = Math.floor(absolute / 100);
     const remainder = String(absolute % 100).padStart(2, '0');
-    return sign + currency + ' ' + new Intl.NumberFormat('en-IN').format(major) + '.' + remainder;
+    return sign + currency + ' ' + GROUP_FORMATTER.format(major) + '.' + remainder;
 }
 
 /** Exact rupees from integer paise, Indian grouping, sign preserved. */
@@ -128,7 +129,7 @@ export function formatPaise(paise) {
     const absolute = Math.abs(paise);
     const rupees = Math.floor(absolute / 100);
     const remainder = String(absolute % 100).padStart(2, '0');
-    return sign + '₹' + new Intl.NumberFormat('en-IN').format(rupees) + '.' + remainder;
+    return sign + '₹' + GROUP_FORMATTER.format(rupees) + '.' + remainder;
 }
 
 /**

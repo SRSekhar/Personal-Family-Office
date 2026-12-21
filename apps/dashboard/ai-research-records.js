@@ -51,7 +51,10 @@ function requireTextList(value, label) {
     return [...value];
 }
 function extractNumbers(text) {
-    const matches = text.replace(/\[fact:[^\]]+\]/g, ' ').match(/-?\d[\d,]*(?:\.\d+)?/g) ?? [];
+    const normalized = text.normalize('NFKC').replace(/[\u0966-\u096F\u09E6-\u09EF\u0A66-\u0A6F\u0AE6-\u0AEF\u0B66-\u0B6F\u0BE6-\u0BEF\u0C66-\u0C6F\u0CE6-\u0CEF\u0D66-\u0D6F\u0660-\u0669\u06F0-\u06F9]/g,
+        (ch) => String(ch.codePointAt(0) % 10));
+    const matches = normalized.replace(/\[fact:[^\]]+\]/g, ' ')
+        .match(/-?\d[\d,]*(?:\.\d+)?(?:[eE][+-]?\d+)?/g) ?? [];
     return matches.map((m) => Number(m.replace(/,/g, ''))).filter(Number.isFinite);
 }
 
@@ -81,8 +84,11 @@ function validateCommentaryNumbers(commentary, factsById, assumptionNumbers, asO
     }
     const guarantee = /\b(guarantee[ds]?|guaranteeing|risk[- ]free|assured returns?)\b/i.exec(commentary);
     if (guarantee) {
-        const preceding = commentary.slice(0, guarantee.index).trim().split(/\s+/).slice(-3);
-        if (!preceding.some((word) => /^(not|no|never|without|isn't|aren't)$/i.test(word))) {
+        const preceding = commentary.slice(0, guarantee.index).trim().split(/\s+/).slice(-2);
+        const immediate = preceding[preceding.length - 1] ?? '';
+        const negated = /^(not|no|never|without|isn't|aren't)$/i.test(immediate)
+            || (/^(a|an|the)$/i.test(immediate) && /^(not|no|never)$/i.test(preceding[0] ?? ''));
+        if (!negated) {
             throw new RangeError(
                 'Commentary describes an outcome as guaranteed; no supplied fact supports a guarantee, refusing possibly fabricated commentary.'
             );

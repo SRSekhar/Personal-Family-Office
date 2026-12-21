@@ -140,3 +140,13 @@ describe('return-series risk-adjusted metrics', () => {
         expect(() => calculateTurnoverRatio({ grossTradedMinorUnits: -100, averagePortfolioValueMinorUnits: 1000 })).toThrow(/non-negative/i);
     });
 });
+
+describe('overflow honesty (QA calc audit)', () => {
+    it('fails closed when return magnitudes overflow the variance, never a silent zero ratio', () => {
+        expect(() => analyzeReturnSeriesRiskMath({
+            dailyReturns: [-1e308, 1e308, 0],
+            tradingDaysPerYear: 252,
+            minimumAcceptableReturnAnnual: 0,
+        })).toThrow(/outside the supported numeric range/);
+    });
+});

@@ -159,6 +159,10 @@ export function analyzeReturnSeriesRiskMath(input: ReturnSeriesRiskMathInput): R
     } else {
         dailyDeviation = sampleStandardDeviation(dailyReturns);
         volatility = dailyDeviation * annualisation;
+        if (!Number.isFinite(volatility)) {
+            volatility = null;
+            volatilityUnavailableReason = 'Volatility is unavailable: the annualised value is outside the supported numeric range.';
+        }
     }
 
     let sharpeRatio: number | null = null;
@@ -172,6 +176,10 @@ export function analyzeReturnSeriesRiskMath(input: ReturnSeriesRiskMathInput): R
     } else {
         const dailyRiskFree = annualRateToDailyRate(input.riskFreeRateAnnual, tradingDaysPerYear);
         sharpeRatio = ((mean(dailyReturns) - dailyRiskFree) / dailyDeviation) * annualisation;
+        if (!Number.isFinite(sharpeRatio)) {
+            sharpeRatio = null;
+            sharpeRatioUnavailableReason = 'Sharpe ratio is unavailable: the value is outside the supported numeric range.';
+        }
     }
 
     let sortinoRatio: number | null = null;
@@ -187,8 +195,16 @@ export function analyzeReturnSeriesRiskMath(input: ReturnSeriesRiskMathInput): R
         );
         if (downsideDeviation === 0) {
             sortinoRatioUnavailableReason = 'Sortino ratio is unavailable: there is no downside deviation below the minimum acceptable return.';
+        } else if (!Number.isFinite(downsideDeviation)) {
+            // Squared shortfalls overflowed: dividing by Infinity
+            // would silently report a Sortino ratio of zero.
+            sortinoRatioUnavailableReason = 'Sortino ratio is unavailable: the downside deviation is outside the supported numeric range.';
         } else {
             sortinoRatio = ((mean(dailyReturns) - dailyTarget) / downsideDeviation) * annualisation;
+            if (!Number.isFinite(sortinoRatio)) {
+                sortinoRatio = null;
+                sortinoRatioUnavailableReason = 'Sortino ratio is unavailable: the value is outside the supported numeric range.';
+            }
         }
     }
 
@@ -211,6 +227,10 @@ export function analyzeReturnSeriesRiskMath(input: ReturnSeriesRiskMathInput): R
         });
         activeDeviation = sampleStandardDeviation(activeReturns);
         trackingError = activeDeviation * annualisation;
+        if (!Number.isFinite(trackingError)) {
+            trackingError = null;
+            trackingErrorUnavailableReason = 'Tracking error is unavailable: the annualised value is outside the supported numeric range.';
+        }
     }
 
     let informationRatio: number | null = null;
@@ -221,6 +241,10 @@ export function analyzeReturnSeriesRiskMath(input: ReturnSeriesRiskMathInput): R
         informationRatioUnavailableReason = 'Information ratio is unavailable: tracking error is zero, so the active return cannot be scaled by it.';
     } else {
         informationRatio = (mean(activeReturns) / activeDeviation) * annualisation;
+        if (!Number.isFinite(informationRatio)) {
+            informationRatio = null;
+            informationRatioUnavailableReason = 'Information ratio is unavailable: the value is outside the supported numeric range.';
+        }
     }
 
     return {

@@ -108,6 +108,9 @@ export function validateOllamaEndpoint(endpoint) {
     try { url = new URL(endpoint); } catch { fail('Ollama endpoint must be a valid URL.'); }
     if (!['http:', 'https:'].includes(url.protocol)) fail('Ollama endpoint must use http or https.');
     if (url.username || url.password) fail('Ollama endpoint must not contain credentials.');
+    if ((url.pathname !== '/' && url.pathname !== '') || url.search || url.hash) {
+        fail('Ollama endpoint must be an origin only (no path, query or fragment).');
+    }
     if (!LOOPBACK_HOSTS.has(url.hostname)) {
         fail(`Ollama endpoint host "${url.hostname}" is not loopback; private financial data must not leave the host.`);
     }
@@ -116,7 +119,7 @@ export function validateOllamaEndpoint(endpoint) {
 
 export async function ollamaCommentary({ endpoint, modelId, input, fetchImpl }) {
     const base = validateOllamaEndpoint(endpoint);
-    if (typeof modelId !== 'string' || modelId.trim() === '') fail('Ollama model id is required.');
+    if (typeof modelId !== 'string' || modelId.trim() === '' || modelId.length > 128 || /[^A-Za-z0-9._:/-]/.test(modelId.trim())) fail('Ollama model id is invalid.');
     const doFetch = fetchImpl ?? globalThis.fetch;
     if (typeof doFetch !== 'function') fail('No fetch implementation is available for the local Ollama server.');
     const { systemPrompt, prompt } = buildExplanationPrompt(input);
@@ -127,12 +130,17 @@ export async function ollamaCommentary({ endpoint, modelId, input, fetchImpl }) 
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ model: modelId.trim(), system: systemPrompt, prompt, stream: false }),
             redirect: 'error',
+            signal: AbortSignal.timeout(120_000),
         });
     } catch {
         fail(`Ollama server at ${base} could not be reached. Is the local Ollama server running?`);
     }
     if (!response.ok) fail(`Ollama server at ${base} answered ${response.status}; no explanation is presented.`);
-    const body = await response.json();
+    const rawBody = typeof response.text === 'function'
+        ? await response.text()
+        : JSON.stringify(await response.json());
+    if (rawBody.length > 2_000_000) fail('Ollama response exceeds the size cap; no explanation is presented.');
+    let body; try { body = JSON.parse(rawBody); } catch { fail('Ollama returned invalid JSON; no explanation is presented.'); }
     if (typeof body?.response !== 'string' || body.response.trim() === '') {
         fail('Ollama server returned no commentary; no explanation is presented.');
     }

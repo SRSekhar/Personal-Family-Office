@@ -254,7 +254,10 @@ export function readConsolidatedFamilyWealthRecords(storage) {
  * - inter-family balances count per member, excluded from the family
  *   total, so member net worths sum to the family total exactly.
  */
-export function consolidateFamilyNetWorth({ memberIds, manualHoldings = [], records }) {
+export function consolidateFamilyNetWorth({ memberIds, manualHoldings = [], liabilities = [], records }) {
+    if (!Array.isArray(manualHoldings) || !Array.isArray(liabilities)) {
+        throw new RangeError('Manual holdings and liabilities must be arrays.');
+    }
     if (!Array.isArray(memberIds) || memberIds.length === 0) {
         throw new RangeError('At least one family member id is required.');
     }
@@ -272,6 +275,8 @@ export function consolidateFamilyNetWorth({ memberIds, manualHoldings = [], reco
             beneficialAssetsVerified: 0, beneficialAssetsEstimated: 0,
             unspecifiedAssetsVerified: 0, unspecifiedAssetsEstimated: 0,
             sharedLiabilitiesVerified: 0, sharedLiabilitiesEstimated: 0, payable: 0,
+            cashVerified: 0, cashEstimated: 0,
+            registryLiabilitiesVerified: 0, registryLiabilitiesEstimated: 0,
         });
     }
     const requireMember = (memberId, label) => {
@@ -280,6 +285,7 @@ export function consolidateFamilyNetWorth({ memberIds, manualHoldings = [], reco
         return acc;
     };
     const parsed = parseConsolidatedFamilyWealthRecords(records);
+    const drillDown = [];
     const manualIds = new Set();
     for (const holding of manualHoldings) {
         const manualId = typeof holding.id === 'string' ? holding.id.trim() : '';
@@ -300,10 +306,50 @@ export function consolidateFamilyNetWorth({ memberIds, manualHoldings = [], reco
         manualIds.add(manualId);
         if (holding.valuationBasis === 'verified') acc.manualVerified += holding.valueMinorUnits;
         else acc.manualEstimated += holding.valueMinorUnits;
+        if (holding.ownershipBasis !== undefined
+            && !['actual', 'beneficial'].includes(holding.ownershipBasis)) {
+            throw new RangeError(
+                `Manual holding '${manualId}' ownershipBasis is unsupported; it is never silently reclassified.`);
+        }
         const bucket = holding.ownershipBasis === 'actual' ? 'actual'
             : holding.ownershipBasis === 'beneficial' ? 'beneficial' : 'unspecified';
+        const isCash = typeof holding.assetClass === 'string'
+            && holding.assetClass.trim().toLowerCase() === 'cash';
+        if (isCash) {
+            if (holding.valuationBasis === 'verified') acc.cashVerified += holding.valueMinorUnits;
+            else acc.cashEstimated += holding.valueMinorUnits;
+        }
+        drillDown.push({
+            kind: isCash ? 'cash' : 'manual-asset', id: manualId,
+            description: holding.description ?? manualId,
+            assetClass: holding.assetClass ?? null,
+            totalMinorUnits: holding.valueMinorUnits,
+            familyShareMinorUnits: holding.valueMinorUnits, residualMinorUnits: 0,
+            valuationBasis: holding.valuationBasis, ownershipBasis: holding.ownershipBasis ?? null,
+            memberAllocations: [{ memberId: holding.memberId, amountMinorUnits: holding.valueMinorUnits }],
+            countedInFamilyNetWorth: true,
+        });
         if (holding.valuationBasis === 'verified') acc[`${bucket}AssetsVerified`] += holding.valueMinorUnits;
         else acc[`${bucket}AssetsEstimated`] += holding.valueMinorUnits;
+    }
+    for (const [index, liability] of liabilities.entries()) {
+        if (!isRecord(liability)) throw new RangeError(`Liabilities[${index}] must be an object.`);
+        const memberId = requireText(liability.memberId, `Liabilities[${index}] memberId`);
+        const amount = requireMinorUnits(liability.amountMinorUnits, `Liabilities[${index}] amountMinorUnits`, true);
+        if (!['verified', 'manual-estimate'].includes(liability.basis)) {
+            throw new RangeError(`Liabilities[${index}] basis must be 'verified' or 'manual-estimate'; basis is never defaulted.`);
+        }
+        const acc = requireMember(memberId, `Liability '${liability.description ?? index}'`);
+        if (liability.basis === 'verified') acc.registryLiabilitiesVerified += amount;
+        else acc.registryLiabilitiesEstimated += amount;
+        drillDown.push({
+            kind: 'liability', id: liability.id ?? `registry-liability-${index}`,
+            description: liability.description ?? 'Liability',
+            totalMinorUnits: amount, familyShareMinorUnits: amount, residualMinorUnits: 0,
+            valuationBasis: liability.basis, ownershipBasis: null,
+            memberAllocations: [{ memberId, amountMinorUnits: amount }],
+            countedInFamilyNetWorth: true,
+        });
     }
     const excludedSharedAssets = [];
     let residualAssets = 0;
@@ -316,11 +362,25 @@ export function consolidateFamilyNetWorth({ memberIds, manualHoldings = [], reco
                 id: asset.id, description: asset.description,
                 reason: 'Also recorded as a family manual holding with the same id; counted once there, excluded here to avoid double counting.',
             });
+            drillDown.push({
+                kind: 'shared-asset', id: asset.id, description: asset.description,
+                assetClass: asset.assetClass, totalMinorUnits: asset.valueMinorUnits,
+                familyShareMinorUnits: 0, residualMinorUnits: 0,
+                valuationBasis: asset.valuationBasis, ownershipBasis: asset.ownershipBasis,
+                illiquid: asset.illiquid,
+                ...(asset.uncertainty ? { uncertainty: asset.uncertainty } : {}),
+                memberAllocations: [], countedInFamilyNetWorth: false,
+                exclusionReason: 'Duplicate of a manual holding with the same id; counted once there.',
+            });
             continue;
         }
         const residualBasisPoints = 10000 - asset.shares.reduce((sum, s) => sum + s.basisPoints, 0);
         if (asset.residualOwnerLabel) residualLabels.add(asset.residualOwnerLabel);
+        const assetAllocations = [];
+        let assetResidual = 0;
         for (const [ownerId, amount] of allocateByOwnershipShares(asset.valueMinorUnits, asset.shares, residualBasisPoints)) {
+            if (ownerId === RESIDUAL_OWNER_ID) assetResidual = amount;
+            else assetAllocations.push({ memberId: ownerId, amountMinorUnits: amount });
             if (ownerId === RESIDUAL_OWNER_ID) residualAssets += amount;
             else {
                 const acc = requireMember(ownerId, `Shared asset '${asset.id}'`);
@@ -338,11 +398,26 @@ export function consolidateFamilyNetWorth({ memberIds, manualHoldings = [], reco
             illiquid.recordedMinorUnits += familyShare(asset.valueMinorUnits);
             illiquid.highMinorUnits += familyShare(asset.uncertainty.highMinorUnits);
         }
+        drillDown.push({
+            kind: 'shared-asset', id: asset.id, description: asset.description,
+            assetClass: asset.assetClass, totalMinorUnits: asset.valueMinorUnits,
+            familyShareMinorUnits: assetAllocations.reduce((sum, a) => sum + a.amountMinorUnits, 0),
+            residualMinorUnits: assetResidual,
+            ...(asset.residualOwnerLabel ? { residualOwnerLabel: asset.residualOwnerLabel } : {}),
+            valuationBasis: asset.valuationBasis, ownershipBasis: asset.ownershipBasis,
+            illiquid: asset.illiquid,
+            ...(asset.uncertainty ? { uncertainty: asset.uncertainty } : {}),
+            memberAllocations: assetAllocations, countedInFamilyNetWorth: true,
+        });
     }
     for (const liability of parsed.sharedLiabilities) {
         const residualBasisPoints = 10000 - liability.shares.reduce((sum, s) => sum + s.basisPoints, 0);
         if (liability.residualOwnerLabel) residualLabels.add(liability.residualOwnerLabel);
+        const liabilityAllocations = [];
+        let liabilityResidual = 0;
         for (const [ownerId, amount] of allocateByOwnershipShares(liability.amountMinorUnits, liability.shares, residualBasisPoints)) {
+            if (ownerId === RESIDUAL_OWNER_ID) liabilityResidual = amount;
+            else liabilityAllocations.push({ memberId: ownerId, amountMinorUnits: amount });
             if (ownerId === RESIDUAL_OWNER_ID) residualLiabilities += amount;
             else {
                 const acc = requireMember(ownerId, `Shared liability '${liability.id}'`);
@@ -350,16 +425,36 @@ export function consolidateFamilyNetWorth({ memberIds, manualHoldings = [], reco
                 else acc.sharedLiabilitiesEstimated += amount;
             }
         }
+        drillDown.push({
+            kind: 'shared-liability', id: liability.id, description: liability.description,
+            totalMinorUnits: liability.amountMinorUnits,
+            familyShareMinorUnits: liabilityAllocations.reduce((sum, a) => sum + a.amountMinorUnits, 0),
+            residualMinorUnits: liabilityResidual,
+            ...(liability.residualOwnerLabel ? { residualOwnerLabel: liability.residualOwnerLabel } : {}),
+            valuationBasis: liability.valuationBasis, ownershipBasis: null,
+            memberAllocations: liabilityAllocations, countedInFamilyNetWorth: true,
+        });
     }
     let interFamilyExcluded = 0;
     for (const balance of parsed.interFamilyBalances) {
         requireMember(balance.lenderMemberId, `Inter-family balance '${balance.id}'`).receivable += balance.amountMinorUnits;
         requireMember(balance.borrowerMemberId, `Inter-family balance '${balance.id}'`).payable += balance.amountMinorUnits;
         interFamilyExcluded += balance.amountMinorUnits;
+        drillDown.push({
+            kind: 'inter-family', id: balance.id, description: balance.description,
+            totalMinorUnits: balance.amountMinorUnits, familyShareMinorUnits: 0, residualMinorUnits: 0,
+            valuationBasis: null, ownershipBasis: null,
+            memberAllocations: [
+                { memberId: balance.lenderMemberId, amountMinorUnits: balance.amountMinorUnits },
+                { memberId: balance.borrowerMemberId, amountMinorUnits: -balance.amountMinorUnits },
+            ],
+            countedInFamilyNetWorth: false,
+            exclusionReason: 'Inter-family balance: counted for each member, excluded from consolidated family net worth where it nets to zero.',
+        });
     }
     const memberResults = [...members.values()].map((acc) => {
         const netWorthVerified = acc.manualVerified + acc.sharedAssetsVerified + acc.receivable
-            - acc.sharedLiabilitiesVerified - acc.payable;
+            - acc.sharedLiabilitiesVerified - acc.registryLiabilitiesVerified - acc.payable;
         return {
             ...acc,
             ownershipSplit: {
@@ -369,12 +464,63 @@ export function consolidateFamilyNetWorth({ memberIds, manualHoldings = [], reco
             },
             netWorthVerifiedMinorUnits: netWorthVerified,
             netWorthIncludingEstimatesMinorUnits: netWorthVerified
-                + acc.manualEstimated + acc.sharedAssetsEstimated - acc.sharedLiabilitiesEstimated,
+                + acc.manualEstimated + acc.sharedAssetsEstimated
+                - acc.sharedLiabilitiesEstimated - acc.registryLiabilitiesEstimated,
         };
     });
     const sum = (pick) => memberResults.reduce((total, m) => total + pick(m), 0);
+    const identity = (assets, liabilitiesTotal, netWorth) => ({
+        assetsMinorUnits: assets, liabilitiesMinorUnits: liabilitiesTotal,
+        netWorthMinorUnits: netWorth,
+        differenceMinorUnits: assets - liabilitiesTotal - netWorth,
+        identityHolds: assets - liabilitiesTotal === netWorth,
+    });
+    const familyAssetsVerified = sum((m) => m.manualVerified + m.sharedAssetsVerified);
+    const familyAssetsIncluding = familyAssetsVerified
+        + sum((m) => m.manualEstimated + m.sharedAssetsEstimated);
+    const familyLiabilitiesVerified = sum((m) => m.sharedLiabilitiesVerified + m.registryLiabilitiesVerified);
+    const familyLiabilitiesIncluding = familyLiabilitiesVerified
+        + sum((m) => m.sharedLiabilitiesEstimated + m.registryLiabilitiesEstimated);
+    const familyNetWorthVerified = familyAssetsVerified - familyLiabilitiesVerified;
+    const familyNetWorthIncluding = familyAssetsIncluding - familyLiabilitiesIncluding;
+    const exceptions = [
+        ...excludedSharedAssets.map((item) => `Excluded to avoid double counting: ${item.description} — ${item.reason}`),
+        ...(interFamilyExcluded > 0
+            ? ['Inter-family balances count per member and are excluded from consolidated family net worth, where they net to zero.'] : []),
+        ...(residualAssets > 0 || residualLiabilities > 0
+            ? ['Named residual (external co-owner) shares are disclosed and never counted as family wealth.'] : []),
+        'Verified net worth excludes manual estimates; including-estimates adds them and is labelled as such.',
+        ...(illiquid ? ['Illiquid shared assets carry a disclosed uncertainty band; the recorded value is not adjusted by the band.'] : []),
+        'Scope: manual holdings (including manual cash), shared ownership and registry liabilities supplied to this view. Ledger holdings and account cash are reconciled in family wealth / portfolio snapshot, not added here, to avoid double counting.',
+    ];
+    const reconciliation = {
+        verified: identity(familyAssetsVerified, familyLiabilitiesVerified, familyNetWorthVerified),
+        includingEstimates: identity(familyAssetsIncluding, familyLiabilitiesIncluding, familyNetWorthIncluding),
+        memberSumVerifiedMinorUnits: sum((m) => m.netWorthVerifiedMinorUnits),
+        memberSumIncludingEstimatesMinorUnits: sum((m) => m.netWorthIncludingEstimatesMinorUnits),
+        memberSumEqualsFamily: sum((m) => m.netWorthVerifiedMinorUnits) === familyNetWorthVerified
+            && sum((m) => m.netWorthIncludingEstimatesMinorUnits) === familyNetWorthIncluding,
+        components: {
+            manualAssetsVerifiedMinorUnits: sum((m) => m.manualVerified),
+            manualAssetsEstimatedMinorUnits: sum((m) => m.manualEstimated),
+            cashVerifiedMinorUnits: sum((m) => m.cashVerified),
+            cashEstimatedMinorUnits: sum((m) => m.cashEstimated),
+            sharedAssetsVerifiedMinorUnits: sum((m) => m.sharedAssetsVerified),
+            sharedAssetsEstimatedMinorUnits: sum((m) => m.sharedAssetsEstimated),
+            sharedLiabilitiesVerifiedMinorUnits: sum((m) => m.sharedLiabilitiesVerified),
+            sharedLiabilitiesEstimatedMinorUnits: sum((m) => m.sharedLiabilitiesEstimated),
+            registryLiabilitiesVerifiedMinorUnits: sum((m) => m.registryLiabilitiesVerified),
+            registryLiabilitiesEstimatedMinorUnits: sum((m) => m.registryLiabilitiesEstimated),
+            interFamilyExcludedMinorUnits: interFamilyExcluded,
+            residualAssetsMinorUnits: residualAssets,
+            residualLiabilitiesMinorUnits: residualLiabilities,
+        },
+        exceptions,
+    };
     return {
         members: memberResults,
+        drillDown,
+        reconciliation,
         family: {
             manualVerifiedMinorUnits: sum((m) => m.manualVerified),
             manualEstimatedMinorUnits: sum((m) => m.manualEstimated),
@@ -383,10 +529,12 @@ export function consolidateFamilyNetWorth({ memberIds, manualHoldings = [], reco
             sharedLiabilitiesVerifiedMinorUnits: sum((m) => m.sharedLiabilitiesVerified),
             sharedLiabilitiesEstimatedMinorUnits: sum((m) => m.sharedLiabilitiesEstimated),
             // Receivables/payables cancel across members: excluded here.
-            netWorthVerifiedMinorUnits: sum((m) => m.manualVerified + m.sharedAssetsVerified - m.sharedLiabilitiesVerified),
-            netWorthIncludingEstimatesMinorUnits: sum((m) => m.manualVerified + m.manualEstimated
-                + m.sharedAssetsVerified + m.sharedAssetsEstimated
-                - m.sharedLiabilitiesVerified - m.sharedLiabilitiesEstimated),
+            cashVerifiedMinorUnits: sum((m) => m.cashVerified),
+            cashEstimatedMinorUnits: sum((m) => m.cashEstimated),
+            registryLiabilitiesVerifiedMinorUnits: sum((m) => m.registryLiabilitiesVerified),
+            registryLiabilitiesEstimatedMinorUnits: sum((m) => m.registryLiabilitiesEstimated),
+            netWorthVerifiedMinorUnits: familyNetWorthVerified,
+            netWorthIncludingEstimatesMinorUnits: familyNetWorthIncluding,
             interFamilyExcludedMinorUnits: interFamilyExcluded,
             residualAssetsMinorUnits: residualAssets,
             residualLiabilitiesMinorUnits: residualLiabilities,

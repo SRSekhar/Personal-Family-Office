@@ -159,6 +159,7 @@ export type {
 
 export {
     createMonthlyFamilyOfficeReport,
+    MONTHLY_REPORT_DEFAULT_DRILL_DOWNS,
     MONTHLY_REPORT_DEFAULT_RISK_POLICY,
     renderMonthlyFamilyOfficeReportCsv,
     renderMonthlyFamilyOfficeReportHtml,
@@ -167,9 +168,19 @@ export {
 export type {
     MonthlyFamilyOfficeReportData,
     MonthlyFamilyOfficeReportInput,
+    MonthlyReportCapitalGains,
+    MonthlyReportCapitalGainsRow,
+    MonthlyReportCashFlowCategory,
     MonthlyReportCashMovements,
+    MonthlyReportDataQualityException,
     MonthlyReportFireProgress,
+    MonthlyReportHouseholdCashFlow,
+    MonthlyReportLiabilitiesDetail,
+    MonthlyReportLiabilityRow,
     MonthlyReportOwnerDecision,
+    MonthlyReportPerformanceDetail,
+    MonthlyReportReturnFigure,
     MonthlyReportRiskAlert,
+    MonthlyReportRiskDetail,
     MonthlyReportRiskPolicy,
 } from './MonthlyFamilyOfficeReport.js';

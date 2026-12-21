@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { analyzePortfolioRisk, renderPortfolioRiskHtml, riskHoldingsFromPositions } from './portfolio-risk.js';
+import { analyzePortfolioRisk, monthlyExpensesMinorUnitsFromInput, renderPortfolioRiskHtml, riskHoldingsFromPositions } from './portfolio-risk.js';
 
 const instruments = [
     { id: 'a', name: 'Stock A', type: 'Equity', currency: 'INR' },
@@ -92,5 +92,18 @@ describe('portfolio risk dashboard mapping', () => {
         // Unknown instrument classification fails closed.
         expect(() => riskHoldingsFromPositions(positions, instruments, asOf,
             [{ ...classifications[0], instrumentId: 'nope' }])).toThrow(/unknown instrument/);
+    });
+});
+
+describe('portfolio-risk monthly expenses input (ruling 5B)', () => {
+    it('blank is not supplied and exact rupees convert to minor units', () => {
+        expect(monthlyExpensesMinorUnitsFromInput('')).toBeUndefined();
+        expect(monthlyExpensesMinorUnitsFromInput(undefined)).toBeUndefined();
+        expect(monthlyExpensesMinorUnitsFromInput('45000.75')).toBe(4500075);
+    });
+
+    it('refuses sub-paise expenses instead of rounding them', () => {
+        expect(() => monthlyExpensesMinorUnitsFromInput('45000.755'))
+            .toThrow(/Monthly expenses \(₹\) must be exact to paise; sub-paise amounts are refused/);
     });
 });

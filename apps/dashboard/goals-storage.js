@@ -1,4 +1,5 @@
 import { persistJson, readJsonArray } from './storage.js';
+import { isExactPaiseAmount } from './exact-paise.js';
 
 export const GOALS_STORAGE_KEY = 'pfo-os.dashboard.goals.v1';
 
@@ -13,8 +14,8 @@ export function isValidSavedGoal(goal) {
     return Boolean(goal
         && typeof goal.id === 'string' && goal.id.trim()
         && typeof goal.name === 'string' && goal.name.trim() && goal.name.length <= 80
-        && Number.isFinite(goal.targetAmount) && goal.targetAmount > 0
-        && Number.isFinite(goal.currentAmount) && goal.currentAmount >= 0
+        && Number.isFinite(goal.targetAmount) && goal.targetAmount > 0 && isExactPaiseAmount(goal.targetAmount)
+        && Number.isFinite(goal.currentAmount) && goal.currentAmount >= 0 && isExactPaiseAmount(goal.currentAmount)
         && Number.isFinite(goal.currentAmount / goal.targetAmount)
         && Number.isFinite(goal.targetAmount - Math.min(goal.currentAmount, goal.targetAmount))
         && isCalendarDate(goal.targetDate)

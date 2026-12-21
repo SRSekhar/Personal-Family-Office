@@ -87,3 +87,16 @@ describe('historical financial snapshots', () => {
         })).toThrow('numeric range');
     });
 });
+
+describe('historical snapshots sub-paise refusal (ruling 5B)', () => {
+    it('refuses a sub-paise snapshot record value', () => {
+        const bad = [{ date: '2024-12-31', currency: 'INR',
+            records: [{ ...records2024[0], value: 150000.123 }] }];
+        expect(() => validateHistoricalSnapshots(bad, 'INR'))
+            .toThrow(/invalid or duplicate financial records/);
+        expect(() => captureHistoricalSnapshot({
+            records: [{ ...records2024[0], value: 1.001 }],
+            date: '2025-12-31', currency: 'INR', existingSnapshots: snapshots,
+        })).toThrow(/invalid or duplicate financial records/);
+    });
+});

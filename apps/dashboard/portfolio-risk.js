@@ -1,4 +1,5 @@
 import { summarizePortfolioRisk } from './analytics-runtime/PortfolioRiskSummary.js';
+import { parseExactPaiseText } from './exact-paise.js';
 import { resolveInstrumentClassification, summarizeClassificationCoverage, toRiskHoldingClassification, validateInstrumentClassifications } from './instrument-classification.js';
 
 /**
@@ -85,7 +86,14 @@ export function renderPortfolioRiskHtml(summary, currency = 'INR') {
             + (summary.emergencyCoverMonths === null ? ' · emergency cover unavailable — ' + escape(summary.emergencyCoverUnavailableReason) : ' · covers ' + summary.emergencyCoverMonths.toFixed(1) + ' months of expenses') + warnFor('liquid cover') + '</p>');
     parts.push(summary.maximumDrawdown === null
         ? '<p class="form-note">Drawdown/volatility unavailable — ' + escape(summary.historyUnavailableReason ?? '') + '</p>'
-        : '<p class="form-note">Historical maximum drawdown ' + pct(summary.maximumDrawdown) + ' · annualized volatility ' + (summary.annualizedVolatility === null ? 'unavailable' : pct(summary.annualizedVolatility)) + ' (supplied history only, not a forecast)</p>');
+        : '<p class="form-note">Historical maximum drawdown ' + pct(summary.maximumDrawdown)
+            + (summary.maximumDrawdownPeakDate ? ' (peak ' + escape(summary.maximumDrawdownPeakDate) + ' → trough ' + escape(summary.maximumDrawdownTroughDate) + (summary.maximumDrawdownRecoveryDate ? ', recovered ' + escape(summary.maximumDrawdownRecoveryDate) : ', not yet recovered in supplied history') + ')' : '')
+            + ' · annualized volatility ' + (summary.annualizedVolatility === null ? 'unavailable' : pct(summary.annualizedVolatility)) + ' (supplied history only, not a forecast)</p>'
+            + (summary.historySeries?.length
+                ? '<h4>History behind drawdown/volatility (flow-adjusted)</h4><div class="table-wrap"><table><thead><tr><th>Date</th><th>Value</th><th>Net external flow</th><th>Period return</th><th>Drawdown</th></tr></thead><tbody>'
+                    + summary.historySeries.map((point) => '<tr><td>' + escape(point.date) + '</td><td class="align-right">' + money(point.valueMinorUnits, currency) + '</td><td class="align-right">' + money(point.netExternalFlowMinorUnits, currency) + '</td><td class="align-right">' + pct(point.periodReturn) + '</td><td class="align-right">' + pct(point.drawdown) + '</td></tr>').join('')
+                    + '</tbody></table></div>'
+                : ''));
     if (summary.classificationCoverage) {
         const parts2 = summary.classificationCoverage.dimensions
             .filter((d) => ['assetClass', 'sector', 'capBand'].includes(d.dimension))
@@ -150,4 +158,14 @@ export function analyzePortfolioRisk(positions, instruments, asOfDate, options =
             validateInstrumentClassifications(classifications, { instruments }),
             asOfDate.toISOString().slice(0, 10)),
     };
+}
+
+/**
+ * Monthly-expenses money input in rupees -> integer minor units.
+ * Blank means not supplied (undefined); sub-paise input is refused
+ * (ruling 5B), never Math.round-ed.
+ */
+export function monthlyExpensesMinorUnitsFromInput(rawValue) {
+    const text = String(rawValue ?? '').trim();
+    return text === '' ? undefined : parseExactPaiseText(text, 'Monthly expenses (₹)');
 }

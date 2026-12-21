@@ -144,6 +144,11 @@ export interface PortfolioRiskSummary {
     readonly maximumDrawdown: number | null;
     readonly annualizedVolatility: number | null;
     readonly historyUnavailableReason: string | null;
+    /** Flow-adjusted history drill-down behind drawdown/volatility; empty when unavailable. */
+    readonly historySeries: ReadonlyArray<{ date: string; valueMinorUnits: number; netExternalFlowMinorUnits: number; periodReturn: number; wealthIndex: number; drawdown: number }>;
+    readonly maximumDrawdownPeakDate: string | null;
+    readonly maximumDrawdownTroughDate: string | null;
+    readonly maximumDrawdownRecoveryDate: string | null;
     readonly warnings: readonly PortfolioRiskWarning[];
     readonly thresholds: Required<PortfolioRiskThresholds>;
     readonly notes: readonly string[];
@@ -258,6 +263,8 @@ export function summarizePortfolioRisk(input: PortfolioRiskInput): PortfolioRisk
     }
 
     let maximumDrawdown: number | null = null, annualizedVolatility: number | null = null, historyUnavailableReason: string | null = null;
+    let historySeries: PortfolioRiskSummary['historySeries'] = [];
+    let maximumDrawdownPeakDate: string | null = null, maximumDrawdownTroughDate: string | null = null, maximumDrawdownRecoveryDate: string | null = null;
     const history = input.valueHistory ?? [];
     if (history.length < 3) {
         historyUnavailableReason = `Drawdown/volatility need at least 3 dated portfolio values; ${String(history.length)} supplied.`;
@@ -302,6 +309,15 @@ export function summarizePortfolioRisk(input: PortfolioRiskInput): PortfolioRisk
             const risk = analyzeReturnSeries({ observations, periodsPerYear: input.historyPeriodsPerYear ?? 12 });
             maximumDrawdown = risk.maximumDrawdown;
             annualizedVolatility = risk.annualizedVolatility;
+            maximumDrawdownPeakDate = risk.maximumDrawdownPeakDate;
+            maximumDrawdownTroughDate = risk.maximumDrawdownTroughDate;
+            maximumDrawdownRecoveryDate = risk.maximumDrawdownRecoveryDate;
+            historySeries = risk.series.map((point, index) => {
+                const entry = history[index + 1] as { valueMinorUnits: number; netExternalFlowMinorUnits?: number };
+                return { date: point.date, valueMinorUnits: entry.valueMinorUnits,
+                    netExternalFlowMinorUnits: entry.netExternalFlowMinorUnits ?? 0,
+                    periodReturn: point.returnRate, wealthIndex: point.wealthIndex, drawdown: point.drawdown };
+            });
             if (annualizedVolatility === null) {historyUnavailableReason = 'Volatility needs at least 2 return observations.';}
         }
     }
@@ -320,7 +336,7 @@ export function summarizePortfolioRisk(input: PortfolioRiskInput): PortfolioRisk
         concentrationIndex, effectiveInstrumentCount,
         liquidMinorUnits: liquidityRecorded ? liquid : null,
         emergencyCoverMonths, emergencyCoverUnavailableReason,
-        maximumDrawdown, annualizedVolatility, historyUnavailableReason,
+        maximumDrawdown, annualizedVolatility, historyUnavailableReason, historySeries, maximumDrawdownPeakDate, maximumDrawdownTroughDate, maximumDrawdownRecoveryDate,
         warnings, thresholds,
         notes: [
             'Asset class, sector and cap band are caller-supplied only; unclassified value is shown, never inferred.',

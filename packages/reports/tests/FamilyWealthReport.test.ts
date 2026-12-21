@@ -169,6 +169,12 @@ describe('renderFamilyWealthReportHtml', () => {
         expect(html).toContain('Asset allocation (including estimates)');
         expect(html).toContain('Sector concentration');
         expect(html).toContain('Instrument concentration');
+        expect(html).toContain('Net-worth reconciliation');
+        expect(html).toContain(
+            'Assets (holdings + manual assets + cash) minus liabilities equals net worth',
+        );
+        expect(html).toContain('Holdings drill-down');
+        expect(html).toContain('identity holds');
         expect(html).toContain('Family XIRR is not computed');
         expect(html).not.toContain('<script');
     });

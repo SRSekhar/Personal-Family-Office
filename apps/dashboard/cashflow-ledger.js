@@ -1,3 +1,5 @@
+import { isExactPaiseAmount } from './exact-paise.js';
+
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const PERIOD_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
 
@@ -15,7 +17,7 @@ export function isValidCashFlowEntry(entry) {
         && typeof entry.category === 'string' && entry.category.trim() !== ''
         && typeof entry.description === 'string' && entry.description.trim() !== ''
         && isCalendarDate(entry.date)
-        && Number.isFinite(entry.amount) && entry.amount > 0
+        && Number.isFinite(entry.amount) && entry.amount > 0 && isExactPaiseAmount(entry.amount)
         && typeof entry.recurring === 'boolean');
 }
 
@@ -65,7 +67,8 @@ export function validateCashFlowBudgets(value) {
         if (!budget || typeof budget !== 'object'
             || typeof budget.month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(budget.month)
             || typeof budget.category !== 'string' || budget.category.trim().length < 1 || budget.category.trim().length > 60
-            || typeof budget.amount !== 'number' || !Number.isFinite(budget.amount) || budget.amount <= 0) {
+            || typeof budget.amount !== 'number' || !Number.isFinite(budget.amount) || budget.amount <= 0
+            || !isExactPaiseAmount(budget.amount)) {
             throw new Error('Saved budgets contain an invalid month, category, or positive amount.');
         }
         const category = budget.category.trim();

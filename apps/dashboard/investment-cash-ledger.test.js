@@ -281,3 +281,23 @@ describe('per-account cash movement trace (Mission 9, sequence 6/7)', () => {
         })).toThrow(/known investment cash account/);
     });
 });
+
+describe('investment cash sub-paise refusal (ruling 5B)', () => {
+    it('refuses sub-paise movement, transfer and statement amounts', () => {
+        const movement = fixture();
+        movement.investmentCashMovements[1].amount.amount = 500.123;
+        expect(() => validateInvestmentCashCollections(movement))
+            .toThrow(/Cash movement amount must be exact to paise; sub-paise amounts are refused/);
+        const statement = fixture();
+        statement.investmentCashStatements[0].closingBalance.amount = 1400.001;
+        expect(() => validateInvestmentCashCollections(statement))
+            .toThrow(/Statement closing balance must be exact to paise/);
+        const transfer = fixture();
+        transfer.investmentCashAccounts.push({ id: 'cash-2', investmentAccountId: 'broker-1', name: 'Second', currency: 'INR', createdAt: date });
+        transfer.investmentCashTransfers.push({ id: 'transfer-1', sourceCashAccountId: 'cash-1',
+            destinationCashAccountId: 'cash-2', amount: { amount: 10.123, currency: 'INR' },
+            effectiveAt: date, recordedAt: date });
+        expect(() => validateInvestmentCashCollections(transfer))
+            .toThrow(/Cash transfer amount must be exact to paise/);
+    });
+});

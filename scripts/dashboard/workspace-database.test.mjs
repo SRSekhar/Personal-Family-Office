@@ -1299,7 +1299,7 @@ describe('aiProviderSelection server round-trip (integrity audit)', () => {
         first.saveWorkspace(payload({ aiProviderSelection: selection }));
         first.close(); databases.splice(databases.indexOf(first), 1);
         const reopened = new WorkspaceDatabase(path); databases.push(reopened);
-        expect(reopened.getWorkspace().payload.aiProviderSelection).toEqual({ selectedProvider: 'claude', providers: { claude: { model: 'claude-sonnet', keyEnvVar: 'ANTHROPIC_API_KEY', ownerApprovedActivation: false } } });
+        expect(reopened.getWorkspace().payload.aiProviderSelection).toEqual({ selectedProvider: 'claude', providers: { claude: { model: 'claude-sonnet', keyEnvVar: 'ANTHROPIC_API_KEY' } } });
         expect(reopened.saveWorkspace(reopened.getWorkspace().payload, reopened.getWorkspace().updatedAt).aiSelectedProvider).toBe('claude');
     });
 });

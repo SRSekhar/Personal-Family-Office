@@ -207,6 +207,24 @@ function renderAnalysis(ledger, policies) {
             note.textContent = 'Classification coverage (stale = effective over ' + result.classificationCoverage.staleAfterDays + ' days ago): ' + coverage + '. Unclassified value is shown as its own bucket, never inferred or redistributed.';
             output.append(note);
         }
+        if (result.status === 'unavailable') {
+            for (const line of result.exceptions ?? []) {
+                const warning = document.createElement('p'); warning.className = 'investment-reconciliation-warning';
+                warning.textContent = line; output.append(warning);
+            }
+        }
+        if (result.status === 'available' && result.reconciliation) {
+            const rec = result.reconciliation;
+            const note = document.createElement('p'); note.className = 'form-note';
+            note.textContent = 'Reconciliation: category values ' + money(rec.rowsActualValue, result.currency)
+                + ' and holdings ' + money(rec.holdingsActualValue, result.currency)
+                + ' against total ' + money(rec.totalValue, result.currency)
+                + '; actual weights total ' + percent(rec.actualWeightPercentTotal)
+                + ', target weights total ' + percent(rec.targetWeightPercentTotal)
+                + ' — identity ' + (rec.identityHolds ? 'holds' : 'DOES NOT HOLD') + '. '
+                + rec.exceptions.join(' ');
+            output.append(note);
+        }
         for (const line of [...unappliedCorporateActionWarnings(positions), ...dividendDoubleCountWarnings(positions)]) {
             const warning = document.createElement('p'); warning.className = 'investment-reconciliation-warning';
             warning.textContent = line; output.append(warning);
@@ -229,6 +247,31 @@ function renderAnalysis(ledger, policies) {
                 const cell = document.createElement('td'); cell.textContent = String(value); row.append(cell);
             }
             body.append(row);
+            if (item.holdings?.length) {
+                const detailRow = document.createElement('tr');
+                const detailCell = document.createElement('td');
+                detailCell.colSpan = 6;
+                const details = document.createElement('details');
+                const summaryEl = document.createElement('summary');
+                summaryEl.textContent = 'Holdings behind ' + label + ' (' + item.holdings.length + ')';
+                details.append(summaryEl);
+                const list = document.createElement('ul');
+                for (const holding of item.holdings) {
+                    const classification = Object.entries(holding.classification ?? {})
+                        .map(([dimension, entry]) => dimension + ': ' + (entry ? entry.value + ' (' + entry.provenance + ', effective ' + entry.effectiveFrom + ')' : 'not recorded'))
+                        .join(' · ');
+                    const li = document.createElement('li');
+                    li.textContent = (holding.instrumentName ?? holding.instrumentId) + ' · ' + holding.instrumentType
+                        + ' · account ' + holding.accountId + ' · qty ' + holding.quantity
+                        + ' · ' + money(holding.marketValue, result.currency)
+                        + ' (' + percent(holding.weightPercent) + ' of total) · ' + classification;
+                    list.append(li);
+                }
+                details.append(list);
+                detailCell.append(details);
+                detailRow.append(detailCell);
+                body.append(detailRow);
+            }
         }
         table.append(body);
         const wrapper = document.createElement('div'); wrapper.className = 'table-wrap'; wrapper.append(table); output.append(wrapper);

@@ -15,6 +15,7 @@ import {
 import {
     createInvestmentLedgerReconciliationReport,
     renderInvestmentLedgerReconciliationReportHtml,
+    validateInvestmentLedgerReconciliationReport,
     type InvestmentLedgerReconciliationReportData,
 } from '../src/InvestmentLedgerReconciliationReport.js';
 
@@ -673,5 +674,53 @@ describe('Transfer and Deposit reconciliation (Mission 9, S7)', () => {
         expect(unmatched).toHaveLength(1);
         expect(unmatched[0]?.reason).toMatch(/unknown destination account "account-ghost"/);
         expect(report.findings.some((item) => /unknown instrument ""/.test(item.reason))).toBe(false);
+    });
+
+    it('discloses the owner-confirmed bonus zero-cost basis rule only when an in-scope bonus is present', () => {
+        const bonus = {
+            instrumentId: 'instrument-1', kind: 'bonus' as const, ratio: 1,
+            date: new Date('2026-02-01T00:00:00.000Z'),
+            recordedAt: new Date('2026-02-01T00:00:00.000Z'),
+            eventId: 'bonus-1',
+        };
+        // 10 purchased + 10 bonus = 20 units; cost basis unchanged.
+        const withBonus = createInvestmentLedgerReconciliationReport(baseInput({
+            corporateActions: [bonus],
+            expectedHoldings: [{
+                accountId: 'account-1', instrumentId: 'instrument-1',
+                quantity: 20, costBasisPaise: 100_000, currency: Currency.INR,
+            }],
+        }));
+        expect(withBonus.status).toBe('reconciled');
+        expect(withBonus.disclosures?.join(' ')).toContain(
+            'zero cost basis (owner-confirmed rule 2A',
+        );
+        expect(withBonus.disclosures?.join(' ')).toContain('not an assumption');
+        const html = renderInvestmentLedgerReconciliationReportHtml(withBonus);
+        expect(html).toContain('Disclosures');
+        expect(html).toContain('owner-confirmed rule 2A');
+
+        // No bonus supplied: no disclosure field, nothing rendered.
+        const withoutBonus = createInvestmentLedgerReconciliationReport(baseInput());
+        expect(withoutBonus.disclosures).toBeUndefined();
+        expect(renderInvestmentLedgerReconciliationReportHtml(withoutBonus))
+            .not.toContain('owner-confirmed rule 2A');
+
+        // A bonus after the as-of date is not applied, so not disclosed.
+        const futureBonus = createInvestmentLedgerReconciliationReport(baseInput({
+            corporateActions: [{
+                ...bonus,
+                date: new Date('2026-04-01T00:00:00.000Z'),
+                recordedAt: new Date('2026-04-01T00:00:00.000Z'),
+            }],
+        }));
+        expect(futureBonus.disclosures).toBeUndefined();
+
+        // Validator refuses malformed disclosures.
+        expect(() => {
+            validateInvestmentLedgerReconciliationReport({
+                ...withBonus, disclosures: [''],
+            });
+        }).toThrow(/disclosures must be an array of non-empty strings/);
     });
 });

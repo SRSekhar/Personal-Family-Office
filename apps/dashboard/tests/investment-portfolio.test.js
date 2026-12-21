@@ -530,3 +530,44 @@ describe('Transfer, Deposit and Withdrawal (Mission 9, S7)', () => {
         expect(withDeposit.reason).toMatch(/not linked/);
     });
 });
+
+describe('adapter field preservation (QA calc audit)', () => {
+    it('passes rights recordDate through so valid rights apply in the portfolio view', () => {
+        const input = fixture();
+        const result = analyzeInvestmentPortfolio({
+            ...input,
+            asOfDate,
+            corporateActions: [{
+                instrumentId: 'i1', kind: 'rights', ratio: 1, accountId: 'a1',
+                exercisedQuantity: 2, subscriptionPriceMinorUnits: 5000,
+                renouncedQuantity: 6, renouncedProceedsMinorUnits: 600,
+                recordDate: '2026-02-15T00:00:00.000Z',
+                date: '2026-03-15T00:00:00.000Z',
+                recordedAt: '2026-03-15T00:00:00.000Z',
+                eventId: 'rights-dash-1',
+            }],
+        });
+        // Record-date holdings: 20 shares (10+10, sale is Mar 1 after
+        // record). Entitlement 20; exercise 2 + renounce 6 <= 20.
+        // Quantity: 8 open + 2 rights = 10; renunciation 600 paise.
+        expect(result[0].quantity).toBe(10);
+        expect(result[0].rightsRenunciationProceedsPaise).toBe(600);
+    });
+
+    it('passes correctionOfTransactionId through so corrections fold, not trade', () => {
+        const input = fixture();
+        input.transactions = [
+            { id: 'buy-1', accountId: 'a1', instrumentId: 'i1', type: 'Purchase', cashAmount: { amount: -1000, currency: 'INR' }, quantity: 10, unitPrice: { amount: 100, currency: 'INR' }, date: '2026-01-01T00:00:00.000Z', recordedAt: '2026-01-01T00:00:00.000Z' },
+            // Excess-purchase correction: sell 4 @100 linked to buy-1.
+            // Folded: basis quantity 6, no disposal/gain. Unfolded it
+            // would book a sale of 4 (realised 0 here, quantity 6 too)
+            // — use a later sale to distinguish: sell 6 @150 then
+            // realised is 6*(150-100)=300 folded.
+            { id: 'corr-1', accountId: 'a1', instrumentId: 'i1', type: 'Sale', cashAmount: { amount: 400, currency: 'INR' }, quantity: 4, unitPrice: { amount: 100, currency: 'INR' }, date: '2026-01-01T00:00:00.000Z', recordedAt: '2026-01-02T00:00:00.000Z', correctionOfTransactionId: 'buy-1', provenance: { source: 'reconciliation-proposal', sourceId: 'prop-1' } },
+            { id: 'sell-1', accountId: 'a1', instrumentId: 'i1', type: 'Sale', cashAmount: { amount: 900, currency: 'INR' }, quantity: 6, unitPrice: { amount: 150, currency: 'INR' }, date: '2026-03-01T00:00:00.000Z', recordedAt: '2026-03-01T00:00:00.000Z' },
+        ];
+        const result = analyzeInvestmentPortfolio({ ...input, asOfDate });
+        expect(result[0].quantity).toBe(0);
+        expect(result[0].realizedGain).toBe(300);
+    });
+});

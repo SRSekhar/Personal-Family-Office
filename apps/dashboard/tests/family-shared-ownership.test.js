@@ -185,3 +185,78 @@ describe('duplicate manual holdings (integrity audit)', () => {
         })).toThrow(/Duplicate manual holding id/);
     });
 });
+
+describe('net-worth reconciliation drill-down mirror (fin-intel C)', () => {
+    it('proves assets − liabilities = net worth with cash, registry liabilities and exceptions', () => {
+        const result = consolidateFamilyNetWorth({
+            memberIds: ['self', 'spouse'],
+            manualHoldings: [
+                { id: 'cash-1', memberId: 'self', description: 'Bank cash (synthetic)',
+                    assetClass: 'cash', valueMinorUnits: 2000000, valuationBasis: 'verified',
+                    ownershipBasis: 'actual' },
+                { id: 'gold-1', memberId: 'spouse', description: 'Gold (synthetic)',
+                    assetClass: 'commodity', valueMinorUnits: 1000000, valuationBasis: 'manual-estimate' },
+            ],
+            liabilities: [
+                { memberId: 'self', description: 'Card balance (synthetic)',
+                    amountMinorUnits: 500000, basis: 'verified' },
+            ],
+            records,
+        });
+        const rec = result.reconciliation;
+        // Verified assets: manual cash 2,000,000 (shared home is estimated).
+        // Verified liabilities: shared loan 30,000,000 + registry 500,000.
+        expect(rec.verified).toEqual({
+            assetsMinorUnits: 2000000, liabilitiesMinorUnits: 30500000,
+            netWorthMinorUnits: -28500000, differenceMinorUnits: 0, identityHolds: true,
+        });
+        expect(rec.includingEstimates.identityHolds).toBe(true);
+        expect(rec.includingEstimates.assetsMinorUnits).toBe(2000000 + 1000000 + 720000000);
+        expect(rec.memberSumEqualsFamily).toBe(true);
+        expect(rec.memberSumVerifiedMinorUnits).toBe(result.family.netWorthVerifiedMinorUnits);
+        expect(rec.components.cashVerifiedMinorUnits).toBe(2000000);
+        expect(rec.components.registryLiabilitiesVerifiedMinorUnits).toBe(500000);
+        expect(rec.exceptions.join(' ')).toMatch(/Inter-family/);
+        expect(rec.exceptions.join(' ')).toMatch(/external co-owner/);
+        expect(rec.exceptions.join(' ')).toMatch(/illiquid/i);
+        // Drill-down covers manual cash, registry liability, shared and inter-family.
+        expect(result.drillDown.map((line) => line.kind))
+            .toEqual(expect.arrayContaining(['cash', 'manual-asset', 'liability', 'shared-asset', 'shared-liability', 'inter-family']));
+        const home = result.drillDown.find((line) => line.id === 'asset-home');
+        expect(home.familyShareMinorUnits + home.residualMinorUnits).toBe(home.totalMinorUnits);
+        const interFamily = result.drillDown.find((line) => line.kind === 'inter-family');
+        expect(interFamily.countedInFamilyNetWorth).toBe(false);
+    });
+
+    it('matches canonical reconciliation for the shared-only scope', () => {
+        const result = consolidateFamilyNetWorth({ memberIds: ['self', 'spouse'], records });
+        const canonical = analyzeConsolidatedFamilyWealth(['self', 'spouse'], records);
+        expect(result.reconciliation.verified).toEqual(canonical.reconciliation.verified);
+        expect(result.reconciliation.includingEstimates)
+            .toEqual(canonical.reconciliation.includingEstimates);
+        expect(result.reconciliation.memberSumEqualsFamily).toBe(true);
+        expect(result.drillDown.filter((line) => line.kind !== 'manual-asset')
+            .map((line) => [line.id, line.familyShareMinorUnits, line.residualMinorUnits]))
+            .toEqual(canonical.drillDown
+                .map((line) => [line.id, line.familyShareMinorUnits, line.residualMinorUnits]));
+    });
+
+    it('fails closed on invalid ownership basis and liability basis', () => {
+        expect(() => consolidateFamilyNetWorth({
+            memberIds: ['self'],
+            manualHoldings: [{ id: 'm-1', memberId: 'self', valueMinorUnits: 100,
+                valuationBasis: 'verified', ownershipBasis: 'joint' }],
+            records: emptyConsolidatedFamilyWealthRecords(),
+        })).toThrow(/ownershipBasis is unsupported/);
+        expect(() => consolidateFamilyNetWorth({
+            memberIds: ['self'],
+            liabilities: [{ memberId: 'self', description: 'Loan', amountMinorUnits: 100 }],
+            records: emptyConsolidatedFamilyWealthRecords(),
+        })).toThrow(/basis must be/);
+        expect(() => consolidateFamilyNetWorth({
+            memberIds: ['self'],
+            liabilities: [{ memberId: 'ghost', description: 'Loan', amountMinorUnits: 100, basis: 'verified' }],
+            records: emptyConsolidatedFamilyWealthRecords(),
+        })).toThrow(/unknown family member/);
+    });
+});

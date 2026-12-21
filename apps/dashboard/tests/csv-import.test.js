@@ -64,3 +64,15 @@ describe('parseRecordsCsv', () => {
         expect(() => parseRecordsCsv(header, ' ')).toThrow('Currency must be a non-empty string');
     });
 });
+
+describe('parseRecordsCsv sub-paise refusal (ruling 5B)', () => {
+    it.each(['100.123', '100.100', '0.001', '1e-3'])(
+        'refuses a value with more than 2 decimal places: %s', (value) => {
+            expect(() => parseRecordsCsv(header + `"Cash","Other","asset",${value},"INR"`))
+                .toThrow(/sub-paise value \(more than 2 decimal places\)/);
+        });
+
+    it('still accepts exact-paise values', () => {
+        expect(parseRecordsCsv(header + '"Cash","Other","asset",100.12,"INR"')[0].value).toBe(100.12);
+    });
+});

@@ -1,4 +1,5 @@
 import { analyzeInvestmentPortfolio } from './investment-portfolio.js';
+import { validateInstrumentClassifications } from './instrument-classification.js';
 import { dividendDoubleCountWarnings, partitionedCorporateActions, unappliedCorporateActionWarnings } from './investment-corporate-actions.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import {
@@ -165,9 +166,12 @@ function renderAnalysis(ledger, policies) {
             asOfDate, recordedAtCutoff,
             ...partitionedCorporateActions(asOfDate)
         });
+        const classificationRaw = localStorage.getItem('pfo-os.instrument-classifications.v1');
+        const classifications = classificationRaw === null ? [] : validateInstrumentClassifications(
+            JSON.parse(classificationRaw), { instruments: ledger.investmentInstruments });
         const allocation = analyzeInvestmentConcentrationPositions({
             positions, instruments: ledger.investmentInstruments, accounts: ledger.investmentAccounts,
-            policy, asOfDate, recordedAtCutoff
+            policy, asOfDate, recordedAtCutoff, classifications
         });
         const result = evaluateInvestmentConcentrationPolicy({
             allocation, policy, asOfDate, recordedAtCutoff,
@@ -180,6 +184,32 @@ function renderAnalysis(ledger, policies) {
             ? result.breachCount + ' of ' + result.evaluatedRuleCount + ' user-defined concentration limits are breached.'
             : 'All ' + result.evaluatedRuleCount + ' user-defined concentration limits are within their configured boundaries.';
         output.append(summary);
+        if (result.status === 'unavailable') {
+            for (const line of result.exceptions ?? []) {
+                const warning = document.createElement('p'); warning.className = 'investment-reconciliation-warning';
+                warning.textContent = line; output.append(warning);
+            }
+        }
+        if (result.reconciliation) {
+            const rec = result.reconciliation;
+            const note = document.createElement('p'); note.className = 'form-note';
+            const moneyFmt = (value) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: result.currency, maximumFractionDigits: 2 }).format(value);
+            note.textContent = 'Reconciliation: group values ' + moneyFmt(rec.rowsActualValue)
+                + ' against total ' + moneyFmt(rec.totalValue)
+                + '; actual weights total ' + percent(rec.actualWeightPercentTotal)
+                + ' — identity ' + (rec.identityHolds ? 'holds' : 'DOES NOT HOLD') + '. '
+                + (rec.exceptions ?? []).join(' ');
+            output.append(note);
+        }
+        if (result.classificationCoverage) {
+            const coverage = result.classificationCoverage.dimensions
+                .map((d) => d.dimension + ' ' + (d.classifiedShare === null ? 'n/a' : Math.round(d.classifiedShare * 100) + '% classified')
+                    + (d.unclassifiedInstrumentIds.length ? ', unclassified: ' + d.unclassifiedInstrumentIds.join(', ') : ''))
+                .join(' · ');
+            const note = document.createElement('p'); note.className = 'form-note';
+            note.textContent = 'Classification coverage: ' + coverage + '. Unclassified value is never inferred or redistributed.';
+            output.append(note);
+        }
         for (const line of [...unappliedCorporateActionWarnings(positions), ...dividendDoubleCountWarnings(positions)]) {
             const warning = document.createElement('p'); warning.className = 'investment-reconciliation-warning';
             warning.textContent = line; output.append(warning);
@@ -187,18 +217,44 @@ function renderAnalysis(ledger, policies) {
         if (!['breach', 'withinLimits'].includes(result.status)) return;
         const table = document.createElement('table');
         const head = document.createElement('thead'), header = document.createElement('tr');
-        for (const label of ['Group', 'Actual weight', 'Your limit', 'Result']) { const cell = document.createElement('th'); cell.textContent = label; header.append(cell); }
+        for (const label of ['Group', 'Actual value', 'Actual weight', 'Your limit', 'Result']) { const cell = document.createElement('th'); cell.textContent = label; header.append(cell); }
         head.append(header); table.append(head);
         const body = document.createElement('tbody');
         for (const item of result.results) {
             const row = document.createElement('tr');
             const instrument = ledger.investmentInstruments.find((entry) => entry.id === item.key);
             const label = policy.groupBy === 'instrument' ? (instrument?.name ?? item.key) : item.key;
-            for (const value of [label, percent(item.actualWeightPercent), item.operator + ' ' + percent(item.maxWeightPercent),
+            const moneyFmt = (value) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: result.currency, maximumFractionDigits: 2 }).format(value);
+            for (const value of [label, moneyFmt(item.actualValue ?? 0), percent(item.actualWeightPercent), item.operator + ' ' + percent(item.maxWeightPercent),
                 item.status === 'breach' ? 'Limit breached' : 'Within limit']) {
                 const cell = document.createElement('td'); cell.textContent = String(value); row.append(cell);
             }
             body.append(row);
+            if (item.holdings?.length) {
+                const detailRow = document.createElement('tr');
+                const detailCell = document.createElement('td');
+                detailCell.colSpan = 5;
+                const details = document.createElement('details');
+                const summaryEl = document.createElement('summary');
+                summaryEl.textContent = 'Holdings behind ' + label + ' (' + item.holdings.length + ')';
+                details.append(summaryEl);
+                const list = document.createElement('ul');
+                for (const holding of item.holdings) {
+                    const classification = Object.entries(holding.classification ?? {})
+                        .map(([dimension, entry]) => dimension + ': ' + (entry ? entry.value + ' (' + entry.provenance + ', effective ' + entry.effectiveFrom + ')' : 'not recorded'))
+                        .join(' · ');
+                    const li = document.createElement('li');
+                    li.textContent = (holding.instrumentName ?? holding.instrumentId) + ' · ' + holding.instrumentType
+                        + ' · account ' + holding.accountId + ' · qty ' + holding.quantity
+                        + ' · ' + moneyFmt(holding.marketValue)
+                        + ' (' + percent(holding.weightPercent) + ' of total) · ' + classification;
+                    list.append(li);
+                }
+                details.append(list);
+                detailCell.append(details);
+                detailRow.append(detailCell);
+                body.append(detailRow);
+            }
         }
         table.append(body);
         const wrapper = document.createElement('div'); wrapper.className = 'table-wrap'; wrapper.append(table); output.append(wrapper);

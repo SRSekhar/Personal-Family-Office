@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { consolidatedPerformanceLines } from './consolidated-performance.js';
+import { consolidatedPerformanceDrilldown, consolidatedPerformanceLines } from './consolidated-performance.js';
 
 describe('consolidatedPerformanceLines', () => {
     it('renders unavailable figures with reasons, never estimates', () => {
@@ -77,5 +77,24 @@ describe('consolidatedPerformanceLines', () => {
                 'No funding records for account b.',
                 'Possible dividend double count.',
             ]);
+    });
+});
+
+describe('consolidatedPerformanceDrilldown', () => {
+    it('exposes cash flows and TWR sub-periods behind the figures', () => {
+        const drilldown = consolidatedPerformanceDrilldown({
+            currency: 'INR',
+            externalCashFlows: [
+                { date: '2025-01-01T00:00:00.000Z', amountPaise: -100000, kind: 'contribution' },
+                { date: '2026-01-01T00:00:00.000Z', amountPaise: 110000, kind: 'terminal-valuation' },
+            ],
+            timeWeightedSubPeriods: [{
+                fromDate: '2025-01-01T00:00:00.000Z', toDate: '2026-01-01T00:00:00.000Z',
+                startValuePaise: 100000, endValuePaise: 110000, netExternalFlowPaise: 0, periodReturn: 0.1,
+            }],
+        });
+        expect(drilldown.flows).toHaveLength(2);
+        expect(drilldown.flows[0][0]).toContain('contribution');
+        expect(drilldown.subPeriods[0][1]).toContain('period return 10.00%');
     });
 });

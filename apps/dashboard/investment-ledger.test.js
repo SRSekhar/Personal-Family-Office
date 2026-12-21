@@ -82,3 +82,28 @@ describe('investment ledger backup validation', () => {
     });
 
 });
+
+describe('investment ledger sub-paise refusal (ruling 5B)', () => {
+    it('refuses a sub-paise transaction cash amount', () => {
+        const value = base();
+        value.investmentTransactions[0].type = 'Dividend';
+        delete value.investmentTransactions[0].quantity;
+        delete value.investmentTransactions[0].unitPrice;
+        value.investmentTransactions[0].cashAmount = { amount: 100.123, currency: 'INR' };
+        expect(() => validateInvestmentLedgerCollections(value))
+            .toThrow(/cash amount must be exact to paise; sub-paise amounts are refused/);
+    });
+
+    it('unit price and valuation price may keep finer-than-paise precision', () => {
+        const value = base();
+        // NAV-style prices: cash stays exact to paise (100.01) while
+        // the unit/valuation prices keep their finer precision.
+        value.investmentTransactions[0].quantity = 3;
+        value.investmentTransactions[0].unitPrice = { amount: 33.335, currency: 'INR' };
+        value.investmentTransactions[0].cashAmount = { amount: -100.01, currency: 'INR' };
+        value.investmentValuations[0].price = { amount: 110.1234, currency: 'INR' };
+        const validated = validateInvestmentLedgerCollections(value);
+        expect(validated.investmentTransactions[0].unitPrice.amount).toBe(33.335);
+        expect(validated.investmentValuations[0].price.amount).toBe(110.1234);
+    });
+});

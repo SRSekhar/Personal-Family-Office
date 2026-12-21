@@ -19,7 +19,7 @@ const filing = (): ReturnType<typeof ingestDocument> =>
     ingestDocument({
         id: 'f1', sourceKind: 'official-filing', sourceLabel: 'Exchange filing',
         publishedAt: '2026-01-15', title: 'Acme Synthetic Industries results',
-        body: 'ACME revenue growth of 12% and profit of ₹50 crore. Dividend declared.',
+        body: 'ACME revenue growth of 12% and profit of ₹50 crore. Dividend declared.', permissionEvidence: 'exchange filing reference recorded',
     });
 
 describe('ingestion contracts', () => {
@@ -79,7 +79,7 @@ describe('evidence verification', () => {
         expect(verifyEvidence(claim, syntheticFixtureDocuments()).status).toBe('refused');
         const blog = ingestDocument({
             id: 'b', sourceKind: 'rss-permitted', sourceLabel: 'Blog A',
-            publishedAt: '2026-01-15', title: 't', body: 'ACME growth 12%',
+            publishedAt: '2026-01-15', title: 't', body: 'ACME growth 12%', permissionEvidence: 'feed terms recorded',
         });
         expect(verifyEvidence(claim, [blog]).status).toBe('unverified');
         const blog2 = { ...blog, id: 'b2', sourceLabel: 'Blog B' };
@@ -131,9 +131,13 @@ describe('provider gates', () => {
             expect(labProviderGateStatus({
                 kind, ownerApprovedActivation: false, monthlySpendLimitUsd: null, keyEnvVar: null,
             }).activationReady).toBe(false);
+            const pinned = { gemini: 'GEMINI_API_KEY', muse: 'MODEL_API_KEY', claude: 'ANTHROPIC_API_KEY' }[kind];
             expect(labProviderGateStatus({
-                kind, ownerApprovedActivation: true, monthlySpendLimitUsd: 5, keyEnvVar: 'MODEL_API_KEY',
+                kind, ownerApprovedActivation: true, monthlySpendLimitUsd: 5, keyEnvVar: pinned,
             }).activationReady).toBe(true);
+            expect(labProviderGateStatus({
+                kind, ownerApprovedActivation: true, monthlySpendLimitUsd: 5, keyEnvVar: 'PATH',
+            }).activationReady).toBe(false);
             // A credential value in place of an env-var name fails the gate.
             expect(labProviderGateStatus({
                 kind, ownerApprovedActivation: true, monthlySpendLimitUsd: 5, keyEnvVar: 'sk-live-secret',

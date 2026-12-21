@@ -190,7 +190,7 @@ describe('planning workspace storage wiring', () => {
         expect(elements.get('#planning-allocation-goal').children.map((option) => option.value)).toEqual(['g1']);
     });
 
-    it('states unreadable data and sub-paise exclusions instead of hiding them', () => {
+    it('states unreadable data and sub-paise storage refusal instead of hiding them', () => {
         const storage = memoryStorage({
             [GOALS_STORAGE_KEY]: 'corrupt',
             'pfo-os.cash-flow-budgets.v1': JSON.stringify([{ month: '2026-12', category: 'Food', amount: 10.001 }]),
@@ -214,6 +214,10 @@ describe('planning workspace storage wiring', () => {
         const text = elements.get('#planning-summary').children.map((item) => item.textContent).join('\n');
         expect(text).toMatch(/Goals: unavailable/);
         expect(text).not.toMatch(/none recorded yet/);
-        expect(text).toMatch(/not exact to paise and were excluded/);
+        // Ruling 5B: sub-paise budgets/entries now fail storage
+        // validation outright, so they surface as unavailable data
+        // (left untouched for backup recovery), not excluded rows.
+        expect(text).toMatch(/Budget 2026-12: unavailable — Saved budget data could not be validated/);
+        expect(text).toMatch(/Cash flow: unavailable — Saved cash-flow data could not be validated/);
     });
 });
