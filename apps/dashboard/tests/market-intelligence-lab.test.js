@@ -179,3 +179,94 @@ describe('QA regressions', () => {
         })).toThrow(/credential-shaped/);
     });
 });
+
+describe('Lab append incremental + atomic (wave A1)', () => {
+    const cost = (id, costUsd = 0.01) => ({
+        id, at: '2026-12-20T00:00:00.000Z', provider: 'gemini', model: 'm',
+        promptTokens: 10, completionTokens: 5, costUsd, estimatedBeforeCallUsd: 0.02,
+    });
+    it('appends at scale without revalidating history (seeded 2000, append 200)', () => {
+        const store = storage();
+        const seeded = {
+            version: 1, runs: [], ideas: [],
+            costLedger: Array.from({ length: 2000 }, (_, i) => cost(`seed-${i}`)),
+        };
+        store.setItem('pfo-os.market-intelligence-lab.v1', JSON.stringify(seeded));
+        const started = performance.now();
+        for (let i = 0; i < 200; i += 1) appendLabRecord(store, 'costLedger', cost(`new-${i}`));
+        const elapsed = performance.now() - started;
+        expect(readLabRecords(store).costLedger).toHaveLength(2200);
+        // Full revalidation per append measured >10x this on the same
+        // shape; bound is generous to stay non-flaky under load.
+        expect(elapsed).toBeLessThan(4000);
+    });
+    it('cost append is idempotent on identical retry, refuses conflicting id', () => {
+        const store = storage();
+        appendLabRecord(store, 'costLedger', cost('c1'));
+        const before = store.getItem('pfo-os.market-intelligence-lab.v1');
+        appendLabRecord(store, 'costLedger', cost('c1'));
+        expect(store.getItem('pfo-os.market-intelligence-lab.v1')).toBe(before);
+        expect(readLabRecords(store).costLedger).toHaveLength(1);
+        expect(() => appendLabRecord(store, 'costLedger', cost('c1', 9.99))).toThrow(/duplicate id/);
+        expect(readLabRecords(store).costLedger[0].costUsd).toBe(0.01);
+    });
+    it('throwing setItem leaves prior ledger intact and retry succeeds once', () => {
+        const inner = storage();
+        appendLabRecord(inner, 'costLedger', cost('c1'));
+        const before = inner.getItem('pfo-os.market-intelligence-lab.v1');
+        let failOnce = true;
+        const flaky = {
+            getItem: (k) => inner.getItem(k),
+            setItem: (k, v) => {
+                if (failOnce) { failOnce = false; throw new Error('QuotaExceededError'); }
+                inner.setItem(k, v);
+            },
+        };
+        expect(() => appendLabRecord(flaky, 'costLedger', cost('c2'))).toThrow(/Quota/);
+        expect(inner.getItem('pfo-os.market-intelligence-lab.v1')).toBe(before);
+        appendLabRecord(flaky, 'costLedger', cost('c2'));
+        expect(readLabRecords(inner).costLedger.map((e) => e.id)).toEqual(['c1', 'c2']);
+    });
+    it('concurrent writer between read and write is merged, neither entry lost', () => {
+        const inner = storage();
+        appendLabRecord(inner, 'costLedger', cost('base'));
+        let interfered = false;
+        const racing = {
+            getItem: (k) => inner.getItem(k),
+            setItem: (k, v) => {
+                inner.setItem(k, v);
+                if (!interfered) {
+                    interfered = true;
+                    // Another tab appends on top of the pre-append value,
+                    // overwriting ours; the append must merge onto it.
+                    const other = storage();
+                    other.setItem(k, JSON.stringify({
+                        version: 1, runs: [], ideas: [], costLedger: [cost('base'), cost('other-tab')],
+                    }));
+                    inner.setItem(k, other.getItem(k));
+                }
+            },
+        };
+        appendLabRecord(racing, 'costLedger', cost('ours'));
+        expect(readLabRecords(inner).costLedger.map((e) => e.id).sort())
+            .toEqual(['base', 'other-tab', 'ours']);
+    });
+    it('incremental append still enforces cross-references and duplicate ids', () => {
+        const store = storage();
+        appendLabRecord(store, 'costLedger', cost('dup'));
+        expect(() => appendLabRun(store, runSyntheticLabAnalysis({ id: 'dup', createdAt: idea.createdAt })))
+            .toThrow(/duplicate id/);
+        expect(() => appendLabRecord(store, 'virtualPositions', {
+            id: 'v-ghost', ticker: 'SYNALPHA', quantity: 1, entryPricePaise: 100,
+            currentPricePaise: null, ideaId: 'ghost',
+        })).toThrow(/not persisted/);
+        expect(() => appendLabRecord(store, 'researchDocs', {
+            id: 'r-ghost', createdAt: idea.createdAt, ticker: 'SYNALPHA', syntheticOnly: true,
+            advisoryOnly: true, documentIds: ['ghost'],
+            perspectives: [{ perspective: 'fundamental', observations: ['x'], basis: 'b' }],
+            warnings: [], evidence: [], criticVerdict: 'refused', criticFindings: [],
+        })).toThrow(/not persisted/);
+        // Refused appends leave storage byte-identical.
+        expect(readLabRecords(store).costLedger).toHaveLength(1);
+    });
+});

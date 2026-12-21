@@ -45,6 +45,41 @@ async function assertOpensWithoutNetwork(browserInstance, reportPath, expectedTe
     await offlineContext.close();
 }
 
+// Ruling 7A blank-field coverage. Every list below is asserted empty
+// BEFORE anything fills or copies into those fields, and again after a
+// real reload: a fragment-only navigation (goto with a new #hash) does
+// not clear inputs, so asserting blank after one would either fail on
+// values typed earlier in the run or, worse, be skipped while a fill
+// silently overwrites a prefill regression.
+const FIRE_PLANNER_ASSUMPTION_FIELDS = ['fire-return', 'fire-inflation', 'fire-withdrawal'];
+const FIRE_COMPARE_ASSUMPTION_FIELDS = ['a', 'b', 'c'].flatMap((key) =>
+    ['contribution', 'return', 'inflation', 'withdrawal'].map((field) => `fire-compare-${key}-${field}`));
+const FIRE_SIMULATOR_REQUIRED_FIELDS = [
+    'firesim-age', 'firesim-growth', 'firesim-return', 'firesim-inflation',
+    'firesim-expenses', 'firesim-withdrawal', 'firesim-target-age', 'firesim-life-age'
+];
+// Optional in the form, but explicit-only when used: Monte Carlo
+// volatility and the simulator scenario return/inflation assumptions
+// must also start empty, never prefilled.
+const FIRE_SIMULATOR_EXPLICIT_FIELDS = [
+    'firesim-mc-volatility',
+    'firesim-scenario-a-name', 'firesim-scenario-a-return', 'firesim-scenario-a-inflation',
+    'firesim-scenario-b-name', 'firesim-scenario-b-return', 'firesim-scenario-b-inflation'
+];
+
+async function assertBlankFields(page, ids, context) {
+    for (const id of ids) {
+        assert.equal(await page.locator(`#${id}`).inputValue(), '',
+            `${context}: #${id} must start empty, never prefilled (ruling 7A)`);
+    }
+}
+
+async function fillFields(page, values) {
+    for (const [id, value] of Object.entries(values)) {
+        await page.locator(`#${id}`).fill(value);
+    }
+}
+
 try {
     temporaryDirectory = await mkdtemp(join(tmpdir(), 'pfo-fire-browser-'));
     server = createDashboardServer(undefined, { databasePath: join(temporaryDirectory, 'pfo-os.sqlite') });
@@ -386,9 +421,9 @@ try {
     process.stdout.write('PASS: financial summary report downloads with totals, records, and valuation-date limitation.\n');
 
     // Ruling 7A: assumption fields start empty; choose explicitly.
-    assert.equal(await page.locator('#fire-return').inputValue(), '', 'return must start empty, never prefilled');
-    assert.equal(await page.locator('#fire-inflation').inputValue(), '', 'inflation must start empty, never prefilled');
-    assert.equal(await page.locator('#fire-withdrawal').inputValue(), '', 'withdrawal rate must start empty, never prefilled');
+    // Asserted before the first fill anywhere in this run.
+    await assertBlankFields(page, FIRE_PLANNER_ASSUMPTION_FIELDS, 'FIRE planner on first use');
+    process.stdout.write('PASS: FIRE planner return, inflation and withdrawal start empty.\n');
     await page.locator('#fire-return').fill('7');
     await page.locator('#fire-inflation').fill('3');
     await page.locator('#fire-withdrawal').fill('4');
@@ -492,13 +527,30 @@ try {
     assert.equal(await page.locator('#fire-comparison').isVisible(), true, 'scenario comparison panel should open');
     process.stdout.write('PASS: scenario navigation respects the reduced-motion preference.\n');
     assert.equal(await page.locator('#fire-comparison').isVisible(), true, 'scenario comparison panel should open');
+    // Blank BEFORE the copy action: copying first would overwrite (and
+    // hide) any prefilled scenario assumption.
+    await assertBlankFields(page, FIRE_COMPARE_ASSUMPTION_FIELDS, 'FIRE compare scenarios on first open');
+    process.stdout.write('PASS: all compare-scenario contribution, return, inflation and withdrawal fields start empty.\n');
     await page.getByRole('button', { name: 'Copy current assumptions into all scenarios' }).click();
-    await page.locator('#fire-compare-a-name').fill('Conservative');
-    await page.locator('#fire-compare-a-contribution').fill('200000');
-    await page.locator('#fire-compare-b-name').fill('Baseline');
-    await page.locator('#fire-compare-b-contribution').fill('300000');
-    await page.locator('#fire-compare-c-name').fill('Higher saving');
-    await page.locator('#fire-compare-c-contribution').fill('500000');
+    // The copy is the explicit action that populates scenarios from the
+    // main 7/3/4 assumptions chosen above (numeric compare: the copy
+    // writes String(rate * 100), e.g. 7.000000000000001 for 7%).
+    for (const key of ['a', 'b', 'c']) {
+        for (const [field, expected] of [['return', 7], ['inflation', 3], ['withdrawal', 4]]) {
+            const copied = Number(await page.locator(`#fire-compare-${key}-${field}`).inputValue());
+            assert.ok(Math.abs(copied - expected) < 1e-9,
+                `copy should populate scenario ${key} ${field} from the explicit main assumption`);
+        }
+    }
+    // Then choose every scenario field explicitly, not by copy alone.
+    await fillFields(page, {
+        'fire-compare-a-name': 'Conservative', 'fire-compare-a-contribution': '200000',
+        'fire-compare-a-return': '7', 'fire-compare-a-inflation': '3', 'fire-compare-a-withdrawal': '4',
+        'fire-compare-b-name': 'Baseline', 'fire-compare-b-contribution': '300000',
+        'fire-compare-b-return': '7', 'fire-compare-b-inflation': '3', 'fire-compare-b-withdrawal': '4',
+        'fire-compare-c-name': 'Higher saving', 'fire-compare-c-contribution': '500000',
+        'fire-compare-c-return': '7', 'fire-compare-c-inflation': '3', 'fire-compare-c-withdrawal': '4'
+    });
     let reachedCompareRun = false;
     for (let index = 0; index < 6; index += 1) {
         await page.keyboard.press('Tab');
@@ -629,6 +681,9 @@ try {
     // A 320 CSS-pixel viewport is the automated reflow proxy for 400% zoom from a 1280px baseline.
     // Headless Chromium does not expose browser-chrome zoom shortcuts, so do not claim to test browser UI zoom itself.
     await page.goto(`${baseUrl}#fire-planner`, { waitUntil: 'load' });
+    // A fragment-only goto does not clear inputs typed earlier in this
+    // run; reload for real so the blank assertions below are meaningful.
+    await page.reload({ waitUntil: 'load' });
     const initialCssViewportWidth = await page.evaluate(() => globalThis.window.innerWidth);
     const zoomEquivalentWidth = Math.floor(initialCssViewportWidth / 4);
     await page.setViewportSize({ width: zoomEquivalentWidth, height: 800 });
@@ -640,9 +695,14 @@ try {
         '400%-zoom-equivalent test should use one quarter of the baseline CSS viewport width');
     assert.ok(zoomEquivalentViewport.documentWidth <= zoomEquivalentViewport.width,
         `FIRE planner should not create page-level horizontal overflow at a 400%-zoom-equivalent viewport: ${JSON.stringify(zoomEquivalentViewport)}`);
+    // Reload cleared every assumption field (ruling 7A: no prefills);
+    // assert blank before refilling explicitly.
+    await assertBlankFields(page, FIRE_PLANNER_ASSUMPTION_FIELDS, 'FIRE planner after reload');
+    await assertBlankFields(page, FIRE_COMPARE_ASSUMPTION_FIELDS, 'FIRE compare scenarios after reload');
     await page.getByLabel('Current investable portfolio (₹)').fill('10000000');
+    await page.locator('#fire-annual-contribution').fill('300000');
+    await page.getByLabel('Years until retirement').fill('10');
     await page.getByLabel("Annual spending in today's money (₹)").fill('600000');
-    // Reload cleared the assumption fields (ruling 7A: no prefills).
     await page.locator('#fire-return').fill('7');
     await page.locator('#fire-inflation').fill('3');
     await page.locator('#fire-withdrawal').fill('4');
@@ -654,6 +714,80 @@ try {
         'FIRE results should remain available at a 400%-zoom-equivalent viewport');
     await page.setViewportSize({ width: initialCssViewportWidth, height: 800 });
     process.stdout.write('PASS: FIRE planner reflows and remains operable at a 320 CSS-pixel viewport (400% zoom equivalent from 1280px); this is not a browser-chrome zoom test.\n');
+
+    // FIRE simulator: no smoke coverage existed for its blank fields.
+    // The reload above cleared them; navigate, assert blank, then fill
+    // every required assumption explicitly before running.
+    await page.goto(`${baseUrl}#fire-simulator`, { waitUntil: 'load' });
+    await assertBlankFields(page, FIRE_SIMULATOR_REQUIRED_FIELDS, 'FIRE simulator on first use');
+    await assertBlankFields(page, FIRE_SIMULATOR_EXPLICIT_FIELDS, 'FIRE simulator explicit-only fields on first use');
+    process.stdout.write('PASS: FIRE simulator required and explicit-only assumption fields start empty.\n');
+    const simulatorValues = {
+        'firesim-age': '40', 'firesim-investable': '5000000', 'firesim-illiquid': '0',
+        'firesim-liabilities': '0', 'firesim-monthly': '50000', 'firesim-growth': '5',
+        'firesim-return': '8', 'firesim-inflation': '5', 'firesim-expenses': '50000',
+        'firesim-withdrawal': '4', 'firesim-target-age': '55', 'firesim-life-age': '85'
+    };
+    await fillFields(page, simulatorValues);
+    await page.locator('#firesim-form button[type="submit"]').click();
+    assert.equal(await page.locator('#firesim-results').isVisible(), true,
+        'simulator results should appear after explicit assumptions are entered');
+    assert.match(await page.locator('#firesim-results').innerText(), /Your assumptions: return 8\.00%, inflation 5\.00%/,
+        'simulator should echo the explicitly chosen return and inflation');
+    assert.match(await page.locator('#firesim-results').innerText(), /Simulation only/,
+        'simulator results must be labelled a simulation');
+    process.stdout.write('PASS: FIRE simulator runs from explicitly filled assumptions.\n');
+
+    // Simulator scenario compare: scenario fields are still blank after
+    // the base run (nothing populates them), so assert, then fill.
+    await assertBlankFields(page, FIRE_SIMULATOR_EXPLICIT_FIELDS, 'FIRE simulator scenarios before compare');
+    await fillFields(page, {
+        'firesim-scenario-a-name': 'Lower return', 'firesim-scenario-a-return': '6',
+        'firesim-scenario-a-inflation': '5',
+        'firesim-scenario-b-name': 'Higher return', 'firesim-scenario-b-return': '10',
+        'firesim-scenario-b-inflation': '4'
+    });
+    await page.locator('#firesim-compare').click();
+    assert.equal(await page.locator('#firesim-results').isVisible(), true,
+        'simulator comparison results should appear');
+    const simulatorCompareText = await page.locator('#firesim-results').innerText();
+    assert.match(simulatorCompareText, /Scenario comparison/);
+    assert.match(simulatorCompareText, /Lower return[\s\S]*6\.00%[\s\S]*Higher return[\s\S]*10\.00%/,
+        'simulator comparison should render both explicitly labelled scenarios in entered order');
+    process.stdout.write('PASS: FIRE simulator compares explicitly filled scenarios.\n');
+
+    // Monte Carlo volatility is explicit-only: blank must fail closed
+    // (the button bypasses form required-validation), then an explicit
+    // value runs.
+    assert.equal(await page.locator('#firesim-mc-volatility').inputValue(), '',
+        'Monte Carlo volatility must still be empty before it is chosen');
+    await page.locator('#firesim-montecarlo').click();
+    assert.equal(await page.locator('#firesim-validation').isVisible(), true,
+        'blank Monte Carlo volatility must be refused, not treated as 0%');
+    assert.match(await page.locator('#firesim-validation').innerText(),
+        /Monte Carlo volatility \(%\) is required/);
+    await page.locator('#firesim-mc-volatility').fill('12');
+    await page.locator('#firesim-montecarlo').click();
+    assert.equal(await page.locator('#firesim-validation').isHidden(), true,
+        'explicit Monte Carlo volatility should clear the validation message');
+    assert.match(await page.locator('#firesim-results').innerText(),
+        /Monte Carlo \(500 seeded paths, volatility 12\.0% supplied by you\)/,
+        'Monte Carlo should run only with the explicitly supplied volatility');
+    process.stdout.write('PASS: Monte Carlo refuses blank volatility and runs with an explicit value.\n');
+
+    // Reload: planner, compare and simulator assumptions are blank
+    // again and must be refilled explicitly, never restored/prefilled.
+    await page.reload({ waitUntil: 'load' });
+    await assertBlankFields(page, FIRE_PLANNER_ASSUMPTION_FIELDS, 'FIRE planner after simulator reload');
+    await assertBlankFields(page, FIRE_COMPARE_ASSUMPTION_FIELDS, 'FIRE compare scenarios after simulator reload');
+    await assertBlankFields(page, FIRE_SIMULATOR_REQUIRED_FIELDS, 'FIRE simulator after reload');
+    await assertBlankFields(page, FIRE_SIMULATOR_EXPLICIT_FIELDS, 'FIRE simulator explicit-only fields after reload');
+    await fillFields(page, simulatorValues);
+    await page.locator('#firesim-form button[type="submit"]').click();
+    assert.equal(await page.locator('#firesim-results').isVisible(), true,
+        'simulator should run again after explicit refill following reload');
+    assert.match(await page.locator('#firesim-results').innerText(), /Your assumptions: return 8\.00%/);
+    process.stdout.write('PASS: reload blanks FIRE planner, compare and simulator fields; explicit refill runs again.\n');
 
     const futureDate = new Date();
     futureDate.setFullYear(futureDate.getFullYear() + 1);
@@ -2429,6 +2563,10 @@ try {
         `narrow viewport should not cause page-level horizontal overflow (viewport ${viewport.width}, document ${viewport.documentWidth}, offenders ${JSON.stringify(viewport.offenders)})`);
     process.stdout.write('PASS: keyboard tab order reaches FIRE controls and 320px layout has no page-level horizontal overflow.\n');
 
+    // Fields were cleared by the reloads above; assert blank before
+    // filling explicitly (asserting after a fill would prove nothing).
+    await assertBlankFields(page, FIRE_PLANNER_ASSUMPTION_FIELDS, 'FIRE planner before zero-year boundary');
+    await assertBlankFields(page, FIRE_COMPARE_ASSUMPTION_FIELDS, 'FIRE compare scenarios before zero-year boundary');
     await page.getByLabel('Current investable portfolio (₹)').fill('10000000');
     await page.locator('#fire-annual-contribution').fill('500000');
     await page.getByLabel('Years until retirement').fill('0');
@@ -2475,6 +2613,11 @@ try {
         'reset should hide the comparison report action');
     assert.equal(await page.locator('#fire-validation').isHidden(), true,
         'reset should clear validation messages');
+    await assertBlankFields(page, FIRE_COMPARE_ASSUMPTION_FIELDS, 'FIRE compare scenarios after reset');
+    for (const key of ['a', 'b', 'c']) {
+        assert.equal(await page.locator(`#fire-compare-${key}-name`).inputValue(),
+            `Scenario ${key.toUpperCase()}`, 'reset should restore the scenario name label');
+    }
     process.stdout.write('PASS: FIRE reset restores defaults, clears assumptions to empty, and clears stale results and report actions.\n');
 
     await page.locator('#cagr-beginning-value').fill('1000');

@@ -3257,17 +3257,18 @@ async function attemptServerRestore(payload) {
         throw new Error((result.error || 'The server restore was refused.') + ' Nothing was imported.');
     }
     databaseLastKnownUpdatedAt = result.updatedAt ?? null;
-    // Server restore advances the SQLite workspace version outside
-    // saveWorkspaceToDatabase; announce it like the other
-    // server-backed workspaces so save concurrency tokens stay in sync.
-    if (typeof result.updatedAt === 'string') {
-        window.dispatchEvent(new CustomEvent('pfo:database-updated', {
-            detail: { updatedAt: result.updatedAt },
-        }));
-    }
+    // Do NOT announce pfo:database-updated yet: the browser mirrors
+    // still hold the pre-restore workspace, and listeners reacting
+    // now would render/save stale browser state against the restored
+    // server workspace. The caller announces the new version only
+    // after the browser restore has landed (deterministic ordering).
     databaseRecoveryRequired = false;
     databaseWriteConflict = false;
-    return { state: 'restored', preRestoreBackup: result.preRestoreBackup ?? null };
+    return {
+        state: 'restored',
+        preRestoreBackup: result.preRestoreBackup ?? null,
+        updatedAt: typeof result.updatedAt === 'string' ? result.updatedAt : null,
+    };
 }
 
 function importData(file, options = {}) {
@@ -3617,25 +3618,16 @@ function importData(file, options = {}) {
                 return;
             }
 
-            // Mission 9 sequence 8: a complete v16 backup also
-            // restores the canonical server records atomically before
-            // the browser mirrors are replaced. A reachable server
-            // refusing aborts the whole restore; an unreachable server
-            // is an explicit local-only fallback named in the result.
-            let serverRestoreNote = '';
-            const serverPayload = buildServerRestorePayload(backup, validatedRecords, parsed);
-            if (serverPayload) {
-                const serverRestore = await attemptServerRestore(serverPayload);
-                serverRestoreNote = serverRestore.state === 'restored'
-                    ? ' Server workspace, family record and account links were restored atomically'
-                        + (serverRestore.preRestoreBackup ? ' (previous database preserved as ' + serverRestore.preRestoreBackup + ').' : '.')
-                    : ' The local server was unreachable, so only this browser was restored; server records were not updated and will reconcile on the next database save.';
-            } else if (backup.includesFamilyRegistry) {
-                serverRestoreNote = ' This older backup restored browser data only; server family/links records were not updated and will reconcile on the next database save.';
-            }
-
+            // Deterministic restore ordering (wave A2): snapshot the
+            // browser mirrors and validate the replacement records
+            // BEFORE the server restore, so a preparation failure
+            // aborts with nothing changed anywhere, and the browser
+            // phase after the server restore is writes-only with a
+            // rollback snapshot already in hand.
+            let storageKeys = [];
+            let previousValues = [];
             if (backup.includesCashFlow) {
-                const storageKeys = [STORAGE_KEY, GOALS_STORAGE_KEY, 'pfo-os.cash-flow.v1', 'pfo-os.cash-flow-budgets.v1', HISTORICAL_STORAGE_KEY, ...(backup.includesInvestmentLedger ? Object.values(INVESTMENT_STORAGE_KEYS) : []),
+                storageKeys = [STORAGE_KEY, GOALS_STORAGE_KEY, 'pfo-os.cash-flow.v1', 'pfo-os.cash-flow-budgets.v1', HISTORICAL_STORAGE_KEY, ...(backup.includesInvestmentLedger ? Object.values(INVESTMENT_STORAGE_KEYS) : []),
                     ...(backup.includesInvestmentCashLedger ? Object.values(INVESTMENT_CASH_STORAGE_KEYS) : []),
                     ...(backup.includesInvestmentAllocationPolicies ? [INVESTMENT_ALLOCATION_STORAGE_KEY] : []),
                     ...(backup.includesInvestmentConcentrationPolicies ? [INVESTMENT_CONCENTRATION_STORAGE_KEY] : []),
@@ -3668,7 +3660,6 @@ function importData(file, options = {}) {
                     ...(backup.includesAiResearchRecords ? [AI_RESEARCH_RECORDS_STORAGE_NAMESPACE] : []),
                     ...(backup.includesAiProviderSelection ? [AI_PROVIDER_SELECTION_KEY] : []),
                     ...(backup.includesMarketIntelligenceRecords ? [MARKET_INTELLIGENCE_LAB_NAMESPACE] : [])];
-                let previousValues;
                 try {
                     previousValues = storageKeys.map((key) => [key, localStorage.getItem(key)]);
                     calculateFinancialTotals(validatedRecords);
@@ -3676,6 +3667,29 @@ function importData(file, options = {}) {
                     showToast(error instanceof Error ? 'Could not safely prepare workspace restore: ' + error.message : 'Could not inspect current storage. Nothing was imported.');
                     return;
                 }
+            }
+            let serverRestoreUpdatedAt = null;
+            let serverRestored = false;
+            // Mission 9 sequence 8: a complete v16 backup also
+            // restores the canonical server records atomically before
+            // the browser mirrors are replaced. A reachable server
+            // refusing aborts the whole restore; an unreachable server
+            // is an explicit local-only fallback named in the result.
+            let serverRestoreNote = '';
+            const serverPayload = buildServerRestorePayload(backup, validatedRecords, parsed);
+            if (serverPayload) {
+                const serverRestore = await attemptServerRestore(serverPayload);
+                serverRestored = serverRestore.state === 'restored';
+                serverRestoreUpdatedAt = serverRestore.updatedAt ?? null;
+                serverRestoreNote = serverRestore.state === 'restored'
+                    ? ' Server workspace, family record and account links were restored atomically'
+                        + (serverRestore.preRestoreBackup ? ' (previous database preserved as ' + serverRestore.preRestoreBackup + ').' : '.')
+                    : ' The local server was unreachable, so only this browser was restored; server records were not updated and will reconcile on the next database save.';
+            } else if (backup.includesFamilyRegistry) {
+                serverRestoreNote = ' This older backup restored browser data only; server family/links records were not updated and will reconcile on the next database save.';
+            }
+
+            if (backup.includesCashFlow) {
                 try {
                     if (!persistJson(localStorage, STORAGE_KEY, validatedRecords)) throw new Error('Could not save financial records.');
                     if (!saveSavedGoals(localStorage, backup.goals)) throw new Error('Could not save financial goals.');
@@ -3697,7 +3711,7 @@ function importData(file, options = {}) {
                     if (backup.includesLedgerReconciliationHistory) persistLedgerReconciliationHistory(backup);
                     if (backup.includesInvestmentCorporateActions) persistInvestmentCorporateActions(backup);
                     if (backup.includesAccountLinks) persistAccountLinks(backup);
-                    if (backup.includesLedgerCorrectionProposals && backup.includesLedgerReconciliationFindings && backup.includesInvestmentLedgerImportOutcomes) persistLedgerWorkspaceCollections(localStorage, backup);
+                    if (backup.includesLedgerCorrectionProposals || backup.includesLedgerReconciliationFindings || backup.includesInvestmentLedgerImportOutcomes || backup.includesInvestmentLedgerImportSessions || backup.includesLedgerReconciliationRuns || backup.includesLedgerFindingEvidence) persistLedgerWorkspaceCollections(localStorage, backup);
                     persistOptionalBackupCollections(backup);
                 } catch (error) {
                     const restored = previousValues.map(([key, value]) => restoreStorageValue(key, value)).every(Boolean);
@@ -3718,7 +3732,8 @@ function importData(file, options = {}) {
                         ledgerCollectionsStorageHealthy = false;
                         showToast('Workspace restore failed and rollback was incomplete. Stop editing and preserve this browser profile for recovery.');
                     } else {
-                        showToast(error instanceof Error ? error.message + ' The previous workspace data was restored.' : 'Workspace restore failed; the previous data was restored.');
+                        showToast((error instanceof Error ? error.message + ' The previous workspace data was restored.' : 'Workspace restore failed; the previous data was restored.')
+                            + (serverRestored ? ' WARNING: the server workspace was already restored and now differs from this browser; restore from SQLite or re-import the backup before saving, so the older browser data does not overwrite the restored server workspace.' : ''));
                     }
                     return;
                 }
@@ -3752,6 +3767,11 @@ function importData(file, options = {}) {
                 window.dispatchEvent(new Event('pfo:cashflow-restored'));
                 window.dispatchEvent(new Event('pfo:cashflow-updated'));
                 window.dispatchEvent(new Event('pfo:workspace-updated'));
+                if (serverRestoreUpdatedAt !== null) {
+                    window.dispatchEvent(new CustomEvent('pfo:database-updated', {
+                        detail: { updatedAt: serverRestoreUpdatedAt },
+                    }));
+                }
                 renderHistoricalSnapshots();
                 const sourceSuffix = options.sourceLabel ? ' from ' + options.sourceLabel : '';
                 showToast('Restored full workspace' + sourceSuffix + ': ' + records.length + ' records, ' + savedGoals.length

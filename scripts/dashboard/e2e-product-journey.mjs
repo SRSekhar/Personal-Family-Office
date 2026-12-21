@@ -65,7 +65,9 @@
  *      states, and a provider registered through the documented
  *      event renders its figure with basis, freshness, warning
  *      and drill-down.
- *   6. FIRE planner — readiness is calculated from typed assumptions.
+ *   6. FIRE planner, compare scenarios and simulator — blank required
+ *      assumptions (ruling 7A) are asserted before explicit fills,
+ *      including after a reload; nothing is prefilled or restored.
  *   7. Reports — a standalone report downloads with no scripts.
  *   8. Audit & backup — a verified workspace backup is created, a
  *      backtesting backup is created through the real workspace,
@@ -336,6 +338,36 @@ function trackPageDiagnostics(page) {
 
 function assertNoPageErrors(pageErrors, step) {
     assert.deepEqual(pageErrors, [], 'no page errors during ' + step + ' (got: ' + pageErrors.join(' | ') + ')');
+}
+
+// Ruling 7A: assumption fields start empty. Assert blank BEFORE any
+// fill/copy in the segment (a fill first would overwrite and hide a
+// prefill), and again after a real reload — fragment-only navigation
+// does not clear inputs typed earlier in the run.
+const FIRE_PLANNER_ASSUMPTION_FIELDS = ['fire-return', 'fire-inflation', 'fire-withdrawal'];
+const FIRE_COMPARE_ASSUMPTION_FIELDS = ['a', 'b', 'c'].flatMap((key) =>
+    ['contribution', 'return', 'inflation', 'withdrawal'].map((field) => `fire-compare-${key}-${field}`));
+const FIRE_SIMULATOR_REQUIRED_FIELDS = [
+    'firesim-age', 'firesim-growth', 'firesim-return', 'firesim-inflation',
+    'firesim-expenses', 'firesim-withdrawal', 'firesim-target-age', 'firesim-life-age'
+];
+const FIRE_SIMULATOR_EXPLICIT_FIELDS = [
+    'firesim-mc-volatility',
+    'firesim-scenario-a-name', 'firesim-scenario-a-return', 'firesim-scenario-a-inflation',
+    'firesim-scenario-b-name', 'firesim-scenario-b-return', 'firesim-scenario-b-inflation'
+];
+
+async function assertBlankFields(ids, context) {
+    for (const id of ids) {
+        assert.equal(await page.locator(`#${id}`).inputValue(), '',
+            `${context}: #${id} must start empty, never prefilled (ruling 7A)`);
+    }
+}
+
+async function fillFields(values) {
+    for (const [id, value] of Object.entries(values)) {
+        await page.locator(`#${id}`).fill(value);
+    }
 }
 
 // Read one corporate-action history row's cells by event id (and
@@ -1380,18 +1412,94 @@ try {
     assert.doesNotMatch(await page.locator('#intelligence-card-performance').innerText(), /Synthetic journey warning/);
     assertNoPageErrors(pageErrors, 'financial intelligence shell');
 
-    // 6. FIRE planner from typed assumptions.
+    // 6. FIRE planner, compare scenarios and simulator from typed
+    // assumptions. Blank required fields are asserted before filling:
+    // fragment navigation to #fire-planner does not itself clear
+    // inputs, so these assertions rely on the fields never having
+    // been filled earlier in the journey (and, below, on a reload).
     await page.goto(baseUrl + '#fire-planner', { waitUntil: 'load' });
-    await page.locator('#fire-current-portfolio').fill('2500000');
-    await page.locator('#fire-annual-contribution').fill('300000');
-    await page.locator('#fire-return').fill('7');
-    await page.locator('#fire-inflation').fill('3.5');
-    await page.locator('#fire-withdrawal').fill('4');
+    await assertBlankFields(FIRE_PLANNER_ASSUMPTION_FIELDS, 'FIRE planner on first use');
+    await fillFields({
+        'fire-current-portfolio': '2500000', 'fire-annual-contribution': '300000',
+        'fire-years': '10', 'fire-return': '7', 'fire-inflation': '3.5',
+        'fire-spending': '600000', 'fire-withdrawal': '4'
+    });
     await page.locator('#fire-planner-form button[type="submit"]').click();
     await page.waitForFunction(() => !globalThis.document.querySelector('#fire-results')?.hidden);
     assert.notEqual((await page.locator('#fire-target-corpus').innerText()).trim(), '—');
     assert.notEqual((await page.locator('#fire-projected-portfolio').innerText()).trim(), '—');
     assertNoPageErrors(pageErrors, 'FIRE planner');
+
+    // Compare scenarios: blank before opening/filling (no copy-first
+    // shortcut that would mask a prefill), then explicit per-scenario
+    // assumptions.
+    await assertBlankFields(FIRE_COMPARE_ASSUMPTION_FIELDS, 'FIRE compare scenarios on first open');
+    await page.locator('#fire-compare-toggle').click();
+    assert.equal(await page.locator('#fire-comparison').isVisible(), true,
+        'scenario comparison panel should open');
+    await fillFields({
+        'fire-compare-a-name': 'Conservative', 'fire-compare-a-contribution': '200000',
+        'fire-compare-a-return': '6', 'fire-compare-a-inflation': '3.5', 'fire-compare-a-withdrawal': '4',
+        'fire-compare-b-name': 'Baseline', 'fire-compare-b-contribution': '300000',
+        'fire-compare-b-return': '7', 'fire-compare-b-inflation': '3.5', 'fire-compare-b-withdrawal': '4',
+        'fire-compare-c-name': 'Higher saving', 'fire-compare-c-contribution': '500000',
+        'fire-compare-c-return': '8', 'fire-compare-c-inflation': '3.5', 'fire-compare-c-withdrawal': '4'
+    });
+    await page.locator('#fire-compare-run').click();
+    await page.waitForFunction(() => !globalThis.document.querySelector('#fire-compare-results')?.hidden);
+    assert.equal(await page.locator('#fire-compare-body tr').count(), 3,
+        'comparison should render all three explicitly filled scenarios');
+    assert.match(await page.locator('#fire-compare-body').innerText(),
+        /Conservative[\s\S]*Baseline[\s\S]*Higher saving/);
+    assertNoPageErrors(pageErrors, 'FIRE compare scenarios');
+
+    // FIRE simulator: required and explicit-only fields blank, then
+    // filled explicitly; scenario compare likewise.
+    await page.goto(baseUrl + '#fire-simulator', { waitUntil: 'load' });
+    await assertBlankFields(FIRE_SIMULATOR_REQUIRED_FIELDS, 'FIRE simulator on first use');
+    await assertBlankFields(FIRE_SIMULATOR_EXPLICIT_FIELDS, 'FIRE simulator explicit-only fields on first use');
+    await fillFields({
+        'firesim-age': '40', 'firesim-investable': '5000000', 'firesim-illiquid': '0',
+        'firesim-liabilities': '0', 'firesim-monthly': '50000', 'firesim-growth': '5',
+        'firesim-return': '8', 'firesim-inflation': '5', 'firesim-expenses': '50000',
+        'firesim-withdrawal': '4', 'firesim-target-age': '55', 'firesim-life-age': '85'
+    });
+    await page.locator('#firesim-form button[type="submit"]').click();
+    await page.waitForFunction(() => !globalThis.document.querySelector('#firesim-results')?.hidden);
+    assert.match(await page.locator('#firesim-results').innerText(),
+        /Your assumptions: return 8\.00%, inflation 5\.00%/,
+        'simulator should echo the explicitly chosen assumptions');
+    await assertBlankFields(FIRE_SIMULATOR_EXPLICIT_FIELDS, 'FIRE simulator scenarios before compare');
+    await fillFields({
+        'firesim-scenario-a-name': 'Lower return', 'firesim-scenario-a-return': '6',
+        'firesim-scenario-a-inflation': '5',
+        'firesim-scenario-b-name': 'Higher return', 'firesim-scenario-b-return': '10',
+        'firesim-scenario-b-inflation': '4'
+    });
+    await page.locator('#firesim-compare').click();
+    assert.match(await page.locator('#firesim-results').innerText(),
+        /Scenario comparison[\s\S]*Lower return[\s\S]*Higher return/,
+        'simulator comparison should render both explicitly labelled scenarios');
+    assertNoPageErrors(pageErrors, 'FIRE simulator');
+
+    // Reload blanks planner, compare and simulator assumptions; they
+    // are refilled explicitly, never restored from storage/prefills.
+    await page.reload({ waitUntil: 'load' });
+    await assertBlankFields(FIRE_PLANNER_ASSUMPTION_FIELDS, 'FIRE planner after reload');
+    await assertBlankFields(FIRE_COMPARE_ASSUMPTION_FIELDS, 'FIRE compare scenarios after reload');
+    await assertBlankFields(FIRE_SIMULATOR_REQUIRED_FIELDS, 'FIRE simulator after reload');
+    await assertBlankFields(FIRE_SIMULATOR_EXPLICIT_FIELDS, 'FIRE simulator explicit-only fields after reload');
+    await page.goto(baseUrl + '#fire-planner', { waitUntil: 'load' });
+    await fillFields({
+        'fire-current-portfolio': '2500000', 'fire-annual-contribution': '300000',
+        'fire-years': '10', 'fire-return': '7', 'fire-inflation': '3.5',
+        'fire-spending': '600000', 'fire-withdrawal': '4'
+    });
+    await page.locator('#fire-planner-form button[type="submit"]').click();
+    await page.waitForFunction(() => !globalThis.document.querySelector('#fire-results')?.hidden);
+    assert.notEqual((await page.locator('#fire-projected-portfolio').innerText()).trim(), '—',
+        'FIRE readiness should calculate again after explicit refill following reload');
+    assertNoPageErrors(pageErrors, 'FIRE planner after reload');
 
     // 7. Reports: a standalone ratios report downloads with no scripts.
     const [download] = await Promise.all([
@@ -1520,7 +1628,7 @@ try {
     assert.equal(afterLogout, 401, 'sign-out must end the session');
     assertNoPageErrors(pageErrors, 'login and logout');
 
-    process.stdout.write('PASS: product journey — navigation, family setup, ledger seeding, asset entry, import, template → pending → approve → commit, portfolio, snapshot, account connections, reconcile → history, corporate actions, FIRE, reports, backup/restore, login/logout.\n');
+    process.stdout.write('PASS: product journey — navigation, family setup, ledger seeding, asset entry, import, template → pending → approve → commit, portfolio, snapshot, account connections, reconcile → history, corporate actions, FIRE planner/compare/simulator (blank assumptions, explicit fills, reload), reports, backup/restore, login/logout.\n');
 } catch (error) {
     process.stderr.write('FAIL: product journey — ' + (error instanceof Error ? error.stack : String(error)) + '\n');
     // Capture browser-side failure evidence into the temporary directory
