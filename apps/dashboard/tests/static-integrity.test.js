@@ -122,6 +122,19 @@ describe('FIRE planner interaction contracts', () => {
             expect(tag).toContain('required');
             expect(tag).not.toContain('value=');
         }
+        // Compare scenarios: every per-scenario contribution, return,
+        // inflation and withdrawal field is likewise required and
+        // blank; only the explicit copy action or typing fills them.
+        for (const key of ['a', 'b', 'c']) {
+            for (const field of ['contribution', 'return', 'inflation', 'withdrawal']) {
+                const id = `fire-compare-${key}-${field}`;
+                const tag = html.match(new RegExp(`<input id="${id}"[^>]*>`))?.[0] ?? '';
+                expect(tag, id).toContain('required');
+                expect(tag, id).not.toContain('value=');
+            }
+        }
+        // Reset clears compare assumptions back to blank.
+        expect(app).toContain("for (const field of ['contribution', 'return', 'inflation', 'withdrawal']) $(`#fire-compare-${key}-${field}`).value = '';");
         expect(app).toContain("expectedAnnualReturn:'',annualInflationRate:''");
         expect(app).toContain("withdrawalRate:''");
         expect(app).toContain('not assumed for you');

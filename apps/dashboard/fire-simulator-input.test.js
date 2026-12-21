@@ -51,6 +51,31 @@ describe('FIRE simulator explicit assumptions', () => {
         expect(requiredAssumptionPercent('0', 'Annual contribution growth (%)')).toBe(0);
     });
 
+    it('every required and explicit-only simulator field starts blank (ruling 7A)', async () => {
+        const html = await readFile(new URL('./index.html', import.meta.url), 'utf8');
+        const tagFor = (id) => new RegExp(`<input id="${id}"[^>]*>`).exec(html)?.[0] ?? '';
+        // Required: age, contribution growth, return, inflation,
+        // expenses, withdrawal and both ages must be chosen explicitly.
+        for (const id of [
+            'firesim-age', 'firesim-growth', 'firesim-return', 'firesim-inflation',
+            'firesim-expenses', 'firesim-withdrawal', 'firesim-target-age', 'firesim-life-age',
+        ]) {
+            expect(tagFor(id), id).not.toBe('');
+            expect(tagFor(id), id).toContain('required');
+            expect(tagFor(id), id).not.toContain('value=');
+        }
+        // Explicit-only when used: Monte Carlo volatility and the
+        // scenario-compare return/inflation assumptions (and labels).
+        for (const id of [
+            'firesim-mc-volatility',
+            'firesim-scenario-a-name', 'firesim-scenario-a-return', 'firesim-scenario-a-inflation',
+            'firesim-scenario-b-name', 'firesim-scenario-b-return', 'firesim-scenario-b-inflation',
+        ]) {
+            expect(tagFor(id), id).not.toBe('');
+            expect(tagFor(id), id).not.toContain('value=');
+        }
+    });
+
     it('non-numeric assumptions are refused with the field named', () => {
         expect(() => requiredAssumptionPercent('eight', 'Expected annual return (%)')).toThrow(
             /Expected annual return \(%\) must be a number/,

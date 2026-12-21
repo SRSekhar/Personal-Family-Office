@@ -1619,6 +1619,33 @@ describe('amount discrepancy correction proposals (owner ruling 1C)', () => {
         expect(database.getWorkspace().payload.ledgerCorrectionProposals).toEqual([]);
     });
 
+    it('refuses an operator-asserted expected amount without statement-evidence binding', async () => {
+        const { database, run } = await discrepancyDatabase();
+        // No runId: expectedPaise is merely operator-typed.
+        await expect(generateAmountDiscrepancyCorrectionProposal(
+            database, 'EV-1',
+            { createdBy: 'operator', attachment: discrepancyAttachment() },
+            run.updatedAt,
+        )).rejects.toThrow('not bound to statement evidence');
+        // Run bound but statement amount diverged from expectedPaise.
+        const diverged = discrepancyAttachment({
+            findingRef: { runId: run.run.runId },
+            discrepancy: { expectedPaise: 23000 },
+        });
+        await expect(generateAmountDiscrepancyCorrectionProposal(
+            database, 'EV-1', { createdBy: 'operator', attachment: diverged }, run.updatedAt,
+        )).rejects.toThrow(/no longer evidences|does not evidence/);
+        // Wrong statement id for the run.
+        const wrongStatement = discrepancyAttachment({
+            findingRef: { runId: run.run.runId, statementId: 'statement-other' },
+        });
+        await expect(generateAmountDiscrepancyCorrectionProposal(
+            database, 'EV-1', { createdBy: 'operator', attachment: wrongStatement }, run.updatedAt,
+        )).rejects.toThrow('does not match its reconciliation run statement');
+        expect(database.getWorkspace().payload.investmentTransactions).toHaveLength(1);
+        expect(database.getWorkspace().payload.ledgerCorrectionProposals).toEqual([]);
+    });
+
     it('refuses a trade unit-price discrepancy instead of inventing cost basis', async () => {
         const { database } = await createDatabase();
         const payload = seedPayload();

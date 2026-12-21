@@ -136,6 +136,32 @@ describe('v16 ledger workspace collection adapters', () => {
         expect(JSON.parse(storage.getItem(INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY))).toEqual([]);
     });
 
+    it('persists only the collections a partial backup carries, preserving the rest', () => {
+        const storage = memoryStorage({
+            [LEDGER_CORRECTION_PROPOSALS_STORAGE_KEY]: JSON.stringify(correctionLog()),
+            [LEDGER_RECONCILIATION_FINDINGS_STORAGE_KEY]: JSON.stringify(findingsLog()),
+            [INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY]: JSON.stringify([outcomeReport()]),
+        });
+        // Partial backup: only findings carried. Previously the
+        // restore caller skipped the persist unless all three core
+        // collections were present, leaving stale mirrors.
+        persistLedgerWorkspaceCollections(storage, {
+            schemaVersion: 16,
+            ledgerReconciliationFindings: [],
+        });
+        expect(storage.getItem(LEDGER_RECONCILIATION_FINDINGS_STORAGE_KEY)).toBeNull();
+        expect(storage.getItem(LEDGER_CORRECTION_PROPOSALS_STORAGE_KEY)).not.toBeNull();
+        expect(JSON.parse(storage.getItem(INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY)))
+            .toHaveLength(1);
+        // Malformed carried collection writes nothing at all.
+        expect(() => persistLedgerWorkspaceCollections(storage, {
+            schemaVersion: 16,
+            ledgerCorrectionProposals: [],
+            investmentLedgerImportOutcomes: [{ bogus: true }],
+        })).toThrow();
+        expect(storage.getItem(LEDGER_CORRECTION_PROPOSALS_STORAGE_KEY)).not.toBeNull();
+    });
+
     it('fails closed on malformed stored logs or outcome reports', () => {
         const invalidCorrection = memoryStorage({
             [LEDGER_CORRECTION_PROPOSALS_STORAGE_KEY]: JSON.stringify({ ...correctionLog(), proposalCount: 1 }),

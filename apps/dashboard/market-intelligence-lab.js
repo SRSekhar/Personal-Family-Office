@@ -192,29 +192,7 @@ export function parseLabRecords(value) {
     const costLedger = value.costLedger === undefined ? [] : listOf(value.costLedger, parseLabCostEntry, 'costLedger');
     const providerGate = value.providerGate === undefined ? null : parseLabProviderGate(value.providerGate);
     const docById = new Map(documents.map((d) => [d.id, d]));
-    for (const doc of researchDocs) {
-        if (!effectiveRegistry.some((e) => e.ticker === doc.ticker)) fail(`Lab research ticker "${doc.ticker}" is not in the registry; provenance refused.`);
-        const docs = doc.documentIds.map((id) => docById.get(id));
-        if (docs.some((d) => !d)) fail('Lab research document references a document that is not persisted; provenance refused.');
-        if (doc.syntheticOnly !== docs.every((d) => d.synthetic)) fail('Lab research syntheticOnly does not match its documents; provenance refused.');
-        for (const w of doc.warnings) if (!WARNING_PATTERNS.some(([k]) => k === w)) fail(`Lab research warning "${w}" is unknown.`);
-        for (const ev of doc.evidence) {
-            const containing = docs.filter((d) => `${d.title}\n${d.body}`.includes(ev.claimValue));
-            if (ev.status === 'verified' && !containing.some((d) => !d.synthetic
-                && (d.sourceKind === 'official-filing' || d.sourceKind === 'licensed-feed'))) {
-                fail('Lab evidence marked verified is not present in a primary permitted document; provenance refused.');
-            }
-            if (doc.syntheticOnly && ev.status !== 'refused') fail('Synthetic-only Lab evidence must be refused, never verified.');
-            if (ev.status === 'corroborated' && new Set(containing.filter((d) => !d.synthetic).map((d) => d.sourceLabel.toLowerCase())).size < 2) {
-                fail('Lab evidence marked corroborated lacks two independent containing sources.');
-            }
-        }
-        if (doc.criticVerdict === 'usable-with-caution'
-            && (doc.syntheticOnly || doc.evidence.length === 0 || doc.evidence.some((e) => e.status !== 'verified')
-                || doc.warnings.includes('guaranteed-return') || doc.warnings.includes('manipulation'))) {
-            fail('Lab critic verdict usable-with-caution is inconsistent with its evidence; provenance refused.');
-        }
-    }
+    for (const doc of researchDocs) validateResearchProvenance(doc, effectiveRegistry, docById);
     for (const pos of virtualPositions) {
         if (pos.ideaId !== null && !ideas.some((i) => i.id === pos.ideaId)) fail('Lab virtual position references an idea that is not persisted.');
     }
@@ -232,6 +210,30 @@ export function parseLabRecords(value) {
     if (providerGate) records.providerGate = providerGate;
     return records;
 }
+
+function validateResearchProvenance(doc, effectiveRegistry, docById) {
+    if (!effectiveRegistry.some((e) => e.ticker === doc.ticker)) fail(`Lab research ticker "${doc.ticker}" is not in the registry; provenance refused.`);
+    const docs = doc.documentIds.map((id) => docById.get(id));
+    if (docs.some((d) => !d)) fail('Lab research document references a document that is not persisted; provenance refused.');
+    if (doc.syntheticOnly !== docs.every((d) => d.synthetic)) fail('Lab research syntheticOnly does not match its documents; provenance refused.');
+    for (const w of doc.warnings) if (!WARNING_PATTERNS.some(([k]) => k === w)) fail(`Lab research warning "${w}" is unknown.`);
+    for (const ev of doc.evidence) {
+        const containing = docs.filter((d) => `${d.title}\n${d.body}`.includes(ev.claimValue));
+        if (ev.status === 'verified' && !containing.some((d) => !d.synthetic
+            && (d.sourceKind === 'official-filing' || d.sourceKind === 'licensed-feed'))) {
+            fail('Lab evidence marked verified is not present in a primary permitted document; provenance refused.');
+        }
+        if (doc.syntheticOnly && ev.status !== 'refused') fail('Synthetic-only Lab evidence must be refused, never verified.');
+        if (ev.status === 'corroborated' && new Set(containing.filter((d) => !d.synthetic).map((d) => d.sourceLabel.toLowerCase())).size < 2) {
+            fail('Lab evidence marked corroborated lacks two independent containing sources.');
+        }
+    }
+    if (doc.criticVerdict === 'usable-with-caution'
+        && (doc.syntheticOnly || doc.evidence.length === 0 || doc.evidence.some((e) => e.status !== 'verified')
+            || doc.warnings.includes('guaranteed-return') || doc.warnings.includes('manipulation'))) {
+        fail('Lab critic verdict usable-with-caution is inconsistent with its evidence; provenance refused.');
+    }
+}
 /** A backup is not owner approval: restore forces paid activation off. */
 export function parseLabRecordsForRestore(value) {
     const records = parseLabRecords(value);
@@ -245,16 +247,110 @@ export function serializeLabRecords(records) {
     return JSON.stringify(parseLabRecords(records));
 }
 
-export function readLabRecords(storage) {
-    const raw = storage.getItem(MARKET_INTELLIGENCE_LAB_NAMESPACE);
-    return raw === null ? emptyLabRecords() : parseLabRecords(JSON.parse(raw));
+/* Incremental append: the parsed records and their id/document/idea
+   indexes are cached per storage object, keyed by the exact raw
+   string. An append therefore validates only the new record (plus
+   its cross-references through the indexes) instead of re-parsing
+   and re-validating every persisted record — O(1) validation per
+   append rather than O(n), so building a history is O(n), not
+   O(n^2). The canonical single-key JSON is unchanged for backup /
+   restore compatibility; serializing it remains O(n) bytes, which
+   is inherent to that format. Cached snapshots are frozen so a
+   caller cannot poison the cache by mutating a returned object;
+   any external write changes the raw string and invalidates it. */
+const labCache = new WeakMap();
+function freezeRecords(records) {
+    for (const value of Object.values(records)) {
+        if (Array.isArray(value)) Object.freeze(value);
+    }
+    return Object.freeze(records);
 }
-
+function indexRecords(records) {
+    const ids = new Set();
+    for (const key of ['runs', 'ideas', 'documents', 'researchDocs', 'virtualPositions', 'costLedger']) {
+        for (const record of records[key] ?? []) ids.add(record.id);
+    }
+    return {
+        ids,
+        docById: new Map((records.documents ?? []).map((d) => [d.id, d])),
+        ideaIds: new Set((records.ideas ?? []).map((i) => i.id)),
+        costById: new Map((records.costLedger ?? []).map((e) => [e.id, e])),
+    };
+}
+function cachedLabEntry(storage) {
+    const raw = storage.getItem(MARKET_INTELLIGENCE_LAB_NAMESPACE);
+    const hit = labCache.get(storage);
+    if (hit && hit.raw === raw) return hit;
+    const records = freezeRecords(raw === null ? emptyLabRecords() : parseLabRecords(JSON.parse(raw)));
+    const entry = { raw, records, index: indexRecords(records) };
+    labCache.set(storage, entry);
+    return entry;
+}
+export function readLabRecords(storage) {
+    return cachedLabEntry(storage).records;
+}
+function parseAppendCandidate(key, record, records, index) {
+    const registry = effectiveLabRegistry(records);
+    switch (key) {
+        case 'runs': return parseLabRun(record);
+        case 'ideas': return parseLabIdea(record, registry);
+        case 'documents': return parseLabDocument(record);
+        case 'researchDocs': {
+            const doc = parseLabResearchDoc(record);
+            validateResearchProvenance(doc, registry, index.docById);
+            return doc;
+        }
+        case 'virtualPositions': {
+            const pos = parseLabVirtualPosition(record);
+            if (pos.ideaId !== null && !index.ideaIds.has(pos.ideaId)) {
+                fail('Lab virtual position references an idea that is not persisted.');
+            }
+            return pos;
+        }
+        case 'costLedger': return parseLabCostEntry(record);
+        default: return fail(`Lab collection "${key}" is not appendable.`);
+    }
+}
+/**
+ * Atomic append at the caller, including the cost ledger:
+ * - validation happens before any write, so a refused record
+ *   leaves storage byte-identical;
+ * - a throwing setItem (quota) leaves the previous value intact
+ *   and the cache still describing it, so the caller can retry;
+ * - a concurrent writer (another tab) between read and write is
+ *   detected by re-reading before and after the write; the append
+ *   then merges onto the concurrent value instead of overwriting
+ *   it, so neither record is lost;
+ * - re-appending an identical cost entry (crash/retry after the
+ *   write landed) is an idempotent no-op, while the same id with
+ *   different contents is refused — spend is never double-counted
+ *   and never silently replaced.
+ */
 function append(storage, key, record) {
-    const records = readLabRecords(storage);
-    const next = parseLabRecords({ ...records, [key]: [...records[key], record] });
-    storage.setItem(MARKET_INTELLIGENCE_LAB_NAMESPACE, JSON.stringify(next));
-    return next;
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+        const entry = cachedLabEntry(storage);
+        const parsed = parseAppendCandidate(key, record, entry.records, entry.index);
+        if (entry.index.ids.has(parsed.id)) {
+            const existing = key === 'costLedger' ? entry.index.costById.get(parsed.id) : undefined;
+            if (existing && JSON.stringify(existing) === JSON.stringify(parsed)) return entry.records;
+            fail(`Lab records contain duplicate id "${parsed.id}".`);
+        }
+        const next = freezeRecords({
+            ...entry.records,
+            [key]: [...(entry.records[key] ?? []), parsed],
+        });
+        const rawNext = JSON.stringify(next);
+        if (storage.getItem(MARKET_INTELLIGENCE_LAB_NAMESPACE) !== entry.raw) continue;
+        storage.setItem(MARKET_INTELLIGENCE_LAB_NAMESPACE, rawNext);
+        if (storage.getItem(MARKET_INTELLIGENCE_LAB_NAMESPACE) !== rawNext) continue;
+        entry.index.ids.add(parsed.id);
+        if (key === 'documents') entry.index.docById.set(parsed.id, parsed);
+        if (key === 'ideas') entry.index.ideaIds.add(parsed.id);
+        if (key === 'costLedger') entry.index.costById.set(parsed.id, parsed);
+        labCache.set(storage, { raw: rawNext, records: next, index: entry.index });
+        return next;
+    }
+    return fail('Lab records changed concurrently on every append attempt; retry the append.');
 }
 export function appendLabRun(storage, run) { return append(storage, 'runs', run); }
 export function appendLabIdea(storage, idea) { return append(storage, 'ideas', idea); }
@@ -527,24 +623,25 @@ export function labCostStatus(gate, costLedger, estimatedUsd, atIso) {
 }
 export function appendLabRecord(storage, key, record) {
     if (!['documents', 'researchDocs', 'virtualPositions', 'costLedger'].includes(key)) fail(`Lab collection "${key}" is not appendable.`);
-    const records = readLabRecords(storage);
-    const next = parseLabRecords({ ...records, [key]: [...(records[key] ?? []), record] });
-    storage.setItem(MARKET_INTELLIGENCE_LAB_NAMESPACE, JSON.stringify(next));
-    return next;
+    return append(storage, key, record);
 }
 export function upsertLabRegistryEntry(storage, entry) {
     const records = readLabRecords(storage);
     const clean = parseLabRegistry([entry])[0];
     const registry = [...(records.registry ?? []).filter((e) => e.ticker !== clean.ticker), clean]
         .sort((a, b) => a.ticker.localeCompare(b.ticker));
-    const next = parseLabRecords({ ...records, registry });
-    storage.setItem(MARKET_INTELLIGENCE_LAB_NAMESPACE, JSON.stringify(next));
+    const next = freezeRecords(parseLabRecords({ ...records, registry }));
+    const rawNext = JSON.stringify(next);
+    storage.setItem(MARKET_INTELLIGENCE_LAB_NAMESPACE, rawNext);
+    labCache.set(storage, { raw: rawNext, records: next, index: indexRecords(next) });
     return next;
 }
 export function setLabProviderGate(storage, gate) {
     const records = readLabRecords(storage);
-    const next = parseLabRecords({ ...records, providerGate: parseLabProviderGate(gate) });
-    storage.setItem(MARKET_INTELLIGENCE_LAB_NAMESPACE, JSON.stringify(next));
+    const next = freezeRecords(parseLabRecords({ ...records, providerGate: parseLabProviderGate(gate) }));
+    const rawNext = JSON.stringify(next);
+    storage.setItem(MARKET_INTELLIGENCE_LAB_NAMESPACE, rawNext);
+    labCache.set(storage, { raw: rawNext, records: next, index: indexRecords(next) });
     return next;
 }
 export function effectiveLabRegistry(records) {

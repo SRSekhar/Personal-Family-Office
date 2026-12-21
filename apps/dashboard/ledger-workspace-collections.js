@@ -464,43 +464,97 @@ export function validateLedgerWorkspaceCollections(backup) {
 }
 
 export function persistLedgerWorkspaceCollections(storage, backup) {
-    // Validate every collection before writing any of them, so a malformed
-    // backup cannot partially replace the stored logs.
-    const validated = validateLedgerWorkspaceCollections(backup);
-    const correctionProposals = persistSingleLog(
-        storage,
-        LEDGER_CORRECTION_PROPOSALS_STORAGE_KEY,
-        validated.ledgerCorrectionProposals,
-        'Ledger correction proposals',
-        validateLedgerCorrectionProposalLogData,
-    );
-    const reconciliationFindings = persistSingleLog(
-        storage,
-        LEDGER_RECONCILIATION_FINDINGS_STORAGE_KEY,
-        validated.ledgerReconciliationFindings,
-        'Ledger reconciliation findings',
-        validateLedgerReconciliationFindingsLogData,
-    );
-    const importOutcomes = validated.investmentLedgerImportOutcomes;
-    storage.setItem(INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY, JSON.stringify(importOutcomes));
-    const importSessions = validated.investmentLedgerImportSessions;
-    if (importSessions !== undefined) {
-        storage.setItem(INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY, JSON.stringify(importSessions));
+    // Validate every collection the backup carries before writing
+    // any of them, so a malformed backup cannot partially replace
+    // the stored logs. Collections the backup does not carry are
+    // preserved untouched (older/partial backups restore
+    // deterministically collection by collection; previously the
+    // restore caller skipped this persist entirely unless all
+    // three core collections were present, silently keeping stale
+    // browser mirrors for the ones that were present).
+    const validated = {};
+    if (backup.ledgerCorrectionProposals !== undefined) {
+        validated.ledgerCorrectionProposals = validateSingleLogCollection(
+            backup.ledgerCorrectionProposals,
+            'Ledger correction proposals',
+            validateLedgerCorrectionProposalLogData,
+        );
     }
-    const reconciliationRuns = validated.ledgerReconciliationRuns;
-    if (reconciliationRuns !== undefined) {
-        storage.setItem(LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE, JSON.stringify(reconciliationRuns));
+    if (backup.ledgerReconciliationFindings !== undefined) {
+        validated.ledgerReconciliationFindings = validateSingleLogCollection(
+            backup.ledgerReconciliationFindings,
+            'Ledger reconciliation findings',
+            validateLedgerReconciliationFindingsLogData,
+        );
     }
-    const findingEvidence = validated.ledgerFindingEvidence;
-    if (findingEvidence !== undefined) {
-        storage.setItem(LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE, JSON.stringify(findingEvidence));
+    if (backup.investmentLedgerImportOutcomes !== undefined) {
+        if (!Array.isArray(backup.investmentLedgerImportOutcomes)) {
+            throw new Error('Investment ledger import outcomes backup must be an array.');
+        }
+        backup.investmentLedgerImportOutcomes.forEach(validateOutcomeReport);
+        validated.investmentLedgerImportOutcomes = backup.investmentLedgerImportOutcomes;
     }
-    return {
-        ledgerCorrectionProposals: correctionProposals,
-        ledgerReconciliationFindings: reconciliationFindings,
-        investmentLedgerImportOutcomes: importOutcomes,
-        ...(importSessions === undefined ? {} : { investmentLedgerImportSessions: importSessions }),
-        ...(reconciliationRuns === undefined ? {} : { ledgerReconciliationRuns: reconciliationRuns }),
-        ...(findingEvidence === undefined ? {} : { ledgerFindingEvidence: findingEvidence }),
-    };
+    if (backup.investmentLedgerImportSessions !== undefined) {
+        validated.investmentLedgerImportSessions = validateImportSessionCollection(
+            backup.investmentLedgerImportSessions,
+        );
+    }
+    if (backup.ledgerReconciliationRuns !== undefined) {
+        validated.ledgerReconciliationRuns = validateReconciliationRunCollection(
+            backup.ledgerReconciliationRuns,
+        );
+    }
+    if (backup.ledgerFindingEvidence !== undefined) {
+        validated.ledgerFindingEvidence = validateLedgerFindingEvidenceCollection(
+            backup.ledgerFindingEvidence,
+        );
+    }
+    const result = {};
+    if (validated.ledgerCorrectionProposals !== undefined) {
+        result.ledgerCorrectionProposals = persistSingleLog(
+            storage,
+            LEDGER_CORRECTION_PROPOSALS_STORAGE_KEY,
+            validated.ledgerCorrectionProposals,
+            'Ledger correction proposals',
+            validateLedgerCorrectionProposalLogData,
+        );
+    }
+    if (validated.ledgerReconciliationFindings !== undefined) {
+        result.ledgerReconciliationFindings = persistSingleLog(
+            storage,
+            LEDGER_RECONCILIATION_FINDINGS_STORAGE_KEY,
+            validated.ledgerReconciliationFindings,
+            'Ledger reconciliation findings',
+            validateLedgerReconciliationFindingsLogData,
+        );
+    }
+    if (validated.investmentLedgerImportOutcomes !== undefined) {
+        storage.setItem(
+            INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY,
+            JSON.stringify(validated.investmentLedgerImportOutcomes),
+        );
+        result.investmentLedgerImportOutcomes = validated.investmentLedgerImportOutcomes;
+    }
+    if (validated.investmentLedgerImportSessions !== undefined) {
+        storage.setItem(
+            INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY,
+            JSON.stringify(validated.investmentLedgerImportSessions),
+        );
+        result.investmentLedgerImportSessions = validated.investmentLedgerImportSessions;
+    }
+    if (validated.ledgerReconciliationRuns !== undefined) {
+        storage.setItem(
+            LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE,
+            JSON.stringify(validated.ledgerReconciliationRuns),
+        );
+        result.ledgerReconciliationRuns = validated.ledgerReconciliationRuns;
+    }
+    if (validated.ledgerFindingEvidence !== undefined) {
+        storage.setItem(
+            LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE,
+            JSON.stringify(validated.ledgerFindingEvidence),
+        );
+        result.ledgerFindingEvidence = validated.ledgerFindingEvidence;
+    }
+    return result;
 }

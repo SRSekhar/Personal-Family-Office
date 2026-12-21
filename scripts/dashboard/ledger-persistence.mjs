@@ -1790,6 +1790,63 @@ function paiseOfMoney(money, label) {
     return paise;
 }
 
+
+/**
+ * Statement-evidence binding for an amount discrepancy (wave A2):
+ * the expected amount must be evidenced, never operator-asserted.
+ * Generation and apply both require the attachment to name the
+ * reconciliation run, statement and source row, the run row to
+ * still show the exact mismatch, and the stored statement-evidence
+ * row to carry the exact expected paise in the discrepancy
+ * currency. Anything missing or diverged fails closed.
+ */
+function assertDiscrepancyStatementEvidence(payload, attachment, transactionId) {
+    const { findingRef, discrepancy } = attachment;
+    if (findingRef.runId === undefined || findingRef.statementId === undefined
+        || findingRef.sourceRowId === undefined) {
+        throw new RangeError(
+            'Amount discrepancy is not bound to statement evidence: it must reference the reconciliation run, statement and source row it came from (runId, statementId, sourceRowId); an operator-asserted expected amount cannot generate or apply a correction. Re-run reconciliation and record the discrepancy from the run finding.',
+        );
+    }
+    const run = readReconciliationRuns(payload).find((item) => item.runId === findingRef.runId);
+    if (!run) {
+        throw new RangeError(
+            `Reconciliation run "${findingRef.runId}" referenced by the amount discrepancy no longer exists; re-run reconciliation before generating a proposal.`,
+        );
+    }
+    if (run.statementId !== findingRef.statementId) {
+        throw new RangeError(
+            'Amount discrepancy statement does not match its reconciliation run statement; re-run reconciliation and record a fresh discrepancy.',
+        );
+    }
+    const row = run.rows.find(
+        (item) => item.transactionId === transactionId
+            && item.sourceRowId === findingRef.sourceRowId,
+    );
+    if (!row || row.status !== 'mismatch'
+        || row.expectedPaise !== discrepancy.expectedPaise
+        || row.actualPaise !== discrepancy.actualPaise) {
+        throw new RangeError(
+            'Reconciliation run row no longer evidences this amount discrepancy; re-run reconciliation and record a fresh discrepancy.',
+        );
+    }
+    const statement = (payload.investmentStatementEvidence ?? []).find(
+        (item) => item.id === findingRef.statementId,
+    );
+    const statementRow = statement?.rows.find(
+        (item) => item.sourceRowId === findingRef.sourceRowId,
+    );
+    if (!statementRow || statementRow.cashAmount === undefined
+        || statementRow.cashAmount.currency !== discrepancy.currency
+        || paiseOfMoney(statementRow.cashAmount, 'Statement row cash amount')
+            !== discrepancy.expectedPaise) {
+        throw new RangeError(
+            'Stored statement evidence row does not evidence the discrepancy expected amount; the expected amount is not operator-asserted. Re-run reconciliation and record a fresh discrepancy.',
+        );
+    }
+    return statementRow;
+}
+
 /**
  * Ruling 1C (2026-12-19): generate the applyable correction proposal
  * for an amount discrepancy the owner explicitly selected to correct
@@ -1880,35 +1937,9 @@ export async function generateAmountDiscrepancyCorrectionProposal(
             `Amount discrepancy actualPaise ${discrepancy.actualPaise} does not match the current ledger amount ${netPaise} paise for basis transaction "${transactionId}"; re-run reconciliation and record a fresh discrepancy.`,
         );
     }
-    // When the discrepancy references a reconciliation run, the run
-    // row must still evidence the same mismatch.
-    let statementRow;
-    if (attachment.findingRef.runId !== undefined) {
-        const run = readReconciliationRuns(payload).find(
-            (item) => item.runId === attachment.findingRef.runId,
-        );
-        if (!run) {
-            throw new RangeError(
-                `Reconciliation run "${attachment.findingRef.runId}" referenced by the amount discrepancy no longer exists; re-run reconciliation before generating a proposal.`,
-            );
-        }
-        const row = run.rows.find(
-            (item) => item.transactionId === transactionId
-                && (attachment.findingRef.sourceRowId === undefined
-                    || item.sourceRowId === attachment.findingRef.sourceRowId),
-        );
-        if (!row || row.status !== 'mismatch'
-            || row.expectedPaise !== discrepancy.expectedPaise
-            || row.actualPaise !== discrepancy.actualPaise) {
-            throw new RangeError(
-                'Reconciliation run row no longer evidences this amount discrepancy; re-run reconciliation and record a fresh discrepancy.',
-            );
-        }
-        const statement = (payload.investmentStatementEvidence ?? []).find(
-            (item) => item.id === run.statementId,
-        );
-        statementRow = statement?.rows.find((item) => item.sourceRowId === row.sourceRowId);
-    }
+    // The expected amount must be bound to stored statement
+    // evidence through its reconciliation run; never operator-asserted.
+    const statementRow = assertDiscrepancyStatementEvidence(payload, attachment, transactionId);
     // Append-only evidence merge: extend, never rewrite.
     const storedEvidence = validatedLedgerCollections(payload).ledgerFindingEvidence ?? [];
     const storedAttachment = storedEvidence.find((item) => item.attachmentId === attachmentId);
@@ -2246,6 +2277,7 @@ function assertAmountDiscrepancyStillApplyable(payload, proposal) {
             `Correction proposal "${proposal.proposalId}" is stale: amount discrepancy "${attachmentId}" currency does not match the basis or candidate currency. The proposal remains approved and the ledger was not changed.`,
         );
     }
+    assertDiscrepancyStatementEvidence(payload, attachment, basisTransactionId);
     const candidatePaise = paiseOfMoney(candidate.cashAmount, 'Correction candidate cash amount');
     if (candidatePaise !== discrepancy.expectedPaise - discrepancy.actualPaise) {
         throw new RangeError(

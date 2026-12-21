@@ -2,7 +2,6 @@
 
 > **Current state (2026-12-12):** this Mission 6 note describes the domain path. The product workflow is now wired end to end: the dashboard Ledger import workspace (preview, partial commit, resume, history) and server-backed statement reconciliation with persisted runs and correction proposals generated from findings. See README.md and `.ai/PROJECT_STATE.md` (top section).
 
-
 ## What it is
 
 The complete Workflow B path for the investment ledger: a broker or
@@ -97,6 +96,23 @@ per statement row:
   surrounding whitespace; reported, never auto-matched.
 - `extra-in-ledger` — a ledger transaction inside the window with no
   statement row.
+- `netted-to-zero` — a basis transaction whose append-only amount
+  corrections net it to exactly zero, with no counterpart on the
+  other side. Reported for audit, not a finding: the statement
+  correctly omits an event that economically cancels.
+
+Append-only amount corrections (`correctionOfTransactionId`) are
+netted into their basis transaction before matching, on both sides,
+so a discrepancy an owner-approved correction already resolved is
+not reported again as an `amount-mismatch` plus a false
+`extra-in-ledger` duplicate. Rows name the basis transaction and
+list the folded correction ids, and amounts are the net paise
+values. Correction links are validated fail-closed: an in-scope
+correction whose basis is absent, corrects another correction, or
+mismatches the basis account, instrument, currency, event date or
+type (Purchase/Sale quantity corrections excepted) refuses the
+comparison, as do a trade correction at a different unit price
+than its basis and corrections driving the net quantity negative.
 
 Ledger transactions outside the window are out of scope, and a
 statement row outside the window refuses the comparison instead of
@@ -105,7 +121,9 @@ comparing a partial period. The comparison serializes to JSON
 `parseStatementLedgerComparison`, strict validation, recomputed
 counts) and renders as HTML or spreadsheet-safe CSV
 (`renderStatementLedgerComparisonHtml` /
-`renderStatementLedgerComparisonCsv`).
+`renderStatementLedgerComparisonCsv`). It is schema version 2;
+version 1 comparisons, which did not net corrections, are refused
+on parse — re-run the comparison to regenerate them.
 
 ## 3. Propose, review, apply — never edit
 
