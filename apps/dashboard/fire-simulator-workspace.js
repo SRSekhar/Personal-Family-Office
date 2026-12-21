@@ -12,28 +12,33 @@ import {
     simulateFireLifecycle,
     requiredMonthlyContributionForFire,
     fireSensitivityTable,
+    compareFireSimulationScenarios,
     simulateFireMonteCarlo,
 } from './calculators-runtime/FireSimulator.js';
 import {
+    optionalAssumptionPaise,
     requiredAssumptionNumber,
+    requiredAssumptionPaise,
     requiredAssumptionPercent,
 } from './fire-simulator-input.js';
 
 const $ = (id) => document.getElementById(id);
 const rupees = (paise) => '₹' + Math.round(paise / 100).toLocaleString('en-IN');
-const toPaise = (id) => Math.round(Number($(id).value || 0) * 100);
+// Money inputs are exact to paise (ruling 5B): sub-paise values are
+// refused with the field named, never Math.round-ed into the plan.
+const toPaise = (id, label) => optionalAssumptionPaise($(id).value, label);
 // Assumption fields start blank and must be entered explicitly: a blank
 // value fails closed here instead of silently becoming 0%. The
 // Sensitivity / Monte Carlo buttons bypass form required-validation,
 // so this guard is what enforces explicit assumptions on those paths.
 const requiredPct = (id, label) => requiredAssumptionPercent($(id).value, label);
 const requiredNumber = (id, label) => requiredAssumptionNumber($(id).value, label);
-const requiredPaise = (id, label) => Math.round(requiredNumber(id, label) * 100);
+const requiredPaise = (id, label) => requiredAssumptionPaise($(id).value, label);
 
 function readInput() {
     const events = [];
     const add = (kind, label, amountId, monthId, durationId) => {
-        const amount = toPaise(amountId);
+        const amount = toPaise(amountId, label + ' (₹)');
         if (amount > 0) {
             events.push({
                 id: kind, label, kind,
@@ -55,10 +60,10 @@ function readInput() {
     return {
         asOfDate,
         currentAgeYears: requiredNumber('firesim-age', 'Current age'),
-        investableAssetsPaise: toPaise('firesim-investable'),
-        illiquidAssetsPaise: toPaise('firesim-illiquid'),
-        liabilitiesPaise: toPaise('firesim-liabilities'),
-        monthlyContributionPaise: toPaise('firesim-monthly'),
+        investableAssetsPaise: toPaise('firesim-investable', 'Investable assets (₹)'),
+        illiquidAssetsPaise: toPaise('firesim-illiquid', 'Illiquid assets (₹)'),
+        liabilitiesPaise: toPaise('firesim-liabilities', 'Liabilities (₹)'),
+        monthlyContributionPaise: toPaise('firesim-monthly', 'Monthly contribution (₹)'),
         annualContributionGrowthRate: requiredPct('firesim-growth', 'Annual contribution growth (%)'),
         expectedAnnualReturn: requiredPct('firesim-return', 'Expected annual return (%)'),
         annualInflationRate: requiredPct('firesim-inflation', 'Annual inflation (%)'),
@@ -118,6 +123,10 @@ function run(mode) {
     try {
         const input = readInput();
         const result = simulateFireLifecycle(input);
+        line(results, `Your assumptions: return ${(input.expectedAnnualReturn * 100).toFixed(2)}%, inflation ${(input.annualInflationRate * 100).toFixed(2)}%, ` +
+            `contribution ${rupees(input.monthlyContributionPaise)}/month growing ${(input.annualContributionGrowthRate * 100).toFixed(2)}%/yr, ` +
+            `expenses ${rupees(input.monthlyExpensesTodayPaise)}/month today, withdrawal rate ${(input.withdrawalRate * 100).toFixed(2)}%, ` +
+            `age ${input.currentAgeYears} → target ${input.targetAgeYears} → life expectancy ${input.lifeExpectancyAgeYears}. Simulation only.`);
         line(results, `Net worth ${rupees(result.netWorthPaise)} · investable ${rupees(result.investableAssetsPaise)} · ` +
             `liabilities deducted ${rupees(result.liabilitiesPaise)} · opening simulated balance ` +
             `${rupees(result.openingBalancePaise)} (investable − liabilities; illiquid excluded) · ` +
@@ -143,6 +152,28 @@ function run(mode) {
             renderTable(results, ['Scenario (your base ± delta)', 'FI age', 'Balance at target age'],
                 rows.map((r) => [r.label, r.financialIndependenceAgeYears?.toFixed(1) ?? 'not reached', rupees(r.balanceAtTargetAgePaise)]));
         }
+        if (mode === 'compare') {
+            const scenarios = [['a', 'Scenario A'], ['b', 'Scenario B']]
+                .filter(([key]) => $(`firesim-scenario-${key}-name`).value.trim() !== '')
+                .map(([key, label]) => ({
+                    id: key,
+                    name: $(`firesim-scenario-${key}-name`).value.trim(),
+                    expectedAnnualReturn: requiredPct(`firesim-scenario-${key}-return`, `${label} return (%)`),
+                    annualInflationRate: requiredPct(`firesim-scenario-${key}-inflation`, `${label} inflation (%)`),
+                }));
+            if (scenarios.length === 0) {
+                throw new Error('Name at least one scenario (A or B) with your return and inflation assumptions to compare.');
+            }
+            const compared = compareFireSimulationScenarios(input, scenarios);
+            line(results, 'Scenario comparison — your labelled assumptions only; no scenario is ranked or recommended. Simulation only.');
+            renderTable(results, ['Scenario', 'Return', 'Inflation', 'FI age', 'Balance at target age', 'Depletion age'],
+                compared.map(({ name, result: r }, i) => [name,
+                    `${(scenarios[i].expectedAnnualReturn * 100).toFixed(2)}%`,
+                    `${(scenarios[i].annualInflationRate * 100).toFixed(2)}%`,
+                    r.financialIndependenceAgeYears?.toFixed(1) ?? 'not reached',
+                    rupees(r.balanceAtTargetAgePaise),
+                    r.depletionAgeYears?.toFixed(1) ?? 'not depleted']));
+        }
         if (mode === 'montecarlo') {
             const mc = simulateFireMonteCarlo(input, {
                 trials: requiredNumber('firesim-mc-trials', 'Monte Carlo trials'),
@@ -158,9 +189,10 @@ function run(mode) {
                 `median ending balance ${rupees(mc.medianBalanceAtLifeExpectancyPaise)}, 10th percentile ${rupees(mc.tenthPercentileBalancePaise)}. ` +
                 'A share of simulated paths, not a probability of real outcomes.');
         }
-        renderTable(results, ['Age', 'Phase', 'Balance', 'Target corpus'],
-            result.rows.filter((_, i) => i % 5 === 0 || i === result.rows.length - 1)
-                .map((r) => [r.ageYears.toFixed(0), r.phase, rupees(r.balancePaise), rupees(r.targetCorpusPaise)]));
+        line(results, `Totals over simulated horizon: contributions ${rupees(result.totalContributionsPaise)}, withdrawals ${rupees(result.totalWithdrawalsPaise)}.`);
+        renderTable(results, ['Age', 'Phase', 'Balance', 'Target corpus', 'Contributions (cum.)', 'Withdrawals (cum.)', 'Events net (cum.)'],
+            result.rows.map((r) => [r.ageYears.toFixed(0), r.phase, rupees(r.balancePaise), rupees(r.targetCorpusPaise),
+                rupees(r.contributionsPaise), rupees(r.withdrawalsPaise), rupees(r.eventNetPaise)]));
         window.dispatchEvent(new CustomEvent('pfo:fire-simulation-run', {
             detail: {
                 investableAssetsPaise: result.investableAssetsPaise,
@@ -179,3 +211,4 @@ function run(mode) {
 $('firesim-form')?.addEventListener('submit', (event) => { event.preventDefault(); run('base'); });
 $('firesim-sensitivity')?.addEventListener('click', () => run('sensitivity'));
 $('firesim-montecarlo')?.addEventListener('click', () => run('montecarlo'));
+$('firesim-compare')?.addEventListener('click', () => run('compare'));

@@ -141,7 +141,7 @@ export function renderFamilyWealthReportHtml(report: FamilyWealthReportData): st
         }
         return `<table>
             <caption>${escapeHtml(label)}</caption>
-            <thead><tr><th scope="col">Asset class</th><th scope="col" class="numeric">Value</th><th scope="col" class="numeric">Allocation</th></tr></thead>
+            <thead><tr><th scope="col">Asset class</th><th scope="col" class="numeric">Value</th><th scope="col" class="numeric">Allocation</th><th scope="col">Holdings drill-down</th></tr></thead>
             <tbody>
                 ${allocation.rows
                     .map(
@@ -149,11 +149,13 @@ export function renderFamilyWealthReportHtml(report: FamilyWealthReportData): st
                     <th scope="row">${escapeHtml(row.assetClass)}</th>
                     <td class="numeric">${escapeHtml(formatMoney(row.valueMinorUnits, currency))}</td>
                     <td class="numeric">${escapeHtml(formatPercentage(row.weight))}</td>
+                    <td>${escapeHtml(row.holdings.map((h) => `${h.label} (${h.source}${h.accountId ? `, account ${h.accountId}` : ''}${h.memberId ? `, member ${h.memberId}` : ''}): ${formatMoney(h.valueMinorUnits, currency)}`).join('; ') || 'No holdings recorded')}</td>
                 </tr>`,
                     )
                     .join('')}
             </tbody>
-        </table>`;
+        </table>
+        <p>Reconciliation: rows ${escapeHtml(formatMoney(allocation.reconciliation.rowsValueMinorUnits, currency))}, holdings ${escapeHtml(formatMoney(allocation.reconciliation.holdingsValueMinorUnits, currency))}, total ${escapeHtml(formatMoney(allocation.totalValueMinorUnits, currency))} — identity ${allocation.reconciliation.identityHolds ? 'holds' : 'DOES NOT HOLD'}. Classified ${escapeHtml(formatMoney(allocation.reconciliation.classifiedValueMinorUnits, currency))}; unclassified ${escapeHtml(formatMoney(allocation.reconciliation.unclassifiedValueMinorUnits, currency))} (${escapeHtml(formatPercentage(allocation.reconciliation.unclassifiedShare))}), never inferred or redistributed.</p>`;
     };
 
     const sectorSection =
@@ -212,6 +214,30 @@ export function renderFamilyWealthReportHtml(report: FamilyWealthReportData): st
                     .join('')}
             </tbody>
         </table>`;
+
+    const identityRow = (
+        label: string,
+        identity: FamilyWealthAnalysis['reconciliation']['family']['verified'],
+    ): string => `<tr>
+                    <th scope="row">${escapeHtml(label)}</th>
+                    <td class="numeric">${identity.assetsMinorUnits === null ? 'Unavailable' : escapeHtml(formatMoney(identity.assetsMinorUnits, currency))}</td>
+                    <td class="numeric">${escapeHtml(formatMoney(identity.liabilitiesMinorUnits, currency))}</td>
+                    <td class="numeric">${identity.netWorthMinorUnits === null ? 'Unavailable' : escapeHtml(formatMoney(identity.netWorthMinorUnits, currency))}</td>
+                    <td>${identity.identityHolds === null ? 'Cannot be asserted (component unavailable)' : identity.identityHolds ? 'Holds' : 'DOES NOT HOLD'}</td>
+                    <td>Holdings ${identity.components.holdingsMinorUnits === null ? 'unavailable' : escapeHtml(formatMoney(identity.components.holdingsMinorUnits, currency))} · manual ${escapeHtml(formatMoney(identity.components.manualAssetsMinorUnits, currency))} · cash ${identity.components.cashMinorUnits === null ? 'unavailable' : escapeHtml(formatMoney(identity.components.cashMinorUnits, currency))}</td>
+                </tr>`;
+    const reconciliationSection = `<table>
+            <caption>Assets (holdings + manual assets + cash) minus liabilities equals net worth. Verified excludes manual estimates; including-estimates is labelled.</caption>
+            <thead><tr><th scope="col">Scope</th><th scope="col" class="numeric">Assets</th><th scope="col" class="numeric">Liabilities</th><th scope="col" class="numeric">Net worth</th><th scope="col">Identity</th><th scope="col">Components</th></tr></thead>
+            <tbody>
+                ${identityRow('Family (verified)', analysis.reconciliation.family.verified)}
+                ${identityRow('Family (including estimates)', analysis.reconciliation.family.includingEstimates)}
+                ${analysis.reconciliation.members.map((member) => identityRow(`Member ${member.memberId} (verified)`, member.verified)).join('')}
+                ${analysis.reconciliation.members.map((member) => identityRow(`Member ${member.memberId} (including estimates)`, member.includingEstimates)).join('')}
+            </tbody>
+        </table>
+        <p>Member net worths sum to ${analysis.reconciliation.family.memberSumVerifiedMinorUnits === null ? 'unavailable' : escapeHtml(formatMoney(analysis.reconciliation.family.memberSumVerifiedMinorUnits, currency))} verified (${analysis.reconciliation.family.memberSumEqualsFamily === null ? 'cannot be asserted' : analysis.reconciliation.family.memberSumEqualsFamily ? 'equals family total' : 'DOES NOT EQUAL family total'}).</p>
+        <ul>${analysis.reconciliation.family.exceptions.map((exception) => `<li>${escapeHtml(exception)}</li>`).join('')}</ul>`;
 
     const performance = analysis.performance;
     const performanceRows: ReadonlyArray<readonly [string, FamilyWealthMetric]> = [
@@ -361,6 +387,10 @@ export function renderFamilyWealthReportHtml(report: FamilyWealthReportData): st
         <section aria-labelledby="instrument-heading">
             <h2 id="instrument-heading">Instrument concentration</h2>
             ${instrumentSection}
+        </section>
+        <section aria-labelledby="reconciliation-heading">
+            <h2 id="reconciliation-heading">Net-worth reconciliation</h2>
+            ${reconciliationSection}
         </section>
         <section aria-labelledby="performance-heading">
             <h2 id="performance-heading">Performance</h2>
@@ -620,6 +650,45 @@ export function validateFamilyWealthReport(value: unknown): void {
         );
     }
 
+    // Net-worth reconciliation identity must hold wherever asserted.
+    const reconciliation: unknown = analysis.reconciliation;
+    if (reconciliation === null || typeof reconciliation !== 'object') {
+        throw new RangeError('Family wealth analysis must carry its net-worth reconciliation.');
+    }
+    const identities = [
+        analysis.reconciliation.family.verified,
+        analysis.reconciliation.family.includingEstimates,
+        ...analysis.reconciliation.members.flatMap((m) => [m.verified, m.includingEstimates]),
+    ];
+    for (const identity of identities) {
+        if (identity.identityHolds === false) {
+            throw new RangeError(
+                'Family net-worth reconciliation identity does not hold: assets − liabilities ≠ net worth.',
+            );
+        }
+        if (
+            identity.assetsMinorUnits !== null &&
+            identity.netWorthMinorUnits !== null &&
+            identity.assetsMinorUnits - identity.liabilitiesMinorUnits !==
+                identity.netWorthMinorUnits
+        ) {
+            throw new RangeError(
+                'Family net-worth reconciliation identity does not hold: assets − liabilities ≠ net worth.',
+            );
+        }
+    }
+    if (analysis.reconciliation.family.memberSumEqualsFamily === false) {
+        throw new RangeError('Member net worths do not sum to the family net worth.');
+    }
+    if (
+        analysis.sectorConcentration !== null &&
+        !analysis.sectorConcentration.reconciliation.identityHolds
+    ) {
+        throw new RangeError(
+            'Sector concentration coverage does not reconcile to verified holdings.',
+        );
+    }
+
     // Performance identities.
     const performance = analysis.performance;
     assertMetricPair(performance.unrealizedPnlVerified, 'unrealizedPnlVerified');
@@ -768,6 +837,30 @@ function assertAllocation(
         if (Math.abs(weightTotal - 1) > Number.EPSILON * allocation.rows.length * 8) {
             throw new RangeError(`${label} weights must sum to 1.`);
         }
+    }
+    // Drill-down holdings must reconstruct every row; a row without
+    // holdings behind it is refused rather than rendered as fact.
+    for (const row of allocation.rows) {
+        const holdings: unknown = row.holdings;
+        if (!Array.isArray(holdings)) {
+            throw new RangeError(
+                `${label} row '${row.assetClass}' carries no holdings drill-down.`,
+            );
+        }
+        const holdingsTotal = row.holdings.reduce((sum: number, h) => sum + h.valueMinorUnits, 0);
+        if (holdingsTotal !== row.valueMinorUnits) {
+            throw new RangeError(
+                `${label} row '${row.assetClass}' holdings do not sum to the row value.`,
+            );
+        }
+    }
+    const allocationReconciliation: unknown = allocation.reconciliation;
+    if (
+        allocationReconciliation === null ||
+        typeof allocationReconciliation !== 'object' ||
+        !allocation.reconciliation.identityHolds
+    ) {
+        throw new RangeError(`${label} reconciliation identity does not hold.`);
     }
 }
 

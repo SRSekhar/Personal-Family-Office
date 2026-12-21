@@ -38,3 +38,11 @@ describe('calculateFinancialTotals', () => {
         ])).toThrow('Total liabilities exceed the supported numeric range');
     });
 });
+
+describe('calculateFinancialTotals sub-paise refusal (ruling 5B)', () => {
+    it('refuses sub-paise record values instead of rounding them', () => {
+        expect(() => calculateFinancialTotals([{ type: 'asset', value: 100.123 }]))
+            .toThrow(/exact to paise; sub-paise amounts are refused/);
+        expect(calculateFinancialTotals([{ type: 'asset', value: 100.12 }]).assets).toBe(100.12);
+    });
+});

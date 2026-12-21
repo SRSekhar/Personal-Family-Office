@@ -1156,6 +1156,8 @@ export function runSimulation(input: SimulationRunInput): SimulationRunResult {
     const pendingFills: PendingFill[] = [];
     let totalCostsMinorUnits = 0;
     let totalSlippageMinorUnits = 0;
+    /** Fills that actually executed, for corporate-action basis checks. */
+    const settledFills: Array<{ readonly instrumentId: string; readonly executionAt: IsoTimestamp }> = [];
     const allDisclosures: string[] = [];
 
     /**
@@ -1402,6 +1404,7 @@ export function runSimulation(input: SimulationRunInput): SimulationRunResult {
                         }
                     }
                     lastFillPriceMinorUnits.set(pending.instrumentId, executedPrice);
+                    settledFills.push({ instrumentId: pending.instrumentId, executionAt: fillBar.startAt });
                     totalCostsMinorUnits += fixedFeeMinorUnits + proportionalCommissionMinorUnits;
                     totalSlippageMinorUnits += slippageMinorUnits;
                     decision.orderSlots[pending.intentIndex] = {
@@ -1505,6 +1508,29 @@ export function runSimulation(input: SimulationRunInput): SimulationRunResult {
             });
         const adjustmentDisclosures: string[] = [];
         for (const event of visibleAdjustableEvents) {
+            const adjustmentEnabled = event.type === 'split'
+                ? corporateActionAdjustments.splitRestatementEnabled
+                : corporateActionAdjustments.dividendCashCreditEnabled;
+            if (adjustmentEnabled) {
+                // The adjustment basis is holdings at the effective
+                // time. A fill that executed at/after the effective
+                // time but before the event became knowable (so the
+                // fill-time exclusion could not block it) has already
+                // changed holdings in post-action terms: restating or
+                // crediting the current holding would multiply
+                // post-split shares again / credit dividend on
+                // ex-dividend purchases (or miss a seller's
+                // entitlement). Fail closed rather than misapply.
+                const postEffectiveFill = settledFills.find(
+                    (fill) => fill.instrumentId === event.instrumentId
+                        && fill.executionAt >= event.effectiveAt,
+                );
+                if (postEffectiveFill !== undefined) {
+                    throw new RangeError(
+                        `Corporate-action adjustment for event ${event.eventId} (${event.type}, effective ${event.effectiveAt}) cannot be applied: a fill for ${event.instrumentId} executed at ${postEffectiveFill.executionAt}, at or after the effective time but before the event became knowable, so current holdings are not the effective-time basis; the run is unavailable rather than restating/crediting the wrong holding.`,
+                    );
+                }
+            }
             if (event.type === 'split' && corporateActionAdjustments.splitRestatementEnabled) {
                 if (event.factor === undefined) {
                     throw new RangeError(
@@ -1571,7 +1597,33 @@ export function runSimulation(input: SimulationRunInput): SimulationRunResult {
         }
 
         const snapshotHoldings = sortedHoldings();
-        const rawIntents: unknown = strategy.evaluate(view, {
+        // The strategy receives a sanitized copy of the view, never
+        // the audit view itself: withheld bars/memberships/corporate
+        // actions and the disclosures naming them describe information
+        // that was NOT knowable at the decision time (a future
+        // dividend's type and effective date, a future membership),
+        // so handing them to the strategy would be look-ahead
+        // leakage contradicting the projection's visibility rule.
+        // Visible bars/actions are copied and frozen so a strategy
+        // cannot mutate the engine's evidence (valuation, fill bars
+        // and later views share those objects) or later decisions.
+        const strategyView: DecisionTimeView = Object.freeze({
+            decisionAt: view.decisionAt,
+            recordedAtCutoff: view.recordedAtCutoff,
+            bars: Object.freeze(view.bars.map((bar) => Object.freeze({ ...bar }))),
+            memberInstrumentIds: Object.freeze([...view.memberInstrumentIds]),
+            withheldBars: Object.freeze([]),
+            withheldMemberships: Object.freeze([]),
+            unknownMembershipInstrumentIds: Object.freeze([]),
+            corporateActions: Object.freeze(
+                view.corporateActions.map((event) => Object.freeze({ ...event })),
+            ),
+            withheldCorporateActions: Object.freeze([]),
+            disclosures: Object.freeze([]),
+            survivorshipBiasStatement:
+                'Survivorship-bias statement is recorded in the run result; withheld-evidence details are not exposed to the strategy at decision time.',
+        });
+        const rawIntents: unknown = strategy.evaluate(strategyView, {
             decisionAt: view.decisionAt,
             cashMinorUnits,
             holdings: snapshotHoldings

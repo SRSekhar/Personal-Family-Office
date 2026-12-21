@@ -61,6 +61,21 @@ export function consolidatedPerformanceLines(result) {
     ];
 }
 
+export function consolidatedPerformanceDrilldown(result) {
+    const flows = (result.externalCashFlows ?? []).map((flow) => [
+        flow.date.slice(0, 10) + ' · ' + flow.kind,
+        formatPaise(flow.amountPaise, result.currency),
+    ]);
+    const subPeriods = (result.timeWeightedSubPeriods ?? []).map((period) => [
+        period.fromDate.slice(0, 10) + ' → ' + period.toDate.slice(0, 10),
+        'start ' + formatPaise(period.startValuePaise, result.currency)
+            + ', end ' + formatPaise(period.endValuePaise, result.currency)
+            + ', net external flow ' + formatPaise(period.netExternalFlowPaise, result.currency)
+            + ', period return ' + (period.periodReturn * 100).toFixed(2) + '%',
+    ]);
+    return { flows, subPeriods };
+}
+
 function readLedgerCollections() {
     const keys = {
         investmentAccounts: 'pfo-os.investment-accounts.v1',
@@ -130,7 +145,28 @@ function render() {
             line.append(strong, document.createTextNode(value));
             card.append(line);
         }
+        const drilldown = consolidatedPerformanceDrilldown(result);
         for (const [heading, rows] of [
+            ['External cash flows behind XIRR/absolute return (contributions negative, receipts/terminal positive)', drilldown.flows.map(([label, value]) => ({ label, text: value }))],
+            ['Time-weighted sub-periods', drilldown.subPeriods.map(([label, value]) => ({ label, text: value }))],
+        ]) {
+            const sub = document.createElement('h5');
+            sub.textContent = heading;
+            card.append(sub);
+            if (rows.length === 0) {
+                const note = document.createElement('p');
+                note.className = 'form-note';
+                note.textContent = 'Unavailable — no underlying records; nothing is estimated.';
+                card.append(note);
+            }
+            for (const row of rows) {
+                const line = document.createElement('p');
+                line.textContent = row.label + ' — ' + row.text;
+                card.append(line);
+            }
+        }
+        for (const [heading, rows] of [
+            ['By account', result.byAccount],
             ['By asset class', result.byAssetClass],
             ['By instrument', result.byInstrument],
         ]) {

@@ -34,7 +34,12 @@ const FAMILY_REGISTRY_STORAGE_KEY = 'pfo-os.family-registry.v1';
 let drillDownFilter = null;
 const $ = (selector) => document.querySelector(selector);
 const escape = (value) => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
-const money = (value, currency) => new Intl.NumberFormat('en-IN', { style: 'currency', currency, maximumFractionDigits: 2 }).format(value);
+const moneyFormatters = new Map();
+const money = (value, currency) => {
+    if (!moneyFormatters.has(currency)) moneyFormatters.set(currency, new Intl.NumberFormat('en-IN', { style: 'currency', currency, maximumFractionDigits: 2 }));
+    return moneyFormatters.get(currency).format(value);
+};
+const RENDER_CAP = 500;
 const dateAtUtcStart = (date) => new Date(date + 'T00:00:00.000Z').toISOString();
 
 function readLedger() {
@@ -180,7 +185,12 @@ function render() {
     }
     const filterClear = $('#investment-transaction-filter-clear');
     if (filterClear) filterClear.hidden = drillDownFilter === null;
-    $('#investment-transaction-rows').innerHTML = [...visibleTransactions].sort((a, b) => b.date.localeCompare(a.date)).map((item) => {
+    const sortedTransactions = [...visibleTransactions].sort((a, b) => b.date.localeCompare(a.date));
+    if (filterNote && sortedTransactions.length > RENDER_CAP) {
+        filterNote.hidden = false;
+        filterNote.textContent = `Showing latest ${RENDER_CAP} of ${sortedTransactions.length} transactions (render cap for large ledgers; use drill-down filters).`;
+    }
+    $('#investment-transaction-rows').innerHTML = sortedTransactions.slice(0, RENDER_CAP).map((item) => {
         const instrument = instrumentById.get(item.instrumentId);
         const account = accountById.get(item.accountId);
         const destination = item.destinationAccountId === undefined ? null : accountById.get(item.destinationAccountId);
@@ -191,7 +201,7 @@ function render() {
             : item.provenance.source + (item.provenance.sourceId ? ' · ' + item.provenance.sourceId : '');
         return '<tr><td>' + escape(item.date.slice(0, 10)) + '</td><td>' + escape(instrumentLabel) + '</td><td>' + escape(accountLabel) + '</td><td>' + escape(item.type) + '</td><td class="align-right">' + money(item.cashAmount.amount, item.cashAmount.currency) + '</td><td>' + escape(source) + '</td></tr>';
     }).join('');
-    $('#investment-valuation-rows').innerHTML = [...ledger.investmentValuations].sort((a, b) => b.asOf.localeCompare(a.asOf)).map((item) => {
+    $('#investment-valuation-rows').innerHTML = [...ledger.investmentValuations].sort((a, b) => b.asOf.localeCompare(a.asOf)).slice(0, RENDER_CAP).map((item) => {
         const instrument = instrumentById.get(item.instrumentId);
         return '<tr><td>' + escape(item.asOf.slice(0, 10)) + '</td><td>' + escape(instrument?.name ?? 'Unknown') + '</td><td class="align-right">' + money(item.price.amount, item.price.currency) + '</td><td>' + escape(item.sourceName) + '</td></tr>';
     }).join('');

@@ -62,7 +62,7 @@ export function resolveDatabasePath(env = process.env, home = homedir(), platfor
     }
     return join(home, '.local', 'share', 'PFO-OS', 'pfo-os.sqlite');
 }
-function validateWorkspacePayload(payload) {
+function validateWorkspacePayload(payload, options = {}) {
     try {
         const required = ['records', 'goals', 'cashFlowEntries', 'budgets', 'historicalSnapshots', 'investmentAccounts',
             'investmentInstruments', 'investmentTransactions', 'investmentValuations', 'investmentCashAccounts',
@@ -77,7 +77,7 @@ function validateWorkspacePayload(payload) {
             if (!record || typeof record.id !== 'string' || !record.id.trim() || ids.has(record.id)) throw new Error('Financial records must have unique, non-empty identifiers before database persistence.');
             ids.add(record.id);
         }
-        const validated = validateBackupPayload(payload, CURRENCY);
+        const validated = validateBackupPayload(payload, CURRENCY, { forRestore: options.forRestore === true });
         return {
             schemaVersion: SCHEMA_VERSION, currency: CURRENCY,
             exportedAt: typeof payload.exportedAt === 'string' && Number.isFinite(Date.parse(payload.exportedAt)) ? payload.exportedAt : new Date().toISOString(),
@@ -900,6 +900,9 @@ export function workspaceCollectionCounts(payload) {
             : Array.isArray(value?.connections) ? value.connections.length
                 : Array.isArray(value?.ideas)
                     ? (value.runs?.length ?? 0) + value.ideas.length
+                        + (value.documents?.length ?? 0) + (value.registry?.length ?? 0)
+                        + (value.researchDocs?.length ?? 0) + (value.virtualPositions?.length ?? 0)
+                        + (value.costLedger?.length ?? 0) + (value.providerGate ? 1 : 0)
                     : Array.isArray(value?.runs) ? value.runs.length
                     : Array.isArray(value?.sharedAssets)
                         ? value.sharedAssets.length + (value.sharedLiabilities?.length ?? 0)
@@ -924,7 +927,7 @@ export function workspaceCollectionCounts(payload) {
  * the dashboard import action, which migrates them and preserves
  * collections they do not carry.
  */
-export function validateRestoreCandidate(candidate) {
+export function validateRestoreCandidate(candidate, storedPayload = null) {
     const failures = [];
     if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
         return { ok: false, schemaVersion: null, supported: false, currency: null, exportedAt: null,
@@ -939,9 +942,38 @@ export function validateRestoreCandidate(candidate) {
     for (const key of WORKSPACE_COLLECTION_KEYS) {
         if (!Array.isArray(candidate[key])) failures.push(`Restore candidate is missing the ${key} collection.`);
     }
+    // Cap-check the serialized candidate here, not only inside
+    // restoreWorkspace: the restore route creates a verified
+    // pre-restore backup before applying, so an over-cap candidate
+    // must be refused by validation — before that backup is written —
+    // instead of validating clean and failing only at apply time.
+    // The request-body bound (cap + envelope) deliberately admits
+    // bodies whose payload alone is past the cap, so this check is
+    // the one that enforces it. Never throws: an unserializable
+    // candidate (circular, BigInt) is a validation failure too.
+    let serializedCandidate = null;
+    try {
+        serializedCandidate = JSON.stringify(candidate);
+    } catch {
+        failures.push('Restore candidate must be a JSON-serializable workspace backup object.');
+    }
+    if (serializedCandidate !== null
+        && Buffer.byteLength(serializedCandidate, 'utf8') > WORKSPACE_PAYLOAD_MAX_BYTES) {
+        failures.push('The restore candidate exceeds the 32 MiB database request limit. Nothing was written; the previous saved data is unchanged.');
+    }
     if (failures.length === 0) {
         try {
-            validateWorkspacePayload(candidate);
+            // The validated form is what restore actually stores, so
+            // it must fit the cap too (validation can add defaults);
+            // refusing here keeps that failure ahead of the
+            // pre-restore backup as well.
+            const merged = { ...candidate };
+            if (storedPayload) {
+                for (const key of WORKSPACE_OPTIONAL_COLLECTION_KEYS) {
+                    if (merged[key] === undefined && storedPayload[key] !== undefined) merged[key] = storedPayload[key];
+                }
+            }
+            assertWithinPayloadCap(JSON.stringify(validateWorkspacePayload(merged, { forRestore: true })), 'restore candidate');
         } catch (error) {
             failures.push(error instanceof Error ? error.message : 'The restore candidate failed workspace validation.');
         }
@@ -1145,7 +1177,9 @@ export class WorkspaceDatabase {
             selectedAiProvider: validated.aiProviderSelection?.selectedProvider ?? null,
             aiSelectedProvider: validated.aiProviderSelection?.selectedProvider ?? null,
             marketIntelligenceRunCount: validated.marketIntelligenceRecords?.runs.length ?? null,
-            marketIntelligenceIdeaCount: validated.marketIntelligenceRecords?.ideas.length ?? null };
+            marketIntelligenceIdeaCount: validated.marketIntelligenceRecords?.ideas.length ?? null,
+            marketIntelligenceRecordCount: validated.marketIntelligenceRecords
+                ? workspaceCollectionCounts(validated).marketIntelligenceRecords : null };
     }
     getFamilyWealth() {
         const row = this.#database.prepare('SELECT payload_json, updated_at FROM family_wealth_record WHERE singleton = 1').get();
@@ -1229,7 +1263,7 @@ export class WorkspaceDatabase {
      * `familyRecord` with the models parser before calling.
      */
     restoreWorkspace(payload, familyRecord, expectedUpdatedAt = null) {
-        const validated = validateWorkspacePayload(payload);
+        const validated = validateWorkspacePayload(payload, { forRestore: true });
         if (!familyRecord || typeof familyRecord !== 'object' || Array.isArray(familyRecord)
             || familyRecord.format !== 'pfo-family-wealth-record-v1' || familyRecord.version !== 1) {
             throw new WorkspaceValidationError('Restore requires a validated pfo-family-wealth-record-v1 document derived from the backup registry.');
@@ -1244,7 +1278,9 @@ export class WorkspaceDatabase {
             const restored = { ...validated };
             if (current) {
                 let stored = null;
-                try { stored = JSON.parse(current.payload_json); } catch { stored = null; }
+                try { stored = JSON.parse(current.payload_json); } catch {
+                    throw new WorkspaceValidationError('Stored workspace is corrupt; restore refused rather than silently dropping preserved collections.');
+                }
                 if (stored) {
                     for (const key of WORKSPACE_OPTIONAL_COLLECTION_KEYS) {
                         if (restored[key] === undefined && stored[key] !== undefined) restored[key] = stored[key];
@@ -1252,7 +1288,7 @@ export class WorkspaceDatabase {
                 }
             }
             // Re-validate after preservation so nothing unvalidated is stored.
-            const finalPayload = validateWorkspacePayload(restored);
+            const finalPayload = validateWorkspacePayload(restored, { forRestore: true });
             const serialized = JSON.stringify(finalPayload);
             assertWithinPayloadCap(serialized, 'restored workspace');
             assertWithinPayloadCap(JSON.stringify(familyRecord), 'restored family-wealth record');
@@ -1432,8 +1468,7 @@ export class WorkspaceDatabase {
                     // present, so the tripwire stays 37 otherwise.
                     ...(payload.marketIntelligenceRecords === undefined
                         ? {}
-                        : { marketIntelligenceRecords: payload.marketIntelligenceRecords.runs.length
-                            + payload.marketIntelligenceRecords.ideas.length })
+                        : { marketIntelligenceRecords: workspaceCollectionCounts(payload).marketIntelligenceRecords })
                 }
             };
         } catch (error) {

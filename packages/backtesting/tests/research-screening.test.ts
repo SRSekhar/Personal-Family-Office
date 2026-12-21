@@ -394,3 +394,13 @@ describe('screening / research workflow', () => {
         );
     });
 });
+describe('benchmark eligibility gate (QA calc audit)', () => {
+    it('makes alpha unavailable for a restricted benchmark instead of computing its return', () => {
+        const bench = datasetFor('instrument-bench', 'Synthetic Benchmark', 'BENCH', [100, 100, 100, 110], 'dataset-bench');
+        const restricted = { ...bench, source: { ...source, licenseStatus: 'restricted' as const } };
+        const report = screenInstruments(screenInput({ benchmarkDataset: restricted }));
+        expect(report.benchmark?.totalReturn).toBeNull();
+        expect(report.benchmark?.totalReturnUnavailableReason).toMatch(/not eligible for analysis use/);
+        expect(report.included[0]?.alphaVsBenchmark).toBeNull();
+    });
+});

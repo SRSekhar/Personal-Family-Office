@@ -498,3 +498,25 @@ describe('corporate-action adjustment opt-ins (CORP-007 split restatement, CORP-
         expect(() => { validateBacktestRunResult(tamperedCash, config, provenance); }).toThrow(/reconcile/i);
     });
 });
+
+describe('late-known adjustment basis (QA calc audit)', () => {
+    it('fails closed when a fill executed at/after the effective time before the split was knowable', () => {
+        // Buy signalled DEC2 fills at OPEN3, the split effective
+        // instant, but the split only becomes knowable later that
+        // morning, so fill-time exclusion could not block it. The
+        // bought shares are already in post-split terms; restating
+        // current holdings at DEC3 would multiply them again.
+        const lateKnownSplit = splitEvent({
+            availableAt: '2026-01-03T05:00:00.000Z',
+            recordedAt: '2026-01-03T05:00:00.000Z',
+        });
+        expect(() => run({
+            corporateActions: [lateKnownSplit],
+            strategy: scriptedStrategy({
+                [DEC1]: [{ instrumentId: 'instrument-1', side: 'buy', quantity: 10 }],
+                [DEC2]: [{ instrumentId: 'instrument-1', side: 'buy', quantity: 10 }],
+            }),
+            adjustments: { splitRestatement: { enabled: true } },
+        })).toThrow(/not the effective-time basis/);
+    });
+});

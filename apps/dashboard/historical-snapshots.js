@@ -1,4 +1,5 @@
 import { calculateFinancialTotals } from './financial-totals.js';
+import { isExactPaiseAmount } from './exact-paise.js';
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const CURRENCY_PATTERN = /^[A-Z]{3}$/;
@@ -19,7 +20,8 @@ function validateSnapshotRecords(records) {
             || typeof record.name !== 'string' || !record.name.trim()
             || typeof record.category !== 'string' || !record.category.trim()
             || !['asset', 'liability'].includes(record.type)
-            || typeof record.value !== 'number' || !Number.isFinite(record.value) || record.value < 0) {
+            || typeof record.value !== 'number' || !Number.isFinite(record.value) || record.value < 0
+            || !isExactPaiseAmount(record.value)) {
             throw new TypeError('Historical snapshot contains invalid or duplicate financial records.');
         }
         ids.add(record.id);

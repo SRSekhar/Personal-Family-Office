@@ -141,12 +141,62 @@ export interface PossibleDividendDoubleCount {
  * counting it only as income. `amountPaise` is the whole-paise
  * credit actually applied to this position.
  */
+/**
+ * Cash a rights action actually moved (allotment date): the
+ * subscription payment for exercised shares and any evidenced
+ * renunciation proceeds, in integer paise. Exposed so performance
+ * consolidation can put both into funded cash or transaction-basis
+ * flows exactly once — exercised shares enter holdings at
+ * subscription cost, so omitting the payment would present them as
+ * free shares and overstate return; omitting renunciation proceeds
+ * would understate cash/receipts.
+ */
+export interface CorporateActionRightsCashFlow {
+    readonly eventId?: string;
+    readonly evidenceId?: string;
+    /** ISO allotment date of the rights action. */
+    readonly date: string;
+    /** Exercised quantity x subscription price, integer paise (>= 0). */
+    readonly subscriptionPaise: number;
+    /** Evidenced renunciation proceeds, integer paise (>= 0). */
+    readonly renunciationProceedsPaise: number;
+}
+
 export interface CorporateActionDividendCredit {
     readonly eventId?: string;
     readonly evidenceId?: string;
     /** ISO effective date of the dividend corporate action. */
     readonly date: string;
     readonly amountPaise: number;
+}
+
+/**
+ * One applied rights issue, drilled to its evidence: entitlement is
+ * reconstructed from holdings at the evidenced record date, and
+ * exercised + renounced + lapsed always reconciles to that
+ * entitlement. Lapsed entitlement carries no invented value;
+ * renunciation proceeds are only the evidenced amount. An issue
+ * that was entirely lapsed still appears here (exercised and
+ * renounced zero) whenever a position evidences it, so a zero
+ * figure is auditable rather than silently absent.
+ */
+export interface CorporateActionRightsEvent {
+    readonly eventId?: string;
+    readonly evidenceId?: string;
+    /** ISO record/ex date at which entitlement was measured. */
+    readonly recordDate: string;
+    /** ISO allotment date; exercised shares are dated here. */
+    readonly allotmentDate: string;
+    /** Open quantity in the evidenced account at the record date. */
+    readonly recordQuantity: number;
+    readonly entitlementQuantity: number;
+    readonly exercisedQuantity: number;
+    readonly renouncedQuantity: number;
+    readonly lapsedQuantity: number;
+    readonly subscriptionPriceMinorUnits: number;
+    /** exercisedQuantity x subscription price, integer paise. */
+    readonly subscriptionCostMinorUnits: number;
+    readonly renouncedProceedsMinorUnits: number;
 }
 
 /**
@@ -159,6 +209,16 @@ export interface CorporateActionDividendCredit {
  */
 const DIVIDEND_DOUBLE_COUNT_WINDOW_BEFORE_MS = 7 * 24 * 60 * 60 * 1000;
 const DIVIDEND_DOUBLE_COUNT_WINDOW_AFTER_MS = 45 * 24 * 60 * 60 * 1000;
+
+/**
+ * Labelled disclosure for the bonus cost-basis rule. This is the
+ * owner-confirmed rule (ruling 2A, 2026-12-19), NOT an assumption:
+ * reports must surface it as a disclosure/methodology note, never
+ * bundled into an assumptions list. (The acquisition date assigned
+ * to bonus shares in tax lots remains a rule-set assumption.)
+ */
+export const BONUS_ZERO_COST_BASIS_DISCLOSURE =
+    'Bonus shares carry zero cost basis (owner-confirmed rule 2A, 2026-12-19): bonus shares are added as a zero-cost lot, the original lots keep their cost basis, and total cost basis is unchanged. This is an owner-confirmed rule, not an assumption.';
 
 /**
  * A corporate action that changes the quantity of a held instrument,
@@ -256,10 +316,14 @@ export interface InvestmentLedgerPosition {
     readonly possibleDividendDoubleCounts: readonly PossibleDividendDoubleCount[];
     /** Dividend cash credited by corporate actions, in timeline order. */
     readonly corporateActionDividendCredits: readonly CorporateActionDividendCredit[];
+    /** Rights subscription payments / renunciation proceeds, in timeline order. */
+    readonly corporateActionRightsCashFlows: readonly CorporateActionRightsCashFlow[];
     /** Evidenced rights renunciation proceeds credited, integer paise. */
     readonly rightsRenunciationProceedsPaise: number;
     /** Rights shares subscribed in this position. */
     readonly rightsExercisedQuantity: number;
+    /** Every applied rights issue on this position, in timeline order. */
+    readonly rightsEvents: readonly CorporateActionRightsEvent[];
 }
 
 interface CostLot {
@@ -300,6 +364,14 @@ interface MutablePosition {
     /** Ledger Dividend transactions, for the double-count guard. */
     rightsRenunciationProceedsPaise: number;
     rightsExercisedQuantity: number;
+    readonly rightsEvents: CorporateActionRightsEvent[];
+    readonly rightsCashFlows: Array<{
+        readonly eventId: string;
+        readonly evidenceId?: string;
+        readonly dateMs: number;
+        readonly subscriptionPaise: number;
+        readonly renunciationProceedsPaise: number;
+    }>;
     readonly ledgerDividends: Array<{
         readonly transactionId: string;
         readonly dateMs: number;
@@ -362,7 +434,12 @@ export function validateAndResolveCorporateActions(
                 || (action.renouncedQuantity !== undefined
                     && (!Number.isSafeInteger(action.renouncedQuantity) || action.renouncedQuantity < 0
                         || !Number.isSafeInteger(action.renouncedProceedsMinorUnits)
-                        || (action.renouncedProceedsMinorUnits as number) < 0))) {
+                        || (action.renouncedProceedsMinorUnits as number) < 0
+                        // Proceeds with no renounced entitlement are
+                        // unevidenced cash, never credited (the stored
+                        // evidence model refuses this shape too).
+                        || (action.renouncedQuantity === 0
+                            && (action.renouncedProceedsMinorUnits as number) !== 0)))) {
                 throw new RangeError(
                     `Corporate action ${String(index)} of kind rights requires complete evidence: positive entitlement ratio, accountId, whole exercisedQuantity, positive integer subscriptionPriceMinorUnits, and evidenced renunciation fields together.`,
                 );
@@ -889,6 +966,8 @@ export function analyzeInvestmentLedger({
                 dividendCredits: [],
                 rightsRenunciationProceedsPaise: 0,
                 rightsExercisedQuantity: 0,
+                rightsEvents: [],
+                rightsCashFlows: [],
                 ledgerDividends: []
             };
             positions.set(key, position);
@@ -946,6 +1025,9 @@ export function analyzeInvestmentLedger({
                 // at the transfer date.
                 const quantity = requiredQuantity(transaction);
                 const destinationAccountId = transaction.destinationAccountId as string;
+                if (destinationAccountId === transaction.accountId) {
+                    throw new RangeError('Investment transfer destination account must differ from the source account.');
+                }
                 const destinationAccount = accountById.get(destinationAccountId);
                 if (destinationAccount === undefined) {
                     throw new RangeError(`Investment transfer references unknown destination account "${destinationAccountId}".`);
@@ -970,6 +1052,8 @@ export function analyzeInvestmentLedger({
                         dividendCredits: [],
                         rightsRenunciationProceedsPaise: 0,
                         rightsExercisedQuantity: 0,
+                        rightsEvents: [],
+                        rightsCashFlows: [],
                         ledgerDividends: []
                     };
                     positions.set(destinationKey, destination);
@@ -1173,6 +1257,35 @@ function applyCorporateAction(
             position.rightsExercisedQuantity += exercised;
         }
         position.rightsRenunciationProceedsPaise += action.renouncedProceedsMinorUnits ?? 0;
+        position.rightsEvents.push({
+            ...(action.eventId === undefined ? {} : { eventId: action.eventId }),
+            ...(action.evidenceId === undefined ? {} : { evidenceId: action.evidenceId }),
+            recordDate: (action.recordDate as Date).toISOString(),
+            allotmentDate: action.date.toISOString(),
+            recordQuantity: rightsRecordQuantity,
+            entitlementQuantity: Math.round(entitlement),
+            exercisedQuantity: exercised,
+            renouncedQuantity: renounced,
+            lapsedQuantity: Math.round(entitlement) - exercised - renounced,
+            subscriptionPriceMinorUnits: action.subscriptionPriceMinorUnits as number,
+            subscriptionCostMinorUnits: exercised * (action.subscriptionPriceMinorUnits as number),
+            renouncedProceedsMinorUnits: action.renouncedProceedsMinorUnits ?? 0,
+        });
+        const subscriptionPaise = exercised * (action.subscriptionPriceMinorUnits as number);
+        if (!Number.isSafeInteger(subscriptionPaise)) {
+            throw new RangeError(
+                `Corporate action ${label} subscription payment exceeds the supported integer-paise range; refused.`,
+            );
+        }
+        if (subscriptionPaise > 0 || (action.renouncedProceedsMinorUnits ?? 0) > 0) {
+            position.rightsCashFlows.push({
+                eventId: action.eventId ?? '',
+                ...(action.evidenceId === undefined ? {} : { evidenceId: action.evidenceId }),
+                dateMs: action.date.getTime(),
+                subscriptionPaise,
+                renunciationProceedsPaise: action.renouncedProceedsMinorUnits ?? 0,
+            });
+        }
         return;
     }
     // Bonus (owner-confirmed rule, ruling 2A, 2026-12-19; Mission
@@ -1278,15 +1391,17 @@ function possibleDividendDoubleCounts(
     position: MutablePosition,
 ): PossibleDividendDoubleCount[] {
     const warnings: PossibleDividendDoubleCount[] = [];
+    const byAmount = new Map<number, typeof position.ledgerDividends>();
+    for (const d of position.ledgerDividends) {
+        if (d.amountPaise === null) {continue;}
+        const bucket = byAmount.get(d.amountPaise) ?? [];
+        bucket.push(d); byAmount.set(d.amountPaise, bucket);
+    }
     for (const credit of position.dividendCredits) {
         if (credit.eventId === '') {
             continue;
         }
-        for (const ledgerDividend of position.ledgerDividends) {
-            if (ledgerDividend.amountPaise === null
-                || ledgerDividend.amountPaise !== credit.creditPaise) {
-                continue;
-            }
+        for (const ledgerDividend of byAmount.get(credit.creditPaise) ?? []) {
             const deltaMs = ledgerDividend.dateMs - credit.dateMs;
             if (deltaMs < -DIVIDEND_DOUBLE_COUNT_WINDOW_BEFORE_MS
                 || deltaMs > DIVIDEND_DOUBLE_COUNT_WINDOW_AFTER_MS) {
@@ -1346,6 +1461,14 @@ function toPositionResult(
         possibleDividendDoubleCounts: possibleDividendDoubleCounts(position),
         rightsRenunciationProceedsPaise: position.rightsRenunciationProceedsPaise,
         rightsExercisedQuantity: position.rightsExercisedQuantity,
+        rightsEvents: position.rightsEvents,
+        corporateActionRightsCashFlows: position.rightsCashFlows.map((flow) => ({
+            ...(flow.eventId === '' ? {} : { eventId: flow.eventId }),
+            ...(flow.evidenceId === undefined ? {} : { evidenceId: flow.evidenceId }),
+            date: new Date(flow.dateMs).toISOString(),
+            subscriptionPaise: flow.subscriptionPaise,
+            renunciationProceedsPaise: flow.renunciationProceedsPaise,
+        })),
         corporateActionDividendCredits: position.dividendCredits.map((credit) => ({
             ...(credit.eventId === '' ? {} : { eventId: credit.eventId }),
             ...(credit.evidenceId === undefined ? {} : { evidenceId: credit.evidenceId }),
@@ -1420,15 +1543,24 @@ function moveFifoLots(position: MutablePosition, quantity: number): CostLot[] {
 }
 
 function requiredQuantity(transaction: InvestmentTransaction): number {
-    if (transaction.quantity === undefined) {
-        throw new RangeError('Trade transaction is missing quantity.');
+    // Defence in depth for plain-object (dashboard/JSON) callers that
+    // bypass the InvestmentTransaction constructor: a non-positive or
+    // non-finite quantity must fail closed here, never book a
+    // negative-quantity sale's invented realised gain or a transfer
+    // that drives a destination's open quantity negative.
+    if (transaction.quantity === undefined
+        || !Number.isFinite(transaction.quantity)
+        || transaction.quantity <= 0) {
+        throw new RangeError('Trade transaction quantity must be a positive finite number.');
     }
     return transaction.quantity;
 }
 
 function requiredUnitPrice(transaction: InvestmentTransaction): Money {
-    if (transaction.unitPrice === undefined) {
-        throw new RangeError('Trade transaction is missing unit price.');
+    if (transaction.unitPrice === undefined
+        || !Number.isFinite(transaction.unitPrice.amount)
+        || transaction.unitPrice.amount <= 0) {
+        throw new RangeError('Trade transaction unit price must be a positive finite amount.');
     }
     return transaction.unitPrice;
 }
@@ -1440,7 +1572,10 @@ function assertUnique(values: readonly string[], label: string): void {
 }
 
 function positionKey(accountId: string, instrumentId: string): string {
-    return `${accountId}::${instrumentId}`;
+    // JSON tuple, not a separator join: ids containing the separator
+    // (account "a::b" + instrument "c" vs account "a" + instrument
+    // "b::c") must never merge two positions into one.
+    return JSON.stringify([accountId, instrumentId]);
 }
 
 function normalizeQuantity(quantity: number): number {

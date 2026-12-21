@@ -220,16 +220,43 @@ export interface FamilyWealthFamilyResult {
     readonly incompleteReasons: readonly string[];
 }
 
+export interface FamilyWealthDrillDownHolding {
+    readonly source: 'holding' | 'manual' | 'cash';
+    readonly id: string;
+    readonly label: string;
+    readonly memberId: string | null;
+    readonly accountId: string | null;
+    readonly instrumentId: string | null;
+    readonly assetClass: string;
+    readonly sector: string | null;
+    readonly valueMinorUnits: number;
+    readonly valuationBasis: ValuationBasis;
+    readonly ownershipBasis: OwnershipBasis | null;
+}
+
 export interface FamilyWealthAllocationRow {
     readonly assetClass: string;
     readonly valueMinorUnits: number;
     /** Fraction of the allocation total, from 0 through 1. */
     readonly weight: number;
+    /** Holdings composing this row; their values sum to valueMinorUnits. */
+    readonly holdings: readonly FamilyWealthDrillDownHolding[];
 }
 
 export interface FamilyWealthAllocation {
     readonly totalValueMinorUnits: number;
     readonly rows: readonly FamilyWealthAllocationRow[];
+    readonly reconciliation: {
+        readonly rowsValueMinorUnits: number;
+        readonly holdingsValueMinorUnits: number;
+        readonly differenceMinorUnits: number;
+        readonly weightsSum: number;
+        readonly identityHolds: boolean;
+        /** Classification coverage: caller-supplied class vs unclassified bucket. */
+        readonly classifiedValueMinorUnits: number;
+        readonly unclassifiedValueMinorUnits: number;
+        readonly unclassifiedShare: number;
+    };
 }
 
 export interface FamilyWealthSectorConcentration {
@@ -241,6 +268,14 @@ export interface FamilyWealthSectorConcentration {
     readonly effectiveSectorCount: number;
     readonly largestSectorShare: number;
     readonly largestSector: string;
+    /** Sector value + value without sector = verified holdings value. */
+    readonly reconciliation: {
+        readonly sectorValueMinorUnits: number;
+        readonly valueWithoutSectorMinorUnits: number;
+        readonly verifiedHoldingsValueMinorUnits: number;
+        readonly differenceMinorUnits: number;
+        readonly identityHolds: boolean;
+    };
 }
 
 export interface FamilyWealthInstrumentConcentration {
@@ -249,6 +284,8 @@ export interface FamilyWealthInstrumentConcentration {
         readonly instrumentName: string | null;
         readonly valueMinorUnits: number;
         readonly share: number;
+        /** Per-account holdings composing this instrument total. */
+        readonly holdings: readonly FamilyWealthDrillDownHolding[];
     }>;
     readonly instrumentCount: number;
     /** Sum of verified values over all instruments; the denominator of every top-instrument share. */
@@ -289,6 +326,38 @@ export interface FamilyWealthChangeSincePrior {
     readonly note: string;
 }
 
+export interface FamilyWealthReconciliationIdentity {
+    readonly assetsMinorUnits: number | null;
+    readonly liabilitiesMinorUnits: number;
+    readonly netWorthMinorUnits: number | null;
+    readonly differenceMinorUnits: number | null;
+    /** Null when a component is unavailable; never asserted on partial data. */
+    readonly identityHolds: boolean | null;
+    readonly components: {
+        readonly holdingsMinorUnits: number | null;
+        readonly manualAssetsMinorUnits: number;
+        readonly cashMinorUnits: number | null;
+        readonly liabilitiesMinorUnits: number;
+    };
+}
+
+export interface FamilyWealthReconciliation {
+    readonly members: ReadonlyArray<{
+        readonly memberId: string;
+        readonly verified: FamilyWealthReconciliationIdentity;
+        readonly includingEstimates: FamilyWealthReconciliationIdentity;
+        readonly exceptions: readonly string[];
+    }>;
+    readonly family: {
+        readonly verified: FamilyWealthReconciliationIdentity;
+        readonly includingEstimates: FamilyWealthReconciliationIdentity;
+        readonly memberSumVerifiedMinorUnits: number | null;
+        readonly memberSumIncludingEstimatesMinorUnits: number | null;
+        readonly memberSumEqualsFamily: boolean | null;
+        readonly exceptions: readonly string[];
+    };
+}
+
 export interface FamilyWealthAnalysis {
     readonly version: typeof FAMILY_WEALTH_ANALYSIS_VERSION;
     readonly currency: Currency;
@@ -304,6 +373,7 @@ export interface FamilyWealthAnalysis {
     readonly sectorConcentrationUnavailableReason: string | null;
     readonly instrumentConcentration: FamilyWealthInstrumentConcentration | null;
     readonly instrumentConcentrationUnavailableReason: string | null;
+    readonly reconciliation: FamilyWealthReconciliation;
     readonly performance: FamilyWealthPerformance;
     readonly income: {
         readonly dividendsMinorUnits: number;
@@ -557,26 +627,57 @@ function validateHolding(raw: unknown, index: number): ValidatedHolding {
 }
 
 function buildAllocation(
-    entries: ReadonlyArray<{ readonly assetClass: string; readonly valueMinorUnits: number }>,
+    entries: ReadonlyArray<{
+        readonly assetClass: string;
+        readonly valueMinorUnits: number;
+        readonly holding: FamilyWealthDrillDownHolding;
+    }>,
 ): FamilyWealthAllocation | null {
     let total = 0;
-    const byClass = new Map<string, number>();
+    const byClass = new Map<string, { value: number; holdings: FamilyWealthDrillDownHolding[] }>();
     for (const entry of entries) {
         total += entry.valueMinorUnits;
-        byClass.set(entry.assetClass, (byClass.get(entry.assetClass) ?? 0) + entry.valueMinorUnits);
+        const bucket = byClass.get(entry.assetClass) ?? { value: 0, holdings: [] };
+        bucket.value += entry.valueMinorUnits;
+        bucket.holdings.push(entry.holding);
+        byClass.set(entry.assetClass, bucket);
     }
     if (total <= 0) {
         return null;
     }
     const rows = [...byClass.entries()]
-        .filter(([, value]) => value !== 0)
+        .filter(([, bucket]) => bucket.value !== 0)
         .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-        .map(([assetClass, valueMinorUnits]) => ({
+        .map(([assetClass, bucket]) => ({
             assetClass,
-            valueMinorUnits,
-            weight: valueMinorUnits / total,
+            valueMinorUnits: bucket.value,
+            weight: bucket.value / total,
+            holdings: [...bucket.holdings].sort(
+                (a, b) => b.valueMinorUnits - a.valueMinorUnits || a.id.localeCompare(b.id),
+            ),
         }));
-    return { totalValueMinorUnits: total, rows };
+    const rowsValue = rows.reduce((sum, row) => sum + row.valueMinorUnits, 0);
+    const holdingsValue = rows.reduce(
+        (sum, row) => sum + row.holdings.reduce((inner, h) => inner + h.valueMinorUnits, 0),
+        0,
+    );
+    const weightsSum = rows.reduce((sum, row) => sum + row.weight, 0);
+    const unclassifiedValue = byClass.get(FAMILY_WEALTH_UNCLASSIFIED_ASSET_CLASS)?.value ?? 0;
+    return {
+        totalValueMinorUnits: total,
+        rows,
+        reconciliation: {
+            rowsValueMinorUnits: rowsValue,
+            holdingsValueMinorUnits: holdingsValue,
+            differenceMinorUnits: rowsValue - total,
+            weightsSum,
+            identityHolds:
+                rowsValue === total && holdingsValue === total && Math.abs(weightsSum - 1) <= 1e-9,
+            classifiedValueMinorUnits: total - unclassifiedValue,
+            unclassifiedValueMinorUnits: unclassifiedValue,
+            unclassifiedShare: unclassifiedValue / total,
+        },
+    };
 }
 
 /**
@@ -725,6 +826,7 @@ export function analyzeFamilyWealth(input: FamilyWealthAnalysisInput): FamilyWea
 
     const seenManualHoldingIds = new Set<string>();
     const manualHoldings: Array<{
+        readonly id: string;
         readonly memberId: string;
         readonly accountId: string | undefined;
         readonly assetClass: string;
@@ -761,6 +863,7 @@ export function analyzeFamilyWealth(input: FamilyWealthAnalysisInput): FamilyWea
             throw new RangeError(`${label} is valued after the analysis as-of date.`);
         }
         return {
+            id: manualId,
             memberId: typed.memberId,
             accountId: typed.accountId,
             assetClass: requireNonEmptyString(typed.assetClass, `${label} assetClass`),
@@ -1326,6 +1429,25 @@ export function analyzeFamilyWealth(input: FamilyWealthAnalysisInput): FamilyWea
         incompleteReasons: familyIncompleteReasons,
     };
 
+    const memberIdForAccount = (accountId: string): string | null =>
+        accountById.get(accountId)?.memberId ?? null;
+    const holdingLine = (
+        holding: (typeof holdings)[number],
+        assetClass: string,
+    ): FamilyWealthDrillDownHolding => ({
+        source: 'holding',
+        id: `${holding.accountId}|${holding.instrumentId}`,
+        label: holding.instrumentName ?? holding.instrumentId,
+        memberId: memberIdForAccount(holding.accountId),
+        accountId: holding.accountId,
+        instrumentId: holding.instrumentId,
+        assetClass,
+        sector: holding.sector ?? null,
+        valueMinorUnits: holding.valueMinorUnits ?? 0,
+        valuationBasis: holding.valuationBasis,
+        ownershipBasis: holding.ownershipBasis,
+    });
+
     // Asset allocation: verified view over verified holdings + verified
     // manual assets + cash; including-estimates view adds the estimates.
     let allocationVerified: FamilyWealthAllocation | null = null;
@@ -1341,12 +1463,18 @@ export function analyzeFamilyWealth(input: FamilyWealthAnalysisInput): FamilyWea
         allocationVerifiedUnavailableReason = reason;
         allocationIncludingEstimatesUnavailableReason = reason;
     } else {
-        const verifiedEntries: Array<{ assetClass: string; valueMinorUnits: number }> = [];
+        const verifiedEntries: Array<{
+            assetClass: string;
+            valueMinorUnits: number;
+            holding: FamilyWealthDrillDownHolding;
+        }> = [];
         for (const holding of holdings) {
             if (holding.valuationBasis === 'verified' && holding.valueMinorUnits !== null) {
+                const assetClass = holding.assetClass ?? FAMILY_WEALTH_UNCLASSIFIED_ASSET_CLASS;
                 verifiedEntries.push({
-                    assetClass: holding.assetClass ?? FAMILY_WEALTH_UNCLASSIFIED_ASSET_CLASS,
+                    assetClass,
                     valueMinorUnits: holding.valueMinorUnits,
+                    holding: holdingLine(holding, assetClass),
                 });
             }
         }
@@ -1355,13 +1483,35 @@ export function analyzeFamilyWealth(input: FamilyWealthAnalysisInput): FamilyWea
                 verifiedEntries.push({
                     assetClass: holding.assetClass,
                     valueMinorUnits: holding.valueMinorUnits,
+                    holding: {
+                        source: 'manual', id: holding.id, label: holding.id,
+                        memberId: holding.memberId, accountId: holding.accountId ?? null,
+                        instrumentId: null, assetClass: holding.assetClass, sector: null,
+                        valueMinorUnits: holding.valueMinorUnits,
+                        valuationBasis: holding.valuationBasis,
+                        ownershipBasis: holding.ownershipBasis,
+                    },
                 });
             }
         }
-        verifiedEntries.push({
-            assetClass: FAMILY_WEALTH_CASH_ASSET_CLASS,
-            valueMinorUnits: familyCash.value,
-        });
+        for (const account of accountById.values()) {
+            const accountId = account.id.toString();
+            const cashValue = cashByAccount.get(accountId);
+            if (cashValue === null || cashValue === undefined) {
+                throw new RangeError(`Account '${accountId}' cash is unavailable.`);
+            }
+            verifiedEntries.push({
+                assetClass: FAMILY_WEALTH_CASH_ASSET_CLASS,
+                valueMinorUnits: cashValue,
+                holding: {
+                    source: 'cash', id: `cash|${accountId}`, label: `Cash · ${accountId}`,
+                    memberId: memberIdForAccount(accountId), accountId,
+                    instrumentId: null, assetClass: FAMILY_WEALTH_CASH_ASSET_CLASS, sector: null,
+                    valueMinorUnits: cashValue, valuationBasis: 'verified',
+                    ownershipBasis: account.ownershipBasis,
+                },
+            });
+        }
         allocationVerified = buildAllocation(verifiedEntries);
         if (allocationVerified === null) {
             allocationVerifiedUnavailableReason =
@@ -1376,9 +1526,11 @@ export function analyzeFamilyWealth(input: FamilyWealthAnalysisInput): FamilyWea
                     holding.valuationBasis === 'manual-estimate' &&
                     holding.valueMinorUnits !== null
                 ) {
+                    const assetClass = holding.assetClass ?? FAMILY_WEALTH_UNCLASSIFIED_ASSET_CLASS;
                     includingEntries.push({
-                        assetClass: holding.assetClass ?? FAMILY_WEALTH_UNCLASSIFIED_ASSET_CLASS,
+                        assetClass,
                         valueMinorUnits: holding.valueMinorUnits,
+                        holding: holdingLine(holding, assetClass),
                     });
                 }
             }
@@ -1387,6 +1539,14 @@ export function analyzeFamilyWealth(input: FamilyWealthAnalysisInput): FamilyWea
                     includingEntries.push({
                         assetClass: holding.assetClass,
                         valueMinorUnits: holding.valueMinorUnits,
+                        holding: {
+                            source: 'manual', id: holding.id, label: holding.id,
+                            memberId: holding.memberId, accountId: holding.accountId ?? null,
+                            instrumentId: null, assetClass: holding.assetClass, sector: null,
+                            valueMinorUnits: holding.valueMinorUnits,
+                            valuationBasis: holding.valuationBasis,
+                            ownershipBasis: holding.ownershipBasis,
+                        },
                     });
                 }
             }
@@ -1405,6 +1565,7 @@ export function analyzeFamilyWealth(input: FamilyWealthAnalysisInput): FamilyWea
         sectorConcentrationUnavailableReason = `Sector concentration is suppressed: ${familyHoldingsVerifiedValue.unavailableReason ?? 'verified holdings are incomplete.'}`;
     } else {
         const bySector = new Map<string, number>();
+        const sectorHoldings = new Map<string, FamilyWealthDrillDownHolding[]>();
         let valueWithoutSector = 0;
         for (const holding of holdings) {
             if (holding.valuationBasis !== 'verified' || holding.valueMinorUnits === null) {
@@ -1417,6 +1578,10 @@ export function analyzeFamilyWealth(input: FamilyWealthAnalysisInput): FamilyWea
                     holding.sector,
                     (bySector.get(holding.sector) ?? 0) + holding.valueMinorUnits,
                 );
+                const lines = sectorHoldings.get(holding.sector) ?? [];
+                lines.push(holdingLine(
+                    holding, holding.assetClass ?? FAMILY_WEALTH_UNCLASSIFIED_ASSET_CLASS));
+                sectorHoldings.set(holding.sector, lines);
             }
         }
         if (bySector.size === 0) {
@@ -1438,6 +1603,9 @@ export function analyzeFamilyWealth(input: FamilyWealthAnalysisInput): FamilyWea
                         assetClass: entry.category,
                         valueMinorUnits: entry.valueMinorUnits,
                         weight: entry.valueMinorUnits / total,
+                        holdings: [...(sectorHoldings.get(entry.category) ?? [])].sort(
+                            (a, b) => b.valueMinorUnits - a.valueMinorUnits || a.id.localeCompare(b.id),
+                        ),
                     }))
                     .sort(
                         (left, right) =>
@@ -1456,6 +1624,15 @@ export function analyzeFamilyWealth(input: FamilyWealthAnalysisInput): FamilyWea
                     effectiveSectorCount: concentration.effectiveCount,
                     largestSectorShare: concentration.largestShare,
                     largestSector: largestSectorRow.assetClass,
+                    reconciliation: {
+                        sectorValueMinorUnits: total,
+                        valueWithoutSectorMinorUnits: valueWithoutSector,
+                        verifiedHoldingsValueMinorUnits: familyHoldingsVerifiedValue.value,
+                        differenceMinorUnits:
+                            total + valueWithoutSector - familyHoldingsVerifiedValue.value,
+                        identityHolds:
+                            total + valueWithoutSector === familyHoldingsVerifiedValue.value,
+                    },
                 };
             }
         }
@@ -1467,7 +1644,7 @@ export function analyzeFamilyWealth(input: FamilyWealthAnalysisInput): FamilyWea
     if (familyHoldingsVerifiedValue.value === null) {
         instrumentConcentrationUnavailableReason = `Instrument concentration is suppressed: ${familyHoldingsVerifiedValue.unavailableReason ?? 'verified holdings are incomplete.'}`;
     } else {
-        const byInstrument = new Map<string, { name: string | null; value: number }>();
+        const byInstrument = new Map<string, { name: string | null; value: number; holdings: FamilyWealthDrillDownHolding[] }>();
         for (const holding of [...holdings].sort(
             (left, right) =>
                 left.accountId.localeCompare(right.accountId) ||
@@ -1481,9 +1658,13 @@ export function analyzeFamilyWealth(input: FamilyWealthAnalysisInput): FamilyWea
                 byInstrument.set(holding.instrumentId, {
                     name: holding.instrumentName ?? null,
                     value: holding.valueMinorUnits,
+                    holdings: [holdingLine(
+                        holding, holding.assetClass ?? FAMILY_WEALTH_UNCLASSIFIED_ASSET_CLASS)],
                 });
             } else {
                 existing.value += holding.valueMinorUnits;
+                existing.holdings.push(holdingLine(
+                    holding, holding.assetClass ?? FAMILY_WEALTH_UNCLASSIFIED_ASSET_CLASS));
                 if (existing.name === null && holding.instrumentName !== undefined) {
                     existing.name = holding.instrumentName;
                 }
@@ -1509,6 +1690,9 @@ export function analyzeFamilyWealth(input: FamilyWealthAnalysisInput): FamilyWea
                         instrumentName: item.name,
                         valueMinorUnits: item.value,
                         share: item.value / total,
+                        holdings: [...item.holdings].sort(
+                            (a, b) => b.valueMinorUnits - a.valueMinorUnits || a.id.localeCompare(b.id),
+                        ),
                     }))
                     .sort(
                         (left, right) =>
@@ -1659,6 +1843,124 @@ export function analyzeFamilyWealth(input: FamilyWealthAnalysisInput): FamilyWea
         }
     }
 
+    // Reconciliation proof: assets (holdings + manual + cash) minus
+    // liabilities equals net worth, per member and for the family, in
+    // the verified view and the including-estimates view. When a
+    // component is unavailable the identity is null, never asserted
+    // on partial data, and the exception is named.
+    const identityFor = (input: {
+        holdings: number | null;
+        manual: number;
+        cash: number | null;
+        liabilities: number;
+        netWorth: number | null;
+    }): FamilyWealthReconciliationIdentity => {
+        const assets = input.holdings === null || input.cash === null
+            ? null
+            : input.holdings + input.manual + input.cash;
+        const difference = assets === null || input.netWorth === null
+            ? null
+            : assets - input.liabilities - input.netWorth;
+        return {
+            assetsMinorUnits: assets,
+            liabilitiesMinorUnits: input.liabilities,
+            netWorthMinorUnits: input.netWorth,
+            differenceMinorUnits: difference,
+            identityHolds: difference === null ? null : difference === 0,
+            components: {
+                holdingsMinorUnits: input.holdings,
+                manualAssetsMinorUnits: input.manual,
+                cashMinorUnits: input.cash,
+                liabilitiesMinorUnits: input.liabilities,
+            },
+        };
+    };
+    const memberReconciliations = memberResults.map((member) => ({
+        memberId: member.memberId,
+        verified: identityFor({
+            holdings: member.holdingsVerifiedValue.value,
+            manual: member.manualAssetsVerifiedValueMinorUnits,
+            cash: member.cash.value,
+            liabilities: member.liabilitiesVerifiedMinorUnits,
+            netWorth: member.netWorthVerified.value,
+        }),
+        includingEstimates: identityFor({
+            holdings: member.holdingsVerifiedValue.value === null
+                || !member.holdingsEstimatedComplete
+                ? null
+                : member.holdingsVerifiedValue.value + member.holdingsEstimatedValueMinorUnits,
+            manual: member.manualAssetsVerifiedValueMinorUnits
+                + member.manualAssetsEstimatedValueMinorUnits,
+            cash: member.cash.value,
+            liabilities: member.liabilitiesVerifiedMinorUnits
+                + member.liabilitiesEstimatedMinorUnits,
+            netWorth: member.netWorthIncludingEstimates.value,
+        }),
+        exceptions: [
+            ...member.incompleteReasons,
+            ...(member.holdingsEstimatedValueMinorUnits > 0
+                || member.manualAssetsEstimatedValueMinorUnits > 0
+                || member.liabilitiesEstimatedMinorUnits > 0
+                ? ['Manual estimates are excluded from the verified identity and included only in the including-estimates identity.']
+                : []),
+            ...(member.cash.value === null
+                ? ['Cash is unavailable for at least one account, so the identity cannot be asserted.']
+                : []),
+        ],
+    }));
+    const memberSum = (pick: (member: FamilyWealthMemberResult) => number | null): number | null => {
+        let total = 0;
+        for (const member of memberResults) {
+            const value = pick(member);
+            if (value === null) {return null;}
+            total += value;
+        }
+        return total;
+    };
+    const memberSumVerified = memberSum((m) => m.netWorthVerified.value);
+    const memberSumIncluding = memberSum((m) => m.netWorthIncludingEstimates.value);
+    const reconciliation: FamilyWealthReconciliation = {
+        members: memberReconciliations,
+        family: {
+            verified: identityFor({
+                holdings: familyHoldingsVerifiedValue.value,
+                manual: familyManualVerified,
+                cash: familyCash.value,
+                liabilities: familyLiabilitiesVerified,
+                netWorth: familyNetWorthVerified.value,
+            }),
+            includingEstimates: identityFor({
+                holdings: familyHoldingsVerifiedValue.value === null
+                    || !familyHoldingsEstimatedComplete
+                    ? null
+                    : familyHoldingsVerifiedValue.value + familyHoldingsEstimated,
+                manual: familyManualVerified + familyManualEstimated,
+                cash: familyCash.value,
+                liabilities: familyLiabilitiesVerified + familyLiabilitiesEstimated,
+                netWorth: familyNetWorthIncludingEstimates.value,
+            }),
+            memberSumVerifiedMinorUnits: memberSumVerified,
+            memberSumIncludingEstimatesMinorUnits: memberSumIncluding,
+            memberSumEqualsFamily:
+                memberSumVerified === null || familyNetWorthVerified.value === null
+                || memberSumIncluding === null || familyNetWorthIncludingEstimates.value === null
+                    ? null
+                    : memberSumVerified === familyNetWorthVerified.value
+                        && memberSumIncluding === familyNetWorthIncludingEstimates.value,
+            exceptions: [
+                ...familyIncompleteReasons,
+                'Verified identity excludes manual estimates; including-estimates identity adds estimated holdings/manual assets and estimated liabilities.',
+                ...(allocationVerified?.reconciliation.unclassifiedValueMinorUnits
+                    ? ['Allocation includes an unclassified bucket (no caller-supplied asset class); it is never inferred or redistributed.']
+                    : []),
+                ...(sectorConcentration
+                    ? ['Sector concentration excludes holdings without a caller-supplied sector; that value is reconciled separately.']
+                    : []),
+                'Shared-ownership residual (external co-owner) shares and inter-family balances are reconciled in analyzeConsolidatedFamilyWealth and are not added here, to avoid double counting.',
+            ],
+        },
+    };
+
     return {
         version: FAMILY_WEALTH_ANALYSIS_VERSION,
         currency,
@@ -1674,6 +1976,7 @@ export function analyzeFamilyWealth(input: FamilyWealthAnalysisInput): FamilyWea
         sectorConcentrationUnavailableReason,
         instrumentConcentration,
         instrumentConcentrationUnavailableReason,
+        reconciliation,
         performance,
         income: {
             dividendsMinorUnits,

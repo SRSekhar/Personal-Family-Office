@@ -503,3 +503,20 @@ describe('benchmark and risk-adjusted metrics (IPM-08.4)', () => {
         expect(result.metrics.metricsConfiguration.benchmark?.contentDigest).toBe(otherDigest);
     });
 });
+
+describe('benchmark eligibility gate (QA calc audit)', () => {
+    it('refuses a restricted benchmark dataset instead of computing alpha from it', () => {
+        const restricted = benchmarkDataset({
+            source: { ...source, licenseStatus: 'restricted' as const },
+        });
+        expect(() => run({ metrics: metricsConfiguration({ benchmark: { dataset: restricted } }) }))
+            .toThrow(/not eligible for backtest execution/);
+    });
+    it('refuses a display-only benchmark dataset', () => {
+        const displayOnly = benchmarkDataset({
+            source: { ...source, eligibility: 'licensed_for_display' as const },
+        });
+        expect(() => run({ metrics: metricsConfiguration({ benchmark: { dataset: displayOnly } }) }))
+            .toThrow(/not eligible for backtest execution/);
+    });
+});

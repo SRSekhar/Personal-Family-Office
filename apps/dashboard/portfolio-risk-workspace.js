@@ -1,7 +1,7 @@
 import { analyzeInvestmentPortfolio } from './investment-portfolio.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { partitionedCorporateActions } from './investment-corporate-actions.js';
-import { analyzePortfolioRisk, renderPortfolioRiskHtml } from './portfolio-risk.js';
+import { analyzePortfolioRisk, monthlyExpensesMinorUnitsFromInput, renderPortfolioRiskHtml } from './portfolio-risk.js';
 
 const $ = (s) => document.querySelector(s);
 const escape = (v) => String(v).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
@@ -37,8 +37,7 @@ function render() {
         const classificationsRaw = localStorage.getItem('pfo-os.instrument-classifications.v1');
         const classifications = classificationsRaw === null ? [] : JSON.parse(classificationsRaw);
         if (!Array.isArray(classifications)) throw new Error('Saved instrument classifications are not a collection.');
-        const expensesRaw = $('#portfolio-risk-expenses')?.value;
-        const expenses = expensesRaw ? Math.round(Number(expensesRaw) * 100) : undefined;
+        const expenses = monthlyExpensesMinorUnitsFromInput($('#portfolio-risk-expenses')?.value);
         const currencies = [...new Set(positions.map((p) => p.currency))].sort();
         container.innerHTML = currencies.length === 0
             ? '<p class="form-note">No open positions. Record transactions and valuations to see risk and concentration.</p>'

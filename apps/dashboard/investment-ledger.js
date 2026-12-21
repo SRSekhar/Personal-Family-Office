@@ -1,4 +1,5 @@
 import { isCanonicalTimestamp } from './canonical-timestamp.js';
+import { isExactPaiseAmount } from './exact-paise.js';
 
 const CURRENCIES = new Set(['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'JPY', 'AUD', 'CAD', 'CHF']);
 const ACCOUNT_TYPES = new Set(['Brokerage', 'MutualFund', 'Retirement', 'ProvidentFund', 'FixedDeposit', 'Other']);
@@ -35,10 +36,15 @@ function requireDate(value, label) {
     }
     return value;
 }
-function requireMoney(value, label) {
+// Amounts (cashAmount) must be exact to paise (ruling 5B); unit and
+// valuation prices are not amounts and may carry finer precision.
+function requireMoney(value, label, { exactPaise = false } = {}) {
     if (!value || typeof value !== 'object' || !Number.isFinite(value.amount)
         || typeof value.currency !== 'string' || !CURRENCIES.has(value.currency)) {
         throw new Error(label + ' must contain a finite amount and supported currency.');
+    }
+    if (exactPaise && !isExactPaiseAmount(value.amount)) {
+        throw new Error(label + ' must be exact to paise; sub-paise amounts are refused, not rounded.');
     }
     return { amount: value.amount, currency: value.currency };
 }
@@ -109,7 +115,7 @@ export function validateInvestmentLedgerCollections(input) {
             instrument = instrumentById.get(instrumentId);
             if (!instrument) throw new Error('Investment transaction references an unknown instrument.');
         }
-        const cashAmount = requireMoney(item.cashAmount, 'Investment transaction cash amount');
+        const cashAmount = requireMoney(item.cashAmount, 'Investment transaction cash amount', { exactPaise: true });
         if (cashAmount.currency !== account.currency || (instrument && cashAmount.currency !== instrument.currency)) throw new Error('Investment transaction currencies must match its account and instrument.');
         let destinationAccountId;
         if (item.type === 'Transfer') {

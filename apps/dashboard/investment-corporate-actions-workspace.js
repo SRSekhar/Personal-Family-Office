@@ -417,7 +417,7 @@ function renderPreview() {
                         line.textContent =
                             `${position.accountName}: ${String(position.quantity)} shares, cost basis ${formatMoney(position.costBasis, position.currency)}`
                             + ` → ${String(afterPosition?.quantity ?? 0)} shares, cost basis ${formatMoney(afterPosition?.costBasis ?? 0, position.currency)}.`
-                            + ' Bonus shares are a zero-cost lot (owner-confirmed rule): the original lots keep their cost basis,'
+                            + ' Bonus shares are a zero-cost lot (owner-confirmed rule 2A): the original lots keep their cost basis,'
                             + ' so total cost basis is unchanged and average cost per share falls.'
                             + ' No ledger transaction was changed.';
                         results.append(line);
@@ -586,11 +586,11 @@ const STALE_NOTE_REPLACEMENTS = [
     ],
     [
         'Bonus is projection-only and is not a stored type.',
-        'A bonus factor is additional shares per 1 held (1 for a 1:1 bonus), applied as a zero-cost lot: the original lots keep their cost basis and total cost basis is unchanged. A symbol change is applied as identity continuity — holdings stay keyed by instrument, so nothing is renamed or moved.',
+        'A bonus factor is additional shares per 1 held (1 for a 1:1 bonus), applied as a zero-cost lot (owner-confirmed rule 2A): the original lots keep their cost basis and total cost basis is unchanged. A symbol change is applied as identity continuity — holdings stay keyed by instrument, so nothing is renamed or moved.',
     ],
     [
         'Only splits and dividends are applied to holdings: rights, merger, spin-off, delisting and symbol-change records are kept as reviewed evidence and shown as explicitly unapplied on the affected position — their economics and identity treatment are owner decisions, so nothing is invented. Bonus issues cannot be recorded yet (projection-only) until the owner adds the type.',
-        'Splits, dividends and bonuses are applied to holdings. A bonus factor is additional shares per 1 held (e.g. 1 for a 1:1 bonus), applied as a zero-cost lot: the original lots keep their cost basis and total cost basis is unchanged. A symbol change is applied as identity continuity — holdings stay keyed by instrument, so nothing is renamed or moved. Rights apply only with complete exercise evidence (entitlement, subscription price, account, exercised quantity, payment, allotment date); incomplete rights, merger, spin-off and delisting records are shown as explicitly unapplied — nothing is invented.',
+        'Splits, dividends and bonuses are applied to holdings. A bonus factor is additional shares per 1 held (e.g. 1 for a 1:1 bonus), applied as a zero-cost lot (owner-confirmed rule 2A): the original lots keep their cost basis and total cost basis is unchanged. A symbol change is applied as identity continuity — holdings stay keyed by instrument, so nothing is renamed or moved. Rights apply only with complete exercise evidence (entitlement, subscription price, account, exercised quantity, payment, allotment date); incomplete rights, merger, spin-off and delisting records are shown as explicitly unapplied — nothing is invented.',
     ],
 ];
 
@@ -623,7 +623,7 @@ function initialize() {
         bonusNote.className = 'form-note';
         bonusNote.id = 'investment-corporate-actions-bonus-note';
         bonusNote.textContent =
-            'Bonus basis (owner-confirmed rule): bonus shares are added as a zero-cost lot. '
+            'Bonus basis (owner-confirmed rule 2A): bonus shares are added as a zero-cost lot. '
             + 'The factor is additional shares per 1 held (e.g. 1 for a 1:1 bonus); '
             + 'the original lots keep their cost basis, so total cost basis is '
             + 'unchanged and average cost per share falls.';

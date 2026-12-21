@@ -141,6 +141,15 @@ describe('analyzeTaxLots (Mission 10 B)', () => {
         });
         const bonus = report.lots.find((lot) => lot.unitCostPaise === 0);
         expect(bonus?.remainingQuantity).toBe(10);
+        // Owner-confirmed zero-cost basis (2A) is a labelled
+        // disclosure, never an assumption; only the acquisition
+        // date rule stays in assumptions.
+        expect(report.disclosures.join(' ')).toContain('zero cost basis (owner-confirmed rule 2A');
+        expect(report.disclosures.join(' ')).toContain('not an assumption');
+        expect(report.assumptions.join(' ')).not.toContain('zero cost');
+        expect(report.assumptions.join(' ')).toContain(
+            'Bonus shares acquisition date rule: action-date (rule-set assumption requiring owner confirmation).',
+        );
         expect(report.summary.dividendIncomePaise).toBe(10000); // 20 shares x 500 paise
         expect(report.warnings.join(' ')).toContain('rights-1');
         expect((report.summary.unrealizedShortTermPaise ?? 0) + (report.summary.unrealizedLongTermPaise ?? 0))
@@ -565,4 +574,261 @@ describe('analyzeTaxLots at scale', () => {
             .toBe(lots * 1000);
         expect(elapsedMs).toBeLessThan(15_000);
     }, 30_000);
+});
+
+describe('fin-intel slice B: drilldown to lots, events and evidence', () => {
+    const rights = (ids: Ids, extra: object = {}): Record<string, unknown> => ({
+        instrumentId: ids.instrumentId, kind: 'rights', ratio: 0.5,
+        accountId: ids.accountId, exercisedQuantity: 3,
+        subscriptionPriceMinorUnits: 8000,
+        renouncedQuantity: 1, renouncedProceedsMinorUnits: 1500,
+        recordDate: new Date('2026-02-01'),
+        date: new Date('2026-03-01'), recordedAt: new Date('2026-03-02'),
+        eventId: 'rights-fi-b', evidenceId: 'ev-rights-fi-b',
+        ...extra,
+    });
+    const buy10 = (ids: Ids): InvestmentTransaction =>
+        tx(ids, InvestmentTransactionType.Purchase, '2026-01-05', -1000, 10, 100);
+
+    it('partial exercise + renounce + lapse reconciles and drills to evidence', () => {
+        const ids = setup();
+        const report = base(ids, [buy10(ids)], { corporateActions: [rights(ids)] });
+        expect(report.rightsEvents).toHaveLength(1);
+        const event = report.rightsEvents[0];
+        expect(event).toMatchObject({
+            eventId: 'rights-fi-b', evidenceId: 'ev-rights-fi-b',
+            recordQuantity: 10, ratio: 0.5, entitlementQuantity: 5,
+            exercisedQuantity: 3, renouncedQuantity: 1, lapsedQuantity: 1,
+            subscriptionPricePaise: 8000, subscriptionCostPaise: 24000,
+            renouncedProceedsPaise: 1500,
+        });
+        expect((event?.exercisedQuantity ?? 0) + (event?.renouncedQuantity ?? 0)
+            + (event?.lapsedQuantity ?? 0)).toBe(event?.entitlementQuantity);
+        const lot = report.lots.find((entry) => entry.lotId === event?.lotId);
+        expect(lot).toMatchObject({
+            sourceKind: 'rights', evidenceId: 'ev-rights-fi-b', parentLotId: null,
+            remainingQuantity: 3, unitCostPaise: 8000,
+        });
+        expect(lot?.history[0]).toMatchObject({ evidenceId: 'ev-rights-fi-b', basisQuantity: 10 });
+        // Renunciation proceeds are a disclosed figure, not a gain.
+        expect(report.summary.rightsRenunciationProceedsPaise).toBe(1500);
+        expect(report.summaryByCurrency[0]?.rightsRenunciationProceedsPaise).toBe(1500);
+        expect(report.summary.realizedShortTermPaise).toBe(0);
+        expect(report.assumptions.join(' ')).toContain('not classified');
+        // Canonical ledger position carries the same drilled event.
+        const positions = analyzeInvestmentLedger({
+            accounts: [ids.account], instruments: [ids.instrument],
+            transactions: [buy10(ids)], valuations: [],
+            corporateActions: [rights(ids) as never],
+            asOfDate: new Date('2026-12-19T00:00:00.000Z'),
+        });
+        expect(positions[0]?.rightsEvents[0]).toMatchObject({
+            eventId: 'rights-fi-b', evidenceId: 'ev-rights-fi-b',
+            recordQuantity: 10, entitlementQuantity: 5,
+            exercisedQuantity: 3, renouncedQuantity: 1, lapsedQuantity: 1,
+            subscriptionCostMinorUnits: 24000, renouncedProceedsMinorUnits: 1500,
+        });
+    });
+
+    it('entirely lapsed and renounced-only issues remain auditable, no lot invented', () => {
+        const ids = setup();
+        const lapsed = base(ids, [buy10(ids)], {
+            corporateActions: [rights(ids, {
+                exercisedQuantity: 0, renouncedQuantity: 0, renouncedProceedsMinorUnits: 0,
+            })],
+        });
+        expect(lapsed.lots).toHaveLength(1);
+        expect(lapsed.rightsEvents[0]).toMatchObject({
+            entitlementQuantity: 5, exercisedQuantity: 0, renouncedQuantity: 0,
+            lapsedQuantity: 5, subscriptionCostPaise: 0, lotId: null,
+        });
+        expect(lapsed.summary.rightsRenunciationProceedsPaise).toBe(0);
+
+        const renouncedOnly = base(ids, [buy10(ids)], {
+            corporateActions: [rights(ids, {
+                exercisedQuantity: 0, renouncedQuantity: 5, renouncedProceedsMinorUnits: 7500,
+            })],
+        });
+        expect(renouncedOnly.lots).toHaveLength(1);
+        expect(renouncedOnly.rightsEvents[0]).toMatchObject({
+            exercisedQuantity: 0, renouncedQuantity: 5, lapsedQuantity: 0, lotId: null,
+        });
+        expect(renouncedOnly.summary.rightsRenunciationProceedsPaise).toBe(7500);
+        expect(renouncedOnly.summary.currency).toBe(Currency.INR);
+    });
+
+    it('fails closed: renunciation proceeds with nothing renounced', () => {
+        const ids = setup();
+        const bad = rights(ids, { renouncedQuantity: 0, renouncedProceedsMinorUnits: 1500 });
+        expect(() => base(ids, [buy10(ids)], { corporateActions: [bad] }))
+            .toThrow(/complete evidence/);
+        expect(() => analyzeInvestmentLedger({
+            accounts: [ids.account], instruments: [ids.instrument],
+            transactions: [buy10(ids)], valuations: [],
+            corporateActions: [bad as never],
+            asOfDate: new Date('2026-12-19T00:00:00.000Z'),
+        })).toThrow(/complete evidence/);
+    });
+
+    it('split/bonus between record date and allotment refused; split after allotment restates rights lot', () => {
+        const ids = setup();
+        for (const kind of ['split', 'bonus'] as const) {
+            expect(() => base(ids, [buy10(ids)], {
+                corporateActions: [
+                    rights(ids),
+                    {
+                        instrumentId: ids.instrumentId, kind, ratio: kind === 'split' ? 2 : 1,
+                        date: new Date('2026-02-15'), recordedAt: new Date('2026-02-15'),
+                        eventId: `${kind}-between`,
+                    },
+                ],
+            })).toThrow(/between the record date and allotment/);
+        }
+        const report = base(ids, [buy10(ids)], {
+            corporateActions: [
+                rights(ids, { exercisedQuantity: 5, renouncedQuantity: 0, renouncedProceedsMinorUnits: 0 }),
+                {
+                    instrumentId: ids.instrumentId, kind: 'split', ratio: 2,
+                    date: new Date('2026-04-01'), recordedAt: new Date('2026-04-01'),
+                    eventId: 'split-after', evidenceId: 'ev-split-after',
+                },
+            ],
+        });
+        const rightsLot = report.lots.find((lot) => lot.sourceKind === 'rights');
+        expect(rightsLot).toMatchObject({ remainingQuantity: 10, unitCostPaise: 4000, remainingCostBasisPaise: 40000 });
+        expect(rightsLot?.history.at(-1)).toMatchObject({
+            type: 'split-adjusted', evidenceId: 'ev-split-after',
+            quantityBefore: 5, quantityAfter: 10, unitCostPaiseBefore: 8000, unitCostPaise: 4000,
+        });
+    });
+
+    it('record-date convention: same-day trades count; transfer after record date keeps evidenced account', () => {
+        const ids = setup();
+        // Bought on the record date itself: entitlement sees it
+        // (snapshot after same-day transactions, documented).
+        const sameDay = base(ids, [
+            tx(ids, InvestmentTransactionType.Purchase, '2026-02-01', -1000, 10, 100),
+        ], { corporateActions: [rights(ids)] });
+        expect(sameDay.rightsEvents[0]?.recordQuantity).toBe(10);
+        // Sold on the record date: entitlement does not see them.
+        expect(() => base(ids, [
+            buy10(ids),
+            tx(ids, InvestmentTransactionType.Sale, '2026-02-01', 1200, 10, 120),
+        ], { corporateActions: [rights(ids)] })).toThrow(/exceeds evidenced entitlement/);
+        // Transferred out between record date and allotment: the
+        // evidenced account still receives the exercised lot.
+        const moved = base(ids, [
+            buy10(ids),
+            tx(ids, InvestmentTransactionType.Transfer, '2026-02-15', 0, 10, undefined,
+                { destinationAccountId: ids.account2Id }),
+        ], { corporateActions: [rights(ids)] });
+        expect(moved.rightsEvents[0]).toMatchObject({ recordQuantity: 10, exercisedQuantity: 3 });
+        expect(moved.lots.find((lot) => lot.sourceKind === 'rights')?.accountId).toBe(ids.accountId);
+    });
+
+    it('dividend income drills to events summing to the summary; double count warns', () => {
+        const ids = setup();
+        const report = base(ids, [
+            buy10(ids),
+            tx(ids, InvestmentTransactionType.Dividend, '2026-07-10', 50),
+        ], {
+            corporateActions: [{
+                instrumentId: ids.instrumentId, kind: 'dividend', amountPerShareMinorUnits: 500,
+                date: new Date('2026-07-01'), recordedAt: new Date('2026-07-01'),
+                eventId: 'div-fi-b', evidenceId: 'ev-div-fi-b',
+            }],
+        });
+        expect(report.dividendEvents).toHaveLength(2);
+        expect(report.dividendEvents[0]).toMatchObject({
+            sourceKind: 'corporate-action', sourceId: 'div-fi-b', evidenceId: 'ev-div-fi-b',
+            quantity: 10, amountPerSharePaise: 500, amountPaise: 5000,
+        });
+        expect(report.dividendEvents[1]).toMatchObject({
+            sourceKind: 'ledger-transaction', quantity: null,
+            amountPerSharePaise: null, amountPaise: 5000,
+        });
+        expect(report.dividendEvents.reduce((sum, e) => sum + e.amountPaise, 0))
+            .toBe(report.summary.dividendIncomePaise);
+        expect(report.warnings.join(' ')).toContain('Possible dividend double count');
+        expect(report.warnings.join(' ')).toContain('div-fi-b');
+    });
+
+    it('disposal and unrealised figures carry unit prices, threshold and valuation source', () => {
+        const ids = setup();
+        const report = base(ids, [
+            tx(ids, InvestmentTransactionType.Purchase, '2024-01-01', -1000, 10, 100),
+            tx(ids, InvestmentTransactionType.Sale, '2026-01-10', 600, 4, 150),
+        ], {
+            valuations: [{
+                instrumentId: ids.instrumentId, price: new Money(160, Currency.INR),
+                asOf: new Date('2026-12-01'), recordedAt: new Date('2026-12-01'),
+                sourceType: 'manual', sourceName: 'owner-entry',
+            }],
+        });
+        expect(report.disposals[0]).toMatchObject({
+            unitProceedsPaise: 15000, unitCostPaise: 10000, longTermAfterDays: 365,
+            classification: 'long-term',
+        });
+        expect(report.unrealized[0]).toMatchObject({
+            unitCostPaise: 10000, valuationUnitPricePaise: 16000,
+            valuationSourceName: 'owner-entry', valuationSourceType: 'manual',
+            longTermAfterDays: 365,
+        });
+        expect(() => base(ids, [buy10(ids)], {
+            valuations: [{
+                instrumentId: ids.instrumentId, price: new Money(160, Currency.INR),
+                asOf: new Date('2026-12-01'), recordedAt: new Date('2026-12-01'),
+                sourceType: 'manual', sourceName: '  ',
+            }],
+        })).toThrow(/source name cannot be empty/);
+    });
+
+    it('every lot history reconciles to remaining quantity, incl. partial transfer', () => {
+        const ids = setup();
+        const report = base(ids, [
+            tx(ids, InvestmentTransactionType.Purchase, '2024-01-01', -1000, 10, 100),
+            tx(ids, InvestmentTransactionType.Sale, '2024-06-01', 480, 4, 120),
+            tx(ids, InvestmentTransactionType.Transfer, '2024-07-01', 0, 2, undefined,
+                { destinationAccountId: ids.account2Id }),
+        ], {
+            corporateActions: [
+                {
+                    instrumentId: ids.instrumentId, kind: 'split', ratio: 2,
+                    date: new Date('2025-01-01'), recordedAt: new Date('2025-01-01'),
+                    eventId: 'split-fi-b', evidenceId: 'ev-split-fi-b',
+                },
+                {
+                    instrumentId: ids.instrumentId, kind: 'bonus', ratio: 1,
+                    date: new Date('2025-06-01'), recordedAt: new Date('2025-06-01'),
+                    eventId: 'bonus-fi-b', evidenceId: 'ev-bonus-fi-b',
+                },
+            ],
+        });
+        for (const lot of report.lots) {
+            const deltaSum = lot.history.reduce((sum, h) => sum + h.quantityDelta, 0);
+            expect(deltaSum, lot.lotId).toBe(lot.remainingQuantity);
+        }
+        const moved = report.lots.find((lot) => lot.sourceKind === 'transfer-split');
+        expect(moved?.parentLotId).toBeTruthy();
+        expect(moved?.history).toHaveLength(2); // transferred-in, then split-adjusted
+        expect(moved?.history[0]).toMatchObject({
+            type: 'transferred-in', counterpartyAccountId: ids.accountId,
+        });
+        const bonus = report.lots.find((lot) => lot.sourceKind === 'bonus');
+        expect(bonus?.evidenceId).toBe('ev-bonus-fi-b');
+        expect(bonus?.history[0]?.basisQuantity).toBeGreaterThan(0);
+    });
+
+    it('rights lot disposal drills through FIFO after older lots', () => {
+        const ids = setup();
+        const report = base(ids, [
+            buy10(ids),
+            tx(ids, InvestmentTransactionType.Sale, '2026-06-01', 1560, 13, 120),
+        ], { corporateActions: [rights(ids)] });
+        expect(report.disposals).toHaveLength(2);
+        expect(report.disposals[1]).toMatchObject({
+            quantity: 3, unitCostPaise: 8000, costBasisPaise: 24000,
+            lotId: report.rightsEvents[0]?.lotId,
+        });
+    });
 });

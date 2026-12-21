@@ -663,7 +663,8 @@ describe('outcome attribution audit probes', () => {
             decisions: [
                 decision({ decisionAt: DEC1, orders: [order({ side: 'buy' })] }),
                 decision({ decisionAt: DEC3, orders: [order({
-                    side: 'sell', signalAt: DEC3, requestedQuantity: 20, filledQuantity: 20,
+                    side: 'sell', signalAt: DEC3, executionAt: OPEN4,
+                    requestedQuantity: 20, filledQuantity: 20,
                     executedPriceMinorUnits: 6_000, grossMinorUnits: 120_000, netCashMinorUnits: 120_000,
                 })] }),
             ],
@@ -677,5 +678,54 @@ describe('outcome attribution audit probes', () => {
         } as never);
         expect(stats.unmatchedSellQuantity).toBe(0);
         expect(stats.totalRealizedMinorUnits).toBe(20_000);
+    });
+});
+
+describe('execution-order FIFO + CAGR overflow (QA calc audit)', () => {
+    it('matches a sell against lots filled before its execution, not earlier-signalled later fills', () => {
+        // Old lot: buy 10 for 100,000 fills OPEN2. A second buy
+        // signalled DEC2 (10 for 50,000) fills only OPEN4, after a
+        // sell signalled DEC3 fills at DEC3+ (execution DEC3 evening
+        // fixture time) for 110,000. Execution-order FIFO closes the
+        // old lot: realised +10,000, open cost 50,000. Decision-order
+        // matching would close the 50,000 lot first (+60,000).
+        const stats = computeTradeStatistics({
+            decisions: [
+                decision({ decisionAt: DEC1, orders: [order({ side: 'buy' })] }),
+                decision({
+                    decisionAt: DEC2,
+                    orders: [order({
+                        side: 'buy', signalAt: DEC2, executionAt: OPEN4,
+                        executedPriceMinorUnits: 5000, grossMinorUnits: 50_000,
+                        netCashMinorUnits: -50_000,
+                    })],
+                }),
+                decision({
+                    decisionAt: DEC3,
+                    orders: [order({
+                        side: 'sell', signalAt: DEC3,
+                        executionAt: '2026-01-03T12:00:00.000Z',
+                        executedPriceMinorUnits: 11_000, grossMinorUnits: 110_000,
+                        netCashMinorUnits: 110_000,
+                    })],
+                }),
+            ],
+            finalPortfolioValueMinorUnits: 1_010_000,
+            finalCashMinorUnits: 960_000,
+        });
+        expect(stats.totalRealizedMinorUnits).toBe(10_000);
+        expect(stats.openCostBasisMinorUnits).toBe(50_000);
+        expect(stats.unmatchedSellQuantity).toBe(0);
+    });
+
+    it('reports CAGR unavailable instead of Infinity for an extreme short window', () => {
+        const result = computeCagr({
+            initialCapitalMinorUnits: 1,
+            finalPortfolioValueMinorUnits: Number.MAX_SAFE_INTEGER,
+            startAt: '2026-01-01T00:00:00.000Z',
+            endAt: '2026-01-01T00:00:01.000Z',
+        });
+        expect(result.cagr).toBeNull();
+        expect(result.cagrUnavailableReason).toMatch(/outside the supported numeric range/);
     });
 });

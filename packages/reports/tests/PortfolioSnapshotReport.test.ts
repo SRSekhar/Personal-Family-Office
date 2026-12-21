@@ -161,6 +161,11 @@ describe('createPortfolioSnapshotReport', () => {
         expect(html).toContain('Performance history');
         expect(html).toContain('2026-04');
         expect(html).toContain('Infosys');
+        // Methodology note: bonus zero-cost basis is the
+        // owner-confirmed rule 2A, not an assumption.
+        expect(html).toContain('Methodology');
+        expect(html).toContain('zero cost basis (owner-confirmed rule 2A');
+        expect(html).toContain('not an assumption');
     });
 
     it('refuses a snapshot whose category total was tampered with', () => {

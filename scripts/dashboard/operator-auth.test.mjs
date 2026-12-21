@@ -75,6 +75,26 @@ describe('operator token gate configuration', () => {
         }
     });
 
+    it('throws on a non-boolean enabled instead of silently disabling the gate', () => {
+        for (const enabled of ['true', 'false', 'yes', 1, 0, null, {}, []]) {
+            expect(
+                () => resolveOperatorAuthConfig({ enabled, token: TOKEN }),
+                JSON.stringify(enabled),
+            ).toThrow(/"enabled" must be a boolean/);
+            // On the request path the same malformed config denies
+            // (never throws, never authorizes as if disabled).
+            expect(isOperatorAuthorized(requestWith(undefined), { enabled, token: TOKEN })).toBe(false);
+            expect(verifyOperatorToken(TOKEN, { enabled, token: TOKEN })).toBe(false);
+        }
+        // Absent/undefined keeps the disabled-by-default meaning.
+        expect(resolveOperatorAuthConfig({})).toEqual({ enabled: false, token: null });
+        expect(resolveOperatorAuthConfig({ enabled: undefined, token: TOKEN })).toEqual({
+            enabled: false,
+            token: null,
+        });
+        expect(resolveOperatorAuthConfig()).toEqual({ enabled: false, token: null });
+    });
+
     it('fails closed when enabled without a usable token', () => {
         expect(() =>
             parseOperatorAuthConfig({ PFO_DASHBOARD_OPERATOR_AUTH_ENABLED: 'true' }),

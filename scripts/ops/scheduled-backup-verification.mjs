@@ -13,7 +13,13 @@
  *   the status file makes a second concurrent run exit 3 instead
  *   of racing. A lock older than --lock-stale-minutes (default
  *   180) is treated as abandoned and replaced, with that fact
- *   recorded in the status report.
+ *   recorded in the status report. A future-dated lock is likewise
+ *   treated as abandoned: its timestamps cannot be trusted, and it
+ *   must not block verification until the clock catches up.
+ * - The verification child runs with a timeout and a combined
+ *   stdout/stderr output cap; a hung or flooding child is
+ *   terminated (SIGTERM, then SIGKILL) and recorded as a failure
+ *   instead of hanging the schedule or exhausting memory.
  * - Writes a machine-readable status file atomically (temp +
  *   rename) after every run, including failures, so a monitor can
  *   alert on "verification has not succeeded recently" rather than
@@ -23,12 +29,16 @@
  *   not embedded, and no household financial data is recorded.
  * - Optionally fails when the newest SQLite backup is older than
  *   --max-backup-age-hours, catching "backups silently stopped"
- *   even when every existing backup still verifies.
+ *   even when every existing backup still verifies. A future-dated
+ *   newest backup always fails as stale: a negative age would
+ *   otherwise pass the freshness limit forever.
  *
  * Monitor mode:
  *   node scripts/ops/scheduled-backup-verification.mjs \
  *     --check-status --status-file <path> [--max-status-age-hours 48]
- * Exits 0 only when the last recorded run succeeded and is fresh.
+ * Exits 0 only when the last recorded run succeeded and is fresh,
+ * and the status is internally consistent (not stale, child exit
+ * code 0, startedAt valid and no later than finishedAt).
  *
  * Configuration: flags, or a JSON config file (--config) with the
  * camelCase keys shown in
@@ -40,17 +50,25 @@
  * 2 usage error; 3 another run holds the lock.
  */
 
+import { Buffer } from 'node:buffer';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdir, open, readFile, readdir, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import process from 'node:process';
+import { clearTimeout, setTimeout } from 'node:timers';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const STATUS_FORMAT = 'PFO-BACKUP-VERIFICATION-STATUS';
 export const STATUS_VERSION = 1;
 const VERIFY_CLI = join(dirname(fileURLToPath(import.meta.url)), 'verify-backups.mjs');
 const SQLITE_BACKUP_PATTERN = /^pfo-os-sqlite-.*\.sqlite$/u;
+// Bounds for the verification child: generous for a household
+// restore drill and a per-backup JSON report, finite so a hung or
+// flooding child cannot hang the schedule or exhaust memory.
+const VERIFY_TIMEOUT_MS = 60 * 60 * 1000;
+const VERIFY_KILL_GRACE_MS = 5000;
+const VERIFY_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 
 const CONFIG_KEYS = new Set([
     'databasePath',
@@ -265,8 +283,12 @@ async function acquireLock(lockPath, staleMinutes) {
     }
     const details = await stat(lockPath).catch(() => null);
     const observed = await readFile(lockPath, 'utf8').catch(() => null);
-    const ageMinutes = details ? (Date.now() - details.mtimeMs) / 60000 : Infinity;
-    if (ageMinutes <= staleMinutes) return { acquired: false, replacedStaleLock: false, token };
+    const nowMs = Date.now();
+    const ageMinutes = details ? (nowMs - details.mtimeMs) / 60000 : Infinity;
+    const futureDated = details !== null && details.mtimeMs > nowMs;
+    if (!futureDated && ageMinutes <= staleMinutes) {
+        return { acquired: false, replacedStaleLock: false, token };
+    }
     // Compare-before-delete: only remove the exact lock observed as
     // stale. If its content changed since, another run owns it now.
     const current = await readFile(lockPath, 'utf8').catch(() => null);
@@ -300,8 +322,16 @@ async function releaseLock(lockPath, token) {
     await rm(lockPath, { force: true }).catch(() => {});
 }
 
-function runVerify(settings) {
-    const childArgs = [VERIFY_CLI, '--json'];
+export function runVerify(
+    settings,
+    {
+        cliPath = VERIFY_CLI,
+        timeoutMs = VERIFY_TIMEOUT_MS,
+        killGraceMs = VERIFY_KILL_GRACE_MS,
+        maxOutputBytes = VERIFY_MAX_OUTPUT_BYTES,
+    } = {},
+) {
+    const childArgs = [cliPath, '--json'];
     if (settings.databasePath) childArgs.push('--database-path', settings.databasePath);
     if (settings.backupsDir) childArgs.push('--backups-dir', settings.backupsDir);
     if (settings.drill) childArgs.push('--drill', settings.drill);
@@ -311,27 +341,73 @@ function runVerify(settings) {
     if (settings.managedDrill) childArgs.push('--managed-drill', settings.managedDrill);
     return new Promise((resolvePromise) => {
         const child = spawn(process.execPath, childArgs, { stdio: ['ignore', 'pipe', 'pipe'] });
-        let stdout = '';
-        let stderr = '';
-        child.stdout.setEncoding('utf8');
-        child.stderr.setEncoding('utf8');
-        child.stdout.on('data', (chunk) => {
-            stdout += chunk;
+        const stdoutChunks = [];
+        const stderrChunks = [];
+        let outputBytes = 0;
+        let timedOut = false;
+        let outputLimitExceeded = false;
+        let spawnError = null;
+        let killTimer = null;
+        const terminate = () => {
+            child.kill('SIGTERM');
+            if (killTimer === null) {
+                killTimer = setTimeout(() => child.kill('SIGKILL'), killGraceMs);
+                killTimer.unref?.();
+            }
+        };
+        const timeoutTimer = setTimeout(() => {
+            timedOut = true;
+            terminate();
+        }, timeoutMs);
+        const collect = (chunks) => (chunk) => {
+            outputBytes += chunk.byteLength;
+            if (outputBytes > maxOutputBytes) {
+                if (!outputLimitExceeded) {
+                    outputLimitExceeded = true;
+                    terminate();
+                }
+                return; // discard: retained output stays within the cap
+            }
+            chunks.push(chunk);
+        };
+        child.stdout.on('data', collect(stdoutChunks));
+        child.stderr.on('data', collect(stderrChunks));
+        child.on('error', (error) => {
+            spawnError = error;
         });
-        child.stderr.on('data', (chunk) => {
-            stderr += chunk;
-        });
-        child.on('error', (error) =>
-            resolvePromise({ code: 1, report: null, stderr: String(error) }),
-        );
         child.on('close', (code) => {
+            clearTimeout(timeoutTimer);
+            if (killTimer !== null) clearTimeout(killTimer);
+            const stderr = Buffer.concat(stderrChunks).toString('utf8').trim();
+            if (timedOut || outputLimitExceeded || spawnError) {
+                // Fail closed: no report is trusted from a child that
+                // had to be terminated or never started cleanly.
+                resolvePromise({
+                    code: 1,
+                    report: null,
+                    stderr: timedOut
+                        ? `Verification child timed out after ${timeoutMs}ms and was terminated.`
+                        : outputLimitExceeded
+                          ? `Verification child exceeded the ${maxOutputBytes}-byte output limit and was terminated.`
+                          : String(spawnError),
+                    timedOut,
+                    outputLimitExceeded,
+                });
+                return;
+            }
             let report;
             try {
-                report = JSON.parse(stdout);
+                report = JSON.parse(Buffer.concat(stdoutChunks).toString('utf8'));
             } catch {
                 report = null;
             }
-            resolvePromise({ code: code ?? 1, report, stderr: stderr.trim() });
+            resolvePromise({
+                code: code ?? 1,
+                report,
+                stderr,
+                timedOut,
+                outputLimitExceeded,
+            });
         });
     });
 }
@@ -348,7 +424,7 @@ async function newestSqliteBackupAgeHours(settings) {
     try {
         entries = await readdir(backupsDir, { withFileTypes: true });
     } catch {
-        return { backupsDir, newestAgeHours: null, count: 0 };
+        return { backupsDir, newestAgeHours: null, count: 0, futureDated: false };
     }
     let newestMs = null;
     let count = 0;
@@ -360,10 +436,12 @@ async function newestSqliteBackupAgeHours(settings) {
             newestMs = details.mtimeMs;
         }
     }
+    const nowMs = Date.now();
     return {
         backupsDir,
         count,
-        newestAgeHours: newestMs === null ? null : (Date.now() - newestMs) / 3600000,
+        newestAgeHours: newestMs === null ? null : (nowMs - newestMs) / 3600000,
+        futureDated: newestMs !== null && newestMs > nowMs,
     };
 }
 
@@ -421,6 +499,34 @@ async function checkStatus(settings, maxStatusAgeHours) {
     if (status.ok !== true) {
         process.stdout.write(
             `FAIL status: last verification FAILED at ${status.finishedAt}. See ${settings.statusFile}.\n`,
+        );
+        return 1;
+    }
+    // Internal consistency: an ok status that also records a stale
+    // backup, a non-zero child exit, or an impossible start time is
+    // forged, corrupted, or written by a broken run — fail closed
+    // rather than trusting the ok flag alone. Missing fields fail
+    // the same way (the writer always records all three).
+    const startedMs =
+        typeof status.startedAt === 'string' ? Date.parse(status.startedAt) : Number.NaN;
+    if (Number.isNaN(startedMs) || startedMs > finishedMs) {
+        process.stdout.write(
+            'FAIL status: verification status startedAt is missing, invalid, or after finishedAt; ' +
+                'the status is inconsistent and cannot be trusted.\n',
+        );
+        return 1;
+    }
+    if (status.stale !== false) {
+        process.stdout.write(
+            'FAIL status: verification status claims ok but records a stale backup; ' +
+                'the status is inconsistent and cannot be trusted.\n',
+        );
+        return 1;
+    }
+    if (status.verificationExitCode !== 0) {
+        process.stdout.write(
+            'FAIL status: verification status claims ok but records a non-zero verification ' +
+                'exit code; the status is inconsistent and cannot be trusted.\n',
         );
         return 1;
     }
@@ -497,7 +603,13 @@ async function main(argv) {
             );
         }
         let stale = false;
-        if (settings.maxBackupAgeHours !== null) {
+        if (age.futureDated) {
+            stale = true;
+            problems.push(
+                'Newest SQLite backup is future-dated; the clock or backup timestamps ' +
+                    'cannot be trusted, so freshness cannot be established.',
+            );
+        } else if (settings.maxBackupAgeHours !== null) {
             if (age.newestAgeHours === null) {
                 stale = true;
                 problems.push('No SQLite backup exists to measure freshness against.');

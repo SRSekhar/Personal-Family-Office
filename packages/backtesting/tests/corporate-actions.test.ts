@@ -607,3 +607,31 @@ describe('corporate-action evidence contract and enforcement (CORP-002–CORP-00
         expect(() => run({ corporateActions: [lateRecorded] })).toThrow(/after the run recordedAt cutoff/i);
     });
 });
+
+describe('strategy view look-ahead hygiene (QA calc audit)', () => {
+    it('never exposes withheld future corporate actions/bars or disclosures to the strategy', () => {
+        const seen: string[] = [];
+        let mutationError: unknown = null;
+        const strategy: SimulationStrategy = {
+            ...strategyDescriptor,
+            evaluate: (view) => {
+                seen.push(JSON.stringify(view));
+                try {
+                    (view.bars[0] as { close: number }).close = 99999;
+                } catch (error) {
+                    mutationError = error;
+                }
+                return [];
+            },
+        };
+        const result = run({ corporateActions: [dividendEvent()], strategy });
+        // At DEC1 the dividend (effective OPEN3) is not knowable: the
+        // audit result still counts it withheld, but the strategy's
+        // view must not name it (or any withheld evidence).
+        expect(result.decisions[0]?.withheldCorporateActionCount).toBeGreaterThan(0);
+        expect(seen[0]).not.toContain('ca-dividend-1');
+        expect(seen[0]).toContain('"withheldCorporateActions":[]');
+        expect(seen[0]).toContain('"disclosures":[]');
+        expect(mutationError).toBeInstanceOf(TypeError);
+    });
+});

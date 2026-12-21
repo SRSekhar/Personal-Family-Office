@@ -35,7 +35,11 @@ describe('analyzeReturnSeries', () => {
             worstPeriodReturn: null,
             annualizedSharpeRatio: null,
             annualizedSortinoRatio: null,
-            negativePeriodCount: 0
+            negativePeriodCount: 0,
+            series: [],
+            maximumDrawdownPeakDate: null,
+            maximumDrawdownTroughDate: null,
+            maximumDrawdownRecoveryDate: null
         });
         expect(analyzeReturnSeries({
             periodsPerYear: 252,
@@ -48,7 +52,11 @@ describe('analyzeReturnSeries', () => {
             worstPeriodReturn: -1,
             annualizedSharpeRatio: null,
             annualizedSortinoRatio: null,
-            negativePeriodCount: 1
+            negativePeriodCount: 1,
+            series: [{ date: '2026-01-02', returnRate: -1, wealthIndex: 0, peakWealthIndex: 1, drawdown: 1 }],
+            maximumDrawdownPeakDate: null,
+            maximumDrawdownTroughDate: '2026-01-02',
+            maximumDrawdownRecoveryDate: null
         });
     });
 
@@ -199,5 +207,21 @@ describe('analyzeReturnSeries', () => {
             ]
         })).toThrow('Compounded wealth index exceeds the supported numeric range.');
         expect(() => analyzeReturnSeries(null)).toThrow('A return-series input is required.');
+    });
+
+    it('drills maximum drawdown to series, peak, trough and recovery dates', () => {
+        const result = analyzeReturnSeries({ periodsPerYear: 12, observations: [
+            { date: '2026-01-31', returnRate: 0.2 },
+            { date: '2026-02-28', returnRate: -0.25 },
+            { date: '2026-03-31', returnRate: 0.1 },
+            { date: '2026-04-30', returnRate: 0.25 },
+        ]});
+        expect(result.maximumDrawdown).toBeCloseTo(0.25, 10);
+        expect(result.maximumDrawdownPeakDate).toBe('2026-01-31');
+        expect(result.maximumDrawdownTroughDate).toBe('2026-02-28');
+        expect(result.maximumDrawdownRecoveryDate).toBe('2026-04-30');
+        expect(result.series).toHaveLength(4);
+        expect(result.series[1]?.drawdown).toBeCloseTo(0.25, 10);
+        expect(result.series[3]?.wealthIndex).toBeCloseTo(1.2375, 10);
     });
 });

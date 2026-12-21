@@ -301,6 +301,19 @@ function assertCandidateReferences(payload, candidate) {
             `Ledger pending-review candidate references unknown account "${candidate.accountId}".`,
         );
     }
+    // Deposit/Withdrawal are cash-only (instrumentId ''), so there is
+    // no instrument reference to resolve — the same rule
+    // candidateReferencesKnown applies at commit time. Without this,
+    // a Deposit/Withdrawal amount correction could never be
+    // generated or applied.
+    if (candidate.type === 'Deposit' || candidate.type === 'Withdrawal') {
+        if (candidate.instrumentId !== '') {
+            throw new RangeError(
+                'Deposit and withdrawal candidates are cash-only and must have an empty instrument ID.',
+            );
+        }
+        return;
+    }
     if (
         !payload.investmentInstruments.some(
             (instrument) => instrument.id === candidate.instrumentId,
@@ -1786,10 +1799,14 @@ function paiseOfMoney(money, label) {
  * the basis transaction (`correctionOfTransactionId`) carrying the
  * exact signed paise delta in the basis type's classification (a
  * negative Dividend correction reduces dividend income, never a
- * generic deposit/withdrawal). Trade discrepancies are corrected
+ * generic deposit/withdrawal). Deposit/Withdrawal corrections are
+ * cash-only like their basis (instrumentId ''), and the candidate
+ * carries the basis cash-account link. Trade discrepancies are corrected
  * only when quantity alone differs at the same unit price; a
  * unit-price/cost-basis discrepancy fails closed rather than
- * inventing lot economics. The proposal still needs the ordinary
+ * inventing lot economics. An excess-purchase correction is allowed
+ * even with earlier lots because trade corrections fold into the
+ * basis lot rather than consuming earlier FIFO lots. The proposal still needs the ordinary
  * approve -> apply review gate; generating it changes no ledger
  * transaction. The evidence attachment (with the recorded selection)
  * is persisted atomically with the proposal, append-only: an
@@ -1996,21 +2013,13 @@ export async function generateAmountDiscrepancyCorrectionProposal(
                 'Trade quantity correction cash does not reconcile to the evidenced amount delta; re-run reconciliation and record a fresh discrepancy.',
             );
         }
-        if (basisRecord.type === 'Purchase' && quantityDelta < 0) {
-            const earlierLots = payload.investmentTransactions.some(
-                (item) => item.accountId === basisRecord.accountId
-                    && item.instrumentId === basisRecord.instrumentId
-                    && item.id !== basisRecord.id
-                    && item.correctionOfTransactionId === undefined
-                    && (item.type === 'Purchase' || item.type === 'Transfer')
-                    && item.date < basisRecord.date,
-            );
-            if (earlierLots) {
-                throw new RangeError(
-                    'Excess-purchase correction would consume earlier FIFO lots and distort cost basis; it remains flag-for-review while earlier lots exist for this instrument.',
-                );
-            }
-        }
+        // An excess-purchase correction (a Sale quantity delta) is
+        // allowed even when earlier lots exist: the analytics
+        // engines fold trade corrections into their basis trade
+        // (resolveTradeCorrections), shrinking the basis lot to the
+        // corrected quantity instead of booking a disposal that
+        // would consume earlier FIFO lots. The correction event is
+        // skipped as a lot event; only its cash movement is real.
         candidateFields = {
             type: candidateType,
             quantity: candidateQuantity,
@@ -2024,6 +2033,18 @@ export async function generateAmountDiscrepancyCorrectionProposal(
         instrumentId: basisRecord.instrumentId,
         date: basisRecord.date,
         recordedAt: createdAt.toISOString(),
+        // The correction settles through the same cash account as
+        // its basis, so it carries the basis cash-account link.
+        // The link timestamp is the correction's own recordedAt:
+        // a link cannot predate the record that carries it, so the
+        // basis linkedAt cannot be copied verbatim onto a
+        // correction recorded later.
+        ...(basisRecord.cashAccountId === undefined
+            ? {}
+            : {
+                  cashAccountId: basisRecord.cashAccountId,
+                  cashAccountLinkedAt: createdAt.toISOString(),
+              }),
         ...candidateFields,
         currency: discrepancy.currency,
         externalReference: `correction:${proposalId}`,
@@ -2158,6 +2179,95 @@ function assertProposalNotStale(models, payload, proposal) {
 }
 
 /**
+ * Apply-time recheck for an owner-selected amount-discrepancy
+ * correction (ruling 1C). Generation already verified the selection
+ * and that the net ledger amount matched the discrepancy, but both
+ * can change between generation/approval and apply:
+ *
+ * - the owner may withdraw the selection (or re-select
+ *   accept-ledger-with-explanation) in the finding evidence, in
+ *   which case the correction must not be applied on a stale
+ *   selection;
+ * - another correction for the same basis may already have been
+ *   applied (for example a second evidence attachment for the same
+ *   discrepancy generated its own proposal), in which case applying
+ *   this candidate would double-correct. The net of the basis plus
+ *   its already-applied corrections must still equal the
+ *   discrepancy actualPaise the candidate was generated against.
+ *
+ * Either failure refuses the apply and leaves the proposal approved
+ * and the ledger unchanged; the operator re-runs reconciliation and
+ * records a fresh discrepancy. Non-correction candidates (missing
+ * statement rows) carry no discrepancy and skip this recheck.
+ */
+function assertAmountDiscrepancyStillApplyable(payload, proposal) {
+    const candidate = proposal.candidate;
+    if (candidate === undefined || candidate.correctionOfTransactionId === undefined) {
+        return;
+    }
+    const basisTransactionId = candidate.correctionOfTransactionId;
+    const prefix = 'finding-evidence:';
+    if (!proposal.sourceReference.startsWith(prefix)) {
+        throw new RangeError(
+            `Correction proposal "${proposal.proposalId}" carries an amount correction but does not reference finding evidence; the owner selection cannot be verified at apply and the correction is refused. The proposal remains approved and the ledger was not changed.`,
+        );
+    }
+    const attachmentId = proposal.sourceReference.slice(prefix.length);
+    const evidence = validatedLedgerCollections(payload).ledgerFindingEvidence ?? [];
+    const attachment = evidence.find((item) => item.attachmentId === attachmentId);
+    if (attachment === undefined || attachment.discrepancy === undefined) {
+        throw new RangeError(
+            `Correction proposal "${proposal.proposalId}" is stale: finding evidence "${attachmentId}" carrying the amount discrepancy no longer exists. The proposal remains approved and the ledger was not changed; re-run reconciliation and record a fresh discrepancy.`,
+        );
+    }
+    const discrepancy = attachment.discrepancy;
+    if (discrepancy.ownerSelection !== 'correct-ledger-to-statement') {
+        throw new RangeError(
+            `Correction proposal "${proposal.proposalId}" cannot be applied: the owner selection for amount discrepancy "${attachmentId}" is no longer correct-ledger-to-statement (currently ${discrepancy.ownerSelection === null ? 'unselected' : discrepancy.ownerSelection}). The proposal remains approved and the ledger was not changed.`,
+        );
+    }
+    if (attachment.findingRef.transactionId !== basisTransactionId
+        || proposal.basisTransactionId !== basisTransactionId) {
+        throw new RangeError(
+            `Correction proposal "${proposal.proposalId}" is stale: its basis transaction does not match the amount discrepancy "${attachmentId}" basis. The proposal remains approved and the ledger was not changed; re-run reconciliation and record a fresh discrepancy.`,
+        );
+    }
+    const basisRecord = payload.investmentTransactions.find(
+        (item) => item.id === basisTransactionId,
+    );
+    if (basisRecord === undefined) {
+        throw new RangeError(
+            `Correction proposal "${proposal.proposalId}" is stale: basis transaction "${basisTransactionId}" no longer exists. The proposal remains approved and the ledger was not changed; re-run reconciliation and record a fresh discrepancy.`,
+        );
+    }
+    if (basisRecord.cashAmount.currency !== discrepancy.currency
+        || candidate.cashAmount.currency !== discrepancy.currency) {
+        throw new RangeError(
+            `Correction proposal "${proposal.proposalId}" is stale: amount discrepancy "${attachmentId}" currency does not match the basis or candidate currency. The proposal remains approved and the ledger was not changed.`,
+        );
+    }
+    const candidatePaise = paiseOfMoney(candidate.cashAmount, 'Correction candidate cash amount');
+    if (candidatePaise !== discrepancy.expectedPaise - discrepancy.actualPaise) {
+        throw new RangeError(
+            `Correction proposal "${proposal.proposalId}" is stale: candidate delta ${candidatePaise} paise no longer equals the amount discrepancy "${attachmentId}" delta ${discrepancy.expectedPaise - discrepancy.actualPaise} paise. The proposal remains approved and the ledger was not changed; re-run reconciliation and record a fresh discrepancy.`,
+        );
+    }
+    const netPaise = paiseOfMoney(basisRecord.cashAmount, 'Basis transaction cash amount')
+        + payload.investmentTransactions
+            .filter((item) => item.correctionOfTransactionId === basisTransactionId)
+            .reduce(
+                (sum, item) => sum
+                    + paiseOfMoney(item.cashAmount, 'Correction transaction cash amount'),
+                0,
+            );
+    if (netPaise !== discrepancy.actualPaise) {
+        throw new RangeError(
+            `Correction proposal "${proposal.proposalId}" cannot be applied: the current net ledger amount for basis transaction "${basisTransactionId}" is ${netPaise} paise, not the amount discrepancy "${attachmentId}" actualPaise ${discrepancy.actualPaise}; the discrepancy has already been corrected or the ledger changed since generation, and applying would double-correct. The proposal remains approved and the ledger was not changed; re-run reconciliation and record a fresh discrepancy.`,
+        );
+    }
+}
+
+/**
  * Apply an approved add-transaction proposal through the import gate,
  * saving the new transaction and the applied proposal atomically.
  * The original ledger history is preserved; apply only appends.
@@ -2170,6 +2280,7 @@ export async function applyCorrectionProposal(database, proposalId, options, exp
     const appliedBy = requireNonEmptyString(options.appliedBy, 'Ledger correction proposal appliedBy');
     if (proposal.status === 'approved') {
         assertProposalNotStale(models, payload, proposal);
+        assertAmountDiscrepancyStillApplyable(payload, proposal);
         if (proposal.candidate !== undefined) assertCandidateReferences(payload, proposal.candidate);
     }
     const appliedAt = new Date();

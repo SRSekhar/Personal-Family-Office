@@ -3,6 +3,7 @@ import {
     sortCashFlowEntries, summarizeCashFlow, summarizeCashFlowByCategory, validateCashFlowBudgets,
     summarizeCashFlowByMonth, summarizeCashFlowByYear, validateCashFlowEntries
 } from './cashflow-ledger.js';
+import { amountTextExceedsPaisePrecision } from './exact-paise.js';
 
 const STORAGE_KEY = 'pfo-os.cash-flow.v1';
 const BUDGET_STORAGE_KEY = 'pfo-os.cash-flow-budgets.v1';
@@ -31,7 +32,7 @@ function isLoopback(hostname) {
 }
 
 
-function parseCashFlowCsv(source, cryptoRef) {
+export function parseCashFlowCsv(source, cryptoRef) {
     if (typeof source !== 'string' || source.trim() === '') throw new Error('The CSV file is empty.');
     const rows = [];
     let row = [];
@@ -83,6 +84,9 @@ function parseCashFlowCsv(source, cryptoRef) {
             || !Number.isFinite(amount) || amount <= 0
             || !['true', 'false'].includes(recurring)) {
             throw new Error('The CSV contains an invalid transaction.');
+        }
+        if (amountTextExceedsPaisePrecision(rawAmount)) {
+            throw new Error('The CSV contains a sub-paise amount (more than 2 decimal places); sub-paise amounts are refused, not rounded. No transactions were imported.');
         }
         const [year, month, day] = date.split('-').map(Number);
         const calendarDate = new Date(Date.UTC(year, month - 1, day));

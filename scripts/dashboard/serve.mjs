@@ -59,6 +59,7 @@ import {
     createOperatorSessionStore,
     hasDuplicateOperatorSessionCookie,
     isSessionAuthorized,
+    operatorSessionCookieValues,
     parseOperatorSessionCookie,
 } from './operator-session.mjs';
 import {
@@ -692,13 +693,25 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 }
                 // Duplicate cookies (tossing): the real session id
                 // cannot be told apart from the planted one, so a
-                // logout must revoke every session — revoking only
-                // the parsed id (null on duplicates) would leave the
-                // real session alive after the operator signed out.
+                // logout carrying a live session among the duplicates
+                // must revoke every session — revoking only the
+                // parsed id (null on duplicates) would leave the real
+                // session alive after the operator signed out. But
+                // revoke-all is gated on the caller actually
+                // presenting a valid session: duplicates alone prove
+                // nothing, and an unauthenticated caller must not be
+                // able to force-logout every session by sending two
+                // forged cookies.
                 let revoked;
                 if (hasDuplicateOperatorSessionCookie(request)) {
-                    operatorSessions.revokeAll();
-                    revoked = 'all';
+                    const presentsValidSession = operatorSessionCookieValues(request)
+                        .some((id) => operatorSessions.validate(id) !== null);
+                    if (presentsValidSession) {
+                        operatorSessions.revokeAll();
+                        revoked = 'all';
+                    } else {
+                        revoked = false;
+                    }
                 } else {
                     revoked = operatorSessions.revoke(parseOperatorSessionCookie(request));
                 }
@@ -725,6 +738,22 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
         }
         if (pathname.startsWith('/api/v1/') && operatorAuth.enabled
             && !isSessionAuthorized(request, operatorSessions)) {
+            // Loopback/origin check before the bearer budget: a
+            // cross-origin or non-loopback-Host caller is refused
+            // here (403, the same message the route below would
+            // give) and must neither consume the shared auth-failure
+            // budget nor be answered from it — otherwise any local
+            // web page could trip the throttle and lock the
+            // operator's next login out with forged bearer headers
+            // the origin check would have rejected anyway.
+            if (!isSafeLocalApiRequest(request)) {
+                sendJson(response, 403, {
+                    error: pathname.startsWith('/api/v1/backtesting/')
+                        ? 'Backtesting API accepts requests only from this local dashboard origin.'
+                        : 'Database API accepts requests only from this local dashboard origin.',
+                });
+                return;
+            }
             // Shared failure budget: while tripped, unauthenticated
             // API calls answer 429 exactly like login (a valid
             // session above still works; a correct bearer does not
@@ -1172,7 +1201,10 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                                     || (Array.isArray(incoming) && incoming.length === 0)
                                     || (Array.isArray(incoming?.connections) && incoming.connections.length === 0)
                                     || (Array.isArray(incoming?.runs) && incoming.runs.length === 0
-                                        && (incoming?.ideas === undefined || incoming.ideas.length === 0))
+                                        && (incoming?.ideas === undefined || incoming.ideas.length === 0)
+                                        && ['documents', 'registry', 'researchDocs', 'virtualPositions', 'costLedger']
+                                            .every((k) => incoming?.[k] === undefined || incoming[k].length === 0)
+                                        && !incoming?.providerGate)
                                     || (Array.isArray(incoming?.sharedAssets) && incoming.sharedAssets.length === 0
                                         && (incoming.sharedLiabilities?.length ?? 0) === 0
                                         && (incoming.interFamilyBalances?.length ?? 0) === 0)
@@ -1210,7 +1242,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                         sendJson(response, 400, { error: 'Request must include a restore candidate workspace payload.' });
                         return;
                     }
-                    sendJson(response, 200, validateRestoreCandidate(body.payload));
+                    sendJson(response, 200, validateRestoreCandidate(body.payload, database.getWorkspace()?.payload ?? null));
                 } catch (error) {
                     const status = Number.isInteger(error?.statusCode) ? error.statusCode : 500;
                     sendJson(response, status, { error: status === 500 ? 'The restore candidate could not be validated.' : error.message });
@@ -1230,7 +1262,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                         sendJson(response, 400, { error: 'Request must include a complete workspace backup payload and its last-read database timestamp (or null when no snapshot exists).' });
                         return;
                     }
-                    const candidate = validateRestoreCandidate(body.payload);
+                    const candidate = validateRestoreCandidate(body.payload, database.getWorkspace()?.payload ?? null);
                     if (!candidate.ok) {
                         sendJson(response, 400, { error: candidate.failures.join(' '), failures: candidate.failures });
                         return;

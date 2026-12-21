@@ -1,5 +1,6 @@
 import {
     analyzeInvestmentLedger,
+    BONUS_ZERO_COST_BASIS_DISCLOSURE,
     type InvestmentCorporateAction,
     type InvestmentLedgerPosition,
     type InvestmentValuationObservation,
@@ -157,6 +158,13 @@ export interface InvestmentLedgerReconciliationReportData {
     readonly unmatchedCount: number;
     readonly ambiguousCount: number;
     readonly findingCount: number;
+    /**
+     * Labelled methodology disclosures, present only when they
+     * apply to this report — currently the owner-confirmed bonus
+     * zero-cost basis rule (ruling 2A) when an in-scope bonus
+     * corporate action was supplied. Absent when no bonus applies.
+     */
+    readonly disclosures?: readonly string[];
     readonly holdings: readonly LedgerReconciliationHoldingComparison[];
     readonly cash: readonly LedgerReconciliationCashComparison[];
     readonly findings: readonly LedgerReconciliationFinding[];
@@ -700,6 +708,14 @@ export function createInvestmentLedgerReconciliationReport(
         unmatchedCount,
         ambiguousCount,
         findingCount: sortedFindings.length,
+        ...((input.corporateActions ?? []).some(
+            (action) =>
+                action.kind === 'bonus' &&
+                action.date.getTime() <= asOf.getTime() &&
+                action.recordedAt.getTime() <= asOf.getTime(),
+        )
+            ? { disclosures: [BONUS_ZERO_COST_BASIS_DISCLOSURE] }
+            : {}),
         holdings: holdingComparisons,
         cash: cashComparisons,
         findings: sortedFindings,
@@ -886,6 +902,10 @@ export function renderInvestmentLedgerReconciliationReportHtml(
             <h2 id="cash-heading">Cash</h2>
             ${cashRows}
         </section>
+        ${report.disclosures === undefined || report.disclosures.length === 0 ? '' : `<section aria-labelledby="disclosures-heading">
+            <h2 id="disclosures-heading">Disclosures</h2>
+            <ul>${report.disclosures.map((disclosure) => `<li>${escapeHtml(disclosure)}</li>`).join('')}</ul>
+        </section>`}
         <footer>
             <p>This report compares the ledger against caller-supplied projections. It never corrects, balances or rewrites ledger entries; a correction is a new ledger event.</p>
             <p>Money is reported in integer paise. No FX conversion is performed: accounts, instruments, holdings and cash are compared within one currency only.</p>
@@ -971,6 +991,19 @@ export function validateInvestmentLedgerReconciliationReport(value: unknown): vo
     if (!positionsAvailable && positionsUnavailableReason === undefined) {
         throw new RangeError(
             'Ledger reconciliation report must explain why positions are unavailable.',
+        );
+    }
+    const disclosures = report['disclosures'];
+    if (
+        disclosures !== undefined &&
+        (!Array.isArray(disclosures) ||
+            disclosures.some(
+                (disclosure) =>
+                    typeof disclosure !== 'string' || disclosure.trim().length === 0,
+            ))
+    ) {
+        throw new RangeError(
+            'Ledger reconciliation report disclosures must be an array of non-empty strings when present.',
         );
     }
     const holdings = report['holdings'];

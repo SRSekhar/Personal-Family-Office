@@ -65,6 +65,15 @@ describe('dashboard tax lots adapter (Mission 10 B)', () => {
         expect(lot?.remainingQuantity).toBe(3);
         expect(lot?.remainingCostBasisPaise).toBe(24000);
         expect(report.warnings.join(' ')).toContain('renounced 1 entitlement');
+        // Drilldown: partial exercise/renounce/lapse reconciles to
+        // the record-date entitlement and names its evidence.
+        expect(report.rightsEvents[0]).toMatchObject({
+            evidenceId: 'ev-rights-1', recordQuantity: 10, entitlementQuantity: 5,
+            exercisedQuantity: 3, renouncedQuantity: 1, lapsedQuantity: 1,
+            subscriptionCostPaise: 24000, renouncedProceedsPaise: 1500, lotId: lot?.lotId,
+        });
+        expect(lot).toMatchObject({ sourceKind: 'rights', evidenceId: 'ev-rights-1' });
+        expect(report.summary.rightsRenunciationProceedsPaise).toBe(1500);
     });
 
     it('correctionOfTransactionId reaches the transaction entity', () => {
@@ -92,6 +101,7 @@ describe('dashboard tax lots adapter (Mission 10 B)', () => {
             asOfDate: new Date('2026-12-19T00:00:00.000Z'),
         });
         expect(report.summary.dividendIncomePaise).toBe(40000);
+        expect(report.dividendEvents.map((event) => event.amountPaise)).toEqual([50000, -10000]);
         expect(report.summary.currency).toBe('INR');
         expect(formatMinorUnits(50000, 'USD')).toBe('USD 500.00');
         expect(formatMinorUnits(null, 'USD')).toBe('Unavailable');

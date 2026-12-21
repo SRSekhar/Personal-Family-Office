@@ -15,8 +15,10 @@ import {
     summarizeCashFlowByCategory,
     summarizeCashFlowByMonth,
     summarizeCashFlowByYear,
+    validateCashFlowBudgets,
     validateCashFlowEntries
 } from '../cashflow-ledger.js';
+import { parseCashFlowCsv } from '../cashflow.js';
 
 const entries = [
     { id: 'i-1', date: '2026-10-01', type: 'income', category: 'Salary', description: 'Monthly salary', amount: 100000, recurring: true },
@@ -316,5 +318,29 @@ describe('cash flow category summary CSV export', () => {
         const csv = cashFlowCategorySummaryToCsv(unsafe, 'all');
         expect(csv).toContain('"\'=HYPERLINK(""https://example.invalid"",""x"")"');
         expect(csv).toContain('"100000"');
+    });
+});
+
+describe('sub-paise refusal (ruling 5B)', () => {
+    it('storage validators refuse sub-paise entries and budgets', () => {
+        const subPaise = { ...entries[0], amount: 100.123 };
+        expect(isValidCashFlowEntry(subPaise)).toBe(false);
+        expect(() => validateCashFlowEntries([subPaise])).toThrow(/invalid or duplicate/);
+        expect(() => validateCashFlowBudgets([{ month: '2026-10', category: 'Food', amount: 500.001 }]))
+            .toThrow(/invalid month, category, or positive amount/);
+        expect(validateCashFlowBudgets([{ month: '2026-10', category: 'Food', amount: 500.01 }]))
+            .toEqual([{ month: '2026-10', category: 'Food', amount: 500.01 }]);
+    });
+
+    it('cash-flow CSV import refuses amounts with more than 2 decimal places', () => {
+        const cryptoRef = { randomUUID: () => 'csv-1' };
+        const header = 'date,type,category,description,amount,recurring\n';
+        for (const amount of ['100.123', '100.100', '1e-3']) {
+            expect(() => parseCashFlowCsv(
+                header + `2026-10-01,income,Salary,Pay,${amount},true`, cryptoRef))
+                .toThrow(/sub-paise amount \(more than 2 decimal places\)/);
+        }
+        expect(parseCashFlowCsv(header + '2026-10-01,income,Salary,Pay,100.12,true', cryptoRef)[0].amount)
+            .toBe(100.12);
     });
 });

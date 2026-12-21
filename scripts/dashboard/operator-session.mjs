@@ -57,8 +57,11 @@
  *   `/api/v1/auth`) and make the browser send duplicates. Duplicates
  *   fail closed, login/logout clear the narrower paths (login also
  *   overwrites `Path=/`), and a logout carrying duplicates revokes
- *   every session — the real session id cannot be told apart from
- *   the planted one, so none of them may survive a logout.
+ *   every session when one of the duplicates is a live session —
+ *   the real session id cannot be told apart from the planted one,
+ *   so none of them may survive that logout. Duplicates with no
+ *   live session among them revoke nothing: an unauthenticated
+ *   caller must not force-logout every session with forged cookies.
  */
 
 import { randomBytes } from 'node:crypto';

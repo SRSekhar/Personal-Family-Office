@@ -297,3 +297,165 @@ describe('renderers', () => {
         expect(csv.endsWith('\r\n')).toBe(true);
     });
 });
+
+describe('connected sections (performance, gains, cash flow, liabilities, risk, data quality)', () => {
+    function fullInput(): MonthlyFamilyOfficeReportInput {
+        return input({
+            performanceDetail: {
+                xirr: { value: 0.1234, unavailableReason: null },
+                timeWeightedReturn: { value: null, unavailableReason: 'No historical snapshots supplied.' },
+                absoluteReturn: { value: 0.25, unavailableReason: null },
+                valuationQuality: 'actual',
+                cashFlowBasis: 'funded-accounts',
+                investedMinorUnits: 4_000_000,
+                withdrawnMinorUnits: 500_000,
+                netInvestedMinorUnits: 3_500_000,
+                currentValueMinorUnits: 4_300_000,
+                unvaluedOpenPositionCount: 0,
+                warnings: ['One dividend may be double-counted; review.'],
+            },
+            capitalGains: {
+                rows: [{
+                    currency: 'INR',
+                    realizedShortTermMinorUnits: 100_000,
+                    realizedLongTermMinorUnits: 50_000,
+                    realizedTotalMinorUnits: 150_000,
+                    unrealizedShortTermMinorUnits: 500_000,
+                    unrealizedLongTermMinorUnits: 300_000,
+                }],
+                ruleStatusNote: 'Tax rule thresholds are assumptions requiring owner confirmation.',
+                warnings: [],
+            },
+            householdCashFlow: {
+                incomeMinorUnits: 1_000_000,
+                expensesMinorUnits: 600_000,
+                netMinorUnits: 400_000,
+                savingsRateFraction: 0.4,
+                transactionCount: 3,
+                categories: [
+                    { category: 'Salary', incomeMinorUnits: 1_000_000, expensesMinorUnits: 0, netMinorUnits: 1_000_000, transactionCount: 1 },
+                    { category: 'Groceries', incomeMinorUnits: 0, expensesMinorUnits: 600_000, netMinorUnits: -600_000, transactionCount: 2 },
+                ],
+                scopeNote: 'Recorded household entries dated in 2026-11.',
+            },
+            liabilitiesDetail: {
+                rows: [{ label: 'Asha — verified liabilities', amountMinorUnits: 1_000_000, basis: 'verified' }],
+            },
+            riskDetail: {
+                warnings: ['Largest sector is above the guardrail.'],
+                staleShare: 0.1,
+                estimatedShare: 0,
+                maximumDrawdown: null,
+                annualizedVolatility: null,
+                historyUnavailableReason: 'Historical return series was not supplied.',
+            },
+            dataQualityExceptions: [{
+                severity: 'high',
+                label: 'Unapplied merger',
+                detail: 'Event "CA-1" stays unapplied.',
+                href: '#investment-corporate-actions',
+            }],
+        });
+    }
+
+    it('renders every connected section with drill-downs in HTML and CSV', () => {
+        const report = createMonthlyFamilyOfficeReport(fullInput());
+        expect(report.missingData.join(' ')).not.toContain('was not supplied');
+        expect(report.executiveSummary.join(' ')).toContain('time-weighted return unavailable');
+        expect(report.executiveSummary.join(' ')).toContain('Household cash flow in 2026-11');
+        const html = renderMonthlyFamilyOfficeReportHtml(report);
+        for (const text of [
+            'Capital gains', 'Household cash flow', 'Net worth by member', 'Accounts',
+            'Top instruments', 'XIRR (money-weighted)', '12.34%', 'unavailable (No historical snapshots supplied.)',
+            'assumptions requiring owner confirmation', 'Savings rate', '40.00%',
+            'Asha — verified liabilities', 'Stale-valued share', 'Unapplied merger',
+            'href="#consolidated-performance"', 'href="#tax-lots"', 'href="#cash-flow"',
+            'href="#investment-corporate-actions"', '@media print',
+        ]) {
+            expect(html).toContain(text);
+        }
+        const csv = renderMonthlyFamilyOfficeReportCsv(report);
+        for (const text of [
+            '"performance-detail","xirr","0.1234"',
+            '"performance-detail","timeWeightedReturn","","Unavailable — No historical snapshots supplied."',
+            '"capital-gains","INR realizedTotal","150000"',
+            '"household-cash-flow","net","400000"',
+            "\"household-cash-flow-category\",\"Groceries\",\"'-600000\"",
+            '"liability","Asha — verified liabilities","1000000","verified"',
+            '"risk-detail","maximumDrawdown","","Unavailable — Historical return series was not supplied."',
+            '"data-quality-exception","Unapplied merger","high"',
+            '"drill-down","performance","#consolidated-performance"',
+            '"net-worth-by-member","Asha"',
+        ]) {
+            expect(csv).toContain(text);
+        }
+    });
+
+    it('fails closed on inconsistent section identities', () => {
+        const bad = fullInput();
+        expect(() => createMonthlyFamilyOfficeReport({
+            ...bad,
+            liabilitiesDetail: { rows: [{ label: 'x', amountMinorUnits: 1, basis: 'verified' }] },
+        })).toThrow(/reconcile/);
+        expect(() => createMonthlyFamilyOfficeReport({
+            ...bad,
+            householdCashFlow: { ...bad.householdCashFlow, categories: [] } as MonthlyFamilyOfficeReportInput['householdCashFlow'],
+        })).toThrow(/categories must sum/);
+        expect(() => createMonthlyFamilyOfficeReport({
+            ...bad,
+            capitalGains: {
+                rows: [{
+                    currency: 'INR', realizedShortTermMinorUnits: 100_000,
+                    realizedLongTermMinorUnits: 50_000, realizedTotalMinorUnits: 1,
+                    unrealizedShortTermMinorUnits: 0, unrealizedLongTermMinorUnits: 0,
+                }],
+                ruleStatusNote: 'x', warnings: [],
+            },
+        })).toThrow(/short-term plus long-term/);
+        expect(() => createMonthlyFamilyOfficeReport({
+            ...bad,
+            performanceDetail: { ...bad.performanceDetail, netInvestedMinorUnits: 1 } as MonthlyFamilyOfficeReportInput['performanceDetail'],
+        })).toThrow(/invested minus withdrawn/);
+        expect(() => createMonthlyFamilyOfficeReport({
+            ...bad,
+            drillDowns: { performance: 'https://example.invalid/' },
+        })).toThrow(/in-app anchor/);
+    });
+
+    it('discloses absent connected sections as missing, never zero-filled', () => {
+        const report = createMonthlyFamilyOfficeReport(input());
+        for (const text of [
+            'Portfolio performance detail (XIRR/TWR) was not supplied.',
+            'Capital-gains detail was not supplied.',
+            'Household cash flow for the period was not supplied.',
+            'Liability drill-down rows were not supplied.',
+            'Risk detail was not supplied.',
+        ]) {
+            expect(report.missingData).toContain(text);
+        }
+        const html = renderMonthlyFamilyOfficeReportHtml(report);
+        expect(html).toContain('Not included in this report: capital-gains detail was not supplied.');
+        expect(html).toContain('No data-quality exceptions were recorded');
+    });
+
+    it('legacy reports without the additive sections still validate and render', () => {
+        const report = createMonthlyFamilyOfficeReport(input());
+        const legacy = { ...report } as Record<string, unknown>;
+        for (const key of [
+            'performanceDetail', 'capitalGains', 'householdCashFlow', 'liabilitiesDetail',
+            'riskDetail', 'dataQualityExceptions', 'drillDowns',
+        ]) {
+            Reflect.deleteProperty(legacy, key);
+        }
+        // Legacy missing-data/summary predate the additive sections.
+        legacy.missingData = (report.missingData as string[]).filter(
+            (item) => !item.includes('not supplied.') || item.startsWith('Contributions') || item.startsWith('FIRE'),
+        );
+        expect(() => {
+            validateMonthlyFamilyOfficeReport(legacy);
+        }).not.toThrow();
+        expect(renderMonthlyFamilyOfficeReportHtml(
+            legacy as unknown as ReturnType<typeof createMonthlyFamilyOfficeReport>,
+        )).toContain('Monthly Family Office Report');
+    });
+});

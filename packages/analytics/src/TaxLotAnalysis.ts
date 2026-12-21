@@ -3,6 +3,7 @@ import { InvestmentTransactionType } from '@pfo/models';
 
 import {
     assertNoInterveningQuantityAction,
+    BONUS_ZERO_COST_BASIS_DISCLOSURE,
     resolveTradeCorrections,
     validateAndResolveCorporateActions,
 } from './InvestmentLedgerAnalysis.js';
@@ -151,7 +152,24 @@ export interface TaxLotHistoryEvent {
     /** Transaction id or corporate-action event id that caused this. */
     readonly sourceId: string;
     readonly note: string;
+    /** Stored corporate-action evidence id, when the source carries one. */
+    readonly evidenceId?: string;
+    /** Split only: remaining quantity before/after restatement. */
+    readonly quantityBefore?: number;
+    readonly quantityAfter?: number;
+    /** Split only: unit cost before restatement (after is unitCostPaise). */
+    readonly unitCostPaiseBefore?: number;
+    /**
+     * Bonus/rights only: holdings quantity the entitlement was
+     * measured from (bonus: open quantity at the action date;
+     * rights: open quantity at the evidenced record date).
+     */
+    readonly basisQuantity?: number;
+    /** Transfer only: the other account in the relocation. */
+    readonly counterpartyAccountId?: string;
 }
+
+export type TaxLotSourceKind = 'purchase' | 'bonus' | 'rights' | 'transfer-split';
 
 export interface TaxLot {
     readonly lotId: string;
@@ -162,6 +180,18 @@ export interface TaxLot {
     readonly currency: Currency;
     readonly acquisitionDate: string;
     readonly sourceTransactionId: string;
+    /** How this lot came to exist; corporate-action lots name their event. */
+    readonly sourceKind: TaxLotSourceKind;
+    /** Stored evidence id for bonus/rights lots; null for purchases. */
+    readonly evidenceId: string | null;
+    /**
+     * For a lot split off by a partial transfer: the source lot,
+     * whose history in this report carries the acquisition and any
+     * corporate-action adjustments. This lot's own history then
+     * reconciles (quantity deltas sum to remainingQuantity) instead
+     * of replaying the parent's full-quantity events.
+     */
+    readonly parentLotId: string | null;
     readonly originalQuantity: number;
     readonly remainingQuantity: number;
     readonly unitCostPaise: number;
@@ -182,7 +212,11 @@ export interface TaxDisposal {
     readonly disposalDate: string;
     readonly holdingDays: number;
     readonly classification: TaxHoldingClassification;
+    /** Rule threshold applied: long-term iff holdingDays exceeds this. */
+    readonly longTermAfterDays: number;
     readonly quantity: number;
+    readonly unitProceedsPaise: number;
+    readonly unitCostPaise: number;
     readonly proceedsPaise: number;
     readonly costBasisPaise: number;
     readonly gainPaise: number;
@@ -198,12 +232,71 @@ export interface TaxUnrealizedLot {
     readonly holdingDays: number;
     /** Classification if disposed on the as-of date. */
     readonly classification: TaxHoldingClassification;
+    /** Rule threshold applied: long-term iff holdingDays exceeds this. */
+    readonly longTermAfterDays: number;
     readonly quantity: number;
+    readonly unitCostPaise: number;
     readonly costBasisPaise: number;
     /** Null when no usable valuation exists — never invented. */
     readonly marketValuePaise: number | null;
     readonly unrealizedGainPaise: number | null;
     readonly valuationAsOf: string | null;
+    readonly valuationUnitPricePaise: number | null;
+    readonly valuationSourceName: string | null;
+    readonly valuationSourceType: 'manual' | 'provider' | null;
+}
+
+/**
+ * One dividend income figure drilled to its source. Corporate-action
+ * dividends carry the shares held and evidenced amount per share;
+ * ledger Dividend transactions carry only their cash amount, so
+ * quantity/per-share are null rather than reconstructed. The
+ * events sum exactly to the summary dividend income per currency.
+ */
+export interface TaxDividendEvent {
+    readonly sourceKind: 'ledger-transaction' | 'corporate-action';
+    /** Transaction id or corporate-action event id. */
+    readonly sourceId: string;
+    readonly evidenceId: string | null;
+    readonly accountId: string;
+    readonly instrumentId: string;
+    readonly instrumentName: string;
+    readonly currency: Currency;
+    readonly date: string;
+    readonly quantity: number | null;
+    readonly amountPerSharePaise: number | null;
+    readonly amountPaise: number;
+}
+
+/**
+ * One applied rights issue drilled to its evidence, including an
+ * issue that was entirely lapsed or only renounced (no lot is
+ * created then, but the figure must not vanish). Exercised +
+ * renounced + lapsed reconciles to the record-date entitlement;
+ * lapsed carries no invented value and renunciation proceeds are
+ * reported separately, never netted into gains or classified —
+ * their tax treatment is unconfirmed (see rule-set status).
+ */
+export interface TaxRightsEvent {
+    readonly eventId: string;
+    readonly evidenceId: string | null;
+    readonly accountId: string;
+    readonly instrumentId: string;
+    readonly instrumentName: string;
+    readonly currency: Currency;
+    readonly recordDate: string;
+    readonly allotmentDate: string;
+    readonly recordQuantity: number;
+    readonly ratio: number;
+    readonly entitlementQuantity: number;
+    readonly exercisedQuantity: number;
+    readonly renouncedQuantity: number;
+    readonly lapsedQuantity: number;
+    readonly subscriptionPricePaise: number;
+    readonly subscriptionCostPaise: number;
+    readonly renouncedProceedsPaise: number;
+    /** Lot created by exercise; null when nothing was exercised. */
+    readonly lotId: string | null;
 }
 
 /**
@@ -220,6 +313,8 @@ export interface TaxCurrencyGainsSummary {
     /** Open lots with no valuation: excluded from unrealized totals. */
     readonly unvaluedLotCount: number;
     readonly dividendIncomePaise: number;
+    /** Evidenced renunciation proceeds; not a gain classification. */
+    readonly rightsRenunciationProceedsPaise: number;
 }
 
 /**
@@ -239,6 +334,8 @@ export interface TaxGainsSummary {
     /** Open lots with no valuation: excluded from unrealized totals. */
     readonly unvaluedLotCount: number;
     readonly dividendIncomePaise: number | null;
+    /** Evidenced renunciation proceeds; not a gain classification. */
+    readonly rightsRenunciationProceedsPaise: number | null;
 }
 
 export interface TaxLotReport {
@@ -253,9 +350,20 @@ export interface TaxLotReport {
     readonly lots: readonly TaxLot[];
     readonly disposals: readonly TaxDisposal[];
     readonly unrealized: readonly TaxUnrealizedLot[];
+    /** Drilldown for summary dividend income, in timeline order. */
+    readonly dividendEvents: readonly TaxDividendEvent[];
+    /** Drilldown for every applied rights issue, in timeline order. */
+    readonly rightsEvents: readonly TaxRightsEvent[];
     readonly summary: TaxGainsSummary;
     /** Per-currency totals, sorted by currency; never FX-merged. */
     readonly summaryByCurrency: readonly TaxCurrencyGainsSummary[];
+    /**
+     * Labelled disclosures that are NOT assumptions — currently the
+     * owner-confirmed bonus zero-cost basis rule (ruling 2A). Kept
+     * out of `assumptions` so a confirmed rule is never presented
+     * as an unconfirmed assumption.
+     */
+    readonly disclosures: readonly string[];
     readonly assumptions: readonly string[];
     readonly warnings: readonly string[];
 }
@@ -273,6 +381,9 @@ interface MutableLot {
     currency: Currency;
     acquisitionDate: Date;
     sourceTransactionId: string;
+    sourceKind: TaxLotSourceKind;
+    evidenceId: string | null;
+    parentLotId: string | null;
     originalQuantity: number;
     remainingQuantity: number;
     unitCostPaise: number;
@@ -315,11 +426,17 @@ function validateRuleSet(rules: TaxRuleSet): void {
     }
 }
 
-function classify(rules: TaxRuleSet, assetClass: string | null, days: number): TaxHoldingClassification {
+function classifyWithThreshold(
+    rules: TaxRuleSet, assetClass: string | null, days: number,
+): { classification: TaxHoldingClassification; longTermAfterDays: number } {
     const rule = rules.holdingPeriods.find((entry) => entry.assetClass === assetClass)
         ?? rules.holdingPeriods.find((entry) => entry.assetClass === '*');
     // validateRuleSet guarantees the fallback exists.
-    return days > (rule as TaxHoldingPeriodRule).longTermAfterDays ? 'long-term' : 'short-term';
+    const longTermAfterDays = (rule as TaxHoldingPeriodRule).longTermAfterDays;
+    return {
+        classification: days > longTermAfterDays ? 'long-term' : 'short-term',
+        longTermAfterDays,
+    };
 }
 
 export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
@@ -381,6 +498,8 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
     // (quadratic at 100k transactions; see
     // docs/operations/PERFORMANCE_AND_RELIABILITY.md).
     interface PositionState {
+        accountId: string;
+        instrumentId: string;
         lots: MutableLot[];
         cursor: number;
         openQuantity: number;
@@ -397,6 +516,8 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
     const lotsByPosition = new Map<string, PositionState>();
     const allLots: MutableLot[] = [];
     const disposals: TaxDisposal[] = [];
+    const dividendEvents: TaxDividendEvent[] = [];
+    const rightsEvents: TaxRightsEvent[] = [];
     const dividendIncomeByCurrency = new Map<Currency, number>();
     const addDividendIncome = (currency: Currency, paise: number): void => {
         dividendIncomeByCurrency.set(currency, (dividendIncomeByCurrency.get(currency) ?? 0) + paise);
@@ -404,10 +525,10 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
     let lotSequence = 0;
 
     const positionState = (accountId: string, instrumentId: string): PositionState => {
-        const key = `${accountId} ${instrumentId}`;
+        const key = JSON.stringify([accountId, instrumentId]);
         let state = lotsByPosition.get(key);
         if (state === undefined) {
-            state = { lots: [], cursor: 0, openQuantity: 0, transferredOut: new WeakSet() };
+            state = { accountId, instrumentId, lots: [], cursor: 0, openQuantity: 0, transferredOut: new WeakSet() };
             lotsByPosition.set(key, state);
         }
         return state;
@@ -503,6 +624,7 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                     || exercised + renounced > Math.round(entitlement)) {
                     throw new RangeError(`Rights corporate action ${sourceId} exercised plus renounced exceeds evidenced entitlement or evidence is incomplete; refused.`);
                 }
+                let rightsLotId: string | null = null;
                 if (exercised > 0) {
                     const lot: MutableLot = {
                         lotId: `${sourceId}#rights-${String(++lotSequence)}`,
@@ -513,6 +635,9 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                         currency: instrument.currency,
                         acquisitionDate: action.date,
                         sourceTransactionId: sourceId,
+                        sourceKind: 'rights',
+                        evidenceId: action.evidenceId ?? null,
+                        parentLotId: null,
                         originalQuantity: exercised,
                         remainingQuantity: exercised,
                         unitCostPaise: action.subscriptionPriceMinorUnits as number,
@@ -522,26 +647,51 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                             quantityDelta: exercised,
                             unitCostPaise: action.subscriptionPriceMinorUnits as number,
                             sourceId,
+                            ...(action.evidenceId === undefined ? {} : { evidenceId: action.evidenceId }),
+                            basisQuantity: recordQuantity,
                             note: `Rights exercised ${String(exercised)} of ${String(Math.round(entitlement))} entitled (record-date holdings ${String(recordQuantity)} at ${(action.recordDate as Date).toISOString()}) at subscription price; lapsed ${String(Math.round(entitlement) - exercised - renounced)} carries no invented value.`,
                         }],
                     };
                     lots.push(lot);
                     state.openQuantity += exercised;
                     allLots.push(lot);
+                    rightsLotId = lot.lotId;
                 }
+                // Every applied issue is drilled, including partial,
+                // renounced-only and entirely lapsed outcomes: a zero
+                // exercised figure must be auditable, not absent.
+                rightsEvents.push({
+                    eventId: sourceId,
+                    evidenceId: action.evidenceId ?? null,
+                    accountId,
+                    instrumentId: action.instrumentId,
+                    instrumentName: instrument.name,
+                    currency: instrument.currency,
+                    recordDate: (action.recordDate as Date).toISOString(),
+                    allotmentDate: action.date.toISOString(),
+                    recordQuantity,
+                    ratio: action.ratio as number,
+                    entitlementQuantity: Math.round(entitlement),
+                    exercisedQuantity: exercised,
+                    renouncedQuantity: renounced,
+                    lapsedQuantity: Math.round(entitlement) - exercised - renounced,
+                    subscriptionPricePaise: action.subscriptionPriceMinorUnits as number,
+                    subscriptionCostPaise: exercised * (action.subscriptionPriceMinorUnits as number),
+                    renouncedProceedsPaise: action.renouncedProceedsMinorUnits ?? 0,
+                    lotId: rightsLotId,
+                });
                 if (renounced > 0) {
                     warnings.push(`Rights ${sourceId}: renounced ${String(renounced)} entitlement for evidenced proceeds ${String(action.renouncedProceedsMinorUnits ?? 0)} paise; proceeds are disclosed, not treated as a lot disposal.`);
                 }
                 continue;
             }
             for (const state of lotsByPosition.values()) {
-                const affected = state.lots.filter(
-                    (lot) => !state.transferredOut.has(lot) && lot.instrumentId === action.instrumentId && lot.remainingQuantity > QUANTITY_TOLERANCE,
-                );
-                if (affected.length === 0) {continue;}
+                if (state.instrumentId !== action.instrumentId) {continue;}
                 if (action.kind === 'dividend') {
+                    if (state.openQuantity <= QUANTITY_TOLERANCE) {continue;}
+                    const affected = [{ accountId: state.accountId }] as MutableLot[];
                     const perShare = action.amountPerShareMinorUnits as number;
-                    const qty = openQuantity(affected);
+                    const qty = state.openQuantity;
                     const credit = qty * perShare;
                     if (Math.abs(credit - Math.round(credit)) > PAISE_TOLERANCE) {
                         throw new RangeError(
@@ -549,6 +699,26 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                         );
                     }
                     addDividendIncome(instrument.currency, Math.round(credit));
+                    dividendEvents.push({
+                        sourceKind: 'corporate-action',
+                        sourceId,
+                        evidenceId: action.evidenceId ?? null,
+                        accountId: (affected[0] as MutableLot).accountId,
+                        instrumentId: action.instrumentId,
+                        instrumentName: instrument.name,
+                        currency: instrument.currency,
+                        date: action.date.toISOString(),
+                        quantity: qty,
+                        amountPerSharePaise: perShare,
+                        amountPaise: Math.round(credit),
+                    });
+                }
+                const affected = state.lots.filter(
+                    (lot) => !state.transferredOut.has(lot) && lot.remainingQuantity > QUANTITY_TOLERANCE,
+                );
+                if (affected.length === 0) {continue;}
+                if (action.kind === 'dividend') {
+                    continue;
                 } else if (action.kind === 'split') {
                     const ratio = action.ratio as number;
                     // Two-phase: validate every lot before mutating any.
@@ -564,6 +734,7 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                     }
                     for (const lot of affected) {
                         const before = lot.remainingQuantity;
+                        const unitCostBefore = lot.unitCostPaise;
                         lot.remainingQuantity = Math.round(before * ratio);
                         state.openQuantity += lot.remainingQuantity - before;
                         lot.originalQuantity = Math.round(lot.originalQuantity * ratio);
@@ -574,7 +745,11 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                             quantityDelta: lot.remainingQuantity - before,
                             unitCostPaise: lot.unitCostPaise,
                             sourceId,
-                            note: `Split ratio ${String(ratio)}: quantity and unit cost restated, cost basis preserved.`,
+                            ...(action.evidenceId === undefined ? {} : { evidenceId: action.evidenceId }),
+                            quantityBefore: before,
+                            quantityAfter: lot.remainingQuantity,
+                            unitCostPaiseBefore: unitCostBefore,
+                            note: `Split ratio ${String(ratio)}: quantity ${String(before)} to ${String(lot.remainingQuantity)} and unit cost ${String(unitCostBefore)} to ${String(lot.unitCostPaise)} paise restated, cost basis preserved.`,
                         });
                     }
                 } else {
@@ -617,6 +792,9 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                                 ? earliest
                                 : action.date,
                             sourceTransactionId: sourceId,
+                            sourceKind: 'bonus',
+                            evidenceId: action.evidenceId ?? null,
+                            parentLotId: null,
                             originalQuantity: Math.round(bonusQty),
                             remainingQuantity: Math.round(bonusQty),
                             unitCostPaise: 0,
@@ -626,7 +804,9 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                                 quantityDelta: Math.round(bonusQty),
                                 unitCostPaise: 0,
                                 sourceId,
-                                note: `Bonus ratio ${String(ratio)} at zero cost; acquisition date per rule set (${taxRules.bonusAcquisitionDate}).`,
+                                ...(action.evidenceId === undefined ? {} : { evidenceId: action.evidenceId }),
+                                basisQuantity: openQuantity(accountLots),
+                                note: `Bonus ratio ${String(ratio)} on ${String(openQuantity(accountLots))} shares held at zero cost; acquisition date per rule set (${taxRules.bonusAcquisitionDate}).`,
                             }],
                         };
                         const bonusState = positionState(accountId, action.instrumentId);
@@ -667,6 +847,10 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
         switch (transaction.type) {
             case InvestmentTransactionType.Purchase: {
                 const quantity = corrected?.correctedQuantity ?? transaction.quantity ?? 0;
+                if (!Number.isFinite(quantity) || quantity < 0
+                    || (corrected === undefined && quantity <= QUANTITY_TOLERANCE)) {
+                    throw new RangeError(`Purchase ${txId} quantity must be a positive finite number.`);
+                }
                 if (quantity <= QUANTITY_TOLERANCE) {break;}
                 const unitCostPaise = wholePaise(
                     (transaction.unitPrice as { amount: number }).amount,
@@ -681,6 +865,9 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                     currency: instrument.currency,
                     acquisitionDate: transaction.date,
                     sourceTransactionId: txId,
+                    sourceKind: 'purchase',
+                    evidenceId: null,
+                    parentLotId: null,
                     originalQuantity: quantity,
                     remainingQuantity: quantity,
                     unitCostPaise,
@@ -702,6 +889,10 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
             }
             case InvestmentTransactionType.Sale: {
                 let remaining = corrected?.correctedQuantity ?? transaction.quantity ?? 0;
+                if (!Number.isFinite(remaining) || remaining < 0
+                    || (corrected === undefined && remaining <= QUANTITY_TOLERANCE)) {
+                    throw new RangeError(`Sale ${txId} quantity must be a positive finite number.`);
+                }
                 if (remaining <= QUANTITY_TOLERANCE) {break;}
                 const saleUnitPaise = wholePaise(
                     (transaction.unitPrice as { amount: number }).amount,
@@ -726,6 +917,7 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                         );
                     }
                     const days = holdingDays(lot.acquisitionDate, transaction.date);
+                    const classified = classifyWithThreshold(taxRules, instrument.assetClass ?? null, days);
                     disposals.push({
                         disposalId: `${txId}#${lot.lotId}`,
                         saleTransactionId: txId,
@@ -738,8 +930,11 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                         acquisitionDate: lot.acquisitionDate.toISOString(),
                         disposalDate: transaction.date.toISOString(),
                         holdingDays: days,
-                        classification: classify(taxRules, instrument.assetClass ?? null, days),
+                        classification: classified.classification,
+                        longTermAfterDays: classified.longTermAfterDays,
                         quantity: slice,
+                        unitProceedsPaise: saleUnitPaise,
+                        unitCostPaise: lot.unitCostPaise,
                         proceedsPaise: Math.round(proceeds),
                         costBasisPaise: Math.round(cost),
                         gainPaise: Math.round(proceeds) - Math.round(cost),
@@ -763,7 +958,13 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
             }
             case InvestmentTransactionType.Transfer: {
                 let remaining = transaction.quantity as number;
+                if (!Number.isFinite(remaining) || remaining <= QUANTITY_TOLERANCE) {
+                    throw new RangeError(`Transfer ${txId} quantity must be a positive finite number.`);
+                }
                 const destinationId = transaction.destinationAccountId as string;
+                if (destinationId === transaction.accountId) {
+                    throw new RangeError(`Transfer ${txId} destination account must differ from the source account.`);
+                }
                 const destinationAccount = accountById.get(destinationId);
                 if (destinationAccount === undefined) {
                     throw new RangeError(`Investment transfer references unknown destination account "${destinationId}".`);
@@ -788,6 +989,7 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                         quantityDelta: -slice,
                         unitCostPaise: lot.unitCostPaise,
                         sourceId: txId,
+                        counterpartyAccountId: destinationId,
                         note: `Transferred to account ${destinationId}; treatment per rule set (${taxRules.transferTreatment}).`,
                     });
                     if (wholeLot && taxRules.transferTreatment === 'disposal-and-reacquisition') {
@@ -808,6 +1010,7 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                             quantityDelta: slice,
                             unitCostPaise: lot.unitCostPaise,
                             sourceId: txId,
+                            counterpartyAccountId: transaction.accountId,
                             note: 'Lot identity, acquisition date and cost preserved across transfer.',
                         });
                     } else {
@@ -819,15 +1022,25 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                                 : lot.acquisitionDate,
                             lotId: `${lot.lotId}#transfer-${String(++lotSequence)}`,
                             accountId: destinationId,
+                            sourceKind: 'transfer-split',
+                            parentLotId: lot.lotId,
                             originalQuantity: slice,
                             remainingQuantity: slice,
-                            history: [...lot.history, {
+                            // History starts at the split so its
+                            // quantity deltas reconcile to this lot;
+                            // acquisition and corporate-action
+                            // adjustments drill through parentLotId
+                            // to the source lot in the same report
+                            // instead of replaying full-quantity
+                            // parent events against a partial slice.
+                            history: [{
                                 type: 'transferred-in',
                                 date: transaction.date.toISOString(),
                                 quantityDelta: slice,
                                 unitCostPaise: lot.unitCostPaise,
                                 sourceId: txId,
-                                note: 'Split from source lot on partial transfer; acquisition date and cost preserved.',
+                                counterpartyAccountId: transaction.accountId,
+                                note: `Split from source lot ${lot.lotId} on partial transfer; acquisition date, cost and corporate-action history drill through the parent lot.`,
                             }],
                         };
                         destinationLots.push(moved);
@@ -839,9 +1052,24 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                 state.openQuantity -= transferQuantity - remaining;
                 break;
             }
-            case InvestmentTransactionType.Dividend:
-                addDividendIncome(instrument.currency, wholePaise(transaction.cashAmount.amount, `Dividend ${txId} amount`));
+            case InvestmentTransactionType.Dividend: {
+                const amountPaise = wholePaise(transaction.cashAmount.amount, `Dividend ${txId} amount`);
+                addDividendIncome(instrument.currency, amountPaise);
+                dividendEvents.push({
+                    sourceKind: 'ledger-transaction',
+                    sourceId: txId,
+                    evidenceId: null,
+                    accountId: transaction.accountId,
+                    instrumentId: transaction.instrumentId,
+                    instrumentName: instrument.name,
+                    currency: instrument.currency,
+                    date: transaction.date.toISOString(),
+                    quantity: null,
+                    amountPerSharePaise: null,
+                    amountPaise,
+                });
                 break;
+            }
             case InvestmentTransactionType.Interest:
             case InvestmentTransactionType.Fee:
             case InvestmentTransactionType.Tax:
@@ -850,6 +1078,33 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                 const exhaustive: never = transaction.type;
                 throw new RangeError(`Unsupported investment transaction type: ${String(exhaustive)}`);
             }
+        }
+    }
+
+    // A corporate-action dividend and a ledger Dividend transaction
+    // for the same account/instrument and exact paise amount, with
+    // the ledger date in the canonical guard window (-7/+45 days
+    // around the action date), plausibly record one payment twice.
+    // Warn naming both sources; neither figure is removed.
+    const ledgerDividendsByKey = new Map<string, TaxDividendEvent[]>();
+    for (const ledger of dividendEvents) {
+        if (ledger.sourceKind !== 'ledger-transaction') {continue;}
+        const key = `${ledger.accountId}\u0000${ledger.instrumentId}\u0000${String(ledger.amountPaise)}`;
+        const list = ledgerDividendsByKey.get(key) ?? [];
+        list.push(ledger);
+        ledgerDividendsByKey.set(key, list);
+    }
+    for (const credit of dividendEvents) {
+        if (credit.sourceKind !== 'corporate-action') {continue;}
+        const candidates = ledgerDividendsByKey.get(
+            `${credit.accountId}\u0000${credit.instrumentId}\u0000${String(credit.amountPaise)}`,
+        ) ?? [];
+        for (const ledger of candidates) {
+            const deltaMs = Date.parse(ledger.date) - Date.parse(credit.date);
+            if (deltaMs < -7 * DAY_MS || deltaMs > 45 * DAY_MS) {continue;}
+            warnings.push(
+                `Possible dividend double count: corporate action ${credit.sourceId} credited ${String(credit.amountPaise)} paise on ${credit.date.slice(0, 10)} and ledger dividend transaction ${ledger.sourceId} records the same amount on ${ledger.date.slice(0, 10)} for the same account and instrument; both are included in dividend income until the owner resolves which record stands.`,
+            );
         }
     }
 
@@ -879,6 +1134,16 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
             || !(valuation.recordedAt instanceof Date) || !Number.isFinite(valuation.recordedAt.getTime())) {
             throw new RangeError('Investment valuation dates must be valid.');
         }
+        // Valuation provenance is surfaced on every unrealised
+        // figure, so it is validated like the canonical engine:
+        // an unnamed or untyped source fails closed.
+        const sourceType: unknown = valuation.sourceType;
+        if (sourceType !== 'manual' && sourceType !== 'provider') {
+            throw new RangeError('Investment valuation source type must be manual or provider.');
+        }
+        if (typeof valuation.sourceName !== 'string' || valuation.sourceName.trim().length === 0) {
+            throw new RangeError('Investment valuation source name cannot be empty.');
+        }
         if (!visible(valuation.asOf, valuation.recordedAt)) {continue;}
         const existing = valuationByInstrument.get(valuation.instrumentId);
         if (existing === undefined
@@ -893,15 +1158,18 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
     const unrealized: TaxUnrealizedLot[] = openLots.map((lot) => {
         const valuation = valuationByInstrument.get(lot.instrumentId);
         const days = holdingDays(lot.acquisitionDate, asOfDate);
+        const classified = classifyWithThreshold(taxRules, lot.assetClass, days);
         const costBasisPaise = Math.round(lot.remainingQuantity * lot.unitCostPaise);
         if (valuation === undefined) {
             return {
                 lotId: lot.lotId, accountId: lot.accountId, instrumentId: lot.instrumentId,
                 instrumentName: lot.instrumentName, currency: lot.currency,
                 acquisitionDate: lot.acquisitionDate.toISOString(),
-                holdingDays: days, classification: classify(taxRules, lot.assetClass, days),
-                quantity: lot.remainingQuantity, costBasisPaise,
+                holdingDays: days, classification: classified.classification,
+                longTermAfterDays: classified.longTermAfterDays,
+                quantity: lot.remainingQuantity, unitCostPaise: lot.unitCostPaise, costBasisPaise,
                 marketValuePaise: null, unrealizedGainPaise: null, valuationAsOf: null,
+                valuationUnitPricePaise: null, valuationSourceName: null, valuationSourceType: null,
             };
         }
         const pricePaise = wholePaise(valuation.price.amount, `Valuation for instrument ${lot.instrumentId}`);
@@ -913,11 +1181,15 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
             lotId: lot.lotId, accountId: lot.accountId, instrumentId: lot.instrumentId,
             instrumentName: lot.instrumentName, currency: lot.currency,
             acquisitionDate: lot.acquisitionDate.toISOString(),
-            holdingDays: days, classification: classify(taxRules, lot.assetClass, days),
-            quantity: lot.remainingQuantity, costBasisPaise,
+            holdingDays: days, classification: classified.classification,
+            longTermAfterDays: classified.longTermAfterDays,
+            quantity: lot.remainingQuantity, unitCostPaise: lot.unitCostPaise, costBasisPaise,
             marketValuePaise: Math.round(marketValue),
             unrealizedGainPaise: Math.round(marketValue) - costBasisPaise,
             valuationAsOf: valuation.asOf.toISOString(),
+            valuationUnitPricePaise: pricePaise,
+            valuationSourceName: valuation.sourceName,
+            valuationSourceType: valuation.sourceType,
         };
     });
 
@@ -938,6 +1210,9 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
         ...disposals.map((d) => d.currency),
         ...unrealized.map((u) => u.currency),
         ...dividendIncomeByCurrency.keys(),
+        // A renounced-only rights issue creates no lot, disposal or
+        // dividend; its proceeds must still reach a summary figure.
+        ...rightsEvents.map((e) => e.currency),
     ]);
     const summaryByCurrency: TaxCurrencyGainsSummary[] = [...summaryCurrencies]
         .sort((a, b) => a.localeCompare(b))
@@ -949,6 +1224,9 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
             unrealizedLongTermPaise: sum(unrealized.filter((u) => u.currency === currency && u.classification === 'long-term').map((u) => u.unrealizedGainPaise ?? 0)),
             unvaluedLotCount: unvalued.filter((u) => u.currency === currency).length,
             dividendIncomePaise: dividendIncomeByCurrency.get(currency) ?? 0,
+            rightsRenunciationProceedsPaise: sum(
+                rightsEvents.filter((e) => e.currency === currency).map((e) => e.renouncedProceedsPaise),
+            ),
         }));
     if (summaryByCurrency.length > 1) {
         warnings.push(
@@ -960,7 +1238,7 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
         ? {
             currency: null, realizedShortTermPaise: 0, realizedLongTermPaise: 0,
             unrealizedShortTermPaise: 0, unrealizedLongTermPaise: 0,
-            unvaluedLotCount: 0, dividendIncomePaise: 0,
+            unvaluedLotCount: 0, dividendIncomePaise: 0, rightsRenunciationProceedsPaise: 0,
         }
         : onlySummary !== undefined
             ? { ...onlySummary }
@@ -968,6 +1246,7 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                 currency: null, realizedShortTermPaise: null, realizedLongTermPaise: null,
                 unrealizedShortTermPaise: null, unrealizedLongTermPaise: null,
                 unvaluedLotCount: unvalued.length, dividendIncomePaise: null,
+                rightsRenunciationProceedsPaise: null,
             };
     return {
         asOfDate: asOfDate.toISOString(),
@@ -980,6 +1259,7 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
             instrumentName: lot.instrumentName, assetClass: lot.assetClass, currency: lot.currency,
             acquisitionDate: lot.acquisitionDate.toISOString(),
             sourceTransactionId: lot.sourceTransactionId,
+            sourceKind: lot.sourceKind, evidenceId: lot.evidenceId, parentLotId: lot.parentLotId,
             originalQuantity: lot.originalQuantity, remainingQuantity: lot.remainingQuantity,
             unitCostPaise: lot.unitCostPaise,
             remainingCostBasisPaise: Math.round(lot.remainingQuantity * lot.unitCostPaise),
@@ -987,16 +1267,20 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
         })),
         disposals,
         unrealized,
+        dividendEvents,
+        rightsEvents,
         summary,
         summaryByCurrency,
+        disclosures: [BONUS_ZERO_COST_BASIS_DISCLOSURE],
         assumptions: [
             `FIFO lot relief, matching the canonical ledger projection.`,
             `Fees and taxes are not capitalised into lot cost basis (canonical treatment).`,
-            `Bonus shares carry zero cost; acquisition date rule: ${taxRules.bonusAcquisitionDate}.`,
+            `Bonus shares acquisition date rule: ${taxRules.bonusAcquisitionDate} (rule-set assumption requiring owner confirmation).`,
             `Transfers between own accounts: ${taxRules.transferTreatment}.`,
             `Holding period is whole days from acquisition date to disposal/as-of date; long-term when strictly greater than the rule threshold for the instrument asset class.`,
             `Trade amount corrections fold into their basis trade at the basis price/date; correction events book no separate lot or disposal.`,
             `Rights entitlement is measured from holdings at the evidenced record date; exercised shares are a subscription-cost lot dated allotment.`,
+            `Renounced rights proceeds are reported separately from gains and are not classified; lapsed entitlement carries no value. Their tax treatment is unconfirmed until the owner confirms the rule set.`,
             `No indexation, grandfathering, loss carry-forward, or tax-rate computation is performed; this report classifies gains only.`,
         ],
         warnings,

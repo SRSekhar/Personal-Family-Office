@@ -37,6 +37,7 @@ import { renderHistoricalSnapshotsReportHtml } from './historical-snapshots-repo
 import { filterFinancialRecords } from './record-filter.js';
 import { sortFinancialRecords } from './record-sort.js';
 import { persistJson, readJsonArray } from './storage.js';
+import { isExactPaiseAmount } from './exact-paise.js';
 import { GOALS_STORAGE_KEY, readSavedGoals, saveSavedGoals } from './goals-storage.js';
 import { goalProgressToCsv } from './goal-progress-export.js';
 import { renderGoalProgressReportHtml } from './goal-progress-report.js';
@@ -203,7 +204,7 @@ function readPrivateRecords() {
             || typeof record.name !== 'string' || record.name.trim() === ''
             || typeof record.category !== 'string' || record.category.trim() === ''
             || !['asset', 'liability'].includes(record.type)
-            || !Number.isFinite(record.value) || record.value < 0) {
+            || !Number.isFinite(record.value) || record.value < 0 || !isExactPaiseAmount(record.value)) {
             return false;
         }
         const nextTotal = record.type === 'asset' ? assets + record.value : liabilities + record.value;
@@ -2357,7 +2358,10 @@ async function exportData() {
         showToast(error instanceof Error ? 'Export paused: the assembled backup failed validation and was not downloaded. ' + error.message : 'Export paused: the assembled backup failed validation and was not downloaded.');
         return;
     }
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    // Compact JSON, not pretty-printed: indentation can push a
+    // near-cap workspace past the 32 MiB import limit, producing an
+    // export that cannot be re-imported.
+    const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -3027,7 +3031,9 @@ async function exportSavedDatabaseBackup() {
         // full-workspace backup even if a future server response changes unexpectedly.
         validateBackupPayload(payload, CURRENCY);
         exportAvailable = true;
-        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+        // Compact JSON so a near-cap export stays re-importable
+        // under the 32 MiB import limit (see exportData).
+        const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url;
@@ -3546,6 +3552,10 @@ function importData(file, options = {}) {
             else previewLines.push('Shared-ownership records: not included in this backup; existing records are preserved.');
             if (preview.includesAiResearchRecords) previewLines.push('AI research records (advisory only): ' + preview.aiExplanationCount + ' explanations, ' + preview.aiRecommendationCount + ' recommendations');
             else previewLines.push('AI research records: not included in this backup; existing records are preserved.');
+            if (preview.includesAiProviderSelection) previewLines.push('AI provider selection: ' + preview.aiSelectedProvider + ' selected; paid activation will be forced OFF on restore.');
+            else previewLines.push('AI provider selection: not included in this backup; existing selection is preserved.');
+            if (preview.includesMarketIntelligenceRecords) previewLines.push('Market Intelligence Lab records: ' + preview.marketIntelligenceRecordCount + ' total (' + preview.marketIntelligenceDocumentCount + ' documents, ' + preview.marketIntelligenceResearchCount + ' research, ' + preview.marketIntelligenceCostEntryCount + ' cost entries); Lab paid activation will be forced OFF on restore.');
+            else previewLines.push('Market Intelligence Lab records: not included in this backup; existing Lab records are preserved.');
             if (preview.excludedCollections) previewLines.push('Not carried by this backup: ' + preview.excludedCollections.map((entry) => entry.collection).join(', ') + '.');
             if (preview.includesHistoricalSnapshots) previewLines.push('Historical snapshots: ' + preview.historicalSnapshotCount);
             else previewLines.push('Historical snapshots: not included (existing history will be preserved)');
@@ -3862,6 +3872,10 @@ $('#record-form').addEventListener('submit', (event) => {
     const value = Number($('#record-value').value);
     if (!name || !category || !Number.isFinite(value) || value < 0) {
         showToast('Enter a name, category and valid non-negative value.');
+        return;
+    }
+    if (!isExactPaiseAmount(value)) {
+        showToast('Value must be exact to paise; sub-paise amounts are refused, not rounded.');
         return;
     }
     const wasEditing = Boolean(editingId);

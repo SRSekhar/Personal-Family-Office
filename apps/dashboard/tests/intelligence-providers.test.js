@@ -5,8 +5,14 @@ import {
     familyWealthProvider,
     filterTransactionsForDrillDown,
     fireProvider,
+    monthlyCapitalGains,
     monthlyCashMovements,
+    monthlyDataQualityExceptions,
     monthlyFireProgress,
+    monthlyHouseholdCashFlow,
+    monthlyLiabilitiesDetail,
+    monthlyPerformanceDetail,
+    monthlyRiskDetail,
     monthlyReportProvider,
     ownerDecisionsFromAlerts,
     performanceProvider,
@@ -85,6 +91,16 @@ describe('intelligence provider mappers (workstream P)', () => {
         const provider = familyWealthProvider(analysis);
         expect(provider).toMatchObject({ state: 'ready', value: { kind: 'paise', amount: 8500000 }, basis: 'verified' });
         expect(provider.warnings.join(' ')).toContain('estimates');
+        // A broken reconciliation identity fails closed: no headline.
+        const broken = structuredClone(analysis);
+        broken.reconciliation = { family: {
+            verified: { identityHolds: false }, memberSumEqualsFamily: true, exceptions: [] } };
+        expect(familyWealthProvider(broken).state).toBe('unavailable');
+        const reconciled = structuredClone(analysis);
+        reconciled.reconciliation = { family: {
+            verified: { identityHolds: true }, memberSumEqualsFamily: true,
+            exceptions: ['Inter-family balances are excluded from consolidation.'] } };
+        expect(familyWealthProvider(reconciled).warnings.join(' ')).toMatch(/Inter-family/);
         expect(familyWealthProvider(null).state).toBe('empty');
         expect(familyWealthProvider({
             asOf: analysis.asOf,
@@ -120,9 +136,9 @@ describe('intelligence provider mappers (workstream P)', () => {
 
     it('drill-down filters select types and period without mutating', () => {
         const transactions = [
-            { id: '1', type: 'Buy', date: '2026-12-01' },
+            { id: '1', type: 'Purchase', date: '2026-12-01' },
             { id: '2', type: 'Dividend', date: '2026-12-05' },
-            { id: '3', type: 'Sell', date: '2026-11-01' },
+            { id: '3', type: 'Sale', date: '2026-11-01' },
         ];
         const tax = filterTransactionsForDrillDown(transactions, drillDownFilter('tax-lots'));
         expect(tax.map((t) => t.id)).toEqual(['1', '3']);
@@ -157,5 +173,95 @@ describe('intelligence provider mappers (workstream P)', () => {
         expect(monthlyFireProgress(null)).toBeNull();
         expect(monthlyFireProgress({ investableAssetsPaise: 1, targetCorpusTodayPaise: 0,
             assumptionsNote: 'x' })).toBeNull();
+    });
+});
+
+describe('monthly report section mappers', () => {
+    it('performance detail carries XIRR/TWR unavailable reasons, never invented', () => {
+        const detail = monthlyPerformanceDetail({
+            xirr: { value: 0.12, unavailableReason: null },
+            timeWeightedReturn: { value: null, unavailableReason: 'No snapshots.' },
+            absoluteReturn: { value: 0.2, unavailableReason: null },
+            valuationQuality: 'stale', cashFlowBasis: 'funded-accounts',
+            investedPaise: 100000, withdrawnPaise: 10000, netInvestedPaise: 90000,
+            currentValuePaise: null, unvaluedOpenPositionCount: 1,
+            warnings: [{ message: 'Over-withdrawal flagged.' }],
+            assumptionsAndLimitations: ['Terminal valuation at latest prices.'],
+        });
+        expect(detail.timeWeightedReturn).toEqual({ value: null, unavailableReason: 'No snapshots.' });
+        expect(detail.warnings).toContain('Over-withdrawal flagged.');
+        expect(monthlyPerformanceDetail(null)).toBeNull();
+        expect(monthlyPerformanceDetail({ xirr: { value: Number.NaN } })).toBeNull();
+    });
+
+    it('capital gains stay per currency with rule-status disclosure', () => {
+        const gains = monthlyCapitalGains({
+            summaryByCurrency: [
+                { currency: 'INR', realizedShortTermPaise: 100, realizedLongTermPaise: 50, unrealizedShortTermPaise: 10, unrealizedLongTermPaise: 20 },
+                { currency: 'USD', realizedShortTermPaise: 5, realizedLongTermPaise: 0, unrealizedShortTermPaise: 0, unrealizedLongTermPaise: 0 },
+            ],
+            summary: { unvaluedLotCount: 2 },
+            ruleSet: { status: 'assumption-requires-owner-confirmation' },
+            warnings: [],
+        });
+        expect(gains.rows).toHaveLength(2);
+        expect(gains.rows[0].realizedTotalMinorUnits).toBe(150);
+        expect(gains.ruleStatusNote).toContain('not confirmed tax law');
+        expect(gains.warnings.join(' ')).toContain('2 open lot(s)');
+    });
+
+    it('household cash flow converts exact paise and refuses sub-paise', () => {
+        const flow = monthlyHouseholdCashFlow([
+            { date: '2026-11-01', type: 'income', category: 'Salary', amount: 10000.50 },
+            { date: '2026-11-05', type: 'expense', category: 'Groceries', amount: 2500.25 },
+            { date: '2026-10-05', type: 'expense', category: 'Groceries', amount: 999 },
+        ], '2026-11');
+        expect(flow.incomeMinorUnits).toBe(1000050);
+        expect(flow.netMinorUnits).toBe(750025);
+        expect(flow.categories).toHaveLength(2);
+        expect(monthlyHouseholdCashFlow([
+            { date: '2026-11-01', type: 'income', category: 'Salary', amount: 100.001 },
+        ], '2026-11')).toBeNull();
+        expect(monthlyHouseholdCashFlow([], '2026-11')).toBeNull();
+    });
+
+    it('liabilities detail rows per member and risk detail warnings', () => {
+        expect(monthlyLiabilitiesDetail({
+            members: [
+                { memberName: 'Asha', liabilitiesVerifiedMinorUnits: 1000, liabilitiesEstimatedMinorUnits: 0 },
+                { memberName: 'Ravi', liabilitiesVerifiedMinorUnits: 0, liabilitiesEstimatedMinorUnits: 500 },
+            ],
+        }).rows).toEqual([
+            { label: 'Asha — verified liabilities', amountMinorUnits: 1000, basis: 'verified' },
+            { label: 'Ravi — estimated liabilities (labelled)', amountMinorUnits: 500, basis: 'estimated' },
+        ]);
+        const risk = monthlyRiskDetail({
+            holdingCount: 2, staleShare: 0.5, estimatedShare: 0,
+            maximumDrawdown: null, annualizedVolatility: null,
+            historyUnavailableReason: 'No history supplied.',
+            warnings: [{ explanation: 'Sector concentration.' }],
+            unavailableCount: 1, unavailableLabels: ['XYZ'],
+            valueWithoutSectorMinorUnits: 100, valueWithoutCapBandMinorUnits: 0,
+        });
+        expect(risk.warnings.join(' ')).toContain('XYZ');
+        expect(risk.historyUnavailableReason).toBe('No history supplied.');
+        expect(monthlyRiskDetail({ holdingCount: 0 })).toBeNull();
+    });
+
+    it('data-quality exceptions name unapplied actions and stale snapshots', () => {
+        const exceptions = monthlyDataQualityExceptions({
+            unappliedCorporateActions: [{ type: 'merger', eventId: 'CA-9' }],
+            performanceWarnings: [{ message: 'Dividend double-count possible.' }],
+            taxWarnings: ['Rule thresholds unconfirmed.'],
+            snapshotAsOf: '2026-09-01T00:00:00.000Z',
+            generatedAt: '2026-12-01T00:00:00.000Z',
+            householdCashFlowAvailable: false,
+            fireAvailable: false,
+        });
+        expect(exceptions.map((e) => e.severity)).toEqual(
+            ['high', 'medium', 'medium', 'medium', 'low', 'low'],
+        );
+        expect(exceptions[0].href).toBe('#investment-corporate-actions');
+        expect(monthlyDataQualityExceptions({})).toEqual([]);
     });
 });

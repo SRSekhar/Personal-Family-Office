@@ -24,6 +24,7 @@
  * - aiProviderSelection preserve-merge on workspace save.
  */
 /* global fetch */
+import { Buffer } from 'node:buffer';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -264,6 +265,26 @@ describe('shared auth-failure budget (audit fix B)', () => {
         expect(session.status).toBe(503);
     });
 
+    it('cross-origin bearer failures are 403 and do not consume the budget', async () => {
+        const { origin } = await start({ loginThrottle: { maxFailures: 2, windowMs: 60_000 } });
+        const crossOrigin = (token) => fetch(`${origin}/api/v1/database/status`, {
+            headers: { Authorization: `Bearer ${token}`, Origin: 'http://evil.example' },
+        });
+        // Loopback/origin check runs before the budget: forged
+        // cross-origin bearer headers cannot trip the throttle.
+        for (let i = 0; i < 3; i += 1) {
+            expect((await crossOrigin(WRONG)).status).toBe(403);
+        }
+        const local = (token) => fetch(`${origin}/api/v1/database/status`,
+            { headers: { Authorization: `Bearer ${token}` } });
+        expect((await local(WRONG)).status).toBe(401);
+        expect((await local(WRONG)).status).toBe(401);
+        // Budget now tripped for local callers; cross-origin still
+        // gets the origin refusal, not the budget's 429.
+        expect((await local(TOKEN)).status).toBe(429);
+        expect((await crossOrigin(TOKEN)).status).toBe(403);
+    });
+
     it('coalesces unauthorized and no-session logout audit lines, counts suppressed', async () => {
         const audit = [];
         const { origin } = await start({
@@ -316,6 +337,23 @@ describe('cookie tossing (audit fix B)', () => {
         ]);
         expect((await (await status(cookie1)).json()).authenticated).toBe(false);
         expect((await (await status(cookie2)).json()).authenticated).toBe(false);
+    });
+
+    it('duplicate-cookie logout without a valid session revokes nothing', async () => {
+        const { origin } = await start();
+        const signedIn = await login(origin, TOKEN);
+        const cookie = signedIn.headers.getSetCookie()[0].split(';')[0];
+        // Two forged duplicates: no live session presented, so the
+        // unauthenticated caller must not force-logout the operator.
+        const logout = await fetch(`${origin}/api/v1/auth/logout`, {
+            method: 'POST',
+            headers: {
+                Cookie: `pfo-operator-session=${'a'.repeat(43)}; pfo-operator-session=${'b'.repeat(43)}`,
+            },
+        });
+        expect(logout.status).toBe(200);
+        const status = await fetch(`${origin}/api/v1/auth/session`, { headers: { Cookie: cookie } });
+        expect((await status.json()).authenticated).toBe(true);
     });
 
     it('login with duplicates revokes prior sessions and clears narrower paths', async () => {
@@ -446,4 +484,49 @@ describe('backup-creation quota and restore pre-backup (audit fix B)', () => {
         expect(after.payload.aiProviderSelection).toEqual(selection);
         expect(after.payload.marketIntelligenceRecords).toEqual(labRecords);
     }, 30_000);
+
+    it('over-cap restore candidate fails validation and creates no pre-restore backup', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'pfo-audit-b-'));
+        directories.push(directory);
+        const { origin } = await start({
+            operatorAuth: { enabled: false },
+            databasePath: join(directory, 'ws.sqlite'),
+        });
+        const saved = await saveWorkspace(origin, minimalWorkspace(), null);
+        expect(saved.status).toBe(200);
+        const { updatedAt } = await saved.json();
+        // Payload serialized just past the 32 MiB cap, while the
+        // request body stays inside the cap + envelope bound, so
+        // only the candidate cap-check can refuse it.
+        const cap = 32 * 1024 * 1024;
+        const oversized = minimalWorkspace();
+        const baseBytes = Buffer.byteLength(JSON.stringify(oversized), 'utf8');
+        oversized.records = [{
+            id: 'r1', name: 'x'.repeat(cap + 1024 - baseBytes + 'Savings'.length),
+            category: 'Cash', type: 'asset', value: 100,
+        }];
+        expect(Buffer.byteLength(JSON.stringify(oversized), 'utf8')).toBe(cap + 1024);
+
+        const validate = await fetch(`${origin}/api/v1/database/restore/validate`, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ payload: oversized }),
+        });
+        expect(validate.status).toBe(200);
+        const verdict = await validate.json();
+        expect(verdict.ok).toBe(false);
+        expect(verdict.failures.join(' ')).toContain('32 MiB');
+
+        const restore = await fetch(`${origin}/api/v1/database/restore`, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ payload: oversized, expectedUpdatedAt: updatedAt }),
+        });
+        expect(restore.status).toBe(400);
+        expect((await restore.json()).error).toContain('32 MiB');
+        // Refused before the pre-restore backup: no backup file,
+        // committed workspace untouched.
+        await expect(readdir(join(directory, 'ws.sqlite.backups'))).rejects.toMatchObject({ code: 'ENOENT' });
+        const after = await (await fetch(`${origin}/api/v1/workspace`)).json();
+        expect(after.updatedAt).toBe(updatedAt);
+        expect(after.payload.records[0].name).toBe('Savings');
+    }, 120_000);
 });

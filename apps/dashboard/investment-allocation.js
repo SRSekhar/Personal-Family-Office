@@ -120,20 +120,37 @@ export function analyzeInvestmentAllocation({ positions, instruments, accounts, 
         ? position.currency === validated.currency
         : position.accountId === validated.accountId);
     const included = [];
+    const unvalued = [];
+    const seenPositions = new Set();
     for (const position of selected) {
+        const positionKey = position.accountId + '|' + position.instrumentId;
+        if (seenPositions.has(positionKey)) {
+            throw new RangeError('Duplicate position for account ' + position.accountId + ' and instrument '
+                + position.instrumentId + '; refusing to double-count it in allocation.');
+        }
+        seenPositions.add(positionKey);
         const instrument = instrumentMap.get(position.instrumentId);
         const account = accountMap.get(position.accountId);
         if (!instrument || position.currency !== instrument.currency) throw new RangeError('A position references an unknown or wrong-currency instrument.');
         if (!account || account.currency !== instrument.currency) throw new RangeError('A position references an unknown account or an account with a different currency.');
         if (!Number.isFinite(position.quantity) || position.quantity < 0) throw new RangeError('Position quantity must be non-negative and finite.');
         if (position.quantity <= VALUE_TOLERANCE) continue;
-        if (position.marketValue === null || position.marketValue === undefined) return {
-            status: 'unavailable', currency: validated.currency,
-            reason: 'At least one open position has no eligible valuation; partial allocation is suppressed.', rows: []
-        };
+        if (position.marketValue === null || position.marketValue === undefined) {
+            unvalued.push({ accountId: position.accountId, instrumentId: position.instrumentId,
+                instrumentName: instrument.name ?? null, instrumentType: instrument.type,
+                quantity: position.quantity });
+            continue;
+        }
         if (!Number.isFinite(position.marketValue) || position.marketValue < 0) throw new RangeError('Position market value must be non-negative and finite.');
         included.push({ position, instrument });
     }
+    if (unvalued.length > 0) return {
+        status: 'unavailable', currency: validated.currency,
+        reason: 'At least one open position has no eligible valuation; partial allocation is suppressed.',
+        exceptions: unvalued.map((item) => 'Unvalued open position: ' + (item.instrumentName ?? item.instrumentId)
+            + ' (' + item.instrumentId + ') in account ' + item.accountId + ' has no eligible valuation.'),
+        unvaluedHoldings: unvalued, rows: []
+    };
     const totalValue = included.reduce((sum, item) => sum + item.position.marketValue, 0);
     if (!Number.isFinite(totalValue)) throw new RangeError('Portfolio market value exceeds the supported numeric range.');
     if (totalValue <= VALUE_TOLERANCE) return {
@@ -142,8 +159,13 @@ export function analyzeInvestmentAllocation({ positions, instruments, accounts, 
     };
     const validatedClassifications = validateInstrumentClassifications(classifications, { instruments });
     const asOfDay = asOfDate.toISOString().slice(0, 10);
+    // Bitemporal discipline: a classification recorded after the
+    // recorded-at cutoff must not leak into a historical analysis.
+    const recordedAtCutoffIso = recordedAtCutoff.toISOString();
     const buckets = new Map();
     for (const { position, instrument } of included) {
+        const resolved = resolveInstrumentClassification(validatedClassifications, instrument.id, asOfDay,
+            { recordedAtCutoff: recordedAtCutoffIso });
         let key;
         if (validated.groupBy === 'instrumentType') key = instrument.type;
         else if (validated.groupBy === 'instrument') key = instrument.id;
@@ -151,12 +173,24 @@ export function analyzeInvestmentAllocation({ positions, instruments, accounts, 
             // Classification grouping: missing dimension value goes to
             // the explicit unclassified bucket, never inferred from
             // instrument type/name and never redistributed.
-            const resolved = resolveInstrumentClassification(validatedClassifications, instrument.id, asOfDay);
             key = resolved[validated.groupBy]?.value ?? UNCLASSIFIED_KEY;
         }
-        const bucket = buckets.get(key) ?? { key, actualValue: 0 };
+        const bucket = buckets.get(key) ?? { key, actualValue: 0, holdings: [] };
         bucket.actualValue += position.marketValue;
+        bucket.holdings.push({
+            accountId: position.accountId, instrumentId: instrument.id,
+            instrumentName: instrument.name ?? null, instrumentType: instrument.type,
+            quantity: position.quantity, marketValue: position.marketValue,
+            weightPercent: position.marketValue / totalValue * 100,
+            classification: Object.fromEntries(['assetClass', 'sector', 'capBand', 'fundCategory', 'geography']
+                .map((dimension) => [dimension, resolved[dimension] ?? null])),
+            missingClassificationDimensions: [...resolved.missingDimensions]
+        });
         buckets.set(key, bucket);
+    }
+    for (const bucket of buckets.values()) {
+        bucket.holdings.sort((a, b) => b.marketValue - a.marketValue
+            || a.accountId.localeCompare(b.accountId) || a.instrumentId.localeCompare(b.instrumentId));
     }
     const targetMap = new Map(validated.targets.map((target) => [target.key, target.weightPercent]));
     const keys = [...new Set([...buckets.keys(), ...targetMap.keys()])].sort((a, b) => a.localeCompare(b));
@@ -166,7 +200,8 @@ export function analyzeInvestmentAllocation({ positions, instruments, accounts, 
         const targetWeightPercent = targetMap.get(key) ?? 0;
         const targetValue = totalValue * targetWeightPercent / 100;
         return { key, actualValue, actualWeightPercent, targetWeightPercent,
-            driftPercentagePoints: actualWeightPercent - targetWeightPercent, driftValue: actualValue - targetValue };
+            driftPercentagePoints: actualWeightPercent - targetWeightPercent, driftValue: actualValue - targetValue,
+            holdings: buckets.get(key)?.holdings ?? [] };
     });
     const hhi = rows.reduce((sum, row) => sum + (row.actualWeightPercent / 100) ** 2, 0);
     return { status: 'available', policyId: validated.id, policySetId: validated.policySetId, policyVersion: validated.version,
@@ -174,10 +209,33 @@ export function analyzeInvestmentAllocation({ positions, instruments, accounts, 
         groupBy: validated.groupBy, asOfDate: asOfDate.toISOString(), recordedAtCutoff: recordedAtCutoff.toISOString(),
         totalValue, hhi, effectiveCategoryCount: hhi > 0 ? 1 / hhi : null,
         largestCategorySharePercent: Math.max(...rows.map((row) => row.actualWeightPercent)), rows,
+        reconciliation: (() => {
+            const rowsActualValue = rows.reduce((sum, row) => sum + row.actualValue, 0);
+            const holdingsActualValue = rows.reduce((sum, row) => sum
+                + row.holdings.reduce((inner, holding) => inner + holding.marketValue, 0), 0);
+            const actualWeightPercentTotal = rows.reduce((sum, row) => sum + row.actualWeightPercent, 0);
+            const targetWeightPercentTotal = rows.reduce((sum, row) => sum + row.targetWeightPercent, 0);
+            const tolerance = Math.max(1e-6, totalValue * 1e-9);
+            return {
+                totalValue, rowsActualValue, holdingsActualValue,
+                difference: rowsActualValue - totalValue,
+                holdingsDifference: holdingsActualValue - totalValue,
+                actualWeightPercentTotal, targetWeightPercentTotal,
+                identityHolds: Math.abs(rowsActualValue - totalValue) <= tolerance
+                    && Math.abs(holdingsActualValue - totalValue) <= tolerance
+                    && Math.abs(actualWeightPercentTotal - 100) <= 1e-6
+                    && Math.abs(targetWeightPercentTotal - 100) <= 1e-6,
+                exceptions: [
+                    ...(rows.some((row) => row.key === UNCLASSIFIED_KEY && row.actualValue > 0)
+                        ? ['Unclassified value is its own bucket; it is never inferred or redistributed.'] : []),
+                    'Cash, liabilities and manual/illiquid assets are outside this holdings allocation; see family net-worth reconciliation.'
+                ]
+            };
+        })(),
         classificationCoverage: summarizeClassificationCoverage(
             included.map(({ position }) => ({ instrumentId: position.instrumentId,
                 valueMinorUnits: Math.round(position.marketValue * 100) })),
-            validatedClassifications, asOfDay) };
+            validatedClassifications, asOfDay, { recordedAtCutoff: recordedAtCutoffIso }) };
 }
 
 /** Select the policy version known at the recorded-at cutoff and effective on the requested date. */

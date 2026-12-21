@@ -119,6 +119,12 @@ export function toLedgerAnalysisInput({ accounts, instruments, transactions, val
             : { externalReference: transaction.externalReference }),
         ...(transaction.notes === undefined ? {} : { notes: transaction.notes }),
         ...(transaction.provenance === undefined ? {} : { provenance: transaction.provenance }),
+        // The correction link must reach the engine: dropping it
+        // turns a folded quantity correction into an ordinary trade
+        // with spurious FIFO economics.
+        ...(transaction.correctionOfTransactionId === undefined
+            ? {}
+            : { correctionOfTransactionId: transaction.correctionOfTransactionId }),
     }));
     const valuationObservations = valuations.map((valuation) => ({
         instrumentId: valuation.instrumentId,
@@ -144,6 +150,12 @@ export function toLedgerAnalysisInput({ accounts, instruments, transactions, val
         ...(action.renouncedProceedsMinorUnits === undefined
             ? {}
             : { renouncedProceedsMinorUnits: action.renouncedProceedsMinorUnits }),
+        // Rights entitlement is measured at the record date: dropping
+        // it makes every valid rights action fail closed in the
+        // portfolio/consolidated views.
+        ...(action.recordDate === undefined
+            ? {}
+            : { recordDate: toDate(action.recordDate, 'Corporate action record date') }),
         date: toDate(action.date, 'Corporate action date'),
         recordedAt: toDate(action.recordedAt, 'Corporate action recorded-at date'),
         ...(action.eventId === undefined ? {} : { eventId: action.eventId }),
@@ -196,10 +208,12 @@ export function analyzeInvestmentPortfolio({ accounts, instruments, transactions
             marketPrice: position.marketPrice === null ? null : position.marketPrice.amount,
             marketValue,
             unrealizedGain,
+            rightsRenunciationProceedsPaise: position.rightsRenunciationProceedsPaise,
             netGain: unrealizedGain === null
                 ? null
                 : position.realizedGain.amount + unrealizedGain + position.dividendIncome.amount
-                    + position.interestIncome.amount - position.fees.amount - position.taxes.amount,
+                    + position.interestIncome.amount - position.fees.amount - position.taxes.amount
+                    + position.rightsRenunciationProceedsPaise / 100,
             valuationAsOf: position.valuationAsOf,
             valuationSource: position.valuationSource,
             valuationSourceType: position.valuationSourceType,

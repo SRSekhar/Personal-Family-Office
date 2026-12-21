@@ -132,10 +132,14 @@ export function computeCagr(input: {
         };
     }
     const years = (endMs - startMs) / MS_PER_YEAR;
-    return {
-        cagr: Math.pow(finalPortfolioValueMinorUnits / initialCapitalMinorUnits, 1 / years) - 1,
-        cagrUnavailableReason: null,
-    };
+    const cagr = Math.pow(finalPortfolioValueMinorUnits / initialCapitalMinorUnits, 1 / years) - 1;
+    if (!Number.isFinite(cagr)) {
+        return {
+            cagr: null,
+            cagrUnavailableReason: 'CAGR is outside the supported numeric range for this window.',
+        };
+    }
+    return { cagr, cagrUnavailableReason: null };
 }
 
 interface Lot {
@@ -151,8 +155,8 @@ export function computeTradeStatistics(input: {
     /**
      * Corporate-action adjustments actually applied in the run
      * (CORP-007/008 records). A split restates open lot quantities
-     * (cost basis unchanged) before the orders of its application
-     * decision are matched, so a post-split sell matches the restated
+     * (cost basis unchanged) at its application time, after fills
+     * executing at that instant, so a post-split sell matches the restated
      * holding instead of reporting unmatched quantity and a fabricated
      * loss. Dividend credits are totalled for the attribution
      * identity. Callers that omit this for a run with applied
@@ -166,16 +170,43 @@ export function computeTradeStatistics(input: {
     const closedRealized: number[] = [];
     let unmatchedSellQuantity = 0;
     let totalDividendCreditMinorUnits = 0;
-    const adjustments = [...(input.corporateActionAdjustmentsApplied ?? [])]
-        .sort((a, b) => (a.appliedAt < b.appliedAt ? -1 : a.appliedAt > b.appliedAt ? 1 : 0));
-    let adjustmentIndex = 0;
-    const applyAdjustmentsThrough = (decisionAt: string): void => {
-        while (adjustmentIndex < adjustments.length) {
-            const record = adjustments[adjustmentIndex];
-            if (record === undefined || record.appliedAt > decisionAt) {
-                break;
+    // Fills are matched in EXECUTION order, not decision order: a
+    // buy signalled earlier can fill after a later-signalled sell
+    // (different next sessions), and matching in decision order
+    // would close the sell against a lot that had not filled yet,
+    // misstating realised P&L and open cost. Split adjustments
+    // restate lots at their application time, after fills executing
+    // at that same instant (the simulator settles due fills before
+    // applying adjustments at a decision).
+    type TradeEvent =
+        | { readonly at: string; readonly kind: 'fill'; readonly decisionIndex: number; readonly orderIndex: number; readonly order: SimulationDecisionResult['orders'][number] }
+        | { readonly at: string; readonly kind: 'adjustment'; readonly decisionIndex: number; readonly orderIndex: number; readonly record: CorporateActionAdjustmentRecord };
+    const events: TradeEvent[] = [];
+    input.decisions.forEach((decision, decisionIndex) => {
+        decision.orders.forEach((order, orderIndex) => {
+            if (order.filledQuantity > 0) {
+                events.push({
+                    at: order.executionAt ?? decision.decisionAt,
+                    kind: 'fill', decisionIndex, orderIndex, order,
+                });
             }
-            adjustmentIndex += 1;
+        });
+    });
+    (input.corporateActionAdjustmentsApplied ?? []).forEach((record, index) => {
+        events.push({
+            at: record.appliedAt, kind: 'adjustment',
+            decisionIndex: Number.MAX_SAFE_INTEGER, orderIndex: index, record,
+        });
+    });
+    events.sort((a, b) => {
+        if (a.at !== b.at) { return a.at < b.at ? -1 : 1; }
+        if (a.kind !== b.kind) { return a.kind === 'fill' ? -1 : 1; }
+        if (a.decisionIndex !== b.decisionIndex) { return a.decisionIndex - b.decisionIndex; }
+        return a.orderIndex - b.orderIndex;
+    });
+    for (const event of events) {
+        if (event.kind === 'adjustment') {
+            const record = event.record;
             if (record.type === 'split' && record.factor !== null && Number.isFinite(record.factor) && record.factor > 0) {
                 for (const lot of lotsByInstrument.get(record.instrumentId) ?? []) {
                     lot.quantity *= record.factor;
@@ -183,69 +214,49 @@ export function computeTradeStatistics(input: {
             } else if (record.type === 'dividend') {
                 totalDividendCreditMinorUnits += record.cashCreditMinorUnits;
             }
+            continue;
         }
-    };
-    for (const decision of input.decisions) {
-        applyAdjustmentsThrough(decision.decisionAt);
-        for (const order of decision.orders) {
-            if (order.filledQuantity <= 0) {
-                continue;
+        const order = event.order;
+        if (order.side === 'buy') {
+            const lots = lotsByInstrument.get(order.instrumentId) ?? [];
+            lots.push({
+                quantity: order.filledQuantity,
+                costBasisRemainingMinorUnits: -order.netCashMinorUnits,
+            });
+            lotsByInstrument.set(order.instrumentId, lots);
+        } else {
+            const lots = lotsByInstrument.get(order.instrumentId) ?? [];
+            let remaining = order.filledQuantity;
+            let allocatedCostMinorUnits = 0;
+            while (remaining > 0 && lots.length > 0) {
+                const lot = lots[0];
+                if (lot === undefined) {
+                    break;
+                }
+                const matched = Math.min(remaining, lot.quantity);
+                const allocated = matched >= lot.quantity
+                    ? lot.costBasisRemainingMinorUnits
+                    : Math.round(lot.costBasisRemainingMinorUnits * (matched / lot.quantity));
+                allocatedCostMinorUnits += allocated;
+                lot.costBasisRemainingMinorUnits -= allocated;
+                lot.quantity -= matched;
+                remaining -= matched;
+                if (lot.quantity <= 0) {
+                    lots.shift();
+                }
             }
-            if (order.side === 'buy') {
-                // Cash actually paid, costs included; netCash is
-                // negative for a buy. The lot carries its whole
-                // remaining cost basis so partial sells allocate exact
-                // integer paise and the final piece takes the residual:
-                // realised P&L across pieces sums exactly to proceeds
-                // minus cost, with no per-piece rounding drift.
-                const lots = lotsByInstrument.get(order.instrumentId) ?? [];
-                lots.push({
-                    quantity: order.filledQuantity,
-                    costBasisRemainingMinorUnits: -order.netCashMinorUnits,
-                });
-                lotsByInstrument.set(order.instrumentId, lots);
-            } else {
-                const lots = lotsByInstrument.get(order.instrumentId) ?? [];
-                let remaining = order.filledQuantity;
-                let allocatedCostMinorUnits = 0;
-                while (remaining > 0 && lots.length > 0) {
-                    const lot = lots[0];
-                    if (lot === undefined) {
-                        break;
-                    }
-                    const matched = Math.min(remaining, lot.quantity);
-                    const allocated = matched >= lot.quantity
-                        ? lot.costBasisRemainingMinorUnits
-                        : Math.round(lot.costBasisRemainingMinorUnits * (matched / lot.quantity));
-                    allocatedCostMinorUnits += allocated;
-                    lot.costBasisRemainingMinorUnits -= allocated;
-                    lot.quantity -= matched;
-                    remaining -= matched;
-                    if (lot.quantity <= 0) {
-                        lots.shift();
-                    }
-                }
-                if (remaining > 0) {
-                    unmatchedSellQuantity += remaining;
-                }
-                const matchedQuantity = order.filledQuantity - remaining;
-                if (matchedQuantity > 0) {
-                    // Cash actually received, net of costs; only the
-                    // matched share of proceeds is realised P&L. A
-                    // fully unmatched sell closes no trade: it is
-                    // counted in unmatchedSellQuantity only, never as
-                    // a breakeven closed trade.
-                    const matchedProceedsMinorUnits = remaining === 0
-                        ? order.netCashMinorUnits
-                        : Math.round(order.netCashMinorUnits * (matchedQuantity / order.filledQuantity));
-                    closedRealized.push(matchedProceedsMinorUnits - allocatedCostMinorUnits);
-                }
+            if (remaining > 0) {
+                unmatchedSellQuantity += remaining;
+            }
+            const matchedQuantity = order.filledQuantity - remaining;
+            if (matchedQuantity > 0) {
+                const matchedProceedsMinorUnits = remaining === 0
+                    ? order.netCashMinorUnits
+                    : Math.round(order.netCashMinorUnits * (matchedQuantity / order.filledQuantity));
+                closedRealized.push(matchedProceedsMinorUnits - allocatedCostMinorUnits);
             }
         }
     }
-    // Adjustments applied after the last decision still credit cash /
-    // restate lots for the final attribution.
-    applyAdjustmentsThrough('9999-12-31T23:59:59.999Z');
     const wins = closedRealized.filter((value) => value > 0);
     const losses = closedRealized.filter((value) => value < 0);
     const breakeven = closedRealized.filter((value) => value === 0);

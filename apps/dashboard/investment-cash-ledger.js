@@ -1,4 +1,5 @@
 import { isCanonicalTimestamp } from './canonical-timestamp.js';
+import { isExactPaiseAmount } from './exact-paise.js';
 
 const CURRENCIES = new Set(['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'JPY', 'AUD', 'CAD', 'CHF']);
 const MOVEMENT_TYPES = new Set(['OpeningBalance', 'ExternalContribution', 'ExternalWithdrawal', 'Correction']);
@@ -17,6 +18,9 @@ function amount(value, label) {
     if (!value || typeof value !== 'object' || !Number.isFinite(value.amount)
         || typeof value.currency !== 'string' || !CURRENCIES.has(value.currency)) {
         throw new Error(label + ' must contain a finite amount and supported currency.');
+    }
+    if (!isExactPaiseAmount(value.amount)) {
+        throw new Error(label + ' must be exact to paise; sub-paise amounts are refused, not rounded.');
     }
     return { amount: value.amount, currency: value.currency };
 }

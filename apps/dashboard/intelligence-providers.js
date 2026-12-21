@@ -172,6 +172,18 @@ export function familyWealthProvider(analysis) {
         );
     }
     const warnings = [];
+    const reconciliation = analysis.reconciliation?.family;
+    if (reconciliation) {
+        if (reconciliation.verified?.identityHolds === false
+            || reconciliation.memberSumEqualsFamily === false) {
+            return unavailable(
+                'Family net-worth reconciliation identity does not hold (assets − liabilities ≠ net worth, or members do not sum to the family total), so no figure is shown.',
+            );
+        }
+        for (const exception of reconciliation.exceptions ?? []) {
+            if (typeof exception === 'string' && exception.trim() !== '') warnings.push(exception);
+        }
+    }
     const including = analysis.family.netWorthIncludingEstimates;
     if (isObject(including) && including.value !== metric.value) {
         warnings.push('Including estimates differs from the verified figure; estimates are disclosed separately in family wealth.');
@@ -243,10 +255,10 @@ export function monthlyReportProvider(report) {
  */
 export const DRILL_DOWN_FILTERS = Object.freeze({
     performance: Object.freeze({ types: null, label: 'All ledger transactions behind performance' }),
-    'tax-lots': Object.freeze({ types: Object.freeze(['Buy', 'Sell', 'Transfer']), label: 'Buys, sells and transfers behind tax lots' }),
+    'tax-lots': Object.freeze({ types: Object.freeze(['Purchase', 'Sale', 'Transfer']), label: 'Buys, sells and transfers behind tax lots' }),
     'corporate-actions': Object.freeze({ types: Object.freeze(['Dividend']), label: 'Dividend credits; actions themselves are in the corporate-actions view' }),
     fire: Object.freeze({ types: Object.freeze(['Deposit', 'Withdrawal']), label: 'Contributions and withdrawals behind FIRE progress' }),
-    risk: Object.freeze({ types: Object.freeze(['Buy', 'Sell']), label: 'Buys and sells behind current holdings' }),
+    risk: Object.freeze({ types: Object.freeze(['Purchase', 'Sale']), label: 'Buys and sells behind current holdings' }),
     'family-wealth': Object.freeze({ types: null, label: 'All ledger transactions behind family wealth' }),
     research: Object.freeze({ types: null, label: 'All ledger transactions cited by research' }),
     'monthly-report': Object.freeze({ types: null, label: 'All ledger transactions in the report period' }),
@@ -340,4 +352,292 @@ export function monthlyFireProgress(run) {
         progressFraction: run.investableAssetsPaise / run.targetCorpusTodayPaise,
         assumptionsNote: run.assumptionsNote,
     };
+}
+
+/**
+ * Monthly-report section mappers: plain-data projections of finished
+ * engine results into the canonical monthly-report section shapes.
+ * No figure is calculated here beyond exact unit conversion
+ * (rupees -> paise, refused when sub-paise) and identity sums the
+ * report validator re-checks fail-closed. A mapper returns null
+ * when its engine result cannot support the section, so the report
+ * discloses it missing instead of showing invented zeros.
+ */
+function returnFigure(figure) {
+    if (!isObject(figure)) return null;
+    if (figure.value === null || figure.value === undefined) {
+        return {
+            value: null,
+            unavailableReason: typeof figure.unavailableReason === 'string'
+                && figure.unavailableReason.trim() !== ''
+                ? figure.unavailableReason
+                : 'Unavailable; no reason was recorded by the engine.',
+        };
+    }
+    if (typeof figure.value !== 'number' || !Number.isFinite(figure.value)) return null;
+    return { value: figure.value, unavailableReason: null };
+}
+
+export function monthlyPerformanceDetail(result) {
+    if (!isObject(result)) return null;
+    const xirr = returnFigure(result.xirr);
+    const timeWeightedReturn = returnFigure(result.timeWeightedReturn);
+    const absoluteReturn = returnFigure(result.absoluteReturn);
+    if (xirr === null || timeWeightedReturn === null || absoluteReturn === null) return null;
+    const integers = [
+        result.investedPaise, result.withdrawnPaise, result.netInvestedPaise,
+        result.unvaluedOpenPositionCount,
+    ];
+    if (!integers.every((value) => Number.isSafeInteger(value))) return null;
+    if (result.currentValuePaise !== null && !Number.isSafeInteger(result.currentValuePaise)) {
+        return null;
+    }
+    const warnings = [
+        ...(Array.isArray(result.warnings)
+            ? result.warnings.map((warning) => warning?.message ?? warning?.explanation ?? warning)
+            : []),
+        ...(Array.isArray(result.assumptionsAndLimitations)
+            ? result.assumptionsAndLimitations : []),
+    ].filter((warning) => typeof warning === 'string' && warning.trim() !== '');
+    return {
+        xirr,
+        timeWeightedReturn,
+        absoluteReturn,
+        valuationQuality: String(result.valuationQuality ?? 'unknown'),
+        cashFlowBasis: String(result.cashFlowBasis ?? 'disclosed'),
+        investedMinorUnits: result.investedPaise,
+        withdrawnMinorUnits: result.withdrawnPaise,
+        netInvestedMinorUnits: result.netInvestedPaise,
+        currentValueMinorUnits: result.currentValuePaise,
+        unvaluedOpenPositionCount: result.unvaluedOpenPositionCount,
+        warnings,
+    };
+}
+
+export function monthlyCapitalGains(taxReport) {
+    if (!isObject(taxReport) || !Array.isArray(taxReport.summaryByCurrency)) return null;
+    const rows = [];
+    for (const entry of taxReport.summaryByCurrency) {
+        const amounts = [
+            entry.realizedShortTermPaise, entry.realizedLongTermPaise,
+            entry.unrealizedShortTermPaise, entry.unrealizedLongTermPaise,
+        ];
+        if (typeof entry.currency !== 'string' || entry.currency.trim() === ''
+            || !amounts.every((value) => Number.isSafeInteger(value))) return null;
+        rows.push({
+            currency: entry.currency,
+            realizedShortTermMinorUnits: entry.realizedShortTermPaise,
+            realizedLongTermMinorUnits: entry.realizedLongTermPaise,
+            realizedTotalMinorUnits: entry.realizedShortTermPaise + entry.realizedLongTermPaise,
+            unrealizedShortTermMinorUnits: entry.unrealizedShortTermPaise,
+            unrealizedLongTermMinorUnits: entry.unrealizedLongTermPaise,
+        });
+    }
+    const status = taxReport.ruleSet?.status;
+    const ruleStatusNote = status === 'assumption-requires-owner-confirmation'
+        ? 'Tax rule thresholds are assumptions requiring owner confirmation — not confirmed tax law. '
+            + 'Short/long-term classification follows the configured rule set only.'
+        : `Tax rule set status: ${String(status ?? 'not recorded')}. `
+            + 'Short/long-term classification follows the configured rule set only.';
+    const warnings = (Array.isArray(taxReport.warnings) ? taxReport.warnings : [])
+        .filter((warning) => typeof warning === 'string' && warning.trim() !== '');
+    if ((taxReport.summary?.unvaluedLotCount ?? 0) > 0) {
+        warnings.push(
+            `${taxReport.summary.unvaluedLotCount} open lot(s) have no valuation and are excluded from unrealised gains.`,
+        );
+    }
+    return { rows, ruleStatusNote, warnings };
+}
+
+function exactPaise(rupees) {
+    if (typeof rupees !== 'number' || !Number.isFinite(rupees) || rupees < 0) return null;
+    const paise = Math.round(rupees * 100);
+    return Math.abs(rupees * 100 - paise) > 1e-6 ? null : paise;
+}
+
+/**
+ * Household cash flow for one period from recorded income/expense
+ * entries (amounts in rupees). Null when no entries exist at all
+ * (section disclosed missing) or any period amount is sub-paise
+ * (refused, never rounded into the report).
+ */
+export function monthlyHouseholdCashFlow(entries, period) {
+    if (!Array.isArray(entries) || entries.length === 0
+        || !/^\d{4}-(0[1-9]|1[0-2])$/.test(period ?? '')) return null;
+    const byCategory = new Map();
+    let incomeMinorUnits = 0;
+    let expensesMinorUnits = 0;
+    let transactionCount = 0;
+    for (const entry of entries) {
+        if (typeof entry?.date !== 'string' || entry.date.slice(0, 7) !== period) continue;
+        if (!['income', 'expense'].includes(entry.type)
+            || typeof entry.category !== 'string' || entry.category.trim() === '') return null;
+        const paise = exactPaise(entry.amount);
+        if (paise === null) return null;
+        const category = entry.category.trim();
+        const row = byCategory.get(category) ?? {
+            category, incomeMinorUnits: 0, expensesMinorUnits: 0,
+            netMinorUnits: 0, transactionCount: 0,
+        };
+        if (entry.type === 'income') {
+            row.incomeMinorUnits += paise;
+            incomeMinorUnits += paise;
+        } else {
+            row.expensesMinorUnits += paise;
+            expensesMinorUnits += paise;
+        }
+        row.transactionCount += 1;
+        transactionCount += 1;
+        byCategory.set(category, row);
+    }
+    const categories = [...byCategory.values()]
+        .map((row) => ({ ...row, netMinorUnits: row.incomeMinorUnits - row.expensesMinorUnits }))
+        .sort((a, b) => a.category.localeCompare(b.category));
+    const netMinorUnits = incomeMinorUnits - expensesMinorUnits;
+    return {
+        incomeMinorUnits,
+        expensesMinorUnits,
+        netMinorUnits,
+        savingsRateFraction: incomeMinorUnits === 0 ? null : netMinorUnits / incomeMinorUnits,
+        transactionCount,
+        categories,
+        scopeNote: `Recorded household income/expense entries dated in ${period}; `
+            + 'investment funding events are reported separately under contributions and withdrawals.',
+    };
+}
+
+/** Liability drill-down rows per member; reconciles to family totals. */
+export function monthlyLiabilitiesDetail(analysis) {
+    if (!isObject(analysis) || !Array.isArray(analysis.members)) return null;
+    const rows = [];
+    for (const member of analysis.members) {
+        if (!Number.isSafeInteger(member.liabilitiesVerifiedMinorUnits)
+            || !Number.isSafeInteger(member.liabilitiesEstimatedMinorUnits)) return null;
+        if (member.liabilitiesVerifiedMinorUnits > 0) {
+            rows.push({
+                label: `${member.memberName} — verified liabilities`,
+                amountMinorUnits: member.liabilitiesVerifiedMinorUnits,
+                basis: 'verified',
+            });
+        }
+        if (member.liabilitiesEstimatedMinorUnits > 0) {
+            rows.push({
+                label: `${member.memberName} — estimated liabilities (labelled)`,
+                amountMinorUnits: member.liabilitiesEstimatedMinorUnits,
+                basis: 'estimated',
+            });
+        }
+    }
+    return { rows };
+}
+
+export function monthlyRiskDetail(summary) {
+    if (!isObject(summary) || (summary.holdingCount ?? 0) === 0) return null;
+    const warnings = (Array.isArray(summary.warnings) ? summary.warnings : [])
+        .map((warning) => (typeof warning === 'string' ? warning : warning?.explanation))
+        .filter((warning) => typeof warning === 'string' && warning.trim() !== '');
+    if ((summary.unavailableCount ?? 0) > 0) {
+        warnings.push(
+            `${summary.unavailableCount} holding(s) unvalued and excluded from risk shares: `
+            + `${(summary.unavailableLabels ?? []).join(', ')}.`,
+        );
+    }
+    if ((summary.valueWithoutSectorMinorUnits ?? 0) > 0) {
+        warnings.push('Some valued holdings have no recorded sector; sector shares cover classified holdings only.');
+    }
+    if ((summary.valueWithoutCapBandMinorUnits ?? 0) > 0) {
+        warnings.push('Some valued holdings have no recorded cap band; cap-band warnings need that classification.');
+    }
+    const share = (value) => (typeof value === 'number' && Number.isFinite(value)
+        && value >= 0 && value <= 1 ? value : null);
+    const staleShare = share(summary.staleShare);
+    const estimatedShare = share(summary.estimatedShare);
+    if (staleShare === null || estimatedShare === null) return null;
+    const maximumDrawdown = summary.maximumDrawdown ?? null;
+    const annualizedVolatility = summary.annualizedVolatility ?? null;
+    return {
+        warnings,
+        staleShare,
+        estimatedShare,
+        maximumDrawdown,
+        annualizedVolatility,
+        historyUnavailableReason: maximumDrawdown === null || annualizedVolatility === null
+            ? (typeof summary.historyUnavailableReason === 'string'
+                && summary.historyUnavailableReason.trim() !== ''
+                ? summary.historyUnavailableReason
+                : 'Historical return series was not supplied for drawdown/volatility.')
+            : null,
+    };
+}
+
+/**
+ * Data-quality exceptions for the report: unapplied corporate
+ * actions, engine warnings and stale snapshot, each with a
+ * drill-down anchor. Empty stays empty — nothing is invented.
+ */
+export function monthlyDataQualityExceptions({
+    unappliedCorporateActions = [],
+    performanceWarnings = [],
+    taxWarnings = [],
+    snapshotAsOf = null,
+    generatedAt = null,
+    householdCashFlowAvailable = true,
+    fireAvailable = true,
+} = {}) {
+    const exceptions = [];
+    for (const entry of unappliedCorporateActions) {
+        exceptions.push({
+            severity: 'high',
+            label: `Unapplied ${entry?.type ?? entry?.kind ?? 'corporate action'}`,
+            detail: `Event "${entry?.eventId ?? 'unknown'}" is recorded but its economics are not `
+                + 'evidence-supported, so it stays unapplied and figures exclude it.',
+            href: '#investment-corporate-actions',
+        });
+    }
+    for (const warning of performanceWarnings) {
+        const detail = typeof warning === 'string' ? warning : warning?.message ?? warning?.explanation;
+        if (typeof detail === 'string' && detail.trim() !== '') {
+            exceptions.push({
+                severity: 'medium', label: 'Performance caveat', detail,
+                href: '#consolidated-performance',
+            });
+        }
+    }
+    for (const warning of taxWarnings) {
+        if (typeof warning === 'string' && warning.trim() !== '') {
+            exceptions.push({
+                severity: 'medium', label: 'Tax-lot caveat', detail: warning, href: '#tax-lots',
+            });
+        }
+    }
+    const asOfMs = snapshotAsOf ? Date.parse(snapshotAsOf) : Number.NaN;
+    const generatedMs = generatedAt ? Date.parse(generatedAt) : Number.NaN;
+    if (Number.isFinite(asOfMs) && Number.isFinite(generatedMs)
+        && generatedMs - asOfMs > 45 * 24 * 60 * 60 * 1000) {
+        exceptions.push({
+            severity: 'medium',
+            label: 'Stale valuation snapshot',
+            detail: `Valuation date ${String(snapshotAsOf).slice(0, 10)} is more than 45 days before `
+                + 'generation; rebuild the snapshot for current figures.',
+            href: '#investment-portfolio-snapshot',
+        });
+    }
+    if (!householdCashFlowAvailable) {
+        exceptions.push({
+            severity: 'low',
+            label: 'Household cash flow not included',
+            detail: 'No recorded household income/expense entries support the period, or an amount '
+                + 'was sub-paise and refused rather than rounded.',
+            href: '#cash-flow',
+        });
+    }
+    if (!fireAvailable) {
+        exceptions.push({
+            severity: 'low',
+            label: 'FIRE progress not included',
+            detail: 'No FIRE simulation has been run this session with owner-chosen assumptions.',
+            href: '#fire-simulator',
+        });
+    }
+    return exceptions;
 }

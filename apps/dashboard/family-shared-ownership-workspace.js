@@ -24,14 +24,15 @@ const $ = (selector) => document.querySelector(selector);
 function registry() {
     try {
         const raw = localStorage.getItem(FAMILY_REGISTRY_STORAGE_KEY);
-        if (raw === null) return { familyMembers: [], familyManualHoldings: [] };
+        if (raw === null) return { familyMembers: [], familyManualHoldings: [], familyLiabilities: [] };
         const parsed = JSON.parse(raw);
         return {
             familyMembers: Array.isArray(parsed.familyMembers) ? parsed.familyMembers : [],
             familyManualHoldings: Array.isArray(parsed.familyManualHoldings) ? parsed.familyManualHoldings : [],
+            familyLiabilities: Array.isArray(parsed.familyLiabilities) ? parsed.familyLiabilities : [],
         };
     } catch {
-        return { familyMembers: [], familyManualHoldings: [] };
+        return { familyMembers: [], familyManualHoldings: [], familyLiabilities: [] };
     }
 }
 
@@ -71,7 +72,7 @@ function render() {
         errorBox.hidden = false;
         return;
     }
-    const { familyMembers, familyManualHoldings } = registry();
+    const { familyMembers, familyManualHoldings, familyLiabilities } = registry();
     const memberName = new Map(familyMembers.map((m) => [m.id, m.name ?? m.id]));
 
     const list = el('ul');
@@ -121,6 +122,7 @@ function render() {
         const result = consolidateFamilyNetWorth({
             memberIds: familyMembers.map((m) => m.id),
             manualHoldings: familyManualHoldings,
+            liabilities: familyLiabilities,
             records,
         });
         const summary = el('div');
@@ -134,6 +136,28 @@ function render() {
         summary.append(el('p', `Ownership split (assets, verified / including estimates): legal title (actual) ${formatInrPaise(split.actual.assetsVerifiedMinorUnits)} / ${formatInrPaise(split.actual.assetsVerifiedMinorUnits + split.actual.assetsEstimatedMinorUnits)}; beneficial ${formatInrPaise(split.beneficial.assetsVerifiedMinorUnits)} / ${formatInrPaise(split.beneficial.assetsVerifiedMinorUnits + split.beneficial.assetsEstimatedMinorUnits)}; basis not recorded ${formatInrPaise(split.unspecified.assetsVerifiedMinorUnits)} / ${formatInrPaise(split.unspecified.assetsVerifiedMinorUnits + split.unspecified.assetsEstimatedMinorUnits)}. Shared liabilities ${formatInrPaise(family.liabilitiesOwnershipBasisNotRecorded.verifiedMinorUnits)} verified carry no ownership basis and are not split.`));
         if (family.illiquidUncertainty) {
             summary.append(el('p', `Illiquid uncertainty (family share): ${formatInrPaise(family.illiquidUncertainty.lowMinorUnits)}–${formatInrPaise(family.illiquidUncertainty.highMinorUnits)} around recorded ${formatInrPaise(family.illiquidUncertainty.recordedMinorUnits)}.`));
+        }
+        const rec = result.reconciliation;
+        if (rec) {
+            const identityLine = (label, identity) => `${label}: assets ${formatInrPaise(identity.assetsMinorUnits)} − liabilities ${formatInrPaise(identity.liabilitiesMinorUnits)} = net worth ${formatInrPaise(identity.netWorthMinorUnits)} (identity ${identity.identityHolds ? 'holds' : 'DOES NOT HOLD'})`;
+            summary.append(el('p', `Reconciliation — ${identityLine('verified', rec.verified)}; ${identityLine('including estimates', rec.includingEstimates)}. Member net worths sum to ${formatInrPaise(rec.memberSumVerifiedMinorUnits)} verified (${rec.memberSumEqualsFamily ? 'equals family total' : 'DOES NOT EQUAL family total'}).`));
+            const c = rec.components;
+            summary.append(el('p', `Components: manual assets ${formatInrPaise(c.manualAssetsVerifiedMinorUnits)} verified (of which manual cash ${formatInrPaise(c.cashVerifiedMinorUnits)}), shared assets ${formatInrPaise(c.sharedAssetsVerifiedMinorUnits)} verified, shared liabilities ${formatInrPaise(c.sharedLiabilitiesVerifiedMinorUnits)} verified, registry liabilities ${formatInrPaise(c.registryLiabilitiesVerifiedMinorUnits)} verified.`));
+            for (const exception of rec.exceptions) {
+                summary.append(el('p', `Exception: ${exception}`));
+            }
+            const details = document.createElement('details');
+            const summaryEl = el('summary', `Drill-down records (${result.drillDown.length})`);
+            details.append(summaryEl);
+            const drillList = el('ul');
+            for (const line of result.drillDown) {
+                const allocations = line.memberAllocations
+                    .map((a) => `${memberName.get(a.memberId) ?? a.memberId} ${formatInrPaise(a.amountMinorUnits)}`)
+                    .join(', ');
+                drillList.append(el('li', `${line.kind}: ${line.description} — total ${formatInrPaise(line.totalMinorUnits)}, family share ${formatInrPaise(line.familyShareMinorUnits)}${line.residualMinorUnits ? `, external co-owner ${formatInrPaise(line.residualMinorUnits)}` : ''}${line.illiquid ? ' (illiquid)' : ''}${allocations ? `; ${allocations}` : ''}${line.countedInFamilyNetWorth ? '' : `; not counted: ${line.exclusionReason ?? ''}`}`));
+            }
+            details.append(drillList);
+            summary.append(details);
         }
         for (const excluded of family.excludedSharedAssets) {
             summary.append(el('p', `Excluded to avoid double counting: ${excluded.description} — ${excluded.reason}`));

@@ -117,16 +117,18 @@ function validateFieldValue(kind, key, value) {
     const label = `AI provider "${kind}" field "${key}"`;
     switch (key) {
         case 'model':
-            if (typeof value !== 'string' || value.trim().length === 0)
-                fail(`${label} must be a non-empty string.`);
+            if (typeof value !== 'string' || value.trim().length === 0 || value.length > 128
+                || /[^A-Za-z0-9._:/-]/.test(value.trim()))
+                fail(`${label} must be a bounded model identifier, never a credential.`);
             if (kind === 'muse' && value.toLowerCase().includes('contributor'))
                 fail('Muse contributor models are refused: standard content only.');
             return;
         case 'modelId':
         case 'region':
         case 'apiVersion':
-            if (typeof value !== 'string' || value.trim().length === 0)
-                fail(`${label} must be a non-empty string.`);
+            if (typeof value !== 'string' || value.trim().length === 0 || value.length > 128
+                || /[^A-Za-z0-9._:/-]/.test(value.trim()))
+                fail(`${label} must be a bounded identifier, never a credential.`);
             return;
         case 'ownerApprovedActivation':
             if (typeof value !== 'boolean') fail(`${label} must be a boolean.`);

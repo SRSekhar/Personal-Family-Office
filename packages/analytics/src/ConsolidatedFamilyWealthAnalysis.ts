@@ -93,10 +93,58 @@ export interface ConsolidatedFamilyResult {
     } | null;
 }
 
+export interface ConsolidatedDrillDownLine {
+    readonly kind: 'shared-asset' | 'shared-liability' | 'inter-family';
+    readonly id: string;
+    readonly description: string;
+    readonly assetClass: string | null;
+    readonly totalMinorUnits: number;
+    /** Members' allocated share counted in consolidated family totals. */
+    readonly familyShareMinorUnits: number;
+    /** Named external co-owner share, disclosed, never counted. */
+    readonly residualMinorUnits: number;
+    readonly residualOwnerLabel: string | null;
+    readonly valuationBasis: ValuationBasis | null;
+    readonly ownershipBasis: 'actual' | 'beneficial' | null;
+    readonly illiquid: boolean;
+    readonly uncertainty: { readonly lowMinorUnits: number; readonly highMinorUnits: number } | null;
+    readonly memberAllocations: ReadonlyArray<{
+        readonly memberId: string;
+        readonly amountMinorUnits: number;
+    }>;
+    readonly countedInFamilyNetWorth: boolean;
+    readonly exclusionReason: string | null;
+}
+
+export interface ConsolidatedReconciliationIdentity {
+    readonly assetsMinorUnits: number;
+    readonly liabilitiesMinorUnits: number;
+    readonly netWorthMinorUnits: number;
+    readonly differenceMinorUnits: number;
+    readonly identityHolds: boolean;
+}
+
+/**
+ * Reconciliation proof: assets − liabilities = net worth for the
+ * verified view and the including-estimates view, member net worths
+ * summing to the family figure, and every exception that qualifies
+ * the identity (residual, inter-family, estimates, illiquid band).
+ */
+export interface ConsolidatedReconciliation {
+    readonly verified: ConsolidatedReconciliationIdentity;
+    readonly includingEstimates: ConsolidatedReconciliationIdentity;
+    readonly memberSumVerifiedMinorUnits: number;
+    readonly memberSumIncludingEstimatesMinorUnits: number;
+    readonly memberSumEqualsFamily: boolean;
+    readonly exceptions: readonly string[];
+}
+
 export interface ConsolidatedFamilyWealthAnalysis {
     readonly version: typeof CONSOLIDATED_FAMILY_WEALTH_VERSION;
     readonly members: readonly ConsolidatedMemberResult[];
     readonly family: ConsolidatedFamilyResult;
+    readonly drillDown: readonly ConsolidatedDrillDownLine[];
+    readonly reconciliation: ConsolidatedReconciliation;
     readonly limitations: readonly string[];
 }
 
@@ -200,6 +248,7 @@ export function analyzeConsolidatedFamilyWealth(
     let illiquidRecorded = 0;
     let illiquidHigh = 0;
     let hasIlliquid = false;
+    const drillDown: ConsolidatedDrillDownLine[] = [];
 
     for (const asset of records.sharedAssets) {
         const residualBasisPoints =
@@ -210,10 +259,14 @@ export function analyzeConsolidatedFamilyWealth(
             asset.shares,
             residualBasisPoints,
         );
+        const assetAllocations: Array<{ memberId: string; amountMinorUnits: number }> = [];
+        let assetResidual = 0;
         for (const [ownerId, amount] of allocation) {
             if (ownerId === RESIDUAL_OWNER_ID) {
                 residualAssets += amount;
+                assetResidual = amount;
             } else {
+                assetAllocations.push({ memberId: ownerId, amountMinorUnits: amount });
                 const acc = requireMember(ownerId, `Shared asset '${asset.id}'`);
                 addByBasis(acc, 'asset', asset.valuationBasis, amount);
                 if (asset.ownershipBasis === 'actual') {
@@ -233,6 +286,23 @@ export function analyzeConsolidatedFamilyWealth(
             illiquidRecorded += familyShare(asset.valueMinorUnits);
             illiquidHigh += familyShare(asset.uncertainty.highMinorUnits);
         }
+        drillDown.push({
+            kind: 'shared-asset',
+            id: asset.id,
+            description: asset.description,
+            assetClass: asset.assetClass,
+            totalMinorUnits: asset.valueMinorUnits,
+            familyShareMinorUnits: assetAllocations.reduce((sum, a) => sum + a.amountMinorUnits, 0),
+            residualMinorUnits: assetResidual,
+            residualOwnerLabel: asset.residualOwnerLabel ?? null,
+            valuationBasis: asset.valuationBasis,
+            ownershipBasis: asset.ownershipBasis,
+            illiquid: asset.illiquid,
+            uncertainty: asset.uncertainty ?? null,
+            memberAllocations: assetAllocations,
+            countedInFamilyNetWorth: true,
+            exclusionReason: null,
+        });
     }
 
     for (const liability of records.sharedLiabilities) {
@@ -244,10 +314,14 @@ export function analyzeConsolidatedFamilyWealth(
             liability.shares,
             residualBasisPoints,
         );
+        const liabilityAllocations: Array<{ memberId: string; amountMinorUnits: number }> = [];
+        let liabilityResidual = 0;
         for (const [ownerId, amount] of allocation) {
             if (ownerId === RESIDUAL_OWNER_ID) {
                 residualLiabilities += amount;
+                liabilityResidual = amount;
             } else {
+                liabilityAllocations.push({ memberId: ownerId, amountMinorUnits: amount });
                 addByBasis(
                     requireMember(ownerId, `Shared liability '${liability.id}'`),
                     'liability',
@@ -256,6 +330,23 @@ export function analyzeConsolidatedFamilyWealth(
                 );
             }
         }
+        drillDown.push({
+            kind: 'shared-liability',
+            id: liability.id,
+            description: liability.description,
+            assetClass: null,
+            totalMinorUnits: liability.amountMinorUnits,
+            familyShareMinorUnits: liabilityAllocations.reduce((sum, a) => sum + a.amountMinorUnits, 0),
+            residualMinorUnits: liabilityResidual,
+            residualOwnerLabel: liability.residualOwnerLabel ?? null,
+            valuationBasis: liability.valuationBasis,
+            ownershipBasis: null,
+            illiquid: false,
+            uncertainty: null,
+            memberAllocations: liabilityAllocations,
+            countedInFamilyNetWorth: true,
+            exclusionReason: null,
+        });
     }
 
     let interFamilyExcluded = 0;
@@ -265,6 +356,27 @@ export function analyzeConsolidatedFamilyWealth(
         requireMember(balance.borrowerMemberId, `Inter-family balance '${balance.id}'`).payable +=
             balance.amountMinorUnits;
         interFamilyExcluded += balance.amountMinorUnits;
+        drillDown.push({
+            kind: 'inter-family',
+            id: balance.id,
+            description: balance.description,
+            assetClass: null,
+            totalMinorUnits: balance.amountMinorUnits,
+            familyShareMinorUnits: 0,
+            residualMinorUnits: 0,
+            residualOwnerLabel: null,
+            valuationBasis: null,
+            ownershipBasis: null,
+            illiquid: false,
+            uncertainty: null,
+            memberAllocations: [
+                { memberId: balance.lenderMemberId, amountMinorUnits: balance.amountMinorUnits },
+                { memberId: balance.borrowerMemberId, amountMinorUnits: -balance.amountMinorUnits },
+            ],
+            countedInFamilyNetWorth: false,
+            exclusionReason:
+                'Inter-family balance: counted for each member, excluded from consolidated family net worth where it nets to zero.',
+        });
     }
 
     const memberResults: ConsolidatedMemberResult[] = [...members.entries()].map(([memberId, acc]) => {
@@ -305,9 +417,52 @@ export function analyzeConsolidatedFamilyWealth(
     // consolidated figure excludes them by construction.
     const netWorthVerified = familyAssetsVerified - familyLiabilitiesVerified;
 
+    const identity = (
+        assets: number,
+        liabilities: number,
+        netWorth: number,
+    ): ConsolidatedReconciliationIdentity => ({
+        assetsMinorUnits: assets,
+        liabilitiesMinorUnits: liabilities,
+        netWorthMinorUnits: netWorth,
+        differenceMinorUnits: assets - liabilities - netWorth,
+        identityHolds: assets - liabilities === netWorth,
+    });
+    const memberSumVerified = sum((m) => m.netWorthVerifiedMinorUnits);
+    const memberSumIncluding = sum((m) => m.netWorthIncludingEstimatesMinorUnits);
+    const reconciliation: ConsolidatedReconciliation = {
+        verified: identity(familyAssetsVerified, familyLiabilitiesVerified, netWorthVerified),
+        includingEstimates: identity(
+            familyAssetsVerified + familyAssetsEstimated,
+            familyLiabilitiesVerified + familyLiabilitiesEstimated,
+            netWorthVerified + familyAssetsEstimated - familyLiabilitiesEstimated,
+        ),
+        memberSumVerifiedMinorUnits: memberSumVerified,
+        memberSumIncludingEstimatesMinorUnits: memberSumIncluding,
+        memberSumEqualsFamily:
+            memberSumVerified === netWorthVerified
+            && memberSumIncluding
+                === netWorthVerified + familyAssetsEstimated - familyLiabilitiesEstimated,
+        exceptions: [
+            ...(interFamilyExcluded > 0
+                ? ['Inter-family balances count per member and are excluded from consolidated family net worth, where they net to zero.']
+                : []),
+            ...(residualAssets > 0 || residualLiabilities > 0
+                ? ['Named residual (external co-owner) shares are disclosed and never counted as family wealth.']
+                : []),
+            'Verified net worth excludes manual estimates; including-estimates adds them and is labelled as such.',
+            ...(hasIlliquid
+                ? ['Illiquid shared assets carry a disclosed uncertainty band; the recorded value is not adjusted by the band.']
+                : []),
+            'Scope: shared assets/liabilities and inter-family balances only; ledger holdings, cash and manual assets are reconciled in analyzeFamilyWealth, not added here, to avoid double counting.',
+        ],
+    };
+
     return {
         version: CONSOLIDATED_FAMILY_WEALTH_VERSION,
         members: memberResults,
+        drillDown,
+        reconciliation,
         family: {
             sharedAssetsVerifiedMinorUnits: familyAssetsVerified,
             sharedAssetsEstimatedMinorUnits: familyAssetsEstimated,

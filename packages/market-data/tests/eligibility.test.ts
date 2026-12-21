@@ -150,3 +150,16 @@ describe('dataset eligibility', () => {
         expect(() => requireEligibleForUse(null, 'analysis')).toThrow(/'unknown'/);
     });
 });
+
+describe('malformed explicit eligibility (QA calc audit)', () => {
+    it('fails closed instead of falling through to the legacy reviewed grant', () => {
+        const source = {
+            licenseStatus: 'reviewed',
+            eligibility: 'licensed-for-everything',
+            permittedUses: ['backtesting'],
+        };
+        expect(resolveDatasetEligibility(source)).toBe('unknown');
+        expect(() => requireEligibleForUse(source, 'backtesting')).toThrow(/not eligible/);
+        expect(resolveDatasetEligibility('restricted' as never)).toBe('unknown');
+    });
+});

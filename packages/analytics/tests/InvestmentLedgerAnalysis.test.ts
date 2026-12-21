@@ -1682,3 +1682,54 @@ describe('analyzeInvestmentLedger at scale', () => {
         expect(elapsedMs).toBeLessThan(15_000);
     }, 30_000);
 });
+
+describe('position identity + plain-object defence (QA calc audit)', () => {
+    const ref = (id: string): { id: { toString: () => string }; currency: Currency } => ({ id: { toString: (): string => id }, currency: Currency.INR });
+    const plainTxn = (id: string, accountId: string, instrumentId: string, quantity: number): Record<string, unknown> => ({
+        id: { toString: () => id },
+        accountId,
+        instrumentId,
+        type: InvestmentTransactionType.Purchase,
+        currency: Currency.INR,
+        cashAmount: new Money(-quantity * 100, Currency.INR),
+        date: new Date('2025-01-01T00:00:00.000Z'),
+        recordedAt: new Date('2025-01-01T00:00:00.000Z'),
+        quantity,
+        unitPrice: new Money(100, Currency.INR),
+    });
+
+    it('does not merge positions whose ids collide under a separator join', () => {
+        const result = analyzeInvestmentLedger({
+            accounts: [ref('a::b'), ref('a')],
+            instruments: [
+                { ...ref('c'), name: 'C' },
+                { ...ref('b::c'), name: 'BC' },
+            ],
+            transactions: [
+                plainTxn('t1', 'a::b', 'c', 10),
+                plainTxn('t2', 'a', 'b::c', 7),
+            ],
+            valuations: [],
+            asOfDate: new Date('2025-02-01T00:00:00.000Z'),
+        });
+        expect(result).toHaveLength(2);
+        expect(result.map((p) => [p.accountId, p.instrumentId, p.quantity]).sort())
+            .toEqual([['a', 'b::c', 7], ['a::b', 'c', 10]]);
+    });
+
+    it('refuses a negative-quantity sale from a plain-object caller instead of inventing gain', () => {
+        const ids = setup();
+        const sale = {
+            ...(plainTxn('t9', ids.accountId, ids.instrumentId, -5) as object),
+            type: InvestmentTransactionType.Sale,
+            cashAmount: new Money(-500, Currency.INR),
+        } as never;
+        expect(() => analyzeInvestmentLedger({
+            accounts: [ids.account],
+            instruments: [ids.instrument],
+            transactions: [sale],
+            valuations: [],
+            asOfDate: new Date('2025-02-01T00:00:00.000Z'),
+        })).toThrow(/quantity must be a positive finite number/);
+    });
+});

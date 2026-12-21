@@ -178,7 +178,15 @@ export function eligibilityFromPermittedUses(
 export function resolveDatasetEligibility(
     source: DatasetEligibilitySource | undefined | null,
 ): DatasetEligibility {
-    if (source === undefined || source === null) {
+    if (source === undefined || source === null || typeof source !== 'object') {
+        return 'unknown';
+    }
+    // A malformed explicit eligibility is contradictory evidence, not
+    // an absent field: it must not fall through to the legacy
+    // `reviewed` grant and become eligible on the strength of the
+    // other field (the backtesting wrapper already refused this;
+    // the canonical resolver must agree at every entry point).
+    if (source.eligibility !== undefined && !isDatasetEligibility(source.eligibility)) {
         return 'unknown';
     }
     let effective: DatasetEligibility;

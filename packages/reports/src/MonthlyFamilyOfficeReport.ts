@@ -55,6 +55,129 @@ export interface MonthlyReportOwnerDecision {
     readonly detail: string;
 }
 
+/** A return figure, or explicitly unavailable with its reason. */
+export interface MonthlyReportReturnFigure {
+    /** Decimal fraction (0.1 = 10%), or null when unavailable. */
+    readonly value: number | null;
+    readonly unavailableReason: string | null;
+}
+
+/**
+ * Portfolio performance detail carried whole from the canonical
+ * consolidated-performance engine: XIRR, time-weighted and absolute
+ * returns, each unavailable-with-reason rather than invented.
+ */
+export interface MonthlyReportPerformanceDetail {
+    readonly xirr: MonthlyReportReturnFigure;
+    readonly timeWeightedReturn: MonthlyReportReturnFigure;
+    readonly absoluteReturn: MonthlyReportReturnFigure;
+    readonly valuationQuality: string;
+    readonly cashFlowBasis: string;
+    readonly investedMinorUnits: number;
+    readonly withdrawnMinorUnits: number;
+    /** Must equal invested − withdrawn; checked fail-closed. */
+    readonly netInvestedMinorUnits: number;
+    /** Null when any open position is unvalued. */
+    readonly currentValueMinorUnits: number | null;
+    readonly unvaluedOpenPositionCount: number;
+    readonly warnings: readonly string[];
+}
+
+export interface MonthlyReportCapitalGainsRow {
+    readonly currency: string;
+    readonly realizedShortTermMinorUnits: number;
+    readonly realizedLongTermMinorUnits: number;
+    /** Must equal short + long; checked fail-closed. */
+    readonly realizedTotalMinorUnits: number;
+    readonly unrealizedShortTermMinorUnits: number;
+    readonly unrealizedLongTermMinorUnits: number;
+}
+
+/**
+ * Capital gains per currency from the FIFO tax-lot engine. Rows are
+ * never added across currencies and no FX rate is assumed; the rule
+ * status note travels with the figures (assumptions stay labelled).
+ */
+export interface MonthlyReportCapitalGains {
+    readonly rows: readonly MonthlyReportCapitalGainsRow[];
+    readonly ruleStatusNote: string;
+    readonly warnings: readonly string[];
+}
+
+export interface MonthlyReportCashFlowCategory {
+    readonly category: string;
+    readonly incomeMinorUnits: number;
+    readonly expensesMinorUnits: number;
+    /** Must equal income − expenses; checked fail-closed. */
+    readonly netMinorUnits: number;
+    readonly transactionCount: number;
+}
+
+/**
+ * Household cash flow for the period (recorded income/expense
+ * entries). Category rows must sum to the totals, so a partial
+ * category list cannot silently understate the section.
+ */
+export interface MonthlyReportHouseholdCashFlow {
+    readonly incomeMinorUnits: number;
+    readonly expensesMinorUnits: number;
+    /** Must equal income − expenses; checked fail-closed. */
+    readonly netMinorUnits: number;
+    /** Net / income as a fraction; null when income is zero. */
+    readonly savingsRateFraction: number | null;
+    readonly transactionCount: number;
+    readonly categories: readonly MonthlyReportCashFlowCategory[];
+    readonly scopeNote: string;
+}
+
+export interface MonthlyReportLiabilityRow {
+    readonly label: string;
+    readonly amountMinorUnits: number;
+    readonly basis: 'verified' | 'estimated';
+}
+
+/**
+ * Liability drill-down rows. Verified rows must sum to the analysis
+ * verified-liabilities total and estimated rows to the estimated
+ * total, so the drill-down always reconciles to the headline.
+ */
+export interface MonthlyReportLiabilitiesDetail {
+    readonly rows: readonly MonthlyReportLiabilityRow[];
+}
+
+/** Risk detail beyond concentration thresholds, carried whole. */
+export interface MonthlyReportRiskDetail {
+    readonly warnings: readonly string[];
+    /** Fractions of valued holdings, 0..1. */
+    readonly staleShare: number;
+    readonly estimatedShare: number;
+    readonly maximumDrawdown: number | null;
+    readonly annualizedVolatility: number | null;
+    readonly historyUnavailableReason: string | null;
+}
+
+export interface MonthlyReportDataQualityException {
+    readonly severity: 'high' | 'medium' | 'low';
+    readonly label: string;
+    readonly detail: string;
+    /** In-app drill-down anchor, e.g. '#investment-corporate-actions'. */
+    readonly href?: string;
+}
+
+/** Section drill-down anchors into the dashboard workspaces. */
+export const MONTHLY_REPORT_DEFAULT_DRILL_DOWNS: Readonly<Record<string, string>> = {
+    'net-worth': '#family-wealth',
+    performance: '#consolidated-performance',
+    'capital-gains': '#tax-lots',
+    allocation: '#family-wealth',
+    movements: '#investment-cash-ledger',
+    'household-cash-flow': '#cash-flow',
+    liabilities: '#family-setup',
+    fire: '#fire-simulator',
+    risk: '#portfolio-risk',
+    'data-quality': '#monthly-report',
+};
+
 /** Concentration alert thresholds as fractions (0.25 = 25%). Report policy, caller-configurable. */
 export interface MonthlyReportRiskPolicy {
     readonly maxInstrumentShare: number;
@@ -77,6 +200,13 @@ export interface MonthlyFamilyOfficeReportInput {
     readonly fireProgress?: MonthlyReportFireProgress | null;
     readonly ownerDecisions?: readonly MonthlyReportOwnerDecision[];
     readonly riskPolicy?: MonthlyReportRiskPolicy;
+    readonly performanceDetail?: MonthlyReportPerformanceDetail | null;
+    readonly capitalGains?: MonthlyReportCapitalGains | null;
+    readonly householdCashFlow?: MonthlyReportHouseholdCashFlow | null;
+    readonly liabilitiesDetail?: MonthlyReportLiabilitiesDetail | null;
+    readonly riskDetail?: MonthlyReportRiskDetail | null;
+    readonly dataQualityExceptions?: readonly MonthlyReportDataQualityException[];
+    readonly drillDowns?: Readonly<Record<string, string>>;
 }
 
 export interface MonthlyReportRiskAlert {
@@ -98,6 +228,13 @@ export interface MonthlyFamilyOfficeReportData {
     readonly ownerDecisions: readonly MonthlyReportOwnerDecision[];
     readonly riskPolicy: MonthlyReportRiskPolicy;
     readonly riskAlerts: readonly MonthlyReportRiskAlert[];
+    readonly performanceDetail: MonthlyReportPerformanceDetail | null;
+    readonly capitalGains: MonthlyReportCapitalGains | null;
+    readonly householdCashFlow: MonthlyReportHouseholdCashFlow | null;
+    readonly liabilitiesDetail: MonthlyReportLiabilitiesDetail | null;
+    readonly riskDetail: MonthlyReportRiskDetail | null;
+    readonly dataQualityExceptions: readonly MonthlyReportDataQualityException[];
+    readonly drillDowns: Readonly<Record<string, string>>;
     /** Sections/figures not supplied or unavailable, disclosed by name. */
     readonly missingData: readonly string[];
     readonly executiveSummary: readonly string[];
@@ -135,9 +272,11 @@ export function createMonthlyFamilyOfficeReport(
     }
     const ownerDecisions = [...(input.ownerDecisions ?? [])];
     validateOwnerDecisions(ownerDecisions);
+    const sections = normalizeSections(input);
+    validateSections(sections, input.analysis);
 
     const analysis = input.analysis;
-    const missingData = buildMissingData(analysis, cashMovements, fireProgress);
+    const missingData = buildMissingData(analysis, cashMovements, fireProgress, sections);
 
     const report: MonthlyFamilyOfficeReportData = {
         schemaVersion: 1,
@@ -151,12 +290,14 @@ export function createMonthlyFamilyOfficeReport(
         ownerDecisions,
         riskPolicy,
         riskAlerts: deriveRiskAlerts(analysis, riskPolicy),
+        ...sections,
         missingData,
         executiveSummary: buildExecutiveSummary(
             input.period,
             analysis,
             cashMovements,
             fireProgress,
+            sections,
         ),
     };
     validateMonthlyFamilyOfficeReport(report);
@@ -218,6 +359,13 @@ export function validateMonthlyFamilyOfficeReport(value: unknown): void {
         validateFireProgress(report.fireProgress);
     }
     validateOwnerDecisions(report.ownerDecisions);
+    // Additive sections: a legacy report carrying none of them stays
+    // valid; once any is present, all are normalized and checked.
+    const legacy = isLegacySections(report);
+    const sections = legacy ? null : normalizeSections(report);
+    if (sections !== null) {
+        validateSections(sections, report.analysis);
+    }
     const expectedAlerts = deriveRiskAlerts(report.analysis, report.riskPolicy);
     if (JSON.stringify(expectedAlerts) !== JSON.stringify(report.riskAlerts)) {
         throw new RangeError('Risk alerts do not match the concentration data and policy.');
@@ -232,6 +380,7 @@ export function validateMonthlyFamilyOfficeReport(value: unknown): void {
         report.analysis,
         report.cashMovements,
         report.fireProgress,
+        sections,
     );
     if (JSON.stringify(expectedMissingData) !== JSON.stringify(report.missingData)) {
         throw new RangeError(
@@ -243,6 +392,7 @@ export function validateMonthlyFamilyOfficeReport(value: unknown): void {
         report.analysis,
         report.cashMovements,
         report.fireProgress,
+        sections,
     );
     if (JSON.stringify(expectedSummary) !== JSON.stringify(report.executiveSummary)) {
         throw new RangeError(
@@ -251,10 +401,49 @@ export function validateMonthlyFamilyOfficeReport(value: unknown): void {
     }
 }
 
+type MonthlyReportSections = Pick<
+    MonthlyFamilyOfficeReportData,
+    | 'performanceDetail'
+    | 'capitalGains'
+    | 'householdCashFlow'
+    | 'liabilitiesDetail'
+    | 'riskDetail'
+    | 'dataQualityExceptions'
+    | 'drillDowns'
+>;
+
+function isLegacySections(report: MonthlyFamilyOfficeReportData): boolean {
+    const partial = report as Partial<MonthlyReportSections>;
+    return (
+        partial.performanceDetail === undefined &&
+        partial.capitalGains === undefined &&
+        partial.householdCashFlow === undefined &&
+        partial.liabilitiesDetail === undefined &&
+        partial.riskDetail === undefined &&
+        partial.dataQualityExceptions === undefined &&
+        partial.drillDowns === undefined
+    );
+}
+
+function normalizeSections(
+    source: Partial<MonthlyReportSections>,
+): MonthlyReportSections {
+    return {
+        performanceDetail: source.performanceDetail ?? null,
+        capitalGains: source.capitalGains ?? null,
+        householdCashFlow: source.householdCashFlow ?? null,
+        liabilitiesDetail: source.liabilitiesDetail ?? null,
+        riskDetail: source.riskDetail ?? null,
+        dataQualityExceptions: [...(source.dataQualityExceptions ?? [])],
+        drillDowns: { ...MONTHLY_REPORT_DEFAULT_DRILL_DOWNS, ...(source.drillDowns ?? {}) },
+    };
+}
+
 function buildMissingData(
     analysis: FamilyWealthAnalysis,
     cashMovements: MonthlyReportCashMovements | null,
     fireProgress: MonthlyReportFireProgress | null,
+    sections: MonthlyReportSections | null,
 ): string[] {
     const missingData: string[] = [];
     if (cashMovements === null) {
@@ -262,6 +451,23 @@ function buildMissingData(
     }
     if (fireProgress === null) {
         missingData.push('FIRE progress was not supplied.');
+    }
+    if (sections !== null) {
+        if (sections.performanceDetail === null) {
+            missingData.push('Portfolio performance detail (XIRR/TWR) was not supplied.');
+        }
+        if (sections.capitalGains === null) {
+            missingData.push('Capital-gains detail was not supplied.');
+        }
+        if (sections.householdCashFlow === null) {
+            missingData.push('Household cash flow for the period was not supplied.');
+        }
+        if (sections.liabilitiesDetail === null) {
+            missingData.push('Liability drill-down rows were not supplied.');
+        }
+        if (sections.riskDetail === null) {
+            missingData.push('Risk detail was not supplied.');
+        }
     }
     if (analysis.changeSincePrior === null) {
         missingData.push(
@@ -327,6 +533,7 @@ function buildExecutiveSummary(
     analysis: FamilyWealthAnalysis,
     cashMovements: MonthlyReportCashMovements | null,
     fireProgress: MonthlyReportFireProgress | null,
+    sections: MonthlyReportSections | null,
 ): string[] {
     const currency = analysis.currency;
     const lines: string[] = [
@@ -352,7 +559,30 @@ function buildExecutiveSummary(
             `FIRE corpus progress ${formatPercentage(fireProgress.progressFraction)} of target under the stated assumptions (scenario, not a guarantee).`,
         );
     }
+    if (sections?.performanceDetail) {
+        const detail = sections.performanceDetail;
+        lines.push(
+            `Portfolio XIRR ${formatReturnFigure(detail.xirr)}, time-weighted return ${formatReturnFigure(detail.timeWeightedReturn)} (valuation quality: ${detail.valuationQuality}).`,
+        );
+    }
+    if (sections?.householdCashFlow) {
+        const flow = sections.householdCashFlow;
+        lines.push(
+            `Household cash flow in ${period}: income ${formatMoney(flow.incomeMinorUnits, currency)}, expenses ${formatMoney(flow.expensesMinorUnits, currency)}, net ${formatMoney(flow.netMinorUnits, currency)}.`,
+        );
+    }
+    if (sections && sections.dataQualityExceptions.length > 0) {
+        lines.push(
+            `${String(sections.dataQualityExceptions.length)} data-quality exception(s) need review; see the data-quality section.`,
+        );
+    }
     return lines;
+}
+
+function formatReturnFigure(figure: MonthlyReportReturnFigure): string {
+    return figure.value === null
+        ? `unavailable (${figure.unavailableReason ?? 'no reason recorded'})`
+        : formatPercentage(figure.value);
 }
 
 /** Self-contained, script-free HTML; print/PDF via the browser print path. */
@@ -461,8 +691,181 @@ export function renderMonthlyFamilyOfficeReportHtml(report: MonthlyFamilyOfficeR
             ? '<p>None recorded.</p>'
             : `<ul>${report.missingData.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}</ul>`;
 
-    const section = (id: string, title: string, body: string): string =>
-        `<section aria-labelledby="${id}"><h2 id="${id}">${escapeHtml(title)}</h2>${body}</section>`;
+    const sections = isLegacySections(report) ? null : normalizeSections(report);
+    const drillDowns = sections?.drillDowns ?? MONTHLY_REPORT_DEFAULT_DRILL_DOWNS;
+    const section = (id: string, title: string, body: string): string => {
+        const href = drillDowns[id];
+        const link = href
+            ? `<p class="drill-down"><a href="${escapeHtml(href)}">Open in PFO OS</a></p>`
+            : '';
+        return `<section aria-labelledby="${id}"><h2 id="${id}">${escapeHtml(title)}</h2>${body}${link}</section>`;
+    };
+
+    const memberRows = analysis.members
+        .map(
+            (member) =>
+                `<tr><th scope="row">${escapeHtml(member.memberName)}</th><td class="numeric">${escapeHtml(formatMetric(member.netWorthVerified, currency))}</td><td class="numeric">${escapeHtml(formatMetric(member.netWorthIncludingEstimates, currency))}</td><td class="numeric">${escapeHtml(formatMoney(member.liabilitiesVerifiedMinorUnits + member.liabilitiesEstimatedMinorUnits, currency))}</td></tr>`,
+        )
+        .join('');
+    const membersTable =
+        analysis.members.length === 0
+            ? ''
+            : `<table><caption>Net worth by member</caption><thead><tr><th scope="col">Member</th><th scope="col" class="numeric">Verified</th><th scope="col" class="numeric">Including estimates</th><th scope="col" class="numeric">Liabilities</th></tr></thead><tbody>${memberRows}</tbody></table>`;
+    const accountRows = analysis.accounts
+        .map(
+            (account) =>
+                `<tr><th scope="row">${escapeHtml(account.accountName)} (${escapeHtml(account.memberName)})</th><td class="numeric">${escapeHtml(formatMetric(account.holdingsVerifiedValue, currency))}</td><td class="numeric">${escapeHtml(formatMetric(account.cash, currency))}</td><td class="numeric">${escapeHtml(formatMoney(account.realizedPnlMinorUnits, currency))}</td><td class="numeric">${escapeHtml(formatMetric(account.xirr, currency, true))}</td></tr>`,
+        )
+        .join('');
+    const accountsTable =
+        analysis.accounts.length === 0
+            ? ''
+            : `<table><caption>Accounts</caption><thead><tr><th scope="col">Account</th><th scope="col" class="numeric">Verified holdings</th><th scope="col" class="numeric">Cash</th><th scope="col" class="numeric">Realised gains</th><th scope="col" class="numeric">XIRR</th></tr></thead><tbody>${accountRows}</tbody></table>`;
+
+    const performanceDetail =
+        sections === null || sections.performanceDetail === null
+            ? '<p class="empty-state">Not included in this report: portfolio performance detail was not supplied.</p>'
+            : metricRows([
+                  ['XIRR (money-weighted)', formatReturnFigure(sections.performanceDetail.xirr)],
+                  [
+                      'Time-weighted return',
+                      formatReturnFigure(sections.performanceDetail.timeWeightedReturn),
+                  ],
+                  [
+                      'Absolute return',
+                      formatReturnFigure(sections.performanceDetail.absoluteReturn),
+                  ],
+                  ['Valuation quality', sections.performanceDetail.valuationQuality],
+                  ['Cash-flow basis', sections.performanceDetail.cashFlowBasis],
+                  ['Invested', formatMoney(sections.performanceDetail.investedMinorUnits, currency)],
+                  [
+                      'Withdrawn',
+                      formatMoney(sections.performanceDetail.withdrawnMinorUnits, currency),
+                  ],
+                  [
+                      'Net invested',
+                      formatMoney(sections.performanceDetail.netInvestedMinorUnits, currency),
+                  ],
+                  [
+                      'Current value',
+                      sections.performanceDetail.currentValueMinorUnits === null
+                          ? `Unavailable — ${String(sections.performanceDetail.unvaluedOpenPositionCount)} open position(s) unvalued`
+                          : formatMoney(sections.performanceDetail.currentValueMinorUnits, currency),
+                  ],
+              ]) +
+              (sections.performanceDetail.warnings.length === 0
+                  ? ''
+                  : `<ul>${sections.performanceDetail.warnings.map((warning) => `<li>${escapeHtml(warning)}</li>`).join('')}</ul>`);
+
+    const capitalGains =
+        sections === null || sections.capitalGains === null
+            ? '<p class="empty-state">Not included in this report: capital-gains detail was not supplied.</p>'
+            : (sections.capitalGains.rows.length === 0
+                  ? '<p>No realised or unrealised capital gains recorded.</p>'
+                  : `<table><caption>Capital gains by currency (never added across currencies)</caption><thead><tr><th scope="col">Currency</th><th scope="col" class="numeric">Realised short-term</th><th scope="col" class="numeric">Realised long-term</th><th scope="col" class="numeric">Realised total</th><th scope="col" class="numeric">Unrealised short-term</th><th scope="col" class="numeric">Unrealised long-term</th></tr></thead><tbody>${sections.capitalGains.rows
+                        .map(
+                            (row) =>
+                                `<tr><th scope="row">${escapeHtml(row.currency)}</th><td class="numeric">${escapeHtml(formatMoney(row.realizedShortTermMinorUnits, row.currency))}</td><td class="numeric">${escapeHtml(formatMoney(row.realizedLongTermMinorUnits, row.currency))}</td><td class="numeric">${escapeHtml(formatMoney(row.realizedTotalMinorUnits, row.currency))}</td><td class="numeric">${escapeHtml(formatMoney(row.unrealizedShortTermMinorUnits, row.currency))}</td><td class="numeric">${escapeHtml(formatMoney(row.unrealizedLongTermMinorUnits, row.currency))}</td></tr>`,
+                        )
+                        .join('')}</tbody></table>`) +
+              `<p>${escapeHtml(sections.capitalGains.ruleStatusNote)}</p>` +
+              (sections.capitalGains.warnings.length === 0
+                  ? ''
+                  : `<ul>${sections.capitalGains.warnings.map((warning) => `<li>${escapeHtml(warning)}</li>`).join('')}</ul>`);
+
+    const householdCashFlow =
+        sections === null || sections.householdCashFlow === null
+            ? '<p class="empty-state">Not included in this report: household cash flow was not supplied.</p>'
+            : metricRows([
+                  ['Income', formatMoney(sections.householdCashFlow.incomeMinorUnits, currency)],
+                  [
+                      'Expenses',
+                      formatMoney(sections.householdCashFlow.expensesMinorUnits, currency),
+                  ],
+                  ['Net', formatMoney(sections.householdCashFlow.netMinorUnits, currency)],
+                  [
+                      'Savings rate',
+                      sections.householdCashFlow.savingsRateFraction === null
+                          ? 'Unavailable — no income recorded in the period'
+                          : formatPercentage(sections.householdCashFlow.savingsRateFraction),
+                  ],
+                  ['Transactions', String(sections.householdCashFlow.transactionCount)],
+              ]) +
+              (sections.householdCashFlow.categories.length === 0
+                  ? ''
+                  : `<table><caption>By category</caption><thead><tr><th scope="col">Category</th><th scope="col" class="numeric">Income</th><th scope="col" class="numeric">Expenses</th><th scope="col" class="numeric">Net</th><th scope="col" class="numeric">Count</th></tr></thead><tbody>${sections.householdCashFlow.categories
+                        .map(
+                            (category) =>
+                                `<tr><th scope="row">${escapeHtml(category.category)}</th><td class="numeric">${escapeHtml(formatMoney(category.incomeMinorUnits, currency))}</td><td class="numeric">${escapeHtml(formatMoney(category.expensesMinorUnits, currency))}</td><td class="numeric">${escapeHtml(formatMoney(category.netMinorUnits, currency))}</td><td class="numeric">${String(category.transactionCount)}</td></tr>`,
+                        )
+                        .join('')}</tbody></table>`) +
+              `<p>${escapeHtml(sections.householdCashFlow.scopeNote)}</p>`;
+
+    const liabilitiesDetail =
+        sections === null || sections.liabilitiesDetail === null
+            ? '<p class="empty-state">Liability drill-down rows were not supplied; totals above still apply.</p>'
+            : sections.liabilitiesDetail.rows.length === 0
+              ? '<p>No liabilities recorded.</p>'
+              : `<table><caption>Liabilities (reconciles to the totals above)</caption><thead><tr><th scope="col">Liability</th><th scope="col">Basis</th><th scope="col" class="numeric">Amount</th></tr></thead><tbody>${sections.liabilitiesDetail.rows
+                    .map(
+                        (row) =>
+                            `<tr><th scope="row">${escapeHtml(row.label)}</th><td>${escapeHtml(row.basis)}</td><td class="numeric">${escapeHtml(formatMoney(row.amountMinorUnits, currency))}</td></tr>`,
+                    )
+                    .join('')}</tbody></table>`;
+
+    const riskDetail =
+        sections === null || sections.riskDetail === null
+            ? '<p class="empty-state">Risk detail was not supplied; concentration alerts above still apply.</p>'
+            : metricRows([
+                  ['Stale-valued share', formatPercentage(sections.riskDetail.staleShare)],
+                  ['Estimated-valued share', formatPercentage(sections.riskDetail.estimatedShare)],
+                  [
+                      'Historical maximum drawdown',
+                      sections.riskDetail.maximumDrawdown === null
+                          ? `Unavailable — ${sections.riskDetail.historyUnavailableReason ?? 'no reason recorded'}`
+                          : formatPercentage(sections.riskDetail.maximumDrawdown),
+                  ],
+                  [
+                      'Annualised volatility',
+                      sections.riskDetail.annualizedVolatility === null
+                          ? `Unavailable — ${sections.riskDetail.historyUnavailableReason ?? 'no reason recorded'}`
+                          : formatPercentage(sections.riskDetail.annualizedVolatility),
+                  ],
+              ]) +
+              (sections.riskDetail.warnings.length === 0
+                  ? '<p>No risk guardrail warnings at current thresholds.</p>'
+                  : `<ul>${sections.riskDetail.warnings.map((warning) => `<li>${escapeHtml(warning)}</li>`).join('')}</ul>`);
+
+    const concentration =
+        (analysis.instrumentConcentration === null
+            ? `<p class="empty-state">${escapeHtml(analysis.instrumentConcentrationUnavailableReason ?? 'Instrument concentration is unavailable.')}</p>`
+            : `<table><caption>Top instruments</caption><thead><tr><th scope="col">Instrument</th><th scope="col" class="numeric">Value</th><th scope="col" class="numeric">Share</th></tr></thead><tbody>${analysis.instrumentConcentration.topInstruments
+                  .map(
+                      (row) =>
+                          `<tr><th scope="row">${escapeHtml(row.instrumentName ?? row.instrumentId)}</th><td class="numeric">${escapeHtml(formatMoney(row.valueMinorUnits, currency))}</td><td class="numeric">${escapeHtml(formatPercentage(row.share))}</td></tr>`,
+                  )
+                  .join('')}</tbody></table>`) +
+        (analysis.sectorConcentration === null
+            ? `<p class="empty-state">${escapeHtml(analysis.sectorConcentrationUnavailableReason ?? 'Sector concentration is unavailable.')}</p>`
+            : `<table><caption>Sectors</caption><thead><tr><th scope="col">Sector</th><th scope="col" class="numeric">Value</th><th scope="col" class="numeric">Share</th></tr></thead><tbody>${analysis.sectorConcentration.sectors
+                  .map(
+                      (row) =>
+                          `<tr><th scope="row">${escapeHtml(row.assetClass)}</th><td class="numeric">${escapeHtml(formatMoney(row.valueMinorUnits, currency))}</td><td class="numeric">${escapeHtml(formatPercentage(row.weight))}</td></tr>`,
+                  )
+                  .join('')}</tbody></table>` +
+              (analysis.sectorConcentration.valueWithoutSectorMinorUnits > 0
+                  ? `<p>Without a recorded sector: ${escapeHtml(formatMoney(analysis.sectorConcentration.valueWithoutSectorMinorUnits, currency))} (disclosed, never redistributed).</p>`
+                  : ''));
+
+    const exceptions =
+        sections === null || sections.dataQualityExceptions.length === 0
+            ? '<p>No data-quality exceptions were recorded for this report.</p>'
+            : `<ul>${sections.dataQualityExceptions
+                  .map(
+                      (exception) =>
+                          `<li><strong>${escapeHtml(exception.severity)}</strong> · ${escapeHtml(exception.label)}: ${escapeHtml(exception.detail)}${exception.href ? ` <a href="${escapeHtml(exception.href)}">Review</a>` : ''}</li>`,
+                  )
+                  .join('')}</ul>`;
 
     return `<!doctype html>
 <html lang="en">
@@ -511,7 +914,10 @@ ${section(
         ],
         ['Verified holdings value', formatMetric(family.holdingsVerifiedValue, currency)],
         ['Cash', formatMetric(family.cash, currency)],
-    ]) + movement,
+    ]) +
+        movement +
+        membersTable +
+        accountsTable,
 )}
 ${section(
     'performance',
@@ -527,10 +933,12 @@ ${section(
         ['Interest', formatMoney(performance.interestMinorUnits, currency)],
         ['Net gain (verified)', formatMetric(performance.netGainVerified, currency)],
         ['Family XIRR', formatMetric(performance.xirr, currency, true)],
-    ]),
+    ]) + performanceDetail,
 )}
-${section('allocation', 'Asset allocation', allocation)}
+${section('capital-gains', 'Capital gains', capitalGains)}
+${section('allocation', 'Asset allocation and concentration', allocation + concentration)}
 ${section('movements', 'Contributions and withdrawals', movements)}
+${section('household-cash-flow', 'Household cash flow', householdCashFlow)}
 ${section(
     'liabilities',
     'Liabilities',
@@ -540,11 +948,15 @@ ${section(
             'Estimated liabilities (labelled)',
             formatMoney(family.liabilitiesEstimatedMinorUnits, currency),
         ],
-    ]),
+    ]) + liabilitiesDetail,
 )}
 ${section('fire', 'FIRE progress', fire)}
-${section('risk', 'Risk and concentration alerts', alerts)}
-${section('data-quality', 'Data-quality exceptions and missing data', missing)}
+${section('risk', 'Risk and concentration alerts', alerts + riskDetail)}
+${section(
+    'data-quality',
+    'Data-quality exceptions and missing data',
+    exceptions + '<h3>Missing data disclosed</h3>' + missing,
+)}
 ${section('decisions', 'Decisions requiring owner attention', decisions)}
 <footer><p>Figures are carried from the validated family-wealth analysis at the valuation date above. Estimates are labelled and never shown as verified. Missing data is disclosed, not estimated. FIRE figures are scenarios under stated assumptions, not guarantees.</p></footer>
 </main>
@@ -653,11 +1065,437 @@ export function renderMonthlyFamilyOfficeReportCsv(report: MonthlyFamilyOfficeRe
     for (const decision of report.ownerDecisions) {
         rows.push(['owner-decision', decision.id, '', `${decision.title}: ${decision.detail}`]);
     }
+    for (const member of analysis.members) {
+        metric('net-worth-by-member', member.memberName, member.netWorthVerified);
+        rows.push([
+            'liabilities-by-member',
+            member.memberName,
+            String(member.liabilitiesVerifiedMinorUnits + member.liabilitiesEstimatedMinorUnits),
+            `verified ${String(member.liabilitiesVerifiedMinorUnits)}, estimated ${String(member.liabilitiesEstimatedMinorUnits)}`,
+        ]);
+    }
+    for (const account of analysis.accounts) {
+        metric('account-holdings-verified', account.accountName, account.holdingsVerifiedValue);
+        metric('account-xirr', account.accountName, account.xirr);
+    }
+    const sections = isLegacySections(report) ? null : normalizeSections(report);
+    if (sections !== null) {
+        const figure = (item: string, value: MonthlyReportReturnFigure): void => {
+            rows.push([
+                'performance-detail',
+                item,
+                value.value === null ? '' : String(value.value),
+                value.value === null
+                    ? `Unavailable — ${value.unavailableReason ?? 'no reason recorded'}`
+                    : 'fraction',
+            ]);
+        };
+        if (sections.performanceDetail !== null) {
+            const detail = sections.performanceDetail;
+            figure('xirr', detail.xirr);
+            figure('timeWeightedReturn', detail.timeWeightedReturn);
+            figure('absoluteReturn', detail.absoluteReturn);
+            rows.push(['performance-detail', 'valuationQuality', detail.valuationQuality, '']);
+            rows.push(['performance-detail', 'cashFlowBasis', detail.cashFlowBasis, '']);
+            rows.push(['performance-detail', 'invested', String(detail.investedMinorUnits), '']);
+            rows.push(['performance-detail', 'withdrawn', String(detail.withdrawnMinorUnits), '']);
+            rows.push([
+                'performance-detail',
+                'netInvested',
+                String(detail.netInvestedMinorUnits),
+                '',
+            ]);
+            rows.push([
+                'performance-detail',
+                'currentValue',
+                detail.currentValueMinorUnits === null
+                    ? ''
+                    : String(detail.currentValueMinorUnits),
+                detail.currentValueMinorUnits === null
+                    ? `Unavailable — ${String(detail.unvaluedOpenPositionCount)} open position(s) unvalued`
+                    : '',
+            ]);
+            for (const warning of detail.warnings) {
+                rows.push(['performance-warning', warning, '', '']);
+            }
+        }
+        if (sections.capitalGains !== null) {
+            for (const row of sections.capitalGains.rows) {
+                rows.push([
+                    'capital-gains',
+                    `${row.currency} realizedShortTerm`,
+                    String(row.realizedShortTermMinorUnits),
+                    sections.capitalGains.ruleStatusNote,
+                ]);
+                rows.push([
+                    'capital-gains',
+                    `${row.currency} realizedLongTerm`,
+                    String(row.realizedLongTermMinorUnits),
+                    '',
+                ]);
+                rows.push([
+                    'capital-gains',
+                    `${row.currency} realizedTotal`,
+                    String(row.realizedTotalMinorUnits),
+                    '',
+                ]);
+                rows.push([
+                    'capital-gains',
+                    `${row.currency} unrealizedShortTerm`,
+                    String(row.unrealizedShortTermMinorUnits),
+                    '',
+                ]);
+                rows.push([
+                    'capital-gains',
+                    `${row.currency} unrealizedLongTerm`,
+                    String(row.unrealizedLongTermMinorUnits),
+                    '',
+                ]);
+            }
+            for (const warning of sections.capitalGains.warnings) {
+                rows.push(['capital-gains-warning', warning, '', '']);
+            }
+        }
+        if (sections.householdCashFlow !== null) {
+            const flow = sections.householdCashFlow;
+            rows.push(['household-cash-flow', 'income', String(flow.incomeMinorUnits), flow.scopeNote]);
+            rows.push(['household-cash-flow', 'expenses', String(flow.expensesMinorUnits), '']);
+            rows.push(['household-cash-flow', 'net', String(flow.netMinorUnits), '']);
+            rows.push([
+                'household-cash-flow',
+                'savingsRateFraction',
+                flow.savingsRateFraction === null ? '' : String(flow.savingsRateFraction),
+                flow.savingsRateFraction === null ? 'Unavailable — no income recorded' : 'fraction',
+            ]);
+            for (const category of flow.categories) {
+                rows.push([
+                    'household-cash-flow-category',
+                    category.category,
+                    String(category.netMinorUnits),
+                    `income ${String(category.incomeMinorUnits)}, expenses ${String(category.expensesMinorUnits)}, count ${String(category.transactionCount)}`,
+                ]);
+            }
+        }
+        if (sections.liabilitiesDetail !== null) {
+            for (const row of sections.liabilitiesDetail.rows) {
+                rows.push(['liability', row.label, String(row.amountMinorUnits), row.basis]);
+            }
+        }
+        if (sections.riskDetail !== null) {
+            const detail = sections.riskDetail;
+            rows.push(['risk-detail', 'staleShare', String(detail.staleShare), 'fraction']);
+            rows.push(['risk-detail', 'estimatedShare', String(detail.estimatedShare), 'fraction']);
+            rows.push([
+                'risk-detail',
+                'maximumDrawdown',
+                detail.maximumDrawdown === null ? '' : String(detail.maximumDrawdown),
+                detail.maximumDrawdown === null
+                    ? `Unavailable — ${detail.historyUnavailableReason ?? 'no reason recorded'}`
+                    : 'fraction',
+            ]);
+            rows.push([
+                'risk-detail',
+                'annualizedVolatility',
+                detail.annualizedVolatility === null ? '' : String(detail.annualizedVolatility),
+                detail.annualizedVolatility === null
+                    ? `Unavailable — ${detail.historyUnavailableReason ?? 'no reason recorded'}`
+                    : 'fraction',
+            ]);
+            for (const warning of detail.warnings) {
+                rows.push(['risk-warning', warning, '', '']);
+            }
+        }
+        for (const exception of sections.dataQualityExceptions) {
+            rows.push([
+                'data-quality-exception',
+                exception.label,
+                exception.severity,
+                exception.href ? `${exception.detail} (${exception.href})` : exception.detail,
+            ]);
+        }
+        for (const [sectionName, href] of Object.entries(sections.drillDowns)) {
+            rows.push(['drill-down', sectionName, href, 'Open in PFO OS']);
+        }
+    }
     const quote = (value: string): string => {
         const safe = /^[ \t]*[=+\-@']/.test(value) ? `'${value}` : value;
         return `"${safe.replace(/"/g, '""')}"`;
     };
     return `${rows.map((row) => row.map(quote).join(',')).join('\r\n')}\r\n`;
+}
+
+const DRILL_DOWN_PATTERN = /^#[a-z0-9][a-z0-9-]*$/;
+
+function validateSections(
+    sections: MonthlyReportSections,
+    analysis: FamilyWealthAnalysis,
+): void {
+    if (sections.performanceDetail !== null) {
+        validatePerformanceDetail(sections.performanceDetail);
+    }
+    if (sections.capitalGains !== null) {
+        validateCapitalGains(sections.capitalGains);
+    }
+    if (sections.householdCashFlow !== null) {
+        validateHouseholdCashFlow(sections.householdCashFlow);
+    }
+    if (sections.liabilitiesDetail !== null) {
+        validateLiabilitiesDetail(sections.liabilitiesDetail, analysis);
+    }
+    if (sections.riskDetail !== null) {
+        validateRiskDetail(sections.riskDetail);
+    }
+    validateDataQualityExceptions(sections.dataQualityExceptions);
+    const drillDowns: unknown = sections.drillDowns;
+    if (drillDowns === null || typeof drillDowns !== 'object' || Array.isArray(drillDowns)) {
+        throw new RangeError('drillDowns must be an object of section anchors.');
+    }
+    for (const [section, href] of Object.entries(drillDowns as Record<string, unknown>)) {
+        if (typeof href !== 'string' || !DRILL_DOWN_PATTERN.test(href)) {
+            throw new RangeError(
+                `drillDowns.${section} must be an in-app anchor like '#family-wealth'.`,
+            );
+        }
+    }
+}
+
+function assertSafeInteger(name: string, value: number): void {
+    if (!Number.isSafeInteger(value)) {
+        throw new RangeError(`${name} must be integer minor units.`);
+    }
+}
+
+function assertNonEmptyString(name: string, value: string): void {
+    if (typeof value !== 'string' || value.trim().length === 0) {
+        throw new RangeError(`${name} is required.`);
+    }
+}
+
+function validateStringList(name: string, value: readonly string[]): void {
+    const list: unknown = value;
+    if (!Array.isArray(list)) {
+        throw new RangeError(`${name} must be a list.`);
+    }
+    for (const entry of list as readonly string[]) {
+        assertNonEmptyString(name, entry);
+    }
+}
+
+function validateReturnFigure(name: string, figure: MonthlyReportReturnFigure): void {
+    const candidate: unknown = figure;
+    if (candidate === null || typeof candidate !== 'object') {
+        throw new RangeError(`${name} must be a return figure.`);
+    }
+    if (figure.value === null) {
+        assertNonEmptyString(`${name}.unavailableReason`, figure.unavailableReason ?? '');
+    } else if (typeof figure.value !== 'number' || !Number.isFinite(figure.value)) {
+        throw new RangeError(`${name}.value must be a finite fraction or null.`);
+    }
+}
+
+function validatePerformanceDetail(detail: MonthlyReportPerformanceDetail): void {
+    validateReturnFigure('performanceDetail.xirr', detail.xirr);
+    validateReturnFigure('performanceDetail.timeWeightedReturn', detail.timeWeightedReturn);
+    validateReturnFigure('performanceDetail.absoluteReturn', detail.absoluteReturn);
+    assertNonEmptyString('performanceDetail.valuationQuality', detail.valuationQuality);
+    assertNonEmptyString('performanceDetail.cashFlowBasis', detail.cashFlowBasis);
+    assertSafeInteger('performanceDetail.investedMinorUnits', detail.investedMinorUnits);
+    assertSafeInteger('performanceDetail.withdrawnMinorUnits', detail.withdrawnMinorUnits);
+    assertSafeInteger('performanceDetail.netInvestedMinorUnits', detail.netInvestedMinorUnits);
+    if (detail.investedMinorUnits < 0 || detail.withdrawnMinorUnits < 0) {
+        throw new RangeError('Invested and withdrawn amounts must be non-negative.');
+    }
+    if (
+        detail.netInvestedMinorUnits !==
+        detail.investedMinorUnits - detail.withdrawnMinorUnits
+    ) {
+        throw new RangeError('netInvestedMinorUnits must equal invested minus withdrawn.');
+    }
+    if (detail.currentValueMinorUnits !== null) {
+        assertSafeInteger('performanceDetail.currentValueMinorUnits', detail.currentValueMinorUnits);
+    }
+    if (
+        !Number.isSafeInteger(detail.unvaluedOpenPositionCount) ||
+        detail.unvaluedOpenPositionCount < 0
+    ) {
+        throw new RangeError('unvaluedOpenPositionCount must be a non-negative integer.');
+    }
+    if (detail.unvaluedOpenPositionCount > 0 && detail.currentValueMinorUnits !== null) {
+        throw new RangeError(
+            'currentValueMinorUnits must be unavailable while open positions are unvalued.',
+        );
+    }
+    validateStringList('performanceDetail.warnings', detail.warnings);
+}
+
+function validateCapitalGains(gains: MonthlyReportCapitalGains): void {
+    const gainRows: unknown = gains.rows;
+    if (!Array.isArray(gainRows)) {
+        throw new RangeError('capitalGains.rows must be a list.');
+    }
+    const seen = new Set<string>();
+    for (const row of gainRows as readonly MonthlyReportCapitalGainsRow[]) {
+        assertNonEmptyString('capitalGains row currency', row.currency);
+        if (seen.has(row.currency)) {
+            throw new RangeError(`Duplicate capital-gains currency ${row.currency}.`);
+        }
+        seen.add(row.currency);
+        assertSafeInteger('realizedShortTermMinorUnits', row.realizedShortTermMinorUnits);
+        assertSafeInteger('realizedLongTermMinorUnits', row.realizedLongTermMinorUnits);
+        assertSafeInteger('realizedTotalMinorUnits', row.realizedTotalMinorUnits);
+        assertSafeInteger('unrealizedShortTermMinorUnits', row.unrealizedShortTermMinorUnits);
+        assertSafeInteger('unrealizedLongTermMinorUnits', row.unrealizedLongTermMinorUnits);
+        if (
+            row.realizedTotalMinorUnits !==
+            row.realizedShortTermMinorUnits + row.realizedLongTermMinorUnits
+        ) {
+            throw new RangeError(
+                'realizedTotalMinorUnits must equal short-term plus long-term gains.',
+            );
+        }
+    }
+    assertNonEmptyString('capitalGains.ruleStatusNote', gains.ruleStatusNote);
+    validateStringList('capitalGains.warnings', gains.warnings);
+}
+
+function validateHouseholdCashFlow(flow: MonthlyReportHouseholdCashFlow): void {
+    assertSafeInteger('householdCashFlow.incomeMinorUnits', flow.incomeMinorUnits);
+    assertSafeInteger('householdCashFlow.expensesMinorUnits', flow.expensesMinorUnits);
+    assertSafeInteger('householdCashFlow.netMinorUnits', flow.netMinorUnits);
+    if (flow.incomeMinorUnits < 0 || flow.expensesMinorUnits < 0) {
+        throw new RangeError('Household income and expenses must be non-negative.');
+    }
+    if (flow.netMinorUnits !== flow.incomeMinorUnits - flow.expensesMinorUnits) {
+        throw new RangeError('householdCashFlow.netMinorUnits must equal income minus expenses.');
+    }
+    if (flow.incomeMinorUnits === 0) {
+        if (flow.savingsRateFraction !== null) {
+            throw new RangeError('savingsRateFraction must be unavailable when income is zero.');
+        }
+    } else if (
+        typeof flow.savingsRateFraction !== 'number' ||
+        !Number.isFinite(flow.savingsRateFraction) ||
+        Math.abs(flow.savingsRateFraction - flow.netMinorUnits / flow.incomeMinorUnits) > 1e-9
+    ) {
+        throw new RangeError('savingsRateFraction must equal net divided by income.');
+    }
+    if (!Number.isSafeInteger(flow.transactionCount) || flow.transactionCount < 0) {
+        throw new RangeError('householdCashFlow.transactionCount must be a non-negative integer.');
+    }
+    const flowCategories: unknown = flow.categories;
+    if (!Array.isArray(flowCategories)) {
+        throw new RangeError('householdCashFlow.categories must be a list.');
+    }
+    let income = 0;
+    let expenses = 0;
+    let count = 0;
+    const seen = new Set<string>();
+    for (const category of flowCategories as readonly MonthlyReportCashFlowCategory[]) {
+        assertNonEmptyString('cash-flow category', category.category);
+        if (seen.has(category.category)) {
+            throw new RangeError(`Duplicate cash-flow category ${category.category}.`);
+        }
+        seen.add(category.category);
+        assertSafeInteger('category incomeMinorUnits', category.incomeMinorUnits);
+        assertSafeInteger('category expensesMinorUnits', category.expensesMinorUnits);
+        assertSafeInteger('category netMinorUnits', category.netMinorUnits);
+        if (category.netMinorUnits !== category.incomeMinorUnits - category.expensesMinorUnits) {
+            throw new RangeError('Category net must equal category income minus expenses.');
+        }
+        income += category.incomeMinorUnits;
+        expenses += category.expensesMinorUnits;
+        count += category.transactionCount;
+    }
+    if (
+        income !== flow.incomeMinorUnits ||
+        expenses !== flow.expensesMinorUnits ||
+        count !== flow.transactionCount
+    ) {
+        throw new RangeError(
+            'Cash-flow categories must sum to the household totals; partial lists are refused.',
+        );
+    }
+    assertNonEmptyString('householdCashFlow.scopeNote', flow.scopeNote);
+}
+
+function validateLiabilitiesDetail(
+    detail: MonthlyReportLiabilitiesDetail,
+    analysis: FamilyWealthAnalysis,
+): void {
+    const liabilityRows: unknown = detail.rows;
+    if (!Array.isArray(liabilityRows)) {
+        throw new RangeError('liabilitiesDetail.rows must be a list.');
+    }
+    let verified = 0;
+    let estimated = 0;
+    for (const row of liabilityRows as readonly MonthlyReportLiabilityRow[]) {
+        assertNonEmptyString('liability label', row.label);
+        assertSafeInteger('liability amountMinorUnits', row.amountMinorUnits);
+        if (row.amountMinorUnits < 0) {
+            throw new RangeError('Liability amounts must be non-negative.');
+        }
+        const basis: unknown = row.basis;
+        if (basis === 'verified') {
+            verified += row.amountMinorUnits;
+        } else if (basis === 'estimated') {
+            estimated += row.amountMinorUnits;
+        } else {
+            throw new RangeError("Liability basis must be 'verified' or 'estimated'.");
+        }
+    }
+    if (
+        verified !== analysis.family.liabilitiesVerifiedMinorUnits ||
+        estimated !== analysis.family.liabilitiesEstimatedMinorUnits
+    ) {
+        throw new RangeError(
+            'Liability drill-down rows must reconcile to the verified/estimated liability totals.',
+        );
+    }
+}
+
+function validateRiskDetail(detail: MonthlyReportRiskDetail): void {
+    validateStringList('riskDetail.warnings', detail.warnings);
+    for (const [name, share] of [
+        ['staleShare', detail.staleShare],
+        ['estimatedShare', detail.estimatedShare],
+    ] as const) {
+        if (typeof share !== 'number' || !Number.isFinite(share) || share < 0 || share > 1) {
+            throw new RangeError(`riskDetail.${name} must be a fraction in [0, 1].`);
+        }
+    }
+    for (const [name, value] of [
+        ['maximumDrawdown', detail.maximumDrawdown],
+        ['annualizedVolatility', detail.annualizedVolatility],
+    ] as const) {
+        if (value !== null && (typeof value !== 'number' || !Number.isFinite(value) || value < 0)) {
+            throw new RangeError(`riskDetail.${name} must be a non-negative fraction or null.`);
+        }
+    }
+    if (detail.maximumDrawdown === null || detail.annualizedVolatility === null) {
+        assertNonEmptyString(
+            'riskDetail.historyUnavailableReason',
+            detail.historyUnavailableReason ?? '',
+        );
+    }
+}
+
+function validateDataQualityExceptions(
+    exceptions: readonly MonthlyReportDataQualityException[],
+): void {
+    const list: unknown = exceptions;
+    if (!Array.isArray(list)) {
+        throw new RangeError('dataQualityExceptions must be a list.');
+    }
+    for (const exception of list as readonly MonthlyReportDataQualityException[]) {
+        if (!['high', 'medium', 'low'].includes(exception.severity)) {
+            throw new RangeError('Data-quality severity must be high, medium or low.');
+        }
+        assertNonEmptyString('data-quality label', exception.label);
+        assertNonEmptyString('data-quality detail', exception.detail);
+        if (exception.href !== undefined && !DRILL_DOWN_PATTERN.test(exception.href)) {
+            throw new RangeError('Data-quality href must be an in-app anchor.');
+        }
+    }
 }
 
 function validateCashMovements(value: MonthlyReportCashMovements): void {

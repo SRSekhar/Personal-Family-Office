@@ -107,3 +107,11 @@ describe('linked allocation integrity', () => {
         }))).toBe(false);
     });
 });
+
+describe('saved goals sub-paise refusal (ruling 5B)', () => {
+    it('refuses sub-paise target and current amounts', () => {
+        expect(isValidSavedGoal(goal({ targetAmount: 240000.001 }))).toBe(false);
+        expect(isValidSavedGoal(goal({ currentAmount: 100000.123 }))).toBe(false);
+        expect(isValidSavedGoal(goal({ targetAmount: 240000.01, currentAmount: 0.29 }))).toBe(true);
+    });
+});

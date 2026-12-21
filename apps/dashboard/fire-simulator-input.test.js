@@ -2,7 +2,12 @@ import { readFile } from 'node:fs/promises';
 
 import { describe, expect, it } from 'vitest';
 
-import { requiredAssumptionNumber, requiredAssumptionPercent } from './fire-simulator-input.js';
+import {
+    optionalAssumptionPaise,
+    requiredAssumptionNumber,
+    requiredAssumptionPaise,
+    requiredAssumptionPercent,
+} from './fire-simulator-input.js';
 
 describe('FIRE simulator explicit assumptions', () => {
     it('blank assumptions fail closed instead of silently becoming 0%', () => {
@@ -50,5 +55,22 @@ describe('FIRE simulator explicit assumptions', () => {
         expect(() => requiredAssumptionPercent('eight', 'Expected annual return (%)')).toThrow(
             /Expected annual return \(%\) must be a number/,
         );
+    });
+});
+
+describe('FIRE simulator money inputs (ruling 5B)', () => {
+    it('converts rupees to paise exactly', () => {
+        expect(requiredAssumptionPaise('50000.50', 'Monthly expenses today (₹)')).toBe(5000050);
+        expect(optionalAssumptionPaise('', 'Loan EMI (₹)')).toBe(0);
+        expect(optionalAssumptionPaise('0', 'Loan EMI (₹)')).toBe(0);
+    });
+
+    it('refuses sub-paise money instead of rounding it', () => {
+        expect(() => requiredAssumptionPaise('50000.505', 'Monthly expenses today (₹)'))
+            .toThrow(/Monthly expenses today \(₹\) must be exact to paise; sub-paise amounts are refused/);
+        expect(() => optionalAssumptionPaise('100.001', 'Investable assets (₹)'))
+            .toThrow(/sub-paise amounts are refused, not rounded/);
+        expect(() => requiredAssumptionPaise('', 'Monthly expenses today (₹)'))
+            .toThrow(/is required/);
     });
 });

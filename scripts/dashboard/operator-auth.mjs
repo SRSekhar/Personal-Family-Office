@@ -54,10 +54,20 @@ export const MIN_OPERATOR_TOKEN_LENGTH = 32;
  * Validate a resolved `{ enabled, token }` pair. Returns the
  * normalized config: `{ enabled: false, token: null }` when disabled
  * (any supplied token is dropped), or `{ enabled: true, token }`
- * when enabled. Throws when enabled without a usable token.
+ * when enabled. Throws when enabled without a usable token, and
+ * when `enabled` is present but not a boolean: a truthy non-boolean
+ * (`'true'`, `1`, `'yes'`) plainly meant the gate on, so silently
+ * resolving it to disabled would fail open. An absent/`undefined`
+ * `enabled` keeps the documented disabled-by-default meaning.
  */
 export function resolveOperatorAuthConfig(value = {}) {
-    const enabled = value?.enabled === true;
+    const enabled = value?.enabled;
+    if (enabled !== undefined && typeof enabled !== 'boolean') {
+        throw new Error(
+            'Operator authentication "enabled" must be a boolean (true or false); ' +
+                'refusing to start instead of silently leaving the operator gate off.',
+        );
+    }
     if (!enabled) return { enabled: false, token: null };
     const token = value?.token;
     if (typeof token !== 'string' || token.length < MIN_OPERATOR_TOKEN_LENGTH) {

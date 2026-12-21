@@ -1,3 +1,7 @@
+import {
+    resolveInstrumentClassification, summarizeClassificationCoverage, validateInstrumentClassifications
+} from './instrument-classification.js';
+
 const CURRENCIES = new Set(['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'JPY', 'AUD', 'CAD', 'CHF']);
 const SCOPES = new Set(['portfolio', 'account']);
 const GROUPINGS = new Set(['instrumentType', 'instrument']);
@@ -109,7 +113,7 @@ export function selectInvestmentConcentrationPolicy(policies, { asOfDate, record
 }
 
 /** Build a complete concentration allocation directly from FIFO positions, without requiring an allocation-target policy. */
-export function analyzeInvestmentConcentrationPositions({ positions, instruments, accounts, policy, asOfDate, recordedAtCutoff = asOfDate }) {
+export function analyzeInvestmentConcentrationPositions({ positions, instruments, accounts, policy, asOfDate, recordedAtCutoff = asOfDate, classifications = [] }) {
     if (!Array.isArray(positions) || !Array.isArray(instruments) || !Array.isArray(accounts)) {
         throw new TypeError('Positions, instruments and accounts must be arrays.');
     }
@@ -128,7 +132,15 @@ export function analyzeInvestmentConcentrationPositions({ positions, instruments
         ? position.currency === validated.currency
         : position.accountId === validated.accountId);
     const included = [];
+    const unvalued = [];
+    const seenPositions = new Set();
     for (const position of selected) {
+        const positionKey = position.accountId + '|' + position.instrumentId;
+        if (seenPositions.has(positionKey)) {
+            throw new RangeError('Duplicate position for account ' + position.accountId + ' and instrument '
+                + position.instrumentId + '; refusing to double-count it in concentration.');
+        }
+        seenPositions.add(positionKey);
         const instrument = instrumentMap.get(position.instrumentId);
         const account = accountMap.get(position.accountId);
         if (!instrument || position.currency !== instrument.currency) throw new RangeError('A position references an unknown or wrong-currency instrument.');
@@ -136,12 +148,21 @@ export function analyzeInvestmentConcentrationPositions({ positions, instruments
         if (!Number.isFinite(position.quantity) || position.quantity < 0) throw new RangeError('Position quantity must be non-negative and finite.');
         if (position.quantity <= 1e-8) continue;
         if (position.marketValue === null || position.marketValue === undefined) {
-            return { status: 'unavailable', currency: validated.currency, scope: validated.scope,
-                ...(validated.accountId ? { accountId: validated.accountId } : {}), groupBy: validated.groupBy,
-                reason: 'At least one open position has no eligible valuation; partial concentration is suppressed.', rows: [] };
+            unvalued.push({ accountId: position.accountId, instrumentId: position.instrumentId,
+                instrumentName: instrument.name ?? null, instrumentType: instrument.type,
+                quantity: position.quantity });
+            continue;
         }
         if (!Number.isFinite(position.marketValue) || position.marketValue < 0) throw new RangeError('Position market value must be non-negative and finite.');
         included.push({ position, instrument });
+    }
+    if (unvalued.length > 0) {
+        return { status: 'unavailable', currency: validated.currency, scope: validated.scope,
+            ...(validated.accountId ? { accountId: validated.accountId } : {}), groupBy: validated.groupBy,
+            reason: 'At least one open position has no eligible valuation; partial concentration is suppressed.',
+            exceptions: unvalued.map((item) => 'Unvalued open position: ' + (item.instrumentName ?? item.instrumentId)
+                + ' (' + item.instrumentId + ') in account ' + item.accountId + ' has no eligible valuation.'),
+            unvaluedHoldings: unvalued, rows: [] };
     }
     const totalValue = included.reduce((sum, item) => sum + item.position.marketValue, 0);
     if (!Number.isFinite(totalValue)) throw new RangeError('Portfolio market value exceeds the supported numeric range.');
@@ -149,15 +170,53 @@ export function analyzeInvestmentConcentrationPositions({ positions, instruments
         ...(validated.accountId ? { accountId: validated.accountId } : {}), groupBy: validated.groupBy };
     if (totalValue <= 1e-8) return { status: 'empty', ...dimensions, totalValue: 0, rows: [],
         message: 'No positively valued open positions are available for this concentration policy scope.' };
+    const validatedClassifications = validateInstrumentClassifications(classifications, { instruments });
+    const asOfDay = asOfDate.toISOString().slice(0, 10);
+    const recordedAtCutoffIso = recordedAtCutoff.toISOString();
     const buckets = new Map();
     for (const { position, instrument } of included) {
         const key = validated.groupBy === 'instrumentType' ? instrument.type : instrument.id;
-        buckets.set(key, (buckets.get(key) ?? 0) + position.marketValue);
+        const resolved = resolveInstrumentClassification(validatedClassifications, instrument.id, asOfDay,
+            { recordedAtCutoff: recordedAtCutoffIso });
+        const bucket = buckets.get(key) ?? { actualValue: 0, holdings: [] };
+        bucket.actualValue += position.marketValue;
+        bucket.holdings.push({
+            accountId: position.accountId, instrumentId: instrument.id,
+            instrumentName: instrument.name ?? null, instrumentType: instrument.type,
+            quantity: position.quantity, marketValue: position.marketValue,
+            weightPercent: position.marketValue / totalValue * 100,
+            classification: Object.fromEntries(['assetClass', 'sector', 'capBand', 'fundCategory', 'geography']
+                .map((dimension) => [dimension, resolved[dimension] ?? null])),
+            missingClassificationDimensions: [...resolved.missingDimensions]
+        });
+        buckets.set(key, bucket);
     }
     const rows = [...buckets.entries()].sort(([a], [b]) => a.localeCompare(b))
-        .map(([key, actualValue]) => ({ key, actualValue, actualWeightPercent: Math.min(100, actualValue / totalValue * 100) }));
+        .map(([key, bucket]) => ({ key, actualValue: bucket.actualValue,
+            actualWeightPercent: bucket.actualValue / totalValue * 100,
+            holdings: bucket.holdings.sort((a, b) => b.marketValue - a.marketValue
+                || a.accountId.localeCompare(b.accountId) || a.instrumentId.localeCompare(b.instrumentId)) }));
+    const rowsActualValue = rows.reduce((sum, row) => sum + row.actualValue, 0);
+    const holdingsActualValue = rows.reduce((sum, row) => sum
+        + row.holdings.reduce((inner, holding) => inner + holding.marketValue, 0), 0);
+    const actualWeightPercentTotal = rows.reduce((sum, row) => sum + row.actualWeightPercent, 0);
+    const tolerance = Math.max(1e-6, totalValue * 1e-9);
     return { status: 'available', ...dimensions, totalValue, asOfDate: asOfDate.toISOString(),
-        recordedAtCutoff: recordedAtCutoff.toISOString(), rows };
+        recordedAtCutoff: recordedAtCutoff.toISOString(), rows,
+        reconciliation: {
+            totalValue, rowsActualValue, holdingsActualValue,
+            difference: rowsActualValue - totalValue,
+            holdingsDifference: holdingsActualValue - totalValue,
+            actualWeightPercentTotal,
+            identityHolds: Math.abs(rowsActualValue - totalValue) <= tolerance
+                && Math.abs(holdingsActualValue - totalValue) <= tolerance
+                && Math.abs(actualWeightPercentTotal - 100) <= 1e-6,
+            exceptions: ['Cash, liabilities and manual/illiquid assets are outside this holdings concentration; see family net-worth reconciliation.']
+        },
+        classificationCoverage: summarizeClassificationCoverage(
+            included.map(({ position }) => ({ instrumentId: position.instrumentId,
+                valueMinorUnits: Math.round(position.marketValue * 100) })),
+            validatedClassifications, asOfDay, { recordedAtCutoff: recordedAtCutoffIso }) };
 }
 
 /**
@@ -184,7 +243,7 @@ export function evaluateInvestmentConcentrationPolicy({ allocation, policy, asOf
     }
     if (allocation.status === 'unavailable') {
         return { status: 'unavailable', policyId: validated.id, currency: validated.currency,
-            reason: 'Concentration evaluation is unavailable because the underlying allocation is incomplete: ' + String(allocation.reason ?? 'required valuation data is missing.') , results: [] };
+            reason: 'Concentration evaluation is unavailable because the underlying allocation is incomplete: ' + String(allocation.reason ?? 'required valuation data is missing.'), exceptions: allocation.exceptions ?? [], unvaluedHoldings: allocation.unvaluedHoldings ?? [], results: [] };
     }
     if (allocation.status === 'empty') {
         return { status: 'empty', policyId: validated.id, currency: validated.currency,
@@ -196,27 +255,68 @@ export function evaluateInvestmentConcentrationPolicy({ allocation, policy, asOf
         || allocation.groupBy !== validated.groupBy) {
         throw new RangeError('Concentration policy dimensions must match the analyzed allocation currency, scope and grouping.');
     }
+    // Fail closed on an allocation that does not reconcile: supplied
+    // weights are never trusted without the values behind them.
+    if (!Number.isFinite(allocation.totalValue) || allocation.totalValue <= 0) {
+        throw new RangeError('Allocation result must carry a positive total value for concentration evaluation.');
+    }
     const actualByKey = new Map();
+    let rowsActualValue = 0;
+    let actualWeightPercentTotal = 0;
     for (const row of allocation.rows) {
-        if (!row || typeof row.key !== 'string' || !Number.isFinite(row.actualWeightPercent)
-            || row.actualWeightPercent < 0 || row.actualWeightPercent > 100) {
-            throw new RangeError('Allocation rows must contain valid group keys and actual weights from 0 to 100%.');
+        if (!row || typeof row.key !== 'string' || row.key.trim() === ''
+            || !Number.isFinite(row.actualWeightPercent)
+            || row.actualWeightPercent < 0 || row.actualWeightPercent > 100
+            || !Number.isFinite(row.actualValue) || row.actualValue < 0) {
+            throw new RangeError('Allocation rows must contain valid group keys, non-negative actual values and actual weights from 0 to 100%.');
         }
         if (actualByKey.has(row.key)) throw new RangeError('Allocation result contains duplicate group keys.');
-        actualByKey.set(row.key, row.actualWeightPercent);
+        const expectedWeight = row.actualValue / allocation.totalValue * 100;
+        if (Math.abs(expectedWeight - row.actualWeightPercent) > 1e-6) {
+            throw new RangeError('Allocation row ' + row.key + ' weight does not reconcile with its actual value and the allocation total; concentration evaluation is refused.');
+        }
+        if (row.holdings !== undefined) {
+            if (!Array.isArray(row.holdings)) throw new RangeError('Allocation row holdings drill-down must be an array.');
+            const holdingsValue = row.holdings.reduce((sum, holding) => {
+                if (!holding || !Number.isFinite(holding.marketValue) || holding.marketValue < 0) {
+                    throw new RangeError('Allocation holdings drill-down must carry non-negative market values.');
+                }
+                return sum + holding.marketValue;
+            }, 0);
+            if (Math.abs(holdingsValue - row.actualValue) > Math.max(1e-6, allocation.totalValue * 1e-9)) {
+                throw new RangeError('Allocation row ' + row.key + ' holdings do not sum to its actual value; concentration evaluation is refused.');
+            }
+        }
+        rowsActualValue += row.actualValue;
+        actualWeightPercentTotal += row.actualWeightPercent;
+        actualByKey.set(row.key, row);
+    }
+    if (Math.abs(rowsActualValue - allocation.totalValue) > Math.max(1e-6, allocation.totalValue * 1e-9)
+        || Math.abs(actualWeightPercentTotal - 100) > 1e-6) {
+        throw new RangeError('Allocation rows do not sum to the allocation total (100%); partial concentration evaluation is refused.');
     }
     const results = validated.rules.map((rule) => {
-        const actualWeightPercent = actualByKey.get(rule.key) ?? 0;
+        const row = actualByKey.get(rule.key);
+        const actualWeightPercent = row?.actualWeightPercent ?? 0;
         const breached = rule.operator === '>' ? actualWeightPercent > rule.maxWeightPercent
             : actualWeightPercent >= rule.maxWeightPercent;
-        return { key: rule.key, actualWeightPercent, maxWeightPercent: rule.maxWeightPercent,
-            operator: rule.operator, status: breached ? 'breach' : 'withinLimit' };
+        return { key: rule.key, actualValue: row?.actualValue ?? 0, actualWeightPercent,
+            maxWeightPercent: rule.maxWeightPercent,
+            operator: rule.operator, status: breached ? 'breach' : 'withinLimit',
+            holdings: row?.holdings ?? [] };
     });
     const breachCount = results.filter((item) => item.status === 'breach').length;
     return { status: breachCount > 0 ? 'breach' : 'withinLimits', policyId: validated.id,
         policySetId: validated.policySetId, policyVersion: validated.version, currency: validated.currency,
         scope: validated.scope, ...(validated.accountId ? { accountId: validated.accountId } : {}),
         groupBy: validated.groupBy, asOfDate: asOfDate.toISOString(), recordedAtCutoff: recordedAtCutoff.toISOString(),
+        totalValue: allocation.totalValue,
+        reconciliation: allocation.reconciliation ?? {
+            totalValue: allocation.totalValue, rowsActualValue,
+            difference: rowsActualValue - allocation.totalValue,
+            actualWeightPercentTotal, identityHolds: true, exceptions: []
+        },
+        classificationCoverage: allocation.classificationCoverage ?? null,
         breachCount, evaluatedRuleCount: results.length, results };
 }
 /** Validate the persisted concentration-policy collection against ledger references. */

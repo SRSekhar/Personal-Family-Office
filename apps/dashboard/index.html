@@ -212,7 +212,7 @@
 
             <section class="panel monthly-report-panel" id="monthly-report" aria-labelledby="monthly-report-heading">
                 <div class="panel-header"><div><p class="eyebrow">FAMILY-OFFICE REPORTING</p><h2 id="monthly-report-heading">Monthly family-office report</h2></div><span class="panel-tag">Dated · missing data disclosed</span></div>
-                <p class="form-note">Composes the latest portfolio snapshot's family-wealth analysis. Build a snapshot first; sections without data are disclosed as missing, never filled in. HTML downloads print to PDF.</p>
+                <p class="form-note">Composes the latest portfolio snapshot with performance (XIRR/TWR), capital gains, household cash flow, liabilities, FIRE progress, risk alerts and data-quality exceptions. Build a snapshot first; the report month is the valuation month, sections without data are disclosed as missing, never filled in, and every section drills down to its workspace. HTML downloads print to PDF; CSV carries the same figures in paise.</p>
                 <label class="field-label" for="monthly-report-period">Report month<input id="monthly-report-period" type="month"></label>
                 <button class="button button-secondary button-small" id="monthly-report-generate" type="button">Generate monthly report</button>
                 <button class="button button-secondary button-small" id="monthly-report-download-html" type="button" disabled>Download HTML / print PDF</button>
@@ -361,33 +361,39 @@
                 <form id="firesim-form">
                   <div class="fire-input-grid">
                     <label class="field-label" for="firesim-age">Current age<input id="firesim-age" type="number" min="0" max="120" step="1" required></label>
-                    <label class="field-label" for="firesim-investable">Investable assets (₹)<input id="firesim-investable" type="number" min="0" step="any" required value="0"></label>
-                    <label class="field-label" for="firesim-illiquid">Illiquid assets (₹)<input id="firesim-illiquid" type="number" min="0" step="any" required value="0"></label>
-                    <label class="field-label" for="firesim-liabilities">Liabilities (₹)<input id="firesim-liabilities" type="number" min="0" step="any" required value="0"></label>
-                    <label class="field-label" for="firesim-monthly">Monthly contribution / SIP (₹)<input id="firesim-monthly" type="number" min="0" step="any" required value="0"></label>
+                    <label class="field-label" for="firesim-investable">Investable assets (₹)<input id="firesim-investable" type="number" min="0" step="0.01" required value="0"></label>
+                    <label class="field-label" for="firesim-illiquid">Illiquid assets (₹)<input id="firesim-illiquid" type="number" min="0" step="0.01" required value="0"></label>
+                    <label class="field-label" for="firesim-liabilities">Liabilities (₹)<input id="firesim-liabilities" type="number" min="0" step="0.01" required value="0"></label>
+                    <label class="field-label" for="firesim-monthly">Monthly contribution / SIP (₹)<input id="firesim-monthly" type="number" min="0" step="0.01" required value="0"></label>
                     <label class="field-label" for="firesim-growth">Annual contribution growth — your assumption (%)<input id="firesim-growth" type="number" step="any" required placeholder="Choose explicitly"></label>
                     <label class="field-label" for="firesim-return">Expected annual return — your assumption (%)<input id="firesim-return" type="number" min="-99.99" step="any" required placeholder="Choose explicitly"></label>
                     <label class="field-label" for="firesim-inflation">Annual inflation — your assumption (%)<input id="firesim-inflation" type="number" min="0" step="any" required placeholder="Choose explicitly"></label>
-                    <label class="field-label" for="firesim-expenses">Monthly expenses today (₹)<input id="firesim-expenses" type="number" min="0.01" step="any" required></label>
+                    <label class="field-label" for="firesim-expenses">Monthly expenses today (₹)<input id="firesim-expenses" type="number" min="0.01" step="0.01" required></label>
                     <label class="field-label" for="firesim-withdrawal">Withdrawal rate — your assumption (%)<input id="firesim-withdrawal" type="number" min="0.01" max="100" step="any" required placeholder="Choose explicitly"></label>
                     <label class="field-label" for="firesim-target-age">Target FI age<input id="firesim-target-age" type="number" min="1" max="120" step="1" required></label>
                     <label class="field-label" for="firesim-life-age">Life expectancy age<input id="firesim-life-age" type="number" min="1" max="120" step="1" required></label>
-                    <label class="field-label" for="firesim-loan-emi">Loan EMI (₹/month, optional)<input id="firesim-loan-emi" type="number" min="0" step="any" value="0"></label>
+                    <label class="field-label" for="firesim-loan-emi">Loan EMI (₹/month, optional)<input id="firesim-loan-emi" type="number" min="0" step="0.01" value="0"></label>
                     <label class="field-label" for="firesim-loan-start">Loan starts in (months)<input id="firesim-loan-start" type="number" min="0" step="1" value="0"></label>
                     <label class="field-label" for="firesim-loan-months">Loan duration (months)<input id="firesim-loan-months" type="number" min="0" step="1" value="0"></label>
-                    <label class="field-label" for="firesim-purchase">Major purchase (₹, optional)<input id="firesim-purchase" type="number" min="0" step="any" value="0"></label>
+                    <label class="field-label" for="firesim-purchase">Major purchase (₹, optional)<input id="firesim-purchase" type="number" min="0" step="0.01" value="0"></label>
                     <label class="field-label" for="firesim-purchase-month">Purchase in (months)<input id="firesim-purchase-month" type="number" min="0" step="1" value="0"></label>
-                    <label class="field-label" for="firesim-property-sale">Property sale inflow (₹, optional)<input id="firesim-property-sale" type="number" min="0" step="any" value="0"></label>
+                    <label class="field-label" for="firesim-property-sale">Property sale inflow (₹, optional)<input id="firesim-property-sale" type="number" min="0" step="0.01" value="0"></label>
                     <label class="field-label" for="firesim-property-month">Property sale in (months)<input id="firesim-property-month" type="number" min="0" step="1" value="0"></label>
-                    <label class="field-label" for="firesim-chit">Chit contribution redirect (₹/month, optional)<input id="firesim-chit" type="number" min="0" step="any" value="0"></label>
+                    <label class="field-label" for="firesim-chit">Chit contribution redirect (₹/month, optional)<input id="firesim-chit" type="number" min="0" step="0.01" value="0"></label>
                     <label class="field-label" for="firesim-chit-start">Chit redirect starts in (months)<input id="firesim-chit-start" type="number" min="0" step="1" value="0"></label>
                     <label class="field-label" for="firesim-chit-months">Chit redirect duration (months)<input id="firesim-chit-months" type="number" min="0" step="1" value="0"></label>
                     <label class="field-label" for="firesim-mc-volatility">Monte Carlo volatility — your assumption (%)<input id="firesim-mc-volatility" type="number" min="0" step="any" placeholder="Only for Monte Carlo"></label>
                     <label class="field-label" for="firesim-mc-trials">Monte Carlo trials<input id="firesim-mc-trials" type="number" min="1" max="5000" step="1" value="500"></label>
                     <label class="field-label" for="firesim-mc-seed">Monte Carlo seed<input id="firesim-mc-seed" type="number" step="1" value="42"></label>
+                    <label class="field-label" for="firesim-scenario-a-name">Scenario A name (optional)<input id="firesim-scenario-a-name" type="text" placeholder="Your label"></label>
+                    <label class="field-label" for="firesim-scenario-a-return">Scenario A return — your assumption (%)<input id="firesim-scenario-a-return" type="number" min="-99.99" step="any" placeholder="Choose explicitly"></label>
+                    <label class="field-label" for="firesim-scenario-a-inflation">Scenario A inflation — your assumption (%)<input id="firesim-scenario-a-inflation" type="number" min="0" step="any" placeholder="Choose explicitly"></label>
+                    <label class="field-label" for="firesim-scenario-b-name">Scenario B name (optional)<input id="firesim-scenario-b-name" type="text" placeholder="Your label"></label>
+                    <label class="field-label" for="firesim-scenario-b-return">Scenario B return — your assumption (%)<input id="firesim-scenario-b-return" type="number" min="-99.99" step="any" placeholder="Choose explicitly"></label>
+                    <label class="field-label" for="firesim-scenario-b-inflation">Scenario B inflation — your assumption (%)<input id="firesim-scenario-b-inflation" type="number" min="0" step="any" placeholder="Choose explicitly"></label>
                   </div>
                   <p class="fire-assumptions-note">Simulation under your stated assumptions only — not a forecast, recommendation or guarantee. Taxes and fees excluded.</p>
-                  <div class="fire-actions"><button class="button button-primary" type="submit">Run simulation</button><button class="button button-secondary" id="firesim-sensitivity" type="button">Sensitivity table</button><button class="button button-secondary" id="firesim-montecarlo" type="button">Monte Carlo (seeded)</button></div>
+                  <div class="fire-actions"><button class="button button-primary" type="submit">Run simulation</button><button class="button button-secondary" id="firesim-sensitivity" type="button">Sensitivity table</button><button class="button button-secondary" id="firesim-montecarlo" type="button">Monte Carlo (seeded)</button><button class="button button-secondary" id="firesim-compare" type="button">Compare scenarios</button></div>
                   <p id="firesim-validation" role="alert" hidden></p>
                 </form>
                 <section id="firesim-results" class="fire-results" aria-live="polite" hidden></section>
@@ -1200,7 +1206,7 @@
                 <section class="portfolio-risk" id="portfolio-risk" aria-labelledby="portfolio-risk-heading">
                     <div class="section-heading"><div><p class="eyebrow">MISSION 10 · DECISION SUPPORT</p><h3 id="portfolio-risk-heading">Portfolio risk &amp; concentration</h3>
                         <p class="form-note">Asset distribution, instrument/sector/cap exposure, liquidity and guardrail warnings from your recorded positions. Sector and cap band are shown only where classified — never inferred. Thresholds are illustrative guardrails, not advice.</p></div></div>
-                    <label class="field-label">Monthly expenses (optional, for emergency-fund cover)<input id="portfolio-risk-expenses" type="number" min="0" step="any"></label>
+                    <label class="field-label">Monthly expenses (optional, for emergency-fund cover)<input id="portfolio-risk-expenses" type="number" min="0" step="0.01"></label>
                     <div id="portfolio-risk-content" aria-live="polite"></div>
                 </section>
                 <section class="investment-concentration-workspace" id="investment-concentration-workspace" aria-labelledby="investment-concentration-heading">
@@ -1723,7 +1729,7 @@
                 </section>
                 <section class="investment-corporate-actions" id="investment-corporate-actions" aria-labelledby="investment-corporate-actions-heading">
                     <div class="section-heading"><div><p class="eyebrow">INVESTMENT LEDGER · CORPORATE ACTIONS</p><h3 id="investment-corporate-actions-heading">Corporate actions</h3>
-                        <p class="form-note">Stored evidence for splits, dividends and bonus issues, with the source that backs each record. Evidence starts pending and is confirmed by a named reviewer; a correction is a new record with the same event id and a later recorded date — earlier records are never rewritten. Rights, mergers, spin-offs and delistings can be stored as evidence but their economics are not modelled, so they are never applied. Applying evidence never rewrites the ledger: the preview shows the before/after positions the resolved, valid actions would produce, and refuses an action whose restated quantity or unit cost is not representable in whole shares or whole paise. A bonus adds a zero-cost lot for the additional shares (owner-confirmed basis rule: total cost basis unchanged, average cost falls); fractional entitlements and sub-paise amounts are refused, never rounded. A symbol change is applied as identity continuity — holdings stay keyed by instrument, with the symbol resolved as-of date.</p></div></div>
+                        <p class="form-note">Stored evidence for splits, dividends and bonus issues, with the source that backs each record. Evidence starts pending and is confirmed by a named reviewer; a correction is a new record with the same event id and a later recorded date — earlier records are never rewritten. Rights, mergers, spin-offs and delistings can be stored as evidence but their economics are not modelled, so they are never applied. Applying evidence never rewrites the ledger: the preview shows the before/after positions the resolved, valid actions would produce, and refuses an action whose restated quantity or unit cost is not representable in whole shares or whole paise. A bonus adds a zero-cost lot for the additional shares (owner-confirmed basis rule 2A: total cost basis unchanged, average cost falls); fractional entitlements and sub-paise amounts are refused, never rounded. A symbol change is applied as identity continuity — holdings stay keyed by instrument, with the symbol resolved as-of date.</p></div></div>
                     <div class="notice" id="investment-corporate-actions-demo-note"><span class="notice-icon">✳</span><div><strong>Private workspace only</strong><p>Corporate-action evidence is household financial history. It is available only in the local private workspace.</p></div></div>
                     <p class="validation-message" id="investment-corporate-actions-error" role="alert" hidden></p>
                     <p class="form-note" id="investment-corporate-actions-status" role="status" aria-live="polite"></p>
@@ -2323,19 +2329,52 @@
                     <div id="ai-explanation-history" aria-live="polite"></div>
                 </form>
                 <div class="panel-card" id="market-intelligence-lab">
-                    <h3>Market Intelligence Lab (synthetic only)</h3>
-                    <p class="form-note">Labelled synthetic fixtures only: no live feed, no scraping of X/Telegram, no paid AI provider, no orders. Live ingestion needs recorded licence/consent and owner approval first. Ideas must carry sources, assumptions, risks and counterarguments.</p>
+                    <h3>Market Intelligence Lab</h3>
+                    <p class="form-note">Permitted sources only (owner-provided, official filings, permitted RSS, licensed feeds, official X API and consent-compliant Telegram with recorded evidence): no scraping, no private messages, no orders. Synthetic fixtures are labelled demo data. Hosted AI stays off until owner activation, a positive monthly spend limit and a server-side key env var are recorded; ideas must carry sources, assumptions, risks and counterarguments.</p>
+                    <form id="market-lab-gate-form">
+                        <label class="field-label" for="market-lab-provider">Lab provider<select id="market-lab-provider"><option value="gemini">Gemini (Google)</option><option value="muse">Muse (Meta)</option><option value="claude">Claude (Anthropic)</option><option value="ollama">Ollama (local)</option><option value="local-stub">Local stub</option></select></label>
+                        <label class="field-label" for="market-lab-activation">Owner activation approved<input id="market-lab-activation" type="checkbox"></label>
+                        <label class="field-label" for="market-lab-limit">Monthly spend limit (USD)<input id="market-lab-limit" type="number" min="0" step="0.01" placeholder="Choose explicitly"></label>
+                        <label class="field-label" for="market-lab-key-env">Key env-var name (never the key)<input id="market-lab-key-env" type="text" placeholder="GEMINI_API_KEY"></label>
+                        <div class="button-row"><button class="button button-secondary button-small" type="submit">Save provider gate</button></div>
+                        <p class="form-note" id="market-lab-gate-status" role="status" aria-live="polite"></p>
+                    </form>
+                    <form id="market-lab-registry-form">
+                        <label class="field-label" for="market-lab-reg-ticker">Registry ticker<input id="market-lab-reg-ticker" type="text"></label>
+                        <label class="field-label" for="market-lab-reg-company">Company name<input id="market-lab-reg-company" type="text"></label>
+                        <label class="field-label" for="market-lab-reg-aliases">Aliases (comma separated)<input id="market-lab-reg-aliases" type="text"></label>
+                        <div class="button-row"><button class="button button-secondary button-small" type="submit">Add/update registry entry</button></div>
+                    </form>
+                    <form id="market-lab-ingest-form">
+                        <label class="field-label" for="market-lab-source-kind">Source kind<select id="market-lab-source-kind"><option value="owner-provided">Owner-provided</option><option value="official-filing">Official filing</option><option value="rss-permitted">Permitted RSS</option><option value="licensed-feed">Licensed feed (evidence required)</option><option value="x-api-permitted">Official X API (consent required)</option><option value="telegram-consent">Telegram consent (evidence required)</option></select></label>
+                        <label class="field-label" for="market-lab-source-label">Source label<input id="market-lab-source-label" type="text"></label>
+                        <label class="field-label" for="market-lab-doc-title">Document title<input id="market-lab-doc-title" type="text"></label>
+                        <label class="field-label" for="market-lab-doc-body">Document text<textarea id="market-lab-doc-body" rows="4"></textarea></label>
+                        <label class="field-label" for="market-lab-evidence">Permission/consent evidence<input id="market-lab-evidence" type="text" placeholder="Required for licensed/X/Telegram"></label>
+                        <div class="button-row"><button class="button button-secondary button-small" type="submit">Ingest permitted document</button></div>
+                    </form>
+                    <form id="market-lab-research-form">
+                        <label class="field-label" for="market-lab-research-ticker">Research ticker<input id="market-lab-research-ticker" type="text"></label>
+                        <div class="button-row"><button class="button button-secondary button-small" type="submit">Build multi-perspective research + critic</button></div>
+                    </form>
+                    <form id="market-lab-virtual-form">
+                        <label class="field-label" for="market-lab-virtual-ticker">Virtual ticker<input id="market-lab-virtual-ticker" type="text"></label>
+                        <label class="field-label" for="market-lab-virtual-qty">Quantity<input id="market-lab-virtual-qty" type="number" min="0" step="any"></label>
+                        <label class="field-label" for="market-lab-virtual-entry">Entry price (₹, caller-supplied)<input id="market-lab-virtual-entry" type="number" min="0" step="0.01"></label>
+                        <label class="field-label" for="market-lab-virtual-current">Current price (₹, optional)<input id="market-lab-virtual-current" type="number" min="0" step="0.01"></label>
+                        <div class="button-row"><button class="button button-secondary button-small" type="submit">Add virtual position (simulation)</button></div>
+                    </form>
                     <div class="button-row"><button class="button button-primary button-small" id="market-lab-run" type="button">Run synthetic analysis</button></div>
                     <p class="form-note" id="market-lab-status" role="status" aria-live="polite"></p>
                     <div id="market-lab-output" aria-live="polite"></div>
                     <form id="market-lab-idea-form">
-                        <label class="field-label" for="market-lab-ticker">Synthetic ticker<select id="market-lab-ticker"><option value="SYNALPHA">SYNALPHA — Synthetic Alpha Ltd</option><option value="SYNBETA">SYNBETA — Synthetic Beta Ltd</option></select></label>
+                        <label class="field-label" for="market-lab-ticker">Idea ticker (registry)<select id="market-lab-ticker"><option value="SYNALPHA">SYNALPHA — Synthetic Alpha Ltd</option><option value="SYNBETA">SYNBETA — Synthetic Beta Ltd</option></select></label>
                         <label class="field-label" for="market-lab-thesis">Thesis<input id="market-lab-thesis" type="text"></label>
                         <label class="field-label" for="market-lab-sources">Sources<input id="market-lab-sources" type="text" placeholder="Synthetic fixture document"></label>
                         <label class="field-label" for="market-lab-assumptions">Assumptions<input id="market-lab-assumptions" type="text"></label>
                         <label class="field-label" for="market-lab-risks">Risks<input id="market-lab-risks" type="text"></label>
                         <label class="field-label" for="market-lab-counter">Counterarguments<input id="market-lab-counter" type="text"></label>
-                        <div class="button-row"><button class="button button-secondary button-small" type="submit">Save synthetic idea</button></div>
+                        <div class="button-row"><button class="button button-secondary button-small" type="submit">Save idea</button></div>
                     </form>
                 </div>
                 <p class="form-note">Run simulations from these datasets in <a href="#backtesting-runs">Simulation runs</a>, or open a simulated account in <a href="#paper-portfolio">Paper portfolio</a>. Results are historical research, not investment advice and not a prediction of future returns.</p>

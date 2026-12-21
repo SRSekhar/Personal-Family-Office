@@ -10,9 +10,10 @@ export const MARKET_INTELLIGENCE_LAB_NAMESPACE = 'pfo-os.market-intelligence-lab
 export const MARKET_INTELLIGENCE_LAB_VERSION = 1;
 
 const REGISTRY = [
-    { ticker: 'SYNALPHA', company: 'Synthetic Alpha Ltd' },
-    { ticker: 'SYNBETA', company: 'Synthetic Beta Ltd' },
+    { ticker: 'SYNALPHA', company: 'Synthetic Alpha Ltd', aliases: [], synthetic: true },
+    { ticker: 'SYNBETA', company: 'Synthetic Beta Ltd', aliases: [], synthetic: true },
 ];
+export const SYNTHETIC_LAB_REGISTRY = REGISTRY;
 const POSITIVE = ['growth', 'profit', 'strong', 'upgrade', 'expansion'];
 const NEGATIVE = ['loss', 'decline', 'weak', 'downgrade', 'risk'];
 const WARNING_PATTERNS = [
@@ -34,10 +35,26 @@ function textList(v, label) {
 }
 function rejectUnknown(record, allowed, label) {
     for (const key of Object.keys(record)) {
+        if (allowed.includes(key)) continue;
         if (FORBIDDEN.test(key)) fail(`${label} field "${key}" is refused: Lab records are synthetic and advisory only.`);
-        if (!allowed.includes(key)) fail(`${label} has unknown field "${key}"; refused rather than ignored.`);
+        fail(`${label} has unknown field "${key}"; refused rather than ignored.`);
     }
 }
+const CREDENTIAL_VALUE = /(AIza[0-9A-Za-z_-]{10,}|sk-ant-[0-9A-Za-z_-]{8,}|sk-[0-9A-Za-z_-]{16,}|ghp_[0-9A-Za-z]{16,}|AKIA[0-9A-Z]{12,}|(?:api[_-]?key|secret|password|bearer)\s*[:=]\s*\S+)/i;
+function refuseCredentialValue(value, label) {
+    if (typeof value === 'string' && CREDENTIAL_VALUE.test(value)) {
+        fail(`${label} contains a credential-shaped value; refused, never persisted or transmitted.`);
+    }
+    return value;
+}
+export function labRecordCount(records) {
+    if (!records) return 0;
+    return (records.runs?.length ?? 0) + (records.ideas?.length ?? 0)
+        + (records.documents?.length ?? 0) + (records.registry?.length ?? 0)
+        + (records.researchDocs?.length ?? 0) + (records.virtualPositions?.length ?? 0)
+        + (records.costLedger?.length ?? 0) + (records.providerGate ? 1 : 0);
+}
+export function isEmptyLabRecords(records) { return labRecordCount(records) === 0; }
 
 export function syntheticLabDocuments() {
     return [
@@ -103,8 +120,8 @@ function parseLabRun(value) {
         rejectUnknown(result, ['documentId', 'title', 'mentions', 'sentiment', 'sentimentBasis', 'warnings', 'evidenceStatus'], 'Lab result');
         text(result.documentId, 'result documentId');
         text(result.title, 'result title');
-        text(result.sentimentBasis, 'result sentimentBasis');
-        text(result.evidenceStatus, 'result evidenceStatus');
+        if (result.sentimentBasis !== 'deterministic lexicon heuristic — not a forecast') fail('Lab result sentimentBasis is not the synthetic constant; provenance refused.');
+        if (result.evidenceStatus !== 'synthetic-fixture — unverified, never evidence for a real decision') fail('Lab result evidenceStatus is not the synthetic constant; provenance refused.');
         if (!['positive', 'negative', 'neutral'].includes(result.sentiment)) fail('Lab result sentiment is invalid.');
         if (!Array.isArray(result.mentions) || !Array.isArray(result.warnings)) fail('Lab result mentions/warnings must be lists.');
         for (const mention of result.mentions) {
@@ -121,54 +138,107 @@ function parseLabRun(value) {
     return value;
 }
 
-export function createLabIdea(input) {
+export function createLabIdea(input, registry = REGISTRY) {
     if (!isRecord(input)) fail('Lab idea must be an object.');
     rejectUnknown(input, ['id', 'createdAt', 'ticker', 'thesis', 'sources', 'assumptions', 'risks', 'counterarguments'], 'Lab idea');
     const ticker = text(input.ticker, 'idea ticker').toUpperCase();
-    if (!REGISTRY.some((entry) => entry.ticker === ticker)) {
-        fail(`Ticker "${ticker}" is not in the synthetic registry; real tickers require licensed/consented ingestion, not enabled.`);
+    const entry = registry.find((e) => e.ticker === ticker);
+    if (!entry) {
+        fail(`Ticker "${ticker}" is not in the Lab registry; add it to the registry first (synthetic demo tickers are labelled).`);
     }
     if (new Date(input.createdAt).toISOString() !== input.createdAt) {
         fail('Lab idea createdAt must be a canonical ISO-8601 timestamp.');
     }
     return {
         id: text(input.id, 'idea id'), createdAt: input.createdAt, ticker,
-        thesis: text(input.thesis, 'idea thesis'),
+        thesis: refuseCredentialValue(text(input.thesis, 'idea thesis'), 'idea thesis'),
         sources: textList(input.sources, 'idea sources'),
         assumptions: textList(input.assumptions, 'idea assumptions'),
         risks: textList(input.risks, 'idea risks'),
         counterarguments: textList(input.counterarguments, 'idea counterarguments'),
-        syntheticOnly: true, advisoryOnly: true,
+        syntheticOnly: entry.synthetic === true, advisoryOnly: true,
     };
 }
 
-function parseLabIdea(value) {
+function parseLabIdea(value, registry = REGISTRY) {
     if (!isRecord(value)) fail('Lab idea must be an object.');
     rejectUnknown(value, ['id', 'createdAt', 'ticker', 'thesis', 'sources', 'assumptions', 'risks', 'counterarguments', 'syntheticOnly', 'advisoryOnly'], 'Lab idea');
-    if (value.syntheticOnly !== true || value.advisoryOnly !== true) fail('Lab idea must be syntheticOnly and advisoryOnly.');
+    if (typeof value.syntheticOnly !== 'boolean' || value.advisoryOnly !== true) fail('Lab idea must record syntheticOnly and be advisoryOnly.');
     const rest = { ...value };
     delete rest.syntheticOnly;
     delete rest.advisoryOnly;
-    return createLabIdea(rest);
+    const idea = createLabIdea(rest, registry);
+    if (idea.syntheticOnly !== value.syntheticOnly) fail('Lab idea syntheticOnly does not match its registry entry; provenance refused.');
+    return idea;
 }
 
 export function emptyLabRecords() {
     return { version: MARKET_INTELLIGENCE_LAB_VERSION, runs: [], ideas: [] };
 }
 
+const OPERATIONAL_KEYS = ['documents', 'registry', 'researchDocs', 'virtualPositions', 'costLedger', 'providerGate'];
 export function parseLabRecords(value) {
     if (!isRecord(value)) fail('Lab records must be an object.');
-    rejectUnknown(value, ['version', 'runs', 'ideas'], 'Lab records');
+    rejectUnknown(value, ['version', 'runs', 'ideas', ...OPERATIONAL_KEYS], 'Lab records');
     if (value.version !== MARKET_INTELLIGENCE_LAB_VERSION) fail('Lab records version is unsupported.');
     if (!Array.isArray(value.runs) || !Array.isArray(value.ideas)) fail('Lab runs/ideas must be lists.');
+    const registry = value.registry === undefined ? [] : parseLabRegistry(value.registry);
+    const effectiveRegistry = [...REGISTRY, ...registry];
     const runs = value.runs.map(parseLabRun);
-    const ideas = value.ideas.map(parseLabIdea);
+    const ideas = value.ideas.map((idea) => parseLabIdea(idea, effectiveRegistry));
+    const documents = value.documents === undefined ? [] : listOf(value.documents, parseLabDocument, 'documents');
+    const researchDocs = value.researchDocs === undefined ? [] : listOf(value.researchDocs, parseLabResearchDoc, 'researchDocs');
+    const virtualPositions = value.virtualPositions === undefined ? [] : listOf(value.virtualPositions, parseLabVirtualPosition, 'virtualPositions');
+    const costLedger = value.costLedger === undefined ? [] : listOf(value.costLedger, parseLabCostEntry, 'costLedger');
+    const providerGate = value.providerGate === undefined ? null : parseLabProviderGate(value.providerGate);
+    const docById = new Map(documents.map((d) => [d.id, d]));
+    for (const doc of researchDocs) {
+        if (!effectiveRegistry.some((e) => e.ticker === doc.ticker)) fail(`Lab research ticker "${doc.ticker}" is not in the registry; provenance refused.`);
+        const docs = doc.documentIds.map((id) => docById.get(id));
+        if (docs.some((d) => !d)) fail('Lab research document references a document that is not persisted; provenance refused.');
+        if (doc.syntheticOnly !== docs.every((d) => d.synthetic)) fail('Lab research syntheticOnly does not match its documents; provenance refused.');
+        for (const w of doc.warnings) if (!WARNING_PATTERNS.some(([k]) => k === w)) fail(`Lab research warning "${w}" is unknown.`);
+        for (const ev of doc.evidence) {
+            const containing = docs.filter((d) => `${d.title}\n${d.body}`.includes(ev.claimValue));
+            if (ev.status === 'verified' && !containing.some((d) => !d.synthetic
+                && (d.sourceKind === 'official-filing' || d.sourceKind === 'licensed-feed'))) {
+                fail('Lab evidence marked verified is not present in a primary permitted document; provenance refused.');
+            }
+            if (doc.syntheticOnly && ev.status !== 'refused') fail('Synthetic-only Lab evidence must be refused, never verified.');
+            if (ev.status === 'corroborated' && new Set(containing.filter((d) => !d.synthetic).map((d) => d.sourceLabel.toLowerCase())).size < 2) {
+                fail('Lab evidence marked corroborated lacks two independent containing sources.');
+            }
+        }
+        if (doc.criticVerdict === 'usable-with-caution'
+            && (doc.syntheticOnly || doc.evidence.length === 0 || doc.evidence.some((e) => e.status !== 'verified')
+                || doc.warnings.includes('guaranteed-return') || doc.warnings.includes('manipulation'))) {
+            fail('Lab critic verdict usable-with-caution is inconsistent with its evidence; provenance refused.');
+        }
+    }
+    for (const pos of virtualPositions) {
+        if (pos.ideaId !== null && !ideas.some((i) => i.id === pos.ideaId)) fail('Lab virtual position references an idea that is not persisted.');
+    }
     const ids = new Set();
-    for (const record of [...runs, ...ideas]) {
+    for (const record of [...runs, ...ideas, ...documents, ...researchDocs, ...virtualPositions, ...costLedger]) {
         if (ids.has(record.id)) fail(`Lab records contain duplicate id "${record.id}".`);
         ids.add(record.id);
     }
-    return { version: MARKET_INTELLIGENCE_LAB_VERSION, runs, ideas };
+    const records = { version: MARKET_INTELLIGENCE_LAB_VERSION, runs, ideas };
+    if (documents.length) records.documents = documents;
+    if (registry.length) records.registry = registry;
+    if (researchDocs.length) records.researchDocs = researchDocs;
+    if (virtualPositions.length) records.virtualPositions = virtualPositions;
+    if (costLedger.length) records.costLedger = costLedger;
+    if (providerGate) records.providerGate = providerGate;
+    return records;
+}
+/** A backup is not owner approval: restore forces paid activation off. */
+export function parseLabRecordsForRestore(value) {
+    const records = parseLabRecords(value);
+    if (records.providerGate) {
+        records.providerGate = { ...records.providerGate, ownerApprovedActivation: false };
+    }
+    return records;
 }
 
 export function serializeLabRecords(records) {
@@ -188,3 +258,295 @@ function append(storage, key, record) {
 }
 export function appendLabRun(storage, run) { return append(storage, 'runs', run); }
 export function appendLabIdea(storage, idea) { return append(storage, 'ideas', idea); }
+
+/* ---- Operational Lab: permitted ingestion, registry, research docs,
+   virtual portfolio, provider gate + cost ledger (advisory only).
+   Synthetic fixtures remain labelled demo data. No network call is
+   made in the browser and no credential is accepted or stored. ---- */
+const SOURCE_KINDS = ['owner-provided', 'official-filing', 'licensed-feed', 'rss-permitted',
+    'x-api-permitted', 'telegram-consent', 'synthetic-fixture'];
+const CONSENT_KINDS = ['licensed-feed', 'x-api-permitted', 'telegram-consent', 'official-filing', 'rss-permitted'];
+function listOf(value, parse, label) {
+    if (!Array.isArray(value)) fail(`Lab ${label} must be a list.`);
+    return value.map(parse);
+}
+function canonicalTime(value, label) {
+    if (typeof value !== 'string' || new Date(value).toISOString() !== value) {
+        fail(`${label} must be a canonical ISO-8601 timestamp.`);
+    }
+    return value;
+}
+export function parseLabRegistry(value) {
+    const entries = listOf(value, (entry) => {
+        if (!isRecord(entry)) fail('Lab registry entry must be an object.');
+        rejectUnknown(entry, ['ticker', 'company', 'aliases', 'synthetic'], 'Lab registry entry');
+        const ticker = text(entry.ticker, 'registry ticker').toUpperCase();
+        if (!/^[A-Z0-9][A-Z0-9.&-]{0,19}$/.test(ticker)) fail(`Registry ticker "${ticker}" is invalid.`);
+        if (REGISTRY.some((e) => e.ticker === ticker)) fail(`Registry ticker "${ticker}" duplicates a synthetic demo ticker.`);
+        return {
+            ticker, company: text(entry.company, 'registry company'),
+            aliases: Array.isArray(entry.aliases) ? entry.aliases.map((a) => text(a, 'registry alias')) : fail('Registry aliases must be a list.'),
+            synthetic: entry.synthetic === false ? false : fail('User registry entries cannot self-label synthetic; only built-in demo tickers are synthetic.'),
+        };
+    }, 'registry');
+    const seen = new Set();
+    for (const entry of entries) {
+        if (seen.has(entry.ticker)) fail(`Duplicate registry ticker "${entry.ticker}".`);
+        seen.add(entry.ticker);
+    }
+    return entries;
+}
+export function ingestLabDocument(input) {
+    if (!isRecord(input)) fail('Lab document must be an object.');
+    rejectUnknown(input, ['id', 'sourceKind', 'sourceLabel', 'publishedAt', 'title', 'body', 'permissionEvidence'], 'Lab document');
+    if (!SOURCE_KINDS.includes(input.sourceKind)) {
+        fail(`Source kind "${String(input.sourceKind)}" is not permitted. Scraped content, private messages and unknown provenance are refused.`);
+    }
+    const evidence = typeof input.permissionEvidence === 'string' && input.permissionEvidence.trim()
+        ? input.permissionEvidence.trim() : null;
+    if (CONSENT_KINDS.includes(input.sourceKind) && evidence === null) {
+        fail(`Source kind "${input.sourceKind}" requires recorded permission/consent evidence.`);
+    }
+    return {
+        id: text(input.id, 'document id'), sourceKind: input.sourceKind,
+        sourceLabel: text(input.sourceLabel, 'document sourceLabel'),
+        publishedAt: canonicalTime(input.publishedAt, 'document publishedAt'),
+        title: refuseCredentialValue(text(input.title, 'document title'), 'document title'),
+        body: refuseCredentialValue(text(input.body, 'document body'), 'document body'),
+        permissionEvidence: evidence, synthetic: input.sourceKind === 'synthetic-fixture',
+    };
+}
+function parseLabDocument(value) {
+    if (!isRecord(value)) fail('Lab document must be an object.');
+    rejectUnknown(value, ['id', 'sourceKind', 'sourceLabel', 'publishedAt', 'title', 'body', 'permissionEvidence', 'synthetic'], 'Lab document');
+    const doc = ingestLabDocument({
+        id: value.id, sourceKind: value.sourceKind, sourceLabel: value.sourceLabel,
+        publishedAt: value.publishedAt, title: value.title, body: value.body,
+        permissionEvidence: value.permissionEvidence ?? undefined,
+    });
+    if (doc.synthetic !== value.synthetic) fail('Lab document synthetic flag does not match its source kind; provenance refused.');
+    return doc;
+}
+export function analyzeLabDocument(document, registry = REGISTRY) {
+    const doc = parseLabDocument(document);
+    const haystack = `${doc.title}\n${doc.body}`;
+    const lowerHaystack = haystack.toLowerCase();
+    const wordSet = new Set(lowerHaystack.match(/[a-z0-9][a-z0-9.&-]*/g) ?? []);
+    const mentions = registry
+        .filter((entry) => [entry.company, ...(entry.aliases ?? []), entry.ticker]
+            .some((name) => {
+                const needle = name.toLowerCase();
+                return /^[a-z0-9][a-z0-9.&-]*$/.test(needle)
+                    ? wordSet.has(needle)
+                    : lowerHaystack.includes(needle);
+            }))
+        .map((entry) => ({ ticker: entry.ticker, company: entry.company }));
+    const lower = haystack.toLowerCase();
+    const score = POSITIVE.filter((w) => lower.includes(w)).length
+        - NEGATIVE.filter((w) => lower.includes(w)).length;
+    const warnings = WARNING_PATTERNS.filter(([, re]) => re.test(haystack)).map(([kind]) => kind);
+    const claims = [...haystack.matchAll(/-?\d+(?:\.\d+)?\s?%|(?:₹|Rs\.?|INR|\$)\s?\d[\d,]*(?:\.\d+)?\s?(?:crore|lakh|million|billion)?/gi)]
+        .map((m) => m[0].trim());
+    const evidenceStatus = doc.synthetic
+        ? 'synthetic-fixture — unverified, never evidence for a real decision'
+        : (doc.sourceKind === 'official-filing' || doc.sourceKind === 'licensed-feed')
+            ? 'primary permitted source — claims verifiable against this document'
+            : 'single permitted source — claims unverified until corroborated';
+    return {
+        documentId: doc.id, title: doc.title, mentions,
+        sentiment: score > 0 ? 'positive' : score < 0 ? 'negative' : 'neutral',
+        sentimentBasis: 'deterministic lexicon heuristic — not a forecast',
+        warnings, claims, evidenceStatus, synthetic: doc.synthetic,
+    };
+}
+export function buildLabResearchDoc({ id, createdAt, ticker, documents, registry = REGISTRY }) {
+    const symbol = text(ticker, 'research ticker').toUpperCase();
+    if (!Array.isArray(documents) || documents.length === 0) fail('Research document requires permitted documents.');
+    const analyses = documents.map((d) => analyzeLabDocument(d, registry));
+    const syntheticOnly = analyses.every((a) => a.synthetic);
+    const warnings = [...new Set(analyses.flatMap((a) => a.warnings))];
+    const claims = analyses.flatMap((a) => a.claims.map((claimValue) => ({
+        claimValue,
+        status: a.synthetic ? 'refused' : a.evidenceStatus.startsWith('primary') ? 'verified' : 'unverified',
+        detail: a.evidenceStatus,
+    })));
+    const findings = [];
+    if (syntheticOnly) findings.push('All documents are synthetic fixtures; never support a real decision.');
+    if (warnings.includes('guaranteed-return') || warnings.includes('manipulation')) {
+        findings.push('Manipulation/guaranteed-return warnings present; source claims are suspect.');
+    }
+    if (claims.some((c) => c.status !== 'verified')) findings.push('Some claims are unverified/refused; do not cite them as facts.');
+    if (claims.length === 0) findings.push('No numeric claims extracted; narrative only.');
+    const criticVerdict = syntheticOnly || findings.some((f) => f.startsWith('Manipulation'))
+        ? 'refused' : claims.some((c) => c.status !== 'verified') || claims.length === 0
+            ? 'insufficient-evidence' : 'usable-with-caution';
+    return parseLabResearchDoc({
+        id: text(id, 'research id'), createdAt: canonicalTime(createdAt, 'research createdAt'),
+        ticker: symbol, syntheticOnly, advisoryOnly: true,
+        documentIds: documents.map((d) => d.id),
+        perspectives: [
+            { perspective: 'fundamental', observations: [
+                `${analyses.flatMap((a) => a.mentions).filter((m) => m.ticker === symbol).length} registry mention(s) of ${symbol}.`,
+                `${claims.filter((c) => c.status === 'verified').length} of ${claims.length} claim(s) verified against a primary source.`],
+              basis: 'Deterministic extraction over permitted documents.' },
+            { perspective: 'technical', observations: [
+                `Lexicon sentiment: ${analyses.map((a) => a.sentiment).join(', ')} (heuristic).`,
+                'No price series in the Lab; technical levels unavailable, never invented.'],
+              basis: 'Sentiment heuristic only.' },
+            { perspective: 'contrarian', observations: warnings.length
+                ? warnings.map((w) => `Warning: ${w}`) : ['No manipulation/urgency warnings detected; absence is not evidence of quality.'],
+              basis: 'Warning scan over the same documents.' },
+        ],
+        warnings, evidence: claims, criticVerdict, criticFindings: findings,
+    });
+}
+function parseLabResearchDoc(value) {
+    if (!isRecord(value)) fail('Lab research document must be an object.');
+    rejectUnknown(value, ['id', 'createdAt', 'ticker', 'syntheticOnly', 'advisoryOnly', 'documentIds', 'perspectives', 'warnings', 'evidence', 'criticVerdict', 'criticFindings'], 'Lab research document');
+    if (typeof value.syntheticOnly !== 'boolean' || value.advisoryOnly !== true) fail('Lab research document must record syntheticOnly and be advisoryOnly.');
+    if (!['usable-with-caution', 'insufficient-evidence', 'refused'].includes(value.criticVerdict)) fail('Lab critic verdict is invalid.');
+    return {
+        id: text(value.id, 'research id'), createdAt: canonicalTime(value.createdAt, 'research createdAt'),
+        ticker: text(value.ticker, 'research ticker').toUpperCase(),
+        syntheticOnly: value.syntheticOnly, advisoryOnly: true,
+        documentIds: textList(value.documentIds, 'research documentIds'),
+        perspectives: listOf(value.perspectives, (p) => {
+            if (!isRecord(p)) fail('Lab perspective must be an object.');
+            rejectUnknown(p, ['perspective', 'observations', 'basis'], 'Lab perspective');
+            if (!['fundamental', 'technical', 'contrarian'].includes(p.perspective)) fail('Lab perspective is invalid.');
+            return { perspective: p.perspective, observations: textList(p.observations, 'perspective observations'), basis: text(p.basis, 'perspective basis') };
+        }, 'perspectives'),
+        warnings: Array.isArray(value.warnings) ? value.warnings.map((w) => text(w, 'research warning')) : fail('Lab research warnings must be a list.'),
+        evidence: listOf(value.evidence, (e) => {
+            if (!isRecord(e)) fail('Lab evidence must be an object.');
+            rejectUnknown(e, ['claimValue', 'status', 'detail'], 'Lab evidence');
+            if (!['verified', 'corroborated', 'unverified', 'refused'].includes(e.status)) fail('Lab evidence status is invalid.');
+            return { claimValue: text(e.claimValue, 'evidence claim'), status: e.status, detail: text(e.detail, 'evidence detail') };
+        }, 'evidence'),
+        criticVerdict: value.criticVerdict,
+        criticFindings: Array.isArray(value.criticFindings) ? value.criticFindings.map((f) => text(f, 'critic finding')) : fail('Lab critic findings must be a list.'),
+    };
+}
+function parseLabVirtualPosition(value) {
+    if (!isRecord(value)) fail('Lab virtual position must be an object.');
+    rejectUnknown(value, ['id', 'ticker', 'quantity', 'entryPricePaise', 'currentPricePaise', 'ideaId'], 'Lab virtual position');
+    if (!Number.isFinite(value.quantity) || value.quantity <= 0 || value.quantity > 1e9) fail('Virtual quantity must be positive and bounded.');
+    if (!Number.isSafeInteger(value.entryPricePaise) || value.entryPricePaise < 0) fail('Virtual entryPricePaise must be non-negative integer paise.');
+    if (value.currentPricePaise !== null && value.currentPricePaise !== undefined
+        && (!Number.isSafeInteger(value.currentPricePaise) || value.currentPricePaise < 0)) {
+        fail('Virtual currentPricePaise must be non-negative integer paise or null.');
+    }
+    if (value.ideaId !== null && value.ideaId !== undefined && typeof value.ideaId !== 'string') fail('Virtual ideaId must be a string or null.');
+    return {
+        id: text(value.id, 'virtual id'), ticker: text(value.ticker, 'virtual ticker').toUpperCase(),
+        quantity: value.quantity, entryPricePaise: value.entryPricePaise,
+        currentPricePaise: value.currentPricePaise ?? null,
+        ideaId: value.ideaId ?? null,
+    };
+}
+export function attributeLabVirtualPortfolio(positions) {
+    const rows = positions.map((raw) => {
+        const p = parseLabVirtualPosition(raw);
+        const costPaise = Math.round(p.quantity * p.entryPricePaise);
+        const valuePaise = p.currentPricePaise === null ? null : Math.round(p.quantity * p.currentPricePaise);
+        return { ...p, costPaise, valuePaise,
+            gainPaise: valuePaise === null ? null : valuePaise - costPaise,
+            note: valuePaise === null ? 'No caller-supplied current price; value unavailable, never invented.' : 'Simulation with caller-supplied prices.' };
+    });
+    const priced = rows.filter((r) => r.valuePaise !== null);
+    return {
+        simulation: true, rows,
+        totalCostPaise: rows.reduce((s, r) => s + r.costPaise, 0),
+        totalValuePaise: priced.length ? priced.reduce((s, r) => s + r.valuePaise, 0) : null,
+        totalGainPaise: priced.length ? priced.reduce((s, r) => s + r.gainPaise, 0) : null,
+        disclaimer: 'Virtual portfolio simulation only; no real holdings, orders or money movement.',
+    };
+}
+function parseLabCostEntry(value) {
+    if (!isRecord(value)) fail('Lab cost entry must be an object.');
+    rejectUnknown(value, ['id', 'at', 'provider', 'model', 'promptTokens', 'completionTokens', 'costUsd', 'estimatedBeforeCallUsd'], 'Lab cost entry');
+    for (const field of ['promptTokens', 'completionTokens']) {
+        if (!Number.isSafeInteger(value[field]) || value[field] < 0) fail(`Cost ${field} must be a non-negative integer.`);
+    }
+    for (const field of ['costUsd', 'estimatedBeforeCallUsd']) {
+        if (!Number.isFinite(value[field]) || value[field] < 0) fail(`Cost ${field} must be non-negative.`);
+    }
+    return {
+        id: text(value.id, 'cost id'), at: canonicalTime(value.at, 'cost at'),
+        provider: text(value.provider, 'cost provider'), model: text(value.model, 'cost model'),
+        promptTokens: value.promptTokens, completionTokens: value.completionTokens,
+        costUsd: value.costUsd, estimatedBeforeCallUsd: value.estimatedBeforeCallUsd,
+    };
+}
+export function parseLabProviderGate(value) {
+    if (!isRecord(value)) fail('Lab provider gate must be an object.');
+    rejectUnknown(value, ['provider', 'ownerApprovedActivation', 'monthlySpendLimitUsd', 'keyEnvVar'], 'Lab provider gate');
+    if (!['gemini', 'muse', 'claude', 'ollama', 'local-stub'].includes(value.provider)) fail('Lab provider is invalid.');
+    if (typeof value.ownerApprovedActivation !== 'boolean') fail('Lab ownerApprovedActivation must be a boolean.');
+    if (value.monthlySpendLimitUsd !== null
+        && (!Number.isFinite(value.monthlySpendLimitUsd) || value.monthlySpendLimitUsd <= 0)) {
+        fail('Lab monthlySpendLimitUsd must be positive or null.');
+    }
+    const keyEnvVar = value.keyEnvVar ?? null;
+    const pinned = { gemini: 'GEMINI_API_KEY', muse: 'MODEL_API_KEY', claude: 'ANTHROPIC_API_KEY', ollama: null, 'local-stub': null }[value.provider];
+    if (keyEnvVar !== pinned) fail(`Lab keyEnvVar for ${value.provider} must be ${pinned ?? 'null'}; foreign env-var names are refused.`);
+    return {
+        provider: value.provider, ownerApprovedActivation: value.ownerApprovedActivation,
+        monthlySpendLimitUsd: value.monthlySpendLimitUsd, keyEnvVar,
+    };
+}
+export function labCostStatus(gate, costLedger, estimatedUsd, atIso) {
+    const parsed = gate ? parseLabProviderGate(gate) : null;
+    if (estimatedUsd !== null && estimatedUsd !== undefined
+        && (!Number.isFinite(estimatedUsd) || estimatedUsd < 0)) fail('Estimated cost must be finite and non-negative.');
+    const entries = (costLedger ?? []).map(parseLabCostEntry);
+    const atText = text(atIso, 'cost status at');
+    if (!/^\d{4}-\d{2}-\d{2}([T ].*)?$/.test(atText) || Number.isNaN(Date.parse(atText))) fail('cost status at must be a valid date.');
+    const month = atText.slice(0, 7);
+    const spentUsd = entries.filter((e) => e.at.slice(0, 7) === month)
+        .reduce((s, e) => s + e.costUsd, 0);
+    if (parsed && (parsed.provider === 'ollama' || parsed.provider === 'local-stub')) {
+        return { activationReady: true, spentUsd, remainingUsd: null,
+            detail: 'Local provider; no paid activation, limit or key required. Loopback transport only.' };
+    }
+    if (!parsed || !parsed.ownerApprovedActivation) {
+        return { activationReady: false, spentUsd, remainingUsd: null,
+            detail: 'Paid activation off: owner activation, positive monthly limit and server-side key env var are all required. Selection alone never activates.' };
+    }
+    if (!parsed.monthlySpendLimitUsd || !parsed.keyEnvVar) {
+        return { activationReady: false, spentUsd, remainingUsd: null,
+            detail: 'Paid activation off: record a positive monthly spend limit and the key env-var name (never the key).' };
+    }
+    const remainingUsd = parsed.monthlySpendLimitUsd - spentUsd;
+    if (estimatedUsd !== null && estimatedUsd !== undefined && estimatedUsd > remainingUsd) {
+        return { activationReady: false, spentUsd, remainingUsd,
+            detail: `Estimated USD ${estimatedUsd.toFixed(6)} exceeds remaining monthly limit USD ${remainingUsd.toFixed(6)}; call refused before any network attempt.` };
+    }
+    return { activationReady: true, spentUsd, remainingUsd,
+        detail: `Owner-activated with monthly limit USD ${parsed.monthlySpendLimitUsd}; spent USD ${spentUsd.toFixed(6)} this month. Key is read server-side from ${parsed.keyEnvVar} only.` };
+}
+export function appendLabRecord(storage, key, record) {
+    if (!['documents', 'researchDocs', 'virtualPositions', 'costLedger'].includes(key)) fail(`Lab collection "${key}" is not appendable.`);
+    const records = readLabRecords(storage);
+    const next = parseLabRecords({ ...records, [key]: [...(records[key] ?? []), record] });
+    storage.setItem(MARKET_INTELLIGENCE_LAB_NAMESPACE, JSON.stringify(next));
+    return next;
+}
+export function upsertLabRegistryEntry(storage, entry) {
+    const records = readLabRecords(storage);
+    const clean = parseLabRegistry([entry])[0];
+    const registry = [...(records.registry ?? []).filter((e) => e.ticker !== clean.ticker), clean]
+        .sort((a, b) => a.ticker.localeCompare(b.ticker));
+    const next = parseLabRecords({ ...records, registry });
+    storage.setItem(MARKET_INTELLIGENCE_LAB_NAMESPACE, JSON.stringify(next));
+    return next;
+}
+export function setLabProviderGate(storage, gate) {
+    const records = readLabRecords(storage);
+    const next = parseLabRecords({ ...records, providerGate: parseLabProviderGate(gate) });
+    storage.setItem(MARKET_INTELLIGENCE_LAB_NAMESPACE, JSON.stringify(next));
+    return next;
+}
+export function effectiveLabRegistry(records) {
+    return [...REGISTRY, ...(records.registry ?? [])];
+}

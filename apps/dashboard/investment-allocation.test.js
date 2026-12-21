@@ -61,10 +61,19 @@ describe('investment allocation analysis', () => {
         const result = analyzeInvestmentAllocation({ positions: [position('account-1', 'equity-1', 10, 600), position('account-2', 'equity-2', 5, 200), position('account-1', 'fund-1', 4, 200)], instruments, accounts, policy: policy(), asOfDate });
         expect(result.status).toBe('available');
         expect(result.totalValue).toBe(1000);
-        expect(result.rows).toEqual([
+        expect(result.rows.map((row) => Object.fromEntries(Object.entries(row).filter(([key]) => key !== 'holdings')))).toEqual([
             { key: 'Equity', actualValue: 800, actualWeightPercent: 80, targetWeightPercent: 60, driftPercentagePoints: 20, driftValue: 200 },
             { key: 'MutualFund', actualValue: 200, actualWeightPercent: 20, targetWeightPercent: 40, driftPercentagePoints: -20, driftValue: -200 }
         ]);
+        // Drill-down: holdings behind each category sum to the row, and
+        // the reconciliation identity holds against the total.
+        expect(result.rows[0].holdings.map((h) => [h.accountId, h.instrumentId, h.marketValue]))
+            .toEqual([['account-1', 'equity-1', 600], ['account-2', 'equity-2', 200]]);
+        expect(result.reconciliation).toMatchObject({
+            totalValue: 1000, rowsActualValue: 1000, holdingsActualValue: 1000,
+            difference: 0, actualWeightPercentTotal: 100, targetWeightPercentTotal: 100,
+            identityHolds: true
+        });
         expect(result.hhi).toBeCloseTo(0.68);
         expect(result.effectiveCategoryCount).toBeCloseTo(1 / 0.68);
     });
@@ -173,5 +182,59 @@ describe('classification-grouped allocation (C→K consumption)', () => {
             .toThrow(/unsupported capBand/);
         expect(validateInvestmentAllocationPolicy(
             policy({ groupBy: 'geography', targets: [{ key: 'india', weightPercent: 100 }] }), { accounts, instruments }).groupBy).toBe('geography');
+    });
+});
+
+describe('allocation drill-down, coverage and fail-closed reconciliation (fin-intel C)', () => {
+    const classification = (overrides = {}) => ({
+        id: 'class-1', instrumentId: 'equity-1', assetClass: 'equity', sector: 'Banking',
+        provenance: 'user-entered', effectiveFrom: '2026-01-01',
+        recordedAt: '2026-01-02T00:00:00.000Z', ...overrides
+    });
+    it('drills classification groups to holdings and names unclassified coverage', () => {
+        const result = analyzeInvestmentAllocation({
+            positions: [position('account-1', 'equity-1', 1, 700), position('account-1', 'fund-1', 1, 300)],
+            instruments, accounts,
+            policy: policy({ groupBy: 'assetClass', targets: [
+                { key: 'equity', weightPercent: 70 }, { key: 'unclassified', weightPercent: 30 }] }),
+            asOfDate, classifications: [classification()]
+        });
+        const equity = result.rows.find((row) => row.key === 'equity');
+        expect(equity.holdings).toHaveLength(1);
+        expect(equity.holdings[0].classification.assetClass)
+            .toMatchObject({ value: 'equity', provenance: 'user-entered' });
+        expect(equity.holdings[0].missingClassificationDimensions).toContain('capBand');
+        const unclassified = result.rows.find((row) => row.key === 'unclassified');
+        expect(unclassified.holdings[0].instrumentId).toBe('fund-1');
+        const coverage = result.classificationCoverage.dimensions
+            .find((d) => d.dimension === 'assetClass');
+        expect(coverage.classifiedShare).toBeCloseTo(0.7);
+        expect(coverage.unclassifiedInstrumentIds).toEqual(['fund-1']);
+        expect(result.reconciliation.exceptions.join(' ')).toMatch(/Unclassified/);
+    });
+    it('does not leak classifications recorded after the recorded-at cutoff', () => {
+        const result = analyzeInvestmentAllocation({
+            positions: [position('account-1', 'equity-1', 1, 100)],
+            instruments, accounts,
+            policy: policy({ groupBy: 'assetClass', targets: [{ key: 'unclassified', weightPercent: 100 }] }),
+            asOfDate, recordedAtCutoff: new Date('2026-06-01T00:00:00.000Z'),
+            classifications: [classification({ recordedAt: '2026-12-01T00:00:00.000Z' })]
+        });
+        expect(result.rows).toHaveLength(1);
+        expect(result.rows[0].key).toBe('unclassified');
+        expect(result.rows[0].holdings[0].classification.assetClass).toBeNull();
+    });
+    it('names unvalued holdings in exceptions and refuses duplicate positions', () => {
+        const result = analyzeInvestmentAllocation({
+            positions: [position('account-1', 'equity-1', 1, 700), position('account-1', 'fund-1', 1, null)],
+            instruments, accounts, policy: policy(), asOfDate
+        });
+        expect(result.status).toBe('unavailable');
+        expect(result.unvaluedHoldings.map((h) => h.instrumentId)).toEqual(['fund-1']);
+        expect(result.exceptions.join(' ')).toMatch(/fund-1/);
+        expect(() => analyzeInvestmentAllocation({
+            positions: [position('account-1', 'equity-1', 1, 100), position('account-1', 'equity-1', 1, 100)],
+            instruments, accounts, policy: policy(), asOfDate
+        })).toThrow(/Duplicate position/);
     });
 });

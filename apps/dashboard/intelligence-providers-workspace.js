@@ -26,8 +26,14 @@ import {
     familyWealthProvider,
     filterTransactionsForDrillDown,
     fireProvider,
+    monthlyCapitalGains,
     monthlyCashMovements,
+    monthlyDataQualityExceptions,
     monthlyFireProgress,
+    monthlyHouseholdCashFlow,
+    monthlyLiabilitiesDetail,
+    monthlyPerformanceDetail,
+    monthlyRiskDetail,
     monthlyReportProvider,
     ownerDecisionsFromAlerts,
     performanceProvider,
@@ -47,6 +53,10 @@ const KEYS = {
 let latestSnapshot = null;
 let latestReport = null;
 let latestFireRun = null;
+let latestPerformance = null;
+let latestTaxReport = null;
+let latestRiskSummary = null;
+let latestUnappliedCorporateActions = [];
 
 function register(slotId, provider) {
     window.dispatchEvent(new CustomEvent('pfo:intelligence-provider', {
@@ -84,6 +94,7 @@ function refreshLedgerProviders() {
         const partition = partitionStoredCorporateActionsForPortfolio(
             readStoredCorporateActions(), asOfDate,
         );
+        latestUnappliedCorporateActions = partition.unapplied;
         register('corporate-actions', corporateActionsProvider(partition, asOfDate));
         const assetClassByInstrumentId = {};
         for (const instrument of ledger.investmentInstruments) {
@@ -101,6 +112,7 @@ function refreshLedgerProviders() {
             }),
             assetClassByInstrumentId,
         });
+        latestPerformance = performance;
         register('performance', performanceProvider(performance, asOfDate));
         const taxReport = buildTaxLotReport({
             accounts: ledger.investmentAccounts,
@@ -111,6 +123,7 @@ function refreshLedgerProviders() {
             corporateActions: partition.actions,
             unappliedCorporateActions: partition.unapplied,
         });
+        latestTaxReport = taxReport;
         register('tax-lots', taxLotsProvider(taxReport, asOfDate));
         const positions = analyzeInvestmentPortfolio({
             accounts: ledger.investmentAccounts,
@@ -123,14 +136,14 @@ function refreshLedgerProviders() {
         });
         const currencies = [...new Set(positions.map((p) => p.currency))].sort();
         const inr = currencies.includes('INR') ? 'INR' : currencies[0];
-        register('risk', inr === undefined
+        latestRiskSummary = inr === undefined ? null : analyzePortfolioRisk(
+            positions.filter((p) => p.currency === inr),
+            ledger.investmentInstruments, asOfDate,
+            { classifications: readClassifications() },
+        );
+        register('risk', latestRiskSummary === null
             ? riskProvider({ holdingCount: 0 }, asOfDate)
-            : riskProvider(
-                analyzePortfolioRisk(
-                    positions.filter((p) => p.currency === inr),
-                    ledger.investmentInstruments, asOfDate,
-                    { classifications: readClassifications() },
-                ), asOfDate));
+            : riskProvider(latestRiskSummary, asOfDate));
     } catch (error) {
         const reason = error instanceof Error ? error.message : 'Calculation failed.';
         for (const slotId of ['performance', 'tax-lots', 'corporate-actions', 'risk']) {
@@ -178,8 +191,20 @@ async function generateMonthlyReport() {
         const reports = await import('./reports-runtime/MonthlyFamilyOfficeReport.js');
         const periodInput = $('#monthly-report-period');
         const valuationDate = new Date(latestSnapshot.familyWealth.asOf);
-        const period = periodInput?.value
-            || valuationDate.toISOString().slice(0, 7);
+        // The report period is the Asia/Kolkata month containing the
+        // valuation date; a different month would mislabel figures.
+        const valuationPeriod = new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit',
+        }).format(valuationDate).slice(0, 7);
+        const period = periodInput?.value || valuationPeriod;
+        if (period !== valuationPeriod) {
+            setMonthlyStatus(
+                `Report month must be ${valuationPeriod}, the month of the valuation date `
+                + `${latestSnapshot.familyWealth.asOf.slice(0, 10)}. Rebuild the snapshot `
+                + 'for a different month, or clear the month to use the valuation month.',
+            );
+            return;
+        }
         let cashMovements = null;
         let ownerDecisions = [];
         try {
@@ -202,14 +227,37 @@ async function generateMonthlyReport() {
             });
             ownerDecisions = ownerDecisionsFromAlerts(alerts);
         } catch { ownerDecisions = []; }
+        const generatedAt = new Date();
+        const fireProgress = monthlyFireProgress(latestFireRun);
+        let householdCashFlow = null;
+        try {
+            const raw = localStorage.getItem('pfo-os.cash-flow.v1');
+            householdCashFlow = monthlyHouseholdCashFlow(
+                raw === null ? [] : JSON.parse(raw), period,
+            );
+        } catch { householdCashFlow = null; }
         latestReport = reports.createMonthlyFamilyOfficeReport({
             period,
             valuationDate,
-            generatedAt: new Date(),
+            generatedAt,
             analysis: latestSnapshot.familyWealth,
             cashMovements,
-            fireProgress: monthlyFireProgress(latestFireRun),
+            fireProgress,
             ownerDecisions,
+            performanceDetail: monthlyPerformanceDetail(latestPerformance),
+            capitalGains: monthlyCapitalGains(latestTaxReport),
+            householdCashFlow,
+            liabilitiesDetail: monthlyLiabilitiesDetail(latestSnapshot.familyWealth),
+            riskDetail: monthlyRiskDetail(latestRiskSummary),
+            dataQualityExceptions: monthlyDataQualityExceptions({
+                unappliedCorporateActions: latestUnappliedCorporateActions,
+                performanceWarnings: latestPerformance?.warnings ?? [],
+                taxWarnings: latestTaxReport?.warnings ?? [],
+                snapshotAsOf: latestSnapshot.familyWealth.asOf,
+                generatedAt: generatedAt.toISOString(),
+                householdCashFlowAvailable: householdCashFlow !== null,
+                fireAvailable: fireProgress !== null,
+            }),
         });
         register('monthly-report', monthlyReportProvider(latestReport));
         const summary = $('#monthly-report-summary');
@@ -225,6 +273,33 @@ async function generateMonthlyReport() {
                 item.textContent = `Missing data disclosed: ${missing}.`;
                 summary.append(item);
             }
+            for (const exception of latestReport.dataQualityExceptions ?? []) {
+                const item = document.createElement('li');
+                item.textContent = `Data-quality ${exception.severity}: ${exception.label} — ${exception.detail}`;
+                if (exception.href) {
+                    const link = document.createElement('a');
+                    link.href = exception.href;
+                    link.textContent = ' Review';
+                    item.append(link);
+                }
+                summary.append(item);
+            }
+            const drillItem = document.createElement('li');
+            drillItem.textContent = 'Drill down: ';
+            const drillLabels = {
+                'net-worth': 'Net worth', performance: 'Performance',
+                'capital-gains': 'Capital gains', 'household-cash-flow': 'Cash flow',
+                liabilities: 'Liabilities', fire: 'FIRE', risk: 'Risk',
+            };
+            for (const [sectionId, label] of Object.entries(drillLabels)) {
+                const href = latestReport.drillDowns?.[sectionId];
+                if (!href) continue;
+                const link = document.createElement('a');
+                link.href = href;
+                link.textContent = label;
+                drillItem.append(link, document.createTextNode(' · '));
+            }
+            summary.append(drillItem);
         }
         $('#monthly-report-download-html').disabled = false;
         $('#monthly-report-download-csv').disabled = false;
