@@ -920,6 +920,7 @@ try {
     // navigation (no reload): the intelligence workspace holds the
     // built snapshot in module state from the snapshot-built event.
     await page.goto(baseUrl + '#monthly-report', { waitUntil: 'load' });
+    process.stdout.write('::notice title=monthly-status::' + JSON.stringify(await page.locator('#monthly-report-status').innerText().catch(() => 'missing')) + ' url=' + page.url() + '\n');
     await page.waitForFunction(() => globalThis.document.querySelector('#monthly-report-status')
         ?.textContent.includes('Snapshot ready'));
     await page.locator('#monthly-report-period').fill('2026-10');
