@@ -97,9 +97,9 @@ describe('backup/restore collection coverage (tripwires)', () => {
         }
     });
 
-    it('keeps the FIRE online-backup tripwire at 37 with its rationale', () => {
+    it('keeps the FIRE online-backup tripwire at 38 with its rationale', () => {
         const smoke = readRepo('scripts/dashboard/fire-planner-browser-smoke.mjs');
-        expect(smoke).toContain('expectedBackupCollectionCount, 37');
+        expect(smoke).toContain('expectedBackupCollectionCount, 38');
         // 33 required + sessions + runs + dashboardImportHistory populated by
         // that smoke; connections/sync/illiquidAssets absent (never populated there). If a workstream adds an
         // that smoke; connections/sync/instrumentClassifications absent (optional, unpopulated there). If a workstream adds an
@@ -109,7 +109,7 @@ describe('backup/restore collection coverage (tripwires)', () => {
         // current payload assembly (Mission 10 F persistence); connections/
         // sync absent. If a workstream adds an always-carried collection,
         // this pin and the smoke must move together.
-        expect(33 + 4).toBe(37);
+        expect(33 + 5).toBe(38); // + fireSimulationRecords saved by the simulator run in that smoke (Wave C)
     });
 
     it('keeps exactly 9 license pins, each present in the lockfile', () => {
