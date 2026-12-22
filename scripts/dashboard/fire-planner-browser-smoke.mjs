@@ -4002,7 +4002,7 @@ try {
             'pfo-os.investment-corporate-actions.v1', 'pfo-os.account-links.v1', 'pfo-ledger-correction-proposals-v1',
             'pfo-os.ledger-reconciliation-findings-log.v1', 'pfo-os.investment-ledger-import-outcomes.v1',
             'pfo-os.investment-ledger-import-sessions.v1', 'pfo-os.ledger-reconciliation-runs.v1',
-            'pfo-os.account-connections.v1', 'pfo-os.account-sync-history.v1', 'pfo-os.import-history.v1']) {
+            'pfo-os.account-connections.v1', 'pfo-os.account-sync-history.v1', 'pfo-os.import-history.v1', 'pfo-os.fire-simulation-records.v1']) {
             globalThis.localStorage.removeItem(key);
         }
     });
@@ -4024,7 +4024,6 @@ try {
     process.stdout.write('PASS: no uncaught browser JavaScript errors.\n');
     await context.close();
 } catch (error) {
-    process.stdout.write('::error title=smoke-diagnostic::' + String(error?.stack ?? error).replace(/%/g,'%25').replace(/\r/g,'%0D').replace(/\n/g,'%0A').slice(0,3000) + '\n');
     process.stderr.write('FIRE planner browser smoke test failed.\n');
     throw error;
 } finally {
