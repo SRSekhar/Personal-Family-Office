@@ -1838,6 +1838,7 @@ try {
 
     process.stdout.write('PASS: product journey — navigation, family setup, ledger seeding, asset entry, import, template → pending → approve → commit, portfolio, snapshot, account connections, reconcile → history, corporate actions, FIRE planner/compare/simulator (blank assumptions, explicit fills, reload), monthly report, Lab/monitoring content, 320px wrapping, reports, backup/restore, login/logout.\n');
 } catch (error) {
+    process.stdout.write('::error title=journey-diagnostic::' + String(error?.stack ?? error).replace(/%/g,'%25').replace(/\r/g,'%0D').replace(/\n/g,'%0A').slice(0,3000) + '\n');
     process.stderr.write('FAIL: product journey — ' + (error instanceof Error ? error.stack : String(error)) + '\n');
     // Capture browser-side failure evidence into the temporary directory
     // (uploaded by CI as product-journey-evidence): a screenshot, the
