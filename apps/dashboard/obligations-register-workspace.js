@@ -30,6 +30,7 @@ import {
     validateFamilyObligations,
     validateInsurancePolicies,
 } from './obligations-register.js';
+import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 const COLLECTIONS = [
     { key: 'insurancePolicies', namespace: INSURANCE_POLICIES_STORAGE_NAMESPACE, validate: validateInsurancePolicies },
@@ -58,7 +59,7 @@ function readAll() {
 function saveCollection(key, entries) {
     const { namespace, validate } = COLLECTIONS.find((collection) => collection.key === key);
     localStorage.setItem(namespace, JSON.stringify(validate(entries)));
-    window.dispatchEvent(new Event('pfo:workspace-updated'));
+    announceWorkspaceUpdated(window, [namespace]);
 }
 
 function listInto(element, lines, emptyText) {
@@ -180,8 +181,10 @@ function renderPolicyRows(root, policies) {
 
 function ledgerValuationAlertInputs() {
     try {
-        const valuations = JSON.parse(localStorage.getItem('pfo-os.investment-valuations.v1') ?? '[]');
-        const instruments = JSON.parse(localStorage.getItem('pfo-os.investment-instruments.v1') ?? '[]');
+        const valuations = sharedWorkspaceSnapshot()
+            .read('pfo-os.investment-valuations.v1', []);
+        const instruments = sharedWorkspaceSnapshot()
+            .read('pfo-os.investment-instruments.v1', []);
         return latestValuationAlertInputs(
             Array.isArray(valuations) ? valuations : [],
             Array.isArray(instruments) ? instruments : []);
@@ -393,7 +396,7 @@ function initialize() {
     root.dataset.obligationsRegisterReady = 'true';
     wire(root);
     render();
-    window.addEventListener('pfo:workspace-updated', render);
+    onWorkspaceUpdated([...COLLECTIONS.map((c) => c.namespace), 'pfo-os.investment-valuations.v1', 'pfo-os.investment-instruments.v1'], render);
 }
 
 document.addEventListener('DOMContentLoaded', initialize, { once: true });

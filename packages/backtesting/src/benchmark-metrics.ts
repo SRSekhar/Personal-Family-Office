@@ -292,6 +292,19 @@ function validateBenchmarkDataset(dataset: BacktestDataset, configuration: Backt
     // datasets: a restricted (e.g. NSE bhavcopy) or display-only
     // benchmark must not enter a run through the metrics side door.
     assertEligibleForRun(dataset.source);
+    // Benchmark comparison is an analysis use of the benchmark
+    // dataset on top of the run use: an explicit permitted-uses
+    // list must name `analysis` exactly — a list granting only
+    // `backtesting` does not silently grant the analysis the
+    // benchmark return, alpha and tracking error are computed from.
+    if (
+        dataset.source.permittedUses !== undefined &&
+        !dataset.source.permittedUses.includes('analysis')
+    ) {
+        throw new RangeError(
+            `Benchmark dataset ${dataset.id} recorded permitted uses do not include 'analysis'; benchmark comparison is an analysis use and an explicit grant for another use never implies it.`
+        );
+    }
     if (dataset.instrument.currency !== configuration.currency) {
         throw new RangeError(
             `Benchmark dataset ${dataset.id} currency ${dataset.instrument.currency} does not match the run currency ${configuration.currency}; no FX conversion is performed.`
@@ -395,6 +408,15 @@ export interface RiskMetricsComputationInput {
 
 export function computeRiskMetrics(input: RiskMetricsComputationInput): ComputedRiskMetrics {
     const { configuration, decisions, metricsConfiguration } = input;
+    // Fail closed at this entry point too, not only in callers that
+    // remember to validate first: a direct caller must not compute
+    // benchmark returns/alpha from a restricted, display-only or
+    // otherwise ineligible benchmark dataset by skipping
+    // `validateMetricsConfiguration`. Validation is pure, so the
+    // simulator/paper paths validating beforehand is harmless.
+    if (metricsConfiguration !== undefined) {
+        validateMetricsConfiguration(metricsConfiguration, configuration);
+    }
     const notConfigured = metricsConfiguration === undefined;
     const requested = new Set(metricsConfiguration?.requestedMetrics ?? []);
     const provenance: MetricsConfigurationProvenance = {

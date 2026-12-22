@@ -409,8 +409,14 @@ export function previewInvestmentLedgerCsvImport(
  * again, then commit. Duplicate handling is delegated to
  * `importInvestmentTransactions`: hard duplicates are rejected, suspected
  * identical-field candidates are rejected unless the caller supplies the
- * reviewed `allowSuspectedDuplicates` override. The input ledger is never
- * mutated; the returned result carries the new ledger.
+ * reviewed `allowSuspectedDuplicates` override. Amount-correction rows
+ * are order-independent (a correction may precede its basis in the
+ * file) and failure-isolated: a correction whose basis is absent, was
+ * rejected, or does not match is a per-row rejection in the result —
+ * resumable by re-committing that row once the basis has landed —
+ * never a batch-fatal throw and never an unlinked landing, and its
+ * reconciliation-proposal provenance is preserved verbatim. The input
+ * ledger is never mutated; the returned result carries the new ledger.
  */
 export function commitInvestmentLedgerImportPreview(
     existingLedger: InvestmentLedger,

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+    acknowledgeLedgerKeepReconciliation,
     attachLedgerFindingEvidence,
     buildLedgerAuditTrail,
     detectLedgerDuplicateTransactions,
@@ -108,6 +109,128 @@ describe('ledger finding evidence', () => {
             withdrawn, 'EV-1', 'correct-ledger-to-statement', 'Owner', '2026-12-19T07:00:00.000Z',
         );
         expect(reselected[0].discrepancy.ownerSelection).toBe('correct-ledger-to-statement');
+    });
+
+    it('acknowledges a keep-ledger case as a persisted evidence-bound record, terminal per case', () => {
+        const collection = attachLedgerFindingEvidence([], input);
+        // Unselected and correct-ledger cases fail closed.
+        expect(() => acknowledgeLedgerKeepReconciliation(
+            collection, 'EV-1', 'ACK-1', 'Owner', '2026-12-19T06:00:00.000Z',
+        )).toThrow(/Only an explicit accept-ledger/);
+        const correcting = selectLedgerDiscrepancyPath(
+            collection, 'EV-1', 'correct-ledger-to-statement', 'Owner', '2026-12-19T05:00:00.000Z',
+        );
+        expect(planLedgerAmountDiscrepancy(correcting[0]).acknowledgementStatus).toBe('not-applicable');
+        expect(() => acknowledgeLedgerKeepReconciliation(
+            correcting, 'EV-1', 'ACK-1', 'Owner', '2026-12-19T06:00:00.000Z',
+        )).toThrow(/Only an explicit accept-ledger/);
+
+        const selected = selectLedgerDiscrepancyPath(
+            collection, 'EV-1', 'accept-ledger-with-explanation', 'Owner',
+            '2026-12-19T05:00:00.000Z', 'Statement rounds to nearest rupee; ledger paise verified.',
+        );
+        // A bare selection is pending, not an acknowledged state.
+        const pending = planLedgerAmountDiscrepancy(selected[0]);
+        expect(pending.status).toBe('owner-selected');
+        expect(pending.acknowledgementStatus).toBe('pending');
+        expect(selected[0].acknowledgedReconciliation).toBeUndefined();
+        // Only the operator who recorded the selection acknowledges.
+        expect(() => acknowledgeLedgerKeepReconciliation(
+            selected, 'EV-1', 'ACK-1', 'Someone Else', '2026-12-19T06:00:00.000Z',
+        )).toThrow(/must be the operator who recorded the owner selection/);
+
+        const acknowledged = acknowledgeLedgerKeepReconciliation(
+            selected, 'EV-1', 'ACK-1', 'Owner', '2026-12-19T06:00:00.000Z',
+        );
+        expect(acknowledged[0].acknowledgedReconciliation).toEqual({
+            schemaVersion: 1,
+            recordId: 'ACK-1',
+            status: 'acknowledged',
+            path: 'accept-ledger-with-explanation',
+            attachmentId: 'EV-1',
+            findingRef: input.findingRef,
+            expectedPaise: 125050,
+            actualPaise: 125000,
+            deltaPaise: 50,
+            currency: 'INR',
+            explanation: 'Statement rounds to nearest rupee; ledger paise verified.',
+            acknowledgedBy: 'Owner',
+            acknowledgedAt: '2026-12-19T06:00:00.000Z',
+        });
+        expect(acknowledged[0].history.map((entry) => entry.action))
+            .toEqual(['attached', 'owner-selected', 'reconciliation-acknowledged']);
+        const plan = planLedgerAmountDiscrepancy(acknowledged[0]);
+        expect(plan.status).toBe('acknowledged-keep-ledger');
+        expect(plan.acknowledgementStatus).toBe('acknowledged');
+        expect(plan.acknowledgedReconciliation.recordId).toBe('ACK-1');
+        expect(plan.plan.deltaPaise).toBe(0);
+        // Terminal: no re-acknowledgement, no selection withdrawal.
+        expect(() => acknowledgeLedgerKeepReconciliation(
+            acknowledged, 'EV-1', 'ACK-2', 'Owner', '2026-12-19T07:00:00.000Z',
+        )).toThrow(/already an acknowledged/);
+        expect(() => withdrawLedgerDiscrepancySelection(
+            acknowledged, 'EV-1', 'Owner', '2026-12-19T07:00:00.000Z',
+        )).toThrow(/acknowledgement is terminal/);
+        // Audit trail and CSV surface the acknowledged record.
+        const trail = buildLedgerAuditTrail({ findingEvidence: acknowledged });
+        expect(trail.events.at(-1)).toMatchObject({
+            action: 'reconciliation-acknowledged', by: 'Owner',
+        });
+        expect(trail.events.at(-1).detail).toContain('ACK-1');
+        expect(ledgerFindingEvidenceToCsv(acknowledged)).toContain('"ACK-1","Owner"');
+    });
+
+    it('refuses tampered or diverged acknowledged records on read', () => {
+        const selected = selectLedgerDiscrepancyPath(
+            attachLedgerFindingEvidence([], input),
+            'EV-1', 'accept-ledger-with-explanation', 'Owner',
+            '2026-12-19T05:00:00.000Z', 'Ledger paise verified.',
+        );
+        const [acknowledged] = acknowledgeLedgerKeepReconciliation(
+            selected, 'EV-1', 'ACK-1', 'Owner', '2026-12-19T06:00:00.000Z',
+        );
+        const tamper = (patch) => [{
+            ...acknowledged,
+            acknowledgedReconciliation: { ...acknowledged.acknowledgedReconciliation, ...patch },
+        }];
+        expect(() => validateLedgerFindingEvidenceCollection(tamper({ actualPaise: 1 })))
+            .toThrow(/deltaPaise|does not match the evidence-bound/);
+        expect(() => validateLedgerFindingEvidenceCollection(tamper({
+            expectedPaise: 125051, deltaPaise: 51,
+        }))).toThrow(/does not match the evidence-bound/);
+        expect(() => validateLedgerFindingEvidenceCollection(tamper({ explanation: 'Other.' })))
+            .toThrow(/does not match the evidence-bound/);
+        expect(() => validateLedgerFindingEvidenceCollection(tamper({
+            findingRef: { ...input.findingRef, transactionId: 'TX-OTHER' },
+        }))).toThrow(/does not match the evidence-bound/);
+        expect(() => validateLedgerFindingEvidenceCollection(tamper({ status: 'open' })))
+            .toThrow(/status must be acknowledged/);
+        expect(() => validateLedgerFindingEvidenceCollection(tamper({ extra: 1 })))
+            .toThrow(/unknown field/);
+        // Record without its history entry, and vice versa.
+        expect(() => validateLedgerFindingEvidenceCollection([{
+            ...acknowledged,
+            history: acknowledged.history.slice(0, 2),
+        }])).toThrow(/acknowledgement state must match/);
+        const { acknowledgedReconciliation, ...withoutRecord } = acknowledged;
+        void acknowledgedReconciliation;
+        expect(() => validateLedgerFindingEvidenceCollection([withoutRecord]))
+            .toThrow(/acknowledgement state must match/);
+        // Duplicate record ids across cases are refused.
+        const second = acknowledgeLedgerKeepReconciliation(
+            selectLedgerDiscrepancyPath(
+                attachLedgerFindingEvidence([], {
+                    ...input,
+                    attachmentId: 'EV-2',
+                    evidence: { ...input.evidence, page: 4 },
+                }),
+                'EV-2', 'accept-ledger-with-explanation', 'Owner',
+                '2026-12-19T05:00:00.000Z', 'Ledger paise verified.',
+            ),
+            'EV-2', 'ACK-1', 'Owner', '2026-12-19T06:00:00.000Z',
+        );
+        expect(() => validateLedgerFindingEvidenceCollection([acknowledged, ...second]))
+            .toThrow(/duplicate acknowledged reconciliation record/);
     });
 
     it('exports spreadsheet-safe CSV with the exact delta', () => {
@@ -239,6 +362,35 @@ describe('finding evidence backup/restore', () => {
         expect(() => validateBackupPayload(
             { ...minimalV16(), ledgerFindingEvidence: [{ bogus: true }] }, 'INR',
         )).toThrow();
+    });
+
+    it('round-trips an acknowledged keep-ledger record through backup and storage', () => {
+        const evidence = acknowledgeLedgerKeepReconciliation(
+            selectLedgerDiscrepancyPath(
+                attachLedgerFindingEvidence([], input),
+                'EV-1', 'accept-ledger-with-explanation', 'Owner',
+                '2026-12-19T05:00:00.000Z', 'Ledger paise verified.',
+            ),
+            'EV-1', 'ACK-1', 'Owner', '2026-12-19T06:00:00.000Z',
+        );
+        const validated = validateBackupPayload(
+            { ...minimalV16(), ledgerFindingEvidence: evidence }, 'INR',
+        );
+        expect(validated.ledgerFindingEvidence).toEqual(evidence);
+        expect(validated.ledgerFindingEvidence[0].acknowledgedReconciliation.recordId).toBe('ACK-1');
+        const store = new Map();
+        const storage = {
+            getItem: (key) => store.get(key) ?? null,
+            setItem: (key, value) => store.set(key, value),
+            removeItem: (key) => store.delete(key),
+        };
+        persistLedgerWorkspaceCollections(storage, {
+            ledgerCorrectionProposals: [],
+            ledgerReconciliationFindings: [],
+            investmentLedgerImportOutcomes: [],
+            ledgerFindingEvidence: evidence,
+        });
+        expect(readLedgerWorkspaceCollections(storage).ledgerFindingEvidence).toEqual(evidence);
     });
 
     it('persists and reads back through workspace collections storage', () => {

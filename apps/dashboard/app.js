@@ -36,7 +36,7 @@ import { captureHistoricalSnapshot, removeHistoricalSnapshot, summarizeHistorica
 import { renderHistoricalSnapshotsReportHtml } from './historical-snapshots-report.js';
 import { filterFinancialRecords } from './record-filter.js';
 import { sortFinancialRecords } from './record-sort.js';
-import { persistJson, readJsonArray } from './storage.js';
+import { RESTORE_IN_PROGRESS_STORAGE_KEY, clearRestoreMarker, persistJson, readJsonArray, readRestoreMarker, restoreStorageSnapshot, writeRestoreMarker } from './storage.js';
 import { isExactPaiseAmount } from './exact-paise.js';
 import { GOALS_STORAGE_KEY, readSavedGoals, saveSavedGoals } from './goals-storage.js';
 import { goalProgressToCsv } from './goal-progress-export.js';
@@ -183,6 +183,34 @@ let databaseStatusChecked = false;
 let databaseRecoveryRequired = false;
 let databaseLastKnownUpdatedAt = null;
 let databaseWriteConflict = false;
+// A confirmed restore in this tab, from validation until the
+// browser mirrors land. Together with the durable restore marker
+// (storage.js) this pauses database saves: while a restore is
+// outstanding the mirrors may hold the pre-restore workspace while
+// the server holds the restored one, and a save would overwrite it.
+let restoreImportInProgress = false;
+// Bumped whenever a restore marker appears or clears (this tab or,
+// via the storage event, another tab). A database save captures it
+// before assembling its payload and re-checks before sending, so a
+// payload assembled from mirrors while a restore was replacing
+// them can never be saved over the restored workspace.
+let restoreGeneration = 0;
+
+function restoreBlocksDatabaseSave() {
+    return restoreImportInProgress || readRestoreMarker(localStorage) !== null;
+}
+
+function markRestorePhase(phase, serverUpdatedAt = null) {
+    const written = writeRestoreMarker(localStorage, { phase, serverUpdatedAt });
+    if (written) restoreGeneration += 1;
+    return written;
+}
+
+function clearRestorePhase() {
+    const cleared = clearRestoreMarker(localStorage);
+    if (cleared) restoreGeneration += 1;
+    return cleared;
+}
 try { databaseAutoSaveEnabled = localStorage.getItem(DATABASE_AUTO_SAVE_KEY) === 'true'; } catch { /* automatic persistence remains off if the preference cannot be read */ }
 
 const $ = (selector) => document.querySelector(selector);
@@ -2283,6 +2311,13 @@ function persistOptionalBackupCollections(backup) {
 }
 
 async function exportData() {
+    if (restoreBlocksDatabaseSave()) {
+        // Mirrors may be mid-replacement or diverged from the
+        // server; an export assembled now could mix pre- and
+        // post-restore collections while looking like a valid backup.
+        showToast('Export is paused while a workspace restore is outstanding. Resolve the restore first so the export cannot mix pre- and post-restore data.');
+        return;
+    }
     const isPrivateExport = workspace === 'private' && isPrivateWorkspaceAllowed(window.location.hostname);
     if (isPrivateExport && (!privateStorageHealthy || !goalsStorageHealthy || !historicalStorageHealthy || !investmentStorageHealthy || !investmentCashStorageHealthy || !investmentAllocationStorageHealthy || !investmentConcentrationStorageHealthy || !investmentExposureStorageHealthy || !investmentExposurePolicyStorageHealthy || !investmentDrawdownSnapshotStorageHealthy || !investmentDrawdownCalendarStorageHealthy || !investmentStatementEvidenceStorageHealthy || !familyRegistryStorageHealthy || !ledgerCollectionsStorageHealthy)) {
         showToast('Export is paused because saved records or goals could not be read safely. Existing storage remains untouched; import a valid backup to recover.');
@@ -2397,6 +2432,13 @@ function importCsvData(file) {
         return;
     }
     if (!file) return;
+    if (restoreBlocksDatabaseSave()) {
+        // Replacing records while a restore is outstanding would
+        // mix CSV data into a possibly pre-restore workspace whose
+        // divergence is still unresolved.
+        showToast('A workspace restore is outstanding and this browser may differ from the server workspace. Restore from SQLite, re-import the backup, or explicitly confirm a save-over before importing CSV records; nothing was imported.');
+        return;
+    }
     // Keep browser imports aligned with the local SQLite API's 10 MiB request limit.
     // Reject before FileReader allocates/decodes the entire file; no workspace data is touched.
     const maximumBackupBytes = 10 * 1024 * 1024;
@@ -2715,15 +2757,10 @@ function exportViewCsv() {
     }
 }
 
-function restoreStorageValue(key, serializedValue) {
-    try {
-        if (serializedValue === null) localStorage.removeItem(key);
-        else localStorage.setItem(key, serializedValue);
-        return true;
-    } catch {
-        return false;
-    }
-}
+// Rollback of browser mirrors goes through restoreStorageSnapshot
+// (storage.js): multi-pass with read-back verification, so a
+// transient quota failure while other keys still hold large
+// restored values is retried instead of leaving a mixed workspace.
 
 async function buildDatabaseWorkspacePayload() {
     if (workspace !== 'private' || !isPrivateWorkspaceAllowed(window.location.hostname)) {
@@ -2846,7 +2883,7 @@ function enqueueDatabaseSave(options = {}) {
 }
 
 function scheduleDatabaseAutoSave() {
-    if (!databaseStatusChecked || databaseRecoveryRequired || databaseWriteConflict || !databaseAutoSaveEnabled || workspace !== 'private'
+    if (!databaseStatusChecked || databaseRecoveryRequired || databaseWriteConflict || restoreBlocksDatabaseSave() || !databaseAutoSaveEnabled || workspace !== 'private'
         || !isPrivateWorkspaceAllowed(window.location.hostname)) return;
     // A fresh edit supersedes any pending retry and starts a new bounded retry window.
     clearTimeout(databaseAutoSaveTimer);
@@ -2875,7 +2912,7 @@ async function toggleDatabaseAutoSave() {
 async function refreshDatabaseStatus() {
     if (!isPrivateWorkspaceAllowed(window.location.hostname)) {
         $('#database-storage').hidden = true;
-        return;
+        return false;
     }
     try {
         try { databaseAutoSaveEnabled = localStorage.getItem(DATABASE_AUTO_SAVE_KEY) === 'true'; } catch { /* preference remains off */ }
@@ -2885,9 +2922,24 @@ async function refreshDatabaseStatus() {
         if (!response.ok) throw new Error(result.error || 'Local SQLite service is unavailable.');
         $('#database-storage').hidden = false;
         databaseLastKnownUpdatedAt = result.updatedAt ?? null;
-        databaseRecoveryRequired = Boolean(result.hasWorkspace && !hasBrowserWorkspaceData());
+        // An outstanding restore marker means a confirmed restore
+        // did not land in the browser mirrors (tab close, crash or
+        // mirror failure after the server commit): browser and
+        // server may diverge, so saves stay paused across reloads
+        // and tabs until the operator restores from SQLite,
+        // re-imports the backup, or explicitly confirms replacing
+        // the server workspace with this browser workspace. Adopting
+        // the server timestamp above is safe only because of this
+        // block — without it the next autosave would overwrite the
+        // restored server workspace with the older mirrors.
+        const restoreMarker = readRestoreMarker(localStorage);
+        if (restoreMarker) databaseWriteConflict = true;
+        databaseRecoveryRequired = Boolean(result.hasWorkspace && !hasBrowserWorkspaceData()) || Boolean(restoreMarker);
         databaseStatusChecked = true;
-        await hydrateLedgerCollectionsFromDatabase();
+        // Hydrating absent mirrors from the server mid-divergence
+        // would mix restored collections into the older browser
+        // workspace; skip it until the restore is resolved.
+        if (!restoreMarker) await hydrateLedgerCollectionsFromDatabase();
         $('#database-restore-button').disabled = !result.hasWorkspace;
         $('#database-export-backup-button').disabled = !result.hasWorkspace;
         $('#database-online-backup-button').disabled = !result.hasWorkspace;
@@ -2895,20 +2947,25 @@ async function refreshDatabaseStatus() {
         const updated = result.updatedAt
             ? new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(result.updatedAt))
             : 'No database snapshot saved yet';
-        const status = databaseWriteConflict
+        const status = restoreMarker
+            ? 'Restore did not complete in this browser · automatic saves paused'
+            : databaseWriteConflict
             ? 'SQLite changed elsewhere · automatic saves paused'
             : databaseRecoveryRequired
                 ? 'SQLite recovery needed · automatic saves paused'
                 : databaseAutoSaveEnabled
                     ? 'SQLite ready · automatic saves enabled'
                     : result.hasWorkspace ? 'SQLite ready · saved workspace found' : 'SQLite ready · no saved workspace';
-        const detail = databaseWriteConflict
+        const detail = restoreMarker
+            ? `A confirmed restore (phase: ${restoreMarker.phase}) did not finish replacing this browser workspace, so the browser and the SQLite workspace saved at ${updated} may differ. Automatic writes are paused so the older browser data cannot overwrite the restored server workspace. Restore from SQLite or re-import the backup to finish, or explicitly confirm replacing the server workspace with this browser workspace.`
+            : databaseWriteConflict
             ? `Another browser tab or process saved a newer SQLite snapshot at ${updated}. Automatic writes are paused. Restore the latest snapshot or explicitly confirm replacing it with this browser workspace.`
             : databaseRecoveryRequired
                 ? `A saved SQLite workspace exists, but this browser has no workspace data. Review the saved snapshot before editing or saving; automatic saves are paused. Last database save: ${updated}.`
                 : `Local SQLite · ${updated} · ${result.payloadBytes ? number(result.payloadBytes) + ' bytes stored' : 'No workspace data stored yet'}${result.capacity ? ` · ${result.capacity.percent}% of 32 MiB capacity${result.capacity.state === 'warning' || result.capacity.state === 'over-capacity' ? ' — capacity warning (80% threshold): export a verified backup; saves refuse at 100%, never truncate' : ''}` : ''}`;
         setDatabaseStatus(status, detail);
         void refreshOpsMonitoring();
+        return true;
     } catch (error) {
         $('#database-storage').hidden = false;
         $('#database-restore-button').disabled = true;
@@ -2919,6 +2976,7 @@ async function refreshDatabaseStatus() {
         setDatabaseStatus('SQLite unavailable', error instanceof Error
             ? error.message + ' Start the local app with pnpm dashboard:serve.'
             : 'Start the local app with pnpm dashboard:serve.');
+        return false;
     }
 }
 
@@ -3053,7 +3111,7 @@ async function exportSavedDatabaseBackup() {
 const DATABASE_AUTO_SAVE_RETRY_DELAYS_MS = [1000, 2000, 4000];
 
 function scheduleDatabaseAutoSaveRetry(retryAttempt) {
-    if (!databaseStatusChecked || databaseRecoveryRequired || databaseWriteConflict || !databaseAutoSaveEnabled
+    if (!databaseStatusChecked || databaseRecoveryRequired || databaseWriteConflict || restoreBlocksDatabaseSave() || !databaseAutoSaveEnabled
         || workspace !== 'private' || !isPrivateWorkspaceAllowed(window.location.hostname)) return;
     const delay = DATABASE_AUTO_SAVE_RETRY_DELAYS_MS[retryAttempt];
     if (!Number.isFinite(delay)) return;
@@ -3061,19 +3119,36 @@ function scheduleDatabaseAutoSaveRetry(retryAttempt) {
     setDatabaseStatus('Automatic SQLite save failed · retry scheduled',
         `Temporary persistence failure. Retry ${retryAttempt + 1} of ${DATABASE_AUTO_SAVE_RETRY_DELAYS_MS.length} in ${delay / 1000} second(s). Browser-local data remains saved.`);
     databaseAutoSaveTimer = setTimeout(() => {
-        if (!databaseStatusChecked || databaseRecoveryRequired || databaseWriteConflict || !databaseAutoSaveEnabled
+        if (!databaseStatusChecked || databaseRecoveryRequired || databaseWriteConflict || restoreBlocksDatabaseSave() || !databaseAutoSaveEnabled
             || workspace !== 'private' || !isPrivateWorkspaceAllowed(window.location.hostname)) return;
         void enqueueDatabaseSave({ quiet: true, retryAttempt: retryAttempt + 1 });
     }, delay);
 }
 
 async function saveWorkspaceToDatabase(options = {}) {
+    if (restoreBlocksDatabaseSave()) {
+        // Never save browser mirrors over a server workspace a
+        // restore may already have replaced. The explicit
+        // save-over path clears the marker first, after operator
+        // confirmation, so reaching here is always a pause.
+        setDatabaseStatus('SQLite save paused · restore outstanding',
+            'A confirmed restore has not finished in this browser, so saving could overwrite the restored server workspace. Restore from SQLite or re-import the backup, or explicitly confirm replacing the server workspace.');
+        if (!options.quiet) showToast('SQLite save paused: a restore is outstanding and this browser may differ from the server workspace.');
+        return false;
+    }
+    const generationAtStart = restoreGeneration;
     let payload;
     try {
         payload = await buildDatabaseWorkspacePayload();
     } catch (error) {
         if (!options.quiet) showToast(error instanceof Error ? error.message : 'Could not validate the current workspace for database persistence.');
         if (options.quiet) setDatabaseStatus('Automatic SQLite save paused', error instanceof Error ? error.message : 'Workspace validation failed.');
+        return false;
+    }
+    if (restoreBlocksDatabaseSave() || restoreGeneration !== generationAtStart) {
+        setDatabaseStatus('SQLite save paused · restore intervened',
+            'A restore started or finished while this save was being assembled, so the assembled payload may mix pre- and post-restore data and was not saved. Retry the save once the restore outcome is shown.');
+        if (!options.quiet) showToast('SQLite save paused: a restore intervened while the save was being assembled. Nothing was saved.');
         return false;
     }
     const button = $('#database-save-button');
@@ -3156,6 +3231,10 @@ async function restoreWorkspaceFromDatabase() {
         showLocalWorkspaceRequired();
         return;
     }
+    if (restoreImportInProgress) {
+        showToast('A workspace restore is already in progress. Wait for its outcome before restoring from SQLite.');
+        return;
+    }
     const button = $('#database-restore-button');
     button.disabled = true;
     setDatabaseStatus('Reading saved workspace from SQLite…');
@@ -3165,7 +3244,7 @@ async function restoreWorkspaceFromDatabase() {
         if (!response.ok) throw new Error(result.error || 'No saved SQLite workspace is available.');
         // Reuse the existing schema-v4 preview, confirmation, validation, and atomic local restore path.
         const file = new File([JSON.stringify(result.payload)], 'pfo-os-sqlite-workspace.json', { type: 'application/json' });
-        importData(file, { preserveRecordIds: true, sourceLabel: 'the local SQLite database' });
+        importData(file, { preserveRecordIds: true, sourceLabel: 'the local SQLite database', expectedDatabaseUpdatedAt: result.updatedAt ?? null });
         setDatabaseStatus('SQLite workspace loaded for restore preview',
             `Last database save: ${new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(result.updatedAt))}. Confirm the import preview to replace the browser workspace.`);
     } catch (error) {
@@ -3221,20 +3300,208 @@ function buildServerRestorePayload(backup, validatedRecords, parsed) {
 }
 
 /**
+ * Pre-validate every browser write a restore will make, against the
+ * effective post-restore context, BEFORE the server restore runs
+ * (wave B restore atomicity). The persist functions re-validate as
+ * they write — some against collections read back from storage — so
+ * without this pass a validation failure could surface only after
+ * the server had already committed, leaving browser and server
+ * diverged. Anything that throws here aborts the whole restore with
+ * nothing changed anywhere. Quota exhaustion cannot be pre-proved;
+ * that failure stays recoverable through the rollback snapshot plus
+ * the divergence block in the caller.
+ */
+function prevalidateBrowserRestoreWrites(backup, validatedRecords) {
+    calculateFinancialTotals(validatedRecords);
+    JSON.stringify(validatedRecords);
+    JSON.stringify(backup.goals);
+    validateCashFlowEntries(backup.cashFlowEntries);
+    validateCashFlowBudgets(backup.budgets);
+    if (backup.includesHistoricalSnapshots) validateHistoricalSnapshots(backup.historicalSnapshots, CURRENCY);
+    const effectiveLedger = backup.includesInvestmentLedger ? backup : readInvestmentLedgerCollections();
+    if (backup.includesInvestmentLedger) validateInvestmentLedgerCollections(backup);
+    if (backup.includesInvestmentCashLedger) {
+        validateInvestmentCashCollections({ ...effectiveLedger, ...backup });
+    }
+    if (backup.includesInvestmentAllocationPolicies) {
+        validateInvestmentAllocationCollections({ ...effectiveLedger, investmentAllocationPolicies: backup.investmentAllocationPolicies });
+    }
+    if (backup.includesInvestmentConcentrationPolicies) {
+        validateInvestmentConcentrationCollections({ ...effectiveLedger, investmentConcentrationPolicies: backup.investmentConcentrationPolicies });
+    }
+    if (backup.includesInvestmentExposureClassifications) {
+        validateInvestmentExposureClassifications(backup.investmentExposureClassifications,
+            { instruments: effectiveLedger.investmentInstruments });
+    }
+    if (backup.includesInvestmentExposurePolicies) {
+        const classifications = backup.includesInvestmentExposureClassifications
+            ? { investmentExposureClassifications: backup.investmentExposureClassifications }
+            : readInvestmentExposureClassifications();
+        validateInvestmentExposurePolicyCollections({
+            ...effectiveLedger, ...classifications,
+            investmentExposurePolicies: backup.investmentExposurePolicies,
+        });
+    }
+    if (backup.includesInvestmentDrawdownSnapshots) {
+        validateInvestmentDrawdownSnapshots({ ...backup, investmentDrawdownSnapshots: backup.investmentDrawdownSnapshots });
+    }
+    if (backup.includesInvestmentDrawdownCalendars) {
+        validateInvestmentDrawdownCalendars({ ...backup, investmentDrawdownCalendars: backup.investmentDrawdownCalendars });
+    }
+    if (backup.includesInvestmentStatementEvidence) {
+        validateInvestmentStatementEvidence({ ...backup, investmentStatementEvidence: backup.investmentStatementEvidence });
+    }
+    if (backup.includesFamilyRegistry) validateFamilyRegistryCollections(backup);
+    if (backup.includesLedgerImportTemplates) validateLedgerImportTemplates(backup);
+    if (backup.includesLedgerPendingReviewQueue) validateLedgerPendingReviewQueue(backup);
+    if (backup.includesLedgerReconciliationHistory) validateLedgerReconciliationHistory(backup);
+    if (backup.includesInvestmentCorporateActions) validateInvestmentCorporateActions(backup);
+    if (backup.includesAccountLinks) validateAccountLinkCollection(backup.accountLinks);
+    if (backup.includesLedgerCorrectionProposals || backup.includesLedgerReconciliationFindings
+        || backup.includesInvestmentLedgerImportOutcomes || backup.includesInvestmentLedgerImportSessions
+        || backup.includesLedgerReconciliationRuns || backup.includesLedgerFindingEvidence) {
+        // Dry-run the exact persist against in-memory storage: it
+        // validates every carried collection before writing any.
+        const scratch = new Map();
+        persistLedgerWorkspaceCollections({
+            getItem: (key) => scratch.get(key) ?? null,
+            setItem: (key, value) => scratch.set(key, value),
+            removeItem: (key) => scratch.delete(key),
+        }, backup);
+    }
+    // Optional collections: run the exact serializers the persist
+    // step will run, so a serialization failure is a preparation
+    // failure, not a post-server-commit surprise.
+    if (backup.includesAccountConnections) serializeAccountConnectionCollection(backup.accountConnections);
+    if (backup.includesAccountSyncHistory) serializeAccountSyncHistory(backup.accountSyncHistory);
+    if (backup.includesConsolidatedFamilyWealthRecords) serializeConsolidatedFamilyWealthRecords(backup.consolidatedFamilyWealthRecords);
+    if (backup.includesAiResearchRecords) serializeAiResearchRecords(backup.aiResearchRecords);
+    if (backup.includesMarketIntelligenceRecords) serializeLabRecords(backup.marketIntelligenceRecords);
+    for (const key of ['dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations',
+        'illiquidAssets', 'instrumentClassifications', 'aiProviderSelection']) {
+        if (backup[key] !== undefined) JSON.stringify(backup[key]);
+    }
+    if (backup.includesInstrumentClassifications) {
+        validateInstrumentClassifications(backup.instrumentClassifications,
+            { instruments: effectiveLedger.investmentInstruments });
+    }
+}
+
+/** Key-order-insensitive JSON form for divergence comparison. */
+function canonicalRestoreJson(value) {
+    if (Array.isArray(value)) return '[' + value.map(canonicalRestoreJson).join(',') + ']';
+    if (value && typeof value === 'object') {
+        return '{' + Object.keys(value).filter((key) => value[key] !== undefined).sort()
+            .map((key) => JSON.stringify(key) + ':' + canonicalRestoreJson(value[key])).join(',') + '}';
+    }
+    return JSON.stringify(value) ?? 'null';
+}
+
+/**
+ * True when the server workspace carries exactly the collections
+ * this restore sent (the server may additionally carry optional
+ * collections it preserved, and a different exportedAt). Used only
+ * to reconcile an ambiguous restore outcome, never to assume one.
+ */
+function serverWorkspaceMatchesRestore(sentPayload, serverPayload) {
+    if (!serverPayload || typeof serverPayload !== 'object') return false;
+    for (const [key, value] of Object.entries(sentPayload)) {
+        if (key === 'exportedAt') continue;
+        if (canonicalRestoreJson(value) !== canonicalRestoreJson(serverPayload[key])) return false;
+    }
+    return true;
+}
+
+/**
+ * Reconcile a restore POST whose outcome is unknown — the
+ * connection dropped or the response was unreadable after the
+ * request may already have committed (wave B). Three outcomes:
+ * the token never moved (restore did not land; safe to retry), the
+ * server now carries exactly what was sent (restore landed; proceed
+ * with the browser phase and announce its token), or anything else
+ * (divergence: block save-over and say so). Never guesses.
+ */
+async function reconcileAmbiguousServerRestore(payload, expectedUpdatedAt) {
+    let workspaceResponse;
+    try {
+        workspaceResponse = await fetch('./api/v1/workspace', { headers: { Accept: 'application/json' } });
+    } catch {
+        // Unconfirmable is not a refusal: report unknown so the
+        // caller keeps the durable restore marker and pauses saves
+        // until the operator resolves which workspace the server
+        // holds, instead of claiming nothing was imported.
+        databaseWriteConflict = true;
+        return { state: 'unknown' };
+    }
+    if (workspaceResponse.status === 404 && expectedUpdatedAt === null) {
+        throw new Error('The server restore did not land (no workspace snapshot exists). Nothing was imported; retry the restore.');
+    }
+    if (!workspaceResponse.ok) {
+        databaseWriteConflict = true;
+        return { state: 'unknown' };
+    }
+    const current = await workspaceResponse.json().catch(() => null);
+    if (!current || typeof current.updatedAt !== 'string') {
+        databaseWriteConflict = true;
+        return { state: 'unknown' };
+    }
+    if (current.updatedAt === expectedUpdatedAt) {
+        throw new Error('The server restore did not land; the previous database snapshot is unchanged. Nothing was imported; retry the restore.');
+    }
+    if (serverWorkspaceMatchesRestore(payload, current.payload)) {
+        // Do not adopt the token here: mirrors still hold the
+        // pre-restore workspace until the caller's browser phase
+        // lands; the caller adopts it then.
+        return {
+            state: 'restored',
+            preRestoreBackup: null,
+            updatedAt: current.updatedAt,
+            reconciled: true,
+        };
+    }
+    databaseWriteConflict = true;
+    throw new Error('The SQLite workspace changed during the restore and does not match this backup. '
+        + 'Nothing was imported in this browser, and database saves are paused: review the latest snapshot before restoring or saving over it.');
+}
+
+/**
  * Restore the server records (workspace snapshot, canonical family
  * record, account links) through the atomic server endpoint before
  * the browser mirrors are replaced. Returns { state: 'restored',
- * preRestoreBackup } on success, { state: 'unavailable' } when the
- * local server cannot be reached (explicit local-only fallback), and
- * throws when the server is reachable but refuses — the caller then
- * aborts the whole restore with nothing changed. A 401/403 from the
- * status probe is a refusal, not unreachability: the operator gate
- * is on and this browser is not signed in, so falling back to a
- * browser-only restore would silently diverge browser and server
- * records. Only a network-level failure (or a non-auth error such
- * as no database configured) takes the local-only fallback.
+ * preRestoreBackup, updatedAt } on success, { state: 'unavailable' }
+ * when the local server cannot be reached (explicit local-only
+ * fallback), { state: 'unknown' } when the restore request may
+ * have committed but its outcome could not be confirmed even after
+ * reconciling against the server, and throws when the server is
+ * reachable but refuses — the caller then aborts the whole restore
+ * with nothing changed. A 401/403 from the status probe is a
+ * refusal, not unreachability: the operator gate is on and this
+ * browser is not signed in, so falling back to a browser-only
+ * restore would silently diverge browser and server records. Only
+ * a network-level failure (or a non-auth error such as no database
+ * configured) takes the local-only fallback.
+ *
+ * Concurrency (wave B): the expected token is the version this
+ * browser last knew, NOT a fresh status read — fetching a fresh
+ * token immediately before restoring would silently overwrite a
+ * snapshot another tab or process saved since this browser last
+ * looked. A status token that differs from the last-known token is
+ * divergence: the restore aborts, save-over is blocked, and the
+ * operator refreshes/reviews before retrying. The family/links
+ * side-record tokens are read fresh (this browser does not track
+ * them) and checked inside the server transaction, closing the
+ * race across the pre-restore backup window.
+ *
+ * This function deliberately does not adopt the new server
+ * timestamp or clear conflict/recovery state: the browser mirrors
+ * still hold the pre-restore workspace until the caller's browser
+ * phase lands, and adopting the timestamp early would let an
+ * autosave of the old mirrors pass the concurrency check and
+ * overwrite the restored server workspace. The caller adopts it
+ * only after the mirrors are replaced (and announces
+ * pfo:database-updated then, never before).
  */
-async function attemptServerRestore(payload) {
+async function attemptServerRestore(payload, expectedDatabaseUpdatedAt = undefined) {
     let statusResponse;
     try {
         statusResponse = await fetch('./api/v1/database/status', { headers: { Accept: 'application/json' } });
@@ -3246,29 +3513,148 @@ async function attemptServerRestore(payload) {
             + statusResponse.status + '). Sign in and retry. Nothing was imported.');
     }
     if (!statusResponse.ok) return { state: 'unavailable' };
-    const status = await statusResponse.json();
-    const response = await fetch('./api/v1/database/restore', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ payload, expectedUpdatedAt: status.updatedAt ?? null })
-    });
-    const result = await response.json();
-    if (!response.ok) {
-        throw new Error((result.error || 'The server restore was refused.') + ' Nothing was imported.');
+    const status = await statusResponse.json().catch(() => null);
+    if (!status || typeof status !== 'object') return { state: 'unavailable' };
+    const serverUpdatedAt = status.updatedAt ?? null;
+    // A restore-from-SQLite pins the token of the snapshot it
+    // fetched for preview: if the server moved after that fetch,
+    // restoring the previewed (older) payload over the newer
+    // snapshot is divergence, even if this browser has since
+    // refreshed its last-known token.
+    const pinnedUpdatedAt = expectedDatabaseUpdatedAt !== undefined
+        ? expectedDatabaseUpdatedAt
+        : (databaseStatusChecked ? databaseLastKnownUpdatedAt : serverUpdatedAt);
+    if (serverUpdatedAt !== pinnedUpdatedAt) {
+        // Pause saves and abort before the POST. Deliberately do
+        // not adopt the newer server token here: with the stale
+        // token retained, any save that slips past the pause still
+        // conflicts instead of overwriting the newer snapshot.
+        databaseWriteConflict = true;
+        throw new Error('The SQLite workspace changed since this browser last read it (another tab or process saved a newer snapshot). '
+            + 'Nothing was imported and database saves are paused: refresh the database status and review the latest snapshot, then retry the restore if replacing it is intended.');
     }
-    databaseLastKnownUpdatedAt = result.updatedAt ?? null;
-    // Do NOT announce pfo:database-updated yet: the browser mirrors
-    // still hold the pre-restore workspace, and listeners reacting
-    // now would render/save stale browser state against the restored
-    // server workspace. The caller announces the new version only
-    // after the browser restore has landed (deterministic ordering).
-    databaseRecoveryRequired = false;
-    databaseWriteConflict = false;
+    const expectedUpdatedAt = pinnedUpdatedAt;
+    let response;
+    try {
+        response = await fetch('./api/v1/database/restore', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({
+                payload,
+                expectedUpdatedAt,
+                expectedFamilyWealthUpdatedAt: status.familyWealthUpdatedAt ?? null,
+                expectedAccountLinksUpdatedAt: status.accountLinksUpdatedAt ?? null,
+            })
+        });
+    } catch {
+        // The request may have committed before the connection
+        // dropped: reconcile against the server instead of assuming
+        // either outcome; if reconciliation cannot confirm, the
+        // outcome is unknown and the caller keeps the marker.
+        return reconcileAmbiguousServerRestore(payload, expectedUpdatedAt);
+    }
+    const result = await response.json().catch(() => null);
+    if (!response.ok) {
+        if (response.status === 409) {
+            databaseWriteConflict = true;
+            throw new Error((result?.error || 'The server restore was refused because the database changed.')
+                + (result && typeof result.preRestoreBackup === 'string'
+                    ? ' The previous database was preserved as ' + result.preRestoreBackup + '.'
+                    : '')
+                + ' Nothing was imported, and database saves are paused until the latest snapshot is reviewed.');
+        }
+        if (response.status >= 500) {
+            // A server error after the commit point is ambiguous in
+            // the same way a dropped connection is.
+            return reconcileAmbiguousServerRestore(payload, expectedUpdatedAt);
+        }
+        throw new Error(((result && result.error) || 'The server restore was refused.')
+            + (result && typeof result.preRestoreBackup === 'string'
+                ? ' The previous database was preserved as ' + result.preRestoreBackup + '.'
+                : '')
+            + ' Nothing was imported.');
+    }
+    if (!result || typeof result.updatedAt !== 'string') {
+        // Success status without a usable version: reconcile —
+        // the server may have committed, and only an exact match
+        // proves it; otherwise the outcome is unknown, not restored.
+        return reconcileAmbiguousServerRestore(payload, expectedUpdatedAt);
+    }
+    // Do NOT adopt the token, announce pfo:database-updated, or
+    // clear conflict/recovery flags yet: the browser mirrors still
+    // hold the pre-restore workspace, and listeners/autosaves
+    // reacting now would render/save stale browser state against
+    // the restored server workspace. The caller adopts the token,
+    // clears the durable marker and announces the new version only
+    // after the browser restore has landed (deterministic
+    // ordering); if the browser phase fails, it blocks save-over.
     return {
         state: 'restored',
-        preRestoreBackup: result.preRestoreBackup ?? null,
-        updatedAt: typeof result.updatedAt === 'string' ? result.updatedAt : null,
+        preRestoreBackup: typeof result.preRestoreBackup === 'string' ? result.preRestoreBackup : null,
+        updatedAt: result.updatedAt,
     };
+}
+
+/**
+ * After a server restore, adopt any optional collections the server
+ * preserved (absent from the backup) into the browser mirrors, so
+ * browser and server hold the same workspace and a later automatic
+ * save cannot wipe the preserved server collections with a payload
+ * assembled from mirrors that never had them (wave B divergence).
+ * Returns a note when adoption could not be verified; the caller
+ * then blocks save-over rather than letting the two sides drift.
+ */
+async function adoptServerPreservedCollections(backup, serverRestoreUpdatedAt) {
+    let response;
+    try {
+        response = await fetch('./api/v1/workspace', { headers: { Accept: 'application/json' } });
+    } catch {
+        return ' Preserved server collections could not be verified after the restore; database saves are paused until the server state is reviewed.';
+    }
+    if (!response.ok) {
+        return ' Preserved server collections could not be verified after the restore (HTTP ' + response.status + '); database saves are paused until the server state is reviewed.';
+    }
+    const current = await response.json().catch(() => null);
+    if (!current || current.updatedAt !== serverRestoreUpdatedAt || !current.payload) {
+        return ' The SQLite workspace changed again immediately after the restore; database saves are paused until the latest snapshot is reviewed.';
+    }
+    const serverPayload = current.payload;
+    const adopted = {};
+    const flagByKey = {
+        accountConnections: 'includesAccountConnections',
+        accountSyncHistory: 'includesAccountSyncHistory',
+        dashboardImportHistory: 'includesDashboardImportHistory',
+        insurancePolicies: 'includesInsurancePolicies',
+        estateNominations: 'includesEstateNominations',
+        familyObligations: 'includesFamilyObligations',
+        illiquidAssets: 'includesIlliquidAssets',
+        instrumentClassifications: 'includesInstrumentClassifications',
+        consolidatedFamilyWealthRecords: 'includesConsolidatedFamilyWealthRecords',
+        aiResearchRecords: 'includesAiResearchRecords',
+        aiProviderSelection: 'includesAiProviderSelection',
+        marketIntelligenceRecords: 'includesMarketIntelligenceRecords',
+    };
+    for (const [key, flag] of Object.entries(flagByKey)) {
+        if (!backup[flag] && serverPayload[key] !== undefined) {
+            adopted[flag] = true;
+            adopted[key] = serverPayload[key];
+        }
+    }
+    try {
+        if (Object.keys(adopted).length > 0) persistOptionalBackupCollections(adopted);
+        const ledgerAdopted = {};
+        for (const [key, flag] of [['investmentLedgerImportSessions', 'includesInvestmentLedgerImportSessions'],
+            ['ledgerReconciliationRuns', 'includesLedgerReconciliationRuns'],
+            ['ledgerFindingEvidence', 'includesLedgerFindingEvidence']]) {
+            if (!backup[flag] && serverPayload[key] !== undefined) ledgerAdopted[key] = serverPayload[key];
+        }
+        if (Object.keys(ledgerAdopted).length > 0) {
+            persistLedgerWorkspaceCollections(localStorage, ledgerAdopted);
+        }
+    } catch {
+        return ' Preserved server collections could not be mirrored into this browser; database saves are paused so they are not overwritten.';
+    }
+    return '';
 }
 
 function importData(file, options = {}) {
@@ -3277,6 +3663,13 @@ function importData(file, options = {}) {
         return;
     }
     if (!file) return;
+    if (restoreImportInProgress) {
+        // Two interleaved restores could each commit the server and
+        // then replace mirrors in the opposite order, diverging
+        // browser and server with both reporting success.
+        showToast('A workspace restore is already in progress. Wait for its outcome before importing another backup; nothing was imported.');
+        return;
+    }
     // Reject before FileReader allocates/decodes the entire backup; no workspace data is touched.
     // Aligned with the 32 MiB workspace payload cap (ruling 8A).
     const maximumBackupBytes = 32 * 1024 * 1024;
@@ -3286,6 +3679,18 @@ function importData(file, options = {}) {
     }
     const reader = new FileReader();
     reader.addEventListener('load', async () => {
+        if (restoreImportInProgress) {
+            showToast('A workspace restore is already in progress. Wait for its outcome before importing another backup; nothing was imported.');
+            $('#import-file').value = '';
+            return;
+        }
+        restoreImportInProgress = true;
+        // Restore phase tracking for the outer catch: the durable
+        // marker is written only after operator confirmation, and
+        // is cleared there only when nothing committed anywhere.
+        let restoreMarkerWritten = false;
+        let restoreServerCommitted = false;
+        let restoreBrowserCommitted = false;
         try {
             const parsed = JSON.parse(String(reader.result));
             const backup = validateBackupPayload(parsed, CURRENCY);
@@ -3618,12 +4023,31 @@ function importData(file, options = {}) {
                 return;
             }
 
-            // Deterministic restore ordering (wave A2): snapshot the
-            // browser mirrors and validate the replacement records
-            // BEFORE the server restore, so a preparation failure
-            // aborts with nothing changed anywhere, and the browser
-            // phase after the server restore is writes-only with a
-            // rollback snapshot already in hand.
+            // Durable divergence guard: from here until the browser
+            // mirrors land, a marker in localStorage pauses database
+            // saves in every tab and across reloads. If it cannot be
+            // written, abort before anything changes — proceeding
+            // server-first without it could leave the restored
+            // server workspace exposed to an autosave of the older
+            // mirrors with no trace of the divergence. A pending
+            // autosave/retry is cancelled for the same reason.
+            clearTimeout(databaseAutoSaveTimer);
+            if (!markRestorePhase('prepared')) {
+                showToast('Could not record the restore-in-progress marker in browser storage, so the restore was not started. Nothing was imported; check browser storage availability and retry.');
+                return;
+            }
+            restoreMarkerWritten = true;
+            setDatabaseStatus('Workspace restore in progress · automatic saves paused',
+                'Do not edit or save until the restore outcome is shown; edits made now may be replaced by the restored workspace.');
+
+            // Deterministic restore ordering (wave A2 + wave B):
+            // snapshot the browser mirrors and pre-validate EVERY
+            // browser write (validators and serializers, in their
+            // effective post-restore context) BEFORE the server
+            // restore, so a preparation failure aborts with nothing
+            // changed anywhere, and the browser phase after the
+            // server restore is writes-only with a rollback snapshot
+            // already in hand.
             let storageKeys = [];
             let previousValues = [];
             if (backup.includesCashFlow) {
@@ -3662,8 +4086,13 @@ function importData(file, options = {}) {
                     ...(backup.includesMarketIntelligenceRecords ? [MARKET_INTELLIGENCE_LAB_NAMESPACE] : [])];
                 try {
                     previousValues = storageKeys.map((key) => [key, localStorage.getItem(key)]);
-                    calculateFinancialTotals(validatedRecords);
+                    prevalidateBrowserRestoreWrites(backup, validatedRecords);
                 } catch (error) {
+                    // Preparation failed before anything committed:
+                    // clear the marker so saves are not blocked by a
+                    // restore that never started.
+                    if (clearRestorePhase()) restoreMarkerWritten = false;
+                    else databaseWriteConflict = true;
                     showToast(error instanceof Error ? 'Could not safely prepare workspace restore: ' + error.message : 'Could not inspect current storage. Nothing was imported.');
                     return;
                 }
@@ -3678,11 +4107,36 @@ function importData(file, options = {}) {
             let serverRestoreNote = '';
             const serverPayload = buildServerRestorePayload(backup, validatedRecords, parsed);
             if (serverPayload) {
-                const serverRestore = await attemptServerRestore(serverPayload);
+                const serverRestore = await attemptServerRestore(serverPayload, options.expectedDatabaseUpdatedAt);
+                if (serverRestore.state === 'unknown') {
+                    // The server may already hold the restored
+                    // workspace while this browser still holds the
+                    // old one. Keep the marker, pause saves, and
+                    // make the operator resolve it explicitly —
+                    // proceeding to replace mirrors or reporting a
+                    // plain failure would both misstate the state.
+                    restoreServerCommitted = true;
+                    databaseWriteConflict = true;
+                    databaseRecoveryRequired = true;
+                    markRestorePhase('unknown');
+                    setDatabaseStatus('Server restore outcome unknown · automatic saves paused',
+                        'The restore request may have committed before its response was lost, so the server and this browser may differ. Automatic writes are paused. Restore from SQLite to see and adopt the server workspace, or re-import the backup.');
+                    showToast('The server restore outcome could not be confirmed; the server workspace may already have been restored. This browser was not changed and automatic saves are paused. Restore from SQLite or re-import the backup before saving.');
+                    recordDashboardImport('workspace-backup', file.name, false, 'Server restore outcome unknown; browser not changed, saves paused pending operator resolution.');
+                    return;
+                }
                 serverRestored = serverRestore.state === 'restored';
+                if (serverRestored) {
+                    restoreServerCommitted = true;
+                    // Best effort: the 'prepared' marker already
+                    // blocks saves; recording the phase/timestamp
+                    // only sharpens the recovery message.
+                    markRestorePhase('server-restored', serverRestore.updatedAt);
+                }
                 serverRestoreUpdatedAt = serverRestore.updatedAt ?? null;
                 serverRestoreNote = serverRestore.state === 'restored'
                     ? ' Server workspace, family record and account links were restored atomically'
+                        + (serverRestore.reconciled ? ' (confirmed by reconciling with the server after the restore response was lost)' : '')
                         + (serverRestore.preRestoreBackup ? ' (previous database preserved as ' + serverRestore.preRestoreBackup + ').' : '.')
                     : ' The local server was unreachable, so only this browser was restored; server records were not updated and will reconcile on the next database save.';
             } else if (backup.includesFamilyRegistry) {
@@ -3714,8 +4168,8 @@ function importData(file, options = {}) {
                     if (backup.includesLedgerCorrectionProposals || backup.includesLedgerReconciliationFindings || backup.includesInvestmentLedgerImportOutcomes || backup.includesInvestmentLedgerImportSessions || backup.includesLedgerReconciliationRuns || backup.includesLedgerFindingEvidence) persistLedgerWorkspaceCollections(localStorage, backup);
                     persistOptionalBackupCollections(backup);
                 } catch (error) {
-                    const restored = previousValues.map(([key, value]) => restoreStorageValue(key, value)).every(Boolean);
-                    if (!restored) {
+                    const rollback = restoreStorageSnapshot(localStorage, previousValues);
+                    if (!rollback.ok) {
                         privateStorageHealthy = false;
                         goalsStorageHealthy = false;
                         historicalStorageHealthy = false;
@@ -3730,13 +4184,62 @@ function importData(file, options = {}) {
                         investmentStatementEvidenceStorageHealthy = false;
                         familyRegistryStorageHealthy = false;
                         ledgerCollectionsStorageHealthy = false;
-                        showToast('Workspace restore failed and rollback was incomplete. Stop editing and preserve this browser profile for recovery.');
+                        // Mixed old/new mirrors: keep the marker and
+                        // pause saves until the operator recovers,
+                        // whichever side of the restore the server
+                        // is on.
+                        databaseWriteConflict = true;
+                        databaseRecoveryRequired = true;
+                        if (serverRestored) databaseLastKnownUpdatedAt = serverRestoreUpdatedAt;
+                        markRestorePhase('rollback-incomplete', serverRestoreUpdatedAt);
+                        setDatabaseStatus('Workspace restore failed · rollback incomplete · automatic saves paused',
+                            'Browser storage could not be rolled back completely (' + rollback.failedKeys.length + ' collection(s) unverified), so this browser may mix pre- and post-restore data'
+                            + (serverRestored ? ' and the server workspace was already restored' : '')
+                            + '. Automatic writes are paused. Preserve this browser profile, then restore from SQLite or re-import the backup.');
+                        showToast('Workspace restore failed and rollback was incomplete. Stop editing and preserve this browser profile for recovery. Automatic saves are paused'
+                            + (serverRestored ? '; the server workspace was already restored and differs from this browser.' : '.'));
+                        recordDashboardImport('workspace-backup', file.name, false, 'Workspace restore failed; rollback incomplete, saves paused.');
+                    } else if (serverRestored) {
+                        // Mirrors are back to the pre-restore
+                        // workspace but the server holds the restored
+                        // one. Adopt the server timestamp only with
+                        // saves paused by conflict + marker: adopting
+                        // it unblocked (the previous behaviour) let
+                        // the next autosave overwrite the restored
+                        // server workspace with the older mirrors.
+                        databaseWriteConflict = true;
+                        databaseRecoveryRequired = true;
+                        databaseLastKnownUpdatedAt = serverRestoreUpdatedAt;
+                        markRestorePhase('browser-failed', serverRestoreUpdatedAt);
+                        setDatabaseStatus('Server restored · browser restore failed · automatic saves paused',
+                            'The server workspace, family record and account links were restored, but replacing this browser workspace failed and the previous browser data was put back. Automatic writes are paused so the older browser data cannot overwrite the restored server workspace. Restore from SQLite or re-import the backup to finish, or explicitly confirm replacing the server workspace with this browser workspace.');
+                        showToast((error instanceof Error ? error.message + ' The previous workspace data was restored in this browser.' : 'Workspace restore failed; the previous data was restored in this browser.')
+                            + ' WARNING: the server workspace was already restored and now differs from this browser; automatic saves are paused. Restore from SQLite or re-import the backup before saving, so the older browser data does not overwrite the restored server workspace.');
+                        recordDashboardImport('workspace-backup', file.name, false, 'Server restored but browser restore failed; previous browser data restored, saves paused.');
                     } else {
-                        showToast((error instanceof Error ? error.message + ' The previous workspace data was restored.' : 'Workspace restore failed; the previous data was restored.')
-                            + (serverRestored ? ' WARNING: the server workspace was already restored and now differs from this browser; restore from SQLite or re-import the backup before saving, so the older browser data does not overwrite the restored server workspace.' : ''));
+                        // Nothing committed anywhere and the mirrors
+                        // are verified back to the previous state:
+                        // the marker has done its job.
+                        if (clearRestorePhase()) restoreMarkerWritten = false;
+                        else databaseWriteConflict = true;
+                        showToast(error instanceof Error ? error.message + ' The previous workspace data was restored.' : 'Workspace restore failed; the previous data was restored.');
+                        recordDashboardImport('workspace-backup', file.name, false, error instanceof Error ? error.message : 'Workspace restore failed; previous data restored.');
                     }
                     return;
                 }
+                restoreBrowserCommitted = true;
+                if (serverRestored) {
+                    // Only now, with mirrors replaced, adopt the
+                    // restored server version — before any event
+                    // that could schedule a save or announce the
+                    // new version.
+                    databaseLastKnownUpdatedAt = serverRestoreUpdatedAt;
+                }
+                // The durable marker stays until server-preserved
+                // collections are adopted and verified below:
+                // clearing it here would unpause saves in other
+                // tabs while this browser's mirrors may still lack
+                // preserved collections a save would then wipe.
                 if (workspace === 'demo') switchWorkspace('private');
                 records = validatedRecords;
                 savedGoals = backup.goals;
@@ -3757,21 +4260,63 @@ function importData(file, options = {}) {
                 if (backup.includesLedgerPendingReviewQueue) ledgerCollectionsStorageHealthy = true;
                 if (backup.includesLedgerReconciliationHistory) ledgerCollectionsStorageHealthy = true;
                 if (backup.includesInvestmentCorporateActions) ledgerCollectionsStorageHealthy = true;
-                renderSavedGoals();
-                showGoalMessage();
-                render();
-                if (options.sourceLabel && options.sourceLabel.includes('SQLite')) {
+                let adoptionFailed = false;
+                if (serverRestored && serverRestoreUpdatedAt !== null) {
+                    // Adopt server-preserved optional collections
+                    // into the mirrors before anything can trigger
+                    // an automatic save assembled from them.
+                    const adoptionNote = await adoptServerPreservedCollections(backup, serverRestoreUpdatedAt);
+                    if (adoptionNote) {
+                        // Mirrors landed but preserved collections
+                        // could not be verified: keep the durable
+                        // marker and pause saves rather than letting
+                        // browser and server drift apart silently.
+                        adoptionFailed = true;
+                        databaseWriteConflict = true;
+                        databaseRecoveryRequired = true;
+                        markRestorePhase('unknown', serverRestoreUpdatedAt);
+                        serverRestoreNote += adoptionNote;
+                    }
+                }
+                // A pre-existing conflict does not block clearing:
+                // the operator-chosen backup landing on both sides
+                // (adoption verified) resolves that divergence.
+                if (!adoptionFailed) {
+                    if (clearRestorePhase()) {
+                        restoreMarkerWritten = false;
+                        // The browser now holds the operator-chosen
+                        // backup, so any earlier divergence is
+                        // resolved in its favour; the save
+                        // concurrency check still protects a server
+                        // that changed since.
+                        databaseRecoveryRequired = false;
+                        databaseWriteConflict = false;
+                    } else {
+                        databaseWriteConflict = true;
+                        serverRestoreNote += ' The restore landed, but this browser could not clear its restore marker, so database saves stay paused until you restore from SQLite, re-import, or explicitly confirm a save.';
+                    }
+                }
+                if (options.sourceLabel && options.sourceLabel.includes('SQLite') && !databaseWriteConflict) {
                     databaseRecoveryRequired = false;
                     databaseWriteConflict = false;
                 }
-                window.dispatchEvent(new Event('pfo:cashflow-restored'));
-                window.dispatchEvent(new Event('pfo:cashflow-updated'));
-                window.dispatchEvent(new Event('pfo:workspace-updated'));
+                // Announce the new concurrency token before renders
+                // and update events: listeners (and the automatic
+                // save the cashflow event schedules) must already
+                // hold the restored version, and a render failure
+                // must not leave the token unannounced after both
+                // sides have committed.
                 if (serverRestoreUpdatedAt !== null) {
                     window.dispatchEvent(new CustomEvent('pfo:database-updated', {
                         detail: { updatedAt: serverRestoreUpdatedAt },
                     }));
                 }
+                renderSavedGoals();
+                showGoalMessage();
+                render();
+                window.dispatchEvent(new Event('pfo:cashflow-restored'));
+                window.dispatchEvent(new Event('pfo:cashflow-updated'));
+                window.dispatchEvent(new Event('pfo:workspace-updated'));
                 renderHistoricalSnapshots();
                 const sourceSuffix = options.sourceLabel ? ' from ' + options.sourceLabel : '';
                 showToast('Restored full workspace' + sourceSuffix + ': ' + records.length + ' records, ' + savedGoals.length
@@ -3787,24 +4332,51 @@ function importData(file, options = {}) {
                 try {
                     previousGoalsRaw = localStorage.getItem(GOALS_STORAGE_KEY);
                 } catch {
+                    if (clearRestorePhase()) restoreMarkerWritten = false;
+                    else databaseWriteConflict = true;
                     showToast('Could not safely inspect saved goals. Nothing was imported.');
                     return;
                 }
                 if (!saveSavedGoals(localStorage, backup.goals)) {
+                    if (clearRestorePhase()) restoreMarkerWritten = false;
+                    else databaseWriteConflict = true;
                     showToast('Could not restore saved goals. Existing records and goals were left unchanged.');
                     return;
                 }
             }
 
             if (!savePrivateRecords(validatedRecords, true)) {
-                if (backup.includesGoals && !restoreStorageValue(GOALS_STORAGE_KEY, previousGoalsRaw)) {
+                const rollback = backup.includesGoals
+                    ? restoreStorageSnapshot(localStorage, [[GOALS_STORAGE_KEY, previousGoalsRaw]])
+                    : { ok: true, failedKeys: [] };
+                if (!rollback.ok) {
                     goalsStorageHealthy = false;
+                    databaseWriteConflict = true;
+                    databaseRecoveryRequired = true;
+                    markRestorePhase('rollback-incomplete');
                     showGoalMessage('Restore could not complete and the previous goal storage could not be recovered. Stop editing goals and preserve this browser profile for recovery.');
+                } else if (clearRestorePhase()) {
+                    restoreMarkerWritten = false;
+                } else {
+                    databaseWriteConflict = true;
                 }
                 return;
             }
 
+            restoreBrowserCommitted = true;
+            if (clearRestorePhase()) {
+                restoreMarkerWritten = false;
+                databaseRecoveryRequired = false;
+                databaseWriteConflict = false;
+            } else {
+                databaseWriteConflict = true;
+            }
             if (workspace === 'demo') switchWorkspace('private');
+            // savePrivateRecords dispatched pfo:workspace-updated
+            // while the marker still paused autosave scheduling;
+            // schedule now so a local-only legacy restore still
+            // reconciles to the server on the next save.
+            if (!restoreMarkerWritten) scheduleDatabaseAutoSave();
             records = validatedRecords;
             if (backup.includesGoals) {
                 savedGoals = backup.goals;
@@ -3819,9 +4391,54 @@ function importData(file, options = {}) {
                 : `Imported ${records.length} records${sourceSuffix}. This legacy backup did not contain goals; saved goals were preserved.`);
             recordDashboardImport('workspace-backup', file.name, true, 'Imported ' + records.length + ' records' + (backup.includesGoals ? ' and ' + savedGoals.length + ' saved goals.' : '.'));
         } catch (error) {
-            showToast(error instanceof Error ? error.message : 'Could not import this backup.');
-            recordDashboardImport('workspace-backup', file.name, false, error instanceof Error ? error.message : 'Could not import this backup.');
+            const message = error instanceof Error ? error.message : 'Could not import this backup.';
+            if (restoreMarkerWritten && !restoreServerCommitted && !restoreBrowserCommitted && databaseWriteConflict) {
+                // Refused for divergence (the server holds a newer
+                // snapshot this browser has not reviewed): keep the
+                // durable marker so saves stay paused across reloads
+                // and tabs — the in-memory conflict flag alone would
+                // be lost on reload and an autosave could then
+                // overwrite the newer server snapshot.
+                databaseRecoveryRequired = true;
+                markRestorePhase('unknown');
+                setDatabaseStatus('SQLite changed elsewhere · automatic saves paused',
+                    'The restore was refused because the server workspace changed since this browser last read it. Automatic writes are paused. Restore the latest snapshot or explicitly confirm replacing it with this browser workspace.');
+                showToast(message);
+            } else if (restoreMarkerWritten && !restoreServerCommitted && !restoreBrowserCommitted) {
+                // Refused or failed before anything committed: the
+                // marker has done its job and must not block saves.
+                // If it cannot be cleared, saves stay paused and
+                // the status says so explicitly.
+                if (!clearRestorePhase()) {
+                    databaseWriteConflict = true;
+                    setDatabaseStatus('Restore marker could not be cleared · automatic saves paused',
+                        'The restore did not commit, but this browser could not clear its restore marker, so database saves stay paused. Restore from SQLite, re-import the backup, or explicitly confirm replacing the server workspace.');
+                }
+                showToast(message);
+            } else if (restoreMarkerWritten && restoreServerCommitted && !restoreBrowserCommitted) {
+                // Server committed, browser phase did not land:
+                // keep the marker, pause saves, and say so — never
+                // report this as a plain failed import.
+                databaseWriteConflict = true;
+                databaseRecoveryRequired = true;
+                markRestorePhase('browser-failed');
+                setDatabaseStatus('Server restored · browser restore incomplete · automatic saves paused',
+                    'The server workspace was restored but this browser was not. Automatic writes are paused so the older browser data cannot overwrite the restored server workspace. Restore from SQLite or re-import the backup to finish.');
+                showToast(message + ' WARNING: the server workspace was already restored and now differs from this browser; automatic saves are paused. Restore from SQLite or re-import the backup before saving.');
+            } else if (restoreBrowserCommitted) {
+                // Mirrors (and the server, when restored) already
+                // hold the backup; only a later step such as
+                // rendering failed. Never report that as a failed
+                // import the operator might retry blindly.
+                showToast('The workspace restore landed, but a later step failed: ' + message + ' Reload the dashboard to see the restored workspace.');
+                recordDashboardImport('workspace-backup', file.name, true, 'Restore landed; later step failed: ' + message);
+                return;
+            } else {
+                showToast(message);
+            }
+            recordDashboardImport('workspace-backup', file.name, false, message);
         } finally {
+            restoreImportInProgress = false;
             $('#import-file').value = '';
         }
     });
@@ -3953,13 +4570,34 @@ $('#view-all-button').addEventListener('click', () => {
     renderRecords();
 });
 $('#database-save-button').addEventListener('click', async () => {
+    if (restoreImportInProgress) {
+        // Clearing the marker mid-restore would unpause saves in
+        // every tab while this restore is still committing.
+        showToast('A workspace restore is in progress. Wait for its outcome before saving; nothing was saved.');
+        return;
+    }
     // An explicit save supersedes a pending debounce or automatic retry.
     clearTimeout(databaseAutoSaveTimer);
-    if (databaseWriteConflict) {
-        const confirmed = window.confirm('The SQLite database has a newer snapshot from another tab or process. Replace that newer database snapshot with this browser workspace? Export a backup first if you need to preserve both versions.');
+    const restoreMarker = readRestoreMarker(localStorage);
+    if (databaseWriteConflict || restoreMarker) {
+        // The only path that may save browser mirrors over a
+        // possibly-restored server workspace: explicit operator
+        // confirmation naming the divergence, then clear the
+        // marker. Automatic saves never take this path.
+        const confirmed = window.confirm(restoreMarker
+            ? 'A confirmed restore did not finish in this browser, so the SQLite workspace may hold the restored data while this browser holds older data. Replace the SQLite workspace with this browser workspace anyway? Export a backup first if you need to preserve both versions.'
+            : 'The SQLite database has a newer snapshot from another tab or process. Replace that newer database snapshot with this browser workspace? Export a backup first if you need to preserve both versions.');
         if (!confirmed) return;
-        await refreshDatabaseStatus();
+        if (!await refreshDatabaseStatus()) {
+            showToast('SQLite is unavailable, so the save-over was not attempted and the restore marker was kept. Retry when the local server is running.');
+            return;
+        }
+        if (restoreMarker && !clearRestorePhase()) {
+            showToast('This browser could not clear its restore marker, so the save-over was not attempted. Restore from SQLite or re-import the backup instead.');
+            return;
+        }
         databaseWriteConflict = false;
+        databaseRecoveryRequired = false;
     }
     void enqueueDatabaseSave();
 });
@@ -4046,6 +4684,16 @@ window.addEventListener('pfo:cashflow-updated', () => { renderFinancialHealth();
 window.addEventListener('pfo:database-updated', (event) => {
     if (typeof event.detail?.updatedAt === 'string') {
         databaseLastKnownUpdatedAt = event.detail.updatedAt;
+    }
+});
+// Another tab starting or finishing a restore changes the shared
+// mirrors under this tab: cancel any pending autosave and bump the
+// restore generation so a save assembled across the restore is
+// refused instead of overwriting the restored workspace.
+window.addEventListener('storage', (event) => {
+    if (event.key === RESTORE_IN_PROGRESS_STORAGE_KEY) {
+        restoreGeneration += 1;
+        clearTimeout(databaseAutoSaveTimer);
     }
 });
 window.addEventListener('pfo:workspace-updated', () => {

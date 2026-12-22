@@ -42,6 +42,7 @@ import {
     serializeAccountSyncHistory,
     transitionAccountConnection,
 } from './account-connections.js';
+import { announceWorkspaceUpdated, onWorkspaceUpdated } from './workspace-snapshot.js';
 
 const CONNECTIONS_KEY = 'pfo-os.account-connections.v1';
 const SYNC_HISTORY_KEY = 'pfo-os.account-sync-history.v1';
@@ -194,7 +195,7 @@ function renderConnections(collection) {
                         collection.createdAt,
                     );
                     saveStoredConnections(next);
-                    window.dispatchEvent(new Event('pfo:workspace-updated'));
+                    announceWorkspaceUpdated(window, [CONNECTIONS_KEY, SYNC_HISTORY_KEY]);
                     $('#account-connections-status').textContent =
                         `Connection "${connection.connectionId}" is now ${state}.`;
                 } catch (error) {
@@ -366,7 +367,7 @@ function initialize() {
             );
             saveStoredConnections(updated);
             $('#account-connections-create-form').reset();
-            window.dispatchEvent(new Event('pfo:workspace-updated'));
+            announceWorkspaceUpdated(window, [CONNECTIONS_KEY, SYNC_HISTORY_KEY]);
             $('#account-connections-status').textContent =
                 `Connection "${connection.connectionId}" recorded as disconnected. No live provider session was opened.`;
         } catch (error) {
@@ -409,7 +410,7 @@ function initialize() {
             saveStoredConnections(merged);
             $('#account-connections-json').value = '';
             $('#account-connections-file').value = '';
-            window.dispatchEvent(new Event('pfo:workspace-updated'));
+            announceWorkspaceUpdated(window, [CONNECTIONS_KEY, SYNC_HISTORY_KEY]);
             $('#account-connections-status').textContent =
                 fresh.length === 0
                     ? 'Every connection in the pasted collection is already stored; nothing new was recorded.'
@@ -457,7 +458,7 @@ function initialize() {
             }
             $('#account-sync-history-json').value = '';
             $('#account-sync-history-file').value = '';
-            window.dispatchEvent(new Event('pfo:workspace-updated'));
+            announceWorkspaceUpdated(window, [CONNECTIONS_KEY, SYNC_HISTORY_KEY]);
             $('#account-connections-status').textContent =
                 'Sync history imported. Runs are append-only: nothing stored was dropped or rewritten.';
         } catch (error) {
@@ -545,7 +546,7 @@ function initialize() {
                 throw error;
             }
             $('#account-sync-run-form').reset();
-            window.dispatchEvent(new Event('pfo:workspace-updated'));
+            announceWorkspaceUpdated(window, [CONNECTIONS_KEY, SYNC_HISTORY_KEY]);
             $('#account-connections-status').textContent =
                 `Sync run "${run.runId}" recorded (${run.status}). The connection's last-sync pointer was updated; no live sync was performed.`;
         } catch (error) {
@@ -598,9 +599,7 @@ function initialize() {
         if (raw === null) return;
         download('pfo-account-sync-history.raw.json', raw, 'application/json;charset=utf-8');
     });
-    window.addEventListener('pfo:workspace-updated', () => {
-        render();
-    });
+    onWorkspaceUpdated([CONNECTIONS_KEY, SYNC_HISTORY_KEY], render);
     render();
 }
 if (document.readyState === 'loading')

@@ -18,6 +18,7 @@
  * is the same asset recorded twice — it is excluded from the combined
  * net worth and disclosed, never counted twice.
  */
+import { readStoredJson } from './workspace-snapshot.js';
 
 export const CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE = 'pfo-os.consolidated-family-wealth.v1';
 export const CONSOLIDATED_FAMILY_WEALTH_RECORDS_VERSION = 1;
@@ -239,9 +240,11 @@ export function serializeConsolidatedFamilyWealthRecords(records) {
 }
 
 export function readConsolidatedFamilyWealthRecords(storage) {
-    const raw = storage.getItem(CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE);
-    if (raw === null) return emptyConsolidatedFamilyWealthRecords();
-    return parseConsolidatedFamilyWealthRecords(JSON.parse(raw));
+    if (storage.getItem(CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE) === null) {
+        return emptyConsolidatedFamilyWealthRecords();
+    }
+    return parseConsolidatedFamilyWealthRecords(
+        readStoredJson(storage, CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE));
 }
 
 /**

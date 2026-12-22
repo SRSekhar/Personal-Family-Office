@@ -25,6 +25,7 @@ import { clearImportHistory, readImportHistory } from './import-history.js';
 import { readJsonArray } from './storage.js';
 import { readSavedGoals } from './goals-storage.js';
 import { validateHistoricalSnapshots } from './historical-snapshots.js';
+import { sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 const RECORDS_STORAGE_KEY = 'pfo-os.dashboard.private.v1';
 const SNAPSHOTS_STORAGE_KEY = 'pfo-os.historical-snapshots.v1';
@@ -71,9 +72,8 @@ function show(node, visible) {
 
 function countStoredArray(key) {
     try {
-        const raw = localStorage.getItem(key);
-        if (raw === null) return { ok: true, count: 0 };
-        const parsed = JSON.parse(raw);
+        if (localStorage.getItem(key) === null) return { ok: true, count: 0 };
+        const parsed = sharedWorkspaceSnapshot().read(key, []);
         if (!Array.isArray(parsed)) return { ok: false, count: 0 };
         return { ok: true, count: parsed.length };
     } catch {
@@ -511,9 +511,9 @@ function countFindingsLogEntries() {
     // The findings log is stored as one JSON object with an `entries`
     // array, not as an array of records.
     try {
-        const raw = localStorage.getItem('pfo-os.ledger-reconciliation-findings-log.v1');
-        if (raw === null) return 0;
-        const parsed = JSON.parse(raw);
+        if (localStorage.getItem('pfo-os.ledger-reconciliation-findings-log.v1') === null) return 0;
+        const parsed = sharedWorkspaceSnapshot()
+            .read('pfo-os.ledger-reconciliation-findings-log.v1');
         return Array.isArray(parsed?.entries) ? parsed.entries.length : 0;
     } catch {
         return 0;

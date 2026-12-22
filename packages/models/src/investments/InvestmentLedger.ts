@@ -294,6 +294,37 @@ function assertNoHardDuplicates(transactions: readonly InvestmentTransaction[]):
     }
 }
 
+/**
+ * Why a correction link is invalid against a resolved basis, or
+ * `undefined` when the link is sound. Shared by ledger construction
+ * (which throws) and the import gate (which rejects that one row), so
+ * both enforce exactly the same link rules.
+ */
+function correctionLinkError(
+    transaction: InvestmentTransaction,
+    basis: InvestmentTransaction,
+): string | undefined {
+    const basisId = basis.id.toString();
+    const tradePair =
+        (basis.type === InvestmentTransactionType.Purchase ||
+            basis.type === InvestmentTransactionType.Sale) &&
+        (transaction.type === InvestmentTransactionType.Purchase ||
+            transaction.type === InvestmentTransactionType.Sale);
+    if (
+        transaction.accountId !== basis.accountId ||
+        transaction.instrumentId !== basis.instrumentId ||
+        transaction.currency !== basis.currency ||
+        transaction.date.getTime() !== basis.date.getTime() ||
+        (!tradePair && transaction.type !== basis.type)
+    ) {
+        return `Investment transaction "${transaction.id.toString()}" correction link to "${basisId}" must match the basis account, instrument, currency, event date and type (Purchase/Sale quantity corrections excepted).`;
+    }
+    if (basis.correctionOfTransactionId !== undefined) {
+        return `Investment transaction "${transaction.id.toString()}" cannot correct another correction transaction "${basisId}"; correct the original basis instead.`;
+    }
+    return undefined;
+}
+
 function assertCorrectionLinks(transactions: readonly InvestmentTransaction[]): void {
     const byId = new Map(
         transactions.map((transaction) => [transaction.id.toString(), transaction]),
@@ -309,26 +340,9 @@ function assertCorrectionLinks(transactions: readonly InvestmentTransaction[]): 
                 `Investment transaction "${transaction.id.toString()}" corrects unknown basis transaction "${basisId}".`,
             );
         }
-        const tradePair =
-            (basis.type === InvestmentTransactionType.Purchase ||
-                basis.type === InvestmentTransactionType.Sale) &&
-            (transaction.type === InvestmentTransactionType.Purchase ||
-                transaction.type === InvestmentTransactionType.Sale);
-        if (
-            transaction.accountId !== basis.accountId ||
-            transaction.instrumentId !== basis.instrumentId ||
-            transaction.currency !== basis.currency ||
-            transaction.date.getTime() !== basis.date.getTime() ||
-            (!tradePair && transaction.type !== basis.type)
-        ) {
-            throw new RangeError(
-                `Investment transaction "${transaction.id.toString()}" correction link to "${basisId}" must match the basis account, instrument, currency, event date and type (Purchase/Sale quantity corrections excepted).`,
-            );
-        }
-        if (basis.correctionOfTransactionId !== undefined) {
-            throw new RangeError(
-                `Investment transaction "${transaction.id.toString()}" cannot correct another correction transaction "${basisId}"; correct the original basis instead.`,
-            );
+        const linkError = correctionLinkError(transaction, basis);
+        if (linkError !== undefined) {
+            throw new RangeError(linkError);
         }
     }
 }
@@ -477,6 +491,23 @@ export interface InvestmentTransactionImportResult {
  * batch. Hard duplicates (repeated id or account-scoped external reference)
  * and, by default, suspected identical-field and near-duplicates are
  * rejected with an explicit reason. The input ledger is never mutated.
+ *
+ * Amount-correction candidates (`correctionOfTransactionId`) are
+ * order-independent and failure-isolated: a correction may be listed
+ * before its basis transaction in the same batch and still lands once
+ * the basis is accepted, and a correction whose basis is absent, was
+ * not accepted from this batch, does not match the correction, or is
+ * itself a correction is rejected as that one row
+ * (`invalid-transaction`, with its submitted index, id and fingerprint)
+ * instead of failing the whole batch or landing unlinked. Re-importing
+ * just the rejected correction row after its basis has landed resumes
+ * it; nothing already accepted is committed twice. Provenance is
+ * fail-closed and intact: a correction without
+ * reconciliation-proposal provenance is rejected per row, and an
+ * accepted correction keeps its proposal provenance verbatim — this
+ * gate never stamps over it. Accepted rows keep submitted order in the
+ * returned ledger, so an export listing a correction before its basis
+ * round-trips exactly.
  */
 export function importInvestmentTransactions(
     existingLedger: InvestmentLedger,
@@ -503,37 +534,95 @@ export function importInvestmentTransactions(
         );
     }
 
-    let ledger = existingLedger;
-    const accepted: InvestmentTransaction[] = [];
-    const acceptedWithReview: InvestmentTransaction[] = [];
     const rejected: InvestmentTransactionImportRejection[] = [];
     const suspected: InvestmentTransactionImportSuspected[] = [];
-    const fingerprints = new Set(
-        ledger.transactions.map((transaction) => investmentTransactionFingerprint(transaction)),
-    );
-    const normalizedFingerprints = new Set(
-        ledger.transactions.map((transaction) =>
-            investmentTransactionNormalizedFingerprint(transaction),
-        ),
-    );
 
+    // Parse every candidate first. A malformed candidate — including a
+    // correction without reconciliation-proposal provenance — is a
+    // per-row rejection; it never aborts the batch and never enters the
+    // duplicate or basis lookups below.
+    interface ParsedCandidate {
+        readonly index: number;
+        readonly transaction: InvestmentTransaction;
+    }
+    const parsed: ParsedCandidate[] = [];
     candidates.forEach((candidate, index) => {
-        let transaction: InvestmentTransaction;
         try {
-            transaction = new InvestmentTransaction(candidate);
+            parsed.push({ index, transaction: new InvestmentTransaction(candidate) });
         } catch (error) {
             rejected.push({
                 index,
                 reason: error instanceof Error ? error.message : String(error),
                 classification: 'invalid-transaction',
             });
-            return;
         }
+    });
 
+    const existingById = new Map(
+        existingLedger.transactions.map(
+            (transaction) => [transaction.id.toString(), transaction] as const,
+        ),
+    );
+    // First parsed candidate per id, for diagnosing a correction whose
+    // basis row is in this batch but was not accepted. Acceptance itself
+    // is decided only against the existing ledger plus accepted rows.
+    const batchById = new Map<string, InvestmentTransaction>();
+    for (const { transaction } of parsed) {
+        const id = transaction.id.toString();
+        if (!batchById.has(id)) {
+            batchById.set(id, transaction);
+        }
+    }
+    const seenIds = new Set(existingById.keys());
+    const seenReferences = new Set<string>();
+    for (const transaction of existingLedger.transactions) {
+        if (transaction.externalReference !== undefined) {
+            seenReferences.add(
+                externalReferenceKey(transaction.accountId, transaction.externalReference),
+            );
+        }
+    }
+    const fingerprints = new Set(
+        existingLedger.transactions.map((transaction) =>
+            investmentTransactionFingerprint(transaction),
+        ),
+    );
+    const normalizedFingerprints = new Set(
+        existingLedger.transactions.map((transaction) =>
+            investmentTransactionNormalizedFingerprint(transaction),
+        ),
+    );
+    const acceptedEntries: Array<ParsedCandidate & { readonly withReview: boolean }> = [];
+    const acceptedById = new Map<string, InvestmentTransaction>();
+
+    /**
+     * Why this correction cannot land yet, or `undefined` when its basis
+     * is in the existing ledger or was accepted from this batch (in any
+     * submitted position) and the link matches it. Fail-closed: an
+     * absent, rejected or mismatched basis holds the correction as a
+     * resumable per-row rejection, never an unlinked landing.
+     */
+    const correctionHoldReason = (transaction: InvestmentTransaction): string | undefined => {
+        const basisId = transaction.correctionOfTransactionId as string;
+        const basis = existingById.get(basisId) ?? acceptedById.get(basisId);
+        if (basis !== undefined) {
+            return correctionLinkError(transaction, basis);
+        }
+        const batchBasis = batchById.get(basisId);
+        if (batchBasis !== undefined && batchBasis.correctionOfTransactionId !== undefined) {
+            return `Investment transaction "${transaction.id.toString()}" cannot correct another correction transaction "${basisId}"; correct the original basis instead.`;
+        }
+        if (batchBasis !== undefined) {
+            return `Investment transaction "${transaction.id.toString()}" corrects unknown basis transaction "${basisId}": the basis row in this batch was not accepted, so the correction was not landed unlinked; commit the basis first, then re-import this correction.`;
+        }
+        return `Investment transaction "${transaction.id.toString()}" corrects unknown basis transaction "${basisId}"; commit the basis transaction first, then re-import this correction.`;
+    };
+
+    const processCandidate = ({ index, transaction }: ParsedCandidate): void => {
         const fingerprint = investmentTransactionFingerprint(transaction);
         const normalizedFingerprint = investmentTransactionNormalizedFingerprint(transaction);
         const transactionId = transaction.id.toString();
-        if (ledger.has(transaction.id)) {
+        if (seenIds.has(transactionId)) {
             rejected.push({
                 index,
                 reason: `Investment ledger already contains transaction id "${transactionId}".`,
@@ -545,8 +634,9 @@ export function importInvestmentTransactions(
         }
         if (
             transaction.externalReference !== undefined &&
-            ledger.findByExternalReference(transaction.accountId, transaction.externalReference) !==
-                undefined
+            seenReferences.has(
+                externalReferenceKey(transaction.accountId, transaction.externalReference),
+            )
         ) {
             rejected.push({
                 index,
@@ -557,83 +647,127 @@ export function importInvestmentTransactions(
             });
             return;
         }
+
+        // Suspected-duplicate classification, strongest first: exact
+        // fingerprint, then near-duplicate (reference differing only by
+        // case or whitespace), so an identical-fields twin is never
+        // reported as merely near. Same default-reject /
+        // reviewed-override rule for both.
+        let suspectedReason: string | undefined;
+        let suspectedClassification:
+            'suspected-identical-fields' | 'suspected-near-duplicate' | undefined;
         if (fingerprints.has(fingerprint)) {
-            const reason =
+            suspectedReason =
                 'Candidate shares identical account, instrument, type, date, amount, quantity, unit price and external reference with a transaction already in the ledger but has a different id.';
-            if (options.allowSuspectedDuplicates === true) {
-                ledger = ledger.append(transaction);
-                fingerprints.add(fingerprint);
-                normalizedFingerprints.add(normalizedFingerprint);
-                acceptedWithReview.push(transaction);
-                suspected.push({
-                    index,
-                    transactionId,
-                    fingerprint,
-                    disposition: 'accepted-with-review',
-                    reason,
-                });
-            } else {
-                rejected.push({
-                    index,
-                    reason,
-                    classification: 'suspected-identical-fields',
-                    fingerprint,
-                    transactionId,
-                });
-                suspected.push({
-                    index,
-                    transactionId,
-                    fingerprint,
-                    disposition: 'rejected',
-                    reason,
-                });
-            }
-            return;
-        }
-        // Near-duplicate: every business field matches except the external
-        // reference, which differs only by case or whitespace. Checked
-        // after the exact fingerprint so an identical-fields twin is
-        // never reported as merely near. Same default-reject /
-        // reviewed-override rule as identical-fields.
-        if (normalizedFingerprints.has(normalizedFingerprint)) {
-            const reason =
+            suspectedClassification = 'suspected-identical-fields';
+        } else if (normalizedFingerprints.has(normalizedFingerprint)) {
+            suspectedReason =
                 'Candidate shares identical account, instrument, type, date, amount, quantity and unit price with a transaction already in the ledger, but its external reference differs only by case or surrounding whitespace.';
-            if (options.allowSuspectedDuplicates === true) {
-                ledger = ledger.append(transaction);
-                fingerprints.add(fingerprint);
-                normalizedFingerprints.add(normalizedFingerprint);
-                acceptedWithReview.push(transaction);
-                suspected.push({
-                    index,
-                    transactionId,
-                    fingerprint,
-                    disposition: 'accepted-with-review',
-                    reason,
-                });
-            } else {
-                rejected.push({
-                    index,
-                    reason,
-                    classification: 'suspected-near-duplicate',
-                    fingerprint,
-                    transactionId,
-                });
-                suspected.push({
-                    index,
-                    transactionId,
-                    fingerprint,
-                    disposition: 'rejected',
-                    reason,
-                });
-            }
+            suspectedClassification = 'suspected-near-duplicate';
+        }
+        if (suspectedReason !== undefined && options.allowSuspectedDuplicates !== true) {
+            rejected.push({
+                index,
+                reason: suspectedReason,
+                classification: suspectedClassification as
+                    'suspected-identical-fields' | 'suspected-near-duplicate',
+                fingerprint,
+                transactionId,
+            });
+            suspected.push({
+                index,
+                transactionId,
+                fingerprint,
+                disposition: 'rejected',
+                reason: suspectedReason,
+            });
             return;
         }
 
-        ledger = ledger.append(transaction);
+        // The correction link is the last gate, after duplicate and
+        // suspected classification, exactly where ledger append used to
+        // throw — except the failure now rejects only this row.
+        if (transaction.correctionOfTransactionId !== undefined) {
+            const holdReason = correctionHoldReason(transaction);
+            if (holdReason !== undefined) {
+                rejected.push({
+                    index,
+                    reason: holdReason,
+                    classification: 'invalid-transaction',
+                    fingerprint,
+                    transactionId,
+                });
+                if (suspectedReason !== undefined) {
+                    suspected.push({
+                        index,
+                        transactionId,
+                        fingerprint,
+                        disposition: 'rejected',
+                        reason: suspectedReason,
+                    });
+                }
+                return;
+            }
+        }
+
+        const withReview = suspectedReason !== undefined;
+        seenIds.add(transactionId);
+        if (transaction.externalReference !== undefined) {
+            seenReferences.add(
+                externalReferenceKey(transaction.accountId, transaction.externalReference),
+            );
+        }
         fingerprints.add(fingerprint);
         normalizedFingerprints.add(normalizedFingerprint);
-        accepted.push(transaction);
-    });
+        acceptedEntries.push({ index, transaction, withReview });
+        acceptedById.set(transactionId, transaction);
+        if (suspectedReason !== undefined) {
+            suspected.push({
+                index,
+                transactionId,
+                fingerprint,
+                disposition: 'accepted-with-review',
+                reason: suspectedReason,
+            });
+        }
+    };
+
+    // Ordinary rows first (submitted order), then corrections
+    // (submitted order): a correction's basis later in the batch has
+    // therefore already been decided when the correction is evaluated,
+    // whichever order the file lists them in. Reporting and the
+    // returned ledger are restored to submitted order below.
+    for (const entry of parsed) {
+        if (entry.transaction.correctionOfTransactionId === undefined) {
+            processCandidate(entry);
+        }
+    }
+    for (const entry of parsed) {
+        if (entry.transaction.correctionOfTransactionId !== undefined) {
+            processCandidate(entry);
+        }
+    }
+
+    acceptedEntries.sort((left, right) => left.index - right.index);
+    rejected.sort((left, right) => left.index - right.index);
+    suspected.sort((left, right) => left.index - right.index);
+    const accepted = acceptedEntries
+        .filter((entry) => !entry.withReview)
+        .map((entry) => entry.transaction);
+    const acceptedWithReview = acceptedEntries
+        .filter((entry) => entry.withReview)
+        .map((entry) => entry.transaction);
+    // One construction over existing + accepted (submitted order)
+    // re-validates hard duplicates and every correction link over the
+    // whole set; the per-row checks above have already isolated any
+    // row that would fail it.
+    const ledger =
+        acceptedEntries.length === 0
+            ? existingLedger
+            : new InvestmentLedger([
+                  ...existingLedger.transactions,
+                  ...acceptedEntries.map((entry) => entry.transaction),
+              ]);
 
     const result: InvestmentTransactionImportResult = {
         ledger,

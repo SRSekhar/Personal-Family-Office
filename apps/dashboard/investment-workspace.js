@@ -11,6 +11,7 @@ import { initializeInvestmentPortfolioView } from './investment-portfolio.js';
 import { initializeInvestmentPortfolioOverviewView } from './investment-portfolio-overview.js';
 import { initializeInvestmentCashWorkspace } from './investment-cash-workspace.js';
 import { initializeInvestmentAllocationWorkspace } from './investment-allocation-workspace.js';
+import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 const keys = {
     investmentAccounts: 'pfo-os.investment-accounts.v1',
@@ -45,8 +46,7 @@ const dateAtUtcStart = (date) => new Date(date + 'T00:00:00.000Z').toISOString()
 function readLedger() {
     const collections = {};
     for (const [name, key] of Object.entries(keys)) {
-        const raw = localStorage.getItem(key);
-        const parsed = raw === null ? [] : JSON.parse(raw);
+        const parsed = sharedWorkspaceSnapshot().read(key, []);
         if (!Array.isArray(parsed)) throw new Error('Saved ' + name + ' data is not an array.');
         collections[name] = parsed;
     }
@@ -55,8 +55,7 @@ function readLedger() {
 function readCashAccounts(ledger) {
     const collections = {};
     for (const [name, key] of Object.entries(cashKeys)) {
-        const raw = localStorage.getItem(key);
-        const parsed = raw === null ? [] : JSON.parse(raw);
+        const parsed = sharedWorkspaceSnapshot().read(key, []);
         if (!Array.isArray(parsed)) throw new Error('Saved ' + name + ' data is not an array.');
         collections[name] = parsed;
     }
@@ -66,7 +65,7 @@ function saveCollection(name, items) {
     const current = readLedger();
     const next = validateInvestmentLedgerCollections({ ...current, [name]: items });
     localStorage.setItem(keys[name], JSON.stringify(next[name]));
-    window.dispatchEvent(new Event('pfo:workspace-updated'));
+    announceWorkspaceUpdated(window, [keys[name]]);
 }
 function options(items, valueKey, label) {
     return items.map((item) => '<option value="' + escape(item[valueKey]) + '">' + escape(label(item)) + '</option>').join('');
@@ -80,9 +79,8 @@ function options(items, valueKey, label) {
 // id is shown — it is exact, from the link record itself.
 function readLinkedFamilyAccountIds() {
     try {
-        const raw = localStorage.getItem(ACCOUNT_LINKS_STORAGE_KEY);
-        if (raw === null) return new Map();
-        const links = JSON.parse(raw);
+        if (localStorage.getItem(ACCOUNT_LINKS_STORAGE_KEY) === null) return new Map();
+        const links = sharedWorkspaceSnapshot().read(ACCOUNT_LINKS_STORAGE_KEY, []);
         validateAccountLinkCollection(links);
         return resolveAccountLinks(links).familyAccountIdByLedgerAccountId;
     } catch {
@@ -92,9 +90,9 @@ function readLinkedFamilyAccountIds() {
 
 function readFamilyAccountName(familyAccountId) {
     try {
-        const raw = localStorage.getItem(FAMILY_REGISTRY_STORAGE_KEY);
-        if (raw === null) return null;
-        const registry = validateFamilyRegistryCollections(JSON.parse(raw));
+        if (localStorage.getItem(FAMILY_REGISTRY_STORAGE_KEY) === null) return null;
+        const registry = validateFamilyRegistryCollections(
+            sharedWorkspaceSnapshot().read(FAMILY_REGISTRY_STORAGE_KEY));
         return registry.familyAccounts.find((account) => account.id === familyAccountId)?.name ?? null;
     } catch {
         return null;
@@ -326,8 +324,10 @@ export function initializeInvestmentWorkspace() {
             asOf: dateAtUtcStart(String(form.get('asOf'))), recordedAt: new Date().toISOString(), sourceType: 'manual', sourceName: 'User-entered' };
         saveCollection('investmentValuations', [...current.investmentValuations, observation]);
     });
-    window.addEventListener('pfo:workspace-updated', render);
-    window.addEventListener('pfo:workspace-updated', render);
+    onWorkspaceUpdated([
+        ...Object.values(keys), ...Object.values(cashKeys),
+        ACCOUNT_LINKS_STORAGE_KEY, FAMILY_REGISTRY_STORAGE_KEY,
+    ], render);
     render();
     initializeInvestmentPortfolioView(analyzeInvestmentPerformanceMath);
     initializeInvestmentPortfolioOverviewView(analyzeInvestmentPerformanceMath);

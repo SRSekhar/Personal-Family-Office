@@ -1,5 +1,6 @@
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { buildInvestmentCashAccountTrace, reconcileInvestmentCashAccount, validateInvestmentCashCollections } from './investment-cash-ledger.js';
+import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 const ledgerKeys = {
     investmentAccounts: 'pfo-os.investment-accounts.v1',
@@ -23,8 +24,7 @@ const timestamp = (date) => new Date(date + 'T00:00:00.000Z').toISOString();
 function readCollections(keys) {
     const result = {};
     for (const [name, key] of Object.entries(keys)) {
-        const raw = localStorage.getItem(key);
-        const value = raw === null ? [] : JSON.parse(raw);
+        const value = sharedWorkspaceSnapshot().read(key, []);
         if (!Array.isArray(value)) throw new Error('Saved ' + name + ' data is not a collection.');
         result[name] = value;
     }
@@ -52,7 +52,7 @@ function persistCash(cashCollections) {
         if (!restored) throw new Error('Cash-ledger save failed and browser-storage rollback was incomplete. Stop editing and export/recover the workspace.', { cause: error });
         throw new Error(error instanceof Error ? error.message : 'Cash-ledger data could not be saved. Previous values were restored.', { cause: error });
     }
-    window.dispatchEvent(new Event('pfo:workspace-updated'));
+    announceWorkspaceUpdated(window, Object.values(cashKeys));
 }
 
 function linkInvestmentTransaction(transactionId, cashAccountId) {
@@ -84,7 +84,7 @@ function linkInvestmentTransaction(transactionId, cashAccountId) {
         }
         throw new Error(error instanceof Error ? error.message : 'Settlement link could not be saved; previous transaction data was restored.', { cause: error });
     }
-    window.dispatchEvent(new Event('pfo:workspace-updated'));
+    announceWorkspaceUpdated(window, [ledgerKeys.investmentTransactions]);
 }
 function options(items, label) {
     return '<option value="">Select…</option>' + items.map((item) =>
@@ -378,7 +378,7 @@ export function initializeInvestmentCashWorkspace() {
         persistCash({ ...cash, investmentCashStatements: [...cash.investmentCashStatements, statement] });
     });
     updateMovementFields();
-    window.addEventListener('pfo:workspace-updated', render);
-    window.addEventListener('pfo:workspace-updated', render);
+    onWorkspaceUpdated(
+        [...Object.values(ledgerKeys), ...Object.values(cashKeys)], render);
     render();
 }

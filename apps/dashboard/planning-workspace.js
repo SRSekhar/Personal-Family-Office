@@ -1,7 +1,8 @@
 import { analyzeBudgetVsActual, analyzeGoalPlans, forecastCashFlow } from './analytics-runtime/PlanningAnalysis.js';
 import { validateCashFlowBudgets, validateCashFlowEntries } from './cashflow-ledger.js';
-import { readSavedGoals, saveSavedGoals } from './goals-storage.js';
+import { GOALS_STORAGE_KEY, readSavedGoals, saveSavedGoals } from './goals-storage.js';
 import { isPrivateWorkspaceAllowed } from './workspace-security.js';
+import { announceWorkspaceUpdated, onWorkspaceUpdated, readStoredJson } from './workspace-snapshot.js';
 
 export const PLANNING_CASH_FLOW_KEY = 'pfo-os.cash-flow.v1';
 export const PLANNING_BUDGETS_KEY = 'pfo-os.cash-flow-budgets.v1';
@@ -40,7 +41,7 @@ export function loadCashFlowEntriesOrThrow(storage) {
     const raw = storage.getItem(PLANNING_CASH_FLOW_KEY);
     if (raw === null) return [];
     try {
-        return validateCashFlowEntries(JSON.parse(raw));
+        return validateCashFlowEntries(readStoredJson(storage, PLANNING_CASH_FLOW_KEY, []));
     } catch {
         throw new Error('Saved cash-flow data could not be validated and was left untouched. '
             + 'Restore a valid backup before recording a forecast rule.');
@@ -52,7 +53,7 @@ export function loadBudgetsOrThrow(storage) {
     const raw = storage.getItem(PLANNING_BUDGETS_KEY);
     if (raw === null) return [];
     try {
-        return validateCashFlowBudgets(JSON.parse(raw));
+        return validateCashFlowBudgets(readStoredJson(storage, PLANNING_BUDGETS_KEY, []));
     } catch {
         throw new Error('Saved budget data could not be validated and was left untouched.');
     }
@@ -427,7 +428,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
         // storage; cashflow-updated refreshes health/autosave listeners.
         window.dispatchEvent(new Event('pfo:cashflow-restored'));
         window.dispatchEvent(new Event('pfo:cashflow-updated'));
-        window.dispatchEvent(new Event('pfo:workspace-updated'));
+        announceWorkspaceUpdated(window, [PLANNING_CASH_FLOW_KEY]);
     }));
     document.querySelector('#planning-allocation-form')?.addEventListener('submit', guard((event) => {
         const amountPaise = rupeesToPaiseExact(
@@ -452,7 +453,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
         }
         event.target.reset();
         message('Linked allocation saved.');
-        window.dispatchEvent(new Event('pfo:workspace-updated'));
+        announceWorkspaceUpdated(window, [GOALS_STORAGE_KEY]);
     }));
     document.querySelector('#planning-allocation-rows')?.addEventListener('click', guard((event) => {
         const button = event.target.closest('[data-allocation-goal]');
@@ -462,11 +463,11 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
         if (!saveSavedGoals(window.localStorage, goals)) {
             throw new Error('Allocation removal failed goal validation and was not saved.');
         }
-        window.dispatchEvent(new Event('pfo:workspace-updated'));
+        announceWorkspaceUpdated(window, [GOALS_STORAGE_KEY]);
     }));
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', run);
     else run();
-    window.addEventListener('pfo:workspace-updated', run);
+    onWorkspaceUpdated([PLANNING_CASH_FLOW_KEY, PLANNING_BUDGETS_KEY, GOALS_STORAGE_KEY], run);
     // Budget/entry CRUD in the cash-flow editor announces only this
     // event; without it the plan summary went stale until reload.
     window.addEventListener('pfo:cashflow-updated', run);

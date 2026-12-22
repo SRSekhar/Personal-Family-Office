@@ -1,4 +1,5 @@
 import {
+    acknowledgeLedgerKeepReconciliation,
     attachLedgerFindingEvidence,
     buildLedgerAuditTrail,
     detectLedgerDuplicateTransactions,
@@ -88,10 +89,23 @@ function renderAttachments(collection) {
                 + plan.actualPaise + ' paise (delta ' + plan.deltaPaise + ')');
             cell(row, plan.status === 'owner-selection-required'
                 ? 'Owner selection required — no default path'
-                : 'Owner selected: ' + plan.ownerSelection + ' by ' + plan.selectedBy);
+                : plan.status === 'acknowledged-keep-ledger'
+                    ? 'Acknowledged keep-ledger reconciliation '
+                        + plan.acknowledgedReconciliation.recordId
+                        + ' by ' + plan.acknowledgedReconciliation.acknowledgedBy
+                        + ' at ' + plan.acknowledgedReconciliation.acknowledgedAt
+                        + ' — ledger accepted unchanged: ' + plan.explanation
+                    : 'Owner selected: ' + plan.ownerSelection + ' by ' + plan.selectedBy
+                        + (plan.acknowledgementStatus === 'pending'
+                            ? ' — acknowledgement pending; a selection alone is not an acknowledged reconciliation'
+                            : ''));
         }
         const actions = document.createElement('td');
-        if (attachment.discrepancy !== undefined) {
+        if (attachment.acknowledgedReconciliation !== undefined) {
+            // Terminal per case: no re-selection or withdrawal; a
+            // changed mind is a fresh discrepancy case.
+            actions.textContent = 'Acknowledged — terminal for this case';
+        } else if (attachment.discrepancy !== undefined) {
             const select = document.createElement('select');
             select.setAttribute('aria-label', 'Discrepancy path for ' + attachment.attachmentId);
             const placeholder = document.createElement('option');
@@ -182,6 +196,72 @@ function renderAttachments(collection) {
                     }
                 });
                 actions.append(generate);
+            }
+            if (attachment.discrepancy.ownerSelection === 'accept-ledger-with-explanation') {
+                const acknowledge = document.createElement('button');
+                acknowledge.type = 'button';
+                acknowledge.className = 'button button-secondary button-small';
+                acknowledge.textContent = 'Record acknowledged keep-ledger reconciliation';
+                acknowledge.addEventListener('click', async () => {
+                    try {
+                        setError('');
+                        const by = $('#ledger-finding-evidence-operator').value.trim();
+                        if (by === '') throw new Error('Enter the operator/owner name first; acknowledgements are attributed.');
+                        // Build the acknowledged record in memory and
+                        // persist it server-side first: "acknowledged"
+                        // means durably recorded in the workspace
+                        // payload (and backup), never a local-only
+                        // state. Local storage is updated only after
+                        // the server accepts the evidence-bound record.
+                        const now = new Date().toISOString();
+                        const next = acknowledgeLedgerKeepReconciliation(
+                            readCollection(),
+                            attachment.attachmentId,
+                            'ack-' + attachment.attachmentId + '-' + Date.now().toString(36).toUpperCase(),
+                            by,
+                            now,
+                        );
+                        const current = next.find(
+                            (item) => item.attachmentId === attachment.attachmentId,
+                        );
+                        const workspaceResponse = await fetch('/api/v1/workspace');
+                        if (!workspaceResponse.ok) {
+                            throw new Error('Saved workspace could not be read; save the workspace before recording an acknowledged reconciliation. Nothing was acknowledged.');
+                        }
+                        const workspace = await workspaceResponse.json();
+                        const response = await fetch(
+                            '/api/v1/ledger/finding-evidence/'
+                                + encodeURIComponent(attachment.attachmentId)
+                                + '/acknowledged-reconciliation',
+                            {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({
+                                    acknowledgedBy: by,
+                                    attachment: current,
+                                    expectedUpdatedAt: workspace.updatedAt ?? null,
+                                }),
+                            },
+                        );
+                        const result = await response.json().catch(() => ({}));
+                        if (!response.ok) {
+                            throw new Error((result.error ?? 'Acknowledged reconciliation could not be recorded.')
+                                + ' Nothing was acknowledged; the selection remains pending acknowledgement.');
+                        }
+                        persist(next);
+                        window.dispatchEvent(new CustomEvent('pfo:database-updated', {
+                            detail: { updatedAt: result.updatedAt },
+                        }));
+                        setStatus('Acknowledged keep-ledger reconciliation '
+                            + result.acknowledgedReconciliation.recordId
+                            + ' recorded for ' + attachment.attachmentId
+                            + '. The ledger amount is accepted unchanged; no transaction or correction proposal was created.');
+                        render();
+                    } catch (error) {
+                        setError(error instanceof Error ? error.message : String(error));
+                    }
+                });
+                actions.append(acknowledge);
             }
         }
         row.append(actions);

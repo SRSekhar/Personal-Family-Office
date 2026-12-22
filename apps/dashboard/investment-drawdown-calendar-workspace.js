@@ -1,3 +1,4 @@
+import { announceWorkspaceUpdated } from './workspace-snapshot.js';
 const CURRENCIES = ['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'JPY', 'AUD', 'CAD', 'CHF'];
 
 function escapeHtml(value) {
@@ -154,7 +155,7 @@ export function initializeInvestmentDrawdownCalendarWorkspace(dependencies) {
                 ...(previous ? { supersedesCalendarId: previous.id } : {})
             };
             dependencies.persistCalendars([...current, calendar]);
-            window.dispatchEvent(new Event('pfo:workspace-updated'));
+            announceWorkspaceUpdated(window, ['pfo-os.investment-drawdown-calendars.v1']);
             form.reset();
             render();
             showMessage(message, previous ? 'Calendar correction saved as a new immutable version.' : 'Daily-close calendar saved. No dates were generated or inferred.');

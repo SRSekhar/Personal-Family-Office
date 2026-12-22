@@ -37,6 +37,7 @@ import {
     createLedgerReconciliationHistoryEntry,
     reconciliationRunCountsFromStatementReport,
 } from './ledger-review-operations.js';
+import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 const HISTORY_KEY = 'pfo-os.ledger-reconciliation-history.v1';
 const EVIDENCE_KEY = 'pfo-os.investment-statement-evidence.v1';
@@ -49,10 +50,8 @@ function privateWorkspace() {
 }
 
 function readStoredEntries() {
-    const raw = localStorage.getItem(HISTORY_KEY);
-    if (raw === null) return [];
     return validateLedgerReconciliationHistory({
-        ledgerReconciliationHistory: JSON.parse(raw),
+        ledgerReconciliationHistory: sharedWorkspaceSnapshot().read(HISTORY_KEY, []),
     }).ledgerReconciliationHistory;
 }
 
@@ -102,9 +101,8 @@ function showError(message) {
 
 function sourceNameForStatement(statementId) {
     try {
-        const raw = localStorage.getItem(EVIDENCE_KEY);
-        if (raw === null) return statementId;
-        const evidence = JSON.parse(raw);
+        if (localStorage.getItem(EVIDENCE_KEY) === null) return statementId;
+        const evidence = sharedWorkspaceSnapshot().read(EVIDENCE_KEY, []);
         if (!Array.isArray(evidence)) return statementId;
         const found = evidence.find((item) => item.id === statementId);
         return found?.sourceName ?? statementId;
@@ -213,7 +211,7 @@ async function recordLatestRun() {
         recorded += 1;
     }
     saveStoredEntries(entries);
-    window.dispatchEvent(new Event('pfo:workspace-updated'));
+    announceWorkspaceUpdated(window, [HISTORY_KEY]);
     $('#ledger-reconciliation-history-status').textContent =
         recorded === 0
             ? 'Every statement in the latest run is already recorded; nothing new was added.'
@@ -341,7 +339,7 @@ function initialize() {
                 const entries = readStoredEntries();
                 saveStoredEntries([...entries, entry]);
                 $('#ledger-reconciliation-history-record-form').reset();
-                window.dispatchEvent(new Event('pfo:workspace-updated'));
+                announceWorkspaceUpdated(window, [HISTORY_KEY]);
                 $('#ledger-reconciliation-history-status').textContent =
                     `Reconciliation run "${entry.entryId}" recorded (${entry.status}, ${entry.findingCount} finding(s)).`;
             } catch (error) {
@@ -376,9 +374,7 @@ function initialize() {
         if (raw === null) return;
         download('pfo-ledger-reconciliation-history.raw.json', raw, 'application/json;charset=utf-8');
     });
-    window.addEventListener('pfo:workspace-updated', () => {
-        render();
-    });
+    onWorkspaceUpdated([HISTORY_KEY, EVIDENCE_KEY], render);
     render();
 }
 if (document.readyState === 'loading')

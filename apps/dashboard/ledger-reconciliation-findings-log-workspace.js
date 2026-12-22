@@ -4,6 +4,7 @@ import {
     parseLedgerReconciliationFindingsLogJson,
     serializeLedgerReconciliationFindingsLogData,
 } from './ledger-reconciliation-findings-log.js';
+import { announceWorkspaceUpdated, onWorkspaceUpdated } from './workspace-snapshot.js';
 
 const FINDINGS_LOG_KEY = 'pfo-os.ledger-reconciliation-findings-log.v1';
 const $ = (selector) => document.querySelector(selector);
@@ -205,7 +206,7 @@ function initialize() {
             }
             $('#ledger-reconciliation-findings-log-json').value = '';
             $('#ledger-reconciliation-findings-log-file').value = '';
-            window.dispatchEvent(new Event('pfo:workspace-updated'));
+            announceWorkspaceUpdated(window, [FINDINGS_LOG_KEY]);
             $('#ledger-reconciliation-findings-log-status').textContent =
                 added === 0
                     ? 'The pasted log matches the stored log; nothing new was recorded.'
@@ -259,9 +260,7 @@ function initialize() {
             'application/json;charset=utf-8',
         );
     });
-    window.addEventListener('pfo:workspace-updated', () => {
-        render();
-    });
+    onWorkspaceUpdated([FINDINGS_LOG_KEY], render);
     render();
 }
 if (document.readyState === 'loading')

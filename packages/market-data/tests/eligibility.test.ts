@@ -52,10 +52,12 @@ describe('dataset eligibility', () => {
         expect(isDatasetEligibility('licensed_for_backtesting')).toBe(true);
     });
 
-    it('resolves an explicit eligibility over the legacy license status', () => {
-        // A dataset reviewed for backtesting but later restricted
-        // to display by an explicit eligibility is display-only:
-        // the explicit value wins over the legacy status.
+    it('intersects an explicit eligibility with the legacy license status', () => {
+        // Restored from the pre-merge HEAD test: both assertions
+        // hold unchanged under the stricter contradictory-evidence
+        // logic — the more restrictive evidence wins, and a
+        // granting eligibility never overrides a recorded
+        // restriction.
         expect(
             resolveDatasetEligibility({
                 licenseStatus: 'reviewed',
@@ -66,6 +68,94 @@ describe('dataset eligibility', () => {
             resolveDatasetEligibility({
                 licenseStatus: 'restricted',
                 eligibility: 'licensed_for_backtesting',
+            }),
+        ).toBe('restricted');
+    });
+
+    it('lets a reviewed explicit eligibility narrow the legacy grant, never widen past the status', () => {
+        // A dataset reviewed for backtesting but later restricted
+        // to display by an explicit eligibility is display-only.
+        expect(
+            resolveDatasetEligibility({
+                licenseStatus: 'reviewed',
+                eligibility: 'licensed_for_display',
+            }),
+        ).toBe('licensed_for_display');
+        // Contradictory evidence fails closed: a granting
+        // eligibility recorded against a restricted, unreviewed,
+        // missing or unreadable licence status grants nothing.
+        expect(
+            resolveDatasetEligibility({
+                licenseStatus: 'restricted',
+                eligibility: 'licensed_for_backtesting',
+            }),
+        ).toBe('restricted');
+        for (const source of [
+            { licenseStatus: 'unreviewed', eligibility: 'licensed_for_analysis' },
+            { licenseStatus: 'bogus', eligibility: 'licensed_for_display' },
+            { eligibility: 'licensed_for_backtesting' },
+        ]) {
+            expect(resolveDatasetEligibility(source)).toBe('unknown');
+            expect(() => requireEligibleForUse(source, 'display')).toThrow(/not eligible/);
+        }
+        // Non-granting explicit states are preserved as recorded.
+        expect(
+            resolveDatasetEligibility({
+                licenseStatus: 'unreviewed',
+                eligibility: 'permission_required',
+            }),
+        ).toBe('permission_required');
+        expect(resolveDatasetEligibility({ eligibility: 'restricted' })).toBe('restricted');
+    });
+
+    it('never upgrades a non-nested permitted-uses list to a state granting an omitted use', () => {
+        const reviewed = { licenseStatus: 'reviewed' as const };
+        // Backtesting/analysis recorded without display establishes
+        // no nested grant at all — in particular it must not leak
+        // display or analysis through the hierarchy state.
+        for (const permittedUses of [['backtesting'], ['analysis'], ['analysis', 'backtesting']]) {
+            expect(resolveDatasetEligibility({ ...reviewed, permittedUses })).toBe(
+                'permission_required',
+            );
+        }
+        // Display+backtesting without analysis establishes display only.
+        expect(
+            resolveDatasetEligibility({ ...reviewed, permittedUses: ['display', 'backtesting'] }),
+        ).toBe('licensed_for_display');
+        // Conflicting fields intersect: neither may grant a use the
+        // other omits.
+        expect(
+            resolveDatasetEligibility({
+                ...reviewed,
+                eligibility: 'licensed_for_analysis',
+                permittedUses: ['backtesting'],
+            }),
+        ).toBe('permission_required');
+        expect(
+            resolveDatasetEligibility({
+                ...reviewed,
+                eligibility: 'licensed_for_display',
+                permittedUses: ['analysis'],
+            }),
+        ).toBe('permission_required');
+        expect(
+            resolveDatasetEligibility({
+                ...reviewed,
+                eligibility: 'licensed_for_backtesting',
+                permittedUses: ['display', 'backtesting'],
+            }),
+        ).toBe('licensed_for_display');
+        // Nested lists keep their documented meaning.
+        expect(resolveDatasetEligibility({ ...reviewed, permittedUses: ['display'] })).toBe(
+            'licensed_for_display',
+        );
+        expect(
+            resolveDatasetEligibility({ ...reviewed, permittedUses: ['display', 'analysis'] }),
+        ).toBe('licensed_for_analysis');
+        expect(
+            resolveDatasetEligibility({
+                ...reviewed,
+                permittedUses: ['display', 'analysis', 'backtesting'],
             }),
         ).toBe('licensed_for_backtesting');
     });
@@ -161,5 +251,94 @@ describe('malformed explicit eligibility (QA calc audit)', () => {
         expect(resolveDatasetEligibility(source)).toBe('unknown');
         expect(() => requireEligibleForUse(source, 'backtesting')).toThrow(/not eligible/);
         expect(resolveDatasetEligibility('restricted' as never)).toBe('unknown');
+    });
+});
+
+describe('explicit grants intersect (Wave B eligibility audit)', () => {
+    it('never lets a granting eligibility stand without a recorded review', () => {
+        for (const eligibility of [
+            'licensed_for_display',
+            'licensed_for_analysis',
+            'licensed_for_backtesting',
+        ] as const) {
+            for (const licenseStatus of ['unreviewed', 'bogus', undefined]) {
+                expect(
+                    resolveDatasetEligibility({
+                        ...(licenseStatus === undefined ? {} : { licenseStatus }),
+                        eligibility,
+                    }),
+                ).toBe('unknown');
+                expect(() =>
+                    requireEligibleForUse(
+                        {
+                            ...(licenseStatus === undefined ? {} : { licenseStatus }),
+                            eligibility,
+                        },
+                        'display',
+                    ),
+                ).toThrow(/not eligible for display/);
+            }
+            expect(
+                resolveDatasetEligibility({ licenseStatus: 'restricted', eligibility }),
+            ).toBe('restricted');
+            expect(resolveDatasetEligibility({ licenseStatus: 'reviewed', eligibility })).toBe(
+                eligibility,
+            );
+        }
+        // Non-granting states are never raised by a reviewed status.
+        for (const eligibility of ['permission_required', 'restricted', 'unknown'] as const) {
+            expect(resolveDatasetEligibility({ licenseStatus: 'reviewed', eligibility })).toBe(
+                eligibility,
+            );
+        }
+    });
+
+    it('treats an explicit permitted-uses list as an exact grant, not a hierarchy seed', () => {
+        // Stricter nested-grant semantics (wave B combine): a
+        // non-nested list such as ['backtesting'] or ['analysis']
+        // establishes no hierarchy state at all and grants nothing
+        // — it is never upgraded to a state that would also grant
+        // the omitted display/analysis uses, and the omitted uses
+        // are not granted either.
+        const backtestingOnly = { licenseStatus: 'reviewed', permittedUses: ['backtesting'] };
+        expect(resolveDatasetEligibility(backtestingOnly)).toBe('permission_required');
+        for (const use of ['backtesting', 'analysis', 'display'] as const) {
+            expect(() => requireEligibleForUse(backtestingOnly, use)).toThrow(/not eligible/);
+        }
+        const analysisOnly = { licenseStatus: 'reviewed', permittedUses: ['analysis'] };
+        expect(resolveDatasetEligibility(analysisOnly)).toBe('permission_required');
+        for (const use of ['analysis', 'display', 'backtesting'] as const) {
+            expect(() => requireEligibleForUse(analysisOnly, use)).toThrow(/not eligible/);
+        }
+        // A nested list grants exactly its recorded uses.
+        const nested = { licenseStatus: 'reviewed', permittedUses: ['display', 'analysis'] };
+        expect(requireEligibleForUse(nested, 'analysis')).toBe('licensed_for_analysis');
+        expect(() => requireEligibleForUse(nested, 'backtesting')).toThrow(
+            /not eligible for backtesting/,
+        );
+        // Contradictory fields intersect to nothing usable.
+        const contradictory = {
+            licenseStatus: 'reviewed',
+            eligibility: 'licensed_for_display',
+            permittedUses: ['analysis', 'backtesting'],
+        };
+        for (const use of ['display', 'analysis', 'backtesting'] as const) {
+            expect(() => requireEligibleForUse(contradictory, use)).toThrow(/not eligible/);
+        }
+    });
+
+    it('keeps every field in agreement after a licence review', () => {
+        const withdrawn = applyLicenceReview(
+            { licenseStatus: 'reviewed' as const, permittedUses: ['backtesting'] as const },
+            { eligibility: 'restricted', reviewedAt: '2026-12-01T00:00:00.000Z' },
+        );
+        expect(withdrawn.permittedUses).toEqual([]);
+        expect(resolveDatasetEligibility(withdrawn)).toBe('restricted');
+        const display = applyLicenceReview(
+            { licenseStatus: 'unreviewed' as const, permittedUses: ['backtesting'] as const },
+            { eligibility: 'licensed_for_display', reviewedAt: '2026-12-01T00:00:00.000Z' },
+        );
+        expect(display.permittedUses).toEqual(['display']);
+        expect(() => requireEligibleForUse(display, 'backtesting')).toThrow(/not eligible/);
     });
 });

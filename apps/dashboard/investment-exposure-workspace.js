@@ -1,10 +1,11 @@
 import { analyzeInvestmentPortfolio } from './investment-portfolio.js';
-import { dividendDoubleCountWarnings, partitionedCorporateActions, unappliedCorporateActionWarnings } from './investment-corporate-actions.js';
+import { dividendDoubleCountWarnings, partitionedCorporateActions, unappliedCorporateActionWarnings, CORPORATE_ACTIONS_STORAGE_NAMESPACE } from './investment-corporate-actions.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import {
     analyzeInvestmentExposurePositions,
     validateInvestmentExposureClassifications
 } from './investment-exposure.js';
+import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 const CLASSIFICATION_KEY = 'pfo-os.investment-exposure-classifications.v1';
 const LEDGER_KEYS = {
@@ -22,16 +23,14 @@ const money = (value, currency) => new Intl.NumberFormat('en-IN', { style: 'curr
 function readLedger() {
     const collections = {};
     for (const [name, key] of Object.entries(LEDGER_KEYS)) {
-        const raw = localStorage.getItem(key);
-        const value = raw === null ? [] : JSON.parse(raw);
+        const value = sharedWorkspaceSnapshot().read(key, []);
         if (!Array.isArray(value)) throw new Error('Saved ' + name + ' data is not a collection.');
         collections[name] = value;
     }
     return validateInvestmentLedgerCollections(collections);
 }
 function readClassifications(ledger) {
-    const raw = localStorage.getItem(CLASSIFICATION_KEY);
-    const values = raw === null ? [] : JSON.parse(raw);
+    const values = sharedWorkspaceSnapshot().read(CLASSIFICATION_KEY, []);
     if (!Array.isArray(values)) throw new Error('Saved exposure classifications are not a collection.');
     return validateInvestmentExposureClassifications(values, { instruments: ledger.investmentInstruments });
 }
@@ -264,14 +263,16 @@ if ($('#investment-exposure-workspace')) {
         localStorage.setItem(CLASSIFICATION_KEY, JSON.stringify(validated));
         const cutoff = new Date(Math.ceil(Date.now() / 1000) * 1000);
         $('#investment-exposure-recorded-at-cutoff').value = new Date(cutoff.getTime() - cutoff.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
-        window.dispatchEvent(new Event('pfo:workspace-updated'));
+        announceWorkspaceUpdated(window, [CLASSIFICATION_KEY]);
     });
     $('#investment-exposure-currency').value = 'INR';
     $('#investment-exposure-as-of').value = new Date().toISOString().slice(0, 10);
     const cutoff = new Date(Math.ceil(Date.now() / 1000) * 1000);
     $('#investment-exposure-recorded-at-cutoff').value = new Date(cutoff.getTime() - cutoff.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
     addAllocationRow();
-    window.addEventListener('pfo:workspace-updated', render);
-    window.addEventListener('pfo:workspace-updated', render);
+    onWorkspaceUpdated([
+        ...Object.values(LEDGER_KEYS), CLASSIFICATION_KEY,
+        CORPORATE_ACTIONS_STORAGE_NAMESPACE,
+    ], render);
     render();
 }

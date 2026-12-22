@@ -4,6 +4,7 @@ import {
 } from './investment-csv.js';
 import { validateInvestmentAllocationCollections } from './investment-allocation.js';
 import { createImportEvent, recordImportEvent } from './import-history.js';
+import { announceWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 const MAX_INVESTMENT_CSV_BYTES = 10 * 1024 * 1024;
 const STORAGE_KEYS = {
@@ -22,8 +23,8 @@ let importErrors = [];
 
 
 function readAllocationPolicies() {
-    const raw = localStorage.getItem('pfo-os.investment-allocation-policies.v1');
-    const policies = raw === null ? [] : JSON.parse(raw);
+    const policies = sharedWorkspaceSnapshot()
+        .read('pfo-os.investment-allocation-policies.v1', []);
     if (!Array.isArray(policies)) throw new Error('Saved investment allocation policies are not an array.');
     return policies;
 }
@@ -32,8 +33,7 @@ function isPrivateWorkspace() {
 }
 function readWorkspace() {
     const workspace = Object.fromEntries(Object.entries(STORAGE_KEYS).map(([name, key]) => {
-        const raw = localStorage.getItem(key);
-        const value = raw === null ? [] : JSON.parse(raw);
+        const value = sharedWorkspaceSnapshot().read(key, []);
         if (!Array.isArray(value)) throw new Error('Saved ' + name + ' data is not an array.');
         return [name, value];
     }));
@@ -126,7 +126,7 @@ function commitPreview() {
         if (!restored) throw new Error('CSV import failed and browser-storage rollback was incomplete. Stop editing and export/recover the workspace.', { cause: error });
         throw new Error(error instanceof Error ? error.message : 'CSV import failed; prior values were restored.', { cause: error });
     }
-    window.dispatchEvent(new Event('pfo:workspace-updated'));
+    announceWorkspaceUpdated(window, [...Object.values(STORAGE_KEYS), 'pfo-os.import-history.v1']);
     try {
         recordImportEvent(localStorage, createImportEvent({
             kind: 'investment-csv',

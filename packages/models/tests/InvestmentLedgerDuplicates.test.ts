@@ -9,6 +9,7 @@ import {
     InvestmentLedger,
     investmentTransactionFingerprint,
 } from '../src/investments/InvestmentLedger.js';
+import type { InvestmentTransactionInput } from '../src/investments/InvestmentTransaction.js';
 
 function purchase(id: string, overrides: Record<string, unknown> = {}): InvestmentTransaction {
     return new InvestmentTransaction({
@@ -459,6 +460,212 @@ describe('importInvestmentTransactions', () => {
         );
         expect(reviewed.acceptedWithReview).toHaveLength(1);
         expect(reviewed.ledger.size).toBe(2);
+    });
+
+    function dividendCandidate(
+        id: string,
+        overrides: Record<string, unknown> = {},
+    ): Record<string, unknown> {
+        return {
+            id: Identifier.create(id),
+            accountId: 'account-1',
+            instrumentId: 'instrument-1',
+            type: InvestmentTransactionType.Dividend,
+            cashAmount: new Money(250, Currency.INR),
+            date: new Date('2026-02-01T00:00:00.000Z'),
+            recordedAt: new Date('2026-02-01T00:00:00.000Z'),
+            ...overrides,
+        };
+    }
+
+    function correctionCandidate(
+        id: string,
+        basisId: string,
+        proposalId: string,
+        overrides: Record<string, unknown> = {},
+    ): Record<string, unknown> {
+        return dividendCandidate(id, {
+            cashAmount: new Money(-10, Currency.INR),
+            recordedAt: new Date('2026-02-02T00:00:00.000Z'),
+            externalReference: `correction:${proposalId}`,
+            provenance: { source: 'reconciliation-proposal', sourceId: proposalId },
+            correctionOfTransactionId: basisId,
+            ...overrides,
+        });
+    }
+
+    it('commits a correction listed before its basis later in the same batch', () => {
+        const correctionFirst = importInvestmentTransactions(
+            InvestmentLedger.empty(),
+            [
+                correctionCandidate('tx-corr', 'tx-2', 'proposal-1'),
+                dividendCandidate('tx-2'),
+                candidate('tx-1'),
+            ],
+            options,
+        );
+        const basisFirst = importInvestmentTransactions(
+            InvestmentLedger.empty(),
+            [
+                dividendCandidate('tx-2'),
+                correctionCandidate('tx-corr', 'tx-2', 'proposal-1'),
+                candidate('tx-1'),
+            ],
+            options,
+        );
+
+        for (const result of [correctionFirst, basisFirst]) {
+            expect(result.rejected).toEqual([]);
+            expect(result.accepted.map((transaction) => transaction.id.toString()).sort()).toEqual([
+                'tx-1',
+                'tx-2',
+                'tx-corr',
+            ]);
+            expect(result.ledger.size).toBe(3);
+        }
+        // Submitted order is preserved in the ledger (export round-trip
+        // fidelity), and the correction link and proposal provenance
+        // land verbatim, never re-stamped by the import.
+        expect(
+            correctionFirst.ledger.transactions.map((transaction) => transaction.id.toString()),
+        ).toEqual(['tx-corr', 'tx-2', 'tx-1']);
+        const landed = correctionFirst.ledger.transactions[0];
+        expect(landed?.correctionOfTransactionId).toBe('tx-2');
+        expect(landed?.provenance).toEqual({
+            source: 'reconciliation-proposal',
+            sourceId: 'proposal-1',
+        });
+    });
+
+    it('isolates bad correction rows per row instead of failing the whole batch, and resumes them', () => {
+        const ghostCorrection = correctionCandidate('tx-corr-ghost', 'tx-ghost', 'proposal-ghost');
+        const result = importInvestmentTransactions(
+            InvestmentLedger.empty(),
+            [
+                candidate('tx-1'),
+                ghostCorrection,
+                dividendCandidate('tx-2'),
+                correctionCandidate('tx-corr', 'tx-2', 'proposal-1'),
+                correctionCandidate('tx-corr-corr', 'tx-corr', 'proposal-2'),
+                correctionCandidate('tx-corr-mismatch', 'tx-2', 'proposal-3', {
+                    date: new Date('2026-02-02T00:00:00.000Z'),
+                }),
+                candidate('tx-3', { date: new Date('2026-01-16T00:00:00.000Z') }),
+            ],
+            options,
+        );
+
+        expect(result.accepted.map((transaction) => transaction.id.toString())).toEqual([
+            'tx-1',
+            'tx-2',
+            'tx-corr',
+            'tx-3',
+        ]);
+        expect(result.rejected.map((rejection) => rejection.index)).toEqual([1, 4, 5]);
+        expect(
+            result.rejected.every(
+                (rejection) => rejection.classification === 'invalid-transaction',
+            ),
+        ).toBe(true);
+        expect(result.rejected[0]?.reason).toMatch(/unknown basis transaction "tx-ghost"/);
+        expect(result.rejected[0]?.transactionId).toBe('tx-corr-ghost');
+        expect(result.rejected[1]?.reason).toMatch(/cannot correct another correction/);
+        expect(result.rejected[2]?.reason).toMatch(/must match the basis/);
+        expect(result.ledger.size).toBe(4);
+        expect(result.ledger.has('tx-corr-ghost')).toBe(false);
+
+        // Resumable: once the basis lands, re-importing only the
+        // rejected correction row commits it with link and provenance
+        // intact; nothing already accepted is committed twice.
+        const withBasis = importInvestmentTransactions(
+            result.ledger,
+            [dividendCandidate('tx-ghost', { cashAmount: new Money(300, Currency.INR) })],
+            options,
+        );
+        expect(withBasis.rejected).toEqual([]);
+        const resumed = importInvestmentTransactions(withBasis.ledger, [ghostCorrection], options);
+        expect(resumed.rejected).toEqual([]);
+        expect(resumed.accepted).toHaveLength(1);
+        expect(resumed.accepted[0]?.correctionOfTransactionId).toBe('tx-ghost');
+        expect(resumed.accepted[0]?.provenance).toEqual({
+            source: 'reconciliation-proposal',
+            sourceId: 'proposal-ghost',
+        });
+        expect(resumed.ledger.size).toBe(6);
+    });
+
+    it('holds a correction whose in-batch basis was rejected, then lands both on reviewed resume', () => {
+        const existing = new InvestmentLedger([
+            new InvestmentTransaction(
+                dividendCandidate('tx-existing') as unknown as InvestmentTransactionInput,
+            ),
+        ]);
+        const batch = [
+            correctionCandidate('tx-corr', 'tx-2', 'proposal-1'),
+            dividendCandidate('tx-2'),
+        ];
+        const result = importInvestmentTransactions(existing, batch, options);
+
+        // The basis is a suspected identical-fields twin of the existing
+        // dividend, so neither it nor its correction lands unlinked.
+        expect(result.accepted).toEqual([]);
+        expect(result.ledger.size).toBe(1);
+        expect(result.rejected.map((rejection) => rejection.index)).toEqual([0, 1]);
+        expect(result.rejected[0]?.classification).toBe('invalid-transaction');
+        expect(result.rejected[0]?.reason).toMatch(/unknown basis transaction "tx-2"/);
+        expect(result.rejected[0]?.reason).toMatch(/not accepted/);
+        expect(result.rejected[1]?.classification).toBe('suspected-identical-fields');
+
+        const resumed = importInvestmentTransactions(existing, batch, {
+            ...options,
+            allowSuspectedDuplicates: true,
+            reviewedBy: 'ledger-reviewer',
+        });
+        expect(resumed.rejected).toEqual([]);
+        expect(resumed.accepted.map((transaction) => transaction.id.toString())).toEqual([
+            'tx-corr',
+        ]);
+        expect(resumed.acceptedWithReview.map((transaction) => transaction.id.toString())).toEqual([
+            'tx-2',
+        ]);
+        expect(resumed.ledger.size).toBe(3);
+        expect(resumed.ledger.transactions[1]?.correctionOfTransactionId).toBe('tx-2');
+        expect(resumed.ledger.transactions[1]?.provenance).toEqual({
+            source: 'reconciliation-proposal',
+            sourceId: 'proposal-1',
+        });
+    });
+
+    it('fails closed per row on a correction without reconciliation-proposal provenance', () => {
+        const result = importInvestmentTransactions(
+            InvestmentLedger.empty(),
+            [
+                dividendCandidate('tx-2'),
+                correctionCandidate('tx-corr-manual', 'tx-2', 'proposal-1', {
+                    provenance: { source: 'manual' },
+                }),
+                correctionCandidate('tx-corr-none', 'tx-2', 'proposal-2', {
+                    provenance: undefined,
+                }),
+                candidate('tx-1'),
+            ],
+            options,
+        );
+
+        expect(result.accepted.map((transaction) => transaction.id.toString())).toEqual([
+            'tx-2',
+            'tx-1',
+        ]);
+        expect(result.rejected.map((rejection) => rejection.index)).toEqual([1, 2]);
+        expect(
+            result.rejected.every(
+                (rejection) =>
+                    rejection.classification === 'invalid-transaction' &&
+                    /reconciliation-proposal provenance/.test(rejection.reason),
+            ),
+        ).toBe(true);
+        expect(result.ledger.has('tx-corr-manual')).toBe(false);
+        expect(result.ledger.has('tx-corr-none')).toBe(false);
     });
 
     it('requires a source name and a valid import timestamp', () => {

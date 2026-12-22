@@ -78,7 +78,15 @@ export function resolveDatabasePath(env = process.env, home = homedir(), platfor
     }
     return join(home, '.local', 'share', 'PFO-OS', 'pfo-os.sqlite');
 }
-function validateWorkspacePayload(payload, options = {}) {
+/**
+ * Validate (and normalize) a complete workspace payload. Exported so
+ * the restore route can derive the canonical family record from the
+ * validated form restore actually stores, not the raw request body:
+ * deriving from raw input could leave the family-wealth record
+ * carrying untrimmed or extra fields the stored workspace snapshot
+ * does not, diverging the two server records in one transaction.
+ */
+export function validateWorkspacePayload(payload, options = {}) {
     try {
         const required = ['records', 'goals', 'cashFlowEntries', 'budgets', 'historicalSnapshots', 'investmentAccounts',
             'investmentInstruments', 'investmentTransactions', 'investmentValuations', 'investmentCashAccounts',
@@ -983,13 +991,7 @@ export function validateRestoreCandidate(candidate, storedPayload = null) {
             // it must fit the cap too (validation can add defaults);
             // refusing here keeps that failure ahead of the
             // pre-restore backup as well.
-            const merged = { ...candidate };
-            if (storedPayload) {
-                for (const key of WORKSPACE_OPTIONAL_COLLECTION_KEYS) {
-                    if (merged[key] === undefined && storedPayload[key] !== undefined) merged[key] = storedPayload[key];
-                }
-            }
-            assertWithinPayloadCap(JSON.stringify(validateWorkspacePayload(merged, { forRestore: true })), 'restore candidate');
+            validatedRestorePayload(candidate, storedPayload);
         } catch (error) {
             failures.push(error instanceof Error ? error.message : 'The restore candidate failed workspace validation.');
         }
@@ -1032,6 +1034,84 @@ export function deriveFamilyWealthRecord(payload, existingRecord, now = new Date
         manualHoldings: payload.familyManualHoldings,
         liabilities: payload.familyLiabilities,
     };
+}
+
+/**
+ * The exact payload a restore would store: the candidate with any
+ * optional collections it omits preserved from the stored snapshot,
+ * validated in restore mode and cap-checked. The restore route
+ * derives the canonical family record from THIS form, never from the
+ * raw request body — raw collections can carry fields validation
+ * strips or untrimmed text, so deriving from the body could refuse
+ * (or worse, store) a registry that differs from the workspace
+ * snapshot written beside it. Throws WorkspaceValidationError.
+ */
+export function validatedRestorePayload(candidate, storedPayload = null) {
+    const merged = { ...candidate };
+    if (storedPayload) {
+        for (const key of WORKSPACE_OPTIONAL_COLLECTION_KEYS) {
+            if (merged[key] === undefined && storedPayload[key] !== undefined) merged[key] = storedPayload[key];
+        }
+    }
+    const validated = validateWorkspacePayload(merged, { forRestore: true });
+    assertWithinPayloadCap(JSON.stringify(validated), 'restore candidate');
+    return validated;
+}
+
+/** Key-order-insensitive JSON form for divergence comparison. */
+function canonicalJson(value) {
+    if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']';
+    if (value && typeof value === 'object') {
+        return '{' + Object.keys(value).filter((key) => value[key] !== undefined).sort()
+            .map((key) => JSON.stringify(key) + ':' + canonicalJson(value[key])).join(',') + '}';
+    }
+    return JSON.stringify(value) ?? 'null';
+}
+
+/**
+ * Pre-validate everything restoreWorkspace will write, before the
+ * transaction opens (wave B restore atomicity): the family record
+ * must be structurally complete AND carry exactly the registry the
+ * validated workspace payload carries. A divergent or incomplete
+ * family record is refused whole here — previously a record without
+ * a members array was committed and only failed while building the
+ * result after COMMIT, reporting failure for a restore that had in
+ * fact landed, and a record naming different members than the
+ * snapshot was stored beside it without complaint.
+ */
+function assertRestoreFamilyRecord(familyRecord, validatedPayload) {
+    if (!familyRecord || typeof familyRecord !== 'object' || Array.isArray(familyRecord)
+        || familyRecord.format !== 'pfo-family-wealth-record-v1' || familyRecord.version !== 1) {
+        throw new WorkspaceValidationError('Restore requires a validated pfo-family-wealth-record-v1 document derived from the backup registry.');
+    }
+    for (const key of ['members', 'institutions', 'accounts', 'manualHoldings', 'liabilities']) {
+        if (!Array.isArray(familyRecord[key])) {
+            throw new WorkspaceValidationError(`Restore family-wealth record is missing its ${key} collection; nothing was written.`);
+        }
+    }
+    if (typeof familyRecord.recordId !== 'string' || !familyRecord.recordId.trim()
+        || !Number.isFinite(Date.parse(familyRecord.recordedAt))
+        || !Number.isFinite(Date.parse(familyRecord.asOf))
+        || familyRecord.currency !== CURRENCY) {
+        throw new WorkspaceValidationError('Restore family-wealth record identity, timestamps or currency are invalid; nothing was written.');
+    }
+    const pairs = [
+        ['members', 'familyMembers'], ['institutions', 'familyInstitutions'],
+        ['accounts', 'familyAccounts'], ['manualHoldings', 'familyManualHoldings'],
+        ['liabilities', 'familyLiabilities'],
+    ];
+    for (const [recordKey, payloadKey] of pairs) {
+        if (canonicalJson(familyRecord[recordKey]) !== canonicalJson(validatedPayload[payloadKey])) {
+            throw new WorkspaceValidationError(
+                `Restore family-wealth record ${recordKey} diverge from the workspace backup registry; the restore was refused whole and nothing was written.`);
+        }
+    }
+}
+
+function assertExpectedTimestamp(value, label) {
+    if (value !== null && (typeof value !== 'string' || !Number.isFinite(Date.parse(value)))) {
+        throw new WorkspaceValidationError(`Expected ${label} version must be null or a valid saved timestamp.`);
+    }
 }
 
 /** SQLite persistence stores a complete validated workspace snapshot atomically. */
@@ -1108,8 +1188,17 @@ export class WorkspaceDatabase {
     }
     getStatus() {
         const row = this.#database.prepare('SELECT schema_version, currency, updated_at, length(CAST(payload_json AS BLOB)) AS payload_bytes FROM workspace_snapshot WHERE singleton = 1').get();
+        // Concurrency tokens for the two canonical side records a
+        // restore also replaces. Announcing them lets a restore
+        // prove, inside its transaction, that neither record moved
+        // since the caller read status — a family/links save racing
+        // the restore's pre-backup window then aborts the restore
+        // instead of being silently overwritten (wave B).
+        const familyRow = this.#database.prepare('SELECT updated_at FROM family_wealth_record WHERE singleton = 1').get();
+        const linksRow = this.#database.prepare('SELECT updated_at FROM account_links_record WHERE singleton = 1').get();
         return { database: 'SQLite', configured: true, hasWorkspace: Boolean(row), schemaVersion: row?.schema_version ?? SCHEMA_VERSION,
-            currency: row?.currency ?? CURRENCY, updatedAt: row?.updated_at ?? null, payloadBytes: row?.payload_bytes ?? 0, capacity: payloadCapacity(row?.payload_bytes ?? 0) };
+            currency: row?.currency ?? CURRENCY, updatedAt: row?.updated_at ?? null, payloadBytes: row?.payload_bytes ?? 0, capacity: payloadCapacity(row?.payload_bytes ?? 0),
+            familyWealthUpdatedAt: familyRow?.updated_at ?? null, accountLinksUpdatedAt: linksRow?.updated_at ?? null };
     }
     checkIntegrity() {
         // Full integrity_check (not quick_check): the workspace payload
@@ -1146,7 +1235,7 @@ export class WorkspaceDatabase {
                 currency = excluded.currency, payload_json = excluded.payload_json, updated_at = excluded.updated_at`)
                 .run(SCHEMA_VERSION, CURRENCY, serialized, updatedAt);
             this.#secureFilePermissions(); this.#database.exec('COMMIT');
-        } catch (error) { this.#database.exec('ROLLBACK'); throw error; }
+        } catch (error) { try { this.#database.exec('ROLLBACK'); } catch { /* COMMIT may already have landed; never mask the original error */ } throw error; }
         const status = this.getStatus();
         return { ...status, updatedAt, recordCount: validated.records.length, goalCount: validated.goals.length,
             cashFlowTransactionCount: validated.cashFlowEntries.length, budgetCount: validated.budgets.length,
@@ -1226,7 +1315,7 @@ export class WorkspaceDatabase {
                 VALUES (1, ?, ?) ON CONFLICT(singleton) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at`)
                 .run(serialized, updatedAt);
             this.#secureFilePermissions(); this.#database.exec('COMMIT');
-        } catch (error) { this.#database.exec('ROLLBACK'); throw error; }
+        } catch (error) { try { this.#database.exec('ROLLBACK'); } catch { /* COMMIT may already have landed; never mask the original error */ } throw error; }
         return { updatedAt, memberCount: record.members.length, institutionCount: record.institutions.length,
             accountCount: record.accounts.length, manualHoldingCount: record.manualHoldings.length,
             liabilityCount: Array.isArray(record.liabilities) ? record.liabilities.length : null,
@@ -1259,38 +1348,89 @@ export class WorkspaceDatabase {
                 VALUES (1, ?, ?) ON CONFLICT(singleton) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at`)
                 .run(serialized, updatedAt);
             this.#secureFilePermissions(); this.#database.exec('COMMIT');
-        } catch (error) { this.#database.exec('ROLLBACK'); throw error; }
+        } catch (error) { try { this.#database.exec('ROLLBACK'); } catch { /* COMMIT may already have landed; never mask the original error */ } throw error; }
         return { updatedAt, accountLinkCount: accountLinks.length,
             linkedCount: accountLinks.filter((link) => link?.status === 'linked').length };
     }
     /**
      * Restore a complete validated workspace payload atomically
-     * (Mission 9 sequence 8): the workspace snapshot, the canonical
-     * family-wealth record derived from its registry collections
-     * (liabilities included) and the account-links record are written
-     * in one transaction, so a failure rolls back all three and the
-     * previous state survives untouched. Restore is an explicit
-     * operator-confirmed replace: account links become exactly the
-     * backup's collection (tombstones included), bypassing the
-     * extend-only merge that guards ordinary saves against stale
-     * browsers. Optional collections absent from the backup are
-     * preserved from the stored snapshot, matching the established
-     * older-backup semantics. The caller strict-validates
-     * `familyRecord` with the models parser before calling.
+     * (Mission 9 sequence 8; wave B atomicity): the workspace
+     * snapshot, the canonical family-wealth record derived from its
+     * registry collections (liabilities included) and the
+     * account-links record are written in one transaction, so a
+     * failure rolls back all three and the previous state survives
+     * untouched. Everything that can be checked is checked BEFORE
+     * the transaction opens — payload, family-record structure and
+     * its exact agreement with the payload registry, serialized
+     * sizes, and the shape of every concurrency token — and the
+     * result object is built before COMMIT, so nothing after the
+     * commit can throw and misreport a landed restore as failed.
+     * Restore is an explicit operator-confirmed replace: account
+     * links become exactly the backup's collection (tombstones
+     * included), bypassing the extend-only merge that guards
+     * ordinary saves against stale browsers. Optional collections
+     * absent from the backup are preserved from the stored
+     * snapshot, matching the established older-backup semantics.
+     * The caller strict-validates `familyRecord` with the models
+     * parser before calling.
+     *
+     * `expectedSideRecords` optionally pins the family-wealth and
+     * account-links concurrency tokens (`familyWealthUpdatedAt` /
+     * its alias `familyUpdatedAt`, and `accountLinksUpdatedAt`;
+     * each null when no record exists). Those records have their
+     * own save endpoints and do not advance the workspace
+     * timestamp, so without this check a family/links save landing
+     * while the caller creates the (asynchronous) pre-restore
+     * backup would be silently overwritten by the restore and
+     * might not even be in that backup. Every token present is
+     * checked inside the transaction; a mismatch refuses the whole
+     * restore. Omitting a token keeps the established
+     * workspace-token-only behaviour for direct callers.
      */
-    restoreWorkspace(payload, familyRecord, expectedUpdatedAt = null) {
+    restoreWorkspace(payload, familyRecord, expectedUpdatedAt = null, expectedSideRecords = null) {
         const validated = validateWorkspacePayload(payload, { forRestore: true });
-        if (!familyRecord || typeof familyRecord !== 'object' || Array.isArray(familyRecord)
-            || familyRecord.format !== 'pfo-family-wealth-record-v1' || familyRecord.version !== 1) {
-            throw new WorkspaceValidationError('Restore requires a validated pfo-family-wealth-record-v1 document derived from the backup registry.');
-        }
-        if (expectedUpdatedAt !== null && (typeof expectedUpdatedAt !== 'string' || !Number.isFinite(Date.parse(expectedUpdatedAt)))) throw new WorkspaceValidationError('Expected database version must be null or a valid saved timestamp.');
+        assertRestoreFamilyRecord(familyRecord, validated);
+        assertExpectedTimestamp(expectedUpdatedAt, 'database');
+        const sideRecords = expectedSideRecords !== null
+            && typeof expectedSideRecords === 'object' ? expectedSideRecords : {};
+        // Both token namings are honoured and every present token
+        // is enforced, so a caller pinning either spelling gets the
+        // same fail-closed check.
+        const familyTokens = ['familyWealthUpdatedAt', 'familyUpdatedAt']
+            .filter((key) => Object.hasOwn(sideRecords, key))
+            .map((key) => sideRecords[key]);
+        const linksTokens = Object.hasOwn(sideRecords, 'accountLinksUpdatedAt')
+            ? [sideRecords.accountLinksUpdatedAt] : [];
+        for (const token of familyTokens) assertExpectedTimestamp(token, 'family-wealth record');
+        for (const token of linksTokens) assertExpectedTimestamp(token, 'account-links record');
+        const serializedFamily = JSON.stringify(familyRecord);
+        assertWithinPayloadCap(serializedFamily, 'restored family-wealth record');
+        assertWithinPayloadCap(JSON.stringify(validated.accountLinks), 'restored account-links record');
         let updatedAt = new Date().toISOString();
         this.#database.exec('BEGIN IMMEDIATE');
         try {
             const current = this.#database.prepare('SELECT payload_json, updated_at FROM workspace_snapshot WHERE singleton = 1').get();
             if ((current?.updated_at ?? null) !== expectedUpdatedAt) throw new WorkspaceConflictError('The SQLite workspace changed since this browser last read it. Review the latest snapshot before restoring over it.');
-            if (current?.updated_at && updatedAt <= current.updated_at) updatedAt = new Date(Date.parse(current.updated_at) + 1).toISOString();
+            const currentFamily = this.#database.prepare('SELECT updated_at FROM family_wealth_record WHERE singleton = 1').get();
+            const currentLinks = this.#database.prepare('SELECT updated_at FROM account_links_record WHERE singleton = 1').get();
+            for (const token of familyTokens) {
+                if ((currentFamily?.updated_at ?? null) !== token) {
+                    throw new WorkspaceConflictError('The family-wealth record changed since this browser last read it. Review the latest registry before restoring over it.');
+                }
+            }
+            for (const token of linksTokens) {
+                if ((currentLinks?.updated_at ?? null) !== token) {
+                    throw new WorkspaceConflictError('The account-links record changed since this browser last read it. Review the latest links before restoring over them.');
+                }
+            }
+            // The announced token must strictly advance past every
+            // record it replaces, even under a same-millisecond or
+            // backwards clock, so no listener can mistake the
+            // restored state for the state it replaces, and the
+            // family/links concurrency tokens never move backwards.
+            for (const previous of [current?.updated_at, currentFamily?.updated_at, currentLinks?.updated_at]) {
+                if (previous && updatedAt <= previous) updatedAt = new Date(Date.parse(previous) + 1).toISOString();
+            }
             const restored = { ...validated };
             if (current) {
                 let stored = null;
@@ -1307,26 +1447,42 @@ export class WorkspaceDatabase {
             const finalPayload = validateWorkspacePayload(restored, { forRestore: true });
             const serialized = JSON.stringify(finalPayload);
             assertWithinPayloadCap(serialized, 'restored workspace');
-            assertWithinPayloadCap(JSON.stringify(familyRecord), 'restored family-wealth record');
+            const serializedLinks = JSON.stringify(finalPayload.accountLinks);
+            assertWithinPayloadCap(serializedLinks, 'restored account-links record');
+            // Build the complete result before COMMIT: after the
+            // commit there is no fallible work left, so a returned
+            // success always means the restore landed and a thrown
+            // error always means it did not.
+            const result = {
+                updatedAt, schemaVersion: SCHEMA_VERSION,
+                collectionCounts: workspaceCollectionCounts(finalPayload),
+                familyMemberCount: familyRecord.members.length,
+                familyLiabilityCount: familyRecord.liabilities.length,
+                accountLinkCount: finalPayload.accountLinks.length,
+                familyWealthUpdatedAt: updatedAt,
+                accountLinksUpdatedAt: updatedAt,
+            };
             this.#database.prepare(`INSERT INTO workspace_snapshot (singleton, schema_version, currency, payload_json, updated_at)
                 VALUES (1, ?, ?, ?, ?) ON CONFLICT(singleton) DO UPDATE SET schema_version = excluded.schema_version,
                 currency = excluded.currency, payload_json = excluded.payload_json, updated_at = excluded.updated_at`)
                 .run(SCHEMA_VERSION, CURRENCY, serialized, updatedAt);
             this.#database.prepare(`INSERT INTO family_wealth_record (singleton, payload_json, updated_at)
                 VALUES (1, ?, ?) ON CONFLICT(singleton) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at`)
-                .run(JSON.stringify(familyRecord), updatedAt);
+                .run(serializedFamily, updatedAt);
             this.#database.prepare(`INSERT INTO account_links_record (singleton, payload_json, updated_at)
                 VALUES (1, ?, ?) ON CONFLICT(singleton) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at`)
-                .run(JSON.stringify(finalPayload.accountLinks), updatedAt);
-            this.#secureFilePermissions(); this.#database.exec('COMMIT');
-            return {
-                updatedAt, schemaVersion: SCHEMA_VERSION,
-                collectionCounts: workspaceCollectionCounts(finalPayload),
-                familyMemberCount: familyRecord.members.length,
-                familyLiabilityCount: Array.isArray(familyRecord.liabilities) ? familyRecord.liabilities.length : null,
-                accountLinkCount: finalPayload.accountLinks.length,
-            };
-        } catch (error) { this.#database.exec('ROLLBACK'); throw error; }
+                .run(serializedLinks, updatedAt);
+            this.#secureFilePermissions();
+            this.#database.exec('COMMIT');
+            return result;
+        } catch (error) {
+            // Roll back without masking the original failure: if the
+            // error came from COMMIT itself there may be no active
+            // transaction left, and a secondary "cannot rollback"
+            // error must never replace the real cause.
+            try { this.#database.exec('ROLLBACK'); } catch { /* no active transaction */ }
+            throw error;
+        }
     }
     async createOnlineBackup() {
         if (!this.getWorkspace()) throw new Error('No committed SQLite workspace exists to back up.');

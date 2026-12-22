@@ -10,6 +10,7 @@ import type {
     BacktestUniverseMembership
 } from '../src/contracts.js';
 import type { SimulationMetricsConfiguration } from '../src/benchmark-metrics.js';
+import { computeRiskMetrics } from '../src/benchmark-metrics.js';
 import type { SimulationOrderIntent, SimulationRunResult, SimulationStrategy } from '../src/simulation.js';
 import { runSimulation } from '../src/simulation.js';
 
@@ -518,5 +519,50 @@ describe('benchmark eligibility gate (QA calc audit)', () => {
         });
         expect(() => run({ metrics: metricsConfiguration({ benchmark: { dataset: displayOnly } }) }))
             .toThrow(/not eligible for backtest execution/);
+    });
+});
+
+describe('computeRiskMetrics entry-point gate (Wave B eligibility audit)', () => {
+    function direct(metrics: SimulationMetricsConfiguration): ReturnType<typeof computeRiskMetrics> {
+        const result = run({ metrics: metricsConfiguration() });
+        return computeRiskMetrics({
+            configuration: configuration(),
+            decisionTimes: [DEC1, DEC2, DEC3, DEC4],
+            decisions: result.decisions,
+            totalReturn: -0.01,
+            totalReturnUnavailableReason: null,
+            metricsConfiguration: metrics,
+        });
+    }
+    it('computes from an eligible benchmark when called directly', () => {
+        expect(direct(metricsConfiguration()).benchmarkTotalReturn).toBeCloseTo(0.2, 10);
+    });
+    it('refuses ineligible benchmarks even when the caller skips validation', () => {
+        const cases = [
+            { ...source, licenseStatus: 'restricted' as const, eligibility: 'restricted' as const },
+            { ...source, eligibility: 'licensed_for_display' as const },
+            { ...source, eligibility: 'licensed_for_analysis' as const },
+            { ...source, eligibility: 'permission_required' as const },
+            { ...source, eligibility: 'unknown' as const },
+            { ...source, licenseStatus: 'unreviewed' as const, eligibility: 'licensed_for_backtesting' as const },
+            { ...source, licenseStatus: 'restricted' as const, eligibility: 'licensed_for_backtesting' as const },
+        ];
+        for (const benchSource of cases) {
+            const bench = benchmarkDataset({ source: benchSource });
+            expect(() => direct(metricsConfiguration({ benchmark: { dataset: bench } }))).toThrow(
+                /not eligible/,
+            );
+        }
+    });
+    it('requires an explicit analysis grant for benchmark comparison', () => {
+        const backtestingOnly = benchmarkDataset({
+            source: { ...source, permittedUses: ['backtesting'] as const },
+        });
+        expect(() =>
+            direct(metricsConfiguration({ benchmark: { dataset: backtestingOnly } })),
+        ).toThrow(/permission_required/);
+        expect(() =>
+            run({ metrics: metricsConfiguration({ benchmark: { dataset: backtestingOnly } }) }),
+        ).toThrow(/permission_required/);
     });
 });

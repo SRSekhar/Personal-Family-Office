@@ -839,6 +839,30 @@ describe('dataset eligibility contradictory evidence (audit probe)', () => {
         expect(isEligibleForRun(unreadable.eligibility)).toBe(false);
     });
 
+    it('refuses non-nested permitted uses at the run boundary (no hierarchy leak)', () => {
+        // A higher use recorded without the lower nested uses must
+        // not become a hierarchy state granting the omitted uses,
+        // and must not make the dataset run-eligible.
+        for (const permittedUses of [
+            ['backtesting'],
+            ['analysis'],
+            ['display', 'backtesting'],
+        ] as const) {
+            const assessment = resolveDatasetEligibility(source({ permittedUses: [...permittedUses] }));
+            expect(isEligibleForRun(assessment.eligibility)).toBe(false);
+            expect(() => {
+                assertEligibleForRun(source({ permittedUses: [...permittedUses] }));
+            }).toThrow(/not eligible for backtest execution/i);
+        }
+        expect(
+            resolveDatasetEligibility(source({ permittedUses: ['backtesting'] })).eligibility,
+        ).toBe('permission_required');
+        expect(
+            resolveDatasetEligibility(source({ permittedUses: ['display', 'backtesting'] }))
+                .eligibility,
+        ).toBe('licensed_for_display');
+    });
+
     it('refuses a malformed explicit eligibility even when licenseStatus is reviewed', () => {
         const assessment = resolveDatasetEligibility(
             source({ eligibility: 'licensed-for-everything' as never }),

@@ -6,6 +6,7 @@
  * refused rather than restored or displayed. Advisory only; no
  * provider credential can be stored and nothing here executes.
  */
+import { readStoredJson } from './workspace-snapshot.js';
 
 export const AI_RESEARCH_RECORDS_STORAGE_NAMESPACE = 'pfo-os.ai-research-records.v1';
 export const AI_RESEARCH_RECORDS_VERSION = 1;
@@ -281,9 +282,11 @@ export function serializeAiResearchRecords(records) {
 
 /** Absent storage reads as empty; corrupt storage throws (never silently dropped). */
 export function readAiResearchRecords(storage) {
-    const raw = storage.getItem(AI_RESEARCH_RECORDS_STORAGE_NAMESPACE);
-    if (raw === null) return emptyAiResearchRecords();
-    return parseAiResearchRecords(JSON.parse(raw));
+    if (storage.getItem(AI_RESEARCH_RECORDS_STORAGE_NAMESPACE) === null) {
+        return emptyAiResearchRecords();
+    }
+    return parseAiResearchRecords(
+        readStoredJson(storage, AI_RESEARCH_RECORDS_STORAGE_NAMESPACE));
 }
 
 export function appendAiResearchExplanation(storage, explanation) {

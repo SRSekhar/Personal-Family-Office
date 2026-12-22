@@ -108,18 +108,29 @@ export interface DatasetEligibilitySource {
      * as `licensed_for_backtesting` whose permitted uses omit
      * backtesting is not eligible for simulation, and a dataset
      * whose permitted uses include backtesting but whose explicit
-     * eligibility is display-only is not eligible either. Absent
-     * means no permitted-uses constraint applies.
+     * eligibility is display-only is not eligible either. The list
+     * is an exact grant, not a hierarchy seed: `['backtesting']`
+     * alone does not grant display or analysis, and `['analysis']`
+     * alone does not grant display — use gates check the list
+     * exactly (see `requireEligibleForUse`). Absent means no
+     * permitted-uses constraint applies.
      */
     readonly permittedUses?: readonly string[];
 }
 
 /**
  * The eligibility state implied by an explicit permitted-uses list,
- * or `null` when no list is recorded (no constraint). A list that
- * includes `backtesting` implies the backtesting state; otherwise
- * the highest listed use decides; an empty list — or a malformed
- * one — resolves to `permission_required`: nothing may be assumed.
+ * or `null` when no list is recorded (no constraint). Eligibility
+ * states are nested (`display` ⊂ `analysis` ⊂ `backtesting`), so a
+ * list maps only to the largest nested state it fully contains:
+ * `['display', 'analysis', 'backtesting']` is the backtesting
+ * state, `['display', 'analysis']` the analysis state and
+ * `['display']` the display state. A non-nested list never upgrades
+ * to a state granting a use it omits — `['backtesting']` alone does
+ * not grant display/analysis, `['analysis']` alone does not grant
+ * display, and `['display', 'backtesting']` establishes display
+ * only. An empty list, a list with no display use, or a malformed
+ * list resolves to `permission_required`: nothing may be assumed.
  * Never throws.
  */
 export function eligibilityFromPermittedUses(
@@ -134,10 +145,14 @@ export function eligibilityFromPermittedUses(
     ) {
         return 'permission_required';
     }
-    if (permittedUses.includes('backtesting')) {
+    if (
+        permittedUses.includes('display') &&
+        permittedUses.includes('analysis') &&
+        permittedUses.includes('backtesting')
+    ) {
         return 'licensed_for_backtesting';
     }
-    if (permittedUses.includes('analysis')) {
+    if (permittedUses.includes('display') && permittedUses.includes('analysis')) {
         return 'licensed_for_analysis';
     }
     if (permittedUses.includes('display')) {
@@ -149,21 +164,24 @@ export function eligibilityFromPermittedUses(
 /**
  * Resolve the effective eligibility of a dataset source.
  *
- * An explicit `eligibility` value is authoritative over the legacy
- * mapping — unless an explicit `permittedUses` list is also
- * recorded, in which case the effective eligibility is the more
- * restrictive of the two states (fewest granted uses wins, so a
- * display-only explicit eligibility is never upgraded by a
- * backtesting permitted use, and a backtesting explicit eligibility
- * is never honoured when the permitted uses omit backtesting).
- * When a dataset carries no explicit eligibility (datasets created
- * before Mission 7 have none), the legacy `licenseStatus` is
- * mapped — and only this mapping is ever applied:
+ * Contradictory evidence fails closed — every recorded field must
+ * agree before any use is granted, and the most restrictive
+ * evidence governs:
  *
- * - `restricted` → `restricted` (NSE bhavcopy and any other source
- *   whose terms forbid the use).
- * - `unreviewed` → `unknown` (no licence position established).
- * - `reviewed` → `licensed_for_backtesting`. This is the one
+ * - `licenseStatus: 'restricted'` resolves to `restricted`
+ *   whatever explicit `eligibility` or `permittedUses` claim.
+ * - A granting explicit `eligibility` (`licensed_for_display` /
+ *   `licensed_for_analysis` / `licensed_for_backtesting`) is
+ *   honoured only with `licenseStatus: 'reviewed'` — the recorded
+ *   human licence review. With `unreviewed`, a missing status or
+ *   an unreadable status it resolves to `unknown`: one field
+ *   claiming a grant never overrides another field that forbids
+ *   the use or fails to establish it. (A non-granting explicit
+ *   state — `restricted`, `permission_required`, `unknown` — is
+ *   preserved as recorded, since it grants nothing.)
+ * - With `licenseStatus: 'reviewed'` and no explicit eligibility,
+ *   the legacy mapping applies — and only this mapping:
+ *   `reviewed` → `licensed_for_backtesting`. This is the one
  *   legacy grant, and it is narrow: `reviewed` was never a display
  *   permission. It records a human review of the licence
  *   specifically for backtest execution (the run validator's own
@@ -171,15 +189,23 @@ export function eligibilityFromPermittedUses(
  *   execution"), with `licenseReviewedAt` as evidence. A dataset
  *   that was reviewed only for display must carry an explicit
  *   `eligibility` of `licensed_for_display` — it must never be
- *   recorded as `reviewed`.
- *
- * A source with neither field resolves to `unknown`.
+ *   recorded as `reviewed` alone.
+ * - `unreviewed` with no explicit eligibility resolves to
+ *   `unknown`; a source with neither field resolves to `unknown`.
+ * - An explicit `permittedUses` list then intersects with the
+ *   state above (more restrictive wins, so a display-only explicit
+ *   eligibility is never upgraded by a backtesting permitted use,
+ *   and a backtesting explicit eligibility is never honoured when
+ *   the permitted uses do not establish backtesting).
  */
 export function resolveDatasetEligibility(
     source: DatasetEligibilitySource | undefined | null,
 ): DatasetEligibility {
     if (source === undefined || source === null || typeof source !== 'object') {
         return 'unknown';
+    }
+    if (source.licenseStatus === 'restricted') {
+        return 'restricted';
     }
     // A malformed explicit eligibility is contradictory evidence, not
     // an absent field: it must not fall through to the legacy
@@ -189,24 +215,21 @@ export function resolveDatasetEligibility(
     if (source.eligibility !== undefined && !isDatasetEligibility(source.eligibility)) {
         return 'unknown';
     }
+    // `restricted` already returned above: it governs whatever
+    // else is claimed.
     let effective: DatasetEligibility;
     if (isDatasetEligibility(source.eligibility)) {
-        effective = source.eligibility;
+        // A granting eligibility needs the recorded review behind
+        // it; a non-granting state is preserved as recorded.
+        effective =
+            ELIGIBILITY_USES[source.eligibility].length === 0 ||
+            source.licenseStatus === 'reviewed'
+                ? source.eligibility
+                : 'unknown';
+    } else if (source.licenseStatus === 'reviewed') {
+        effective = 'licensed_for_backtesting';
     } else {
-        switch (source.licenseStatus) {
-            case 'restricted':
-                effective = 'restricted';
-                break;
-            case 'unreviewed':
-                effective = 'unknown';
-                break;
-            case 'reviewed':
-                effective = 'licensed_for_backtesting';
-                break;
-            default:
-                effective = 'unknown';
-                break;
-        }
+        effective = 'unknown';
     }
     const fromPermittedUses = eligibilityFromPermittedUses(source.permittedUses);
     if (fromPermittedUses === null) {
@@ -258,6 +281,24 @@ export function requireEligibleForUse(
     use: DatasetUse,
 ): DatasetEligibility {
     const eligibility = resolveDatasetEligibility(source);
+    // An explicit permitted-uses list is an exact grant: the named
+    // state may imply lower uses, but the list does not. A dataset
+    // whose licence was recorded as permitting only `backtesting`
+    // is not thereby permitted for display or analysis, and one
+    // recorded as permitting only `analysis` is not permitted for
+    // display. (A malformed list already resolved to
+    // `permission_required` above and is refused either way.)
+    if (
+        source !== undefined &&
+        source !== null &&
+        typeof source === 'object' &&
+        source.permittedUses !== undefined &&
+        (!Array.isArray(source.permittedUses) || !source.permittedUses.includes(use))
+    ) {
+        throw new RangeError(
+            `Dataset is not eligible for ${use}: the recorded permitted uses do not include '${use}' (eligibility is '${eligibility}'); an explicit grant for another use never implies this one.`,
+        );
+    }
     if (!isEligibleForUse(eligibility, use)) {
         throw new RangeError(
             `Dataset is not eligible for ${use}: eligibility is '${eligibility}' — ${INELIGIBLE_REASONS[eligibility]}.`,
@@ -271,8 +312,12 @@ export function requireEligibleForUse(
  * new source object. This is the ONLY way an eligibility is ever
  * raised: no provider, tier, subscription or automatic step calls
  * it. The review sets `licenseStatus: 'reviewed'` together with
- * `licenseReviewedAt` and the reviewed `eligibility`, so the two
- * fields can never disagree afterwards. An invalid eligibility or
+ * `licenseReviewedAt`, the reviewed `eligibility` and a
+ * `permittedUses` list naming exactly the uses that eligibility
+ * grants (empty for non-granting states), so no field can disagree
+ * afterwards — a stale permitted-uses list from before the review
+ * must never keep granting a use the review withdrew. An invalid
+ * eligibility or
  * a non-canonical review timestamp is refused, never recorded.
  */
 export function applyLicenceReview<T extends DatasetEligibilitySource>(
@@ -282,8 +327,18 @@ export function applyLicenceReview<T extends DatasetEligibilitySource>(
     readonly licenseStatus: 'reviewed';
     readonly licenseReviewedAt: string;
     readonly eligibility: DatasetEligibility;
+    readonly permittedUses: readonly DatasetUse[];
 } {
-    if (!isDatasetEligibility(review.eligibility)) {
+    const rawSource: unknown = source;
+    if (typeof rawSource !== 'object' || rawSource === null || Array.isArray(rawSource)) {
+        throw new RangeError('Licence review source must be a dataset source object.');
+    }
+    const rawReview: unknown = review;
+    if (
+        typeof rawReview !== 'object' ||
+        rawReview === null ||
+        !isDatasetEligibility(review.eligibility)
+    ) {
         throw new RangeError('Licence review eligibility is unsupported.');
     }
     if (!isCanonicalTimestamp(review.reviewedAt)) {
@@ -296,5 +351,6 @@ export function applyLicenceReview<T extends DatasetEligibilitySource>(
         licenseStatus: 'reviewed',
         licenseReviewedAt: review.reviewedAt,
         eligibility: review.eligibility,
+        permittedUses: [...ELIGIBILITY_USES[review.eligibility]],
     };
 }

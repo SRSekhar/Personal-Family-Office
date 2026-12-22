@@ -7,11 +7,12 @@
 import { analyzeInvestmentPortfolio } from './investment-portfolio.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { partitionedCorporateActions } from './investment-corporate-actions.js';
-import { readAiResearchRecords } from './ai-research-records.js';
+import { AI_RESEARCH_RECORDS_STORAGE_NAMESPACE, readAiResearchRecords } from './ai-research-records.js';
 import { generateAndPersistExplanation } from './ai-explanation-producer.js';
 import {
     aiProviderGateStatuses, readAiProviderSelection, switchAiProvider, writeAiProviderSelection,
 } from './ai-provider-selection.js';
+import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 const $ = (selector) => document.querySelector(selector);
 const KEYS = {
@@ -76,8 +77,7 @@ async function onGenerate(event) {
         if (!isPrivate()) throw new Error('Switch to the private workspace first.');
         const input = {};
         for (const [name, key] of Object.entries(KEYS)) {
-            const raw = window.localStorage.getItem(key);
-            const value = raw === null ? [] : JSON.parse(raw);
+            const value = sharedWorkspaceSnapshot().read(key, []);
             if (!Array.isArray(value)) throw new Error(`Saved ${name} data is not a collection.`);
             input[name] = value;
         }
@@ -111,7 +111,7 @@ async function onGenerate(event) {
             createdAt: new Date().toISOString(),
         });
         renderLatest();
-        window.dispatchEvent(new Event('pfo:workspace-updated'));
+        announceWorkspaceUpdated(window, [AI_RESEARCH_RECORDS_STORAGE_NAMESPACE]);
     } catch (error) {
         if (status) {
             status.textContent = error instanceof Error ? error.message : 'Explanation could not be generated.';
@@ -158,5 +158,5 @@ if (typeof document !== 'undefined') {
     } else {
         renderLatest();
     }
-    window.addEventListener('pfo:workspace-updated', renderLatest);
+    onWorkspaceUpdated([AI_RESEARCH_RECORDS_STORAGE_NAMESPACE], renderLatest);
 }

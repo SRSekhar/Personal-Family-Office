@@ -183,6 +183,37 @@ describe('local dashboard preview server', () => {
         expect((await again.json()).preRestoreBackup).toMatch(/^pfo-os-sqlite-.*\.sqlite$/);
     });
 
+    it('derives the restored family record from the validated payload, not the raw body', async () => {
+        const root = await createRoot();
+        const origin = await startServer(root, { databasePath: join(root, '..', 'restore-normalized.sqlite') });
+        const payload = {
+            schemaVersion: 16, currency: 'INR', exportedAt: '2026-12-12T00:00:00.000Z',
+            records: [], goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [],
+            investmentAccounts: [], investmentInstruments: [], investmentTransactions: [], investmentValuations: [],
+            investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [],
+            investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [],
+            investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [],
+            investmentStatementEvidence: [],
+            // Untrimmed text is normalized by workspace validation;
+            // the family record must carry the same normalized form
+            // as the stored workspace snapshot, never the raw body.
+            familyMembers: [{ id: ' m1 ', name: ' Self ', relationship: 'self' }],
+            familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [],
+            ledgerImportTemplates: [], ledgerPendingReviewQueue: [], ledgerReconciliationHistory: [],
+            investmentCorporateActions: [], accountLinks: [], ledgerCorrectionProposals: [],
+            ledgerReconciliationFindings: [], investmentLedgerImportOutcomes: [],
+        };
+        const restore = await fetch(`${origin}/api/v1/database/restore`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ payload, expectedUpdatedAt: null })
+        });
+        expect(restore.status).toBe(200);
+        const workspace = await (await fetch(`${origin}/api/v1/workspace`)).json();
+        const family = await (await fetch(`${origin}/api/v1/family-wealth`)).json();
+        expect(workspace.payload.familyMembers).toEqual([{ id: 'm1', name: 'Self', relationship: 'self' }]);
+        expect(family.record.members).toEqual(workspace.payload.familyMembers);
+    });
+
     it('persists a validated family-wealth record through the local SQLite API', async () => {
         const root = await createRoot();
         const origin = await startServer(root, { databasePath: join(root, '..', 'api-family-wealth.sqlite') });

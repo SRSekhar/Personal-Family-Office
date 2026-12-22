@@ -621,11 +621,13 @@ function commitPartialInternal(
             recordImportResult(correctionResult, [correction]);
             importResult = correctionResult;
         } catch (error) {
-            // The ledger refuses a correction whose link does not match
-            // its basis (account, instrument, currency, date, type) or
-            // that corrects another correction. That row can never land
-            // as-is: report it skipped-invalid per row instead of
-            // failing the whole batch.
+            // The import gate itself now rejects a correction whose
+            // link does not match its basis (account, instrument,
+            // currency, date, type) or that corrects another correction
+            // as a per-row invalid-transaction rejection (recorded
+            // above as skipped-invalid); this catch is the fail-closed
+            // backstop for any other refusal, so one bad correction
+            // still cannot fail the whole batch.
             if (!(error instanceof RangeError)) {
                 throw error;
             }

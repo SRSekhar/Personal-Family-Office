@@ -1,8 +1,9 @@
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { validateInvestmentCashCollections } from './investment-cash-ledger.js';
 import { analyzeInvestmentPortfolio, analyzeInvestmentPortfolioPerformance } from './investment-portfolio.js';
-import { dividendDoubleCountWarnings, partitionStoredCorporateActionsForPortfolio, readStoredCorporateActions, unappliedCorporateActionWarnings } from './investment-corporate-actions.js';
+import { dividendDoubleCountWarnings, partitionStoredCorporateActionsForPortfolio, readStoredCorporateActions, unappliedCorporateActionWarnings, CORPORATE_ACTIONS_STORAGE_NAMESPACE } from './investment-corporate-actions.js';
 import { buildConsolidatedFamilyRequest, validateConsolidatedFamilyReport } from './consolidated-holdings.js';
+import { onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 const EPSILON = 1e-10;
 const COLORS = ['#176b4d', '#4d8b70', '#9dbb9f', '#c4a15d', '#7898b6', '#a18cb5', '#d18b70', '#7c8a82'];
@@ -552,26 +553,26 @@ function formatPercent(value) {
     return new Intl.NumberFormat('en-IN', { style: 'percent', maximumFractionDigits: 2 }).format(value);
 }
 
-function readLedgerCollections() {
-    const keys = { investmentAccounts: 'pfo-os.investment-accounts.v1', investmentInstruments: 'pfo-os.investment-instruments.v1',
+const LEDGER_KEYS = { investmentAccounts: 'pfo-os.investment-accounts.v1', investmentInstruments: 'pfo-os.investment-instruments.v1',
         investmentTransactions: 'pfo-os.investment-transactions.v1', investmentValuations: 'pfo-os.investment-valuations.v1' };
+function readLedgerCollections() {
     const input = {};
-    for (const [name, key] of Object.entries(keys)) {
-        const raw = localStorage.getItem(key), value = raw === null ? [] : JSON.parse(raw);
+    for (const [name, key] of Object.entries(LEDGER_KEYS)) {
+        const value = sharedWorkspaceSnapshot().read(key, []);
         if (!Array.isArray(value)) throw new Error('Saved ' + name + ' data is not an array.');
         input[name] = value;
     }
     return validateInvestmentLedgerCollections(input);
 }
 
+const CASH_KEYS = { investmentCashAccounts: 'pfo-os.investment-cash-accounts.v1',
+    investmentCashMovements: 'pfo-os.investment-cash-movements.v1',
+    investmentCashTransfers: 'pfo-os.investment-cash-transfers.v1',
+    investmentCashStatements: 'pfo-os.investment-cash-statements.v1' };
 function readCashCollections(ledger) {
-    const keys = { investmentCashAccounts: 'pfo-os.investment-cash-accounts.v1',
-        investmentCashMovements: 'pfo-os.investment-cash-movements.v1',
-        investmentCashTransfers: 'pfo-os.investment-cash-transfers.v1',
-        investmentCashStatements: 'pfo-os.investment-cash-statements.v1' };
     const input = {};
-    for (const [name, key] of Object.entries(keys)) {
-        const raw = localStorage.getItem(key), value = raw === null ? [] : JSON.parse(raw);
+    for (const [name, key] of Object.entries(CASH_KEYS)) {
+        const value = sharedWorkspaceSnapshot().read(key, []);
         if (!Array.isArray(value)) throw new Error('Saved ' + name + ' data is not a collection.');
         input[name] = value;
     }
@@ -1115,7 +1116,9 @@ export function initializeInvestmentPortfolioOverviewView(performanceCalculator)
     $('#investment-consolidated-load').addEventListener('click', () => loadConsolidatedFamily());
     $('#investment-consolidated-export-html').addEventListener('click', () => downloadConsolidatedExport('html'));
     $('#investment-consolidated-export-csv').addEventListener('click', () => downloadConsolidatedExport('csv'));
-    window.addEventListener('pfo:workspace-updated', () => renderOverview(performanceCalculator));
-    window.addEventListener('pfo:workspace-updated', () => renderOverview(performanceCalculator));
+    onWorkspaceUpdated([
+        ...Object.values(LEDGER_KEYS), ...Object.values(CASH_KEYS),
+        CORPORATE_ACTIONS_STORAGE_NAMESPACE,
+    ], () => renderOverview(performanceCalculator));
     renderOverview(performanceCalculator);
 }

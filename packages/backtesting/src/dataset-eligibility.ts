@@ -116,14 +116,16 @@ export function resolveDatasetEligibility(source: unknown): DatasetEligibilityAs
     const canonicalEligibility = resolveCanonicalEligibility(
         source as Parameters<typeof resolveCanonicalEligibility>[0],
     );
-    // Fail-closed intersection with the licence-status evidence: the
-    // canonical resolver treats an explicit `eligibility` as
-    // authoritative over `licenseStatus`, so without this step a
-    // source recorded `restricted`/`unreviewed` (or with an unreadable
-    // status, or a malformed explicit eligibility) could resolve
-    // eligible on the strength of one field while another field
-    // forbids or fails to establish the use. The more restrictive
-    // state governs; `restricted` names the outcome whenever it is
+    // Fail-closed intersection with the licence-status evidence, as
+    // defence in depth at the run boundary: the canonical resolver
+    // already refuses a granting eligibility recorded without a
+    // reviewed licence (and lets `restricted` govern), and this
+    // step re-applies the same rule so a source recorded
+    // `restricted`/`unreviewed` (or with an unreadable status, or a
+    // malformed explicit eligibility) can never resolve eligible on
+    // the strength of one field while another field forbids or
+    // fails to establish the use. The more restrictive state
+    // governs; `restricted` names the outcome whenever it is
     // recorded, whatever else is claimed.
     const recordedFields = (typeof source === 'object' && source !== null)
         ? source as Partial<BacktestDatasetSource> & Record<string, unknown>
@@ -220,7 +222,7 @@ export function resolveDatasetEligibility(source: unknown): DatasetEligibilityAs
         if (fromPermittedUses === 'licensed_for_analysis') {
             return {
                 eligibility,
-                reason: `Dataset source '${name}' is licenseStatus '${statusForAssessment}' under '${licenseName}' with permitted uses including 'analysis' but not 'backtesting'; analysis use is permitted, simulation use is not.`,
+                reason: `Dataset source '${name}' is licenseStatus '${statusForAssessment}' under '${licenseName}' with permitted uses establishing display and analysis only; simulation use is not established.`,
                 licenseStatus: statusForAssessment,
                 permittedUses,
             };
@@ -228,7 +230,7 @@ export function resolveDatasetEligibility(source: unknown): DatasetEligibilityAs
         if (fromPermittedUses === 'licensed_for_display') {
             return {
                 eligibility,
-                reason: `Dataset source '${name}' is licenseStatus '${statusForAssessment}' under '${licenseName}' with permitted uses including 'display' but not 'backtesting'; display use is permitted, simulation use is not.`,
+                reason: `Dataset source '${name}' is licenseStatus '${statusForAssessment}' under '${licenseName}' with permitted uses establishing display only (a non-nested list such as display+backtesting without analysis establishes no more); analysis and simulation use are not established.`,
                 licenseStatus: statusForAssessment,
                 permittedUses,
             };
@@ -238,7 +240,7 @@ export function resolveDatasetEligibility(source: unknown): DatasetEligibilityAs
             reason:
                 Array.isArray(recorded.permittedUses) && recorded.permittedUses.length === 0
                     ? `Dataset source '${name}' is licenseStatus '${statusForAssessment}' under '${licenseName}' but records no permitted uses; no use may be assumed until the permitted use is obtained and recorded.`
-                    : `Dataset source '${name}' is licenseStatus '${statusForAssessment}' under '${licenseName}' but records no recognised permitted use; no use may be assumed until a permitted use is obtained and recorded.`,
+                    : `Dataset source '${name}' is licenseStatus '${statusForAssessment}' under '${licenseName}' but its permitted uses establish no nested display/analysis/backtesting grant (malformed, or a higher use recorded without display); no use may be assumed until a permitted use is obtained and recorded.`,
             licenseStatus: statusForAssessment,
             permittedUses,
         };

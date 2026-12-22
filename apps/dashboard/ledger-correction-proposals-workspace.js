@@ -24,6 +24,7 @@ import {
     parseLedgerCorrectionProposalLogJson,
     serializeLedgerCorrectionProposalLogData,
 } from './ledger-correction-proposals.js';
+import { announceWorkspaceUpdated, onWorkspaceUpdated } from './workspace-snapshot.js';
 
 const PROPOSALS_NAMESPACE = 'pfo-ledger-correction-proposals-v1';
 const RUNS_NAMESPACE = 'pfo-os.ledger-reconciliation-runs.v1';
@@ -170,7 +171,7 @@ async function transition(proposal, action) {
     );
     await refreshMirrorsFromServer();
     await refresh();
-    window.dispatchEvent(new Event('pfo:workspace-updated'));
+    announceWorkspaceUpdated(window, [PROPOSALS_NAMESPACE, RUNS_NAMESPACE, HISTORY_NAMESPACE, TRANSACTIONS_NAMESPACE]);
     setStatus(
         `Proposal "${proposal.proposalId}" ${saved.proposal.status} by ${by}. No ledger record was changed.` +
             (saved.proposal.status === 'approved' && saved.proposal.action === 'add-transaction'
@@ -194,7 +195,7 @@ async function applyProposal(proposal) {
     );
     await refreshMirrorsFromServer();
     await refresh();
-    window.dispatchEvent(new Event('pfo:workspace-updated'));
+    announceWorkspaceUpdated(window, [PROPOSALS_NAMESPACE, RUNS_NAMESPACE, HISTORY_NAMESPACE, TRANSACTIONS_NAMESPACE]);
     setStatus(
         `Proposal "${proposal.proposalId}" applied by ${appliedBy}: transaction "${saved.appliedTransactionId}" appended through the import gate. Original history is preserved. Re-run reconciliation in Statement reconciliation to see the finding resolved.`,
     );
@@ -366,7 +367,7 @@ function initialize() {
             await refresh();
             $('#ledger-correction-proposals-json').value = '';
             $('#ledger-correction-proposals-file').value = '';
-            window.dispatchEvent(new Event('pfo:workspace-updated'));
+            announceWorkspaceUpdated(window, [PROPOSALS_NAMESPACE, RUNS_NAMESPACE, HISTORY_NAMESPACE, TRANSACTIONS_NAMESPACE]);
             setStatus(
                 saved.added === 0
                     ? 'The pasted log matches the stored log; nothing new was recorded.'
@@ -413,9 +414,9 @@ function initialize() {
         if (raw === null) return;
         download('pfo-ledger-correction-proposals.raw.json', raw, 'application/json;charset=utf-8');
     });
-    window.addEventListener('pfo:workspace-updated', () => {
-        render();
-    });
+    onWorkspaceUpdated(
+        [PROPOSALS_NAMESPACE, RUNS_NAMESPACE, HISTORY_NAMESPACE, TRANSACTIONS_NAMESPACE],
+        render);
     render();
 }
 if (document.readyState === 'loading') {

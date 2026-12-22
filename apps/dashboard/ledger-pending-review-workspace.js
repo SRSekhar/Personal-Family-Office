@@ -29,6 +29,7 @@
 import { validateLedgerPendingReviewQueue } from './ledger-pending-review.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { commitApprovedItems } from './ledger-review-operations.js';
+import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 const QUEUE_KEY = 'pfo-os.ledger-pending-review.v1';
 const LEDGER_KEYS = {
@@ -44,10 +45,8 @@ function privateWorkspace() {
 }
 
 function readStoredItems() {
-    const raw = localStorage.getItem(QUEUE_KEY);
-    if (raw === null) return [];
     return validateLedgerPendingReviewQueue({
-        ledgerPendingReviewQueue: JSON.parse(raw),
+        ledgerPendingReviewQueue: sharedWorkspaceSnapshot().read(QUEUE_KEY, []),
     }).ledgerPendingReviewQueue;
 }
 
@@ -77,8 +76,7 @@ function saveStoredItems(items) {
 function readLedgerCollections() {
     const input = {};
     for (const [name, key] of Object.entries(LEDGER_KEYS)) {
-        const raw = localStorage.getItem(key);
-        input[name] = raw === null ? [] : JSON.parse(raw);
+        input[name] = sharedWorkspaceSnapshot().read(key, []);
     }
     return validateInvestmentLedgerCollections(input);
 }
@@ -214,7 +212,7 @@ function renderQueue(items) {
                                 entry.itemId === item.itemId ? updatedItem : entry,
                             ),
                         );
-                        window.dispatchEvent(new Event('pfo:workspace-updated'));
+                        announceWorkspaceUpdated(window, [QUEUE_KEY]);
                         $('#ledger-pending-review-status').textContent =
                             `Item "${item.itemId}" ${updatedItem.status}. No ledger record was changed.`;
                     } catch (error) {
@@ -314,7 +312,7 @@ function initialize() {
             saveStoredItems([...stored, ...fresh]);
             $('#ledger-pending-review-json').value = '';
             $('#ledger-pending-review-file').value = '';
-            window.dispatchEvent(new Event('pfo:workspace-updated'));
+            announceWorkspaceUpdated(window, [QUEUE_KEY]);
             $('#ledger-pending-review-status').textContent =
                 fresh.length === 0
                     ? 'Every item in the pasted queue is already stored; nothing new was recorded.'
@@ -365,7 +363,7 @@ function initialize() {
                 }
                 throw error;
             }
-            window.dispatchEvent(new Event('pfo:workspace-updated'));
+            announceWorkspaceUpdated(window, [QUEUE_KEY, ...Object.values(LEDGER_KEYS)]);
             const rejectedNote =
                 result.rejected.length === 0
                     ? ''
@@ -404,9 +402,7 @@ function initialize() {
         if (raw === null) return;
         download('pfo-ledger-pending-review-queue.raw.json', raw, 'application/json;charset=utf-8');
     });
-    window.addEventListener('pfo:workspace-updated', () => {
-        render();
-    });
+    onWorkspaceUpdated([QUEUE_KEY, ...Object.values(LEDGER_KEYS)], render);
     render();
 }
 if (document.readyState === 'loading')

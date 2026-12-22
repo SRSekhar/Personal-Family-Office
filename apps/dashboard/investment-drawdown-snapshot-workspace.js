@@ -2,6 +2,7 @@ import {
     buildInvestmentDrawdownExternalFlows,
     buildInvestmentDrawdownSnapshotRequirements
 } from './investment-drawdown-acquisition.js';
+import { announceWorkspaceUpdated } from './workspace-snapshot.js';
 
 const CURRENCIES = ['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'JPY', 'AUD', 'CAD', 'CHF'];
 
@@ -295,7 +296,7 @@ export function initializeInvestmentDrawdownSnapshotWorkspace(dependencies) {
             });
             const current = dependencies.readSnapshots().investmentDrawdownSnapshots;
             const validated = dependencies.persistSnapshots([...current, ...created], collections);
-            window.dispatchEvent(new Event('pfo:workspace-updated'));
+            announceWorkspaceUpdated(window, ['pfo-os.investment-drawdown-snapshots.v1']);
             form.reset();
             cutoff.value = new Date().toISOString();
             render();

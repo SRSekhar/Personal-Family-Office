@@ -12,8 +12,9 @@ import {
     appendLabIdea, appendLabRecord, appendLabRun, attributeLabVirtualPortfolio,
     buildLabResearchDoc, createLabIdea, effectiveLabRegistry, ingestLabDocument,
     labCostStatus, readLabRecords, runSyntheticLabAnalysis, setLabProviderGate,
-    upsertLabRegistryEntry,
+    MARKET_INTELLIGENCE_LAB_NAMESPACE, upsertLabRegistryEntry,
 } from './market-intelligence-lab.js';
+import { announceWorkspaceUpdated, onWorkspaceUpdated } from './workspace-snapshot.js';
 
 const $ = (s) => document.querySelector(s);
 const stamp = (prefix) => `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -105,7 +106,7 @@ function act(fn) {
     }
     // The workspace-updated listener re-renders; rendering here too
     // would double-render every Lab edit.
-    window.dispatchEvent(new Event('pfo:workspace-updated'));
+    announceWorkspaceUpdated(window, [MARKET_INTELLIGENCE_LAB_NAMESPACE]);
 }
 const value = (id) => $(id)?.value ?? '';
 
@@ -187,5 +188,5 @@ if (typeof document !== 'undefined') {
     } else {
         render();
     }
-    window.addEventListener('pfo:workspace-updated', render);
+    onWorkspaceUpdated([MARKET_INTELLIGENCE_LAB_NAMESPACE], render);
 }

@@ -1,10 +1,11 @@
 import { analyzeConsolidatedPerformance } from './analytics-runtime/ConsolidatedPerformance.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
-import { sharedWorkspaceSnapshot, shouldRefreshForEvent } from './workspace-snapshot.js';
+import { onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 import { toLedgerAnalysisInput } from './investment-portfolio.js';
 import {
     partitionStoredCorporateActionsForPortfolio,
     readStoredCorporateActions,
+    CORPORATE_ACTIONS_STORAGE_NAMESPACE,
 } from './investment-corporate-actions.js';
 
 // Mission 10, workstream A: consolidated performance panel. All
@@ -211,11 +212,10 @@ export function initializeConsolidatedPerformance() {
     // this, private figures stayed on screen in the sample
     // workspace and went stale after ledger changes. render()
     // itself refuses to show figures outside the private workspace.
-    window.addEventListener('pfo:workspace-updated', (event) => {
-        if (shouldRefreshForEvent(event, Object.values({
-            a: 'pfo-os.investment-accounts.v1', i: 'pfo-os.investment-instruments.v1',
-            t: 'pfo-os.investment-transactions.v1', v: 'pfo-os.investment-valuations.v1',
-        }))) render();
-    });
+    onWorkspaceUpdated([
+        'pfo-os.investment-accounts.v1', 'pfo-os.investment-instruments.v1',
+        'pfo-os.investment-transactions.v1', 'pfo-os.investment-valuations.v1',
+        CORPORATE_ACTIONS_STORAGE_NAMESPACE,
+    ], render);
     render();
 }

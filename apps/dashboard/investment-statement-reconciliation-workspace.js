@@ -21,6 +21,7 @@ import {
     validateInvestmentStatementEvidence,
 } from './investment-statement-reconciliation.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
+import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 const EVIDENCE_KEY = 'pfo-os.investment-statement-evidence.v1';
 const RUNS_NAMESPACE = 'pfo-os.ledger-reconciliation-runs.v1';
@@ -96,8 +97,7 @@ async function api(path, options = {}) {
 function readLedger() {
     const collections = {};
     for (const [name, key] of Object.entries(LEDGER_KEYS)) {
-        const raw = localStorage.getItem(key);
-        const parsed = raw === null ? [] : JSON.parse(raw);
+        const parsed = sharedWorkspaceSnapshot().read(key, []);
         if (!Array.isArray(parsed)) throw new Error('Saved ' + name + ' data is not a collection.');
         collections[name] = parsed;
     }
@@ -105,8 +105,7 @@ function readLedger() {
 }
 
 function readEvidence(ledger) {
-    const raw = localStorage.getItem(EVIDENCE_KEY);
-    const evidence = raw === null ? [] : JSON.parse(raw);
+    const evidence = sharedWorkspaceSnapshot().read(EVIDENCE_KEY, []);
     if (!Array.isArray(evidence)) {
         throw new Error('Saved investment statement evidence is not a collection.');
     }
@@ -267,7 +266,7 @@ async function generateProposal(run, row) {
     await refreshMirrorsFromServer();
     await refreshState();
     renderRuns(latestRuns);
-    window.dispatchEvent(new Event('pfo:workspace-updated'));
+    announceWorkspaceUpdated(window, [EVIDENCE_KEY, RUNS_NAMESPACE, PROPOSALS_NAMESPACE, HISTORY_NAMESPACE, TRANSACTIONS_NAMESPACE]);
     setStatus(
         saved.created
             ? `Correction proposal "${saved.proposal.proposalId}" generated (${saved.proposal.action}, ${saved.proposal.status}). Review, approve and apply it in Correction proposals — the ledger has not changed yet.`
@@ -505,7 +504,7 @@ function initialize() {
             $('#investment-statement-file').value = '';
             latestRuns = [];
             $('#investment-statement-result-panel').hidden = true;
-            window.dispatchEvent(new Event('pfo:workspace-updated'));
+            announceWorkspaceUpdated(window, [EVIDENCE_KEY, RUNS_NAMESPACE, PROPOSALS_NAMESPACE, HISTORY_NAMESPACE, TRANSACTIONS_NAMESPACE]);
             setStatus(
                 incoming.length +
                     ' statement evidence document(s) saved. Ledger transactions and positions were not changed. Save the workspace to SQLite, then run reconciliation.',
@@ -619,7 +618,7 @@ function initialize() {
                     },
                 }),
             );
-            window.dispatchEvent(new Event('pfo:workspace-updated'));
+            announceWorkspaceUpdated(window, [EVIDENCE_KEY, RUNS_NAMESPACE, PROPOSALS_NAMESPACE, HISTORY_NAMESPACE, TRANSACTIONS_NAMESPACE]);
             setStatus(
                 (created === 0
                     ? 'Reconciliation complete: identical evidence and ledger returned the existing persisted run(s); nothing was duplicated and the ledger was not changed.'
@@ -648,9 +647,10 @@ function initialize() {
             showError(error instanceof Error ? error.message : 'The reconciliation export failed.');
         }
     });
-    window.addEventListener('pfo:workspace-updated', () => {
-        render();
-    });
+    onWorkspaceUpdated([
+        ...Object.values(LEDGER_KEYS), EVIDENCE_KEY, RUNS_NAMESPACE,
+        PROPOSALS_NAMESPACE, HISTORY_NAMESPACE,
+    ], render);
     render();
 }
 if (document.readyState === 'loading') {

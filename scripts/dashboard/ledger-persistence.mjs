@@ -2121,6 +2121,155 @@ export async function generateAmountDiscrepancyCorrectionProposal(
     };
 }
 
+const ACKNOWLEDGED_RECONCILIATION_KEYS = ['acknowledgedBy', 'attachment'];
+
+/**
+ * Keep-ledger counterpart of generateAmountDiscrepancyCorrectionProposal:
+ * persist the acknowledged reconciliation record for an amount
+ * discrepancy the owner explicitly selected to accept as recorded.
+ * A bare accept-ledger selection is not an acknowledged state; this
+ * endpoint is what makes it one, durably, in the workspace payload
+ * (and therefore in backup/restore through the finding-evidence
+ * collection). Fail-closed binding mirrors the correction path: the
+ * record must be present and evidence-bound on the attachment, the
+ * actor must be the operator who recorded the selection, the basis
+ * ledger transaction must still net to the acknowledged actualPaise
+ * in the same currency, and the expected amount must be evidenced
+ * by the stored reconciliation run and statement row, never
+ * operator-asserted. No ledger transaction is created, changed or
+ * deleted, and no correction proposal is generated. Re-recording
+ * the identical record is idempotent; a different record for an
+ * already acknowledged case is refused, never rewritten.
+ */
+export async function recordAcknowledgedKeepLedgerReconciliation(
+    database,
+    attachmentId,
+    body,
+    expectedUpdatedAt,
+) {
+    rejectUnknownKeys(body, ACKNOWLEDGED_RECONCILIATION_KEYS, 'Ledger acknowledged keep-ledger reconciliation');
+    const { payload, updatedAt } = readSnapshot(database);
+    const acknowledgedBy = requireNonEmptyString(
+        body.acknowledgedBy,
+        'Ledger acknowledged keep-ledger reconciliation acknowledgedBy',
+    );
+    if (!body.attachment || typeof body.attachment !== 'object' || Array.isArray(body.attachment)) {
+        throw new RangeError('Ledger acknowledged keep-ledger reconciliation requires the evidence attachment carrying the acknowledged record.');
+    }
+    const [attachment] = validateLedgerFindingEvidenceCollection([body.attachment]);
+    if (attachment.attachmentId !== attachmentId) {
+        throw new RangeError('Ledger acknowledged keep-ledger reconciliation attachment id does not match the requested attachment.');
+    }
+    const plan = planLedgerAmountDiscrepancy(attachment);
+    if (plan.status === 'owner-selection-required') {
+        throw new RangeError(
+            'Amount discrepancy has no owner selection: the owner must explicitly choose accept-ledger-with-explanation for this case before it can be acknowledged; there is no default and nothing was recorded.',
+        );
+    }
+    if (plan.ownerSelection !== 'accept-ledger-with-explanation') {
+        throw new RangeError(
+            'Owner selected correct-ledger-to-statement for this discrepancy; it is resolved through a correction proposal, not an acknowledged keep-ledger reconciliation.',
+        );
+    }
+    const record = attachment.acknowledgedReconciliation;
+    if (record === undefined) {
+        throw new RangeError(
+            'Amount discrepancy carries an accept-ledger selection but no acknowledged reconciliation record; a selection alone is not an acknowledged state and nothing was recorded.',
+        );
+    }
+    if (acknowledgedBy !== record.acknowledgedBy || acknowledgedBy !== attachment.discrepancy.selectedBy) {
+        throw new RangeError(
+            'Ledger acknowledged keep-ledger reconciliation acknowledgedBy must be the operator who recorded the owner selection.',
+        );
+    }
+    const discrepancy = attachment.discrepancy;
+    const transactionId = attachment.findingRef.transactionId;
+    if (!transactionId) {
+        throw new RangeError(
+            'Amount discrepancy has no basis ledger transaction; an acknowledged keep-ledger reconciliation cannot be recorded without the ledger record it accepts. Record the discrepancy against the ledger transaction it accepts.',
+        );
+    }
+    const basisRecord = payload.investmentTransactions.find((item) => item.id === transactionId);
+    if (!basisRecord) {
+        throw new LedgerNotFoundError(
+            `Basis ledger transaction "${transactionId}" for amount discrepancy "${attachmentId}" does not exist in the saved workspace; save the workspace and re-run reconciliation before acknowledging.`,
+        );
+    }
+    if (basisRecord.correctionOfTransactionId !== undefined) {
+        throw new RangeError('Amount discrepancy basis is itself a correction transaction; acknowledge the original basis transaction instead.');
+    }
+    const basisPaise = paiseOfMoney(basisRecord.cashAmount, 'Basis transaction cash amount');
+    const appliedCorrections = payload.investmentTransactions.filter(
+        (item) => item.correctionOfTransactionId === transactionId,
+    );
+    const netPaise = basisPaise + appliedCorrections.reduce(
+        (sum, item) => sum + paiseOfMoney(item.cashAmount, 'Correction transaction cash amount'),
+        0,
+    );
+    if (basisRecord.cashAmount.currency !== discrepancy.currency) {
+        throw new RangeError('Amount discrepancy currency does not match the basis transaction currency.');
+    }
+    if (discrepancy.actualPaise !== netPaise) {
+        throw new RangeError(
+            `Amount discrepancy actualPaise ${discrepancy.actualPaise} does not match the current ledger amount ${netPaise} paise for basis transaction "${transactionId}"; the ledger has moved since the discrepancy was recorded, so it cannot be acknowledged as-is. Re-run reconciliation and record a fresh discrepancy.`,
+        );
+    }
+    // The expected amount must be bound to stored statement
+    // evidence through its reconciliation run; never operator-asserted.
+    assertDiscrepancyStatementEvidence(payload, attachment, transactionId);
+    // Append-only evidence merge: extend, never rewrite.
+    const storedEvidence = validatedLedgerCollections(payload).ledgerFindingEvidence ?? [];
+    const storedAttachment = storedEvidence.find((item) => item.attachmentId === attachmentId);
+    if (storedAttachment !== undefined) {
+        if (storedAttachment.acknowledgedReconciliation !== undefined) {
+            if (JSON.stringify(storedAttachment) === JSON.stringify(attachment)) {
+                return {
+                    acknowledgedReconciliation: storedAttachment.acknowledgedReconciliation,
+                    attachment: storedAttachment,
+                    created: false,
+                    updatedAt,
+                };
+            }
+            throw new RangeError(
+                'Stored finding evidence attachment is already an acknowledged keep-ledger reconciliation ('
+                + storedAttachment.acknowledgedReconciliation.recordId
+                + '); acknowledgement is terminal for the case and cannot be rewritten.',
+            );
+        }
+        const immutable = (item) => JSON.stringify({
+            findingRef: item.findingRef,
+            evidence: item.evidence,
+            createdAt: item.createdAt,
+            expectedPaise: item.discrepancy?.expectedPaise,
+            actualPaise: item.discrepancy?.actualPaise,
+            currency: item.discrepancy?.currency,
+        });
+        const historyExtends = attachment.history.length >= storedAttachment.history.length
+            && storedAttachment.history.every(
+                (entry, index) => JSON.stringify(entry) === JSON.stringify(attachment.history[index]),
+            );
+        if (immutable(storedAttachment) !== immutable(attachment) || !historyExtends) {
+            throw new RangeError(
+                'Stored finding evidence attachment cannot be rewritten; evidence and selection history are append-only.',
+            );
+        }
+    }
+    const nextEvidence = storedAttachment === undefined
+        ? [...storedEvidence, attachment]
+        : storedEvidence.map((item) => (item.attachmentId === attachmentId ? attachment : item));
+    const saved = saveLedgerCollections(
+        database,
+        { ...payload, ledgerFindingEvidence: nextEvidence },
+        expectedUpdatedAt,
+    );
+    return {
+        acknowledgedReconciliation: record,
+        attachment,
+        created: true,
+        updatedAt: saved.updatedAt,
+    };
+}
+
 const PROPOSAL_TRANSITIONS = {
     approve: 'approveLedgerCorrectionProposal',
     reject: 'rejectLedgerCorrectionProposal',

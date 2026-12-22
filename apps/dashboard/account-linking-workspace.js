@@ -50,6 +50,7 @@ import {
 } from './account-linking.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { familyRegistryCollectionsFromServerRecord, validateFamilyRegistryCollections } from './family-registry.js';
+import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 const LEDGER_KEYS = {
     investmentAccounts: 'pfo-os.investment-accounts.v1',
@@ -164,9 +165,7 @@ async function syncLinksWithServer() {
 }
 
 function readJsonArray(key) {
-    const raw = localStorage.getItem(key);
-    if (raw === null) return [];
-    const parsed = JSON.parse(raw);
+    const parsed = sharedWorkspaceSnapshot().read(key, []);
     if (!Array.isArray(parsed)) throw new Error(`Saved ${key} data is not a collection.`);
     return parsed;
 }
@@ -195,8 +194,7 @@ async function readFamilyAccounts() {
             // accounts at workspace save/export. Best effort — payload
             // assembly re-resolves canonically and fails closed.
             try {
-                const existingRaw = localStorage.getItem(REGISTRY_KEY);
-                const existing = existingRaw === null ? null : JSON.parse(existingRaw);
+                const existing = sharedWorkspaceSnapshot().read(REGISTRY_KEY);
                 const registry = familyRegistryCollectionsFromServerRecord(record, existing);
                 localStorage.setItem(REGISTRY_KEY, JSON.stringify(registry));
             } catch { /* canonical payload assembly surfaces mirror failures */ }
@@ -213,13 +211,12 @@ async function readFamilyAccounts() {
         if (error instanceof Error && /could not be read/.test(error.message)) throw error;
         // Unreachable server: fall through to the localStorage registry.
     }
-    const raw = localStorage.getItem(REGISTRY_KEY);
-    if (raw === null) {
+    if (localStorage.getItem(REGISTRY_KEY) === null) {
         throw new Error(
             'No family registry is available: the server has no family record and this workspace has no stored registry. Set up the family in Family setup first.',
         );
     }
-    const stored = validateFamilyRegistryCollections(JSON.parse(raw));
+    const stored = validateFamilyRegistryCollections(sharedWorkspaceSnapshot().read(REGISTRY_KEY));
     return {
         source: 'localStorage family registry',
         accounts: stored.familyAccounts,
@@ -331,7 +328,7 @@ function renderLinks(links, familyAccounts, ledgerAccounts, members = []) {
                     const by = operatorName();
                     const updated = unlinkAccountLink(link, { by, at: new Date().toISOString() });
                     saveStoredLinks(links.map((item) => item.id === link.id ? updated : item));
-                    window.dispatchEvent(new Event('pfo:workspace-updated'));
+                    announceWorkspaceUpdated(window, [ACCOUNT_LINKS_STORAGE_KEY]);
                     $('#account-linking-status').textContent =
                         `Ledger account "${link.investmentAccountId}" is unlinked from family account "${link.familyAccountId}". Its positions are excluded from the snapshot until it is linked again.`;
                 } catch (error) {
@@ -349,7 +346,7 @@ function renderLinks(links, familyAccounts, ledgerAccounts, members = []) {
                     const by = operatorName();
                     const updated = relinkAccountLink(link, { by, at: new Date().toISOString() });
                     saveStoredLinks(links.map((item) => item.id === link.id ? updated : item));
-                    window.dispatchEvent(new Event('pfo:workspace-updated'));
+                    announceWorkspaceUpdated(window, [ACCOUNT_LINKS_STORAGE_KEY]);
                     $('#account-linking-status').textContent =
                         `Ledger account "${link.investmentAccountId}" is linked to family account "${link.familyAccountId}" again.`;
                 } catch (error) {
@@ -398,7 +395,7 @@ function renderDangling(links, familyAccounts, ledgerAccounts) {
                         note: `Resolved dangling link: ${reason}.`,
                     });
                     saveStoredLinks(links.map((item) => item.id === link.id ? updated : item));
-                    window.dispatchEvent(new Event('pfo:workspace-updated'));
+                    announceWorkspaceUpdated(window, [ACCOUNT_LINKS_STORAGE_KEY]);
                     $('#account-linking-status').textContent =
                         `Dangling link "${link.id}" was unlinked and kept as a tombstone.`;
                 } catch (error) {
@@ -556,7 +553,7 @@ function initialize() {
                 });
                 saveStoredLinks([...links, link]);
                 $('#account-linking-form').reset();
-                window.dispatchEvent(new Event('pfo:workspace-updated'));
+                announceWorkspaceUpdated(window, [ACCOUNT_LINKS_STORAGE_KEY]);
                 $('#account-linking-status').textContent =
                     `Ledger account "${ledgerAccount.name}" is now linked to family account "${familyAccount.name}". Its positions and cash are included in the portfolio snapshot.`;
             }).catch((error) => {
@@ -596,7 +593,7 @@ function initialize() {
             saveStoredLinks(merged);
             $('#account-linking-json').value = '';
             $('#account-linking-file').value = '';
-            window.dispatchEvent(new Event('pfo:workspace-updated'));
+            announceWorkspaceUpdated(window, [ACCOUNT_LINKS_STORAGE_KEY]);
             $('#account-linking-status').textContent =
                 fresh.length === 0
                     ? 'Every link in the pasted collection is already stored; nothing new was recorded.'
@@ -624,9 +621,8 @@ function initialize() {
         if (raw === null) return;
         download('pfo-account-links.raw.json', raw, 'application/json;charset=utf-8');
     });
-    window.addEventListener('pfo:workspace-updated', () => {
-        render();
-    });
+    onWorkspaceUpdated(
+        [ACCOUNT_LINKS_STORAGE_KEY, ...Object.values(LEDGER_KEYS), REGISTRY_KEY], render);
     render();
 }
 if (document.readyState === 'loading')

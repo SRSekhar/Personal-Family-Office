@@ -32,6 +32,7 @@ import {
     getReconciliationState,
     importCorrectionProposalLog,
     listCorrectionProposals,
+    recordAcknowledgedKeepLedgerReconciliation,
     runStatementReconciliation,
     saveAccountLinks,
     transitionCorrectionProposal,
@@ -1617,6 +1618,130 @@ describe('amount discrepancy correction proposals (owner ruling 1C)', () => {
         )).rejects.toThrow('accept-ledger-with-explanation');
         expect(database.getWorkspace().payload.investmentTransactions).toHaveLength(1);
         expect(database.getWorkspace().payload.ledgerCorrectionProposals).toEqual([]);
+    });
+
+    function acknowledgedAttachment(runId, overrides = {}) {
+        const attachment = discrepancyAttachment({
+            findingRef: { runId },
+            discrepancy: {
+                ownerSelection: 'accept-ledger-with-explanation',
+                explanation: 'Statement omits a documented dividend component.',
+            },
+            history: [
+                { at: '2026-02-02T00:00:00.000Z', by: 'operator', action: 'attached' },
+                { at: '2026-02-02T01:00:00.000Z', by: 'operator', action: 'owner-selected', note: 'accept-ledger-with-explanation' },
+                { at: '2026-02-02T02:00:00.000Z', by: 'operator', action: 'reconciliation-acknowledged', note: 'ACK-1' },
+            ],
+            ...overrides,
+        });
+        attachment.acknowledgedReconciliation = {
+            schemaVersion: 1,
+            recordId: 'ACK-1',
+            status: 'acknowledged',
+            path: 'accept-ledger-with-explanation',
+            attachmentId: 'EV-1',
+            findingRef: attachment.findingRef,
+            expectedPaise: 24000,
+            actualPaise: 25000,
+            deltaPaise: -1000,
+            currency: 'INR',
+            explanation: 'Statement omits a documented dividend component.',
+            acknowledgedBy: 'operator',
+            acknowledgedAt: '2026-02-02T02:00:00.000Z',
+        };
+        return attachment;
+    }
+
+    it('records an acknowledged keep-ledger reconciliation durably and idempotently, ledger unchanged', async () => {
+        const { database, run } = await discrepancyDatabase();
+        const attachment = acknowledgedAttachment(run.run.runId);
+        const recorded = await recordAcknowledgedKeepLedgerReconciliation(
+            database, 'EV-1', { acknowledgedBy: 'operator', attachment }, run.updatedAt,
+        );
+        expect(recorded.created).toBe(true);
+        expect(recorded.acknowledgedReconciliation).toMatchObject({
+            recordId: 'ACK-1', status: 'acknowledged',
+            expectedPaise: 24000, actualPaise: 25000, deltaPaise: -1000,
+        });
+        const payload = database.getWorkspace().payload;
+        // Persisted in the workspace payload (backup-threaded via the
+        // finding-evidence collection); no transaction, no proposal.
+        expect(payload.ledgerFindingEvidence).toHaveLength(1);
+        expect(payload.ledgerFindingEvidence[0].acknowledgedReconciliation.recordId).toBe('ACK-1');
+        expect(payload.investmentTransactions).toHaveLength(1);
+        expect(payload.investmentTransactions[0].cashAmount).toEqual({ amount: 250, currency: 'INR' });
+        expect(payload.ledgerCorrectionProposals).toEqual([]);
+        // Identical re-record is idempotent; a different record for
+        // the acknowledged case is refused, never rewritten.
+        const again = await recordAcknowledgedKeepLedgerReconciliation(
+            database, 'EV-1', { acknowledgedBy: 'operator', attachment }, recorded.updatedAt,
+        );
+        expect(again.created).toBe(false);
+        expect(again.updatedAt).toBe(recorded.updatedAt);
+        const rewritten = acknowledgedAttachment(run.run.runId);
+        rewritten.acknowledgedReconciliation = {
+            ...rewritten.acknowledgedReconciliation, recordId: 'ACK-2',
+        };
+        rewritten.history = rewritten.history.map((entry) => (
+            entry.action === 'reconciliation-acknowledged' ? { ...entry, note: 'ACK-2' } : entry
+        ));
+        await expect(recordAcknowledgedKeepLedgerReconciliation(
+            database, 'EV-1', { acknowledgedBy: 'operator', attachment: rewritten }, recorded.updatedAt,
+        )).rejects.toThrow(/already an acknowledged keep-ledger reconciliation/);
+        expect(database.getWorkspace().payload.ledgerFindingEvidence[0]
+            .acknowledgedReconciliation.recordId).toBe('ACK-1');
+    });
+
+    it('fails closed acknowledging without selection, record, binding or current ledger amount', async () => {
+        const { database, run } = await discrepancyDatabase();
+        // Bare accept selection, no acknowledged record.
+        const bare = discrepancyAttachment({
+            findingRef: { runId: run.run.runId },
+            discrepancy: {
+                ownerSelection: 'accept-ledger-with-explanation',
+                explanation: 'Statement omits a documented dividend component.',
+            },
+            history: [
+                { at: '2026-02-02T00:00:00.000Z', by: 'operator', action: 'attached' },
+                { at: '2026-02-02T01:00:00.000Z', by: 'operator', action: 'owner-selected', note: 'accept-ledger-with-explanation' },
+            ],
+        });
+        await expect(recordAcknowledgedKeepLedgerReconciliation(
+            database, 'EV-1', { acknowledgedBy: 'operator', attachment: bare }, run.updatedAt,
+        )).rejects.toThrow(/selection alone is not an acknowledged state/);
+        // Correct-ledger selection cannot be acknowledged keep-ledger.
+        await expect(recordAcknowledgedKeepLedgerReconciliation(
+            database, 'EV-1',
+            { acknowledgedBy: 'operator', attachment: discrepancyAttachment({ findingRef: { runId: run.run.runId } }) },
+            run.updatedAt,
+        )).rejects.toThrow(/correct-ledger-to-statement/);
+        // Wrong actor.
+        await expect(recordAcknowledgedKeepLedgerReconciliation(
+            database, 'EV-1',
+            { acknowledgedBy: 'someone-else', attachment: acknowledgedAttachment(run.run.runId) },
+            run.updatedAt,
+        )).rejects.toThrow(/must be the operator who recorded the owner selection/);
+        // Operator-asserted expected amount: no run binding.
+        const unbound = acknowledgedAttachment(undefined);
+        delete unbound.findingRef.runId;
+        unbound.acknowledgedReconciliation = {
+            ...unbound.acknowledgedReconciliation, findingRef: unbound.findingRef,
+        };
+        await expect(recordAcknowledgedKeepLedgerReconciliation(
+            database, 'EV-1', { acknowledgedBy: 'operator', attachment: unbound }, run.updatedAt,
+        )).rejects.toThrow(/not bound to statement evidence/);
+        // Ledger moved since the discrepancy: actualPaise diverged.
+        const diverged = acknowledgedAttachment(run.run.runId);
+        diverged.discrepancy = { ...diverged.discrepancy, actualPaise: 26000 };
+        diverged.acknowledgedReconciliation = {
+            ...diverged.acknowledgedReconciliation, actualPaise: 26000, deltaPaise: -2000,
+        };
+        await expect(recordAcknowledgedKeepLedgerReconciliation(
+            database, 'EV-1', { acknowledgedBy: 'operator', attachment: diverged }, run.updatedAt,
+        )).rejects.toThrow(/does not match the current ledger amount|no longer evidences/);
+        const payload = database.getWorkspace().payload;
+        expect(payload.ledgerFindingEvidence ?? []).toEqual([]);
+        expect(payload.investmentTransactions).toHaveLength(1);
     });
 
     it('refuses an operator-asserted expected amount without statement-evidence binding', async () => {

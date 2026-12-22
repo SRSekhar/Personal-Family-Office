@@ -46,8 +46,12 @@ export interface BacktestDatasetSource {
      * the effective eligibility is the more restrictive of this list
      * and the explicit `eligibility` (else the legacy mapping) — see
      * `resolveDatasetEligibility` in `@pfo/market-data` and
-     * `dataset-eligibility.ts`. A dataset permitted for display or
-     * analysis only is never eligible for a run. Populated by the
+     * `dataset-eligibility.ts`. The list is an exact grant: a list
+     * naming only `backtesting` does not grant display or analysis
+     * (screening and benchmark comparison check `analysis` exactly),
+     * and a list naming only `analysis` does not grant display. A
+     * dataset permitted for display or analysis only is never
+     * eligible for a run. Populated by the
      * licensed market-data platform from vendor terms; never inferred.
      */
     readonly permittedUses?: readonly DatasetPermittedUse[];

@@ -19,6 +19,7 @@ import {
     summarizeIlliquidAssets,
     upsertIlliquidAsset,
 } from './illiquid-assets.js';
+import { announceWorkspaceUpdated, onWorkspaceUpdated } from './workspace-snapshot.js';
 
 function formatPaise(minorUnits, currency = 'INR') {
     if (minorUnits === null || minorUnits === undefined) return 'Unavailable';
@@ -185,7 +186,7 @@ function onSubmit(event) {
         if (error) { error.hidden = true; error.textContent = ''; }
         const heading = document.querySelector('#illiquid-assets-form-heading');
         if (heading) heading.textContent = 'Add property / illiquid asset';
-        window.dispatchEvent(new Event('pfo:workspace-updated'));
+        announceWorkspaceUpdated(window, [ILLIQUID_ASSETS_STORAGE_NAMESPACE]);
     } catch (failure) {
         if (error) {
             error.hidden = false;
@@ -277,7 +278,7 @@ function saveSubcollection(next, message) {
     window.localStorage.setItem(ILLIQUID_ASSETS_STORAGE_NAMESPACE, JSON.stringify(next));
     const status = document.querySelector('#illiquid-subcollection-status');
     if (status) status.textContent = message;
-    window.dispatchEvent(new Event('pfo:workspace-updated'));
+    announceWorkspaceUpdated(window, [ILLIQUID_ASSETS_STORAGE_NAMESPACE]);
 }
 
 function onSubcollectionSubmit(event) {
@@ -403,6 +404,6 @@ if (typeof document !== 'undefined') {
     } else {
         renderIlliquidAssets();
     }
-    window.addEventListener('pfo:workspace-updated', renderIlliquidAssets);
+    onWorkspaceUpdated([ILLIQUID_ASSETS_STORAGE_NAMESPACE], renderIlliquidAssets);
     window.addEventListener('pfo:database-updated', renderIlliquidAssets);
 }

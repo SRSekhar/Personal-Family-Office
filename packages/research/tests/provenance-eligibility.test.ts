@@ -150,4 +150,50 @@ describe('dataset eligibility', () => {
         expect(assessDatasetEligibility(input).state).toBe('unknown');
         expect(() => checkDatasetEligibility(input, 'display')).toThrow('unknown');
     });
+    it('intersects an explicit eligibility state with the verified permitted uses', () => {
+        // Display-only state + a list claiming analysis/backtesting:
+        // neither field may widen the other.
+        const displayOnly = {
+            datasetId: 'vendor-display',
+            licenseStatus: 'reviewed' as const,
+            eligibility: 'licensed_for_display' as const,
+            permittedUses: ['display', 'analysis', 'backtesting'] as const,
+        };
+        expect(assessDatasetEligibility(displayOnly).permittedUses).toEqual(['display']);
+        expect(() => checkDatasetEligibility(displayOnly, 'analysis')).toThrow(
+            'licensed_for_display',
+        );
+        expect(() => checkDatasetEligibility(displayOnly, 'backtesting')).toThrow(
+            'licensed_for_display',
+        );
+        // Non-granting states permit nothing whatever the list claims.
+        for (const eligibility of ['permission_required', 'restricted', 'unknown'] as const) {
+            const input = {
+                datasetId: 'vendor-none',
+                licenseStatus: 'reviewed' as const,
+                eligibility,
+                permittedUses: ['display', 'analysis', 'backtesting'] as const,
+            };
+            expect(assessDatasetEligibility(input).state).toBe(eligibility);
+            expect(assessDatasetEligibility(input).permittedUses).toEqual([]);
+            expect(() => checkDatasetEligibility(input, 'display')).toThrow(eligibility);
+        }
+        // A granting state without verified uses still grants nothing.
+        const unverified = {
+            datasetId: 'vendor-unverified',
+            licenseStatus: 'reviewed' as const,
+            eligibility: 'licensed_for_backtesting' as const,
+        };
+        expect(assessDatasetEligibility(unverified).state).toBe('unknown');
+        expect(() => checkDatasetEligibility(unverified, 'backtesting')).toThrow('unknown');
+        // Malformed explicit eligibility fails closed.
+        expect(() =>
+            assessDatasetEligibility({
+                datasetId: 'vendor-bad',
+                licenseStatus: 'reviewed' as const,
+                eligibility: 'licensed_for_everything' as never,
+                permittedUses: ['backtesting'] as const,
+            }),
+        ).toThrow(/eligibility/);
+    });
 });
