@@ -85,6 +85,13 @@ import {
 } from './server-monitoring.mjs';
 import { INTEGRATIONS_STATUS_PATH, buildIntegrationsStatus } from './server-integrations.mjs';
 import { AUDIT_EVENTS, createAuditCoalescer, createAuditLogger, resolveAuditLogPath } from './server-audit.mjs';
+import {
+    OLLAMA_PROXY_BODY_LIMIT_BYTES,
+    OLLAMA_PROXY_PATH,
+    OllamaProxyError,
+    parseOllamaProxyConfig,
+    runOllamaProxy,
+} from './ollama-proxy.mjs';
 
 const dashboardRoot = realpathSync(new URL('../../apps/dashboard/', import.meta.url));
 
@@ -492,6 +499,10 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
     const rollbackDrillStatusFile = options.rollbackDrillStatusFile
         ?? process.env['PFO_ROLLBACK_DRILL_STATUS_PATH'] ?? null;
     const monitoringThresholds = options.monitoringThresholds ?? {};
+    // Server-side Ollama proxy (ruling 6A): disabled unless the
+    // operator explicitly activates it in the server environment.
+    // Invalid configuration throws here, before listening.
+    const ollamaProxy = parseOllamaProxyConfig(options.ollamaProxy);
     // Immutable run history: stores completed runs (configuration,
     // result and dataset provenance) in the dedicated run catalog.
     // There is no delete, prune or expiry operation. When no run
@@ -577,6 +588,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                         readStatusFile(backupVerificationStatusFile)),
                     rollbackDrill: summarizeRollbackDrillStatus(
                         readStatusFile(rollbackDrillStatusFile)),
+                    capacity: typeof database?.getStatus === 'function' ? database.getStatus().capacity ?? null : null,
                     thresholds: monitoringThresholds,
                 }));
                 return;
@@ -790,6 +802,44 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 sendJson(response, 401, { error: 'Operator authentication is required for this local API.' });
                 return;
             }
+        }
+
+        // Server-side Ollama proxy (ruling 6A). The browser posts
+        // same-origin (CSP connect-src 'self' unchanged); this
+        // loopback server forwards only to its configured loopback
+        // Ollama endpoint, only when explicitly activated in the
+        // server environment and per request. The operator-auth
+        // gate above already applied. Prompt content is never
+        // logged; the audit line carries outcome only.
+        if (pathname === OLLAMA_PROXY_PATH) {
+            if (request.method !== 'POST') {
+                sendJson(response, 405, { error: 'Method not allowed.' });
+                return;
+            }
+            if (!isSafeLocalApiRequest(request)) {
+                sendJson(response, 403, { error: 'Ollama proxy accepts requests only from this local dashboard origin.' });
+                return;
+            }
+            if (!hasJsonContentType(request)) {
+                sendJson(response, 415, { error: 'Content-Type must be application/json.' });
+                return;
+            }
+            try {
+                const body = await readJsonRequest(request, OLLAMA_PROXY_BODY_LIMIT_BYTES);
+                const result = await runOllamaProxy(body, ollamaProxy);
+                audit.record(AUDIT_EVENTS.OLLAMA_PROXY, { outcome: 'completed', model: result.model }, requestId);
+                sendJson(response, 200, result);
+            } catch (error) {
+                const status = error instanceof OllamaProxyError
+                    ? error.statusCode
+                    : (Number.isInteger(error?.statusCode) ? error.statusCode : 400);
+                audit.record(AUDIT_EVENTS.OLLAMA_PROXY, { outcome: 'refused', status }, requestId,
+                    { coalesceKey: 'ollama-proxy-refused' });
+                sendJson(response, status, {
+                    error: error instanceof Error ? error.message : 'Ollama proxy request failed validation.',
+                });
+            }
+            return;
         }
 
         if (pathname.startsWith('/api/v1/backtesting/')) {
@@ -2044,8 +2094,9 @@ export async function startDashboardServer(options = {}) {
     // Fail-closed: throws before listening when the operator-token gate
     // is enabled without a usable token (see operator-auth.mjs).
     const operatorAuth = parseOperatorAuthConfig();
+    const ollamaProxy = parseOllamaProxyConfig();
     const logger = createServerLogger({ output });
-    const server = createDashboardServer(rootDirectory, { databasePath, backtestWorkspace, backtestBackupDirectory, createBacktestBackup, restoreBacktestBackup, runBacktest, runWorkspace, operatorAuth, logger });
+    const server = createDashboardServer(rootDirectory, { databasePath, backtestWorkspace, backtestBackupDirectory, createBacktestBackup, restoreBacktestBackup, runBacktest, runWorkspace, operatorAuth, ollamaProxy, logger });
 
     const missingRuntimeModules = findMissingRuntimeModules(rootDirectory);
     if (missingRuntimeModules.length > 0) {
@@ -2057,7 +2108,7 @@ export async function startDashboardServer(options = {}) {
         process.exitCode = 1;
     });
     server.listen(port, '127.0.0.1', () => {
-        output.write(`PFO dashboard: http://127.0.0.1:${port}/\nBacktesting dataset storage: ${backtestWorkspace ? 'enabled' : 'disabled'}\nOperator authentication: ${operatorAuth.enabled ? 'enabled (local API requires the operator token; browser sign-in available, sessions last 30 minutes)' : 'disabled (loopback-only, no login)'}\nPress Ctrl+C to stop.\n`);
+        output.write(`PFO dashboard: http://127.0.0.1:${port}/\nBacktesting dataset storage: ${backtestWorkspace ? 'enabled' : 'disabled'}\nOperator authentication: ${operatorAuth.enabled ? 'enabled (local API requires the operator token; browser sign-in available, sessions last 30 minutes)' : 'disabled (loopback-only, no login)'}\nOllama proxy: ${ollamaProxy.enabled ? `enabled (loopback ${ollamaProxy.endpoint}${ollamaProxy.model ? `, model ${ollamaProxy.model}` : ''})` : 'disabled (set PFO_OLLAMA_PROXY_ENABLED=true to enable local Ollama commentary)'}\nPress Ctrl+C to stop.\n`);
         logger.info('server.listening', { port, backtestingEnabled: Boolean(backtestWorkspace), operatorAuthEnabled: operatorAuth.enabled });
     });
 

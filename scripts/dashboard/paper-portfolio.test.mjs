@@ -187,7 +187,15 @@ describe('paper portfolio request boundary', () => {
                 paperAccountId: 'paper-1',
                 asOf: '2026-01-01T00:00:00.000Z',
                 cashMinorUnits: 1_000_000,
+                holdingsValueMinorUnits: 0,
                 portfolioValueMinorUnits: 1_000_000,
+                valuationBreakdown: expect.objectContaining({
+                    methodology:
+                        'hybrid-cash-plus-holdings-latest-visible-close-or-latest-fill-price',
+                    cashMinorUnits: 1_000_000,
+                    holdingsValueMinorUnits: 0,
+                    isVerifiedMarketPrice: false,
+                }),
                 positionCount: 0,
                 openOrderIds: [],
             },

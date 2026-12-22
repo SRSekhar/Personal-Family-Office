@@ -32,10 +32,16 @@ Every figure is traceable to a supplied record and a valuation timestamp.
   `packages/analytics/src/InvestmentLedgerAnalysis.ts` accepts an
   optional `corporateActions` list (`split` | `bonus`, ratio = new or
   bonus quantity per 1 held). A split scales open lots (quantity ×
-  ratio, unit cost ÷ ratio, cost basis preserved); a bonus adds a
-  zero-cost lot (owner-confirmed rule, ruling 2A, 2026-12-19: total
-  cost basis unchanged, average cost falls; a fractional
-  entitlement is refused, never rounded). Sub-paise amounts are
+  ratio, unit cost ÷ ratio, cost basis preserved); a bonus adds
+  zero-cost sub-lots split pro-rata across the lots open at the
+  action date (owner-confirmed zero-cost rule, ruling 2A,
+  2026-12-19: total cost basis unchanged, average cost falls; in tax
+  lots each sub-lot inherits its source lot's acquisition date under
+  ruling 3A, a labelled accounting assumption pending tax-rule
+  confirmation with ruling 4C deferred — see
+  `docs/mission10/bonus-lot-date-inheritance.md`; a fractional
+  entitlement or fractional per-lot pro-rata allocation is refused,
+  never rounded or reallocated). Sub-paise amounts are
   likewise refused, never rounded or absorbed (ruling 5B). Actions are merged into the event timeline by
   (date, recordedAt, transactions-before-actions, input order), skipped
   after the as-of date, and are no-ops on exited positions. Unknown

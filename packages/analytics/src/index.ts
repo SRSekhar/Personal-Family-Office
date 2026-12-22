@@ -9,7 +9,7 @@
  */
 
 export {};
-export { analyzeInvestmentLedger, BONUS_ZERO_COST_BASIS_DISCLOSURE, partitionStoredCorporateActionsForAnalysis, resolveTradeCorrections, storedCorporateActionToLedgerAction } from './InvestmentLedgerAnalysis.js';
+export { allocateBonusQuantityProRata, analyzeInvestmentLedger, BONUS_DATE_INHERITANCE_ASSUMPTION, BONUS_ZERO_COST_BASIS_DISCLOSURE, partitionStoredCorporateActionsForAnalysis, resolveTradeCorrections, storedCorporateActionToLedgerAction } from './InvestmentLedgerAnalysis.js';
 export type {
     CorporateActionDividendCredit,
     CorporateActionRightsEvent,

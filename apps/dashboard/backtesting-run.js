@@ -165,8 +165,24 @@ function renderRun(run) {
     const summaryItems = [
         ['Engine', run.engineVersion + ' · ' + run.executionTiming],
         ['Run ID', run.runId],
-        ['Final portfolio value', formatInr(metrics.finalPortfolioValueMinorUnits)],
-        ['Final cash', formatInr(metrics.finalCashMinorUnits)],
+        [
+            'Final portfolio value (hybrid cash-adjusted, not a verified market price)',
+            formatInr(metrics.finalPortfolioValueMinorUnits),
+        ],
+        ['Final cash (cash component)', formatInr(metrics.finalCashMinorUnits)],
+        [
+            'Final holdings value (holdings component)',
+            formatInr(
+                metrics.terminalValuation?.holdingsValueMinorUnits ??
+                    metrics.finalHoldingsValueMinorUnits ??
+                    metrics.finalPortfolioValueMinorUnits - metrics.finalCashMinorUnits,
+            ),
+        ],
+        [
+            'Terminal valuation methodology',
+            metrics.terminalValuation?.methodology ??
+                'hybrid-cash-plus-holdings-latest-visible-close-or-latest-fill-price',
+        ],
         ['Total return', formatMetric(metrics.totalReturn, metrics.totalReturnUnavailableReason)],
         [
             'Maximum drawdown',
@@ -350,7 +366,9 @@ runButton.addEventListener('click', async () => {
             'Run complete',
             'Engine ' +
                 body.run.engineVersion +
-                ' · final value ' +
+                ' · final hybrid cash-adjusted value (cash ' +
+                formatInr(body.run.metrics.finalCashMinorUnits) +
+                ' + holdings; not a verified market price) ' +
                 formatInr(body.run.metrics.finalPortfolioValueMinorUnits) +
                 (body.runStored
                     ? ' · stored in run history as ' + body.runId + '.'

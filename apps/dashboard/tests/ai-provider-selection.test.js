@@ -134,7 +134,7 @@ describe('AI provider switcher dashboard mirror', () => {
         }
     });
 
-    it('dashboard Ollama fetch refuses redirects', async () => {
+    it('dashboard Ollama proxy fetch is same-origin and refuses redirects', async () => {
         let seenInit;
         const text = await ollamaCommentary({
             endpoint: 'http://127.0.0.1:11434',

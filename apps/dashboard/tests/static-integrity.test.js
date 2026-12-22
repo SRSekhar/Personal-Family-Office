@@ -1112,7 +1112,10 @@ describe('financial intelligence shell contract (Mission 10, J)', () => {
         expect(risk).toContain("window.addEventListener('pfo:workspace-updated', render)");
         expect(risk).not.toContain("document.addEventListener('pfo:workspace-updated'");
         const performance = await readDashboardFile('consolidated-performance.js');
-        expect(performance).toContain("window.addEventListener('pfo:workspace-updated', render)");
+        // Ruling 4A: targeted invalidation — refresh only when a
+        // ledger dependency changed; unknown scope refreshes all.
+        expect(performance).toContain("window.addEventListener('pfo:workspace-updated', (event) => {");
+        expect(performance).toContain('shouldRefreshForEvent(event,');
     });
 
     it('loads consolidated performance dynamically so a missing runtime module cannot kill app.js', async () => {

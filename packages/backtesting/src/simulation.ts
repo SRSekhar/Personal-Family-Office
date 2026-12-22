@@ -38,6 +38,14 @@ import {
     roundToNearestTick,
     toScaledQuantity
 } from './quantity-policies.js';
+import type { TerminalValuationBreakdown } from './terminal-valuation.js';
+import {
+    buildCashAdjustedValuationBreakdown,
+    TERMINAL_VALUATION_DISCLOSURE,
+    TERMINAL_VALUATION_METHODOLOGY
+} from './terminal-valuation.js';
+
+export * from './terminal-valuation.js';
 
 /**
  * Deterministic historical backtesting simulator — TIME-005 / TIME-006.
@@ -122,6 +130,20 @@ import {
  *   unusable, ambiguous or outside the run knowledge state, the order
  *   is recorded as rejected/unfilled with an explicit reason and the
  *   remainder expires; it is never carried to a later decision.
+ * - Optional fill-completion embargo (`fillCompletionEmbargoEndAt`,
+ *   ruling 2A / DEC-0020): when the caller supplies an embargo end, an
+ *   order whose resolved fill session would not complete within it —
+ *   the fill bar's `endAt` is after the embargo end — is refused at
+ *   fill scheduling and recorded as rejected with an explicit embargo
+ *   reason; it is never executed and never merely disclosed. A fill
+ *   session ending exactly at the embargo end completes within it and
+ *   is allowed. Completion is judged by the session end, not the open,
+ *   because the volume-participation cap consumes the fill session's
+ *   realised volume, which is knowable only at that session's close:
+ *   a session spilling past the embargo end would leak beyond-embargo
+ *   information into the fill. When no embargo is supplied, fills are
+ *   scheduled exactly as before. Walk-forward evaluation supplies the
+ *   embargo for out-of-sample windows only (see `./walk-forward.ts`).
  * - Every execution record retains the signal time (`signalAt`), the
  *   execution time (`executionAt`, the fill session open), the reference
  *   (fill) bar, the fill price and rejection reasons.
@@ -262,6 +284,15 @@ import {
 export const SIMULATION_ENGINE_VERSION = 'simulation-v2-next-bar-open';
 export const SIMULATION_EXECUTION_TIMING = 'next-bar-open' as const;
 
+/**
+ * Prefix of the rejection reason recorded when the fill-completion
+ * embargo (ruling 2A / DEC-0020) refuses an order at fill scheduling.
+ * Exported so callers that impose the embargo (walk-forward
+ * out-of-sample windows) can identify embargo refusals in the order
+ * audit trail without matching on free text.
+ */
+export const FILL_EMBARGO_REJECTION_PREFIX = 'Fill-completion embargo:' as const;
+
 /** A strategy's order intent at one decision time. Quantities are whole shares unless the run opts in to fractional shares (see `SimulationQuantityPolicies`). */
 export interface SimulationOrderIntent {
     readonly instrumentId: string;
@@ -357,6 +388,19 @@ export interface SimulationRunInput {
      * recorded per application in the run result.
      */
     readonly corporateActionAdjustments?: CorporateActionAdjustmentPolicies;
+    /**
+     * Optional fill-completion embargo end (ruling 2A / DEC-0020).
+     * When supplied, an order whose resolved fill session would end
+     * after this time is refused at fill scheduling and recorded as
+     * rejected (reason prefixed with `FILL_EMBARGO_REJECTION_PREFIX`);
+     * it is never executed. A fill session ending exactly at this
+     * time completes within the embargo and is allowed. When absent —
+     * the default — no embargo applies and fills are scheduled
+     * exactly as before. Walk-forward evaluation supplies the window
+     * end for out-of-sample windows only; in-sample windows and
+     * standalone runs are unaffected unless the caller opts in here.
+     */
+    readonly fillCompletionEmbargoEndAt?: IsoTimestamp;
 }
 
 export type SimulationOrderStatus = 'filled' | 'partially-filled' | 'rejected';
@@ -414,8 +458,20 @@ export interface SimulationDecisionResult {
 
 export interface SimulationMetrics {
     readonly initialCapitalMinorUnits: number;
+    /**
+     * Terminal (final) portfolio value: a hybrid cash-adjusted total
+     * (settled cash plus holdings at the latest visible close, or the
+     * latest fill price where no bar is visible). It is NOT a verified
+     * market price — see `terminalValuation` for the methodology label
+     * and the cash vs holdings breakdown (ruling 1A).
+     */
     readonly finalPortfolioValueMinorUnits: number;
+    /** Settled cash component of the terminal value, disclosed separately. */
     readonly finalCashMinorUnits: number;
+    /** Holdings component of the terminal value (final value minus final cash). */
+    readonly finalHoldingsValueMinorUnits: number;
+    /** Methodology label + cash/holdings breakdown of the terminal value. */
+    readonly terminalValuation: TerminalValuationBreakdown;
     readonly totalReturn: number | null;
     readonly totalReturnUnavailableReason: string | null;
     readonly totalCostsMinorUnits: number;
@@ -738,6 +794,7 @@ function computeMetrics(
     initialCapitalMinorUnits: number,
     finalPortfolioValueMinorUnits: number,
     finalCashMinorUnits: number,
+    terminalValuation: TerminalValuationBreakdown,
     totalCostsMinorUnits: number,
     totalSlippageMinorUnits: number,
     corporateActionAdjustmentsApplied: readonly CorporateActionAdjustmentRecord[] = []
@@ -830,6 +887,8 @@ function computeMetrics(
         initialCapitalMinorUnits,
         finalPortfolioValueMinorUnits,
         finalCashMinorUnits,
+        finalHoldingsValueMinorUnits: terminalValuation.holdingsValueMinorUnits,
+        terminalValuation,
         totalReturn,
         totalReturnUnavailableReason,
         totalCostsMinorUnits,
@@ -1021,7 +1080,8 @@ interface PendingFill {
  * no next session, no/missing/
  * ambiguous fill bar, missing volume, insufficient cash or holdings,
  * non-member or corporate-action-excluded at fill time, off-lot quantity,
- * off-tick fill price, no paise-representable fill quantity) are recorded as rejected/partially-filled in
+ * off-tick fill price, no paise-representable fill quantity, or a fill
+ * session spilling past a supplied fill-completion embargo end) are recorded as rejected/partially-filled in
  * the audit trail and do not fail the run. Enabling a corporate-action
  * adjustment under `reject-any-action`, a malformed adjustment policy,
  * a split restatement that is not representable at the configured
@@ -1043,6 +1103,9 @@ export function runSimulation(input: SimulationRunInput): SimulationRunResult {
             throw new RangeError('Decision times must be strictly increasing.');
         }
         previousDecisionTime = time;
+    }
+    if (input.fillCompletionEmbargoEndAt !== undefined) {
+        requireTimestamp(input.fillCompletionEmbargoEndAt, 'Fill-completion embargo end');
     }
     validateStrategy(strategy, configuration);
     const assumptions = validateExecutionAssumptions(input.executionAssumptions, configuration);
@@ -1171,9 +1234,15 @@ export function runSimulation(input: SimulationRunInput): SimulationRunResult {
     const valueHoldings = (
         view: DecisionTimeView,
         holdingEntries: ReadonlyArray<readonly [string, number]>
-    ): { readonly valueMinorUnits: number; readonly costBasisInstrumentIds: readonly string[] } => {
-        let value = cashMinorUnits;
-        const costBasis: string[] = [];
+    ): {
+        readonly valueMinorUnits: number;
+        readonly holdingsValueMinorUnits: number;
+        readonly visibleCloseInstrumentIds: readonly string[];
+        readonly fillPriceInstrumentIds: readonly string[];
+    } => {
+        let holdingsValue = 0;
+        const visibleClose: string[] = [];
+        const fillPrice: string[] = [];
         for (const [instrumentId, quantityScaled] of holdingEntries) {
             const bar = latestVisibleBar(view, instrumentId);
             const priceMinorUnits = bar !== undefined
@@ -1192,11 +1261,18 @@ export function runSimulation(input: SimulationRunInput): SimulationRunResult {
                 );
             }
             if (bar === undefined) {
-                costBasis.push(instrumentId);
+                fillPrice.push(instrumentId);
+            } else {
+                visibleClose.push(instrumentId);
             }
-            value += valueScaled / quantityScale;
+            holdingsValue += valueScaled / quantityScale;
         }
-        return { valueMinorUnits: value, costBasisInstrumentIds: costBasis };
+        return {
+            valueMinorUnits: cashMinorUnits + holdingsValue,
+            holdingsValueMinorUnits: holdingsValue,
+            visibleCloseInstrumentIds: visibleClose,
+            fillPriceInstrumentIds: fillPrice
+        };
     };
 
     const sortedHoldings = (): readonly SimulationHolding[] => [...holdings.entries()]
@@ -1765,6 +1841,24 @@ export function runSimulation(input: SimulationRunInput): SimulationRunResult {
                 orderSlots[intentIndex] = placementRejectedOrder(intent, requestedQuantityScaled, [resolved.rejectionReason]);
                 continue;
             }
+            // Fill-completion embargo (ruling 2A / DEC-0020): when the
+            // caller supplied an embargo end, a fill session that would
+            // not complete within it (fill bar endAt after the embargo
+            // end) is refused here, at fill scheduling — the order is
+            // recorded rejected and never becomes a pending fill, so
+            // no beyond-embargo price or realised volume can enter the
+            // run. A session ending exactly at the embargo end
+            // completes within it and proceeds.
+            if (input.fillCompletionEmbargoEndAt !== undefined
+                && resolved.bar.endAt > input.fillCompletionEmbargoEndAt) {
+                orderSlots[intentIndex] = placementRejectedOrder(intent, requestedQuantityScaled, [
+                    `${FILL_EMBARGO_REJECTION_PREFIX} order for instrument ${intent.instrumentId} decided at ${view.decisionAt} `
+                    + `would fill in the session [${resolved.bar.startAt}, ${resolved.bar.endAt}], which does not complete within `
+                    + `the embargo end ${input.fillCompletionEmbargoEndAt}; fill spillover beyond the embargo end is refused, `
+                    + 'not executed.'
+                ]);
+                continue;
+            }
             // The order is pending until its fill session opens. Its slot
             // is completed by settleFill() at settlement time.
             orderSlots[intentIndex] = null;
@@ -1788,9 +1882,9 @@ export function runSimulation(input: SimulationRunInput): SimulationRunResult {
         const holdingEntries: ReadonlyArray<readonly [string, number]> = [...holdings.entries()]
             .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
         const valuation = valueHoldings(view, holdingEntries);
-        if (valuation.costBasisInstrumentIds.length > 0) {
+        if (valuation.fillPriceInstrumentIds.length > 0) {
             decisionDisclosures.push(
-                `Holding(s) in ${valuation.costBasisInstrumentIds.join(', ')} valued at latest fill price at ${view.decisionAt}: no visible bar; no stale or later price was substituted.`
+                `Holding(s) in ${valuation.fillPriceInstrumentIds.join(', ')} valued at latest fill price at ${view.decisionAt}: no visible bar; no stale or later price was substituted.`
             );
         }
         if (cashMinorUnits < 0) {
@@ -1825,25 +1919,48 @@ export function runSimulation(input: SimulationRunInput): SimulationRunResult {
         }
     }
 
-    // Final valuation after all fills have settled: cash plus holdings
-    // at the last visible close in the final decision view (or, with
-    // disclosure, at the latest fill price when no bar is visible).
+    // Final (terminal) valuation after all fills have settled: a hybrid
+    // cash-adjusted total — settled cash plus holdings at the last
+    // visible close in the final decision view (or, with disclosure, at
+    // the latest fill price when no bar is visible). Ruling 1A: the
+    // result labels this methodology, discloses the cash component
+    // separately from holdings, and never presents the cash-adjusted
+    // total as a verified market price.
     const lastView = views[views.length - 1];
     let finalPortfolioValueMinorUnits: number;
     const finalCashMinorUnits = cashMinorUnits;
+    let terminalValuation: TerminalValuationBreakdown;
     if (lastView === undefined) {
         finalPortfolioValueMinorUnits = initialCapitalMinorUnits;
+        terminalValuation = buildCashAdjustedValuationBreakdown({
+            totalValueMinorUnits: finalPortfolioValueMinorUnits,
+            cashMinorUnits: finalCashMinorUnits,
+            holdingsValueMinorUnits: finalPortfolioValueMinorUnits - finalCashMinorUnits
+        });
     } else {
         const finalHoldingEntries: ReadonlyArray<readonly [string, number]> = [...holdings.entries()]
             .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
         const finalValuation = valueHoldings(lastView, finalHoldingEntries);
         finalPortfolioValueMinorUnits = finalValuation.valueMinorUnits;
-        if (finalValuation.costBasisInstrumentIds.length > 0) {
+        terminalValuation = buildCashAdjustedValuationBreakdown({
+            totalValueMinorUnits: finalPortfolioValueMinorUnits,
+            cashMinorUnits: finalCashMinorUnits,
+            holdingsValueMinorUnits: finalValuation.holdingsValueMinorUnits,
+            holdingsValuedAtLatestVisibleCloseInstrumentIds: finalValuation.visibleCloseInstrumentIds,
+            holdingsValuedAtLatestFillPriceInstrumentIds: finalValuation.fillPriceInstrumentIds
+        });
+        if (finalValuation.fillPriceInstrumentIds.length > 0) {
             allDisclosures.push(
-                `Final holding(s) in ${finalValuation.costBasisInstrumentIds.join(', ')} valued at latest fill price: no visible bar in the final decision view; no stale or later price was substituted.`
+                `Final holding(s) in ${finalValuation.fillPriceInstrumentIds.join(', ')} valued at latest fill price: no visible bar in the final decision view; no stale or later price was substituted.`
             );
         }
     }
+    allDisclosures.push(
+        `Terminal valuation methodology '${TERMINAL_VALUATION_METHODOLOGY}': final portfolio value `
+        + `${String(terminalValuation.totalValueMinorUnits)} paise comprises cash `
+        + `${String(terminalValuation.cashMinorUnits)} paise plus holdings `
+        + `${String(terminalValuation.holdingsValueMinorUnits)} paise. ${TERMINAL_VALUATION_DISCLOSURE}`
+    );
     if (finalCashMinorUnits < 0) {
         throw new RangeError('Simulated cash became negative after final settlement; accounting failed closed.');
     }
@@ -1888,7 +2005,7 @@ export function runSimulation(input: SimulationRunInput): SimulationRunResult {
     // the cash accounting.
     const baseMetrics = computeMetrics(
         configuration, input.decisionTimes, decisions,
-        initialCapitalMinorUnits, finalPortfolioValueMinorUnits, finalCashMinorUnits,
+        initialCapitalMinorUnits, finalPortfolioValueMinorUnits, finalCashMinorUnits, terminalValuation,
         totalCostsMinorUnits, totalSlippageMinorUnits,
         corporateActionAdjustmentsApplied
     );
@@ -1926,6 +2043,9 @@ export function runSimulation(input: SimulationRunInput): SimulationRunResult {
         corporateActionLimitation,
         corporateActionAdjustmentLimitation,
         quantityPolicyLimitation,
+        `Terminal valuation methodology '${TERMINAL_VALUATION_METHODOLOGY}': ${TERMINAL_VALUATION_DISCLOSURE} `
+        + 'Total return, XIRR and CAGR are computed from this hybrid cash-adjusted terminal value, '
+        + 'so they inherit its methodology and are not returns on a verified market price.',
         'Scope is NSE daily (1d) OHLCV only: no BSE, no intraday, no broker, no live trading, no household-ledger mutation, no fabricated prices and no look-ahead beyond the projection.',
         'Costs are limited to the explicitly configured fixed fee and proportional commission; no tax, stamp duty, STT, GST, exchange charge or broker schedule is modelled unless the caller encodes it in those two fields, and the result does not claim otherwise.',
         input.metricsConfiguration === undefined

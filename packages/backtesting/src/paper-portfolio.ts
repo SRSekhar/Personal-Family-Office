@@ -30,6 +30,8 @@ import {
     SIMULATION_ENGINE_VERSION,
     SIMULATION_EXECUTION_TIMING,
 } from './simulation.js';
+import type { CashAdjustedValuationBreakdown } from './terminal-valuation.js';
+import { buildCashAdjustedValuationBreakdown } from './terminal-valuation.js';
 import { validateBacktestRunConfiguration } from './validation.js';
 
 /**
@@ -157,6 +159,11 @@ import { validateBacktestRunConfiguration } from './validation.js';
  * TIME-007 projection at the report time (`settledThrough`); a holding
  * with no visible bar is valued at its latest fill price and flagged
  * `valuedAtFillPrice`. A stale or later price is never substituted.
+ * The portfolio value is therefore a hybrid cash-adjusted total
+ * (ruling 1A): cash plus holdings under that methodology, labelled
+ * `hybrid-cash-plus-holdings-latest-visible-close-or-latest-fill-price`
+ * in `valuationBreakdown` with the cash component disclosed
+ * separately. It is not a verified market price.
  * Drawdown reuses `analyzeInvestmentDrawdownMath` over the
  * tax-adjusted per-decision paper valuation path.
  *
@@ -201,7 +208,7 @@ const PAPER_PORTFOLIO_LIMITATIONS: readonly string[] = [
     'Execution is delegated entirely to runSimulation() (engine simulation-v2-next-bar-open) over the TIME-007/UNI-007 decision-time projection: fills execute at the open of the next eligible trading session after the decision time, per the configured calendar. No same-bar execution, no limit/stop orders, no order-book depth, price impact or queue priority.',
     'Transaction tax is the explicitly configured per-fill basis-points charge on filled gross value only (buy and sell rates configured separately, explicit zero allowed). No capital-gains tax, stamp duty, STT schedule, GST, exchange charge or broker schedule is modelled: no Indian tax rate is hardcoded or assumed, and a caller that needs a different tax must encode it in these two rates. Realised P&L is reported gross of fees and taxes; fees and taxes are reported separately.',
     'Whole shares only: fractional shares are rejected at account creation, so every quantity, FIFO cost and P&L figure is integer-exact in paise. Lot and tick rules apply only where the caller configures them per instrument; no NSE lot size or tick size is hardcoded or assumed. Short positions are rejected, always: a sell fills only settled holdings.',
-    'Valuation uses the latest visible close in the decision-time projection at the report time, or the latest fill price when no bar is visible (flagged valuedAtFillPrice). A stale or later price is never substituted. Drawdown is computed over the tax-adjusted per-decision paper valuation path with analyzeInvestmentDrawdownMath; it is unavailable with a reason when fewer than two valuations exist or a valuation is non-positive.',
+    'Valuation methodology \'hybrid-cash-plus-holdings-latest-visible-close-or-latest-fill-price\' (ruling 1A): portfolio value is virtual cash plus holdings valued at the latest visible close in the decision-time projection at the report time, or the latest fill price when no bar is visible (flagged valuedAtFillPrice). The cash component is disclosed separately from holdings in valuationBreakdown. This cash-adjusted total is not a verified market price and must not be presented as one. A stale or later price is never substituted. Drawdown is computed over the tax-adjusted per-decision paper valuation path with analyzeInvestmentDrawdownMath; it is unavailable with a reason when fewer than two valuations exist or a valuation is non-positive.',
     'Cash movements are recorded in an explicit ledger (initial capital, one signed movement per applied fill, one per dividend credit) that sums exactly to virtual cash with a running balance after every movement; paper cash is cross-checked against the simulator per-decision cash (minus cumulative transaction tax) at every replayed decision and a mismatch fails the advance closed. There is no deposit or withdrawal API: virtual capital is fixed at creation, because a cash flow the simulator never saw would silently break fill affordability.',
     'Income is dividend income only, under the explicit CORP-008 dividend-cash-credit opt-in forwarded to the simulator replay. A dividend credits cash by holdings x the evidenced dividend per share at the first decision where the event is visible; the paper layer records the simulator amount as a structured income event, a dividend-credited history event and a cash movement, and never recomputes it. A dividend visible while no shares are held credits zero and is named in the limitations, never reported as income. Interest income is always zero: no interest-bearing cash balance is modelled and no rate is evidenced or assumed. Yields are cumulative over the paper window (income divided by initial capital, current portfolio value, or per-instrument current cost basis) and are never annualised.',
     'Split restatement (CORP-007) is not represented in paper holdings: the paper layer keeps FIFO lots from fills only, so a split that would restate a non-zero holding fails the advance closed instead of reporting wrong positions. A split applied while nothing is held is a no-op.',
@@ -442,9 +449,19 @@ export interface PaperPortfolioSnapshot {
     readonly currency: Currency;
     readonly asOf: IsoTimestamp;
     readonly initialCapitalMinorUnits: number;
+    /** Virtual cash component of the portfolio value, disclosed separately (ruling 1A). */
     readonly cashMinorUnits: number;
     readonly positions: readonly PaperPosition[];
+    /** Holdings component of the portfolio value (portfolio value minus cash). */
+    readonly holdingsValueMinorUnits: number;
+    /**
+     * Hybrid cash-adjusted portfolio value (cash plus holdings at the
+     * latest visible close, or latest fill price where no bar is
+     * visible). Not a verified market price — see `valuationBreakdown`.
+     */
     readonly portfolioValueMinorUnits: number;
+    /** Methodology label + cash/holdings breakdown of the portfolio value. */
+    readonly valuationBreakdown: CashAdjustedValuationBreakdown;
     readonly openOrderIds: readonly string[];
 }
 
@@ -2041,14 +2058,31 @@ export class PaperPortfolio {
     }
 
     public getSnapshot(): PaperPortfolioSnapshot {
+        const positions = this.derived.positions.map((position) => ({ ...position }));
+        const holdingsValueMinorUnits = positions.reduce(
+            (sum, position) => sum + position.valueMinorUnits,
+            0,
+        );
         return {
             paperAccountId: this.paperAccountId,
             currency: Currency.INR,
             asOf: this.settledThrough,
             initialCapitalMinorUnits: this.initialCapitalMinorUnits,
             cashMinorUnits: this.derived.cashMinorUnits,
-            positions: this.derived.positions.map((position) => ({ ...position })),
+            positions,
+            holdingsValueMinorUnits,
             portfolioValueMinorUnits: this.derived.portfolioValueMinorUnits,
+            valuationBreakdown: buildCashAdjustedValuationBreakdown({
+                totalValueMinorUnits: this.derived.portfolioValueMinorUnits,
+                cashMinorUnits: this.derived.cashMinorUnits,
+                holdingsValueMinorUnits,
+                holdingsValuedAtLatestVisibleCloseInstrumentIds: positions
+                    .filter((position) => !position.valuedAtFillPrice)
+                    .map((position) => position.instrumentId),
+                holdingsValuedAtLatestFillPriceInstrumentIds: positions
+                    .filter((position) => position.valuedAtFillPrice)
+                    .map((position) => position.instrumentId),
+            }),
             openOrderIds: this.orders
                 .filter((order) => order.status === 'open')
                 .map((order) => order.id),

@@ -90,8 +90,11 @@ describe('AI explanation producer (wave U)', () => {
     it('ollama loopback commentary citing facts persists', async () => {
         const storage = memoryStorage();
         const fetchImpl = async (url, init) => {
-            expect(url).toBe('http://127.0.0.1:11434/api/generate');
-            expect(JSON.parse(init.body).model).toBe('llama3.1');
+            expect(url).toBe('/api/v1/ai/ollama/generate');
+            const sent = JSON.parse(init.body);
+            expect(sent.model).toBe('llama3.1');
+            expect(sent.endpoint).toBe('http://127.0.0.1:11434');
+            expect(sent.ownerApprovedActivation).toBe(true);
             return {
                 ok: true,
                 json: async () => ({

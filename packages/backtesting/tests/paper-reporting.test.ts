@@ -565,15 +565,18 @@ describe('paper report exports (IPM-08.6)', () => {
         expect(csv).toContain('"No open positions"');
         expect(csv).toContain('"No orders"');
         expect(csv).toContain('"No fills"');
-        expect(csv).toContain('"Virtual cash",1000000,"paise"');
+        expect(csv).toContain('"Virtual cash (cash component)",1000000,"paise"');
     });
 
     it('(8) CSV carries exact paise rows for a buy-fill report with CRLF endings', () => {
         const csv = renderPaperReportCsv(buyFillReport());
         expect(csv).toContain('Paper portfolio report (private');
         expect(csv).toContain('All money values are integer paise (INR)');
-        expect(csv).toContain('"Virtual cash",900000,"paise"');
-        expect(csv).toContain('"Portfolio value",1010000,"paise"');
+        expect(csv).toContain('"Virtual cash (cash component)",900000,"paise"');
+        expect(csv).toContain('"Holdings value (holdings component)",110000,"paise"');
+        expect(csv).toContain(
+            '"Portfolio value (hybrid cash-adjusted, not a verified market price)",1010000,"paise"',
+        );
         expect(csv).toContain('"Total return",0.01,"decimal fraction"');
         expect(csv).toContain('"Unrealised P&L",10000,"paise"');
         expect(csv).toContain('"instrument-1",10,100000,11000,"no",110000,10000');
@@ -595,6 +598,7 @@ describe('paper report exports (IPM-08.6)', () => {
         const hostile = "=CMD('x')";
         report.limitations.push('=2+2');
         must(report.positions[0], 'first position').instrumentId = hostile;
+        report.valuationBreakdown.holdingsValuedAtLatestVisibleCloseInstrumentIds = [hostile];
         for (const order of report.orders) {
             order.instrumentId = hostile;
         }
@@ -817,5 +821,51 @@ describe('paper report exports (IPM-08.6)', () => {
         expect((): void => {
             validatePaperPortfolioReport(withoutReason);
         }).toThrow(/no unavailable reason/i);
+    });
+    it('(17) ruling 1A: hybrid valuation labelled, cash disclosed, never a verified price', () => {
+        const report = buyFillReport();
+        // Cash 900000 + holdings 10 x 11000 = 110000 -> total 1010000.
+        expect(report.holdingsValueMinorUnits).toBe(110_000);
+        expect(report.valuationBreakdown.methodology).toBe(
+            'hybrid-cash-plus-holdings-latest-visible-close-or-latest-fill-price',
+        );
+        expect(report.valuationBreakdown.cashMinorUnits).toBe(900_000);
+        expect(report.valuationBreakdown.holdingsValueMinorUnits).toBe(110_000);
+        expect(report.valuationBreakdown.totalValueMinorUnits).toBe(1_010_000);
+        expect(report.valuationBreakdown.isVerifiedMarketPrice).toBe(false);
+        expect(report.valuationBreakdown.holdingsValuedAtLatestVisibleCloseInstrumentIds).toEqual([
+            'instrument-1',
+        ]);
+        const html = renderPaperReportHtml(report);
+        expect(html).toContain('hybrid cash-adjusted, not a verified market price');
+        expect(html).toContain(
+            'hybrid-cash-plus-holdings-latest-visible-close-or-latest-fill-price',
+        );
+        expect(html).toMatch(/not a verified market price/i);
+        const csv = renderPaperReportCsv(report);
+        expect(csv).toContain('"Valuation methodology"');
+        expect(csv).toContain('"Is verified market price","no"');
+        // A breakdown claiming a verified market price is rejected.
+        const tampered = cloneReport(report);
+        (tampered.valuationBreakdown as { isVerifiedMarketPrice: boolean }).isVerifiedMarketPrice =
+            true;
+        expect((): void => {
+            validatePaperPortfolioReport(tampered);
+        }).toThrow(/not a verified market price/i);
+        const relabelled = cloneReport(report);
+        (relabelled.valuationBreakdown as { methodology: string }).methodology =
+            'verified-market-price';
+        expect((): void => {
+            validatePaperPortfolioReport(relabelled);
+        }).toThrow(/must not be relabelled/i);
+        // Legacy report without the breakdown still renders labelled,
+        // with cash/holdings derived from its own figures.
+        const legacy = cloneReport(report) as unknown as Record<string, unknown>;
+        delete legacy['valuationBreakdown'];
+        delete legacy['holdingsValueMinorUnits'];
+        const legacyHtml = renderPaperReportHtml(legacy as never);
+        expect(legacyHtml).toContain('hybrid cash-adjusted, not a verified market price');
+        expect(legacyHtml).toContain('INR 9,000.00');
+        expect(legacyHtml).toContain('INR 1,100.00');
     });
 });

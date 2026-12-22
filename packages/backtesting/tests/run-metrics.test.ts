@@ -616,6 +616,17 @@ describe('run metrics: full run (EXEC-001 fixture)', () => {
             result.metrics.tradeStatistics.totalRealizedMinorUnits,
         );
         expect(recomputed.averageExposure).toBeCloseTo(result.metrics.averageExposure ?? 0, 10);
+        // Ruling 1A: terminal valuation label + cash/holdings carried through.
+        expect(recomputed.terminalValuation).toEqual(result.metrics.terminalValuation);
+        expect(recomputed.terminalValuation.methodology).toBe(
+            'hybrid-cash-plus-holdings-latest-visible-close-or-latest-fill-price',
+        );
+        expect(recomputed.terminalValuation.isVerifiedMarketPrice).toBe(false);
+        expect(recomputed.finalCashMinorUnits).toBe(result.metrics.finalCashMinorUnits);
+        expect(recomputed.finalHoldingsValueMinorUnits)
+            .toBe(result.metrics.finalHoldingsValueMinorUnits);
+        expect(recomputed.finalCashMinorUnits + recomputed.finalHoldingsValueMinorUnits)
+            .toBe(result.metrics.finalPortfolioValueMinorUnits);
     });
 });
 

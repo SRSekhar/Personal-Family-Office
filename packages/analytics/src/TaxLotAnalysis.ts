@@ -2,7 +2,9 @@ import type { Currency, InvestmentTransaction } from '@pfo/models';
 import { InvestmentTransactionType } from '@pfo/models';
 
 import {
+    allocateBonusQuantityProRata,
     assertNoInterveningQuantityAction,
+    BONUS_DATE_INHERITANCE_ASSUMPTION,
     BONUS_ZERO_COST_BASIS_DISCLOSURE,
     resolveTradeCorrections,
     validateAndResolveCorporateActions,
@@ -26,8 +28,12 @@ import type {
  * unit price, sales consume oldest-first, transfers relocate lots
  * oldest-first at existing unit costs booking no gain, splits scale
  * quantity and unit cost preserving basis, bonuses add zero-cost
- * lots, dividends are income. A consistency test pins realised
- * gain and open cost basis to the canonical engine so the two
+ * sub-lots split pro-rata across the lots open at the action date
+ * (each inheriting its source lot's acquisition date under the
+ * shipped default; ruling 3A, labelled assumption pending tax-rule
+ * confirmation under deferred ruling 4C), dividends are income.
+ * A consistency test pins realised gain and open cost basis to
+ * the canonical engine so the two
  * cannot drift silently; this module adds lot identity, holding
  * periods, short/long-term classification and audit history, which
  * the position projection does not carry.
@@ -80,10 +86,18 @@ export interface TaxRuleSet {
     readonly status: 'assumption-requires-owner-confirmation' | 'owner-confirmed';
     readonly holdingPeriods: readonly TaxHoldingPeriodRule[];
     /**
-     * Acquisition date assigned to bonus shares: the bonus action
-     * date, or the acquisition date of the lots that earned them.
-     * Jurisdictions differ; this is rule data, labelled as an
-     * assumption in every report.
+     * Acquisition date assigned to bonus shares. `original-lot-date`
+     * (ruling 3A, the shipped default): the bonus quantity is split
+     * pro-rata across the lots open at the action date and each
+     * bonus sub-lot inherits its source lot's acquisition date, so
+     * holding periods run from the inherited date; a fractional
+     * per-lot allocation is ambiguous and fails closed.
+     * `action-date`: one zero-cost lot dated the bonus action date.
+     * Jurisdictions differ; this is rule data, and the inheritance
+     * treatment is labelled an accounting assumption pending
+     * tax-rule confirmation (ruling 4C deferred) in every report
+     * that applies it. The zero cost itself is owner-confirmed
+     * (ruling 2A) under either setting.
      */
     readonly bonusAcquisitionDate: 'action-date' | 'original-lot-date';
     /**
@@ -105,7 +119,9 @@ export interface TaxRuleSet {
  */
 export const ASSUMPTION_DEFAULT_TAX_RULE_SET: TaxRuleSet = {
     id: 'assumption-default',
-    version: '1',
+    // v2: bonus acquisition date defaults to pro-rata original-lot
+    // inheritance (ruling 3A) instead of the action date.
+    version: '2',
     jurisdiction: 'unspecified',
     label: 'Assumption defaults — NOT confirmed tax law',
     status: 'assumption-requires-owner-confirmation',
@@ -114,7 +130,7 @@ export const ASSUMPTION_DEFAULT_TAX_RULE_SET: TaxRuleSet = {
         { assetClass: 'MutualFund', longTermAfterDays: 365 },
         { assetClass: '*', longTermAfterDays: 730 },
     ],
-    bonusAcquisitionDate: 'action-date',
+    bonusAcquisitionDate: 'original-lot-date',
     transferTreatment: 'preserve-lot-identity',
 };
 
@@ -185,11 +201,16 @@ export interface TaxLot {
     /** Stored evidence id for bonus/rights lots; null for purchases. */
     readonly evidenceId: string | null;
     /**
-     * For a lot split off by a partial transfer: the source lot,
-     * whose history in this report carries the acquisition and any
-     * corporate-action adjustments. This lot's own history then
-     * reconciles (quantity deltas sum to remainingQuantity) instead
-     * of replaying the parent's full-quantity events.
+     * Source lot this lot was derived from, when any: for a lot
+     * split off by a partial transfer, the lot whose history in
+     * this report carries the acquisition and any corporate-action
+     * adjustments (this lot's own history then reconciles —
+     * quantity deltas sum to remainingQuantity — instead of
+     * replaying the parent's full-quantity events); for a bonus
+     * sub-lot under pro-rata date inheritance (ruling 3A), the open
+     * lot whose quantity earned this sub-lot and whose acquisition
+     * date it inherits. Null for purchases, rights lots and
+     * action-date bonus lots.
      */
     readonly parentLotId: string | null;
     readonly originalQuantity: number;
@@ -408,6 +429,14 @@ function validateRuleSet(rules: TaxRuleSet): void {
     if (!rules.id.trim() || !rules.version.trim() || !rules.jurisdiction.trim()) {
         throw new RangeError('Tax rule set requires id, version and jurisdiction.');
     }
+    // Untrusted (JS/dashboard) rule sets: an unknown bonus-date rule
+    // must fail closed, never fall through to a default treatment.
+    const bonusAcquisitionDate: string = rules.bonusAcquisitionDate;
+    if (bonusAcquisitionDate !== 'action-date' && bonusAcquisitionDate !== 'original-lot-date') {
+        throw new RangeError(
+            `Tax rule set bonusAcquisitionDate must be 'action-date' or 'original-lot-date'; got "${bonusAcquisitionDate}".`,
+        );
+    }
     const fallbacks = rules.holdingPeriods.filter((rule) => rule.assetClass === '*');
     if (fallbacks.length !== 1) {
         throw new RangeError('Tax rule set requires exactly one fallback ("*") holding-period rule.');
@@ -523,6 +552,10 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
         dividendIncomeByCurrency.set(currency, (dividendIncomeByCurrency.get(currency) ?? 0) + paise);
     };
     let lotSequence = 0;
+    // Set when a bonus is applied under pro-rata date inheritance,
+    // so the report warnings label the assumption (ruling 4C
+    // deferred) exactly when it affected the figures.
+    let bonusDateInheritanceApplied = false;
 
     const positionState = (accountId: string, instrumentId: string): PositionState => {
         const key = JSON.stringify([accountId, instrumentId]);
@@ -753,7 +786,9 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                         });
                     }
                 } else {
-                    // Bonus: zero-cost lot per account position. The
+                    // Bonus: zero-cost sub-lots per account position
+                    // (ruling 2A zero cost; ruling 3A pro-rata date
+                    // inheritance under the shipped default). The
                     // upfront kind check already refused unknown kinds;
                     // re-check widened to string so an untrusted caller
                     // can never reach the bonus branch by fall-through.
@@ -770,49 +805,91 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                         list.push(lot);
                         byAccount.set(lot.accountId, list);
                     }
+                    // Two-phase per account: every pro-rata allocation
+                    // is validated whole before any sub-lot is created,
+                    // so an ambiguous allocation creates nothing.
                     for (const [accountId, accountLots] of byAccount) {
-                        const bonusQty = openQuantity(accountLots) * ratio;
-                        if (Math.abs(bonusQty - Math.round(bonusQty)) > 1e-6) {
-                            throw new RangeError(
-                                `Bonus corporate action ${sourceId} entitlement is not a whole number of shares; refused without rounding.`,
-                            );
-                        }
-                        const earliest = accountLots.reduce(
-                            (min, lot) => (lot.acquisitionDate < min ? lot.acquisitionDate : min),
-                            accountLots[0]?.acquisitionDate as Date,
+                        const heldQuantity = openQuantity(accountLots);
+                        const allocations = allocateBonusQuantityProRata(
+                            accountLots.map((lot) => lot.remainingQuantity),
+                            ratio,
+                            sourceId,
                         );
-                        const lot: MutableLot = {
-                            lotId: `${sourceId}#bonus-${String(++lotSequence)}`,
-                            accountId,
-                            instrumentId: action.instrumentId,
-                            instrumentName: instrument.name,
-                            assetClass: instrument.assetClass ?? null,
-                            currency: instrument.currency,
-                            acquisitionDate: taxRules.bonusAcquisitionDate === 'original-lot-date'
-                                ? earliest
-                                : action.date,
-                            sourceTransactionId: sourceId,
-                            sourceKind: 'bonus',
-                            evidenceId: action.evidenceId ?? null,
-                            parentLotId: null,
-                            originalQuantity: Math.round(bonusQty),
-                            remainingQuantity: Math.round(bonusQty),
-                            unitCostPaise: 0,
-                            history: [{
-                                type: 'bonus-created',
-                                date: action.date.toISOString(),
-                                quantityDelta: Math.round(bonusQty),
-                                unitCostPaise: 0,
-                                sourceId,
-                                ...(action.evidenceId === undefined ? {} : { evidenceId: action.evidenceId }),
-                                basisQuantity: openQuantity(accountLots),
-                                note: `Bonus ratio ${String(ratio)} on ${String(openQuantity(accountLots))} shares held at zero cost; acquisition date per rule set (${taxRules.bonusAcquisitionDate}).`,
-                            }],
-                        };
+                        const inheritDates = taxRules.bonusAcquisitionDate === 'original-lot-date';
                         const bonusState = positionState(accountId, action.instrumentId);
-                        bonusState.lots.push(lot);
-                        bonusState.openQuantity += Math.round(bonusQty);
-                        allLots.push(lot);
+                        if (!inheritDates) {
+                            const bonusQty = allocations.reduce((sum, qty) => sum + qty, 0);
+                            if (bonusQty > 0) {
+                                const lot: MutableLot = {
+                                    lotId: `${sourceId}#bonus-${String(++lotSequence)}`,
+                                    accountId,
+                                    instrumentId: action.instrumentId,
+                                    instrumentName: instrument.name,
+                                    assetClass: instrument.assetClass ?? null,
+                                    currency: instrument.currency,
+                                    acquisitionDate: action.date,
+                                    sourceTransactionId: sourceId,
+                                    sourceKind: 'bonus',
+                                    evidenceId: action.evidenceId ?? null,
+                                    parentLotId: null,
+                                    originalQuantity: bonusQty,
+                                    remainingQuantity: bonusQty,
+                                    unitCostPaise: 0,
+                                    history: [{
+                                        type: 'bonus-created',
+                                        date: action.date.toISOString(),
+                                        quantityDelta: bonusQty,
+                                        unitCostPaise: 0,
+                                        sourceId,
+                                        ...(action.evidenceId === undefined ? {} : { evidenceId: action.evidenceId }),
+                                        basisQuantity: heldQuantity,
+                                        note: `Bonus ratio ${String(ratio)} on ${String(heldQuantity)} shares held at zero cost; acquisition date per rule set (action-date).`,
+                                    }],
+                                };
+                                bonusState.lots.push(lot);
+                                bonusState.openQuantity += bonusQty;
+                                allLots.push(lot);
+                            }
+                            continue;
+                        }
+                        bonusDateInheritanceApplied = true;
+                        // Sub-lots append in source-lot (FIFO) order
+                        // after the pre-bonus lots, preserving relief
+                        // order; the inherited date drives the holding
+                        // period, not a reordering of FIFO relief.
+                        for (const [index, sourceLot] of accountLots.entries()) {
+                            const quantity = allocations[index] as number;
+                            if (quantity <= 0) {continue;}
+                            const lot: MutableLot = {
+                                lotId: `${sourceId}#bonus-${String(++lotSequence)}`,
+                                accountId,
+                                instrumentId: action.instrumentId,
+                                instrumentName: instrument.name,
+                                assetClass: instrument.assetClass ?? null,
+                                currency: instrument.currency,
+                                acquisitionDate: sourceLot.acquisitionDate,
+                                sourceTransactionId: sourceId,
+                                sourceKind: 'bonus',
+                                evidenceId: action.evidenceId ?? null,
+                                parentLotId: sourceLot.lotId,
+                                originalQuantity: quantity,
+                                remainingQuantity: quantity,
+                                unitCostPaise: 0,
+                                history: [{
+                                    type: 'bonus-created',
+                                    date: action.date.toISOString(),
+                                    quantityDelta: quantity,
+                                    unitCostPaise: 0,
+                                    sourceId,
+                                    ...(action.evidenceId === undefined ? {} : { evidenceId: action.evidenceId }),
+                                    basisQuantity: sourceLot.remainingQuantity,
+                                    note: `Bonus ratio ${String(ratio)} on ${String(heldQuantity)} shares held at zero cost; allocated ${String(quantity)} shares pro-rata from source lot ${sourceLot.lotId} (${String(sourceLot.remainingQuantity)} shares) inheriting its acquisition date ${sourceLot.acquisitionDate.toISOString()} (accounting assumption pending tax-rule confirmation, ruling 4C deferred).`,
+                                }],
+                            };
+                            bonusState.lots.push(lot);
+                            bonusState.openQuantity += quantity;
+                            allLots.push(lot);
+                        }
                     }
                 }
             }
@@ -1204,6 +1281,9 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
             `Tax rule set "${taxRules.id}" v${taxRules.version} is an assumption requiring owner confirmation; short/long-term classification must not be filed from this report until the owner confirms the rules.`,
         );
     }
+    if (bonusDateInheritanceApplied) {
+        warnings.push(BONUS_DATE_INHERITANCE_ASSUMPTION);
+    }
 
     const sum = (values: readonly number[]): number => values.reduce((a, b) => a + b, 0);
     const summaryCurrencies = new Set<Currency>([
@@ -1275,7 +1355,9 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
         assumptions: [
             `FIFO lot relief, matching the canonical ledger projection.`,
             `Fees and taxes are not capitalised into lot cost basis (canonical treatment).`,
-            `Bonus shares acquisition date rule: ${taxRules.bonusAcquisitionDate} (rule-set assumption requiring owner confirmation).`,
+            taxRules.bonusAcquisitionDate === 'original-lot-date'
+                ? BONUS_DATE_INHERITANCE_ASSUMPTION
+                : `Bonus shares acquisition date rule: action-date (rule-set assumption requiring owner confirmation; pro-rata original-lot inheritance not applied).`,
             `Transfers between own accounts: ${taxRules.transferTreatment}.`,
             `Holding period is whole days from acquisition date to disposal/as-of date; long-term when strictly greater than the rule threshold for the instrument asset class.`,
             `Trade amount corrections fold into their basis trade at the basis price/date; correction events book no separate lot or disposal.`,

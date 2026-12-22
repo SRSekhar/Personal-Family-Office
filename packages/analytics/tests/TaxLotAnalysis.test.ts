@@ -147,9 +147,16 @@ describe('analyzeTaxLots (Mission 10 B)', () => {
         expect(report.disclosures.join(' ')).toContain('zero cost basis (owner-confirmed rule 2A');
         expect(report.disclosures.join(' ')).toContain('not an assumption');
         expect(report.assumptions.join(' ')).not.toContain('zero cost');
+        // Date inheritance (ruling 3A) is the labelled assumption,
+        // pending tax-rule confirmation (ruling 4C deferred), in
+        // both assumptions and warnings; the single source lot's
+        // date is inherited, not the action date.
         expect(report.assumptions.join(' ')).toContain(
-            'Bonus shares acquisition date rule: action-date (rule-set assumption requiring owner confirmation).',
+            'Bonus shares inherit acquisition dates pro-rata (accounting assumption pending tax-rule confirmation, ruling 4C deferred)',
         );
+        expect(report.warnings.join(' ')).toContain('ruling 4C deferred');
+        expect(bonus?.acquisitionDate).toBe('2025-01-01T00:00:00.000Z');
+        expect(bonus?.parentLotId).toBe(report.lots[0]?.lotId);
         expect(report.summary.dividendIncomePaise).toBe(10000); // 20 shares x 500 paise
         expect(report.warnings.join(' ')).toContain('rights-1');
         expect((report.summary.unrealizedShortTermPaise ?? 0) + (report.summary.unrealizedLongTermPaise ?? 0))
@@ -830,5 +837,145 @@ describe('fin-intel slice B: drilldown to lots, events and evidence', () => {
             quantity: 3, unitCostPaise: 8000, costBasisPaise: 24000,
             lotId: report.rightsEvents[0]?.lotId,
         });
+    });
+});
+
+describe('bonus pro-rata date inheritance (ruling 3A)', () => {
+    function bonus(ids: Ids, ratio: number, date = '2026-06-01'): object {
+        return {
+            instrumentId: ids.instrumentId, kind: 'bonus', ratio,
+            date: new Date(date), recordedAt: new Date(date), eventId: 'bonus-3a',
+        };
+    }
+    function twoLots(ids: Ids): InvestmentTransaction[] {
+        return [
+            tx(ids, InvestmentTransactionType.Purchase, '2024-01-01', -1000, 10, 100),
+            tx(ids, InvestmentTransactionType.Purchase, '2026-01-01', -3600, 30, 120),
+        ];
+    }
+
+    it('splits bonus pro-rata across lots with different dates, exact integer quantities', () => {
+        const ids = setup();
+        const report = base(ids, twoLots(ids), { corporateActions: [bonus(ids, 0.5)] });
+        const subLots = report.lots.filter((lot) => lot.sourceKind === 'bonus');
+        expect(subLots).toHaveLength(2);
+        // 10 x 0.5 = 5 inheriting 2024-01-01; 30 x 0.5 = 15
+        // inheriting 2026-01-01; both zero cost (ruling 2A).
+        expect(subLots[0]).toMatchObject({
+            originalQuantity: 5, remainingQuantity: 5, unitCostPaise: 0,
+            acquisitionDate: '2024-01-01T00:00:00.000Z',
+            parentLotId: report.lots[0]?.lotId,
+        });
+        expect(subLots[1]).toMatchObject({
+            originalQuantity: 15, remainingQuantity: 15, unitCostPaise: 0,
+            acquisitionDate: '2026-01-01T00:00:00.000Z',
+            parentLotId: report.lots[1]?.lotId,
+        });
+        expect(subLots[0]?.history[0]).toMatchObject({ type: 'bonus-created', basisQuantity: 10 });
+        expect(subLots[1]?.history[0]).toMatchObject({ type: 'bonus-created', basisQuantity: 30 });
+        expect(subLots[0]?.history[0]?.note).toContain('ruling 4C deferred');
+        // Total quantity 40 + 20 bonus; cost basis unchanged.
+        expect(report.lots.reduce((sum, lot) => sum + lot.remainingQuantity, 0)).toBe(60);
+        expect(report.lots.reduce((sum, lot) => sum + lot.remainingCostBasisPaise, 0)).toBe(460000);
+        // Holding period runs from the inherited date: as of
+        // 2026-12-19 the 2024 sub-lot is long-term (1083 days) and
+        // the 2026 sub-lot short-term (352 days), where action-date
+        // dating (2026-06-01) would make both short-term.
+        const unrealizedBonus = report.unrealized.filter(
+            (entry) => subLots.some((lot) => lot.lotId === entry.lotId),
+        );
+        expect(unrealizedBonus[0]).toMatchObject({ holdingDays: 1083, classification: 'long-term' });
+        expect(unrealizedBonus[1]).toMatchObject({ holdingDays: 352, classification: 'short-term' });
+        // Labelled assumption in assumptions and warnings; the
+        // confirmed zero-cost rule stays a disclosure only.
+        expect(report.assumptions.join(' ')).toContain('accounting assumption pending tax-rule confirmation');
+        expect(report.warnings.join(' ')).toContain('Bonus shares inherit acquisition dates pro-rata');
+        expect(report.disclosures.join(' ')).toContain('owner-confirmed rule 2A');
+        expect(report.ruleSet.version).toBe('2');
+    });
+
+    it('exact integer allocation at a fractional ratio', () => {
+        const ids = setup();
+        const report = base(ids, [
+            tx(ids, InvestmentTransactionType.Purchase, '2024-01-01', -1200, 12, 100),
+            tx(ids, InvestmentTransactionType.Purchase, '2025-01-01', -3360, 28, 120),
+        ], { corporateActions: [bonus(ids, 0.25)] });
+        const subLots = report.lots.filter((lot) => lot.sourceKind === 'bonus');
+        expect(subLots.map((lot) => lot.remainingQuantity)).toEqual([3, 7]);
+        expect(subLots.map((lot) => lot.acquisitionDate)).toEqual([
+            '2024-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z',
+        ]);
+    });
+
+    it('disposal of a bonus sub-lot measures holding from the inherited date', () => {
+        const ids = setup();
+        const transactions = [
+            ...twoLots(ids),
+            tx(ids, InvestmentTransactionType.Sale, '2026-12-01', 6750, 45, 150),
+        ];
+        const actions = [bonus(ids, 0.5)];
+        const report = base(ids, transactions, { corporateActions: actions });
+        // FIFO: 10 + 30 originals, then the 5-share 2024 bonus
+        // sub-lot; 1065 days held, long-term, zero cost.
+        expect(report.disposals).toHaveLength(3);
+        expect(report.disposals[2]).toMatchObject({
+            quantity: 5, acquisitionDate: '2024-01-01T00:00:00.000Z',
+            holdingDays: 1065, classification: 'long-term',
+            unitCostPaise: 0, costBasisPaise: 0, gainPaise: 75000,
+        });
+        expect(report.summary.realizedLongTermPaise).toBe(50000 + 75000);
+        expect(report.summary.realizedShortTermPaise).toBe(90000);
+        // Canonical ledger engine agrees on realised gain, open
+        // quantity/basis and open lot count.
+        const positions = analyzeInvestmentLedger({
+            accounts: [ids.account, ids.account2],
+            instruments: [ids.instrument],
+            transactions,
+            valuations: [],
+            asOfDate: new Date('2026-12-19T00:00:00.000Z'),
+            corporateActions: actions as never,
+        });
+        expect(positions[0]?.realizedGain.amount).toBe(2150);
+        expect(positions[0]?.quantity).toBe(15);
+        expect(positions[0]?.costBasis.amount).toBe(0);
+        expect(positions[0]?.openLotCount).toBe(1);
+    });
+
+    it('fails closed on ambiguous pro-rata allocation even when the total is whole', () => {
+        const ids = setup();
+        // 3 + 3 shares at ratio 0.5: total entitlement 3 is whole,
+        // but each lot earns 1.5 — no whole-share assignment to
+        // inherited dates exists without inventing a rounding rule.
+        expect(() => base(ids, [
+            tx(ids, InvestmentTransactionType.Purchase, '2024-01-01', -300, 3, 100),
+            tx(ids, InvestmentTransactionType.Purchase, '2025-01-01', -360, 3, 120),
+        ], { corporateActions: [bonus(ids, 0.5)] })).toThrow(/ambiguous/);
+    });
+
+    it('action-date rule remains configurable and is labelled as such', () => {
+        const ids = setup();
+        const rules: TaxRuleSet = {
+            ...ASSUMPTION_DEFAULT_TAX_RULE_SET, bonusAcquisitionDate: 'action-date',
+        };
+        const report = base(ids, twoLots(ids), {
+            corporateActions: [bonus(ids, 0.5)], taxRules: rules,
+        });
+        const subLots = report.lots.filter((lot) => lot.sourceKind === 'bonus');
+        expect(subLots).toHaveLength(1);
+        expect(subLots[0]).toMatchObject({
+            remainingQuantity: 20, unitCostPaise: 0, parentLotId: null,
+            acquisitionDate: '2026-06-01T00:00:00.000Z',
+        });
+        expect(report.assumptions.join(' ')).toContain('action-date');
+        expect(report.warnings.join(' ')).not.toContain('inherit acquisition dates pro-rata');
+    });
+
+    it('unknown bonusAcquisitionDate rule value fails closed', () => {
+        const ids = setup();
+        const rules = {
+            ...ASSUMPTION_DEFAULT_TAX_RULE_SET, bonusAcquisitionDate: 'earliest-lot',
+        } as unknown as TaxRuleSet;
+        expect(() => base(ids, twoLots(ids), { taxRules: rules }))
+            .toThrow(/bonusAcquisitionDate must be/);
     });
 });

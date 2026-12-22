@@ -2906,7 +2906,7 @@ async function refreshDatabaseStatus() {
             ? `Another browser tab or process saved a newer SQLite snapshot at ${updated}. Automatic writes are paused. Restore the latest snapshot or explicitly confirm replacing it with this browser workspace.`
             : databaseRecoveryRequired
                 ? `A saved SQLite workspace exists, but this browser has no workspace data. Review the saved snapshot before editing or saving; automatic saves are paused. Last database save: ${updated}.`
-                : `Local SQLite · ${updated} · ${result.payloadBytes ? number(result.payloadBytes) + ' bytes stored' : 'No workspace data stored yet'}`;
+                : `Local SQLite · ${updated} · ${result.payloadBytes ? number(result.payloadBytes) + ' bytes stored' : 'No workspace data stored yet'}${result.capacity ? ` · ${result.capacity.percent}% of 32 MiB capacity${result.capacity.state === 'warning' || result.capacity.state === 'over-capacity' ? ' — capacity warning (80% threshold): export a verified backup; saves refuse at 100%, never truncate' : ''}` : ''}`;
         setDatabaseStatus(status, detail);
         void refreshOpsMonitoring();
     } catch (error) {
@@ -2969,7 +2969,7 @@ async function refreshOpsMonitoring() {
             ? `${label}: ok (${entry.ageHours}h ago)`
             : `${label}: ${entry.state ?? 'unknown'}${entry.finishedAt ? ` (last ${entry.finishedAt})` : ''}`;
         statusElement.textContent = `Overall: ${result.status ?? 'unknown'} · Ready: ${result.ready ? 'yes' : 'no'} · `
-            + `${describe('Backup verification', backup)} · ${describe('Rollback drill', drill)}.`;
+            + `${describe('Backup verification', backup)} · ${describe('Rollback drill', drill)}${result.capacity ? ` · Payload capacity: ${result.capacity.percent}% of 32 MiB${result.capacity.state === 'warning' ? ' (warning)' : ''}` : ''}.`;
         const items = (Array.isArray(result.alerts) ? result.alerts : []).map((entry) => {
             const item = document.createElement('li');
             // textContent only: alert text is never interpreted as HTML.

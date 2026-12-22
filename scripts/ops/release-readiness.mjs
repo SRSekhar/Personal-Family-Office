@@ -63,13 +63,17 @@ export const KNOWN_ENV_VARS = new Set([
     'PFO_FAMILY_OFFICE_ARTIFACT_DIRECTORY',
     'PFO_FAMILY_OFFICE_CATALOG_PATH',
     'PFO_GATEWAY_MODEL',
+    'PFO_OLLAMA_ENDPOINT',
+    'PFO_OLLAMA_MODEL',
+    'PFO_OLLAMA_PROXY_ENABLED',
+    'PFO_OLLAMA_TIMEOUT_MS',
     'PFO_ROLLBACK_DRILL_STATUS_PATH',
 ]);
 
 const PATH_VARS = [...KNOWN_ENV_VARS].filter(
     (name) => name.endsWith('_PATH') || name.endsWith('_DIRECTORY'),
 );
-const BOOLEAN_VARS = ['PFO_BACKTESTING_ENABLED', 'PFO_DASHBOARD_OPERATOR_AUTH_ENABLED'];
+const BOOLEAN_VARS = ['PFO_BACKTESTING_ENABLED', 'PFO_DASHBOARD_OPERATOR_AUTH_ENABLED', 'PFO_OLLAMA_PROXY_ENABLED'];
 const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u;
 
 function isInside(parent, child) {
@@ -118,6 +122,31 @@ export function validateEnvironment(env = {}, { repoRoot = process.cwd(), strict
             errors.push(`${name} points inside the repository checkout; household data must live outside it.`);
         }
     }
+    // Ruling 6A Ollama proxy: endpoint loopback origin only, model
+    // a bounded identifier, timeout bounded — same rules the proxy
+    // enforces at startup, caught here before release.
+    const ollamaEndpoint = String(env.PFO_OLLAMA_ENDPOINT ?? '').trim();
+    if (ollamaEndpoint !== '') {
+        let valid;
+        try {
+            const url = new URL(ollamaEndpoint);
+            valid = ['http:', 'https:'].includes(url.protocol)
+                && ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(url.hostname)
+                && !url.username && !url.password
+                && (url.pathname === '/' || url.pathname === '')
+                && !url.search && !url.hash;
+        } catch { valid = false; }
+        if (!valid) errors.push('PFO_OLLAMA_ENDPOINT must be a credential-free loopback origin (no path, query or fragment).');
+    }
+    const ollamaModel = String(env.PFO_OLLAMA_MODEL ?? '').trim();
+    if (ollamaModel !== '' && (ollamaModel.length > 128 || /[^A-Za-z0-9._:/-]/u.test(ollamaModel))) {
+        errors.push('PFO_OLLAMA_MODEL must be a bounded model identifier.');
+    }
+    const ollamaTimeout = String(env.PFO_OLLAMA_TIMEOUT_MS ?? '').trim();
+    if (ollamaTimeout !== '' && (!/^\d+$/u.test(ollamaTimeout)
+        || Number(ollamaTimeout) < 1000 || Number(ollamaTimeout) > 300000)) {
+        errors.push('PFO_OLLAMA_TIMEOUT_MS must be an integer between 1000 and 300000.');
+    }
     const rowsRaw = String(env.PFO_BACKTEST_BENCHMARK_ROWS ?? '').trim();
     if (rowsRaw !== '' && (!Number.isInteger(Number(rowsRaw)) || Number(rowsRaw) <= 0)) {
         errors.push('PFO_BACKTEST_BENCHMARK_ROWS must be a positive integer.');
@@ -130,6 +159,8 @@ export function validateEnvironment(env = {}, { repoRoot = process.cwd(), strict
             operatorAuthEnabled: authEnabled,
             backtestingEnabled:
                 String(env.PFO_BACKTESTING_ENABLED ?? '').trim().toLowerCase() === 'true',
+            ollamaProxyEnabled:
+                String(env.PFO_OLLAMA_PROXY_ENABLED ?? '').trim().toLowerCase() === 'true',
             port: portRaw === '' ? 4173 : Number(portRaw),
             configuredVars: Object.keys(env).filter((n) => KNOWN_ENV_VARS.has(n)).sort(),
         },

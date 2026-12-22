@@ -40,6 +40,14 @@ synthetic workspace leaves ~4.5 MiB headroom. The benchmark prints
 headroom on every run — that figure is the early-warning signal for
 the next cap review, not a reason to raise the cap silently.
 
+Ruling 5A (2026-12-21): single-payload retained; dashboard and
+monitoring warn at 80% of cap (critical at 95%). Re-benchmark that
+day (sandbox shared CPU): payload 28,829,087 B = 85.9% of cap,
+validate 1715 ms, save 2135 ms, read 962 ms, online backup
+3926 ms, restore 1413 ms. See
+docs/architecture/ADR-0006-single-payload-capacity.md; normalization
+is the documented future scaling option.
+
 ## What was slow, and the fixes
 
 1. **Quadratic FIFO lot consumption** (ledger and tax-lot engines).

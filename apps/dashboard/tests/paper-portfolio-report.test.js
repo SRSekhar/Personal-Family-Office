@@ -6,6 +6,36 @@ import {
     validatePaperPortfolioReport,
 } from '../paper-portfolio-report.js';
 
+function parseCsvLine(line) {
+    const fields = [];
+    let field = '';
+    let quoted = false;
+    for (let index = 0; index < line.length; index += 1) {
+        const char = line[index];
+        if (quoted) {
+            if (char === '"') {
+                if (line[index + 1] === '"') {
+                    field += '"';
+                    index += 1;
+                } else {
+                    quoted = false;
+                }
+            } else {
+                field += char;
+            }
+        } else if (char === '"') {
+            quoted = true;
+        } else if (char === ',') {
+            fields.push(field);
+            field = '';
+        } else {
+            field += char;
+        }
+    }
+    fields.push(field);
+    return fields;
+}
+
 // Synthetic fixture only: a complete paper report for the -1% scenario
 // (buy 10 at INR 100, sell 10 at INR 90, zero fees/taxes/slippage).
 // Every figure below satisfies the paper identities the renderer checks:
@@ -449,7 +479,8 @@ describe('paper portfolio report', () => {
         expect(lines.filter((line) => line.startsWith('"Order"'))).toHaveLength(2);
         expect(lines.filter((line) => line.startsWith('"Fill"'))).toHaveLength(2);
         expect(lines.filter((line) => line.startsWith('"Event"'))).toHaveLength(2);
-        for (const line of lines.slice(1).filter(Boolean)) expect(line.split(',')).toHaveLength(23);
+        for (const line of lines.slice(1).filter(Boolean))
+            expect(parseCsvLine(line)).toHaveLength(23);
         expect(csv).toContain('990000');
         expect(csv).toContain('-0.01');
         expect(csv).toContain('-0.7531');
@@ -515,5 +546,33 @@ describe('paper portfolio static wiring', () => {
         expect(html).not.toContain('not enforced');
         expect(html).toContain('Corporate actions are enforced from supplied evidence');
         expect(html).toContain('split restatement and dividend cash credit are not modelled');
+    });
+    it('ruling 1A: labels the hybrid portfolio value and discloses cash vs holdings', () => {
+        const report = settledReport();
+        const html = renderPaperPortfolioReportHtml(report, '2026-01-04T12:00:00.000Z');
+        expect(html).toContain('hybrid cash-adjusted, not a verified market price');
+        expect(html).toContain('Cash (virtual, cash component)');
+        expect(html).toContain('Holdings value (holdings component)');
+        expect(html).toContain(
+            'hybrid-cash-plus-holdings-latest-visible-close-or-latest-fill-price',
+        );
+        const csv = paperPortfolioReportToCsv(report);
+        expect(csv).toContain('Valuation methodology');
+        expect(csv).toContain('Is verified market price: no');
+        expect(csv).toContain('Cash component 990000 paise');
+        // A breakdown claiming a verified market price is rejected.
+        const tampered = settledReport({
+            valuationBreakdown: {
+                methodology: 'hybrid-cash-plus-holdings-latest-visible-close-or-latest-fill-price',
+                disclosure: 'x',
+                totalValueMinorUnits: 990_000,
+                cashMinorUnits: 990_000,
+                holdingsValueMinorUnits: 0,
+                isVerifiedMarketPrice: true,
+            },
+        });
+        expect(() => validatePaperPortfolioReport(tampered)).toThrow(
+            /disclosure|not a verified market price/i,
+        );
     });
 });

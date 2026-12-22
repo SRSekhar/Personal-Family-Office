@@ -3,7 +3,8 @@
  * canonical portfolio-explanation contract. Deterministic facts are
  * computed by the host from recorded positions; commentary comes
  * only from the local deterministic stub (no network, no model) or
- * an Ollama server on an explicit loopback endpoint. Hosted
+ * an Ollama server reached through the dashboard server's
+ * loopback-only proxy (ruling 6A; CSP connect-src 'self'). Hosted
  * providers are never activated and no credential is accepted.
  * Commentary is validated before persistence: citations must name
  * supplied facts and every number must already exist in the facts
@@ -121,31 +122,47 @@ export async function ollamaCommentary({ endpoint, modelId, input, fetchImpl }) 
     const base = validateOllamaEndpoint(endpoint);
     if (typeof modelId !== 'string' || modelId.trim() === '' || modelId.length > 128 || /[^A-Za-z0-9._:/-]/.test(modelId.trim())) fail('Ollama model id is invalid.');
     const doFetch = fetchImpl ?? globalThis.fetch;
-    if (typeof doFetch !== 'function') fail('No fetch implementation is available for the local Ollama server.');
+    if (typeof doFetch !== 'function') fail('No fetch implementation is available for the local Ollama proxy.');
     const { systemPrompt, prompt } = buildExplanationPrompt(input);
+    // Ruling 6A: the browser posts same-origin to the dashboard
+    // server's Ollama proxy (CSP connect-src 'self' unchanged); the
+    // server forwards only to its configured loopback endpoint and
+    // refuses when the stated endpoint does not match it or the
+    // proxy was not explicitly activated in the server environment.
     let response;
     try {
-        response = await doFetch(`${base}/api/generate`, {
+        response = await doFetch('/api/v1/ai/ollama/generate', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ model: modelId.trim(), system: systemPrompt, prompt, stream: false }),
+            body: JSON.stringify({
+                endpoint: base,
+                model: modelId.trim(),
+                ownerApprovedActivation: true,
+                system: systemPrompt,
+                prompt,
+            }),
             redirect: 'error',
-            signal: AbortSignal.timeout(120_000),
+            signal: AbortSignal.timeout(300_000),
         });
     } catch {
-        fail(`Ollama server at ${base} could not be reached. Is the local Ollama server running?`);
+        fail('Ollama proxy on the dashboard server could not be reached.');
     }
-    if (!response.ok) fail(`Ollama server at ${base} answered ${response.status}; no explanation is presented.`);
     const rawBody = typeof response.text === 'function'
         ? await response.text()
         : JSON.stringify(await response.json());
     if (rawBody.length > 2_000_000) fail('Ollama response exceeds the size cap; no explanation is presented.');
-    let body; try { body = JSON.parse(rawBody); } catch { fail('Ollama returned invalid JSON; no explanation is presented.'); }
+    let body; try { body = JSON.parse(rawBody); } catch { fail('Ollama proxy returned invalid JSON; no explanation is presented.'); }
+    if (!response.ok) {
+        fail(typeof body?.error === 'string' && body.error !== ''
+            ? body.error
+            : `Ollama proxy answered ${response.status}; no explanation is presented.`);
+    }
     if (typeof body?.response !== 'string' || body.response.trim() === '') {
         fail('Ollama server returned no commentary; no explanation is presented.');
     }
-    if (body.done_reason !== undefined && body.done_reason !== 'stop') {
-        fail(`Ollama did not complete normally (done_reason: ${body.done_reason}); no explanation is presented.`);
+    const doneReason = body.doneReason ?? body.done_reason;
+    if (doneReason !== undefined && doneReason !== 'stop') {
+        fail(`Ollama did not complete normally (done_reason: ${doneReason}); no explanation is presented.`);
     }
     return body.response.trim();
 }

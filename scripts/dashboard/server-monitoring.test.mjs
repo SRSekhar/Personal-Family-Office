@@ -172,6 +172,17 @@ describe('buildMonitoringStatus alerts', () => {
             ['newest-backup-stale', 'no-sqlite-backups', 'request-error-rate', 'request-latency']));
     });
 
+    it('payload capacity warns at 80% and escalates at 95% (ruling 5A)', () => {
+        const warn = buildMonitoringStatus({ ...healthy, capacity: { payloadBytes: 27_000_000, maxBytes: 33554432, percent: 80.5, warningThresholdPercent: 80, state: 'warning' } });
+        expect(warn.capacity.percent).toBe(80.5);
+        expect(warn.alerts.find((e) => e.id === 'payload-capacity-warning')?.severity).toBe('warning');
+        const crit = buildMonitoringStatus({ ...healthy, capacity: { percent: 96, warningThresholdPercent: 80 } });
+        expect(crit.alerts.find((e) => e.id === 'payload-capacity-warning')?.severity).toBe('critical');
+        const ok = buildMonitoringStatus({ ...healthy, capacity: { percent: 79.9, warningThresholdPercent: 80 } });
+        expect(ok.alerts.map((e) => e.id)).not.toContain('payload-capacity-warning');
+        expect(buildMonitoringStatus({ ...healthy }).capacity).toBeNull();
+    });
+
     it('error rate needs a minimum sample', () => {
         const status = buildMonitoringStatus({
             ...healthy,

@@ -1,6 +1,8 @@
 import type { IsoTimestamp } from './contracts.js';
 import type { CorporateActionAdjustmentRecord } from './corporate-action-adjustments.js';
 import type { SimulationDecisionResult, SimulationRunResult } from './simulation.js';
+import type { TerminalValuationBreakdown } from './terminal-valuation.js';
+import { buildCashAdjustedValuationBreakdown } from './terminal-valuation.js';
 
 /**
  * Run-level metrics computed from a finished `SimulationRunResult`
@@ -31,6 +33,12 @@ import type { SimulationDecisionResult, SimulationRunResult } from './simulation
  *   losing P&L; it is unavailable when there are no losing trades.
  *   Lots still held at the last decision are open trades; their value
  *   is final portfolio value minus final cash.
+ * - Terminal valuation (ruling 1A): CAGR, XIRR and total return rest
+ *   on the hybrid cash-adjusted final value (cash plus holdings at
+ *   the latest visible close, or the latest fill price where no bar
+ *   is visible). That total is not a verified market price; the
+ *   methodology label and cash vs holdings breakdown are carried
+ *   through in `terminalValuation` so no consumer has to infer them.
  * - Exposure is measured per decision: invested fraction =
  *   (portfolio value - cash) / portfolio value. Average exposure is
  *   the mean over decisions, maximum exposure the largest, and time
@@ -91,6 +99,16 @@ export interface RunTradeStatistics {
 }
 
 export interface RunMetrics {
+    /**
+     * Terminal valuation methodology + cash/holdings breakdown
+     * (ruling 1A), carried through from the run result. For a legacy
+     * result that recorded final cash/value but no breakdown, the
+     * breakdown is reconstructed arithmetically (holdings = final
+     * value - final cash) with `holdingsBasisRecorded: false`.
+     */
+    readonly terminalValuation: TerminalValuationBreakdown;
+    readonly finalCashMinorUnits: number;
+    readonly finalHoldingsValueMinorUnits: number;
     readonly cagr: number | null;
     readonly cagrUnavailableReason: string | null;
     readonly winRate: number | null;
@@ -391,7 +409,19 @@ export function computeRunMetrics(result: SimulationRunResult, startAt: IsoTimes
         corporateActionAdjustmentsApplied: result.corporateActionAdjustmentsApplied,
     });
     const exposure = computeExposure({ decisions: result.decisions });
+    const recorded = (result.metrics as { terminalValuation?: TerminalValuationBreakdown })
+        .terminalValuation;
+    const terminalValuation = recorded ?? buildCashAdjustedValuationBreakdown({
+        totalValueMinorUnits: result.metrics.finalPortfolioValueMinorUnits,
+        cashMinorUnits: result.metrics.finalCashMinorUnits,
+        holdingsValueMinorUnits:
+            result.metrics.finalPortfolioValueMinorUnits - result.metrics.finalCashMinorUnits,
+        holdingsBasisRecorded: false
+    });
     return {
+        terminalValuation,
+        finalCashMinorUnits: terminalValuation.cashMinorUnits,
+        finalHoldingsValueMinorUnits: terminalValuation.holdingsValueMinorUnits,
         cagr: cagr.cagr,
         cagrUnavailableReason: cagr.cagrUnavailableReason,
         winRate: tradeStatistics.winRate,

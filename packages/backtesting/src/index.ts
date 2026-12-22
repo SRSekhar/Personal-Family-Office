@@ -7,6 +7,7 @@ export * from './decision-time-projection.js';
 export * from './benchmark-metrics.js';
 export * from './quantity-policies.js';
 export * from './corporate-action-adjustments.js';
+export * from './terminal-valuation.js';
 export * from './simulation.js';
 export * from './paper-portfolio.js';
 export * from './paper-portfolio-snapshot.js';

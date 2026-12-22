@@ -1,4 +1,15 @@
 const ORDER_STATUSES = ['open', 'filled', 'partially-filled', 'rejected', 'expired', 'cancelled'];
+// Ruling 1A: mirror of packages/backtesting/src/terminal-valuation.ts.
+// Portfolio value is a hybrid cash-adjusted total, never a verified
+// market price; cash is disclosed separately from holdings.
+const VALUATION_METHODOLOGY = 'hybrid-cash-plus-holdings-latest-visible-close-or-latest-fill-price';
+const VALUATION_DISCLOSURE =
+    'Hybrid cash-adjusted valuation (ruling 1A): the total is settled cash plus holdings, ' +
+    'with each holding valued at the latest visible close in the valuation view, or at its ' +
+    'latest fill price when no bar is visible for that holding (those instruments are named ' +
+    'in the breakdown). The cash component is disclosed separately from the holdings ' +
+    'component. This cash-adjusted total is not a verified market price and must not be ' +
+    'presented as one; no stale or later price is substituted and no price is invented.';
 const EVENT_KINDS = [
     'account-created',
     'order-placed',
@@ -288,6 +299,44 @@ export function validatePaperPortfolioReport(report) {
     if (report.portfolioValueMinorUnits !== report.cashMinorUnits + holdingsValue) {
         throw new RangeError('Paper portfolio value must equal cash plus holdings value.');
     }
+    if (
+        report.holdingsValueMinorUnits !== undefined &&
+        report.holdingsValueMinorUnits !== holdingsValue
+    ) {
+        throw new RangeError('Paper holdings value must equal the sum of position values.');
+    }
+    if (report.valuationBreakdown !== undefined) {
+        const breakdown = report.valuationBreakdown;
+        if (!breakdown || typeof breakdown !== 'object') {
+            throw new RangeError('Paper valuation breakdown must be an object.');
+        }
+        if (breakdown.methodology !== VALUATION_METHODOLOGY) {
+            throw new RangeError(
+                'Paper valuation methodology must be ' +
+                    VALUATION_METHODOLOGY +
+                    '; a cash-adjusted hybrid total must not be relabelled.',
+            );
+        }
+        if (breakdown.disclosure !== VALUATION_DISCLOSURE) {
+            throw new RangeError(
+                'Paper valuation disclosure must be the ruling 1A disclosure verbatim.',
+            );
+        }
+        if (breakdown.isVerifiedMarketPrice !== false) {
+            throw new RangeError(
+                'Paper valuation must record isVerifiedMarketPrice: false; a cash-adjusted hybrid total is not a verified market price.',
+            );
+        }
+        if (
+            breakdown.totalValueMinorUnits !== report.portfolioValueMinorUnits ||
+            breakdown.cashMinorUnits !== report.cashMinorUnits ||
+            breakdown.holdingsValueMinorUnits !== holdingsValue
+        ) {
+            throw new RangeError(
+                'Paper valuation breakdown must reconcile cash plus holdings to the portfolio value.',
+            );
+        }
+    }
     const unrealized = report.positions.reduce(
         (total, item) => total + item.unrealizedPnlMinorUnits,
         0,
@@ -439,11 +488,22 @@ export function renderPaperPortfolioReportHtml(report, generatedAt = new Date().
     const incomeEvents = data.incomeEvents ?? [];
     const incomeByInstrument = data.incomeByInstrument ?? [];
     const cashMovements = data.cashMovements ?? [];
+    const valuation = data.valuationBreakdown ?? {
+        methodology: VALUATION_METHODOLOGY,
+        disclosure: VALUATION_DISCLOSURE,
+        holdingsValuedAtLatestFillPriceInstrumentIds: data.positions
+            .filter((item) => item.valuedAtFillPrice)
+            .map((item) => item.instrumentId),
+    };
     const metrics = [
         ['Paper account', data.paperAccountId],
-        ['Cash (virtual)', money(data.cashMinorUnits)],
-        ['Holdings value', money(holdingsValue)],
-        ['Total portfolio value', money(data.portfolioValueMinorUnits)],
+        ['Cash (virtual, cash component)', money(data.cashMinorUnits)],
+        ['Holdings value (holdings component)', money(holdingsValue)],
+        [
+            'Total portfolio value (hybrid cash-adjusted, not a verified market price)',
+            money(data.portfolioValueMinorUnits),
+        ],
+        ['Valuation methodology', valuation.methodology],
         ['Initial virtual capital', money(data.initialCapitalMinorUnits)],
         ['Total return', percent(data.totalReturn)],
         ['Maximum drawdown', metricText(data.maxDrawdown, data.maxDrawdownUnavailableReason)],
@@ -494,7 +554,7 @@ export function renderPaperPortfolioReportHtml(report, generatedAt = new Date().
     const xirrDetail =
         data.xirr === null
             ? 'XIRR is unavailable: ' + (data.xirrUnavailableReason ?? 'no reason recorded') + '.'
-            : 'XIRR is the simulator money-weighted return: initial virtual capital as the outflow at the run start, final portfolio value at the last settled decision.';
+            : 'XIRR is the simulator money-weighted return: initial virtual capital as the outflow at the run start, hybrid cash-adjusted final portfolio value (cash plus holdings, not a verified market price) at the last settled decision.';
     const positionRows =
         data.positions
             .map(
@@ -742,7 +802,17 @@ export function renderPaperPortfolioReportHtml(report, generatedAt = new Date().
         '<section><h2>Limitations and disclosures</h2><ul>' +
         limitations +
         '</ul></section>' +
-        '<footer><strong>Methodology and limitations</strong><p>Cash, positions, realised and unrealised P&amp;L, fees, taxes and slippage come from the paper portfolio replay of the deterministic simulator: fills execute at the open of the next eligible trading session after each decision, with explicitly configured costs and taxes. Realised P&amp;L is gross of fees and taxes; fees and taxes are reported separately and reduce cash. Total return is portfolio value minus initial virtual capital, divided by initial virtual capital. Income is dividend cash credited under the CORP-008 opt-in only (holdings x the evidenced dividend per share at the first decision where the event is visible); interest income is always zero because no interest-bearing cash balance is modelled, and yields are cumulative over the paper window, never annualised. The cash movement ledger (initial capital, fills, dividend credits) sums exactly to virtual cash. XIRR is the simulator money-weighted return from the initial capital outflow and the final portfolio value; an unavailable XIRR stays unavailable. Drawdown is computed over the tax-adjusted per-decision paper valuation path.</p>' +
+        '<footer><strong>Methodology and limitations</strong><p>Valuation methodology ' +
+        escapeHtml(valuation.methodology) +
+        ': ' +
+        escapeHtml(valuation.disclosure) +
+        ' Cash ' +
+        escapeHtml(money(data.cashMinorUnits)) +
+        ' + holdings ' +
+        escapeHtml(money(holdingsValue)) +
+        ' = total ' +
+        escapeHtml(money(data.portfolioValueMinorUnits)) +
+        '.</p><p>Cash, positions, realised and unrealised P&amp;L, fees, taxes and slippage come from the paper portfolio replay of the deterministic simulator: fills execute at the open of the next eligible trading session after each decision, with explicitly configured costs and taxes. Realised P&amp;L is gross of fees and taxes; fees and taxes are reported separately and reduce cash. Total return is portfolio value minus initial virtual capital, divided by initial virtual capital. Income is dividend cash credited under the CORP-008 opt-in only (holdings x the evidenced dividend per share at the first decision where the event is visible); interest income is always zero because no interest-bearing cash balance is modelled, and yields are cumulative over the paper window, never annualised. The cash movement ledger (initial capital, fills, dividend credits) sums exactly to virtual cash. XIRR is the simulator money-weighted return from the initial capital outflow and the final portfolio value; an unavailable XIRR stays unavailable. Drawdown is computed over the tax-adjusted per-decision paper valuation path.</p>' +
         '<p>No broker connection, live order, real market-data fetch, household-ledger read or write, FX conversion, corporate-action price adjustment, tax advice, risk score, recommendation or trading instruction is included. This standalone report contains no scripts, remote assets or network dependencies.</p></footer>' +
         '</main></body></html>'
     );
@@ -801,7 +871,18 @@ export function paperPortfolioReportToCsv(report) {
             csvNumber(data.maxDrawdown),
             csvNumber(data.xirr),
             csvText('available'),
-            csvText(data.metricsPendingFillNote ?? ''),
+            csvText(
+                'Valuation methodology ' +
+                    VALUATION_METHODOLOGY +
+                    ': ' +
+                    VALUATION_DISCLOSURE +
+                    ' Cash component ' +
+                    data.cashMinorUnits +
+                    ' paise; holdings component ' +
+                    data.positions.reduce((total, item) => total + item.valueMinorUnits, 0) +
+                    ' paise. Is verified market price: no.' +
+                    (data.metricsPendingFillNote ? ' ' + data.metricsPendingFillNote : ''),
+            ),
         ].join(','),
     );
     for (const item of data.positions) {

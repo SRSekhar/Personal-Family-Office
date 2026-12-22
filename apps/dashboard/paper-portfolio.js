@@ -195,9 +195,24 @@ function renderReport(report) {
     const summaryItems = [
         ['Paper account', report.paperAccountId],
         ['Paper time', report.asOf],
-        ['Cash (virtual)', formatInr(report.cashMinorUnits)],
-        ['Holdings value', formatInr(report.portfolioValueMinorUnits - report.cashMinorUnits)],
-        ['Total portfolio value', formatInr(report.portfolioValueMinorUnits)],
+        ['Cash (virtual, cash component)', formatInr(report.cashMinorUnits)],
+        [
+            'Holdings value (holdings component)',
+            formatInr(
+                report.valuationBreakdown?.holdingsValueMinorUnits ??
+                    report.holdingsValueMinorUnits ??
+                    report.portfolioValueMinorUnits - report.cashMinorUnits,
+            ),
+        ],
+        [
+            'Total portfolio value (hybrid cash-adjusted, not a verified market price)',
+            formatInr(report.portfolioValueMinorUnits),
+        ],
+        [
+            'Valuation methodology',
+            report.valuationBreakdown?.methodology ??
+                'hybrid-cash-plus-holdings-latest-visible-close-or-latest-fill-price',
+        ],
         ['Total return', formatPercent(report.totalReturn)],
         ['Maximum drawdown', formatMetric(report.maxDrawdown, report.maxDrawdownUnavailableReason)],
         ['XIRR', formatMetric(report.xirr, report.xirrUnavailableReason)],

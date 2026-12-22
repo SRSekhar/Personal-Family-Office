@@ -61,6 +61,8 @@ export const AUDIT_EVENTS = Object.freeze({
     ACCOUNT_LINKS_SAVE: 'account-links.save',
     BACKTEST_BACKUP: 'backtest.backup',
     BACKTEST_RESTORE: 'backtest.restore',
+    // Ruling 6A: Ollama proxy outcome/model only, never prompt text.
+    OLLAMA_PROXY: 'ai.ollama-proxy',
 });
 
 /**
