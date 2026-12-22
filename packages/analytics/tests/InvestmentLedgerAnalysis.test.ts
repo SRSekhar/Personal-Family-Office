@@ -1733,3 +1733,71 @@ describe('position identity + plain-object defence (QA calc audit)', () => {
         })).toThrow(/quantity must be a positive finite number/);
     });
 });
+
+describe('bonus pro-rata sub-lots (ruling 3A)', () => {
+    function bonus(ids: ReturnType<typeof setup>, ratio: number): InvestmentCorporateAction {
+        return {
+            instrumentId: ids.instrumentId, kind: 'bonus', ratio,
+            date: new Date('2026-06-01T00:00:00.000Z'),
+            recordedAt: new Date('2026-06-01T00:00:00.000Z'),
+            eventId: 'bonus-3a-ledger',
+        };
+    }
+
+    it('splits the bonus across open lots pro-rata, exact integer quantities', () => {
+        const ids = setup();
+        const positions = analyzeInvestmentLedger({
+            accounts: [ids.account],
+            instruments: [ids.instrument],
+            transactions: [
+                transaction(ids, InvestmentTransactionType.Purchase, '2024-01-01T00:00:00.000Z', -1000, 10, 100),
+                transaction(ids, InvestmentTransactionType.Purchase, '2026-01-01T00:00:00.000Z', -3600, 30, 120),
+            ],
+            valuations: [valuation(ids.instrumentId, 60, '2026-11-30T00:00:00.000Z')],
+            corporateActions: [bonus(ids, 0.5)],
+            asOfDate: new Date('2026-11-30T00:00:00.000Z'),
+        });
+        // 40 held + 5 + 15 bonus sub-lots = 60 in 4 lots; basis
+        // unchanged at ₹4,600 (zero-cost sub-lots, ruling 2A).
+        expect(positions[0]?.quantity).toBe(60);
+        expect(positions[0]?.openLotCount).toBe(4);
+        expect(positions[0]?.costBasis.amount).toBe(4600);
+        expect(positions[0]?.marketValue?.amount).toBe(3600);
+    });
+
+    it('relieves original lots before bonus sub-lots, sub-lots in source order', () => {
+        const ids = setup();
+        const positions = analyzeInvestmentLedger({
+            accounts: [ids.account],
+            instruments: [ids.instrument],
+            transactions: [
+                transaction(ids, InvestmentTransactionType.Purchase, '2024-01-01T00:00:00.000Z', -1000, 10, 100),
+                transaction(ids, InvestmentTransactionType.Purchase, '2026-01-01T00:00:00.000Z', -3600, 30, 120),
+                transaction(ids, InvestmentTransactionType.Sale, '2026-12-01T00:00:00.000Z', 6750, 45, 150),
+            ],
+            valuations: [],
+            corporateActions: [bonus(ids, 0.5)],
+            asOfDate: new Date('2026-12-19T00:00:00.000Z'),
+        });
+        // FIFO cost: 10x100 + 30x120 + 5x0 = ₹4,600 on ₹6,750.
+        expect(positions[0]?.realizedGain.amount).toBe(2150);
+        expect(positions[0]?.quantity).toBe(15);
+        expect(positions[0]?.openLotCount).toBe(1);
+        expect(positions[0]?.costBasis.amount).toBe(0);
+    });
+
+    it('fails closed on ambiguous pro-rata allocation even when the total is whole', () => {
+        const ids = setup();
+        expect(() => analyzeInvestmentLedger({
+            accounts: [ids.account],
+            instruments: [ids.instrument],
+            transactions: [
+                transaction(ids, InvestmentTransactionType.Purchase, '2024-01-01T00:00:00.000Z', -300, 3, 100),
+                transaction(ids, InvestmentTransactionType.Purchase, '2025-01-01T00:00:00.000Z', -360, 3, 120),
+            ],
+            valuations: [],
+            corporateActions: [bonus(ids, 0.5)],
+            asOfDate: new Date('2026-11-30T00:00:00.000Z'),
+        })).toThrow(/ambiguous/);
+    });
+});

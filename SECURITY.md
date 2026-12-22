@@ -60,6 +60,11 @@ local server. Its security rests on these layers, in order:
    window) are authorised by exact SHA-256 style hashes, pinned by
    tests in `server-security.test.mjs`. `script-src` authorises only
    the inline import map by hash.
+   Local Ollama commentary goes through the server-side loopback
+   proxy (`POST /api/v1/ai/ollama/generate`, ruling 6A), so
+   `connect-src 'self'` is never widened to a model port; the proxy
+   is disabled unless `PFO_OLLAMA_PROXY_ENABLED=true` and forwards
+   only to its server-configured loopback endpoint.
 5. **Audit log.** Every authentication and state-changing action
    writes an append-only, identifier-only audit line (0600 file).
    Audit detail carries ids, counts and timestamps only — never

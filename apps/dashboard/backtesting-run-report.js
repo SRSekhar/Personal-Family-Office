@@ -1,4 +1,17 @@
 const ORDER_STATUSES = ['filled', 'partially-filled', 'rejected'];
+// Ruling 1A: mirror of packages/backtesting/src/terminal-valuation.ts.
+// The final portfolio value is a hybrid cash-adjusted total (cash plus
+// holdings at the latest visible close, or latest fill price where no
+// bar is visible) — never a verified market price.
+const TERMINAL_VALUATION_METHODOLOGY =
+    'hybrid-cash-plus-holdings-latest-visible-close-or-latest-fill-price';
+const TERMINAL_VALUATION_DISCLOSURE =
+    'Hybrid cash-adjusted valuation (ruling 1A): the total is settled cash plus holdings, ' +
+    'with each holding valued at the latest visible close in the valuation view, or at its ' +
+    'latest fill price when no bar is visible for that holding (those instruments are named ' +
+    'in the breakdown). The cash component is disclosed separately from the holdings ' +
+    'component. This cash-adjusted total is not a verified market price and must not be ' +
+    'presented as one; no stale or later price is substituted and no price is invented.';
 const CORPORATE_ACTION_TYPES = ['split', 'dividend', 'rights', 'merger', 'spin-off', 'delisting'];
 const CORPORATE_ACTION_POLICIES = [
     'require-complete-events',
@@ -287,6 +300,96 @@ function validateTradeStatistics(stats) {
     }
 }
 
+function validateTerminalValuation(metrics) {
+    if (metrics.finalPortfolioValueMinorUnits < metrics.finalCashMinorUnits) {
+        throw new RangeError('Backtest final portfolio value cannot be below final cash.');
+    }
+    const holdingsValue = metrics.finalPortfolioValueMinorUnits - metrics.finalCashMinorUnits;
+    if (
+        metrics.finalHoldingsValueMinorUnits !== undefined &&
+        metrics.finalHoldingsValueMinorUnits !== holdingsValue
+    ) {
+        throw new RangeError(
+            'Backtest final holdings value must equal final portfolio value minus final cash.',
+        );
+    }
+    const breakdown = metrics.terminalValuation;
+    if (breakdown === undefined) return; // legacy result: breakdown derived when rendering
+    if (!breakdown || typeof breakdown !== 'object') {
+        throw new RangeError('Backtest terminal valuation breakdown must be an object.');
+    }
+    if (breakdown.methodology !== TERMINAL_VALUATION_METHODOLOGY) {
+        throw new RangeError(
+            'Backtest terminal valuation methodology must be ' +
+                TERMINAL_VALUATION_METHODOLOGY +
+                '; a cash-adjusted hybrid total must not be relabelled.',
+        );
+    }
+    if (breakdown.disclosure !== TERMINAL_VALUATION_DISCLOSURE) {
+        throw new RangeError(
+            'Backtest terminal valuation disclosure must be the ruling 1A disclosure verbatim.',
+        );
+    }
+    if (breakdown.isVerifiedMarketPrice !== false) {
+        throw new RangeError(
+            'Backtest terminal valuation must record isVerifiedMarketPrice: false; ' +
+                'a cash-adjusted hybrid total is not a verified market price.',
+        );
+    }
+    finiteInt(breakdown.totalValueMinorUnits, 'Backtest terminal value', { minimum: 0 });
+    finiteInt(breakdown.cashMinorUnits, 'Backtest terminal cash component', { minimum: 0 });
+    finiteInt(breakdown.holdingsValueMinorUnits, 'Backtest terminal holdings component', {
+        minimum: 0,
+    });
+    if (
+        breakdown.totalValueMinorUnits !== metrics.finalPortfolioValueMinorUnits ||
+        breakdown.cashMinorUnits !== metrics.finalCashMinorUnits ||
+        breakdown.holdingsValueMinorUnits !== holdingsValue ||
+        breakdown.cashMinorUnits + breakdown.holdingsValueMinorUnits !==
+            breakdown.totalValueMinorUnits
+    ) {
+        throw new RangeError(
+            'Backtest terminal valuation breakdown must reconcile cash plus holdings to the final portfolio value.',
+        );
+    }
+    for (const key of [
+        'holdingsValuedAtLatestVisibleCloseInstrumentIds',
+        'holdingsValuedAtLatestFillPriceInstrumentIds',
+    ]) {
+        if (
+            !Array.isArray(breakdown[key]) ||
+            breakdown[key].some((id) => typeof id !== 'string' || !id.trim())
+        ) {
+            throw new RangeError('Backtest terminal valuation ' + key + ' must be instrument ids.');
+        }
+    }
+    if (typeof breakdown.holdingsBasisRecorded !== 'boolean') {
+        throw new RangeError(
+            'Backtest terminal valuation holdingsBasisRecorded must be a boolean.',
+        );
+    }
+}
+
+function terminalValuationOf(metrics) {
+    if (metrics.terminalValuation !== undefined) return metrics.terminalValuation;
+    const holdingsValueMinorUnits =
+        metrics.finalPortfolioValueMinorUnits - metrics.finalCashMinorUnits;
+    const total = metrics.finalPortfolioValueMinorUnits;
+    return {
+        methodology: TERMINAL_VALUATION_METHODOLOGY,
+        disclosure: TERMINAL_VALUATION_DISCLOSURE,
+        totalValueMinorUnits: total,
+        cashMinorUnits: metrics.finalCashMinorUnits,
+        holdingsValueMinorUnits,
+        cashShareOfTotal: total > 0 ? metrics.finalCashMinorUnits / total : null,
+        holdingsShareOfTotal: total > 0 ? holdingsValueMinorUnits / total : null,
+        holdingsValuedAtLatestVisibleCloseInstrumentIds: [],
+        holdingsValuedAtLatestFillPriceInstrumentIds: [],
+        holdingsBasisRecorded: false,
+        isVerifiedMarketPrice: false,
+    };
+}
+
 function validateMetrics(metrics) {
     if (!metrics || typeof metrics !== 'object')
         throw new TypeError('Backtest metrics are required.');
@@ -307,6 +410,7 @@ function validateMetrics(metrics) {
     validateMetricPair(metrics, 'timeInMarket', 'Backtest time in market');
     for (const [key, label] of RISK_METRICS) validateMetricPair(metrics, key, 'Backtest ' + label);
     validateTradeStatistics(metrics.tradeStatistics);
+    validateTerminalValuation(metrics);
     if (metrics.totalReturn !== null) {
         const expected =
             (metrics.finalPortfolioValueMinorUnits - metrics.initialCapitalMinorUnits) /
@@ -582,12 +686,21 @@ export function renderBacktestRunReportHtml(run, generatedAt = new Date().toISOS
     const data = validateBacktestRunReport(run);
     const generated = canonicalTimestamp(generatedAt, 'Report generation timestamp');
     const metrics = data.metrics;
+    const terminalValuation = terminalValuationOf(metrics);
     const summaryItems = [
         ['Run ID', data.runId],
         ['Configuration', data.configurationId],
         ['Initial capital', money(metrics.initialCapitalMinorUnits)],
-        ['Final portfolio value', money(metrics.finalPortfolioValueMinorUnits)],
-        ['Final cash', money(metrics.finalCashMinorUnits)],
+        [
+            'Final portfolio value (hybrid cash-adjusted, not a verified market price)',
+            money(metrics.finalPortfolioValueMinorUnits),
+        ],
+        ['Final cash (cash component)', money(metrics.finalCashMinorUnits)],
+        [
+            'Final holdings value (holdings component)',
+            money(terminalValuation.holdingsValueMinorUnits),
+        ],
+        ['Terminal valuation methodology', terminalValuation.methodology],
         ['Total return', metricText(metrics.totalReturn, metrics.totalReturnUnavailableReason)],
         ['Maximum drawdown', metricText(metrics.maxDrawdown, metrics.maxDrawdownUnavailableReason)],
         ['Annualised return (XIRR)', metricText(metrics.xirr, metrics.xirrUnavailableReason)],
@@ -636,7 +749,7 @@ export function renderBacktestRunReportHtml(run, generatedAt = new Date().toISOS
             ? 'XIRR is unavailable: ' +
               (metrics.xirrUnavailableReason ?? 'no reason recorded') +
               '.'
-            : 'XIRR is the simulator money-weighted return: initial capital as the outflow at the run start, final portfolio value at the last decision.';
+            : 'XIRR is the simulator money-weighted return: initial capital as the outflow at the run start, hybrid cash-adjusted final portfolio value (cash plus holdings, not a verified market price) at the last decision.';
     const riskRows = RISK_METRICS.map(([key, label]) => {
         const value = metrics[key];
         const reason = metrics[key + 'UnavailableReason'];
@@ -881,6 +994,19 @@ export function renderBacktestRunReportHtml(run, generatedAt = new Date().toISOS
         '<section><h2>Run summary</h2><div class="summary">' +
         cards +
         '</div>' +
+        '<p class="muted">Terminal valuation: ' +
+        escapeHtml(terminalValuation.disclosure) +
+        ' Final value ' +
+        escapeHtml(money(terminalValuation.totalValueMinorUnits)) +
+        ' = cash ' +
+        escapeHtml(money(terminalValuation.cashMinorUnits)) +
+        ' + holdings ' +
+        escapeHtml(money(terminalValuation.holdingsValueMinorUnits)) +
+        (terminalValuation.holdingsValuedAtLatestFillPriceInstrumentIds.length
+            ? '; holding(s) valued at latest fill price (no visible bar): ' +
+              escapeHtml(terminalValuation.holdingsValuedAtLatestFillPriceInstrumentIds.join(', '))
+            : '') +
+        '.</p>' +
         '<p class="muted">' +
         escapeHtml(drawdownDetail) +
         ' ' +
@@ -923,7 +1049,11 @@ export function renderBacktestRunReportHtml(run, generatedAt = new Date().toISOS
         '</p><p class="muted">' +
         escapeHtml(data.quantityPolicyLimitation) +
         '</p></section>' +
-        '<footer><strong>Methodology and limitations</strong><p>Cash, holdings, costs and slippage come from the deterministic simulator: fills execute at the open of the next eligible trading session after each decision, with explicitly configured costs and taxes. Total return is final portfolio value minus initial capital, divided by initial capital. XIRR is the simulator money-weighted return from the initial capital outflow at the run start and the final portfolio value at the last decision; an unavailable XIRR stays unavailable. Drawdown is computed over the per-decision portfolio valuation path.</p>' +
+        '<footer><strong>Methodology and limitations</strong><p>Terminal valuation methodology ' +
+        escapeHtml(terminalValuation.methodology) +
+        ': ' +
+        escapeHtml(terminalValuation.disclosure) +
+        '</p><p>Cash, holdings, costs and slippage come from the deterministic simulator: fills execute at the open of the next eligible trading session after each decision, with explicitly configured costs and taxes. Total return is final portfolio value minus initial capital, divided by initial capital. XIRR is the simulator money-weighted return from the initial capital outflow at the run start and the final portfolio value at the last decision; an unavailable XIRR stays unavailable. Drawdown is computed over the per-decision portfolio valuation path.</p>' +
         '<p>No broker connection, live order, real-time market-data fetch, household-ledger read or write, FX conversion, corporate-action price adjustment beyond the recorded opt-ins, tax advice, risk score, recommendation or trading instruction is included. This standalone report contains no scripts, remote assets or network dependencies.</p></footer>' +
         '</main></body></html>'
     );
@@ -985,6 +1115,36 @@ export function backtestRunReportToCsv(run) {
     summary[26] = csvText('available');
     summary[27] = csvText('');
     rows.push(summary.join(','));
+    const terminalValuation = terminalValuationOf(metrics);
+    for (const [label, value, status, reason] of [
+        ['Final cash (paise)', terminalValuation.cashMinorUnits, 'cash component', ''],
+        [
+            'Final holdings value (paise)',
+            terminalValuation.holdingsValueMinorUnits,
+            'holdings component',
+            '',
+        ],
+        ['Cash share of final value', terminalValuation.cashShareOfTotal, 'available', ''],
+        ['Holdings share of final value', terminalValuation.holdingsShareOfTotal, 'available', ''],
+        [
+            'Terminal valuation methodology',
+            null,
+            terminalValuation.methodology,
+            terminalValuation.disclosure +
+                ' Holdings valued at latest fill price (no visible bar): ' +
+                (terminalValuation.holdingsValuedAtLatestFillPriceInstrumentIds.join(' ') ||
+                    'none recorded') +
+                '. Is verified market price: no.',
+        ],
+    ]) {
+        const row = runColumns(blank());
+        row[0] = csvText('Metric');
+        row[24] = csvText(label);
+        row[25] = csvNumber(value);
+        row[26] = csvText(status);
+        row[27] = csvText(reason);
+        rows.push(row.join(','));
+    }
     for (const [key, label] of RISK_METRICS) {
         const row = runColumns(blank());
         row[0] = csvText('Metric');

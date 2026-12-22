@@ -318,11 +318,13 @@ async function renderFamilyWealth() {
                 '</h4><p class="saved-goal-meta">As of ' +
                 escapeHtml(asOf) +
                 '</p></div></div>' +
-                '<div class="saved-goal-progress"><span>Portfolio value (virtual cash + positions)</span><strong>' +
+                '<div class="saved-goal-progress"><span>Portfolio value (hybrid cash-adjusted: virtual cash + holdings; not a verified market price)</span><strong>' +
                 escapeHtml(moneyPaise(portfolio.portfolioValueMinorUnits)) +
                 '</strong></div>' +
-                '<p class="saved-goal-meta">Virtual cash ' +
+                '<p class="saved-goal-meta">Virtual cash (cash component) ' +
                 escapeHtml(moneyPaise(portfolio.cashMinorUnits)) +
+                ' · Holdings (holdings component) ' +
+                escapeHtml(moneyPaise(portfolio.holdingsValueMinorUnits)) +
                 ' · ' +
                 portfolio.positionCount +
                 (portfolio.positionCount === 1 ? ' position' : ' positions') +

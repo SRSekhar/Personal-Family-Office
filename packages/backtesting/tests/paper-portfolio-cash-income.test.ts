@@ -24,6 +24,7 @@ import {
     renderPaperReportHtml,
     validatePaperPortfolioReport,
 } from '../src/paper-reporting.js';
+import { buildCashAdjustedValuationBreakdown } from '../src/terminal-valuation.js';
 
 // Synthetic fixtures only; no live market data is used anywhere here.
 // Same four-day synthetic series as paper-portfolio.test.ts (closes
@@ -595,7 +596,13 @@ describe('paper portfolio cash management and dividend income (cycle 4)', () => 
         });
         soldOut.positions = [];
         soldOut.cashMinorUnits = 995_000;
+        soldOut.holdingsValueMinorUnits = 0;
         soldOut.portfolioValueMinorUnits = 995_000;
+        soldOut.valuationBreakdown = buildCashAdjustedValuationBreakdown({
+            totalValueMinorUnits: 995_000,
+            cashMinorUnits: 995_000,
+            holdingsValueMinorUnits: 0,
+        });
         soldOut.realizedPnlMinorUnits = -10_000;
         soldOut.unrealizedPnlMinorUnits = 0;
         soldOut.totalReturn = -0.005;

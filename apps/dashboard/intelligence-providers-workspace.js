@@ -20,6 +20,7 @@ import {
 import { buildTaxLotReport } from './investment-tax-lots.js';
 import { analyzePortfolioRisk } from './portfolio-risk.js';
 import { readAiResearchRecords } from './ai-research-records.js';
+import { sharedWorkspaceSnapshot, shouldRefreshForEvent } from './workspace-snapshot.js';
 import {
     corporateActionsProvider,
     drillDownFilter,
@@ -67,8 +68,7 @@ function register(slotId, provider) {
 function readLedger() {
     const input = {};
     for (const [name, key] of Object.entries(KEYS)) {
-        const raw = localStorage.getItem(key);
-        const value = raw === null ? [] : JSON.parse(raw);
+        const value = sharedWorkspaceSnapshot().read(key, []);
         if (!Array.isArray(value)) throw new Error(`Saved ${name} data is not a collection.`);
         input[name] = value;
     }
@@ -76,8 +76,7 @@ function readLedger() {
 }
 
 function readClassifications() {
-    const raw = localStorage.getItem('pfo-os.instrument-classifications.v1');
-    const value = raw === null ? [] : JSON.parse(raw);
+    const value = sharedWorkspaceSnapshot().read('pfo-os.instrument-classifications.v1', []);
     if (!Array.isArray(value)) throw new Error('Saved instrument classifications are not a collection.');
     return value;
 }
@@ -342,7 +341,9 @@ function handleDrillDown(event) {
 }
 
 function initialize() {
-    window.addEventListener('pfo:workspace-updated', refreshLedgerProviders);
+    window.addEventListener('pfo:workspace-updated', (event) => {
+        if (shouldRefreshForEvent(event, [...Object.values(KEYS), 'pfo-os.instrument-classifications.v1'])) refreshLedgerProviders();
+    });
     window.addEventListener('pfo:fire-simulation-run', (event) => {
         latestFireRun = event.detail ?? null;
     });

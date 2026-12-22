@@ -239,3 +239,14 @@ Packaging is a tarball/`git archive` of the CI-green tree plus a
 SHA-256 manifest (`manifest` / `verify-manifest` subcommands),
 verified after copying to the target machine. Full procedure:
 [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md).
+
+## Local Ollama proxy (ruling 6A)
+
+Ollama commentary is proxied by the dashboard server; the browser
+never calls Ollama directly and CSP stays `connect-src 'self'`.
+Disabled by default. To enable, start the server with
+`PFO_OLLAMA_PROXY_ENABLED=true` (optionally `PFO_OLLAMA_ENDPOINT`,
+`PFO_OLLAMA_MODEL`, `PFO_OLLAMA_TIMEOUT_MS` — loopback origin only,
+bounded timeout; invalid values refuse startup). The startup banner
+states the proxy state. See
+[../ai/ollama-proxy-decision.md](../ai/ollama-proxy-decision.md).

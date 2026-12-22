@@ -222,7 +222,10 @@ describe('family wealth and research payloads', () => {
                 paperAccountId: 'paper-1',
                 asOf: '2026-01-02T10:05:00.000Z',
                 cashMinorUnits: 9500000,
+                holdingsValueMinorUnits: 750000,
                 portfolioValueMinorUnits: 10250000,
+                valuationMethodology:
+                    'hybrid-cash-plus-holdings-latest-visible-close-or-latest-fill-price',
                 positionCount: 2,
                 openOrderCount: 1,
             },

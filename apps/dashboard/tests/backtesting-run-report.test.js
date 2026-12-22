@@ -124,9 +124,10 @@ describe('backtest run report', () => {
         for (const line of lines.slice(1)) expect(parseCsvLine(line)).toHaveLength(28);
         const byType = (type) => lines.filter((line) => parseCsvLine(line)[0] === type);
         expect(byType('Summary')).toHaveLength(1);
-        // 8 risk metrics + 5 proportions (CAGR, win rate, exposures,
-        // time in market) + 15 trade-statistic rows.
-        expect(byType('Metric')).toHaveLength(28);
+        // 5 terminal-valuation rows (ruling 1A) + 8 risk metrics + 5
+        // proportions (CAGR, win rate, exposures, time in market) + 15
+        // trade-statistic rows.
+        expect(byType('Metric')).toHaveLength(33);
         expect(csv).toContain('CAGR');
         expect(csv).toContain('Total realised P&L (paise)');
         expect(byType('Dataset')).toHaveLength(1);
@@ -302,5 +303,42 @@ describe('backtest run report static wiring', () => {
         expect(html).not.toContain('Your workspace stays in this browser.');
         expect(html).toContain('Your workspace stays on this device.');
         expect(html).toContain('Private by design');
+    });
+    it('ruling 1A: labels the hybrid terminal value and discloses cash, never a verified price', async () => {
+        const run = await realRun();
+        // Fixture sells out: terminal value is all cash (990,000 paise).
+        expect(run.metrics.terminalValuation.methodology).toBe(
+            'hybrid-cash-plus-holdings-latest-visible-close-or-latest-fill-price',
+        );
+        expect(run.metrics.terminalValuation.cashMinorUnits).toBe(990_000);
+        expect(run.metrics.terminalValuation.holdingsValueMinorUnits).toBe(0);
+        expect(run.metrics.finalHoldingsValueMinorUnits).toBe(0);
+        expect(run.metrics.terminalValuation.isVerifiedMarketPrice).toBe(false);
+        const html = renderBacktestRunReportHtml(run, '2026-01-04T12:00:00.000Z');
+        expect(html).toContain('hybrid cash-adjusted, not a verified market price');
+        expect(html).toContain('Final cash (cash component)');
+        expect(html).toContain('Final holdings value (holdings component)');
+        expect(html).toContain(
+            'hybrid-cash-plus-holdings-latest-visible-close-or-latest-fill-price',
+        );
+        const csv = backtestRunReportToCsv(run);
+        expect(csv).toContain('Terminal valuation methodology');
+        expect(csv).toContain('Is verified market price: no');
+        expect(csv).toContain('Final cash (paise)');
+        // Tampering the breakdown into a verified-price claim is rejected.
+        const tampered = structuredClone(run);
+        tampered.metrics.terminalValuation.isVerifiedMarketPrice = true;
+        expect(() => validateBacktestRunReport(tampered)).toThrow(/not a verified market price/i);
+        const relabelled = structuredClone(run);
+        relabelled.metrics.terminalValuation.methodology = 'verified-market-price';
+        expect(() => validateBacktestRunReport(relabelled)).toThrow(/must not be relabelled/i);
+        // Legacy run without the breakdown still renders labelled with
+        // cash/holdings derived from its recorded figures.
+        const legacy = structuredClone(run);
+        delete legacy.metrics.terminalValuation;
+        delete legacy.metrics.finalHoldingsValueMinorUnits;
+        const legacyHtml = renderBacktestRunReportHtml(legacy, '2026-01-04T12:00:00.000Z');
+        expect(legacyHtml).toContain('hybrid cash-adjusted, not a verified market price');
+        expect(legacyHtml).toContain('Final cash (cash component)');
     });
 });

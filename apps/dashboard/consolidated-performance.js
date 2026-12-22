@@ -1,5 +1,6 @@
 import { analyzeConsolidatedPerformance } from './analytics-runtime/ConsolidatedPerformance.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
+import { sharedWorkspaceSnapshot, shouldRefreshForEvent } from './workspace-snapshot.js';
 import { toLedgerAnalysisInput } from './investment-portfolio.js';
 import {
     partitionStoredCorporateActionsForPortfolio,
@@ -85,8 +86,7 @@ function readLedgerCollections() {
     };
     const input = {};
     for (const [name, key] of Object.entries(keys)) {
-        const raw = localStorage.getItem(key);
-        const value = raw === null ? [] : JSON.parse(raw);
+        const value = sharedWorkspaceSnapshot().read(key, []);
         if (!Array.isArray(value)) throw new Error('Saved ' + name + ' data is not an array.');
         input[name] = value;
     }
@@ -211,6 +211,11 @@ export function initializeConsolidatedPerformance() {
     // this, private figures stayed on screen in the sample
     // workspace and went stale after ledger changes. render()
     // itself refuses to show figures outside the private workspace.
-    window.addEventListener('pfo:workspace-updated', render);
+    window.addEventListener('pfo:workspace-updated', (event) => {
+        if (shouldRefreshForEvent(event, Object.values({
+            a: 'pfo-os.investment-accounts.v1', i: 'pfo-os.investment-instruments.v1',
+            t: 'pfo-os.investment-transactions.v1', v: 'pfo-os.investment-valuations.v1',
+        }))) render();
+    });
     render();
 }

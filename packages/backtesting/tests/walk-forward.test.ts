@@ -355,6 +355,8 @@ describe('walk-forward / out-of-sample evaluation', () => {
                 initialCapitalMinorUnits: standalone.metrics.initialCapitalMinorUnits,
                 finalPortfolioValueMinorUnits: standalone.metrics.finalPortfolioValueMinorUnits,
                 finalCashMinorUnits: standalone.metrics.finalCashMinorUnits,
+                finalHoldingsValueMinorUnits: standalone.metrics.finalHoldingsValueMinorUnits,
+                terminalValuation: standalone.metrics.terminalValuation,
                 totalReturn: standalone.metrics.totalReturn,
                 totalReturnUnavailableReason: standalone.metrics.totalReturnUnavailableReason,
                 totalCostsMinorUnits: standalone.metrics.totalCostsMinorUnits,
@@ -973,5 +975,145 @@ describe('walk-forward audit probes (leakage + digest reproducibility)', () => {
         const reordered = Object.fromEntries(Object.entries(config).reverse()) as typeof config;
         expect(evaluate({ baseConfiguration: reordered }).evaluationDigest)
             .toBe(evaluate().evaluationDigest);
+    });
+});
+
+describe('walk-forward out-of-sample fill-completion embargo (ruling 2A)', () => {
+    // A strategy that buys 10 at the last decision of every window.
+    // In-sample: last decision 2026-01-04T10:05 fills in the
+    // 2026-01-05 session (open 100), beyond the in-sample window end —
+    // in-sample windows carry no embargo, so it still executes and the
+    // holding is valued at the last in-sample close (120):
+    // 10000 - 1000 + 1200 = 10200.
+    // Out-of-sample 1: last decision 2026-01-08T10:05 would fill in
+    // the 2026-01-09 session, which does not complete within the
+    // window ending 2026-01-08T23:59:59 — refused, never executed.
+    // Out-of-sample 2: last decision has no next session at all, an
+    // ordinary no-fill rejection, not an embargo refusal.
+    function lastDecisionBuyer(): SimulationStrategy {
+        const script: Record<string, readonly SimulationOrderIntent[]> = {};
+        for (const index of [3, 7, 11] as const) {
+            const decisionAt = DECISION[index];
+            if (decisionAt !== undefined) {
+                script[decisionAt] = [{ instrumentId: 'instrument-1', side: 'buy', quantity: 10 }];
+            }
+        }
+        return scriptedStrategy(script, digest);
+    }
+
+    it('refuses an out-of-sample fill spilling beyond the window end instead of executing it', () => {
+        const result = evaluate({ parameterSets: [{ id: 'params-a', strategy: lastDecisionBuyer() }] });
+        const oos1 = result.results[1];
+        expect(oos1?.kind).toBe('out-of-sample');
+        expect(oos1?.outOfSampleEmbargo?.endAt).toBe('2026-01-08T23:59:59.000Z');
+        expect(oos1?.outOfSampleEmbargo?.rejectedOrderCount).toBe(1);
+        expect(oos1?.outOfSampleEmbargo?.rejectionReasons[0]).toMatch(/Fill-completion embargo:/);
+        expect(oos1?.outOfSampleEmbargo?.rejectionReasons[0]).toMatch(/does not complete within/);
+        // Not executed: no cash spent, no holding, no costs — the
+        // beyond-window 2026-01-09 open (100) never enters the result.
+        expect(oos1?.metrics.finalPortfolioValueMinorUnits).toBe(1_000_000);
+        expect(oos1?.metrics.finalCashMinorUnits).toBe(1_000_000);
+        expect(oos1?.metrics.totalReturn).toBeCloseTo(0, 10);
+        expect(oos1?.metrics.totalCostsMinorUnits).toBe(0);
+        expect(result.limitations.join(' ')).toMatch(/fill-completion embargo/i);
+    });
+
+    it('leaves in-sample windows unaffected: a spillover fill still executes there', () => {
+        const result = evaluate({ parameterSets: [{ id: 'params-a', strategy: lastDecisionBuyer() }] });
+        const isResult = result.results[0];
+        expect(isResult?.kind).toBe('in-sample');
+        expect(isResult?.outOfSampleEmbargo).toBeNull();
+        expect(isResult?.metrics.finalPortfolioValueMinorUnits).toBe(1_020_000);
+        expect(isResult?.metrics.finalCashMinorUnits).toBe(900_000);
+    });
+
+    it('does not count an ordinary no-next-session rejection as an embargo refusal', () => {
+        const result = evaluate({ parameterSets: [{ id: 'params-a', strategy: lastDecisionBuyer() }] });
+        const oos2 = result.results[2];
+        expect(oos2?.outOfSampleEmbargo?.rejectedOrderCount).toBe(0);
+        expect(oos2?.outOfSampleEmbargo?.rejectionReasons).toEqual([]);
+        expect(oos2?.metrics.finalPortfolioValueMinorUnits).toBe(1_000_000);
+    });
+
+    it('records the embargo with zero refusals when every out-of-sample fill completes inside the window', () => {
+        const result = evaluate();
+        for (const windowResult of result.results) {
+            if (windowResult.kind === 'out-of-sample') {
+                expect(windowResult.outOfSampleEmbargo?.endAt).toBe(windowResult.endAt);
+                expect(windowResult.outOfSampleEmbargo?.rejectedOrderCount).toBe(0);
+            } else {
+                expect(windowResult.outOfSampleEmbargo).toBeNull();
+            }
+        }
+        // Existing in-window fills are unchanged (block 2 +3%, block 3 -2%).
+        expect(result.results[1]?.metrics.finalPortfolioValueMinorUnits).toBe(1_030_000);
+        expect(result.results[2]?.metrics.finalPortfolioValueMinorUnits).toBe(980_000);
+    });
+
+    // Edge: the fill session ends exactly at the window end. The
+    // out-of-sample window ends at the 2026-01-08 session end
+    // (10:00); buying at the 2026-01-07 decision fills in that
+    // session (open 130), completing exactly at the window end, so
+    // it is allowed. A fixed fee makes execution observable:
+    // 10000 - 1300 - 5 + 10*130 (last visible close) = 9995.
+    function exactEndWindows(endAt: string): readonly WalkForwardWindow[] {
+        const [isWindow] = windows;
+        if (isWindow === undefined) { throw new Error('fixture windows missing'); }
+        return [
+            isWindow,
+            {
+                id: 'window-oos-exact', kind: 'out-of-sample',
+                startAt: '2026-01-05T00:00:00.000Z', endAt,
+                decisionTimes: DECISION.slice(4, 7)
+            }
+        ];
+    }
+
+    function exactEndStrategy(): SimulationStrategy {
+        const decisionAt = DECISION[6];
+        if (decisionAt === undefined) { throw new Error('fixture decision missing'); }
+        return scriptedStrategy(
+            { [decisionAt]: [{ instrumentId: 'instrument-1', side: 'buy', quantity: 10 }] },
+            digest
+        );
+    }
+
+    const feeAssumptions = { ...zeroAssumptions, fixedFeeMinorUnits: 500 };
+
+    it('allows a fill whose session completes exactly at the out-of-sample window end', () => {
+        const result = evaluate({
+            windows: exactEndWindows('2026-01-08T10:00:00.000Z'),
+            parameterSets: [{ id: 'params-a', strategy: exactEndStrategy() }],
+            executionAssumptions: feeAssumptions
+        });
+        const oos = result.results[1];
+        expect(oos?.outOfSampleEmbargo?.rejectedOrderCount).toBe(0);
+        expect(oos?.metrics.totalCostsMinorUnits).toBe(500);
+        expect(oos?.metrics.finalPortfolioValueMinorUnits).toBe(999_500);
+        expect(oos?.metrics.finalCashMinorUnits).toBe(869_500);
+    });
+
+    it('refuses the same fill when the window ends 1ms before the fill session completes', () => {
+        const result = evaluate({
+            windows: exactEndWindows('2026-01-08T09:59:59.999Z'),
+            parameterSets: [{ id: 'params-a', strategy: exactEndStrategy() }],
+            executionAssumptions: feeAssumptions
+        });
+        const oos = result.results[1];
+        expect(oos?.outOfSampleEmbargo?.rejectedOrderCount).toBe(1);
+        expect(oos?.metrics.totalCostsMinorUnits).toBe(0);
+        expect(oos?.metrics.finalPortfolioValueMinorUnits).toBe(1_000_000);
+        expect(oos?.metrics.finalCashMinorUnits).toBe(1_000_000);
+    });
+
+    it('rejects a malformed embargo end fail-closed at the simulation boundary', () => {
+        expect(() => runSimulation({
+            configuration: configuration(),
+            context: { datasets: [dataset()], universe: universe(), calendar: calendar() },
+            decisionTimes: DECISION.slice(0, 2),
+            strategy: strategyA(),
+            executionAssumptions: zeroAssumptions,
+            fillCompletionEmbargoEndAt: '2026-01-08 10:00'
+        })).toThrow(/Fill-completion embargo end must be a canonical UTC ISO-8601 timestamp/);
     });
 });

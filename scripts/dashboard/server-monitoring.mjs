@@ -205,6 +205,7 @@ export function buildMonitoringStatus({
     metrics = null,
     backupVerification = null,
     rollbackDrill = null,
+    capacity = null,
     thresholds = {},
     now = () => Date.now(),
 } = {}) {
@@ -286,6 +287,19 @@ export function buildMonitoringStatus({
             'See docs/operations/PERFORMANCE_AND_RELIABILITY.md for scale budgets and profiling.'));
     }
 
+    // Ruling 5A: 80% of the 32 MiB single-payload cap warns; the cap
+    // itself remains a hard refusal, never truncation.
+    const capacitySummary = capacity && Number.isFinite(capacity.percent)
+        ? { payloadBytes: capacity.payloadBytes ?? null, maxBytes: capacity.maxBytes ?? null,
+            percent: capacity.percent, warningThresholdPercent: capacity.warningThresholdPercent ?? 80,
+            state: capacity.state ?? (capacity.percent >= 80 ? 'warning' : 'ok') }
+        : null;
+    if (capacitySummary && capacitySummary.percent >= capacitySummary.warningThresholdPercent) {
+        alerts.push(alert('payload-capacity-warning', capacitySummary.percent >= 95 ? 'critical' : 'warning',
+            `Workspace payload is ${capacitySummary.percent}% of the 32 MiB single-payload capacity.`,
+            'Export a verified backup; review large collections. Saves refuse (never truncate) at 100%.'));
+    }
+
     alerts.sort((a, b) => SEVERITY_ORDER[b.severity] - SEVERITY_ORDER[a.severity]
         || a.id.localeCompare(b.id));
     const status = alerts.some((entry) => entry.severity === 'critical')
@@ -300,6 +314,7 @@ export function buildMonitoringStatus({
         metrics: metrics ?? null,
         backupVerification: backup,
         rollbackDrill: drill,
+        capacity: capacitySummary,
         alerts,
     };
 }

@@ -17,11 +17,13 @@ import type {
     SimulationStrategy
 } from './simulation.js';
 import {
+    FILL_EMBARGO_REJECTION_PREFIX,
     runSimulation,
     SIMULATION_ENGINE_VERSION,
     SIMULATION_EXECUTION_TIMING
 } from './simulation.js';
 import { canonicalizeJsonValue } from './run-storage.js';
+import type { TerminalValuationBreakdown } from './terminal-valuation.js';
 import { validateBacktestRunConfiguration } from './validation.js';
 import type {
     WalkForwardParameterRanking,
@@ -89,6 +91,19 @@ import {
  * evaluation digest, and without the request the result carries no assessment at all.
  * No threshold value in this repository is owner-approved: the proposal's decisions
  * D1–D7 remain open, and the mechanism endorses no value.
+ *
+ * Out-of-sample embargo (ruling 2A / DEC-0020): every out-of-sample
+ * window run is given a fill-completion embargo at the window end
+ * (`fillCompletionEmbargoEndAt` in `./simulation.ts`). A trade decided
+ * inside the window whose fill session would not complete within the
+ * window — the fill bar ends after the window end, so its open and
+ * realised volume come from beyond the testing window — is refused at
+ * fill scheduling and recorded rejected; it is never executed and
+ * never merely disclosed. A fill session ending exactly at the window
+ * end completes within the window and is allowed. Each out-of-sample
+ * window result records the embargo end and every refusal reason
+ * (`outOfSampleEmbargo`); in-sample windows carry no embargo and are
+ * unaffected, so in-sample behaviour is exactly as before.
  *
  * Fail-closed: overlapping or non-chronological windows, windows outside
  * the base run window or the dataset/calendar coverage, a missing
@@ -211,8 +226,11 @@ export interface WalkForwardMetricSummary {
 
 export interface WalkForwardWindowMetrics {
     readonly initialCapitalMinorUnits: number;
+    /** Hybrid cash-adjusted terminal value for this window; not a verified market price (ruling 1A). */
     readonly finalPortfolioValueMinorUnits: number;
     readonly finalCashMinorUnits: number;
+    readonly finalHoldingsValueMinorUnits: number;
+    readonly terminalValuation: TerminalValuationBreakdown;
     readonly totalReturn: number | null;
     readonly totalReturnUnavailableReason: string | null;
     readonly totalCostsMinorUnits: number;
@@ -257,6 +275,19 @@ export interface WalkForwardWindowResult {
      * while a holding was held in this window.
      */
     readonly corporateActionAdjustmentsApplied: readonly CorporateActionAdjustmentRecord[];
+    /**
+     * Out-of-sample fill-completion embargo applied to this window
+     * (ruling 2A / DEC-0020). Present for out-of-sample windows: the
+     * embargo end (the window end) and the rejection reason of every
+     * order refused because its fill session would not complete
+     * within the window, in decision order. Null for in-sample
+     * windows, which carry no embargo.
+     */
+    readonly outOfSampleEmbargo: {
+        readonly endAt: IsoTimestamp;
+        readonly rejectedOrderCount: number;
+        readonly rejectionReasons: readonly string[];
+    } | null;
     readonly survivorshipBiasStatement: string;
     /** Limitations carried from this window's run result. */
     readonly limitations: readonly string[];
@@ -338,7 +369,18 @@ export interface WalkForwardEvaluationResult {
     readonly stabilityAssessment?: WalkForwardStabilityAssessment;
 }
 
-export const WALK_FORWARD_EVALUATION_VERSION = 'walk-forward-v1' as const;
+/**
+ * Evaluation semantics version, bound into the evaluation digest.
+ * v2 (ruling 2A / DEC-0020): out-of-sample windows run under a
+ * fill-completion embargo at the window end, so an evaluation that
+ * would previously have executed a spillover fill now refuses it and
+ * must not share a digest with its v1 counterpart.
+ */
+export const WALK_FORWARD_EVALUATION_VERSION = 'walk-forward-v2' as const;
+
+/** Out-of-sample embargo policy identifier, bound into both digests. */
+export const WALK_FORWARD_OUT_OF_SAMPLE_EMBARGO_POLICY =
+    'fill-completion-within-window-v1' as const;
 
 const NO_OPTIMISATION_STATEMENT =
     'No parameter optimisation was performed: candidate parameter sets supplied by the caller were evaluated as given across every window, '
@@ -366,6 +408,7 @@ const WALK_FORWARD_STABILITY_LIMITATION_WITH_ASSESSMENT =
 const WALK_FORWARD_LIMITATIONS: readonly string[] = [
     'Each window is an independent runSimulation() run that restarts from the base initial capital: cash, holdings and decisions never carry between windows, so aggregate means are arithmetic means of per-window metrics and are NOT a compounded portfolio return.',
     'In-sample results are not evidence of out-of-sample performance. Only the caller-configured out-of-sample windows are out-of-sample evidence, and they are limited to the windows and decision times supplied.',
+    'Out-of-sample windows run under a fill-completion embargo at the window end (ruling 2A): a trade whose fill session would not complete within the window is refused and recorded rejected in that window result (outOfSampleEmbargo), never executed on beyond-window prices or volume and never merely disclosed. A fill session ending exactly at the window end completes within the window and is allowed. In-sample windows carry no embargo.',
     'Parameter-stability figures are descriptive dispersion (mean, population standard deviation, minimum, maximum, range) of total return, maximum drawdown and XIRR only — the metrics runSimulation() returns. No stability threshold is defined, so no dispersion value is presented as a pass/fail verdict.',
     'Every window inherits the simulator limitations recorded in its run result: next-bar-open execution, NSE daily (1d) OHLCV only, no broker or live trading, no household-ledger mutation, integer-paise INR accounting, explicit costs/slippage, and corporate actions enforced from supplied evidence under the configured policy (CORP-002–CORP-006). Split restatement and dividend cash credit apply only when the caller opts in (CORP-007/008) and are recorded per window; a run with no corporate-action evidence proceeds only with that limitation recorded. Total-return-adjusted prices are rejected.'
 ];
@@ -726,6 +769,13 @@ export function runWalkForwardEvaluation(input: WalkForwardEvaluationInput): Wal
             },
             parameterSetId: parameterSet.id,
             executionAssumptions: input.executionAssumptions,
+            // The embargo determines which orders may fill in this
+            // window, so it is bound into the window digest: the same
+            // window with and without the embargo (or with a different
+            // embargo end) can never share a digest.
+            outOfSampleEmbargo: window.kind === 'out-of-sample'
+                ? { policy: WALK_FORWARD_OUT_OF_SAMPLE_EMBARGO_POLICY, endAt: window.endAt }
+                : null,
             corporateActionAdjustments,
             datasetVersions: contextProvenance.datasetVersions,
             universe: contextProvenance.universe,
@@ -744,6 +794,12 @@ export function runWalkForwardEvaluation(input: WalkForwardEvaluationInput): Wal
             decisionTimes: window.decisionTimes,
             strategy: parameterSet.strategy,
             executionAssumptions: input.executionAssumptions,
+            // Ruling 2A embargo: out-of-sample windows only. In-sample
+            // windows pass no embargo and schedule fills exactly as
+            // before.
+            ...(window.kind === 'out-of-sample'
+                ? { fillCompletionEmbargoEndAt: window.endAt }
+                : {}),
             ...(input.corporateActionAdjustments !== undefined
                 ? { corporateActionAdjustments: input.corporateActionAdjustments }
                 : {})
@@ -751,6 +807,12 @@ export function runWalkForwardEvaluation(input: WalkForwardEvaluationInput): Wal
         if (firstRun === undefined) {
             firstRun = run;
         }
+        const embargoRejectionReasons: readonly string[] = window.kind === 'out-of-sample'
+            ? run.decisions.flatMap((decision) =>
+                decision.orders.flatMap((order) =>
+                    order.shortfallReasons.filter((reason) =>
+                        reason.startsWith(FILL_EMBARGO_REJECTION_PREFIX))))
+            : [];
         results.push({
             windowId: window.id,
             kind: window.kind,
@@ -765,6 +827,8 @@ export function runWalkForwardEvaluation(input: WalkForwardEvaluationInput): Wal
                 initialCapitalMinorUnits: run.metrics.initialCapitalMinorUnits,
                 finalPortfolioValueMinorUnits: run.metrics.finalPortfolioValueMinorUnits,
                 finalCashMinorUnits: run.metrics.finalCashMinorUnits,
+                finalHoldingsValueMinorUnits: run.metrics.finalHoldingsValueMinorUnits,
+                terminalValuation: run.metrics.terminalValuation,
                 totalReturn: run.metrics.totalReturn,
                 totalReturnUnavailableReason: run.metrics.totalReturnUnavailableReason,
                 totalCostsMinorUnits: run.metrics.totalCostsMinorUnits,
@@ -778,6 +842,13 @@ export function runWalkForwardEvaluation(input: WalkForwardEvaluationInput): Wal
             },
             corporateActionAdjustments: { ...run.corporateActionAdjustments },
             corporateActionAdjustmentsApplied: [...run.corporateActionAdjustmentsApplied],
+            outOfSampleEmbargo: window.kind === 'out-of-sample'
+                ? {
+                    endAt: window.endAt,
+                    rejectedOrderCount: embargoRejectionReasons.length,
+                    rejectionReasons: embargoRejectionReasons
+                }
+                : null,
             survivorshipBiasStatement: run.survivorshipBiasStatement,
             limitations: [...run.limitations]
         });
@@ -846,6 +917,7 @@ export function runWalkForwardEvaluation(input: WalkForwardEvaluationInput): Wal
             }
         })),
         executionAssumptions: input.executionAssumptions,
+        outOfSampleEmbargoPolicy: WALK_FORWARD_OUT_OF_SAMPLE_EMBARGO_POLICY,
         corporateActionAdjustments,
         datasetVersions: firstRun.datasetVersions,
         universe: contextProvenance.universe,

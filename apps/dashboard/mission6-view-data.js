@@ -437,7 +437,13 @@ export function summarizePaperPortfolios(payload) {
             paperAccountId: portfolio.paperAccountId,
             asOf: portfolio.asOf,
             cashMinorUnits: portfolio.cashMinorUnits,
+            holdingsValueMinorUnits:
+                portfolio.holdingsValueMinorUnits ??
+                portfolio.portfolioValueMinorUnits - portfolio.cashMinorUnits,
             portfolioValueMinorUnits: portfolio.portfolioValueMinorUnits,
+            valuationMethodology:
+                portfolio.valuationBreakdown?.methodology ??
+                'hybrid-cash-plus-holdings-latest-visible-close-or-latest-fill-price',
             positionCount: portfolio.positionCount,
             openOrderCount: portfolio.openOrderIds.length,
         };

@@ -215,10 +215,66 @@ const DIVIDEND_DOUBLE_COUNT_WINDOW_AFTER_MS = 45 * 24 * 60 * 60 * 1000;
  * owner-confirmed rule (ruling 2A, 2026-12-19), NOT an assumption:
  * reports must surface it as a disclosure/methodology note, never
  * bundled into an assumptions list. (The acquisition date assigned
- * to bonus shares in tax lots remains a rule-set assumption.)
+ * to bonus shares in tax lots remains a rule-set assumption; see
+ * `BONUS_DATE_INHERITANCE_ASSUMPTION`.)
  */
 export const BONUS_ZERO_COST_BASIS_DISCLOSURE =
-    'Bonus shares carry zero cost basis (owner-confirmed rule 2A, 2026-12-19): bonus shares are added as a zero-cost lot, the original lots keep their cost basis, and total cost basis is unchanged. This is an owner-confirmed rule, not an assumption.';
+    'Bonus shares carry zero cost basis (owner-confirmed rule 2A, 2026-12-19): bonus shares are added as zero-cost lots, the original lots keep their cost basis, and total cost basis is unchanged. This is an owner-confirmed rule, not an assumption.';
+
+/**
+ * Labelled accounting assumption for bonus acquisition dates
+ * (ruling 3A, bonus-date inheritance): the bonus quantity is split
+ * pro-rata across the lots open at the action date and each bonus
+ * sub-lot inherits its source lot's acquisition date, so holding
+ * periods run from the inherited date. Unlike the zero-cost rule
+ * above this is NOT owner-confirmed tax law: it stays an explicit
+ * assumption pending tax-rule confirmation (ruling 4C deferred),
+ * and tax reports must surface it in assumptions and warnings
+ * whenever it is applied, never as a confirmed rule.
+ */
+export const BONUS_DATE_INHERITANCE_ASSUMPTION =
+    'Bonus shares inherit acquisition dates pro-rata (accounting assumption pending tax-rule confirmation, ruling 4C deferred): the bonus quantity is split across the lots open at the action date in proportion to each lot\'s quantity, each bonus sub-lot carries its source lot\'s acquisition date, and holding periods run from the inherited date. This date inheritance is an assumption, not confirmed tax law.';
+
+/**
+ * Splits a bonus entitlement pro-rata across source lots (ruling
+ * 3A): each source lot earns `quantity × ratio` bonus shares.
+ * Every per-lot allocation must be a whole number of shares
+ * (within 1e-6). A fractional per-lot allocation is ambiguous —
+ * whole bonus shares cannot be assigned to source lots (and thus
+ * to inherited acquisition dates) without an invented rounding or
+ * reallocation rule — so it fails closed with a `RangeError`
+ * naming the action, even when the position-level entitlement is
+ * whole. Shared verbatim by the canonical ledger engine and the
+ * tax-lot engine so the two can never allocate differently.
+ */
+export function allocateBonusQuantityProRata(
+    sourceQuantities: readonly number[],
+    ratio: number,
+    label: string,
+): number[] {
+    if (!Number.isFinite(ratio) || ratio <= 0) {
+        throw new RangeError(
+            `Bonus corporate action ${label} ratio must be a positive finite number; refused.`,
+        );
+    }
+    return sourceQuantities.map((quantity, index) => {
+        if (!Number.isFinite(quantity) || quantity <= 0) {
+            throw new RangeError(
+                `Bonus corporate action ${label} source lot ${String(index)} quantity must be a positive finite number; refused.`,
+            );
+        }
+        const allocation = quantity * ratio;
+        if (Math.abs(allocation - Math.round(allocation)) > 1e-6) {
+            throw new RangeError(
+                `Bonus corporate action ${label} pro-rata allocation for source lot ${String(index)} `
+                + `(${String(quantity)} shares held) is ${String(allocation)} shares, not a whole number; `
+                + 'the allocation to inherited acquisition dates is ambiguous and is refused '
+                + 'without rounding or reallocation (fail closed).',
+            );
+        }
+        return Math.round(allocation);
+    });
+}
 
 /**
  * A corporate action that changes the quantity of a held instrument,
@@ -227,10 +283,17 @@ export const BONUS_ZERO_COST_BASIS_DISCLOSURE =
  * `ratio` is the new (split) or additional (bonus) quantity per 1 unit
  * held, and must be positive. A split scales every open lot — quantity
  * × ratio, unit cost ÷ ratio — so the cost basis is preserved exactly.
- * A bonus adds a zero-cost lot for the additional quantity: the
- * owner-confirmed rule (ruling 2A, 2026-12-19; Mission 10), not an
- * invented market value — total cost basis is unchanged and average
- * cost per share dilutes; a fractional entitlement is refused. A dividend
+ * A bonus adds zero-cost sub-lots for the additional quantity,
+ * split pro-rata across the lots open at the action date (ruling
+ * 3A): the owner-confirmed zero-cost rule (ruling 2A, 2026-12-19;
+ * Mission 10), not an invented market value — total cost basis is
+ * unchanged and average cost per share dilutes; a fractional
+ * entitlement, including a fractional per-lot pro-rata allocation,
+ * is refused. In tax lots each sub-lot inherits its source lot's
+ * acquisition date (labelled assumption, ruling 4C deferred); this
+ * position projection carries no lot dates, so here the split only
+ * fixes lot count and FIFO relief order (sub-lots relieve after the
+ * pre-bonus lots, in source-lot order, as the single bonus lot did). A dividend
  * credits `amountPerShareMinorUnits` paise per share held at the
  * action's date, as dividend income; the credit must be a whole
  * number of paise or the action is refused. Actions dated after the
@@ -1288,16 +1351,20 @@ function applyCorporateAction(
         }
         return;
     }
-    // Bonus (owner-confirmed rule, ruling 2A, 2026-12-19; Mission
-    // 10): zero-cost lot for the additional quantity, so total cost
-    // basis is unchanged and average cost dilutes — no market value
-    // is invented. The additional quantity must be a whole number
-    // of shares (checked for every affected position before any lot
-    // is added): a fractional entitlement is refused with its
-    // residual, exactly like a split — never rounded away
-    // (ruling 5B).
+    // Bonus (owner-confirmed zero-cost rule, ruling 2A, 2026-12-19;
+    // Mission 10; pro-rata split ruling 3A): zero-cost sub-lots for
+    // the additional quantity, split across the lots open at the
+    // action date in proportion to each lot's quantity, so total
+    // cost basis is unchanged and average cost dilutes — no market
+    // value is invented. Each per-lot allocation must be a whole
+    // number of shares (checked for every affected position before
+    // any lot is added): a fractional entitlement or an ambiguous
+    // fractional pro-rata allocation is refused, exactly like a
+    // split — never rounded away or reallocated (ruling 5B).
+    // Sub-lots append in source-lot order, so FIFO relief order is
+    // unchanged from the former single bonus lot.
     const bonusRefusals: string[] = [];
-    const bonusLots: Array<{ position: MutablePosition; quantity: number }> = [];
+    const bonusLots: Array<{ position: MutablePosition; quantities: number[] }> = [];
     for (const position of positions.values()) {
         if (position.instrument.id.toString() !== action.instrumentId) {
             continue;
@@ -1306,14 +1373,18 @@ function applyCorporateAction(
         if (openQuantity <= QUANTITY_TOLERANCE) {
             continue;
         }
-        const additionalQuantity = openQuantity * (action.ratio as number);
-        const quantityResidual = additionalQuantity - Math.round(additionalQuantity);
-        if (Math.abs(quantityResidual) > 1e-6) {
-            bonusRefusals.push(
-                `bonus quantity ${String(additionalQuantity)} shares leaves a residual of ${String(quantityResidual)} shares`,
-            );
-        } else {
-            bonusLots.push({ position, quantity: Math.round(additionalQuantity) });
+        const sourceQuantities = position.lots
+            .filter((lot) => lot.remainingQuantity > QUANTITY_TOLERANCE)
+            .map((lot) => lot.remainingQuantity);
+        try {
+            bonusLots.push({
+                position,
+                quantities: allocateBonusQuantityProRata(
+                    sourceQuantities, action.ratio as number, label,
+                ),
+            });
+        } catch (error) {
+            bonusRefusals.push(error instanceof Error ? error.message : String(error));
         }
     }
     if (bonusRefusals.length > 0) {
@@ -1322,9 +1393,12 @@ function applyCorporateAction(
             + 'The action is refused rather than rounding a fractional bonus entitlement.',
         );
     }
-    for (const { position, quantity } of bonusLots) {
-        position.lots.push({ remainingQuantity: quantity, unitCost: 0 });
-        position.openQuantity += quantity;
+    for (const { position, quantities } of bonusLots) {
+        for (const quantity of quantities) {
+            if (quantity <= 0) {continue;}
+            position.lots.push({ remainingQuantity: quantity, unitCost: 0 });
+            position.openQuantity += quantity;
+        }
     }
 }
 

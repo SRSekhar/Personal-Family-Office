@@ -416,6 +416,52 @@ Consequences
 
 ---
 
+## DEC-0020
+
+Title
+
+Walk-Forward Out-of-Sample Fill-Completion Embargo (Ruling 2A)
+
+Status
+
+Accepted — owner ruling 2A, implemented in
+`packages/backtesting/src/walk-forward.ts` and
+`packages/backtesting/src/simulation.ts`.
+
+Decision
+
+Every out-of-sample walk-forward window runs under a fill-completion
+embargo at the window end. A trade decided inside the window whose
+fill session would not complete within the window — the fill bar ends
+after the window end, so its open and realised volume come from
+beyond the testing window — is refused at fill scheduling and
+recorded as a rejected order with an explicit embargo reason. It is
+never executed and never merely disclosed. Completion is judged by
+the fill session end, not its open, because the volume-participation
+cap consumes the session's realised volume, knowable only at that
+session's close; a fill session ending exactly at the window end
+completes within the window and is allowed. In-sample windows carry
+no embargo and are unaffected. Each out-of-sample window result
+records the embargo end and every refusal reason
+(`outOfSampleEmbargo`); the embargo policy
+(`fill-completion-within-window-v1`) is bound into the window
+configuration digest and the evaluation digest, and the evaluation
+semantics version is `walk-forward-v2`.
+
+Consequences
+
+- Out-of-sample metrics can no longer include a fill priced or
+  volume-capped by a session beyond the testing window; a strategy
+  trading at the last out-of-sample decision may now show that order
+  refused instead of filled.
+- Standalone simulations are unchanged unless the caller explicitly
+  supplies `fillCompletionEmbargoEndAt`; a malformed embargo end is
+  rejected fail-closed.
+- Evaluation and window digests differ from `walk-forward-v1`
+  evaluations of the same inputs, by design.
+
+---
+
 ## Future Decisions
 
 Every significant architectural or product decision shall be recorded here before implementation.

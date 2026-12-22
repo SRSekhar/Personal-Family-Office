@@ -12,6 +12,7 @@ import { resolveBacktestRepositoryRoot } from './host-storage-paths.js';
 import { computeCagr, computeExposure, computeTradeStatistics } from './run-metrics.js';
 import type { SimulationHolding, SimulationRunResult } from './simulation.js';
 import { SIMULATION_ENGINE_VERSION } from './simulation.js';
+import { validateCashAdjustedValuationBreakdown } from './terminal-valuation.js';
 
 export type BacktestRunStorageFaultPoint =
     | 'artifact-published'
@@ -875,6 +876,31 @@ export function validateBacktestRunResult(
     }
     if (metrics.finalPortfolioValueMinorUnits < metrics.finalCashMinorUnits) {
         throw new RangeError('Final portfolio value cannot be below final cash.');
+    }
+    // Ruling 1A terminal valuation: newer records carry the hybrid
+    // methodology label and cash/holdings breakdown; when present it
+    // must reconcile exactly and must not claim the cash-adjusted
+    // total is a verified market price. Older stored records may lack
+    // it (like the attribution fields below) and remain verifiable on
+    // their recorded cash/total figures, which consumers must still
+    // label with the hybrid methodology when rendering.
+    const rawMetrics = metrics as unknown as Record<string, unknown>;
+    if (rawMetrics['finalHoldingsValueMinorUnits'] !== undefined
+        && rawMetrics['finalHoldingsValueMinorUnits']
+            !== metrics.finalPortfolioValueMinorUnits - metrics.finalCashMinorUnits) {
+        throw new RangeError('Final holdings value does not equal final portfolio value minus final cash.');
+    }
+    if (rawMetrics['terminalValuation'] !== undefined) {
+        validateCashAdjustedValuationBreakdown(
+            rawMetrics['terminalValuation'],
+            {
+                totalValueMinorUnits: metrics.finalPortfolioValueMinorUnits,
+                cashMinorUnits: metrics.finalCashMinorUnits,
+                holdingsValueMinorUnits:
+                    metrics.finalPortfolioValueMinorUnits - metrics.finalCashMinorUnits
+            },
+            'Terminal valuation breakdown'
+        );
     }
     requireNonNegativeInteger(metrics.totalCostsMinorUnits, 'Total costs');
     requireNonNegativeInteger(metrics.totalSlippageMinorUnits, 'Total slippage');

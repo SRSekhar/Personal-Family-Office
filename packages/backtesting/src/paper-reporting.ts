@@ -10,6 +10,11 @@ import type {
     PaperPortfolioReport,
     PaperPosition,
 } from './paper-portfolio.js';
+import type { CashAdjustedValuationBreakdown } from './terminal-valuation.js';
+import {
+    buildCashAdjustedValuationBreakdown,
+    validateCashAdjustedValuationBreakdown,
+} from './terminal-valuation.js';
 
 /**
  * Standalone exports for the paper portfolio report (IPM-08.6).
@@ -58,7 +63,9 @@ const REPORT_KEYS: readonly string[] = [
     'initialCapitalMinorUnits',
     'cashMinorUnits',
     'positions',
+    'holdingsValueMinorUnits',
     'portfolioValueMinorUnits',
+    'valuationBreakdown',
     'openOrderIds',
     'engineVersion',
     'executionTiming',
@@ -1057,6 +1064,49 @@ export function validatePaperPortfolioReport(
                 `(${String(portfolioValueMinorUnits)} paise).`,
         );
     }
+    // Ruling 1A: the portfolio value is a hybrid cash-adjusted total.
+    // A recorded breakdown must reconcile and must not claim to be a
+    // verified market price; a legacy report without one is still
+    // rendered with the breakdown derived from its cash/positions
+    // (see resolveValuationBreakdown), never as a market price.
+    if (
+        report['holdingsValueMinorUnits'] !== undefined &&
+        requireNonNegativeInteger(report['holdingsValueMinorUnits'], 'Holdings value') !==
+            positionsValue
+    ) {
+        throw new RangeError('Holdings value does not equal the sum of position values.');
+    }
+    if (report['valuationBreakdown'] !== undefined) {
+        const breakdown = validateCashAdjustedValuationBreakdown(
+            report['valuationBreakdown'],
+            {
+                totalValueMinorUnits: portfolioValueMinorUnits,
+                cashMinorUnits,
+                holdingsValueMinorUnits: positionsValue,
+            },
+            'Paper valuation breakdown',
+        );
+        if (breakdown.holdingsBasisRecorded) {
+            const visibleClose = positions
+                .filter((position) => !position.valuedAtFillPrice)
+                .map((position) => position.instrumentId)
+                .sort();
+            const fillPrice = positions
+                .filter((position) => position.valuedAtFillPrice)
+                .map((position) => position.instrumentId)
+                .sort();
+            if (
+                JSON.stringify(breakdown.holdingsValuedAtLatestVisibleCloseInstrumentIds) !==
+                    JSON.stringify(visibleClose) ||
+                JSON.stringify(breakdown.holdingsValuedAtLatestFillPriceInstrumentIds) !==
+                    JSON.stringify(fillPrice)
+            ) {
+                throw new RangeError(
+                    'Paper valuation breakdown holdings basis does not match the positions valuedAtFillPrice flags.',
+                );
+            }
+        }
+    }
     const positionsUnrealized = positions.reduce(
         (sum, position) => sum + position.unrealizedPnlMinorUnits,
         0,
@@ -1508,6 +1558,37 @@ function metricRow(
 }
 
 /**
+ * The valuation breakdown to render: the recorded one when present,
+ * otherwise derived arithmetically from the report's own cash and
+ * positions (legacy reports), with the same methodology label and
+ * disclosure. Derivation invents no price: holdings value is the sum
+ * of the reported position values and the basis comes from each
+ * position's `valuedAtFillPrice` flag.
+ */
+function resolveValuationBreakdown(report: PaperPortfolioReport): CashAdjustedValuationBreakdown {
+    const recorded = (report as { valuationBreakdown?: CashAdjustedValuationBreakdown })
+        .valuationBreakdown;
+    if (recorded !== undefined) {
+        return recorded;
+    }
+    return buildCashAdjustedValuationBreakdown({
+        totalValueMinorUnits: report.portfolioValueMinorUnits,
+        cashMinorUnits: report.cashMinorUnits,
+        holdingsValueMinorUnits: report.positions.reduce(
+            (sum, position) => sum + position.valueMinorUnits,
+            0,
+        ),
+        holdingsValuedAtLatestVisibleCloseInstrumentIds: report.positions
+            .filter((position) => !position.valuedAtFillPrice)
+            .map((position) => position.instrumentId),
+        holdingsValuedAtLatestFillPriceInstrumentIds: report.positions
+            .filter((position) => position.valuedAtFillPrice)
+            .map((position) => position.instrumentId),
+        holdingsBasisRecorded: false,
+    });
+}
+
+/**
  * Renders a self-contained, script-free HTML paper portfolio report.
  * All dynamic text is HTML-escaped; the document contains no scripts,
  * no external assets and no links. Private-only: the document states
@@ -1515,6 +1596,7 @@ function metricRow(
  */
 export function renderPaperReportHtml(report: PaperPortfolioReport): string {
     validatePaperPortfolioReport(report);
+    const valuation = resolveValuationBreakdown(report);
 
     const positions = [...report.positions].sort((a, b) =>
         a.instrumentId < b.instrumentId ? -1 : a.instrumentId > b.instrumentId ? 1 : 0,
@@ -1825,8 +1907,9 @@ export function renderPaperReportHtml(report: PaperPortfolioReport): string {
             <h2 id="summary-heading">Summary</h2>
             <div class="metrics">
                 <div class="metric"><span class="metric-label">Initial virtual capital</span><span class="metric-value">${escapeHtml(formatMoney(report.initialCapitalMinorUnits))}</span></div>
-                <div class="metric"><span class="metric-label">Virtual cash</span><span class="metric-value">${escapeHtml(formatMoney(report.cashMinorUnits))}</span></div>
-                <div class="metric"><span class="metric-label">Portfolio value</span><span class="metric-value">${escapeHtml(formatMoney(report.portfolioValueMinorUnits))}</span></div>
+                <div class="metric"><span class="metric-label">Virtual cash (cash component)</span><span class="metric-value">${escapeHtml(formatMoney(report.cashMinorUnits))}</span></div>
+                <div class="metric"><span class="metric-label">Holdings value (holdings component)</span><span class="metric-value">${escapeHtml(formatMoney(valuation.holdingsValueMinorUnits))}</span></div>
+                <div class="metric"><span class="metric-label">Portfolio value (hybrid cash-adjusted, not a verified market price)</span><span class="metric-value">${escapeHtml(formatMoney(report.portfolioValueMinorUnits))}</span></div>
                 <div class="metric"><span class="metric-label">Total return</span><span class="metric-value">${escapeHtml(formatPercentage(report.totalReturn))}</span></div>
                 <div class="metric"><span class="metric-label">Realised P&amp;L</span><span class="metric-value">${escapeHtml(formatSignedMoney(report.realizedPnlMinorUnits))}</span></div>
                 <div class="metric"><span class="metric-label">Unrealised P&amp;L</span><span class="metric-value">${escapeHtml(formatSignedMoney(report.unrealizedPnlMinorUnits))}</span></div>
@@ -1840,6 +1923,7 @@ export function renderPaperReportHtml(report: PaperPortfolioReport): string {
                 <div class="metric"><span class="metric-label">Income yield on initial capital</span><span class="metric-value">${escapeHtml(formatPercentage(report.incomeYieldOnInitialCapital))}</span></div>
                 <div class="metric"><span class="metric-label">Income yield on portfolio value</span><span class="metric-value">${escapeHtml(metricCell(report.incomeYieldOnPortfolioValue, report.incomeYieldOnPortfolioValueUnavailableReason, formatPercentage))}</span></div>
             </div>
+            <p class="empty-state">Valuation methodology: ${escapeHtml(valuation.methodology)}. ${escapeHtml(valuation.disclosure)} Cash is ${escapeHtml(formatMoney(valuation.cashMinorUnits))} and holdings are ${escapeHtml(formatMoney(valuation.holdingsValueMinorUnits))} of the ${escapeHtml(formatMoney(valuation.totalValueMinorUnits))} total${valuation.holdingsValuedAtLatestFillPriceInstrumentIds.length > 0 ? `; holding(s) valued at latest fill price (no visible bar): ${escapeHtml(valuation.holdingsValuedAtLatestFillPriceInstrumentIds.join(', '))}` : ''}.</p>
             <p class="empty-state">Identity: portfolio value − initial capital = realised P&amp;L + unrealised P&amp;L − fees − taxes + income (integer paise; slippage is already inside the executed price and is not subtracted again). Income is dividend cash credited under the CORP-008 opt-in; interest income is always zero because no interest-bearing cash balance is modelled. Yields are cumulative over the paper window, never annualised.</p>
         </section>
         <section aria-labelledby="positions-heading">
@@ -1937,6 +2021,7 @@ function metricCsvRow(
  */
 export function renderPaperReportCsv(report: PaperPortfolioReport): string {
     validatePaperPortfolioReport(report);
+    const valuation = resolveValuationBreakdown(report);
 
     const sections: string[] = [];
 
@@ -1957,8 +2042,32 @@ export function renderPaperReportCsv(report: PaperPortfolioReport): string {
             ['Summary'],
             ['Metric', 'Value', 'Unit'],
             ['Initial virtual capital', report.initialCapitalMinorUnits, 'paise'],
-            ['Virtual cash', report.cashMinorUnits, 'paise'],
-            ['Portfolio value', report.portfolioValueMinorUnits, 'paise'],
+            ['Virtual cash (cash component)', report.cashMinorUnits, 'paise'],
+            ['Holdings value (holdings component)', valuation.holdingsValueMinorUnits, 'paise'],
+            [
+                'Portfolio value (hybrid cash-adjusted, not a verified market price)',
+                report.portfolioValueMinorUnits,
+                'paise',
+            ],
+            ['Valuation methodology', valuation.methodology, 'label'],
+            ['Valuation disclosure', valuation.disclosure, 'text'],
+            ['Cash share of portfolio value', valuation.cashShareOfTotal ?? '', 'decimal fraction'],
+            [
+                'Holdings share of portfolio value',
+                valuation.holdingsShareOfTotal ?? '',
+                'decimal fraction',
+            ],
+            [
+                'Holdings valued at latest visible close',
+                valuation.holdingsValuedAtLatestVisibleCloseInstrumentIds.join(' '),
+                'instrument ids',
+            ],
+            [
+                'Holdings valued at latest fill price (no visible bar)',
+                valuation.holdingsValuedAtLatestFillPriceInstrumentIds.join(' '),
+                'instrument ids',
+            ],
+            ['Is verified market price', 'no', 'label'],
             ['Total return', report.totalReturn, 'decimal fraction'],
             ['Realised P&L', report.realizedPnlMinorUnits, 'paise'],
             ['Unrealised P&L', report.unrealizedPnlMinorUnits, 'paise'],

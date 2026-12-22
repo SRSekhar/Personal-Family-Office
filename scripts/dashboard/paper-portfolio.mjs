@@ -489,7 +489,11 @@ function summarizePaperPortfolio(portfolio) {
         paperAccountId: snapshot.paperAccountId,
         asOf: snapshot.asOf,
         cashMinorUnits: snapshot.cashMinorUnits,
+        holdingsValueMinorUnits:
+            snapshot.holdingsValueMinorUnits ??
+            snapshot.portfolioValueMinorUnits - snapshot.cashMinorUnits,
         portfolioValueMinorUnits: snapshot.portfolioValueMinorUnits,
+        valuationBreakdown: snapshot.valuationBreakdown ?? null,
         positionCount: snapshot.positions.length,
         openOrderIds: [...snapshot.openOrderIds],
     };

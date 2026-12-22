@@ -12,6 +12,11 @@ import type {
 import type { SimulationOrderIntent, SimulationRunResult, SimulationStrategy } from '../src/simulation.js';
 import type { SimulationQuantityPolicies } from '../src/quantity-policies.js';
 import { runSimulation } from '../src/simulation.js';
+import {
+    buildCashAdjustedValuationBreakdown,
+    TERMINAL_VALUATION_METHODOLOGY,
+    validateCashAdjustedValuationBreakdown
+} from '../src/terminal-valuation.js';
 
 // Synthetic fixtures only; no live market data is used anywhere here.
 // All prices are synthetic INR values; every expected cash figure below
@@ -1343,5 +1348,107 @@ describe('simulation audit probes: lot partial fills and fill-bar ties', () => {
         expect(order?.status).toBe('rejected');
         expect(order?.filledQuantity).toBe(0);
         expect(order?.shortfallReasons.join(' ')).toMatch(/conflicting versions/i);
+    });
+});
+
+describe('ruling 1A: terminal valuation methodology and cash disclosure', () => {
+    it('labels a hybrid terminal value and discloses cash vs holdings (visible-close basis)', () => {
+        // Buy 10 at DEC1, fills D2 open 100: cash 9000. No sell, so the
+        // terminal value is cash 9000 + 10 x D4 close 120 = 10200 — a
+        // hybrid cash-adjusted total, not a market price.
+        const result = run({
+            strategy: scriptedStrategy({
+                [DEC1]: [{ instrumentId: 'instrument-1', side: 'buy', quantity: 10 }]
+            })
+        });
+        expect(result.metrics.finalPortfolioValueMinorUnits).toBe(1_020_000);
+        expect(result.metrics.finalCashMinorUnits).toBe(900_000);
+        expect(result.metrics.finalHoldingsValueMinorUnits).toBe(120_000);
+        const terminal = result.metrics.terminalValuation;
+        expect(terminal.methodology).toBe(TERMINAL_VALUATION_METHODOLOGY);
+        expect(terminal.methodology).toBe(
+            'hybrid-cash-plus-holdings-latest-visible-close-or-latest-fill-price'
+        );
+        expect(terminal.totalValueMinorUnits).toBe(1_020_000);
+        expect(terminal.cashMinorUnits).toBe(900_000);
+        expect(terminal.holdingsValueMinorUnits).toBe(120_000);
+        expect(terminal.cashMinorUnits + terminal.holdingsValueMinorUnits)
+            .toBe(terminal.totalValueMinorUnits);
+        expect(terminal.cashShareOfTotal).toBeCloseTo(900_000 / 1_020_000, 12);
+        expect(terminal.holdingsValuedAtLatestVisibleCloseInstrumentIds)
+            .toEqual(['instrument-1']);
+        expect(terminal.holdingsValuedAtLatestFillPriceInstrumentIds).toEqual([]);
+        expect(terminal.holdingsBasisRecorded).toBe(true);
+        expect(terminal.isVerifiedMarketPrice).toBe(false);
+        expect(terminal.disclosure).toMatch(/not a verified market price/i);
+        expect(terminal.disclosure).toMatch(/cash component is disclosed separately/i);
+        expect(result.disclosures.join(' ')).toMatch(/Terminal valuation methodology/);
+        expect(result.disclosures.join(' ')).toContain('900000 paise');
+        expect(result.limitations.join(' ')).toMatch(/not a verified market price/i);
+    });
+
+    it('names holdings valued at the latest fill price in the terminal breakdown', () => {
+        // Decision before any bar is visible: the buy fills at the D2
+        // open 100 after the last decision, and the final view has no
+        // visible bar, so the holding rests on its fill price. Terminal
+        // value cash 9000 + 10 x 100 = 10000 is still hybrid.
+        const result = run({
+            decisionTimes: ['2026-01-01T09:00:00.000Z'],
+            strategy: scriptedStrategy({
+                '2026-01-01T09:00:00.000Z': [
+                    { instrumentId: 'instrument-1', side: 'buy', quantity: 10 }
+                ]
+            })
+        });
+        const terminal = result.metrics.terminalValuation;
+        expect(terminal.totalValueMinorUnits).toBe(1_000_000);
+        expect(terminal.cashMinorUnits).toBe(900_000);
+        expect(terminal.holdingsValueMinorUnits).toBe(100_000);
+        expect(terminal.holdingsValuedAtLatestVisibleCloseInstrumentIds).toEqual([]);
+        expect(terminal.holdingsValuedAtLatestFillPriceInstrumentIds)
+            .toEqual(['instrument-1']);
+        expect(terminal.isVerifiedMarketPrice).toBe(false);
+        expect(result.disclosures.join(' ')).toMatch(/valued at latest fill price/i);
+    });
+
+    it('still labels an all-cash terminal value hybrid, with zero holdings', () => {
+        const result = run({ strategy: scriptedStrategy({}) });
+        const terminal = result.metrics.terminalValuation;
+        expect(terminal.methodology).toBe(TERMINAL_VALUATION_METHODOLOGY);
+        expect(terminal.cashMinorUnits).toBe(1_000_000);
+        expect(terminal.holdingsValueMinorUnits).toBe(0);
+        expect(terminal.cashShareOfTotal).toBe(1);
+        expect(terminal.isVerifiedMarketPrice).toBe(false);
+    });
+
+    it('fails closed on a breakdown that does not reconcile or claims a verified price', () => {
+        expect(() => buildCashAdjustedValuationBreakdown({
+            totalValueMinorUnits: 100,
+            cashMinorUnits: 60,
+            holdingsValueMinorUnits: 30
+        })).toThrow(/cash plus holdings must equal/i);
+        const good = buildCashAdjustedValuationBreakdown({
+            totalValueMinorUnits: 100,
+            cashMinorUnits: 60,
+            holdingsValueMinorUnits: 40
+        });
+        const expected = {
+            totalValueMinorUnits: 100,
+            cashMinorUnits: 60,
+            holdingsValueMinorUnits: 40
+        };
+        expect(validateCashAdjustedValuationBreakdown(good, expected)).toEqual(good);
+        expect(() => validateCashAdjustedValuationBreakdown(
+            { ...good, isVerifiedMarketPrice: true }, expected
+        )).toThrow(/not a verified market price/i);
+        expect(() => validateCashAdjustedValuationBreakdown(
+            { ...good, methodology: 'verified-market-price' }, expected
+        )).toThrow(/must not be relabelled/i);
+        expect(() => validateCashAdjustedValuationBreakdown(
+            { ...good, disclosure: 'Verified market price.' }, expected
+        )).toThrow(/disclosure/i);
+        expect(() => validateCashAdjustedValuationBreakdown(
+            { ...good, cashMinorUnits: 61 }, expected
+        )).toThrow(/does not reconcile|cash plus holdings/i);
     });
 });

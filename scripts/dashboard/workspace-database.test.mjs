@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import process from 'node:process';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { WORKSPACE_PAYLOAD_MAX_BYTES, WorkspaceConflictError, WorkspaceDatabase, WorkspaceValidationError, resolveDatabasePath } from './workspace-database.mjs';
+import { WORKSPACE_PAYLOAD_MAX_BYTES, WORKSPACE_PAYLOAD_WARNING_PERCENT, payloadCapacity, WorkspaceConflictError, WorkspaceDatabase, WorkspaceValidationError, resolveDatabasePath } from './workspace-database.mjs';
 
 const directories = [];
 const databases = [];
@@ -1271,6 +1271,16 @@ describe('SQLite workspace persistence schema v16', () => {
         expect(readdirSync(directory).filter((name) => name.includes('.pre-v'))).toHaveLength(0);
     });
 
+
+    it('capacity warns at 80% of cap (ruling 5A)', () => {
+        expect(WORKSPACE_PAYLOAD_WARNING_PERCENT).toBe(80);
+        expect(payloadCapacity(0)).toMatchObject({ percent: 0, state: 'ok' });
+        expect(payloadCapacity(Math.floor(WORKSPACE_PAYLOAD_MAX_BYTES * 0.799))).toMatchObject({ state: 'ok' });
+        expect(payloadCapacity(Math.ceil(WORKSPACE_PAYLOAD_MAX_BYTES * 0.8))).toMatchObject({ state: 'warning' });
+        expect(payloadCapacity(WORKSPACE_PAYLOAD_MAX_BYTES)).toMatchObject({ percent: 100, state: 'over-capacity' });
+        expect(payloadCapacity(-5).payloadBytes).toBe(0);
+        expect(payloadCapacity(Number.NaN).state).toBe('ok');
+    });
 
     it('accepts a payload past the old 10 MiB cap and refuses past 32 MiB without truncation (ruling 8A)', async () => {
         expect(WORKSPACE_PAYLOAD_MAX_BYTES).toBe(32 * 1024 * 1024);

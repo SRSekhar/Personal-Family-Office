@@ -31,6 +31,22 @@ const CURRENCY = 'INR';
  * headroom figure is the early-warning signal for the next review.
  */
 export const WORKSPACE_PAYLOAD_MAX_BYTES = 32 * 1024 * 1024;
+// Owner ruling 5A (2026-12-21): single-payload architecture retained;
+// warn at 80% of cap so growth is visible long before hard refusal.
+// Normalization into per-collection documents is a future scaling
+// option (docs/architecture/ADR-0006-single-payload-capacity.md).
+export const WORKSPACE_PAYLOAD_WARNING_PERCENT = 80;
+export function payloadCapacity(payloadBytes) {
+    const bytes = Number.isInteger(payloadBytes) && payloadBytes >= 0 ? payloadBytes : 0;
+    const percent = Math.round((bytes / WORKSPACE_PAYLOAD_MAX_BYTES) * 1000) / 10;
+    return {
+        payloadBytes: bytes,
+        maxBytes: WORKSPACE_PAYLOAD_MAX_BYTES,
+        percent,
+        warningThresholdPercent: WORKSPACE_PAYLOAD_WARNING_PERCENT,
+        state: percent >= 100 ? 'over-capacity' : percent >= WORKSPACE_PAYLOAD_WARNING_PERCENT ? 'warning' : 'ok',
+    };
+}
 function assertWithinPayloadCap(serialized, label) {
     if (Buffer.byteLength(serialized, 'utf8') > WORKSPACE_PAYLOAD_MAX_BYTES) {
         throw new WorkspaceValidationError(`The ${label} exceeds the 32 MiB database request limit. Nothing was written; the previous saved data is unchanged.`);
@@ -1093,7 +1109,7 @@ export class WorkspaceDatabase {
     getStatus() {
         const row = this.#database.prepare('SELECT schema_version, currency, updated_at, length(CAST(payload_json AS BLOB)) AS payload_bytes FROM workspace_snapshot WHERE singleton = 1').get();
         return { database: 'SQLite', configured: true, hasWorkspace: Boolean(row), schemaVersion: row?.schema_version ?? SCHEMA_VERSION,
-            currency: row?.currency ?? CURRENCY, updatedAt: row?.updated_at ?? null, payloadBytes: row?.payload_bytes ?? 0 };
+            currency: row?.currency ?? CURRENCY, updatedAt: row?.updated_at ?? null, payloadBytes: row?.payload_bytes ?? 0, capacity: payloadCapacity(row?.payload_bytes ?? 0) };
     }
     checkIntegrity() {
         // Full integrity_check (not quick_check): the workspace payload

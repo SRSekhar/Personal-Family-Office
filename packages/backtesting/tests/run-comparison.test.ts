@@ -4,6 +4,7 @@ import { Currency } from '@pfo/models';
 import type { SimulationMetrics, SimulationRunResult } from '../src/simulation.js';
 import type { RunComparisonRow } from '../src/run-comparison.js';
 import { compareRuns } from '../src/run-comparison.js';
+import { buildCashAdjustedValuationBreakdown } from '../src/terminal-valuation.js';
 
 // Synthetic fixtures only: comparison inputs are hand-built run
 // results with hand-chosen metric values, so every delta below is
@@ -15,6 +16,12 @@ function metrics(overrides: Partial<SimulationMetrics> = {}): SimulationMetrics 
         initialCapitalMinorUnits: 1_000_000,
         finalPortfolioValueMinorUnits: 1_100_000,
         finalCashMinorUnits: 1_100_000,
+        finalHoldingsValueMinorUnits: 0,
+        terminalValuation: buildCashAdjustedValuationBreakdown({
+            totalValueMinorUnits: 1_100_000,
+            cashMinorUnits: 1_100_000,
+            holdingsValueMinorUnits: 0,
+        }),
         totalReturn: 0.1,
         totalReturnUnavailableReason: null,
         totalCostsMinorUnits: 5000,
