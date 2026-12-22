@@ -433,6 +433,65 @@ describe('marketIntelligenceRecords threading (Lab persistence)', () => {
     });
 });
 
+describe('restore atomicity: family/links concurrency (wave B2)', () => {
+    it('refuses the whole restore when the family record changed after the caller read it', async () => {
+        const { database } = await createDatabase();
+        const payload = richPayload();
+        const saved = database.saveWorkspace(payload, null);
+        const first = database.restoreWorkspace(payload, familyRecordFor(database, payload), saved.updatedAt);
+        const familyAtRead = database.getFamilyWealth();
+        const linksAtRead = database.getAccountLinks();
+        // A family save landing while the pre-restore backup is
+        // written does not advance the workspace timestamp; without
+        // the pinned family timestamp the restore would silently
+        // overwrite it.
+        database.saveFamilyWealth(familyAtRead.record, familyAtRead.updatedAt);
+        const workspaceBefore = database.getWorkspace();
+        expect(() => database.restoreWorkspace(
+            payload, familyRecordFor(database, payload), workspaceBefore.updatedAt,
+            { familyUpdatedAt: familyAtRead.updatedAt, accountLinksUpdatedAt: linksAtRead.updatedAt },
+        )).toThrow(WorkspaceConflictError);
+        expect(database.getWorkspace()).toEqual(workspaceBefore);
+        expect(database.getWorkspace().updatedAt).toBe(first.updatedAt);
+    });
+
+    it('refuses the whole restore when the account links changed after the caller read them', async () => {
+        const { database } = await createDatabase();
+        const payload = richPayload();
+        const saved = database.saveWorkspace(payload, null);
+        database.restoreWorkspace(payload, familyRecordFor(database, payload), saved.updatedAt);
+        const familyAtRead = database.getFamilyWealth();
+        const linksAtRead = database.getAccountLinks();
+        database.saveAccountLinks(linksAtRead.accountLinks, linksAtRead.updatedAt);
+        const workspaceBefore = database.getWorkspace();
+        const familyBefore = database.getFamilyWealth();
+        expect(() => database.restoreWorkspace(
+            payload, familyRecordFor(database, payload), workspaceBefore.updatedAt,
+            { familyUpdatedAt: familyAtRead.updatedAt, accountLinksUpdatedAt: linksAtRead.updatedAt },
+        )).toThrow(WorkspaceConflictError);
+        expect(database.getWorkspace()).toEqual(workspaceBefore);
+        expect(database.getFamilyWealth()).toEqual(familyBefore);
+    });
+
+    it('restores when the pinned family/links timestamps still match, advancing all three records together', async () => {
+        const { database } = await createDatabase();
+        const payload = richPayload();
+        const saved = database.saveWorkspace(payload, null);
+        database.restoreWorkspace(payload, familyRecordFor(database, payload), saved.updatedAt);
+        const familyAtRead = database.getFamilyWealth();
+        const linksAtRead = database.getAccountLinks();
+        const workspaceBefore = database.getWorkspace();
+        const restored = database.restoreWorkspace(
+            payload, familyRecordFor(database, payload), workspaceBefore.updatedAt,
+            { familyUpdatedAt: familyAtRead.updatedAt, accountLinksUpdatedAt: linksAtRead.updatedAt },
+        );
+        expect(restored.updatedAt > workspaceBefore.updatedAt).toBe(true);
+        expect(database.getFamilyWealth().updatedAt).toBe(restored.updatedAt);
+        expect(database.getAccountLinks().updatedAt).toBe(restored.updatedAt);
+        expect(database.getWorkspace().updatedAt).toBe(restored.updatedAt);
+    });
+});
+
 describe('fireSimulationRecords threading (Wave C slice 2)', () => {
     const fireRecords = () => {
         const input = {

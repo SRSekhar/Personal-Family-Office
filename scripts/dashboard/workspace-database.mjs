@@ -78,7 +78,15 @@ export function resolveDatabasePath(env = process.env, home = homedir(), platfor
     }
     return join(home, '.local', 'share', 'PFO-OS', 'pfo-os.sqlite');
 }
-function validateWorkspacePayload(payload, options = {}) {
+/**
+ * Validate (and normalize) a complete workspace payload. Exported so
+ * the restore route can derive the canonical family record from the
+ * validated form restore actually stores, not the raw request body:
+ * deriving from raw input could leave the family-wealth record
+ * carrying untrimmed or extra fields the stored workspace snapshot
+ * does not, diverging the two server records in one transaction.
+ */
+export function validateWorkspacePayload(payload, options = {}) {
     try {
         const required = ['records', 'goals', 'cashFlowEntries', 'budgets', 'historicalSnapshots', 'investmentAccounts',
             'investmentInstruments', 'investmentTransactions', 'investmentValuations', 'investmentCashAccounts',
@@ -1234,7 +1242,7 @@ export class WorkspaceDatabase {
                 currency = excluded.currency, payload_json = excluded.payload_json, updated_at = excluded.updated_at`)
                 .run(SCHEMA_VERSION, CURRENCY, serialized, updatedAt);
             this.#secureFilePermissions(); this.#database.exec('COMMIT');
-        } catch (error) { this.#database.exec('ROLLBACK'); throw error; }
+        } catch (error) { try { this.#database.exec('ROLLBACK'); } catch { /* COMMIT may already have landed; never mask the original error */ } throw error; }
         const status = this.getStatus();
         return { ...status, updatedAt, recordCount: validated.records.length, goalCount: validated.goals.length,
             cashFlowTransactionCount: validated.cashFlowEntries.length, budgetCount: validated.budgets.length,
@@ -1316,7 +1324,7 @@ export class WorkspaceDatabase {
                 VALUES (1, ?, ?) ON CONFLICT(singleton) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at`)
                 .run(serialized, updatedAt);
             this.#secureFilePermissions(); this.#database.exec('COMMIT');
-        } catch (error) { this.#database.exec('ROLLBACK'); throw error; }
+        } catch (error) { try { this.#database.exec('ROLLBACK'); } catch { /* COMMIT may already have landed; never mask the original error */ } throw error; }
         return { updatedAt, memberCount: record.members.length, institutionCount: record.institutions.length,
             accountCount: record.accounts.length, manualHoldingCount: record.manualHoldings.length,
             liabilityCount: Array.isArray(record.liabilities) ? record.liabilities.length : null,
@@ -1349,7 +1357,7 @@ export class WorkspaceDatabase {
                 VALUES (1, ?, ?) ON CONFLICT(singleton) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at`)
                 .run(serialized, updatedAt);
             this.#secureFilePermissions(); this.#database.exec('COMMIT');
-        } catch (error) { this.#database.exec('ROLLBACK'); throw error; }
+        } catch (error) { try { this.#database.exec('ROLLBACK'); } catch { /* COMMIT may already have landed; never mask the original error */ } throw error; }
         return { updatedAt, accountLinkCount: accountLinks.length,
             linkedCount: accountLinks.filter((link) => link?.status === 'linked').length };
     }
@@ -1375,27 +1383,35 @@ export class WorkspaceDatabase {
      * The caller strict-validates `familyRecord` with the models
      * parser before calling.
      *
-     * `expectedSideRecords` optionally carries the family-wealth and
-     * account-links concurrency tokens the caller read from status
-     * (`{ familyWealthUpdatedAt, accountLinksUpdatedAt }`, each null
-     * when no record exists). When a token is present it is checked
-     * inside the transaction, so a side-record save racing the
-     * caller's pre-restore backup aborts the restore instead of
-     * being silently overwritten. Omitting a token keeps the
-     * established workspace-token-only behaviour for direct callers.
+     * `expectedSideRecords` optionally pins the family-wealth and
+     * account-links concurrency tokens (`familyWealthUpdatedAt` /
+     * its alias `familyUpdatedAt`, and `accountLinksUpdatedAt`;
+     * each null when no record exists). Those records have their
+     * own save endpoints and do not advance the workspace
+     * timestamp, so without this check a family/links save landing
+     * while the caller creates the (asynchronous) pre-restore
+     * backup would be silently overwritten by the restore and
+     * might not even be in that backup. Every token present is
+     * checked inside the transaction; a mismatch refuses the whole
+     * restore. Omitting a token keeps the established
+     * workspace-token-only behaviour for direct callers.
      */
     restoreWorkspace(payload, familyRecord, expectedUpdatedAt = null, expectedSideRecords = null) {
         const validated = validateWorkspacePayload(payload, { forRestore: true });
         assertRestoreFamilyRecord(familyRecord, validated);
         assertExpectedTimestamp(expectedUpdatedAt, 'database');
-        const checkFamilyToken = expectedSideRecords !== null
-            && typeof expectedSideRecords === 'object'
-            && Object.hasOwn(expectedSideRecords, 'familyWealthUpdatedAt');
-        const checkLinksToken = expectedSideRecords !== null
-            && typeof expectedSideRecords === 'object'
-            && Object.hasOwn(expectedSideRecords, 'accountLinksUpdatedAt');
-        if (checkFamilyToken) assertExpectedTimestamp(expectedSideRecords.familyWealthUpdatedAt, 'family-wealth record');
-        if (checkLinksToken) assertExpectedTimestamp(expectedSideRecords.accountLinksUpdatedAt, 'account-links record');
+        const sideRecords = expectedSideRecords !== null
+            && typeof expectedSideRecords === 'object' ? expectedSideRecords : {};
+        // Both token namings are honoured and every present token
+        // is enforced, so a caller pinning either spelling gets the
+        // same fail-closed check.
+        const familyTokens = ['familyWealthUpdatedAt', 'familyUpdatedAt']
+            .filter((key) => Object.hasOwn(sideRecords, key))
+            .map((key) => sideRecords[key]);
+        const linksTokens = Object.hasOwn(sideRecords, 'accountLinksUpdatedAt')
+            ? [sideRecords.accountLinksUpdatedAt] : [];
+        for (const token of familyTokens) assertExpectedTimestamp(token, 'family-wealth record');
+        for (const token of linksTokens) assertExpectedTimestamp(token, 'account-links record');
         const serializedFamily = JSON.stringify(familyRecord);
         assertWithinPayloadCap(serializedFamily, 'restored family-wealth record');
         assertWithinPayloadCap(JSON.stringify(validated.accountLinks), 'restored account-links record');
@@ -1406,16 +1422,21 @@ export class WorkspaceDatabase {
             if ((current?.updated_at ?? null) !== expectedUpdatedAt) throw new WorkspaceConflictError('The SQLite workspace changed since this browser last read it. Review the latest snapshot before restoring over it.');
             const currentFamily = this.#database.prepare('SELECT updated_at FROM family_wealth_record WHERE singleton = 1').get();
             const currentLinks = this.#database.prepare('SELECT updated_at FROM account_links_record WHERE singleton = 1').get();
-            if (checkFamilyToken && (currentFamily?.updated_at ?? null) !== expectedSideRecords.familyWealthUpdatedAt) {
-                throw new WorkspaceConflictError('The family-wealth record changed since this browser last read it. Review the latest registry before restoring over it.');
+            for (const token of familyTokens) {
+                if ((currentFamily?.updated_at ?? null) !== token) {
+                    throw new WorkspaceConflictError('The family-wealth record changed since this browser last read it. Review the latest registry before restoring over it.');
+                }
             }
-            if (checkLinksToken && (currentLinks?.updated_at ?? null) !== expectedSideRecords.accountLinksUpdatedAt) {
-                throw new WorkspaceConflictError('The account-links record changed since this browser last read it. Review the latest links before restoring over them.');
+            for (const token of linksTokens) {
+                if ((currentLinks?.updated_at ?? null) !== token) {
+                    throw new WorkspaceConflictError('The account-links record changed since this browser last read it. Review the latest links before restoring over them.');
+                }
             }
             // The announced token must strictly advance past every
             // record it replaces, even under a same-millisecond or
             // backwards clock, so no listener can mistake the
-            // restored state for the state it replaces.
+            // restored state for the state it replaces, and the
+            // family/links concurrency tokens never move backwards.
             for (const previous of [current?.updated_at, currentFamily?.updated_at, currentLinks?.updated_at]) {
                 if (previous && updatedAt <= previous) updatedAt = new Date(Date.parse(previous) + 1).toISOString();
             }

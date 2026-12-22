@@ -42,6 +42,7 @@ import { parseFireSimulationRecords } from './fire-simulation-records.js';
  */
 export const BACKUP_EXCLUDED_COLLECTIONS = [
     { collection: 'sqliteAutoSavePreference', reason: 'browser-local preference, not workspace data' },
+    { collection: 'restoreInProgressMarker', reason: 'browser-local restore divergence guard, not workspace data; a backup never carries or clears it' },
     { collection: 'operatorAuthConfiguration', reason: 'server configuration and credentials are never written into a backup file' },
     { collection: 'serverAuditLog', reason: 'append-only server audit trail stays on the server' },
     { collection: 'backtestingDatasetsAndRuns', reason: 'covered by the separate managed backtesting backup bundle' },
