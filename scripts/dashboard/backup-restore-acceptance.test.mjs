@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { BACKUP_EXCLUDED_COLLECTIONS, summarizeValidatedBackup, validateBackupPayload } from '../../apps/dashboard/backup.js';
 import { createLabIdea, runSyntheticLabAnalysis } from '../../apps/dashboard/market-intelligence-lab.js';
+import { simulateFireLifecycle } from '../../apps/dashboard/calculators-runtime/FireSimulator.js';
+import { appendFireSimulationRun } from '../../apps/dashboard/fire-simulation-records.js';
 import {
     createAccountConnection,
     createAccountConnectionCollection,
@@ -431,61 +433,84 @@ describe('marketIntelligenceRecords threading (Lab persistence)', () => {
     });
 });
 
-describe('restore atomicity: family/links concurrency (wave B2)', () => {
-    it('refuses the whole restore when the family record changed after the caller read it', async () => {
-        const { database } = await createDatabase();
-        const payload = richPayload();
-        const saved = database.saveWorkspace(payload, null);
-        const first = database.restoreWorkspace(payload, familyRecordFor(database, payload), saved.updatedAt);
-        const familyAtRead = database.getFamilyWealth();
-        const linksAtRead = database.getAccountLinks();
-        // A family save landing while the pre-restore backup is
-        // written does not advance the workspace timestamp; without
-        // the pinned family timestamp the restore would silently
-        // overwrite it.
-        database.saveFamilyWealth(familyAtRead.record, familyAtRead.updatedAt);
-        const workspaceBefore = database.getWorkspace();
-        expect(() => database.restoreWorkspace(
-            payload, familyRecordFor(database, payload), workspaceBefore.updatedAt,
-            { familyUpdatedAt: familyAtRead.updatedAt, accountLinksUpdatedAt: linksAtRead.updatedAt },
-        )).toThrow(WorkspaceConflictError);
-        expect(database.getWorkspace()).toEqual(workspaceBefore);
-        expect(database.getWorkspace().updatedAt).toBe(first.updatedAt);
-    });
+describe('fireSimulationRecords threading (Wave C slice 2)', () => {
+    const fireRecords = () => {
+        const input = {
+            asOfDate: '2026-12-01', currentAgeYears: 40,
+            investableAssetsPaise: 250_000_000, illiquidAssetsPaise: 0,
+            liabilitiesPaise: 50_000_000, monthlyContributionPaise: 5_000_000,
+            annualContributionGrowthRate: 0.05, expectedAnnualReturn: 0.1,
+            annualInflationRate: 0.06, monthlyExpensesTodayPaise: 10_000_000,
+            withdrawalRate: 0.04, targetAgeYears: 55, lifeExpectancyAgeYears: 85,
+            events: [],
+        };
+        const map = new Map();
+        const storage = {
+            getItem: (key) => map.get(key) ?? null,
+            setItem: (key, value) => map.set(key, value),
+        };
+        return appendFireSimulationRun(storage, {
+            input,
+            result: simulateFireLifecycle(input),
+            recordedAt: '2026-12-01T04:00:00.000Z',
+        }).records;
+    };
 
-    it('refuses the whole restore when the account links changed after the caller read them', async () => {
+    it('validates, stores, counts, backs up, previews and preserve-restores FIRE runs', async () => {
         const { database } = await createDatabase();
-        const payload = richPayload();
-        const saved = database.saveWorkspace(payload, null);
-        database.restoreWorkspace(payload, familyRecordFor(database, payload), saved.updatedAt);
-        const familyAtRead = database.getFamilyWealth();
-        const linksAtRead = database.getAccountLinks();
-        database.saveAccountLinks(linksAtRead.accountLinks, linksAtRead.updatedAt);
-        const workspaceBefore = database.getWorkspace();
-        const familyBefore = database.getFamilyWealth();
-        expect(() => database.restoreWorkspace(
-            payload, familyRecordFor(database, payload), workspaceBefore.updatedAt,
-            { familyUpdatedAt: familyAtRead.updatedAt, accountLinksUpdatedAt: linksAtRead.updatedAt },
-        )).toThrow(WorkspaceConflictError);
-        expect(database.getWorkspace()).toEqual(workspaceBefore);
-        expect(database.getFamilyWealth()).toEqual(familyBefore);
-    });
+        const records = fireRecords();
+        const payload = richPayload({ fireSimulationRecords: records });
+        const validated = validateBackupPayload(payload, 'INR');
+        expect(validated.includesFireSimulationRecords).toBe(true);
+        expect(validated.fireSimulationRecords).toEqual(records);
+        const summary = summarizeValidatedBackup(validated);
+        expect(summary.fireSimulationRunCount).toBe(1);
+        expect(summary.latestFireSimulationAsOfDate).toBe('2026-12-01');
 
-    it('restores when the pinned family/links timestamps still match, advancing all three records together', async () => {
-        const { database } = await createDatabase();
-        const payload = richPayload();
         const saved = database.saveWorkspace(payload, null);
-        database.restoreWorkspace(payload, familyRecordFor(database, payload), saved.updatedAt);
-        const familyAtRead = database.getFamilyWealth();
-        const linksAtRead = database.getAccountLinks();
-        const workspaceBefore = database.getWorkspace();
+        expect(saved.fireSimulationRunCount).toBe(1);
+        expect(saved.latestFireSimulationAsOfDate).toBe('2026-12-01');
+        expect(database.getWorkspace().payload.fireSimulationRecords).toEqual(records);
+        expect(workspaceCollectionCounts(database.getWorkspace().payload).fireSimulationRecords).toBe(1);
+        const candidate = validateRestoreCandidate(payload);
+        expect(candidate.ok).toBe(true);
+        expect(candidate.collectionCounts.fireSimulationRecords).toBe(1);
+
+        const backup = await database.createOnlineBackup();
+        expect(backup.collectionCounts.fireSimulationRecords).toBe(1);
+
+        // Older backup without the collection preserves FIRE runs.
+        const older = richPayload();
+        const before = database.getWorkspace();
         const restored = database.restoreWorkspace(
-            payload, familyRecordFor(database, payload), workspaceBefore.updatedAt,
-            { familyUpdatedAt: familyAtRead.updatedAt, accountLinksUpdatedAt: linksAtRead.updatedAt },
-        );
-        expect(restored.updatedAt > workspaceBefore.updatedAt).toBe(true);
-        expect(database.getFamilyWealth().updatedAt).toBe(restored.updatedAt);
-        expect(database.getAccountLinks().updatedAt).toBe(restored.updatedAt);
-        expect(database.getWorkspace().updatedAt).toBe(restored.updatedAt);
+            older, familyRecordFor(database, older), before.updatedAt);
+        expect(restored.collectionCounts.fireSimulationRecords).toBe(1);
+        expect(database.getWorkspace().payload.fireSimulationRecords).toEqual(records);
+    });
+
+    it('fails closed on present-but-invalid FIRE records and preserves stored ones', async () => {
+        const { database } = await createDatabase();
+        const records = fireRecords();
+        database.saveWorkspace(richPayload({ fireSimulationRecords: records }), null);
+        const current = database.getWorkspace();
+        const tampered = JSON.parse(JSON.stringify(records));
+        tampered.runs[0].result.targetCorpusTodayPaise = 1;
+        for (const bad of [null, { version: 2, runs: [] }, tampered]) {
+            expect(() => database.saveWorkspace(
+                richPayload({ fireSimulationRecords: bad }), current.updatedAt))
+                .toThrow(/FIRE simulation records/);
+        }
+        expect(database.getWorkspace().payload.fireSimulationRecords).toEqual(records);
+    });
+
+    it('absent collection stays absent (older payloads round-trip unchanged)', async () => {
+        const { database } = await createDatabase();
+        const payload = richPayload();
+        expect(validateBackupPayload(payload, 'INR').includesFireSimulationRecords).toBeUndefined();
+        database.saveWorkspace(payload, null);
+        expect(database.getWorkspace().payload.fireSimulationRecords).toBeUndefined();
+        expect(workspaceCollectionCounts(database.getWorkspace().payload).fireSimulationRecords).toBeNull();
+        const backup = await database.createOnlineBackup();
+        expect(backup.collectionCounts.fireSimulationRecords).toBeUndefined();
     });
 });

@@ -159,6 +159,7 @@ export type {
 
 export {
     createMonthlyFamilyOfficeReport,
+    FIRE_PROGRESS_MAX_AGE_DAYS,
     MONTHLY_REPORT_DEFAULT_DRILL_DOWNS,
     MONTHLY_REPORT_DEFAULT_RISK_POLICY,
     renderMonthlyFamilyOfficeReportCsv,

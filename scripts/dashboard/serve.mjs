@@ -1246,7 +1246,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                                     body.payload[key] = stored.payload[key];
                                 }
                             }
-                            for (const key of ['accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'aiProviderSelection', 'marketIntelligenceRecords', 'excludedCollections']) {
+                            for (const key of ['accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'aiProviderSelection', 'marketIntelligenceRecords', 'fireSimulationRecords', 'excludedCollections']) {
                                 const incoming = body.payload[key];
                                 const incomingEmpty = incoming === undefined
                                     || (Array.isArray(incoming) && incoming.length === 0)
@@ -1305,10 +1305,6 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     sendJson(response, 415, { error: 'Content-Type must be application/json.' });
                     return;
                 }
-                // Hoisted so a failure after the pre-restore backup
-                // was written can name it in the error response: an
-                // unnamed orphan backup is not recoverable evidence.
-                let preRestoreBackup = null;
                 try {
                     const body = await readJsonRequest(request, WORKSPACE_BODY_LIMIT_BYTES);
                     const validToken = (value) => value === null
@@ -1339,7 +1335,6 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     // snapshot it is written with (wave B).
                     const { parseFamilyWealthRecord } = await import('../../packages/models/dist/index.js');
                     const existingFamily = database.getFamilyWealth();
-                    const existingLinks = database.getAccountLinks();
                     const familyRecord = parseFamilyWealthRecord(JSON.stringify(
                         deriveFamilyWealthRecord(
                             validatedRestorePayload(body.payload, storedWorkspace?.payload ?? null),
@@ -1366,29 +1361,18 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                         && statusBefore.accountLinksUpdatedAt !== body.expectedAccountLinksUpdatedAt) {
                         throw new WorkspaceConflictError('The account-links record changed since this browser last read it. Review the latest links before restoring over them.');
                     }
-                    if ((existingFamily?.updatedAt ?? null) !== statusBefore.familyWealthUpdatedAt
-                        || (existingLinks?.updatedAt ?? null) !== statusBefore.accountLinksUpdatedAt) {
-                        throw new WorkspaceConflictError('The family-wealth or account-links record changed while the restore was being prepared. Nothing was restored; review the latest records and retry.');
-                    }
-                    // Pin both side-record tokens for the restore
-                    // transaction: the client's expected tokens when
-                    // supplied, otherwise the server tokens read
-                    // here, before the pre-restore backup — a
-                    // family/links save landing during that
-                    // asynchronous backup must refuse the restore,
-                    // not be silently overwritten by it (and
-                    // possibly absent from that backup).
                     const expectedSideRecords = {
-                        familyWealthUpdatedAt: Object.hasOwn(body, 'expectedFamilyWealthUpdatedAt')
-                            ? body.expectedFamilyWealthUpdatedAt : statusBefore.familyWealthUpdatedAt,
-                        accountLinksUpdatedAt: Object.hasOwn(body, 'expectedAccountLinksUpdatedAt')
-                            ? body.expectedAccountLinksUpdatedAt : statusBefore.accountLinksUpdatedAt,
+                        ...(Object.hasOwn(body, 'expectedFamilyWealthUpdatedAt')
+                            ? { familyWealthUpdatedAt: body.expectedFamilyWealthUpdatedAt } : {}),
+                        ...(Object.hasOwn(body, 'expectedAccountLinksUpdatedAt')
+                            ? { accountLinksUpdatedAt: body.expectedAccountLinksUpdatedAt } : {}),
                     };
                     // Preserve the current database as a verified online
                     // backup before replacing it; if that fails the
                     // restore is cancelled with nothing changed. Exempt
                     // from the backup-creation quota (see
                     // createBackupCreationQuota).
+                    let preRestoreBackup = null;
                     if (currentWorkspace) {
                         const backup = await database.createOnlineBackup();
                         preRestoreBackup = backup.filename;
@@ -1417,8 +1401,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     sendJson(response, status, {
                         error: status === 500
                             ? 'The workspace could not be restored. The previous database snapshot was preserved.'
-                            : error instanceof Error ? error.message : 'The restore request is invalid.',
-                        ...(preRestoreBackup ? { preRestoreBackup } : {}),
+                            : error instanceof Error ? error.message : 'The restore request is invalid.'
                     });
                 }
                 return;

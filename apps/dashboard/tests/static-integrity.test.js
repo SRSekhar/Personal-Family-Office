@@ -712,7 +712,7 @@ describe('monthly financial review report contract', () => {
         expect(app).toContain("$('#monthly-review-export-button').addEventListener('click', exportMonthlyFinancialReview)");
         expect(app).toContain("workspace !== 'private'");
         expect(app).toContain("isPrivateWorkspaceAllowed(window.location.hostname)");
-        expect(app).toContain("validateCashFlowEntries(JSON.parse(entriesRaw))");
+        expect(app).toContain("validateCashFlowEntries(sharedWorkspaceSnapshot().read(CASH_FLOW_STORAGE_KEY, []))");
         expect(app).toContain("buildMonthlyFinancialReview({ entries, budgets, goals: savedGoals, month, generatedAt: new Date() })");
         expect(app).toContain("pfo-os-monthly-financial-review-' + month + '.html'");
         expect(report).toContain('function buildMonthlyFinancialReview');
@@ -738,8 +738,8 @@ describe('full workspace backup contract', () => {
             readDashboardFile('index.html')
         ]);
         expect(app).toContain('schemaVersion: isPrivateExport ? 16 : 1');
-        expect(app).toContain('payload.cashFlowEntries = entriesRaw === null ? [] : validateCashFlowEntries(JSON.parse(entriesRaw))');
-        expect(app).toContain('payload.budgets = validateCashFlowBudgets(budgetsRaw === null ? [] : JSON.parse(budgetsRaw))');
+        expect(app).toContain('payload.cashFlowEntries = validateCashFlowEntries(sharedWorkspaceSnapshot().read(CASH_FLOW_STORAGE_KEY, []))');
+        expect(app).toContain('payload.budgets = validateCashFlowBudgets(sharedWorkspaceSnapshot().read(CASH_FLOW_BUDGETS_STORAGE_KEY, []))');
         expect(app).toContain('payload.historicalSnapshots = historicalSnapshots');
         expect(app).toContain('investmentAccounts:');
         expect(app).toContain('const investmentCollections = readInvestmentLedgerCollections()');
@@ -1135,5 +1135,53 @@ describe('financial intelligence shell contract (Mission 10, J)', () => {
         expect(app).not.toContain("from './consolidated-performance.js'");
         expect(app).toContain("import('./consolidated-performance.js')");
         expect(app).toContain('consolidated-performance-error');
+    });
+});
+
+describe('shared snapshot migration: finding evidence + app payload readers (ruling 4A)', () => {
+    it('finding-evidence workspace reads through the snapshot with targeted invalidation', async () => {
+        const workspace = await readDashboardFile('ledger-finding-evidence-workspace.js');
+        expect(workspace).toContain("from './workspace-snapshot.js'");
+        expect(workspace).toContain('sharedWorkspaceSnapshot().read(LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE, [])');
+        expect(workspace).toContain('announceWorkspaceUpdated(window, [LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE])');
+        expect(workspace).toContain('onWorkspaceUpdated([');
+        for (const dep of ['TRANSACTIONS_NAMESPACE', 'RUNS_NAMESPACE', 'SESSIONS_NAMESPACE',
+            'PROPOSALS_NAMESPACE', 'FINDINGS_NAMESPACE']) {
+            expect(workspace).toContain(dep + ',');
+        }
+        // Corrupt JSON must throw, never silently read as an empty
+        // collection (the old readJson fallback swallow).
+        expect(workspace).not.toContain('JSON.parse');
+        expect(workspace).not.toContain("window.addEventListener('pfo:workspace-updated', render)");
+    });
+
+    it('app.js payload readers use the shared snapshot; only file/rollback parses remain', async () => {
+        const app = await readDashboardFile('app.js');
+        expect(app).toContain("from './workspace-snapshot.js'");
+        expect(app).toContain('const parsed = sharedWorkspaceSnapshot().read(key, []);');
+        expect(app).toContain('readLedgerWorkspaceCollections(localStorage)');
+        // No stored-collection JSON.parse remains in app.js: the only
+        // parses left are the imported backup file and a composite
+        // in-memory map key. Presence checks, the size-guarded raw
+        // account-connection parsers and rollback baselines keep
+        // their raw getItem reads deliberately.
+        const parses = app.split('\n').filter((line) => line.includes('JSON.parse'));
+        expect(parses).toHaveLength(2);
+        expect(parses[0]).toContain('JSON.parse(key)');
+        expect(parses[1]).toContain('JSON.parse(String(reader.result))');
+        // Scoped announcements for single-collection writes; the
+        // workspace switch and full restore stay unscoped so every
+        // listener refreshes and private figures never survive.
+        expect(app).toContain('announceWorkspaceUpdated(window, [STORAGE_KEY])');
+        expect(app).toContain('announceWorkspaceUpdated(window, [GOALS_STORAGE_KEY])');
+        expect(app).toContain('announceWorkspaceUpdated(window, [HISTORICAL_STORAGE_KEY])');
+        expect(app.split("window.dispatchEvent(new Event('pfo:workspace-updated'))")).toHaveLength(3);
+    });
+
+    it('ledger workspace collections read through readStoredJson with labelled corrupt-JSON failure', async () => {
+        const collections = await readDashboardFile('ledger-workspace-collections.js');
+        expect(collections).toContain("import { readStoredJson } from './workspace-snapshot.js';");
+        expect(collections).toContain('readStoredJson(storage, key, null)');
+        expect(collections).not.toContain('JSON.parse');
     });
 });

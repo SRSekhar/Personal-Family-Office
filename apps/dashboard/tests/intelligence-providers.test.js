@@ -166,13 +166,34 @@ describe('intelligence provider mappers (workstream P)', () => {
             { severity: 'high', type: 'overdue', date: '2026-12-01', label: 'EMI overdue', sourceId: 'o1' },
         ])).toEqual([{ id: 'alert-o1-overdue', title: 'high · overdue · 2026-12-01', detail: 'EMI overdue' }]);
         expect(ownerDecisionsFromAlerts([])).toEqual([]);
+        const savedRun = {
+            id: 'fire-1',
+            recordedAt: '2026-12-01T04:00:00.000Z',
+            input: {
+                asOfDate: '2026-12-01', expectedAnnualReturn: 0.1, annualInflationRate: 0.06,
+                annualContributionGrowthRate: 0.05, withdrawalRate: 0.04,
+            },
+            result: {
+                investableAssetsPaise: 250_000_000, targetCorpusTodayPaise: 1_000_000_000,
+                liabilitiesPaise: 50_000_000, openingBalancePaise: 200_000_000,
+                financialIndependenceDate: '2041-06-01',
+            },
+        };
+        expect(monthlyFireProgress(savedRun, '2026-12-15T00:00:00.000Z')).toMatchObject({
+            progressFraction: 0.25, valuationDate: '2026-12-01',
+            openingBalanceMinorUnits: 200_000_000,
+        });
+        expect(monthlyFireProgress(savedRun, '2026-12-15T00:00:00.000Z').assumptionsNote)
+            .toContain('return 10.00%');
+        // Session-only shape, absent, stale and future-dated runs
+        // are unavailable, never rendered as current progress.
         expect(monthlyFireProgress({
             investableAssetsPaise: 250_000_000, targetCorpusTodayPaise: 1_000_000_000,
             assumptionsNote: 'Simulation with owner assumptions.',
-        })).toMatchObject({ progressFraction: 0.25 });
-        expect(monthlyFireProgress(null)).toBeNull();
-        expect(monthlyFireProgress({ investableAssetsPaise: 1, targetCorpusTodayPaise: 0,
-            assumptionsNote: 'x' })).toBeNull();
+        }, '2026-12-15T00:00:00.000Z')).toBeNull();
+        expect(monthlyFireProgress(null, '2026-12-15T00:00:00.000Z')).toBeNull();
+        expect(monthlyFireProgress(savedRun, '2027-02-01T00:00:00.000Z')).toBeNull();
+        expect(monthlyFireProgress(savedRun, '2026-11-15T00:00:00.000Z')).toBeNull();
     });
 });
 
@@ -225,16 +246,34 @@ describe('monthly report section mappers', () => {
         expect(monthlyHouseholdCashFlow([], '2026-11')).toBeNull();
     });
 
-    it('liabilities detail rows per member and risk detail warnings', () => {
-        expect(monthlyLiabilitiesDetail({
+    it('liabilities detail rows per loan reconciling to totals, and risk detail warnings', () => {
+        const analysis = {
             members: [
-                { memberName: 'Asha', liabilitiesVerifiedMinorUnits: 1000, liabilitiesEstimatedMinorUnits: 0 },
+                { memberName: 'Asha', liabilitiesVerifiedMinorUnits: 1500, liabilitiesEstimatedMinorUnits: 0 },
                 { memberName: 'Ravi', liabilitiesVerifiedMinorUnits: 0, liabilitiesEstimatedMinorUnits: 500 },
             ],
-        }).rows).toEqual([
-            { label: 'Asha — verified liabilities', amountMinorUnits: 1000, basis: 'verified' },
-            { label: 'Ravi — estimated liabilities (labelled)', amountMinorUnits: 500, basis: 'estimated' },
+            liabilities: [
+                { memberId: 'asha', memberName: 'Asha', description: 'Home loan', amountMinorUnits: 1000, basis: 'verified', accountId: 'acc-1', institutionId: 'bank-1' },
+                { memberId: 'asha', memberName: 'Asha', description: 'Car loan', amountMinorUnits: 500, basis: 'verified', accountId: null, institutionId: null },
+                { memberId: 'ravi', memberName: 'Ravi', description: 'Personal loan', amountMinorUnits: 500, basis: 'manual-estimate', accountId: null, institutionId: null },
+            ],
+        };
+        expect(monthlyLiabilitiesDetail(analysis).rows).toEqual([
+            { label: 'Home loan — Asha', description: 'Home loan', memberName: 'Asha', accountId: 'acc-1', institutionId: 'bank-1', amountMinorUnits: 1000, basis: 'verified' },
+            { label: 'Car loan — Asha', description: 'Car loan', memberName: 'Asha', accountId: null, institutionId: null, amountMinorUnits: 500, basis: 'verified' },
+            { label: 'Personal loan — Ravi (estimated, labelled)', description: 'Personal loan', memberName: 'Ravi', accountId: null, institutionId: null, amountMinorUnits: 500, basis: 'estimated' },
         ]);
+        // Rows that do not reconcile, and a legacy analysis with
+        // totals but no per-loan drill-down, are disclosed missing
+        // instead of showing aggregates as loans.
+        expect(monthlyLiabilitiesDetail({
+            ...analysis,
+            liabilities: analysis.liabilities.slice(0, 2),
+        })).toBeNull();
+        expect(monthlyLiabilitiesDetail({ members: analysis.members })).toBeNull();
+        expect(monthlyLiabilitiesDetail({
+            members: [{ memberName: 'Asha', liabilitiesVerifiedMinorUnits: 0, liabilitiesEstimatedMinorUnits: 0 }],
+        })).toEqual({ rows: [] });
         const risk = monthlyRiskDetail({
             holdingCount: 2, staleShare: 0.5, estimatedShare: 0,
             maximumDrawdown: null, annualizedVolatility: null,

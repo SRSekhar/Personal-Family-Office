@@ -260,21 +260,32 @@ export function serializeLabRecords(records) {
    any external write changes the raw string and invalidates it. */
 const labCache = new WeakMap();
 function freezeRecords(records) {
-    for (const value of Object.values(records)) {
-        if (Array.isArray(value)) Object.freeze(value);
-    }
-    return Object.freeze(records);
+    // Deep-freeze: cached snapshots are handed to callers, and a
+    // mutated nested record (document body, idea thesis, cost
+    // amount) would otherwise poison the cache and the idempotent
+    // comparison below without changing the raw storage string.
+    const seen = new Set();
+    const freeze = (value) => {
+        // Already-frozen subtrees are deep-frozen by construction;
+        // skipping them keeps an append from re-walking history.
+        if (typeof value !== 'object' || value === null || seen.has(value)
+            || Object.isFrozen(value)) return;
+        seen.add(value);
+        for (const nested of Object.values(value)) freeze(nested);
+        Object.freeze(value);
+    };
+    freeze(records);
+    return records;
 }
 function indexRecords(records) {
-    const ids = new Set();
+    const byId = new Map();
     for (const key of ['runs', 'ideas', 'documents', 'researchDocs', 'virtualPositions', 'costLedger']) {
-        for (const record of records[key] ?? []) ids.add(record.id);
+        for (const record of records[key] ?? []) byId.set(record.id, { key, record });
     }
     return {
-        ids,
+        byId,
         docById: new Map((records.documents ?? []).map((d) => [d.id, d])),
         ideaIds: new Set((records.ideas ?? []).map((i) => i.id)),
-        costById: new Map((records.costLedger ?? []).map((e) => [e.id, e])),
     };
 }
 function cachedLabEntry(storage) {
@@ -312,42 +323,65 @@ function parseAppendCandidate(key, record, records, index) {
     }
 }
 /**
- * Atomic append at the caller, including the cost ledger:
+ * Compare-and-swap commit shared by every Lab write path (append,
+ * registry upsert, provider gate):
  * - validation happens before any write, so a refused record
  *   leaves storage byte-identical;
  * - a throwing setItem (quota) leaves the previous value intact
  *   and the cache still describing it, so the caller can retry;
  * - a concurrent writer (another tab) between read and write is
- *   detected by re-reading before and after the write; the append
- *   then merges onto the concurrent value instead of overwriting
- *   it, so neither record is lost;
- * - re-appending an identical cost entry (crash/retry after the
- *   write landed) is an idempotent no-op, while the same id with
- *   different contents is refused — spend is never double-counted
- *   and never silently replaced.
+ *   detected by re-reading before and after the write; the caller
+ *   then re-reads and merges onto the concurrent value instead of
+ *   overwriting it, so neither write is lost.
+ * Returns the committed raw string, or null when a concurrent
+ * write won and the caller must retry against the fresh value.
+ * The index is only mutated by the caller after a successful
+ * commit, so a lost race never leaves it describing unwritten
+ * records.
+ */
+function commitLabRecords(storage, entry, next) {
+    const rawNext = JSON.stringify(next);
+    if (storage.getItem(MARKET_INTELLIGENCE_LAB_NAMESPACE) !== entry.raw) return null;
+    storage.setItem(MARKET_INTELLIGENCE_LAB_NAMESPACE, rawNext);
+    if (storage.getItem(MARKET_INTELLIGENCE_LAB_NAMESPACE) !== rawNext) return null;
+    labCache.set(storage, { raw: rawNext, records: next, index: entry.index });
+    return rawNext;
+}
+/**
+ * Atomic append for every collection (runs, ideas, documents,
+ * researchDocs, virtualPositions, costLedger):
+ * - only the new record is validated (plus cross-references via
+ *   the cached indexes), never the whole history;
+ * - re-appending a record identical after strict-parse
+ *   normalization (crash/retry after the write landed) is an
+ *   idempotent no-op in every collection, while the same id with
+ *   different contents — or already used by another collection —
+ *   is refused: nothing is double-counted or silently replaced.
  */
 function append(storage, key, record) {
     for (let attempt = 0; attempt < 5; attempt += 1) {
         const entry = cachedLabEntry(storage);
-        const parsed = parseAppendCandidate(key, record, entry.records, entry.index);
-        if (entry.index.ids.has(parsed.id)) {
-            const existing = key === 'costLedger' ? entry.index.costById.get(parsed.id) : undefined;
-            if (existing && JSON.stringify(existing) === JSON.stringify(parsed)) return entry.records;
-            fail(`Lab records contain duplicate id "${parsed.id}".`);
+        // Canonical clone: parseLabRun returns its input, and the
+        // stored form must not alias (or freeze) the caller's object.
+        const parsed = JSON.parse(JSON.stringify(
+            parseAppendCandidate(key, record, entry.records, entry.index)));
+        const existing = entry.index.byId.get(parsed.id);
+        if (existing) {
+            if (existing.key === key
+                && JSON.stringify(existing.record) === JSON.stringify(parsed)) {
+                return entry.records;
+            }
+            fail(`Lab records contain duplicate id "${parsed.id}"`
+                + (existing.key === key ? ' with different contents.' : ` in ${existing.key}.`));
         }
         const next = freezeRecords({
             ...entry.records,
             [key]: [...(entry.records[key] ?? []), parsed],
         });
-        const rawNext = JSON.stringify(next);
-        if (storage.getItem(MARKET_INTELLIGENCE_LAB_NAMESPACE) !== entry.raw) continue;
-        storage.setItem(MARKET_INTELLIGENCE_LAB_NAMESPACE, rawNext);
-        if (storage.getItem(MARKET_INTELLIGENCE_LAB_NAMESPACE) !== rawNext) continue;
-        entry.index.ids.add(parsed.id);
+        if (commitLabRecords(storage, entry, next) === null) continue;
+        entry.index.byId.set(parsed.id, { key, record: parsed });
         if (key === 'documents') entry.index.docById.set(parsed.id, parsed);
         if (key === 'ideas') entry.index.ideaIds.add(parsed.id);
-        if (key === 'costLedger') entry.index.costById.set(parsed.id, parsed);
-        labCache.set(storage, { raw: rawNext, records: next, index: entry.index });
         return next;
     }
     return fail('Lab records changed concurrently on every append attempt; retry the append.');
@@ -625,24 +659,50 @@ export function appendLabRecord(storage, key, record) {
     if (!['documents', 'researchDocs', 'virtualPositions', 'costLedger'].includes(key)) fail(`Lab collection "${key}" is not appendable.`);
     return append(storage, key, record);
 }
+/**
+ * Registry upsert, incremental and atomic like append: only the
+ * one entry is validated — O(registry), never O(history) — and the
+ * commit is compare-and-swap, so a concurrent append is merged
+ * onto rather than overwritten. Replacing company/aliases cannot
+ * invalidate persisted records: ideas and research docs reference
+ * the ticker, and a user entry's synthetic flag is always false,
+ * so their recorded syntheticOnly stays correct. Re-upserting an
+ * identical entry is an idempotent no-op (no write).
+ */
 export function upsertLabRegistryEntry(storage, entry) {
-    const records = readLabRecords(storage);
     const clean = parseLabRegistry([entry])[0];
-    const registry = [...(records.registry ?? []).filter((e) => e.ticker !== clean.ticker), clean]
-        .sort((a, b) => a.ticker.localeCompare(b.ticker));
-    const next = freezeRecords(parseLabRecords({ ...records, registry }));
-    const rawNext = JSON.stringify(next);
-    storage.setItem(MARKET_INTELLIGENCE_LAB_NAMESPACE, rawNext);
-    labCache.set(storage, { raw: rawNext, records: next, index: indexRecords(next) });
-    return next;
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+        const cached = cachedLabEntry(storage);
+        const current = cached.records.registry ?? [];
+        const existing = current.find((e) => e.ticker === clean.ticker);
+        if (existing && JSON.stringify(existing) === JSON.stringify(clean)) {
+            return cached.records;
+        }
+        const registry = [...current.filter((e) => e.ticker !== clean.ticker), clean]
+            .sort((a, b) => a.ticker.localeCompare(b.ticker));
+        const next = freezeRecords({ ...cached.records, registry });
+        if (commitLabRecords(storage, cached, next) !== null) return next;
+    }
+    return fail('Lab records changed concurrently on every registry upsert attempt; retry the upsert.');
 }
+/**
+ * Provider-gate set, incremental and atomic like append: only the
+ * gate is validated (O(1)), the commit is compare-and-swap so a
+ * concurrent append survives, and re-setting an identical gate is
+ * an idempotent no-op (no write).
+ */
 export function setLabProviderGate(storage, gate) {
-    const records = readLabRecords(storage);
-    const next = freezeRecords(parseLabRecords({ ...records, providerGate: parseLabProviderGate(gate) }));
-    const rawNext = JSON.stringify(next);
-    storage.setItem(MARKET_INTELLIGENCE_LAB_NAMESPACE, rawNext);
-    labCache.set(storage, { raw: rawNext, records: next, index: indexRecords(next) });
-    return next;
+    const clean = parseLabProviderGate(gate);
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+        const cached = cachedLabEntry(storage);
+        if (cached.records.providerGate
+            && JSON.stringify(cached.records.providerGate) === JSON.stringify(clean)) {
+            return cached.records;
+        }
+        const next = freezeRecords({ ...cached.records, providerGate: clean });
+        if (commitLabRecords(storage, cached, next) !== null) return next;
+    }
+    return fail('Lab records changed concurrently on every provider-gate attempt; retry.');
 }
 export function effectiveLabRegistry(records) {
     return [...REGISTRY, ...(records.registry ?? [])];

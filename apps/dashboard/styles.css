@@ -385,3 +385,21 @@ preview is taller than the period-comparison preview. */
 .intelligence-methodology{margin:0;font-size:10px;line-height:1.6;color:#8b968e}
 .intelligence-drilldown{margin-top:auto;padding-top:8px;font-size:11px;font-weight:700;color:#176b4d;text-decoration:none}
 .intelligence-drilldown:hover{text-decoration:underline}
+
+/* Journey content panels (Wave C): planning, obligations, monthly
+   report, Research/Lab and monitoring are generic .panel sections
+   without their own padding/containment rules. Give them the same
+   small-viewport wrapping the FIRE panels already have, so long
+   labels, selects and buttons wrap inside the panel at 320px
+   instead of widening the document. */
+#planning,#obligations-register,#monthly-report,#research{margin-top:17px;padding:20px 21px;min-width:0;overflow-wrap:anywhere}
+#planning .panel-header,#monthly-report .panel-header,#research .panel-header{flex-wrap:wrap}
+#planning input,#planning select,#planning textarea,#planning button,
+#obligations-register input,#obligations-register select,#obligations-register textarea,#obligations-register button,
+#monthly-report input,#monthly-report select,#monthly-report textarea,#monthly-report button,
+#research input,#research select,#research textarea,#research button,
+#ops-monitoring input,#ops-monitoring select,#ops-monitoring button{max-width:100%;min-width:0}
+#research .field-label textarea{width:100%}
+#monthly-report .button{margin:8px 8px 0 0}
+#obligations-register label{display:inline-block;max-width:100%;margin:6px 10px 6px 0;vertical-align:top}
+@media(max-width:680px){#planning,#obligations-register,#monthly-report,#research{padding:16px}}

@@ -222,6 +222,31 @@ describe('createMonthlyFamilyOfficeReport', () => {
         }).toThrow(/Risk alerts do not match/);
     });
 
+    it('refuses stale or future-dated persisted FIRE progress', () => {
+        const base = {
+            currentCorpusMinorUnits: 4_000_000,
+            targetCorpusMinorUnits: 10_000_000,
+            progressFraction: 0.4,
+            assumptionsNote: 'Saved run, owner assumptions.',
+        };
+        // Valuation 2026-11-30; 2026-10-16 is exactly 45 days before.
+        expect(createMonthlyFamilyOfficeReport(input({
+            fireProgress: { ...base, valuationDate: '2026-10-16' },
+        })).fireProgress?.valuationDate).toBe('2026-10-16');
+        expect(() => createMonthlyFamilyOfficeReport(input({
+            fireProgress: { ...base, valuationDate: '2026-10-15' },
+        }))).toThrow(/stale/);
+        expect(() => createMonthlyFamilyOfficeReport(input({
+            fireProgress: { ...base, valuationDate: '2026-12-01' },
+        }))).toThrow(/future-dated/);
+        expect(() => createMonthlyFamilyOfficeReport(input({
+            fireProgress: {
+                ...base, valuationDate: '2026-11-28',
+                liabilitiesMinorUnits: 1_000_000, openingBalanceMinorUnits: 1,
+            },
+        }))).toThrow(/openingBalanceMinorUnits/);
+    });
+
     it('validator recomputes summary and missing data: tampering and disclosure deletion refused', () => {
         const report = createMonthlyFamilyOfficeReport(
             input({ cashMovements: null, fireProgress: null }),
@@ -338,8 +363,27 @@ describe('connected sections (performance, gains, cash flow, liabilities, risk, 
                 ],
                 scopeNote: 'Recorded household entries dated in 2026-11.',
             },
+            fireProgress: {
+                currentCorpusMinorUnits: 4_000_000,
+                targetCorpusMinorUnits: 10_000_000,
+                progressFraction: 0.4,
+                assumptionsNote: 'Saved run with owner-supplied return 10%, inflation 6%.',
+                valuationDate: '2026-11-28',
+                recordedAt: '2026-11-28T04:00:00.000Z',
+                liabilitiesMinorUnits: 1_000_000,
+                openingBalanceMinorUnits: 3_000_000,
+                financialIndependenceDate: '2041-06-01',
+            },
             liabilitiesDetail: {
-                rows: [{ label: 'Asha — verified liabilities', amountMinorUnits: 1_000_000, basis: 'verified' }],
+                rows: [{
+                    label: 'Home loan — Asha',
+                    description: 'Home loan',
+                    memberName: 'Asha',
+                    accountId: 'acct-asha',
+                    institutionId: null,
+                    amountMinorUnits: 1_000_000,
+                    basis: 'verified',
+                }],
             },
             riskDetail: {
                 warnings: ['Largest sector is above the guardrail.'],
@@ -368,7 +412,8 @@ describe('connected sections (performance, gains, cash flow, liabilities, risk, 
             'Capital gains', 'Household cash flow', 'Net worth by member', 'Accounts',
             'Top instruments', 'XIRR (money-weighted)', '12.34%', 'unavailable (No historical snapshots supplied.)',
             'assumptions requiring owner confirmation', 'Savings rate', '40.00%',
-            'Asha — verified liabilities', 'Stale-valued share', 'Unapplied merger',
+            'Home loan', 'Liabilities by loan', 'FIRE run valuation date', '2026-11-28',
+            'Opening simulated balance', 'Stale-valued share', 'Unapplied merger',
             'href="#consolidated-performance"', 'href="#tax-lots"', 'href="#cash-flow"',
             'href="#investment-corporate-actions"', '@media print',
         ]) {
@@ -381,7 +426,8 @@ describe('connected sections (performance, gains, cash flow, liabilities, risk, 
             '"capital-gains","INR realizedTotal","150000"',
             '"household-cash-flow","net","400000"',
             "\"household-cash-flow-category\",\"Groceries\",\"'-600000\"",
-            '"liability","Asha — verified liabilities","1000000","verified"',
+            '"liability","Home loan — Asha","1000000","verified · Asha · acct-asha"',
+            '"fire","valuationDate","2026-11-28"',
             '"risk-detail","maximumDrawdown","","Unavailable — Historical return series was not supplied."',
             '"data-quality-exception","Unapplied merger","high"',
             '"drill-down","performance","#consolidated-performance"',

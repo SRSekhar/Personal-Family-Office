@@ -4,6 +4,7 @@ import { CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE, readConsolidatedFamilyWea
 import { AI_RESEARCH_RECORDS_STORAGE_NAMESPACE, parseAiResearchRecords, serializeAiResearchRecords } from './ai-research-records.js';
 import { AI_PROVIDER_SELECTION_KEY, parseAiProviderSelection } from './ai-provider-selection.js';
 import { MARKET_INTELLIGENCE_LAB_NAMESPACE, parseLabRecords, serializeLabRecords } from './market-intelligence-lab.js';
+import { FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE, parseFireSimulationRecords, serializeFireSimulationRecords } from './fire-simulation-records.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { validateInvestmentCashCollections } from './investment-cash-ledger.js';
 import { validateInvestmentAllocationCollections } from './investment-allocation.js';
@@ -36,7 +37,7 @@ import { captureHistoricalSnapshot, removeHistoricalSnapshot, summarizeHistorica
 import { renderHistoricalSnapshotsReportHtml } from './historical-snapshots-report.js';
 import { filterFinancialRecords } from './record-filter.js';
 import { sortFinancialRecords } from './record-sort.js';
-import { RESTORE_IN_PROGRESS_STORAGE_KEY, clearRestoreMarker, persistJson, readJsonArray, readRestoreMarker, restoreStorageSnapshot, writeRestoreMarker } from './storage.js';
+import { persistJson, readJsonArray } from './storage.js';
 import { isExactPaiseAmount } from './exact-paise.js';
 import { GOALS_STORAGE_KEY, readSavedGoals, saveSavedGoals } from './goals-storage.js';
 import { goalProgressToCsv } from './goal-progress-export.js';
@@ -71,6 +72,7 @@ import { calculateFinancialHealth } from './financial-health.js';
 import { renderFinancialHealthReportHtml } from './financial-health-report.js';
 import { buildMonthlyFinancialReview, renderMonthlyFinancialReviewHtml } from './monthly-financial-review.js';
 import { buildAnnualFinancialReview, renderAnnualFinancialReviewHtml } from './annual-financial-review.js';
+import { announceWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 const STORAGE_KEY = 'pfo-os.dashboard.private.v1';
 const HISTORICAL_STORAGE_KEY = 'pfo-os.historical-snapshots.v1';
@@ -118,6 +120,19 @@ const LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE = 'pfo-os.ledger-finding-evidenc
 const ACCOUNT_CONNECTIONS_STORAGE_NAMESPACE = 'pfo-os.account-connections.v1';
 const ACCOUNT_SYNC_HISTORY_STORAGE_NAMESPACE = 'pfo-os.account-sync-history.v1';
 const DATABASE_AUTO_SAVE_KEY = 'pfo-os.sqlite-auto-save.v1';
+const CASH_FLOW_STORAGE_KEY = 'pfo-os.cash-flow.v1';
+const CASH_FLOW_BUDGETS_STORAGE_KEY = 'pfo-os.cash-flow-budgets.v1';
+// Payload readers below read through the shared workspace snapshot
+// (ruling 4A): one deep-frozen parse per raw stored string, shared
+// with every workspace render, so assembling a payload neither
+// re-parses 100k-transaction collections nor can carry stale
+// figures after an external write. Snapshot values are only fed to
+// validators that return fresh objects (account links, whose
+// validator returns nothing, are merged/serialised read-only).
+// Corrupt JSON throws into each reader's existing health-flag /
+// fail-closed path instead of silently reading as empty. Records
+// and goals stay on readJsonArray: they are mutable in-memory
+// editing state with deliberate ok:false health semantics.
 const CURRENCY = 'INR';
 const COLORS = ['#176b4d', '#4d8b70', '#9dbb9f', '#c4a15d', '#7898b6', '#a18cb5', '#d18b70', '#7c8a82'];
 const ASSET_CATEGORIES = ['Cash & deposits', 'Investments', 'Property', 'Retirement', 'Insurance', 'Other assets'];
@@ -183,34 +198,6 @@ let databaseStatusChecked = false;
 let databaseRecoveryRequired = false;
 let databaseLastKnownUpdatedAt = null;
 let databaseWriteConflict = false;
-// A confirmed restore in this tab, from validation until the
-// browser mirrors land. Together with the durable restore marker
-// (storage.js) this pauses database saves: while a restore is
-// outstanding the mirrors may hold the pre-restore workspace while
-// the server holds the restored one, and a save would overwrite it.
-let restoreImportInProgress = false;
-// Bumped whenever a restore marker appears or clears (this tab or,
-// via the storage event, another tab). A database save captures it
-// before assembling its payload and re-checks before sending, so a
-// payload assembled from mirrors while a restore was replacing
-// them can never be saved over the restored workspace.
-let restoreGeneration = 0;
-
-function restoreBlocksDatabaseSave() {
-    return restoreImportInProgress || readRestoreMarker(localStorage) !== null;
-}
-
-function markRestorePhase(phase, serverUpdatedAt = null) {
-    const written = writeRestoreMarker(localStorage, { phase, serverUpdatedAt });
-    if (written) restoreGeneration += 1;
-    return written;
-}
-
-function clearRestorePhase() {
-    const cleared = clearRestoreMarker(localStorage);
-    if (cleared) restoreGeneration += 1;
-    return cleared;
-}
 try { databaseAutoSaveEnabled = localStorage.getItem(DATABASE_AUTO_SAVE_KEY) === 'true'; } catch { /* automatic persistence remains off if the preference cannot be read */ }
 
 const $ = (selector) => document.querySelector(selector);
@@ -267,7 +254,7 @@ function savePrivateRecords(nextRecords, allowRecovery = false) {
         return false;
     }
     privateStorageHealthy = true;
-    window.dispatchEvent(new Event('pfo:workspace-updated'));
+    announceWorkspaceUpdated(window, [STORAGE_KEY]);
     return true;
 }
 
@@ -573,7 +560,7 @@ function persistGoals(nextGoals) {
     savedGoals = nextGoals;
     renderSavedGoals();
     showGoalMessage();
-    window.dispatchEvent(new Event('pfo:workspace-updated'));
+    announceWorkspaceUpdated(window, [GOALS_STORAGE_KEY]);
     return true;
 }
 
@@ -823,8 +810,7 @@ function exportFinancialPlanningReport() {
         const asOfDate = new Date();
         const asOfDateString = [asOfDate.getFullYear(), String(asOfDate.getMonth() + 1).padStart(2, '0'),
             String(asOfDate.getDate()).padStart(2, '0')].join('-');
-        const entriesRaw = localStorage.getItem('pfo-os.cash-flow.v1');
-        const cashFlowEntries = entriesRaw === null ? [] : validateCashFlowEntries(JSON.parse(entriesRaw));
+        const cashFlowEntries = validateCashFlowEntries(sharedWorkspaceSnapshot().read(CASH_FLOW_STORAGE_KEY, []));
         const fire = fireInput();
         // The FIRE planner form has no current-age field, so the report's
         // FIRE-by-age section is omitted rather than built on an invented age.
@@ -881,8 +867,7 @@ function readInvestmentLedgerCollections() {
     try {
         const collections = {};
         for (const [collection, key] of Object.entries(INVESTMENT_STORAGE_KEYS)) {
-            const raw = localStorage.getItem(key);
-            const parsed = raw === null ? [] : JSON.parse(raw);
+            const parsed = sharedWorkspaceSnapshot().read(key, []);
             if (!Array.isArray(parsed)) throw new Error('Saved ' + collection + ' data is not a collection.');
             collections[collection] = parsed;
         }
@@ -908,8 +893,7 @@ function readInvestmentCashCollections() {
     try {
         const collections = {};
         for (const [collection, key] of Object.entries(INVESTMENT_CASH_STORAGE_KEYS)) {
-            const raw = localStorage.getItem(key);
-            const parsed = raw === null ? [] : JSON.parse(raw);
+            const parsed = sharedWorkspaceSnapshot().read(key, []);
             if (!Array.isArray(parsed)) throw new Error('Saved ' + collection + ' data is not a collection.');
             collections[collection] = parsed;
         }
@@ -939,8 +923,7 @@ function persistInvestmentCashCollections(collections) {
 
 function readInvestmentAllocationPolicies() {
     try {
-        const raw = localStorage.getItem(INVESTMENT_ALLOCATION_STORAGE_KEY);
-        const policies = raw === null ? [] : JSON.parse(raw);
+        const policies = sharedWorkspaceSnapshot().read(INVESTMENT_ALLOCATION_STORAGE_KEY, []);
         if (!Array.isArray(policies)) throw new Error('Saved investment allocation policies are not a collection.');
         const validated = validateInvestmentAllocationCollections({ ...readInvestmentLedgerCollections(), investmentAllocationPolicies: policies });
         investmentAllocationStorageHealthy = true;
@@ -961,8 +944,7 @@ function persistInvestmentAllocationPolicies(policies) {
 
 function readInvestmentConcentrationPolicies() {
     try {
-        const raw = localStorage.getItem(INVESTMENT_CONCENTRATION_STORAGE_KEY);
-        const policies = raw === null ? [] : JSON.parse(raw);
+        const policies = sharedWorkspaceSnapshot().read(INVESTMENT_CONCENTRATION_STORAGE_KEY, []);
         if (!Array.isArray(policies)) throw new Error('Saved investment concentration policies are not a collection.');
         const validated = validateInvestmentConcentrationCollections({ ...readInvestmentLedgerCollections(), investmentConcentrationPolicies: policies });
         investmentConcentrationStorageHealthy = true;
@@ -985,8 +967,7 @@ function persistInvestmentConcentrationPolicies(policies) {
 
 function readInvestmentExposureClassifications() {
     try {
-        const raw = localStorage.getItem(INVESTMENT_EXPOSURE_STORAGE_KEY);
-        const classifications = raw === null ? [] : JSON.parse(raw);
+        const classifications = sharedWorkspaceSnapshot().read(INVESTMENT_EXPOSURE_STORAGE_KEY, []);
         if (!Array.isArray(classifications)) throw new Error('Saved investment exposure classifications are not a collection.');
         const ledger = readInvestmentLedgerCollections();
         if (!investmentStorageHealthy) throw new Error('Investment ledger storage could not be validated.');
@@ -1012,8 +993,7 @@ function persistInvestmentExposureClassifications(classifications) {
 
 function readInvestmentExposurePolicies() {
     try {
-        const raw = localStorage.getItem(INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY);
-        const policies = raw === null ? [] : JSON.parse(raw);
+        const policies = sharedWorkspaceSnapshot().read(INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, []);
         if (!Array.isArray(policies)) throw new Error('Saved investment exposure policies are not a collection.');
         const ledger = readInvestmentLedgerCollections();
         const classifications = readInvestmentExposureClassifications();
@@ -1045,8 +1025,7 @@ function persistInvestmentExposurePolicies(policies) {
 
 function readInvestmentDrawdownSnapshots() {
     try {
-        const raw = localStorage.getItem(INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY);
-        const snapshots = raw === null ? [] : JSON.parse(raw);
+        const snapshots = sharedWorkspaceSnapshot().read(INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, []);
         if (!Array.isArray(snapshots)) throw new Error('Saved investment drawdown snapshots are not a collection.');
         const ledger = readInvestmentLedgerCollections();
         const cash = readInvestmentCashCollections();
@@ -1074,8 +1053,7 @@ function persistInvestmentDrawdownSnapshots(snapshots, source = null) {
 
 function readInvestmentDrawdownCalendars() {
     try {
-        const raw = localStorage.getItem(INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY);
-        const calendars = raw === null ? [] : JSON.parse(raw);
+        const calendars = sharedWorkspaceSnapshot().read(INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, []);
         if (!Array.isArray(calendars)) throw new Error('Saved investment drawdown calendars are not a collection.');
         const ledger = readInvestmentLedgerCollections();
         if (!investmentStorageHealthy) throw new Error('Investment ledger could not be validated.');
@@ -1101,8 +1079,7 @@ function persistInvestmentDrawdownCalendars(calendars, source = null) {
 
 function readInvestmentStatementEvidence() {
     try {
-        const raw = localStorage.getItem(INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY);
-        const evidence = raw === null ? [] : JSON.parse(raw);
+        const evidence = sharedWorkspaceSnapshot().read(INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, []);
         if (!Array.isArray(evidence)) throw new Error('Saved investment statement evidence is not a collection.');
         const ledger = readInvestmentLedgerCollections();
         if (!investmentStorageHealthy) throw new Error('Investment ledger could not be validated.');
@@ -1128,8 +1105,8 @@ function persistInvestmentStatementEvidence(evidence, source = null) {
 
 function readFamilyRegistryCollections() {
     try {
-        const raw = localStorage.getItem(FAMILY_REGISTRY_STORAGE_KEY);
-        const registry = raw === null ? { familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [] } : JSON.parse(raw);
+        const registry = sharedWorkspaceSnapshot().read(FAMILY_REGISTRY_STORAGE_KEY,
+            { familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [] });
         const validated = validateFamilyRegistryCollections(registry);
         familyRegistryStorageHealthy = true;
         return validated;
@@ -1196,8 +1173,7 @@ async function resolveCanonicalFamilyRegistryCollections() {
 // database save until a valid backup is restored.
 function readLedgerImportTemplates() {
     try {
-        const raw = localStorage.getItem(LEDGER_IMPORT_TEMPLATES_STORAGE_KEY);
-        const templates = raw === null ? [] : JSON.parse(raw);
+        const templates = sharedWorkspaceSnapshot().read(LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, []);
         const validated = validateLedgerImportTemplates({ ledgerImportTemplates: templates });
         ledgerCollectionsStorageHealthy = true;
         return validated;
@@ -1219,8 +1195,7 @@ function persistLedgerImportTemplates(collections) {
 
 function readLedgerPendingReviewQueue() {
     try {
-        const raw = localStorage.getItem(LEDGER_PENDING_REVIEW_STORAGE_KEY);
-        const items = raw === null ? [] : JSON.parse(raw);
+        const items = sharedWorkspaceSnapshot().read(LEDGER_PENDING_REVIEW_STORAGE_KEY, []);
         const validated = validateLedgerPendingReviewQueue({ ledgerPendingReviewQueue: items });
         ledgerCollectionsStorageHealthy = true;
         return validated;
@@ -1242,8 +1217,7 @@ function persistLedgerPendingReviewQueue(collections) {
 
 function readLedgerReconciliationHistory() {
     try {
-        const raw = localStorage.getItem(LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY);
-        const entries = raw === null ? [] : JSON.parse(raw);
+        const entries = sharedWorkspaceSnapshot().read(LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, []);
         const validated = validateLedgerReconciliationHistory({ ledgerReconciliationHistory: entries });
         ledgerCollectionsStorageHealthy = true;
         return validated;
@@ -1271,8 +1245,7 @@ function persistLedgerReconciliationHistory(collections) {
 // ledger collections) and at link time in the Account linking view.
 function readAccountLinks() {
     try {
-        const raw = localStorage.getItem(ACCOUNT_LINKS_STORAGE_KEY);
-        const links = raw === null ? [] : JSON.parse(raw);
+        const links = sharedWorkspaceSnapshot().read(ACCOUNT_LINKS_STORAGE_KEY, []);
         validateAccountLinkCollection(links);
         ledgerCollectionsStorageHealthy = true;
         return { accountLinks: links };
@@ -1334,8 +1307,7 @@ async function resolveCanonicalAccountLinks() {
 // restore, so a backup round-trip preserves the evidence exactly.
 function readInvestmentCorporateActions() {
     try {
-        const raw = localStorage.getItem(INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY);
-        const records = raw === null ? [] : JSON.parse(raw);
+        const records = sharedWorkspaceSnapshot().read(INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY, []);
         const validated = validateInvestmentCorporateActions({ investmentCorporateActions: records });
         ledgerCollectionsStorageHealthy = true;
         return validated;
@@ -1446,8 +1418,7 @@ function switchWorkspace(nextWorkspace) {
 
 function readHistoricalSnapshots() {
     try {
-        const serialized = localStorage.getItem(HISTORICAL_STORAGE_KEY);
-        const parsed = serialized === null ? [] : JSON.parse(serialized);
+        const parsed = sharedWorkspaceSnapshot().read(HISTORICAL_STORAGE_KEY, []);
         historicalStorageHealthy = true;
         return validateHistoricalSnapshots(parsed, CURRENCY);
     } catch {
@@ -1673,6 +1644,7 @@ function removeHistoricalSnapshotFromHistory(date) {
             throw new Error('Could not save the removal. Your previous saved history was left unchanged.');
         }
         historicalStorageHealthy = true;
+        announceWorkspaceUpdated(window, [HISTORICAL_STORAGE_KEY]);
         $('#historical-snapshot-detail').hidden = true;
         lastHistoricalDetailsTrigger = null;
         renderHistoricalSnapshots();
@@ -1703,7 +1675,7 @@ function captureCurrentHistoricalSnapshot(event) {
         }
         historicalStorageHealthy = true;
         renderHistoricalSnapshots();
-        window.dispatchEvent(new Event('pfo:workspace-updated'));
+        announceWorkspaceUpdated(window, [HISTORICAL_STORAGE_KEY]);
         showToast('Historical snapshot saved for ' + date + '.');
     } catch (error) {
         showToast(error instanceof Error ? error.message : 'Could not capture the historical snapshot.');
@@ -1814,10 +1786,8 @@ function renderFinancialHealth() {
         return;
     }
     try {
-        const entriesRaw = localStorage.getItem('pfo-os.cash-flow.v1');
-        const entries = entriesRaw === null ? [] : validateCashFlowEntries(JSON.parse(entriesRaw));
-        const budgetsRaw = localStorage.getItem('pfo-os.cash-flow-budgets.v1');
-        const budgets = budgetsRaw === null ? [] : JSON.parse(budgetsRaw);
+        const entries = validateCashFlowEntries(sharedWorkspaceSnapshot().read(CASH_FLOW_STORAGE_KEY, []));
+        const budgets = sharedWorkspaceSnapshot().read(CASH_FLOW_BUDGETS_STORAGE_KEY, []);
         if (!Array.isArray(budgets)) throw new Error('Saved budget data is not a valid list.');
         const budgetKeys = new Set();
         for (const budget of budgets) {
@@ -2239,12 +2209,12 @@ function readOptionalBackupCollections() {
     const illiquidAssets = readIlliquidAssets(localStorage);
     if (!illiquidAssets.ok) throw new Error('Property & illiquid-assets registry could not be validated; it was left untouched.');
     if (illiquidAssets.present) collections.illiquidAssets = illiquidAssets.assets;
-    const classificationsRaw = localStorage.getItem(INSTRUMENT_CLASSIFICATIONS_STORAGE_NAMESPACE);
-    if (classificationsRaw !== null) {
+    if (localStorage.getItem(INSTRUMENT_CLASSIFICATIONS_STORAGE_NAMESPACE) !== null) {
         const ledger = readInvestmentLedgerCollections();
         if (!investmentStorageHealthy) throw new Error('Investment ledger storage could not be validated; instrument classifications were left untouched.');
         collections.instrumentClassifications = validateInstrumentClassifications(
-            JSON.parse(classificationsRaw), { instruments: ledger.investmentInstruments });
+            sharedWorkspaceSnapshot().read(INSTRUMENT_CLASSIFICATIONS_STORAGE_NAMESPACE),
+            { instruments: ledger.investmentInstruments });
     }
     // Mission 10 F persistence: shared-ownership records are always
     // carried by current payload assembly (empty records when none are
@@ -2254,17 +2224,28 @@ function readOptionalBackupCollections() {
     // Gap wave T: AI research records are optional and absent-preserved
     // (not always carried), so the online-backup tripwire stays 37.
     // Present-but-corrupt storage throws instead of dropping records.
-    const aiResearchRaw = localStorage.getItem(AI_RESEARCH_RECORDS_STORAGE_NAMESPACE);
-    if (aiResearchRaw !== null) collections.aiResearchRecords = parseAiResearchRecords(JSON.parse(aiResearchRaw));
-    const aiSelectionRaw = localStorage.getItem(AI_PROVIDER_SELECTION_KEY);
-    if (aiSelectionRaw !== null) collections.aiProviderSelection = parseAiProviderSelection(JSON.parse(aiSelectionRaw));
+    if (localStorage.getItem(AI_RESEARCH_RECORDS_STORAGE_NAMESPACE) !== null) {
+        collections.aiResearchRecords = parseAiResearchRecords(sharedWorkspaceSnapshot().read(AI_RESEARCH_RECORDS_STORAGE_NAMESPACE));
+    }
+    if (localStorage.getItem(AI_PROVIDER_SELECTION_KEY) !== null) {
+        collections.aiProviderSelection = parseAiProviderSelection(sharedWorkspaceSnapshot().read(AI_PROVIDER_SELECTION_KEY));
+    }
     // Lab persistence migration: records written to localStorage by
     // the synthetic Lab join the workspace payload as the optional
     // marketIntelligenceRecords collection on the next save/export.
     // Present-but-corrupt storage throws, pausing save/export instead
     // of silently dropping Lab history.
-    const labRaw = localStorage.getItem(MARKET_INTELLIGENCE_LAB_NAMESPACE);
-    if (labRaw !== null) collections.marketIntelligenceRecords = parseLabRecords(JSON.parse(labRaw));
+    if (localStorage.getItem(MARKET_INTELLIGENCE_LAB_NAMESPACE) !== null) {
+        collections.marketIntelligenceRecords = parseLabRecords(sharedWorkspaceSnapshot().read(MARKET_INTELLIGENCE_LAB_NAMESPACE));
+    }
+    // Wave C slice 2: saved FIRE runs/assumptions join the payload
+    // as the optional fireSimulationRecords collection.
+    // Present-but-corrupt storage throws, pausing save/export
+    // instead of silently dropping the runs the monthly report
+    // reads. Optional/absent-preserved, so the tripwire stays 37.
+    if (localStorage.getItem(FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE) !== null) {
+        collections.fireSimulationRecords = parseFireSimulationRecords(sharedWorkspaceSnapshot().read(FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE));
+    }
     return collections;
 }
 
@@ -2308,16 +2289,13 @@ function persistOptionalBackupCollections(backup) {
         localStorage.setItem(MARKET_INTELLIGENCE_LAB_NAMESPACE,
             serializeLabRecords(backup.marketIntelligenceRecords));
     }
+    if (backup.includesFireSimulationRecords) {
+        localStorage.setItem(FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE,
+            serializeFireSimulationRecords(backup.fireSimulationRecords));
+    }
 }
 
 async function exportData() {
-    if (restoreBlocksDatabaseSave()) {
-        // Mirrors may be mid-replacement or diverged from the
-        // server; an export assembled now could mix pre- and
-        // post-restore collections while looking like a valid backup.
-        showToast('Export is paused while a workspace restore is outstanding. Resolve the restore first so the export cannot mix pre- and post-restore data.');
-        return;
-    }
     const isPrivateExport = workspace === 'private' && isPrivateWorkspaceAllowed(window.location.hostname);
     if (isPrivateExport && (!privateStorageHealthy || !goalsStorageHealthy || !historicalStorageHealthy || !investmentStorageHealthy || !investmentCashStorageHealthy || !investmentAllocationStorageHealthy || !investmentConcentrationStorageHealthy || !investmentExposureStorageHealthy || !investmentExposurePolicyStorageHealthy || !investmentDrawdownSnapshotStorageHealthy || !investmentDrawdownCalendarStorageHealthy || !investmentStatementEvidenceStorageHealthy || !familyRegistryStorageHealthy || !ledgerCollectionsStorageHealthy)) {
         showToast('Export is paused because saved records or goals could not be read safely. Existing storage remains untouched; import a valid backup to recover.');
@@ -2331,11 +2309,9 @@ async function exportData() {
     };
     if (isPrivateExport) {
         try {
-            const entriesRaw = localStorage.getItem('pfo-os.cash-flow.v1');
-            const budgetsRaw = localStorage.getItem('pfo-os.cash-flow-budgets.v1');
             payload.goals = savedGoals;
-            payload.cashFlowEntries = entriesRaw === null ? [] : validateCashFlowEntries(JSON.parse(entriesRaw));
-            payload.budgets = validateCashFlowBudgets(budgetsRaw === null ? [] : JSON.parse(budgetsRaw));
+            payload.cashFlowEntries = validateCashFlowEntries(sharedWorkspaceSnapshot().read(CASH_FLOW_STORAGE_KEY, []));
+            payload.budgets = validateCashFlowBudgets(sharedWorkspaceSnapshot().read(CASH_FLOW_BUDGETS_STORAGE_KEY, []));
             const historicalSnapshots = readHistoricalSnapshots();
             if (historicalSnapshots === null) throw new Error('Historical snapshots could not be validated.');
             payload.historicalSnapshots = historicalSnapshots;
@@ -2432,13 +2408,6 @@ function importCsvData(file) {
         return;
     }
     if (!file) return;
-    if (restoreBlocksDatabaseSave()) {
-        // Replacing records while a restore is outstanding would
-        // mix CSV data into a possibly pre-restore workspace whose
-        // divergence is still unresolved.
-        showToast('A workspace restore is outstanding and this browser may differ from the server workspace. Restore from SQLite, re-import the backup, or explicitly confirm a save-over before importing CSV records; nothing was imported.');
-        return;
-    }
     // Keep browser imports aligned with the local SQLite API's 10 MiB request limit.
     // Reject before FileReader allocates/decodes the entire file; no workspace data is touched.
     const maximumBackupBytes = 10 * 1024 * 1024;
@@ -2502,10 +2471,8 @@ function exportMonthlyFinancialReview() {
         return;
     }
     try {
-        const entriesRaw = localStorage.getItem('pfo-os.cash-flow.v1');
-        const entries = entriesRaw === null ? [] : validateCashFlowEntries(JSON.parse(entriesRaw));
-        const budgetsRaw = localStorage.getItem('pfo-os.cash-flow-budgets.v1');
-        const budgets = budgetsRaw === null ? [] : JSON.parse(budgetsRaw);
+        const entries = validateCashFlowEntries(sharedWorkspaceSnapshot().read(CASH_FLOW_STORAGE_KEY, []));
+        const budgets = sharedWorkspaceSnapshot().read(CASH_FLOW_BUDGETS_STORAGE_KEY, []);
         const review = buildMonthlyFinancialReview({ entries, budgets, goals: savedGoals, month, generatedAt: new Date() });
         const blob = new Blob([renderMonthlyFinancialReviewHtml(review)], { type: 'text/html;charset=utf-8' });
         const url = URL.createObjectURL(blob);
@@ -2541,10 +2508,8 @@ function exportAnnualFinancialReview() {
         return;
     }
     try {
-        const entriesRaw = localStorage.getItem('pfo-os.cash-flow.v1');
-        const entries = entriesRaw === null ? [] : validateCashFlowEntries(JSON.parse(entriesRaw));
-        const budgetsRaw = localStorage.getItem('pfo-os.cash-flow-budgets.v1');
-        const budgets = budgetsRaw === null ? [] : JSON.parse(budgetsRaw);
+        const entries = validateCashFlowEntries(sharedWorkspaceSnapshot().read(CASH_FLOW_STORAGE_KEY, []));
+        const budgets = sharedWorkspaceSnapshot().read(CASH_FLOW_BUDGETS_STORAGE_KEY, []);
         const review = buildAnnualFinancialReview({ entries, budgets, goals: savedGoals, year, generatedAt: new Date() });
         const blob = new Blob([renderAnnualFinancialReviewHtml(review)], { type: 'text/html;charset=utf-8' });
         const url = URL.createObjectURL(blob);
@@ -2757,10 +2722,15 @@ function exportViewCsv() {
     }
 }
 
-// Rollback of browser mirrors goes through restoreStorageSnapshot
-// (storage.js): multi-pass with read-back verification, so a
-// transient quota failure while other keys still hold large
-// restored values is retried instead of leaving a mixed workspace.
+function restoreStorageValue(key, serializedValue) {
+    try {
+        if (serializedValue === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, serializedValue);
+        return true;
+    } catch {
+        return false;
+    }
+}
 
 async function buildDatabaseWorkspacePayload() {
     if (workspace !== 'private' || !isPrivateWorkspaceAllowed(window.location.hostname)) {
@@ -2769,8 +2739,6 @@ async function buildDatabaseWorkspacePayload() {
     if (!privateStorageHealthy || !goalsStorageHealthy || !historicalStorageHealthy || !investmentStorageHealthy || !investmentCashStorageHealthy || !investmentAllocationStorageHealthy || !investmentConcentrationStorageHealthy || !investmentExposureStorageHealthy || !investmentExposurePolicyStorageHealthy || !investmentDrawdownSnapshotStorageHealthy || !investmentDrawdownCalendarStorageHealthy || !investmentStatementEvidenceStorageHealthy || !familyRegistryStorageHealthy || !ledgerCollectionsStorageHealthy) {
         throw new Error('Database save is paused because saved workspace data could not be validated. Recover from a verified backup first.');
     }
-    const entriesRaw = localStorage.getItem('pfo-os.cash-flow.v1');
-    const budgetsRaw = localStorage.getItem('pfo-os.cash-flow-budgets.v1');
     const historicalSnapshots = readHistoricalSnapshots();
     if (historicalSnapshots === null) throw new Error('Historical snapshots could not be validated.');
     const investmentCollections = readInvestmentLedgerCollections();
@@ -2805,8 +2773,8 @@ async function buildDatabaseWorkspacePayload() {
         exportedAt: new Date().toISOString(),
         records,
         goals: savedGoals,
-        cashFlowEntries: entriesRaw === null ? [] : validateCashFlowEntries(JSON.parse(entriesRaw)),
-        budgets: validateCashFlowBudgets(budgetsRaw === null ? [] : JSON.parse(budgetsRaw)),
+        cashFlowEntries: validateCashFlowEntries(sharedWorkspaceSnapshot().read(CASH_FLOW_STORAGE_KEY, [])),
+        budgets: validateCashFlowBudgets(sharedWorkspaceSnapshot().read(CASH_FLOW_BUDGETS_STORAGE_KEY, [])),
         historicalSnapshots,
         ...investmentCollections,
         ...investmentCashCollections,
@@ -2851,16 +2819,19 @@ function updateDatabaseAutoSaveButton() {
 
 // Unreadable browser values count as existing data: recovery must never assume they are disposable.
 function hasBrowserWorkspaceData() {
-    const keys = [STORAGE_KEY, GOALS_STORAGE_KEY, 'pfo-os.cash-flow.v1', 'pfo-os.cash-flow-budgets.v1', HISTORICAL_STORAGE_KEY, ...Object.values(INVESTMENT_STORAGE_KEYS), ...Object.values(INVESTMENT_CASH_STORAGE_KEYS), INVESTMENT_ALLOCATION_STORAGE_KEY, INVESTMENT_CONCENTRATION_STORAGE_KEY, INVESTMENT_EXPOSURE_STORAGE_KEY, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, FAMILY_REGISTRY_STORAGE_KEY, LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, LEDGER_PENDING_REVIEW_STORAGE_KEY, LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY, ACCOUNT_LINKS_STORAGE_KEY, LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE, LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE, INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY, INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY, LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE, ACCOUNT_CONNECTIONS_STORAGE_NAMESPACE, ACCOUNT_SYNC_HISTORY_STORAGE_NAMESPACE, IMPORT_HISTORY_KEY, LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE, INSURANCE_POLICIES_STORAGE_NAMESPACE, ESTATE_NOMINATIONS_STORAGE_NAMESPACE, FAMILY_OBLIGATIONS_STORAGE_NAMESPACE, ILLIQUID_ASSETS_STORAGE_NAMESPACE, INSTRUMENT_CLASSIFICATIONS_STORAGE_NAMESPACE, CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE, AI_RESEARCH_RECORDS_STORAGE_NAMESPACE, AI_PROVIDER_SELECTION_KEY, MARKET_INTELLIGENCE_LAB_NAMESPACE];
+    const keys = [STORAGE_KEY, GOALS_STORAGE_KEY, CASH_FLOW_STORAGE_KEY, CASH_FLOW_BUDGETS_STORAGE_KEY, HISTORICAL_STORAGE_KEY, ...Object.values(INVESTMENT_STORAGE_KEYS), ...Object.values(INVESTMENT_CASH_STORAGE_KEYS), INVESTMENT_ALLOCATION_STORAGE_KEY, INVESTMENT_CONCENTRATION_STORAGE_KEY, INVESTMENT_EXPOSURE_STORAGE_KEY, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, FAMILY_REGISTRY_STORAGE_KEY, LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, LEDGER_PENDING_REVIEW_STORAGE_KEY, LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY, ACCOUNT_LINKS_STORAGE_KEY, LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE, LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE, INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY, INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY, LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE, ACCOUNT_CONNECTIONS_STORAGE_NAMESPACE, ACCOUNT_SYNC_HISTORY_STORAGE_NAMESPACE, IMPORT_HISTORY_KEY, LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE, INSURANCE_POLICIES_STORAGE_NAMESPACE, ESTATE_NOMINATIONS_STORAGE_NAMESPACE, FAMILY_OBLIGATIONS_STORAGE_NAMESPACE, ILLIQUID_ASSETS_STORAGE_NAMESPACE, INSTRUMENT_CLASSIFICATIONS_STORAGE_NAMESPACE, CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE, AI_RESEARCH_RECORDS_STORAGE_NAMESPACE, AI_PROVIDER_SELECTION_KEY, MARKET_INTELLIGENCE_LAB_NAMESPACE, FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE];
+    const absent = Symbol('absent-storage-value');
     try {
         return keys.some((key) => {
-            const raw = localStorage.getItem(key);
-            if (raw === null) return false;
-            const parsed = JSON.parse(raw);
+            const parsed = sharedWorkspaceSnapshot().read(key, absent);
+            if (parsed === absent) return false;
             // Empty shared-ownership records are the always-carried
             // default, not user data.
             if (key === MARKET_INTELLIGENCE_LAB_NAMESPACE) {
                 return (parsed?.runs?.length ?? 0) + (parsed?.ideas?.length ?? 0) > 0;
+            }
+            if (key === FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE) {
+                return (parsed?.runs?.length ?? 0) > 0;
             }
             if (key === CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE) {
                 return (parsed?.sharedAssets?.length ?? 0) + (parsed?.sharedLiabilities?.length ?? 0)
@@ -2883,7 +2854,7 @@ function enqueueDatabaseSave(options = {}) {
 }
 
 function scheduleDatabaseAutoSave() {
-    if (!databaseStatusChecked || databaseRecoveryRequired || databaseWriteConflict || restoreBlocksDatabaseSave() || !databaseAutoSaveEnabled || workspace !== 'private'
+    if (!databaseStatusChecked || databaseRecoveryRequired || databaseWriteConflict || !databaseAutoSaveEnabled || workspace !== 'private'
         || !isPrivateWorkspaceAllowed(window.location.hostname)) return;
     // A fresh edit supersedes any pending retry and starts a new bounded retry window.
     clearTimeout(databaseAutoSaveTimer);
@@ -2912,7 +2883,7 @@ async function toggleDatabaseAutoSave() {
 async function refreshDatabaseStatus() {
     if (!isPrivateWorkspaceAllowed(window.location.hostname)) {
         $('#database-storage').hidden = true;
-        return false;
+        return;
     }
     try {
         try { databaseAutoSaveEnabled = localStorage.getItem(DATABASE_AUTO_SAVE_KEY) === 'true'; } catch { /* preference remains off */ }
@@ -2922,24 +2893,9 @@ async function refreshDatabaseStatus() {
         if (!response.ok) throw new Error(result.error || 'Local SQLite service is unavailable.');
         $('#database-storage').hidden = false;
         databaseLastKnownUpdatedAt = result.updatedAt ?? null;
-        // An outstanding restore marker means a confirmed restore
-        // did not land in the browser mirrors (tab close, crash or
-        // mirror failure after the server commit): browser and
-        // server may diverge, so saves stay paused across reloads
-        // and tabs until the operator restores from SQLite,
-        // re-imports the backup, or explicitly confirms replacing
-        // the server workspace with this browser workspace. Adopting
-        // the server timestamp above is safe only because of this
-        // block — without it the next autosave would overwrite the
-        // restored server workspace with the older mirrors.
-        const restoreMarker = readRestoreMarker(localStorage);
-        if (restoreMarker) databaseWriteConflict = true;
-        databaseRecoveryRequired = Boolean(result.hasWorkspace && !hasBrowserWorkspaceData()) || Boolean(restoreMarker);
+        databaseRecoveryRequired = Boolean(result.hasWorkspace && !hasBrowserWorkspaceData());
         databaseStatusChecked = true;
-        // Hydrating absent mirrors from the server mid-divergence
-        // would mix restored collections into the older browser
-        // workspace; skip it until the restore is resolved.
-        if (!restoreMarker) await hydrateLedgerCollectionsFromDatabase();
+        await hydrateLedgerCollectionsFromDatabase();
         $('#database-restore-button').disabled = !result.hasWorkspace;
         $('#database-export-backup-button').disabled = !result.hasWorkspace;
         $('#database-online-backup-button').disabled = !result.hasWorkspace;
@@ -2947,25 +2903,20 @@ async function refreshDatabaseStatus() {
         const updated = result.updatedAt
             ? new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(result.updatedAt))
             : 'No database snapshot saved yet';
-        const status = restoreMarker
-            ? 'Restore did not complete in this browser · automatic saves paused'
-            : databaseWriteConflict
+        const status = databaseWriteConflict
             ? 'SQLite changed elsewhere · automatic saves paused'
             : databaseRecoveryRequired
                 ? 'SQLite recovery needed · automatic saves paused'
                 : databaseAutoSaveEnabled
                     ? 'SQLite ready · automatic saves enabled'
                     : result.hasWorkspace ? 'SQLite ready · saved workspace found' : 'SQLite ready · no saved workspace';
-        const detail = restoreMarker
-            ? `A confirmed restore (phase: ${restoreMarker.phase}) did not finish replacing this browser workspace, so the browser and the SQLite workspace saved at ${updated} may differ. Automatic writes are paused so the older browser data cannot overwrite the restored server workspace. Restore from SQLite or re-import the backup to finish, or explicitly confirm replacing the server workspace with this browser workspace.`
-            : databaseWriteConflict
+        const detail = databaseWriteConflict
             ? `Another browser tab or process saved a newer SQLite snapshot at ${updated}. Automatic writes are paused. Restore the latest snapshot or explicitly confirm replacing it with this browser workspace.`
             : databaseRecoveryRequired
                 ? `A saved SQLite workspace exists, but this browser has no workspace data. Review the saved snapshot before editing or saving; automatic saves are paused. Last database save: ${updated}.`
                 : `Local SQLite · ${updated} · ${result.payloadBytes ? number(result.payloadBytes) + ' bytes stored' : 'No workspace data stored yet'}${result.capacity ? ` · ${result.capacity.percent}% of 32 MiB capacity${result.capacity.state === 'warning' || result.capacity.state === 'over-capacity' ? ' — capacity warning (80% threshold): export a verified backup; saves refuse at 100%, never truncate' : ''}` : ''}`;
         setDatabaseStatus(status, detail);
         void refreshOpsMonitoring();
-        return true;
     } catch (error) {
         $('#database-storage').hidden = false;
         $('#database-restore-button').disabled = true;
@@ -2976,7 +2927,6 @@ async function refreshDatabaseStatus() {
         setDatabaseStatus('SQLite unavailable', error instanceof Error
             ? error.message + ' Start the local app with pnpm dashboard:serve.'
             : 'Start the local app with pnpm dashboard:serve.');
-        return false;
     }
 }
 
@@ -3111,7 +3061,7 @@ async function exportSavedDatabaseBackup() {
 const DATABASE_AUTO_SAVE_RETRY_DELAYS_MS = [1000, 2000, 4000];
 
 function scheduleDatabaseAutoSaveRetry(retryAttempt) {
-    if (!databaseStatusChecked || databaseRecoveryRequired || databaseWriteConflict || restoreBlocksDatabaseSave() || !databaseAutoSaveEnabled
+    if (!databaseStatusChecked || databaseRecoveryRequired || databaseWriteConflict || !databaseAutoSaveEnabled
         || workspace !== 'private' || !isPrivateWorkspaceAllowed(window.location.hostname)) return;
     const delay = DATABASE_AUTO_SAVE_RETRY_DELAYS_MS[retryAttempt];
     if (!Number.isFinite(delay)) return;
@@ -3119,36 +3069,19 @@ function scheduleDatabaseAutoSaveRetry(retryAttempt) {
     setDatabaseStatus('Automatic SQLite save failed · retry scheduled',
         `Temporary persistence failure. Retry ${retryAttempt + 1} of ${DATABASE_AUTO_SAVE_RETRY_DELAYS_MS.length} in ${delay / 1000} second(s). Browser-local data remains saved.`);
     databaseAutoSaveTimer = setTimeout(() => {
-        if (!databaseStatusChecked || databaseRecoveryRequired || databaseWriteConflict || restoreBlocksDatabaseSave() || !databaseAutoSaveEnabled
+        if (!databaseStatusChecked || databaseRecoveryRequired || databaseWriteConflict || !databaseAutoSaveEnabled
             || workspace !== 'private' || !isPrivateWorkspaceAllowed(window.location.hostname)) return;
         void enqueueDatabaseSave({ quiet: true, retryAttempt: retryAttempt + 1 });
     }, delay);
 }
 
 async function saveWorkspaceToDatabase(options = {}) {
-    if (restoreBlocksDatabaseSave()) {
-        // Never save browser mirrors over a server workspace a
-        // restore may already have replaced. The explicit
-        // save-over path clears the marker first, after operator
-        // confirmation, so reaching here is always a pause.
-        setDatabaseStatus('SQLite save paused · restore outstanding',
-            'A confirmed restore has not finished in this browser, so saving could overwrite the restored server workspace. Restore from SQLite or re-import the backup, or explicitly confirm replacing the server workspace.');
-        if (!options.quiet) showToast('SQLite save paused: a restore is outstanding and this browser may differ from the server workspace.');
-        return false;
-    }
-    const generationAtStart = restoreGeneration;
     let payload;
     try {
         payload = await buildDatabaseWorkspacePayload();
     } catch (error) {
         if (!options.quiet) showToast(error instanceof Error ? error.message : 'Could not validate the current workspace for database persistence.');
         if (options.quiet) setDatabaseStatus('Automatic SQLite save paused', error instanceof Error ? error.message : 'Workspace validation failed.');
-        return false;
-    }
-    if (restoreBlocksDatabaseSave() || restoreGeneration !== generationAtStart) {
-        setDatabaseStatus('SQLite save paused · restore intervened',
-            'A restore started or finished while this save was being assembled, so the assembled payload may mix pre- and post-restore data and was not saved. Retry the save once the restore outcome is shown.');
-        if (!options.quiet) showToast('SQLite save paused: a restore intervened while the save was being assembled. Nothing was saved.');
         return false;
     }
     const button = $('#database-save-button');
@@ -3231,10 +3164,6 @@ async function restoreWorkspaceFromDatabase() {
         showLocalWorkspaceRequired();
         return;
     }
-    if (restoreImportInProgress) {
-        showToast('A workspace restore is already in progress. Wait for its outcome before restoring from SQLite.');
-        return;
-    }
     const button = $('#database-restore-button');
     button.disabled = true;
     setDatabaseStatus('Reading saved workspace from SQLite…');
@@ -3293,7 +3222,7 @@ function buildServerRestorePayload(backup, validatedRecords, parsed) {
         ledgerReconciliationFindings: backup.ledgerReconciliationFindings,
         investmentLedgerImportOutcomes: backup.investmentLedgerImportOutcomes,
     };
-    for (const key of ['investmentLedgerImportSessions', 'ledgerReconciliationRuns', 'ledgerFindingEvidence', 'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'aiProviderSelection', 'marketIntelligenceRecords', 'excludedCollections']) {
+    for (const key of ['investmentLedgerImportSessions', 'ledgerReconciliationRuns', 'ledgerFindingEvidence', 'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'aiProviderSelection', 'marketIntelligenceRecords', 'fireSimulationRecords', 'excludedCollections']) {
         if (backup[key] !== undefined) payload[key] = backup[key];
     }
     return payload;
@@ -3377,6 +3306,7 @@ function prevalidateBrowserRestoreWrites(backup, validatedRecords) {
     if (backup.includesConsolidatedFamilyWealthRecords) serializeConsolidatedFamilyWealthRecords(backup.consolidatedFamilyWealthRecords);
     if (backup.includesAiResearchRecords) serializeAiResearchRecords(backup.aiResearchRecords);
     if (backup.includesMarketIntelligenceRecords) serializeLabRecords(backup.marketIntelligenceRecords);
+    if (backup.includesFireSimulationRecords) serializeFireSimulationRecords(backup.fireSimulationRecords);
     for (const key of ['dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations',
         'illiquidAssets', 'instrumentClassifications', 'aiProviderSelection']) {
         if (backup[key] !== undefined) JSON.stringify(backup[key]);
@@ -3426,32 +3356,29 @@ async function reconcileAmbiguousServerRestore(payload, expectedUpdatedAt) {
     try {
         workspaceResponse = await fetch('./api/v1/workspace', { headers: { Accept: 'application/json' } });
     } catch {
-        // Unconfirmable is not a refusal: report unknown so the
-        // caller keeps the durable restore marker and pauses saves
-        // until the operator resolves which workspace the server
-        // holds, instead of claiming nothing was imported.
         databaseWriteConflict = true;
-        return { state: 'unknown' };
+        throw new Error('The server restore outcome could not be confirmed and the server is now unreachable. '
+            + 'Nothing was imported in this browser, and database saves are paused: reconnect, then restore from SQLite or re-import the backup before saving, so this browser does not overwrite a restore that may have landed.');
     }
     if (workspaceResponse.status === 404 && expectedUpdatedAt === null) {
         throw new Error('The server restore did not land (no workspace snapshot exists). Nothing was imported; retry the restore.');
     }
     if (!workspaceResponse.ok) {
         databaseWriteConflict = true;
-        return { state: 'unknown' };
+        throw new Error('The server restore outcome could not be confirmed (HTTP ' + workspaceResponse.status + '). '
+            + 'Nothing was imported in this browser, and database saves are paused until the server state is reviewed.');
     }
     const current = await workspaceResponse.json().catch(() => null);
     if (!current || typeof current.updatedAt !== 'string') {
         databaseWriteConflict = true;
-        return { state: 'unknown' };
+        throw new Error('The server restore outcome could not be confirmed from the server response. '
+            + 'Nothing was imported in this browser, and database saves are paused until the server state is reviewed.');
     }
     if (current.updatedAt === expectedUpdatedAt) {
         throw new Error('The server restore did not land; the previous database snapshot is unchanged. Nothing was imported; retry the restore.');
     }
     if (serverWorkspaceMatchesRestore(payload, current.payload)) {
-        // Do not adopt the token here: mirrors still hold the
-        // pre-restore workspace until the caller's browser phase
-        // lands; the caller adopts it then.
+        databaseLastKnownUpdatedAt = current.updatedAt;
         return {
             state: 'restored',
             preRestoreBackup: null,
@@ -3460,6 +3387,7 @@ async function reconcileAmbiguousServerRestore(payload, expectedUpdatedAt) {
         };
     }
     databaseWriteConflict = true;
+    databaseLastKnownUpdatedAt = current.updatedAt;
     throw new Error('The SQLite workspace changed during the restore and does not match this backup. '
         + 'Nothing was imported in this browser, and database saves are paused: review the latest snapshot before restoring or saving over it.');
 }
@@ -3470,16 +3398,14 @@ async function reconcileAmbiguousServerRestore(payload, expectedUpdatedAt) {
  * the browser mirrors are replaced. Returns { state: 'restored',
  * preRestoreBackup, updatedAt } on success, { state: 'unavailable' }
  * when the local server cannot be reached (explicit local-only
- * fallback), { state: 'unknown' } when the restore request may
- * have committed but its outcome could not be confirmed even after
- * reconciling against the server, and throws when the server is
- * reachable but refuses — the caller then aborts the whole restore
- * with nothing changed. A 401/403 from the status probe is a
- * refusal, not unreachability: the operator gate is on and this
- * browser is not signed in, so falling back to a browser-only
- * restore would silently diverge browser and server records. Only
- * a network-level failure (or a non-auth error such as no database
- * configured) takes the local-only fallback.
+ * fallback), and throws when the server is reachable but refuses —
+ * the caller then aborts the whole restore with nothing changed. A
+ * 401/403 from the status probe is a refusal, not unreachability:
+ * the operator gate is on and this browser is not signed in, so
+ * falling back to a browser-only restore would silently diverge
+ * browser and server records. Only a network-level failure (or a
+ * non-auth error such as no database configured) takes the
+ * local-only fallback.
  *
  * Concurrency (wave B): the expected token is the version this
  * browser last knew, NOT a fresh status read — fetching a fresh
@@ -3491,15 +3417,6 @@ async function reconcileAmbiguousServerRestore(payload, expectedUpdatedAt) {
  * side-record tokens are read fresh (this browser does not track
  * them) and checked inside the server transaction, closing the
  * race across the pre-restore backup window.
- *
- * This function deliberately does not adopt the new server
- * timestamp or clear conflict/recovery state: the browser mirrors
- * still hold the pre-restore workspace until the caller's browser
- * phase lands, and adopting the timestamp early would let an
- * autosave of the old mirrors pass the concurrency check and
- * overwrite the restored server workspace. The caller adopts it
- * only after the mirrors are replaced (and announces
- * pfo:database-updated then, never before).
  */
 async function attemptServerRestore(payload, expectedDatabaseUpdatedAt = undefined) {
     let statusResponse;
@@ -3525,11 +3442,8 @@ async function attemptServerRestore(payload, expectedDatabaseUpdatedAt = undefin
         ? expectedDatabaseUpdatedAt
         : (databaseStatusChecked ? databaseLastKnownUpdatedAt : serverUpdatedAt);
     if (serverUpdatedAt !== pinnedUpdatedAt) {
-        // Pause saves and abort before the POST. Deliberately do
-        // not adopt the newer server token here: with the stale
-        // token retained, any save that slips past the pause still
-        // conflicts instead of overwriting the newer snapshot.
         databaseWriteConflict = true;
+        databaseLastKnownUpdatedAt = serverUpdatedAt;
         throw new Error('The SQLite workspace changed since this browser last read it (another tab or process saved a newer snapshot). '
             + 'Nothing was imported and database saves are paused: refresh the database status and review the latest snapshot, then retry the restore if replacing it is intended.');
     }
@@ -3549,8 +3463,7 @@ async function attemptServerRestore(payload, expectedDatabaseUpdatedAt = undefin
     } catch {
         // The request may have committed before the connection
         // dropped: reconcile against the server instead of assuming
-        // either outcome; if reconciliation cannot confirm, the
-        // outcome is unknown and the caller keeps the marker.
+        // either outcome.
         return reconcileAmbiguousServerRestore(payload, expectedUpdatedAt);
     }
     const result = await response.json().catch(() => null);
@@ -3558,9 +3471,6 @@ async function attemptServerRestore(payload, expectedDatabaseUpdatedAt = undefin
         if (response.status === 409) {
             databaseWriteConflict = true;
             throw new Error((result?.error || 'The server restore was refused because the database changed.')
-                + (result && typeof result.preRestoreBackup === 'string'
-                    ? ' The previous database was preserved as ' + result.preRestoreBackup + '.'
-                    : '')
                 + ' Nothing was imported, and database saves are paused until the latest snapshot is reviewed.');
         }
         if (response.status >= 500) {
@@ -3568,29 +3478,23 @@ async function attemptServerRestore(payload, expectedDatabaseUpdatedAt = undefin
             // the same way a dropped connection is.
             return reconcileAmbiguousServerRestore(payload, expectedUpdatedAt);
         }
-        throw new Error(((result && result.error) || 'The server restore was refused.')
-            + (result && typeof result.preRestoreBackup === 'string'
-                ? ' The previous database was preserved as ' + result.preRestoreBackup + '.'
-                : '')
-            + ' Nothing was imported.');
+        throw new Error(((result && result.error) || 'The server restore was refused.') + ' Nothing was imported.');
     }
     if (!result || typeof result.updatedAt !== 'string') {
-        // Success status without a usable version: reconcile —
-        // the server may have committed, and only an exact match
-        // proves it; otherwise the outcome is unknown, not restored.
         return reconcileAmbiguousServerRestore(payload, expectedUpdatedAt);
     }
-    // Do NOT adopt the token, announce pfo:database-updated, or
-    // clear conflict/recovery flags yet: the browser mirrors still
-    // hold the pre-restore workspace, and listeners/autosaves
-    // reacting now would render/save stale browser state against
-    // the restored server workspace. The caller adopts the token,
-    // clears the durable marker and announces the new version only
-    // after the browser restore has landed (deterministic
-    // ordering); if the browser phase fails, it blocks save-over.
+    databaseLastKnownUpdatedAt = result.updatedAt;
+    // Do NOT announce pfo:database-updated yet, and do not clear the
+    // conflict/recovery flags yet: the browser mirrors still hold
+    // the pre-restore workspace, and listeners reacting now would
+    // render/save stale browser state against the restored server
+    // workspace. The caller clears the flags and announces the new
+    // version only after the browser restore has landed
+    // (deterministic ordering); if the browser phase fails, the
+    // caller blocks save-over instead.
     return {
         state: 'restored',
-        preRestoreBackup: typeof result.preRestoreBackup === 'string' ? result.preRestoreBackup : null,
+        preRestoreBackup: result.preRestoreBackup ?? null,
         updatedAt: result.updatedAt,
     };
 }
@@ -3633,6 +3537,7 @@ async function adoptServerPreservedCollections(backup, serverRestoreUpdatedAt) {
         aiResearchRecords: 'includesAiResearchRecords',
         aiProviderSelection: 'includesAiProviderSelection',
         marketIntelligenceRecords: 'includesMarketIntelligenceRecords',
+        fireSimulationRecords: 'includesFireSimulationRecords',
     };
     for (const [key, flag] of Object.entries(flagByKey)) {
         if (!backup[flag] && serverPayload[key] !== undefined) {
@@ -3663,13 +3568,6 @@ function importData(file, options = {}) {
         return;
     }
     if (!file) return;
-    if (restoreImportInProgress) {
-        // Two interleaved restores could each commit the server and
-        // then replace mirrors in the opposite order, diverging
-        // browser and server with both reporting success.
-        showToast('A workspace restore is already in progress. Wait for its outcome before importing another backup; nothing was imported.');
-        return;
-    }
     // Reject before FileReader allocates/decodes the entire backup; no workspace data is touched.
     // Aligned with the 32 MiB workspace payload cap (ruling 8A).
     const maximumBackupBytes = 32 * 1024 * 1024;
@@ -3679,24 +3577,11 @@ function importData(file, options = {}) {
     }
     const reader = new FileReader();
     reader.addEventListener('load', async () => {
-        if (restoreImportInProgress) {
-            showToast('A workspace restore is already in progress. Wait for its outcome before importing another backup; nothing was imported.');
-            $('#import-file').value = '';
-            return;
-        }
-        restoreImportInProgress = true;
-        // Restore phase tracking for the outer catch: the durable
-        // marker is written only after operator confirmation, and
-        // is cleared there only when nothing committed anywhere.
-        let restoreMarkerWritten = false;
-        let restoreServerCommitted = false;
-        let restoreBrowserCommitted = false;
         try {
             const parsed = JSON.parse(String(reader.result));
             const backup = validateBackupPayload(parsed, CURRENCY);
             if (backup.includesInvestmentLedger && !backup.includesInvestmentConcentrationPolicies) {
-                const existingRaw = localStorage.getItem(INVESTMENT_CONCENTRATION_STORAGE_KEY);
-                const existingPolicies = existingRaw === null ? [] : JSON.parse(existingRaw);
+                const existingPolicies = sharedWorkspaceSnapshot().read(INVESTMENT_CONCENTRATION_STORAGE_KEY, []);
                 if (!Array.isArray(existingPolicies)) throw new Error('Existing investment concentration policies are not a valid collection. The older backup was not imported.');
                 try {
                     validateInvestmentConcentrationCollections({ ...backup, investmentConcentrationPolicies: existingPolicies });
@@ -3705,8 +3590,7 @@ function importData(file, options = {}) {
                 }
             }
             if (backup.includesInvestmentLedger && !backup.includesInvestmentAllocationPolicies) {
-                const existingRaw = localStorage.getItem(INVESTMENT_ALLOCATION_STORAGE_KEY);
-                const existingPolicies = existingRaw === null ? [] : JSON.parse(existingRaw);
+                const existingPolicies = sharedWorkspaceSnapshot().read(INVESTMENT_ALLOCATION_STORAGE_KEY, []);
                 if (!Array.isArray(existingPolicies)) throw new Error('Existing investment allocation policies are not a valid collection. The older backup was not imported.');
                 try {
                     validateInvestmentAllocationCollections({ ...backup, investmentAllocationPolicies: existingPolicies });
@@ -3715,8 +3599,7 @@ function importData(file, options = {}) {
                 }
             }
             if (backup.includesInvestmentLedger && !backup.includesInvestmentExposureClassifications) {
-                const existingRaw = localStorage.getItem(INVESTMENT_EXPOSURE_STORAGE_KEY);
-                const existingClassifications = existingRaw === null ? [] : JSON.parse(existingRaw);
+                const existingClassifications = sharedWorkspaceSnapshot().read(INVESTMENT_EXPOSURE_STORAGE_KEY, []);
                 if (!Array.isArray(existingClassifications)) throw new Error('Existing investment exposure classifications are not a valid collection. The older backup was not imported.');
                 try {
                     validateInvestmentExposureClassifications(existingClassifications, { instruments: backup.investmentInstruments });
@@ -3725,8 +3608,7 @@ function importData(file, options = {}) {
                 }
             }
             if (!backup.includesInvestmentExposurePolicies) {
-                const existingRaw = localStorage.getItem(INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY);
-                const existingPolicies = existingRaw === null ? [] : JSON.parse(existingRaw);
+                const existingPolicies = sharedWorkspaceSnapshot().read(INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, []);
                 if (!Array.isArray(existingPolicies)) throw new Error('Existing investment exposure policies are not a valid collection. The older backup was not imported.');
                 const targetLedger = backup.includesInvestmentLedger ? backup : readInvestmentLedgerCollections();
                 const targetClassifications = backup.includesInvestmentExposureClassifications
@@ -3745,8 +3627,7 @@ function importData(file, options = {}) {
                 }
             }
             if (!backup.includesInvestmentDrawdownSnapshots) {
-                const existingRaw = localStorage.getItem(INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY);
-                const existingSnapshots = existingRaw === null ? [] : JSON.parse(existingRaw);
+                const existingSnapshots = sharedWorkspaceSnapshot().read(INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, []);
                 if (!Array.isArray(existingSnapshots)) throw new Error('Existing investment drawdown snapshots are not a valid collection. The older backup was not imported.');
                 const targetLedger = backup.includesInvestmentLedger ? backup : readInvestmentLedgerCollections();
                 const targetCash = backup.includesInvestmentCashLedger ? backup : readInvestmentCashCollections();
@@ -3761,8 +3642,7 @@ function importData(file, options = {}) {
                 }
             }
             if (!backup.includesInvestmentDrawdownCalendars) {
-                const existingRaw = localStorage.getItem(INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY);
-                const existingCalendars = existingRaw === null ? [] : JSON.parse(existingRaw);
+                const existingCalendars = sharedWorkspaceSnapshot().read(INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, []);
                 if (!Array.isArray(existingCalendars)) throw new Error('Existing investment drawdown calendars are not a valid collection. The older backup was not imported.');
                 const targetLedger = backup.includesInvestmentLedger ? backup : readInvestmentLedgerCollections();
                 if (!investmentStorageHealthy) throw new Error('Current investment ledger could not be validated. The older backup was not imported.');
@@ -3774,8 +3654,7 @@ function importData(file, options = {}) {
                 }
             }
             if (!backup.includesInvestmentStatementEvidence) {
-                const existingRaw = localStorage.getItem(INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY);
-                const existingEvidence = existingRaw === null ? [] : JSON.parse(existingRaw);
+                const existingEvidence = sharedWorkspaceSnapshot().read(INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, []);
                 if (!Array.isArray(existingEvidence)) throw new Error('Existing investment statement evidence is not a valid collection. The older backup was not imported.');
                 const targetLedger = backup.includesInvestmentLedger ? backup : readInvestmentLedgerCollections();
                 if (!investmentStorageHealthy) throw new Error('Current investment ledger could not be validated. The older backup was not imported.');
@@ -3787,8 +3666,8 @@ function importData(file, options = {}) {
                 }
             }
             if (!backup.includesFamilyRegistry) {
-                const existingRaw = localStorage.getItem(FAMILY_REGISTRY_STORAGE_KEY);
-                const existingRegistry = existingRaw === null ? { familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [] } : JSON.parse(existingRaw);
+                const existingRegistry = sharedWorkspaceSnapshot().read(FAMILY_REGISTRY_STORAGE_KEY,
+                    { familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [] });
                 try {
                     validateFamilyRegistryCollections(existingRegistry);
                     familyRegistryStorageHealthy = true;
@@ -3797,8 +3676,7 @@ function importData(file, options = {}) {
                 }
             }
             if (!backup.includesLedgerImportTemplates) {
-                const existingRaw = localStorage.getItem(LEDGER_IMPORT_TEMPLATES_STORAGE_KEY);
-                const existingTemplates = existingRaw === null ? [] : JSON.parse(existingRaw);
+                const existingTemplates = sharedWorkspaceSnapshot().read(LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, []);
                 try {
                     validateLedgerImportTemplates({ ledgerImportTemplates: existingTemplates });
                     ledgerCollectionsStorageHealthy = true;
@@ -3807,8 +3685,7 @@ function importData(file, options = {}) {
                 }
             }
             if (!backup.includesLedgerPendingReviewQueue) {
-                const existingRaw = localStorage.getItem(LEDGER_PENDING_REVIEW_STORAGE_KEY);
-                const existingItems = existingRaw === null ? [] : JSON.parse(existingRaw);
+                const existingItems = sharedWorkspaceSnapshot().read(LEDGER_PENDING_REVIEW_STORAGE_KEY, []);
                 try {
                     validateLedgerPendingReviewQueue({ ledgerPendingReviewQueue: existingItems });
                     ledgerCollectionsStorageHealthy = true;
@@ -3817,8 +3694,7 @@ function importData(file, options = {}) {
                 }
             }
             if (!backup.includesLedgerReconciliationHistory) {
-                const existingRaw = localStorage.getItem(LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY);
-                const existingEntries = existingRaw === null ? [] : JSON.parse(existingRaw);
+                const existingEntries = sharedWorkspaceSnapshot().read(LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, []);
                 try {
                     validateLedgerReconciliationHistory({ ledgerReconciliationHistory: existingEntries });
                     ledgerCollectionsStorageHealthy = true;
@@ -3834,16 +3710,14 @@ function importData(file, options = {}) {
             // the persist functions with their readers; D's persistAccountLinks
             // is wired into the restore below.
             if (!backup.includesInvestmentCorporateActions) {
-                const existingRaw = localStorage.getItem(INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY);
-                const existingActions = existingRaw === null ? [] : JSON.parse(existingRaw);
+                const existingActions = sharedWorkspaceSnapshot().read(INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY, []);
                 if (!Array.isArray(existingActions)) throw new Error('This older backup does not include investment corporate actions, and the existing actions could not be validated. The actions were preserved and no data was imported.');
                 ledgerCollectionsStorageHealthy = true;
             }
             if (!backup.includesAccountLinks) {
-                const existingRaw = localStorage.getItem(ACCOUNT_LINKS_STORAGE_KEY);
-                if (existingRaw !== null) {
+                if (localStorage.getItem(ACCOUNT_LINKS_STORAGE_KEY) !== null) {
                     try {
-                        validateAccountLinkCollection(JSON.parse(existingRaw));
+                        validateAccountLinkCollection(sharedWorkspaceSnapshot().read(ACCOUNT_LINKS_STORAGE_KEY));
                         ledgerCollectionsStorageHealthy = true;
                     } catch (error) {
                         throw new Error('This older backup does not include account links, and the existing links could not be validated. The links were preserved and no data was imported.', { cause: error });
@@ -3851,10 +3725,9 @@ function importData(file, options = {}) {
                 }
             }
             if (!backup.includesLedgerCorrectionProposals) {
-                const existingRaw = localStorage.getItem(LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE);
-                if (existingRaw !== null) {
+                if (localStorage.getItem(LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE) !== null) {
                     try {
-                        validateLedgerCorrectionProposalLogData(JSON.parse(existingRaw));
+                        validateLedgerCorrectionProposalLogData(sharedWorkspaceSnapshot().read(LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE));
                         ledgerCollectionsStorageHealthy = true;
                     } catch (error) {
                         throw new Error('This older backup does not include ledger correction proposals, and the existing proposals could not be validated. The proposals were preserved and no data was imported.', { cause: error });
@@ -3862,10 +3735,9 @@ function importData(file, options = {}) {
                 }
             }
             if (!backup.includesLedgerReconciliationFindings) {
-                const existingRaw = localStorage.getItem(LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE);
-                if (existingRaw !== null) {
+                if (localStorage.getItem(LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE) !== null) {
                     try {
-                        validateLedgerReconciliationFindingsLogData(JSON.parse(existingRaw));
+                        validateLedgerReconciliationFindingsLogData(sharedWorkspaceSnapshot().read(LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE));
                         ledgerCollectionsStorageHealthy = true;
                     } catch (error) {
                         throw new Error('This older backup does not include ledger reconciliation findings, and the existing findings could not be validated. The findings were preserved and no data was imported.', { cause: error });
@@ -3873,26 +3745,22 @@ function importData(file, options = {}) {
                 }
             }
             if (!backup.includesInvestmentLedgerImportOutcomes) {
-                const existingRaw = localStorage.getItem(INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY);
-                const existingOutcomes = existingRaw === null ? [] : JSON.parse(existingRaw);
+                const existingOutcomes = sharedWorkspaceSnapshot().read(INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY, []);
                 if (!Array.isArray(existingOutcomes)) throw new Error('This older backup does not include investment ledger import outcomes, and the existing outcomes could not be validated. The outcomes were preserved and no data was imported.');
                 ledgerCollectionsStorageHealthy = true;
             }
             if (!backup.includesInvestmentLedgerImportSessions) {
-                const existingRaw = localStorage.getItem(INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY);
-                const existingSessions = existingRaw === null ? [] : JSON.parse(existingRaw);
+                const existingSessions = sharedWorkspaceSnapshot().read(INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY, []);
                 if (!Array.isArray(existingSessions)) throw new Error('This older backup does not include investment ledger import sessions, and the existing sessions could not be validated. The sessions were preserved and no data was imported.');
                 ledgerCollectionsStorageHealthy = true;
             }
             if (!backup.includesLedgerReconciliationRuns) {
-                const existingRaw = localStorage.getItem(LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE);
-                const existingRuns = existingRaw === null ? [] : JSON.parse(existingRaw);
+                const existingRuns = sharedWorkspaceSnapshot().read(LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE, []);
                 if (!Array.isArray(existingRuns)) throw new Error('This older backup does not include ledger reconciliation runs, and the existing runs could not be validated. The runs were preserved and no data was imported.');
                 ledgerCollectionsStorageHealthy = true;
             }
             if (!backup.includesLedgerFindingEvidence) {
-                const existingRaw = localStorage.getItem(LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE);
-                const existingEvidence = existingRaw === null ? [] : JSON.parse(existingRaw);
+                const existingEvidence = sharedWorkspaceSnapshot().read(LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE, []);
                 if (!Array.isArray(existingEvidence)) throw new Error('This older backup does not include ledger finding evidence, and the existing evidence could not be validated. The evidence was preserved and no data was imported.');
                 ledgerCollectionsStorageHealthy = true;
             }
@@ -3962,6 +3830,8 @@ function importData(file, options = {}) {
             else previewLines.push('AI provider selection: not included in this backup; existing selection is preserved.');
             if (preview.includesMarketIntelligenceRecords) previewLines.push('Market Intelligence Lab records: ' + preview.marketIntelligenceRecordCount + ' total (' + preview.marketIntelligenceDocumentCount + ' documents, ' + preview.marketIntelligenceResearchCount + ' research, ' + preview.marketIntelligenceCostEntryCount + ' cost entries); Lab paid activation will be forced OFF on restore.');
             else previewLines.push('Market Intelligence Lab records: not included in this backup; existing Lab records are preserved.');
+            if (preview.includesFireSimulationRecords) previewLines.push('Saved FIRE simulation runs: ' + preview.fireSimulationRunCount + (preview.latestFireSimulationAsOfDate ? ' (latest valued ' + preview.latestFireSimulationAsOfDate + ')' : ''));
+            else previewLines.push('Saved FIRE simulation runs: not included in this backup; existing runs are preserved.');
             if (preview.excludedCollections) previewLines.push('Not carried by this backup: ' + preview.excludedCollections.map((entry) => entry.collection).join(', ') + '.');
             if (preview.includesHistoricalSnapshots) previewLines.push('Historical snapshots: ' + preview.historicalSnapshotCount);
             else previewLines.push('Historical snapshots: not included (existing history will be preserved)');
@@ -4023,23 +3893,6 @@ function importData(file, options = {}) {
                 return;
             }
 
-            // Durable divergence guard: from here until the browser
-            // mirrors land, a marker in localStorage pauses database
-            // saves in every tab and across reloads. If it cannot be
-            // written, abort before anything changes — proceeding
-            // server-first without it could leave the restored
-            // server workspace exposed to an autosave of the older
-            // mirrors with no trace of the divergence. A pending
-            // autosave/retry is cancelled for the same reason.
-            clearTimeout(databaseAutoSaveTimer);
-            if (!markRestorePhase('prepared')) {
-                showToast('Could not record the restore-in-progress marker in browser storage, so the restore was not started. Nothing was imported; check browser storage availability and retry.');
-                return;
-            }
-            restoreMarkerWritten = true;
-            setDatabaseStatus('Workspace restore in progress · automatic saves paused',
-                'Do not edit or save until the restore outcome is shown; edits made now may be replaced by the restored workspace.');
-
             // Deterministic restore ordering (wave A2 + wave B):
             // snapshot the browser mirrors and pre-validate EVERY
             // browser write (validators and serializers, in their
@@ -4051,7 +3904,7 @@ function importData(file, options = {}) {
             let storageKeys = [];
             let previousValues = [];
             if (backup.includesCashFlow) {
-                storageKeys = [STORAGE_KEY, GOALS_STORAGE_KEY, 'pfo-os.cash-flow.v1', 'pfo-os.cash-flow-budgets.v1', HISTORICAL_STORAGE_KEY, ...(backup.includesInvestmentLedger ? Object.values(INVESTMENT_STORAGE_KEYS) : []),
+                storageKeys = [STORAGE_KEY, GOALS_STORAGE_KEY, CASH_FLOW_STORAGE_KEY, CASH_FLOW_BUDGETS_STORAGE_KEY, HISTORICAL_STORAGE_KEY, ...(backup.includesInvestmentLedger ? Object.values(INVESTMENT_STORAGE_KEYS) : []),
                     ...(backup.includesInvestmentCashLedger ? Object.values(INVESTMENT_CASH_STORAGE_KEYS) : []),
                     ...(backup.includesInvestmentAllocationPolicies ? [INVESTMENT_ALLOCATION_STORAGE_KEY] : []),
                     ...(backup.includesInvestmentConcentrationPolicies ? [INVESTMENT_CONCENTRATION_STORAGE_KEY] : []),
@@ -4083,16 +3936,12 @@ function importData(file, options = {}) {
                     ...(backup.includesConsolidatedFamilyWealthRecords ? [CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE] : []),
                     ...(backup.includesAiResearchRecords ? [AI_RESEARCH_RECORDS_STORAGE_NAMESPACE] : []),
                     ...(backup.includesAiProviderSelection ? [AI_PROVIDER_SELECTION_KEY] : []),
-                    ...(backup.includesMarketIntelligenceRecords ? [MARKET_INTELLIGENCE_LAB_NAMESPACE] : [])];
+                    ...(backup.includesMarketIntelligenceRecords ? [MARKET_INTELLIGENCE_LAB_NAMESPACE] : []),
+                    ...(backup.includesFireSimulationRecords ? [FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE] : [])];
                 try {
                     previousValues = storageKeys.map((key) => [key, localStorage.getItem(key)]);
                     prevalidateBrowserRestoreWrites(backup, validatedRecords);
                 } catch (error) {
-                    // Preparation failed before anything committed:
-                    // clear the marker so saves are not blocked by a
-                    // restore that never started.
-                    if (clearRestorePhase()) restoreMarkerWritten = false;
-                    else databaseWriteConflict = true;
                     showToast(error instanceof Error ? 'Could not safely prepare workspace restore: ' + error.message : 'Could not inspect current storage. Nothing was imported.');
                     return;
                 }
@@ -4108,31 +3957,7 @@ function importData(file, options = {}) {
             const serverPayload = buildServerRestorePayload(backup, validatedRecords, parsed);
             if (serverPayload) {
                 const serverRestore = await attemptServerRestore(serverPayload, options.expectedDatabaseUpdatedAt);
-                if (serverRestore.state === 'unknown') {
-                    // The server may already hold the restored
-                    // workspace while this browser still holds the
-                    // old one. Keep the marker, pause saves, and
-                    // make the operator resolve it explicitly —
-                    // proceeding to replace mirrors or reporting a
-                    // plain failure would both misstate the state.
-                    restoreServerCommitted = true;
-                    databaseWriteConflict = true;
-                    databaseRecoveryRequired = true;
-                    markRestorePhase('unknown');
-                    setDatabaseStatus('Server restore outcome unknown · automatic saves paused',
-                        'The restore request may have committed before its response was lost, so the server and this browser may differ. Automatic writes are paused. Restore from SQLite to see and adopt the server workspace, or re-import the backup.');
-                    showToast('The server restore outcome could not be confirmed; the server workspace may already have been restored. This browser was not changed and automatic saves are paused. Restore from SQLite or re-import the backup before saving.');
-                    recordDashboardImport('workspace-backup', file.name, false, 'Server restore outcome unknown; browser not changed, saves paused pending operator resolution.');
-                    return;
-                }
                 serverRestored = serverRestore.state === 'restored';
-                if (serverRestored) {
-                    restoreServerCommitted = true;
-                    // Best effort: the 'prepared' marker already
-                    // blocks saves; recording the phase/timestamp
-                    // only sharpens the recovery message.
-                    markRestorePhase('server-restored', serverRestore.updatedAt);
-                }
                 serverRestoreUpdatedAt = serverRestore.updatedAt ?? null;
                 serverRestoreNote = serverRestore.state === 'restored'
                     ? ' Server workspace, family record and account links were restored atomically'
@@ -4147,8 +3972,8 @@ function importData(file, options = {}) {
                 try {
                     if (!persistJson(localStorage, STORAGE_KEY, validatedRecords)) throw new Error('Could not save financial records.');
                     if (!saveSavedGoals(localStorage, backup.goals)) throw new Error('Could not save financial goals.');
-                    if (!persistJson(localStorage, 'pfo-os.cash-flow.v1', backup.cashFlowEntries)) throw new Error('Could not save cash-flow transactions.');
-                    if (!persistJson(localStorage, 'pfo-os.cash-flow-budgets.v1', backup.budgets)) throw new Error('Could not save category budgets.');
+                    if (!persistJson(localStorage, CASH_FLOW_STORAGE_KEY, backup.cashFlowEntries)) throw new Error('Could not save cash-flow transactions.');
+                    if (!persistJson(localStorage, CASH_FLOW_BUDGETS_STORAGE_KEY, backup.budgets)) throw new Error('Could not save category budgets.');
                     if (backup.includesHistoricalSnapshots && !persistJson(localStorage, HISTORICAL_STORAGE_KEY, backup.historicalSnapshots)) throw new Error('Could not save historical snapshots.');
                     if (backup.includesInvestmentLedger) persistInvestmentLedgerCollections(backup);
                     if (backup.includesInvestmentCashLedger) persistInvestmentCashCollections(backup);
@@ -4168,8 +3993,21 @@ function importData(file, options = {}) {
                     if (backup.includesLedgerCorrectionProposals || backup.includesLedgerReconciliationFindings || backup.includesInvestmentLedgerImportOutcomes || backup.includesInvestmentLedgerImportSessions || backup.includesLedgerReconciliationRuns || backup.includesLedgerFindingEvidence) persistLedgerWorkspaceCollections(localStorage, backup);
                     persistOptionalBackupCollections(backup);
                 } catch (error) {
-                    const rollback = restoreStorageSnapshot(localStorage, previousValues);
-                    if (!rollback.ok) {
+                    const restored = previousValues.map(([key, value]) => restoreStorageValue(key, value)).every(Boolean);
+                    if (serverRestored) {
+                        // Divergence block (wave B): the server holds
+                        // the restored workspace while this browser
+                        // was rolled back. Pausing database saves —
+                        // automatic and manual alike, the manual path
+                        // now requires explicit replace confirmation —
+                        // is what stops the older browser data from
+                        // being saved over the restored server
+                        // workspace; a warning toast alone did not.
+                        databaseWriteConflict = true;
+                        setDatabaseStatus('SQLite restored · browser restore failed · saves paused',
+                            'The server workspace was restored but this browser could not be. Database saves are paused so the older browser data does not overwrite the restored server workspace. Restore from SQLite or re-import the backup.');
+                    }
+                    if (!restored) {
                         privateStorageHealthy = false;
                         goalsStorageHealthy = false;
                         historicalStorageHealthy = false;
@@ -4184,62 +4022,14 @@ function importData(file, options = {}) {
                         investmentStatementEvidenceStorageHealthy = false;
                         familyRegistryStorageHealthy = false;
                         ledgerCollectionsStorageHealthy = false;
-                        // Mixed old/new mirrors: keep the marker and
-                        // pause saves until the operator recovers,
-                        // whichever side of the restore the server
-                        // is on.
-                        databaseWriteConflict = true;
-                        databaseRecoveryRequired = true;
-                        if (serverRestored) databaseLastKnownUpdatedAt = serverRestoreUpdatedAt;
-                        markRestorePhase('rollback-incomplete', serverRestoreUpdatedAt);
-                        setDatabaseStatus('Workspace restore failed · rollback incomplete · automatic saves paused',
-                            'Browser storage could not be rolled back completely (' + rollback.failedKeys.length + ' collection(s) unverified), so this browser may mix pre- and post-restore data'
-                            + (serverRestored ? ' and the server workspace was already restored' : '')
-                            + '. Automatic writes are paused. Preserve this browser profile, then restore from SQLite or re-import the backup.');
-                        showToast('Workspace restore failed and rollback was incomplete. Stop editing and preserve this browser profile for recovery. Automatic saves are paused'
-                            + (serverRestored ? '; the server workspace was already restored and differs from this browser.' : '.'));
-                        recordDashboardImport('workspace-backup', file.name, false, 'Workspace restore failed; rollback incomplete, saves paused.');
-                    } else if (serverRestored) {
-                        // Mirrors are back to the pre-restore
-                        // workspace but the server holds the restored
-                        // one. Adopt the server timestamp only with
-                        // saves paused by conflict + marker: adopting
-                        // it unblocked (the previous behaviour) let
-                        // the next autosave overwrite the restored
-                        // server workspace with the older mirrors.
-                        databaseWriteConflict = true;
-                        databaseRecoveryRequired = true;
-                        databaseLastKnownUpdatedAt = serverRestoreUpdatedAt;
-                        markRestorePhase('browser-failed', serverRestoreUpdatedAt);
-                        setDatabaseStatus('Server restored · browser restore failed · automatic saves paused',
-                            'The server workspace, family record and account links were restored, but replacing this browser workspace failed and the previous browser data was put back. Automatic writes are paused so the older browser data cannot overwrite the restored server workspace. Restore from SQLite or re-import the backup to finish, or explicitly confirm replacing the server workspace with this browser workspace.');
-                        showToast((error instanceof Error ? error.message + ' The previous workspace data was restored in this browser.' : 'Workspace restore failed; the previous data was restored in this browser.')
-                            + ' WARNING: the server workspace was already restored and now differs from this browser; automatic saves are paused. Restore from SQLite or re-import the backup before saving, so the older browser data does not overwrite the restored server workspace.');
-                        recordDashboardImport('workspace-backup', file.name, false, 'Server restored but browser restore failed; previous browser data restored, saves paused.');
+                        showToast('Workspace restore failed and rollback was incomplete. Stop editing and preserve this browser profile for recovery.'
+                            + (serverRestored ? ' The server workspace was already restored and database saves are paused; restore from SQLite once browser storage is repaired.' : ''));
                     } else {
-                        // Nothing committed anywhere and the mirrors
-                        // are verified back to the previous state:
-                        // the marker has done its job.
-                        if (clearRestorePhase()) restoreMarkerWritten = false;
-                        else databaseWriteConflict = true;
-                        showToast(error instanceof Error ? error.message + ' The previous workspace data was restored.' : 'Workspace restore failed; the previous data was restored.');
-                        recordDashboardImport('workspace-backup', file.name, false, error instanceof Error ? error.message : 'Workspace restore failed; previous data restored.');
+                        showToast((error instanceof Error ? error.message + ' The previous workspace data was restored.' : 'Workspace restore failed; the previous data was restored.')
+                            + (serverRestored ? ' WARNING: the server workspace was already restored and now differs from this browser; database saves are paused. Restore from SQLite or re-import the backup before saving, so the older browser data does not overwrite the restored server workspace.' : ''));
                     }
                     return;
                 }
-                restoreBrowserCommitted = true;
-                if (serverRestored) {
-                    // Only now, with mirrors replaced, adopt the
-                    // restored server version — before any event
-                    // that could schedule a save or announce the
-                    // new version.
-                    databaseLastKnownUpdatedAt = serverRestoreUpdatedAt;
-                }
-                // The durable marker stays until server-preserved
-                // collections are adopted and verified below:
-                // clearing it here would unpause saves in other
-                // tabs while this browser's mirrors may still lack
-                // preserved collections a save would then wipe.
                 if (workspace === 'demo') switchWorkspace('private');
                 records = validatedRecords;
                 savedGoals = backup.goals;
@@ -4260,40 +4050,17 @@ function importData(file, options = {}) {
                 if (backup.includesLedgerPendingReviewQueue) ledgerCollectionsStorageHealthy = true;
                 if (backup.includesLedgerReconciliationHistory) ledgerCollectionsStorageHealthy = true;
                 if (backup.includesInvestmentCorporateActions) ledgerCollectionsStorageHealthy = true;
-                let adoptionFailed = false;
                 if (serverRestored && serverRestoreUpdatedAt !== null) {
                     // Adopt server-preserved optional collections
                     // into the mirrors before anything can trigger
                     // an automatic save assembled from them.
                     const adoptionNote = await adoptServerPreservedCollections(backup, serverRestoreUpdatedAt);
                     if (adoptionNote) {
-                        // Mirrors landed but preserved collections
-                        // could not be verified: keep the durable
-                        // marker and pause saves rather than letting
-                        // browser and server drift apart silently.
-                        adoptionFailed = true;
                         databaseWriteConflict = true;
-                        databaseRecoveryRequired = true;
-                        markRestorePhase('unknown', serverRestoreUpdatedAt);
                         serverRestoreNote += adoptionNote;
-                    }
-                }
-                // A pre-existing conflict does not block clearing:
-                // the operator-chosen backup landing on both sides
-                // (adoption verified) resolves that divergence.
-                if (!adoptionFailed) {
-                    if (clearRestorePhase()) {
-                        restoreMarkerWritten = false;
-                        // The browser now holds the operator-chosen
-                        // backup, so any earlier divergence is
-                        // resolved in its favour; the save
-                        // concurrency check still protects a server
-                        // that changed since.
+                    } else {
                         databaseRecoveryRequired = false;
                         databaseWriteConflict = false;
-                    } else {
-                        databaseWriteConflict = true;
-                        serverRestoreNote += ' The restore landed, but this browser could not clear its restore marker, so database saves stay paused until you restore from SQLite, re-import, or explicitly confirm a save.';
                     }
                 }
                 if (options.sourceLabel && options.sourceLabel.includes('SQLite') && !databaseWriteConflict) {
@@ -4332,51 +4099,24 @@ function importData(file, options = {}) {
                 try {
                     previousGoalsRaw = localStorage.getItem(GOALS_STORAGE_KEY);
                 } catch {
-                    if (clearRestorePhase()) restoreMarkerWritten = false;
-                    else databaseWriteConflict = true;
                     showToast('Could not safely inspect saved goals. Nothing was imported.');
                     return;
                 }
                 if (!saveSavedGoals(localStorage, backup.goals)) {
-                    if (clearRestorePhase()) restoreMarkerWritten = false;
-                    else databaseWriteConflict = true;
                     showToast('Could not restore saved goals. Existing records and goals were left unchanged.');
                     return;
                 }
             }
 
             if (!savePrivateRecords(validatedRecords, true)) {
-                const rollback = backup.includesGoals
-                    ? restoreStorageSnapshot(localStorage, [[GOALS_STORAGE_KEY, previousGoalsRaw]])
-                    : { ok: true, failedKeys: [] };
-                if (!rollback.ok) {
+                if (backup.includesGoals && !restoreStorageValue(GOALS_STORAGE_KEY, previousGoalsRaw)) {
                     goalsStorageHealthy = false;
-                    databaseWriteConflict = true;
-                    databaseRecoveryRequired = true;
-                    markRestorePhase('rollback-incomplete');
                     showGoalMessage('Restore could not complete and the previous goal storage could not be recovered. Stop editing goals and preserve this browser profile for recovery.');
-                } else if (clearRestorePhase()) {
-                    restoreMarkerWritten = false;
-                } else {
-                    databaseWriteConflict = true;
                 }
                 return;
             }
 
-            restoreBrowserCommitted = true;
-            if (clearRestorePhase()) {
-                restoreMarkerWritten = false;
-                databaseRecoveryRequired = false;
-                databaseWriteConflict = false;
-            } else {
-                databaseWriteConflict = true;
-            }
             if (workspace === 'demo') switchWorkspace('private');
-            // savePrivateRecords dispatched pfo:workspace-updated
-            // while the marker still paused autosave scheduling;
-            // schedule now so a local-only legacy restore still
-            // reconciles to the server on the next save.
-            if (!restoreMarkerWritten) scheduleDatabaseAutoSave();
             records = validatedRecords;
             if (backup.includesGoals) {
                 savedGoals = backup.goals;
@@ -4391,54 +4131,9 @@ function importData(file, options = {}) {
                 : `Imported ${records.length} records${sourceSuffix}. This legacy backup did not contain goals; saved goals were preserved.`);
             recordDashboardImport('workspace-backup', file.name, true, 'Imported ' + records.length + ' records' + (backup.includesGoals ? ' and ' + savedGoals.length + ' saved goals.' : '.'));
         } catch (error) {
-            const message = error instanceof Error ? error.message : 'Could not import this backup.';
-            if (restoreMarkerWritten && !restoreServerCommitted && !restoreBrowserCommitted && databaseWriteConflict) {
-                // Refused for divergence (the server holds a newer
-                // snapshot this browser has not reviewed): keep the
-                // durable marker so saves stay paused across reloads
-                // and tabs — the in-memory conflict flag alone would
-                // be lost on reload and an autosave could then
-                // overwrite the newer server snapshot.
-                databaseRecoveryRequired = true;
-                markRestorePhase('unknown');
-                setDatabaseStatus('SQLite changed elsewhere · automatic saves paused',
-                    'The restore was refused because the server workspace changed since this browser last read it. Automatic writes are paused. Restore the latest snapshot or explicitly confirm replacing it with this browser workspace.');
-                showToast(message);
-            } else if (restoreMarkerWritten && !restoreServerCommitted && !restoreBrowserCommitted) {
-                // Refused or failed before anything committed: the
-                // marker has done its job and must not block saves.
-                // If it cannot be cleared, saves stay paused and
-                // the status says so explicitly.
-                if (!clearRestorePhase()) {
-                    databaseWriteConflict = true;
-                    setDatabaseStatus('Restore marker could not be cleared · automatic saves paused',
-                        'The restore did not commit, but this browser could not clear its restore marker, so database saves stay paused. Restore from SQLite, re-import the backup, or explicitly confirm replacing the server workspace.');
-                }
-                showToast(message);
-            } else if (restoreMarkerWritten && restoreServerCommitted && !restoreBrowserCommitted) {
-                // Server committed, browser phase did not land:
-                // keep the marker, pause saves, and say so — never
-                // report this as a plain failed import.
-                databaseWriteConflict = true;
-                databaseRecoveryRequired = true;
-                markRestorePhase('browser-failed');
-                setDatabaseStatus('Server restored · browser restore incomplete · automatic saves paused',
-                    'The server workspace was restored but this browser was not. Automatic writes are paused so the older browser data cannot overwrite the restored server workspace. Restore from SQLite or re-import the backup to finish.');
-                showToast(message + ' WARNING: the server workspace was already restored and now differs from this browser; automatic saves are paused. Restore from SQLite or re-import the backup before saving.');
-            } else if (restoreBrowserCommitted) {
-                // Mirrors (and the server, when restored) already
-                // hold the backup; only a later step such as
-                // rendering failed. Never report that as a failed
-                // import the operator might retry blindly.
-                showToast('The workspace restore landed, but a later step failed: ' + message + ' Reload the dashboard to see the restored workspace.');
-                recordDashboardImport('workspace-backup', file.name, true, 'Restore landed; later step failed: ' + message);
-                return;
-            } else {
-                showToast(message);
-            }
-            recordDashboardImport('workspace-backup', file.name, false, message);
+            showToast(error instanceof Error ? error.message : 'Could not import this backup.');
+            recordDashboardImport('workspace-backup', file.name, false, error instanceof Error ? error.message : 'Could not import this backup.');
         } finally {
-            restoreImportInProgress = false;
             $('#import-file').value = '';
         }
     });
@@ -4570,34 +4265,13 @@ $('#view-all-button').addEventListener('click', () => {
     renderRecords();
 });
 $('#database-save-button').addEventListener('click', async () => {
-    if (restoreImportInProgress) {
-        // Clearing the marker mid-restore would unpause saves in
-        // every tab while this restore is still committing.
-        showToast('A workspace restore is in progress. Wait for its outcome before saving; nothing was saved.');
-        return;
-    }
     // An explicit save supersedes a pending debounce or automatic retry.
     clearTimeout(databaseAutoSaveTimer);
-    const restoreMarker = readRestoreMarker(localStorage);
-    if (databaseWriteConflict || restoreMarker) {
-        // The only path that may save browser mirrors over a
-        // possibly-restored server workspace: explicit operator
-        // confirmation naming the divergence, then clear the
-        // marker. Automatic saves never take this path.
-        const confirmed = window.confirm(restoreMarker
-            ? 'A confirmed restore did not finish in this browser, so the SQLite workspace may hold the restored data while this browser holds older data. Replace the SQLite workspace with this browser workspace anyway? Export a backup first if you need to preserve both versions.'
-            : 'The SQLite database has a newer snapshot from another tab or process. Replace that newer database snapshot with this browser workspace? Export a backup first if you need to preserve both versions.');
+    if (databaseWriteConflict) {
+        const confirmed = window.confirm('The SQLite database has a newer snapshot from another tab or process. Replace that newer database snapshot with this browser workspace? Export a backup first if you need to preserve both versions.');
         if (!confirmed) return;
-        if (!await refreshDatabaseStatus()) {
-            showToast('SQLite is unavailable, so the save-over was not attempted and the restore marker was kept. Retry when the local server is running.');
-            return;
-        }
-        if (restoreMarker && !clearRestorePhase()) {
-            showToast('This browser could not clear its restore marker, so the save-over was not attempted. Restore from SQLite or re-import the backup instead.');
-            return;
-        }
+        await refreshDatabaseStatus();
         databaseWriteConflict = false;
-        databaseRecoveryRequired = false;
     }
     void enqueueDatabaseSave();
 });
@@ -4684,16 +4358,6 @@ window.addEventListener('pfo:cashflow-updated', () => { renderFinancialHealth();
 window.addEventListener('pfo:database-updated', (event) => {
     if (typeof event.detail?.updatedAt === 'string') {
         databaseLastKnownUpdatedAt = event.detail.updatedAt;
-    }
-});
-// Another tab starting or finishing a restore changes the shared
-// mirrors under this tab: cancel any pending autosave and bump the
-// restore generation so a save assembled across the restore is
-// refused instead of overwriting the restored workspace.
-window.addEventListener('storage', (event) => {
-    if (event.key === RESTORE_IN_PROGRESS_STORAGE_KEY) {
-        restoreGeneration += 1;
-        clearTimeout(databaseAutoSaveTimer);
     }
 });
 window.addEventListener('pfo:workspace-updated', () => {

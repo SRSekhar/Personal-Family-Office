@@ -501,6 +501,56 @@ export function validateFamilyWealthReport(value: unknown): void {
         assertMetricPair(account.xirr, 'account xirr');
     }
 
+    // Per-loan liability drill-down, when carried, must reconcile
+    // per member and for the family: a partial or inflated loan
+    // list must never render beside totals it does not compose.
+    // Absent (analysis serialized before the drill-down existed)
+    // stays readable; totals alone still apply.
+    if (analysis.liabilities !== undefined) {
+        if (!Array.isArray(analysis.liabilities)) {
+            throw new RangeError('Family wealth analysis liabilities must be a list.');
+        }
+        const memberById = new Map(analysis.members.map((member) => [member.memberId, member]));
+        const verifiedByMember = new Map<string, number>();
+        const estimatedByMember = new Map<string, number>();
+        for (const rawRow of analysis.liabilities as readonly unknown[]) {
+            if (rawRow === null || typeof rawRow !== 'object') {
+                throw new RangeError('Family wealth liability drill-down contains an invalid loan row.');
+            }
+            const row = rawRow as Record<string, unknown>;
+            if (
+                typeof row['memberId'] !== 'string' ||
+                !memberById.has(row['memberId']) ||
+                typeof row['memberName'] !== 'string' ||
+                row['memberName'].trim() === '' ||
+                typeof row['description'] !== 'string' ||
+                row['description'].trim() === '' ||
+                !Number.isSafeInteger(row['amountMinorUnits']) ||
+                (row['amountMinorUnits'] as number) < 0 ||
+                (row['basis'] !== 'verified' && row['basis'] !== 'manual-estimate') ||
+                (row['accountId'] !== null && typeof row['accountId'] !== 'string') ||
+                (row['institutionId'] !== null && typeof row['institutionId'] !== 'string')
+            ) {
+                throw new RangeError('Family wealth liability drill-down contains an invalid loan row.');
+            }
+            const totals = row['basis'] === 'verified' ? verifiedByMember : estimatedByMember;
+            const memberId = row['memberId'];
+            totals.set(memberId, (totals.get(memberId) ?? 0) + (row['amountMinorUnits'] as number));
+        }
+        for (const member of analysis.members) {
+            if (
+                (verifiedByMember.get(member.memberId) ?? 0) !==
+                    member.liabilitiesVerifiedMinorUnits ||
+                (estimatedByMember.get(member.memberId) ?? 0) !==
+                    member.liabilitiesEstimatedMinorUnits
+            ) {
+                throw new RangeError(
+                    `Member '${member.memberId}' liability drill-down rows do not reconcile to the member liability totals.`,
+                );
+            }
+        }
+    }
+
     const family = analysis.family;
     assertMetricPair(family.holdingsVerifiedValue, 'family holdingsVerifiedValue');
     assertMetricPair(family.cash, 'family cash');

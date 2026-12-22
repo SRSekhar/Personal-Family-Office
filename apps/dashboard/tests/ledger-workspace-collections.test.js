@@ -179,6 +179,42 @@ describe('v16 ledger workspace collection adapters', () => {
         expect(() => readLedgerWorkspaceCollections(invalidOutcome)).toThrow(/sessionChecksum/);
     });
 
+    it('reads through the shared snapshot for localStorage: one frozen parse, never stale, corrupt throws', () => {
+        const storage = memoryStorage({
+            [INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY]: JSON.stringify([outcomeReport()]),
+        });
+        const previous = globalThis.localStorage;
+        globalThis.localStorage = storage;
+        try {
+            const first = readLedgerWorkspaceCollections(storage);
+            const second = readLedgerWorkspaceCollections(storage);
+            // Same raw string: the identical frozen parse is reused
+            // instead of re-parsing the collection per payload.
+            expect(second.investmentLedgerImportOutcomes)
+                .toBe(first.investmentLedgerImportOutcomes);
+            expect(Object.isFrozen(first.investmentLedgerImportOutcomes)).toBe(true);
+            // An external write changes the raw string, so the next
+            // read can never serve the stale collection.
+            storage.setItem(
+                INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY,
+                JSON.stringify([outcomeReport({ sourceName: 'other-statement.json' })]),
+            );
+            const third = readLedgerWorkspaceCollections(storage);
+            expect(third.investmentLedgerImportOutcomes)
+                .not.toBe(first.investmentLedgerImportOutcomes);
+            expect(third.investmentLedgerImportOutcomes[0].sourceName)
+                .toBe('other-statement.json');
+            // Corrupt JSON throws (labelled) instead of dropping the
+            // collection from the payload.
+            storage.setItem(INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY, '{not json');
+            expect(() => readLedgerWorkspaceCollections(storage))
+                .toThrow(/Investment ledger import outcomes storage is not valid JSON/);
+        } finally {
+            if (previous === undefined) delete globalThis.localStorage;
+            else globalThis.localStorage = previous;
+        }
+    });
+
     it('rejects multiple log documents rather than silently choosing one', () => {
         const storage = memoryStorage();
         expect(() => persistLedgerWorkspaceCollections(storage, {

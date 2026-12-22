@@ -331,33 +331,34 @@
 <div class="fire-actions"><button class="button button-secondary" id="fire-copy-assumptions" type="button">Copy current assumptions into all scenarios</button></div>
 <div class="fire-scenario-grid">
 <fieldset class="fire-scenario-card"><legend>Scenario A</legend>
-<label class="field-label" for="fire-compare-a-name">Scenario name<input id="fire-compare-a-name" type="text" maxlength="60" required value="Scenario A"></label>
-<label class="field-label" for="fire-compare-a-contribution">Annual contribution (₹)<input id="fire-compare-a-contribution" type="number" min="0" step="any" required></label>
-<label class="field-label" for="fire-compare-a-return">Expected return (%)<input id="fire-compare-a-return" type="number" min="-99.99" step="any" required></label>
-<label class="field-label" for="fire-compare-a-inflation">Inflation (%)<input id="fire-compare-a-inflation" type="number" min="0" step="any" required></label>
-<label class="field-label" for="fire-compare-a-withdrawal">Withdrawal rate (%)<input id="fire-compare-a-withdrawal" type="number" min="0.01" max="100" step="any" required></label>
-<label class="field-label" for="fire-compare-a-timing">Contribution timing<select id="fire-compare-a-timing"><option value="end">End of year</option><option value="beginning">Beginning of year</option></select></label></fieldset><fieldset class="fire-scenario-card"><legend>Scenario B</legend>
-<label class="field-label" for="fire-compare-b-name">Scenario name<input id="fire-compare-b-name" type="text" maxlength="60" required value="Scenario B"></label>
-<label class="field-label" for="fire-compare-b-contribution">Annual contribution (₹)<input id="fire-compare-b-contribution" type="number" min="0" step="any" required></label>
-<label class="field-label" for="fire-compare-b-return">Expected return (%)<input id="fire-compare-b-return" type="number" min="-99.99" step="any" required></label>
-<label class="field-label" for="fire-compare-b-inflation">Inflation (%)<input id="fire-compare-b-inflation" type="number" min="0" step="any" required></label>
-<label class="field-label" for="fire-compare-b-withdrawal">Withdrawal rate (%)<input id="fire-compare-b-withdrawal" type="number" min="0.01" max="100" step="any" required></label>
-<label class="field-label" for="fire-compare-b-timing">Contribution timing<select id="fire-compare-b-timing"><option value="end">End of year</option><option value="beginning">Beginning of year</option></select></label></fieldset><fieldset class="fire-scenario-card"><legend>Scenario C</legend>
-<label class="field-label" for="fire-compare-c-name">Scenario name<input id="fire-compare-c-name" type="text" maxlength="60" required value="Scenario C"></label>
-<label class="field-label" for="fire-compare-c-contribution">Annual contribution (₹)<input id="fire-compare-c-contribution" type="number" min="0" step="any" required></label>
-<label class="field-label" for="fire-compare-c-return">Expected return (%)<input id="fire-compare-c-return" type="number" min="-99.99" step="any" required></label>
-<label class="field-label" for="fire-compare-c-inflation">Inflation (%)<input id="fire-compare-c-inflation" type="number" min="0" step="any" required></label>
-<label class="field-label" for="fire-compare-c-withdrawal">Withdrawal rate (%)<input id="fire-compare-c-withdrawal" type="number" min="0.01" max="100" step="any" required></label>
-<label class="field-label" for="fire-compare-c-timing">Contribution timing<select id="fire-compare-c-timing"><option value="end">End of year</option><option value="beginning">Beginning of year</option></select></label></fieldset>
+<label class="field-label" for="fire-compare-a-name">Scenario name<input id="fire-compare-a-name" aria-label="Scenario A scenario name" type="text" maxlength="60" required value="Scenario A"></label>
+<label class="field-label" for="fire-compare-a-contribution">Annual contribution (₹)<input id="fire-compare-a-contribution" aria-label="Scenario A annual contribution (₹)" type="number" min="0" step="any" required></label>
+<label class="field-label" for="fire-compare-a-return">Expected return (%)<input id="fire-compare-a-return" aria-label="Scenario A expected return (%)" type="number" min="-99.99" step="any" required></label>
+<label class="field-label" for="fire-compare-a-inflation">Inflation (%)<input id="fire-compare-a-inflation" aria-label="Scenario A inflation (%)" type="number" min="0" step="any" required></label>
+<label class="field-label" for="fire-compare-a-withdrawal">Withdrawal rate (%)<input id="fire-compare-a-withdrawal" aria-label="Scenario A withdrawal rate (%)" type="number" min="0.01" max="100" step="any" required></label>
+<label class="field-label" for="fire-compare-a-timing">Contribution timing<select id="fire-compare-a-timing" aria-label="Scenario A contribution timing"><option value="end">End of year</option><option value="beginning">Beginning of year</option></select></label></fieldset><fieldset class="fire-scenario-card"><legend>Scenario B</legend>
+<label class="field-label" for="fire-compare-b-name">Scenario name<input id="fire-compare-b-name" aria-label="Scenario B scenario name" type="text" maxlength="60" required value="Scenario B"></label>
+<label class="field-label" for="fire-compare-b-contribution">Annual contribution (₹)<input id="fire-compare-b-contribution" aria-label="Scenario B annual contribution (₹)" type="number" min="0" step="any" required></label>
+<label class="field-label" for="fire-compare-b-return">Expected return (%)<input id="fire-compare-b-return" aria-label="Scenario B expected return (%)" type="number" min="-99.99" step="any" required></label>
+<label class="field-label" for="fire-compare-b-inflation">Inflation (%)<input id="fire-compare-b-inflation" aria-label="Scenario B inflation (%)" type="number" min="0" step="any" required></label>
+<label class="field-label" for="fire-compare-b-withdrawal">Withdrawal rate (%)<input id="fire-compare-b-withdrawal" aria-label="Scenario B withdrawal rate (%)" type="number" min="0.01" max="100" step="any" required></label>
+<label class="field-label" for="fire-compare-b-timing">Contribution timing<select id="fire-compare-b-timing" aria-label="Scenario B contribution timing"><option value="end">End of year</option><option value="beginning">Beginning of year</option></select></label></fieldset><fieldset class="fire-scenario-card"><legend>Scenario C</legend>
+<label class="field-label" for="fire-compare-c-name">Scenario name<input id="fire-compare-c-name" aria-label="Scenario C scenario name" type="text" maxlength="60" required value="Scenario C"></label>
+<label class="field-label" for="fire-compare-c-contribution">Annual contribution (₹)<input id="fire-compare-c-contribution" aria-label="Scenario C annual contribution (₹)" type="number" min="0" step="any" required></label>
+<label class="field-label" for="fire-compare-c-return">Expected return (%)<input id="fire-compare-c-return" aria-label="Scenario C expected return (%)" type="number" min="-99.99" step="any" required></label>
+<label class="field-label" for="fire-compare-c-inflation">Inflation (%)<input id="fire-compare-c-inflation" aria-label="Scenario C inflation (%)" type="number" min="0" step="any" required></label>
+<label class="field-label" for="fire-compare-c-withdrawal">Withdrawal rate (%)<input id="fire-compare-c-withdrawal" aria-label="Scenario C withdrawal rate (%)" type="number" min="0.01" max="100" step="any" required></label>
+<label class="field-label" for="fire-compare-c-timing">Contribution timing<select id="fire-compare-c-timing" aria-label="Scenario C contribution timing"><option value="end">End of year</option><option value="beginning">Beginning of year</option></select></label></fieldset>
 </div>
-<div class="fire-actions"><button class="button button-primary" id="fire-compare-run" type="button">Compare scenarios</button></div>
+<div class="fire-actions"><button class="button button-primary" id="fire-compare-run" type="button" aria-label="Compare three FIRE scenarios">Compare scenarios</button></div>
 <p id="fire-compare-validation" class="fire-validation" role="alert" hidden></p>
 <div id="fire-compare-results" class="fire-compare-results" aria-live="polite" hidden><div class="table-scroll"><table><caption>Scenario results in the same order as entered</caption><thead><tr><th scope="col">Scenario and assumptions</th><th scope="col">Projected portfolio</th><th scope="col">Target corpus</th><th scope="col">Surplus / shortfall</th><th scope="col">Status</th></tr></thead><tbody id="fire-compare-body"></tbody></table></div><p class="fire-comparison-note">Scenarios are not ranked or recommended. Results are deterministic illustrations, not forecasts or guarantees.</p><div class="fire-actions"><button class="button button-secondary" id="fire-download-comparison-report" type="button">Download comparison report</button></div></div>
 </section>
             </section>
             <section class="panel fire-simulator-panel" id="fire-simulator" aria-labelledby="fire-simulator-heading">
                 <div class="panel-header"><div><p class="eyebrow">LIFECYCLE SIMULATION</p><h2 id="fire-simulator-heading">FIRE simulator</h2></div><span class="panel-tag">Simulation · INR · not a guarantee</span></div>
-                <p class="fire-planner-intro">Month-by-month accumulation and withdrawal simulation. Every assumption is yours: return, inflation, withdrawal rate and volatility start empty and must be chosen explicitly — nothing is silently assumed. Inputs are not saved.</p>
+                <p class="fire-planner-intro">Month-by-month accumulation and withdrawal simulation. Every assumption is yours: return, inflation, withdrawal rate and volatility start empty and must be chosen explicitly — nothing is silently assumed. Each run is saved with your assumptions for the monthly report; the fields themselves are never prefilled from a saved run.</p>
+                <p class="form-note" id="firesim-saved-status" aria-live="polite"></p>
                 <form id="firesim-form">
                   <div class="fire-input-grid">
                     <label class="field-label" for="firesim-age">Current age<input id="firesim-age" type="number" min="0" max="120" step="1" required></label>
@@ -2403,7 +2404,7 @@
                     <label>Renewal date <input id="insurance-renewal-date" type="date"></label>
                     <label>Nominees (one per line: Name | shareBasisPoints | relationship; 10000 = 100%) <textarea id="insurance-nominees" rows="3" placeholder="Spouse Name | 6000 | spouse"></textarea></label>
                     <label>Status <select id="insurance-policy-status"><option selected>active</option><option>lapsed</option><option>matured</option><option>closed</option></select></label>
-                    <label>Notes <input id="insurance-notes" type="text"></label>
+                    <label>Notes <input id="insurance-notes" aria-label="Insurance policy notes" type="text"></label>
                     <button id="insurance-policy-add" type="button">Add policy</button>
                 </div>
                 <h3>Estate &amp; nomination metadata</h3>
@@ -2415,7 +2416,7 @@
                     <label>Share % <input id="estate-share-percent" type="number" min="0" max="100"></label>
                     <label>Will reference <input id="estate-will-reference" type="text"></label>
                     <label>Recorded date <input id="estate-recorded-date" type="date"></label>
-                    <label>Notes <input id="estate-notes" type="text"></label>
+                    <label>Notes <input id="estate-notes" aria-label="Estate nomination notes" type="text"></label>
                     <button id="estate-nomination-add" type="button">Add nomination record</button>
                 </div>
                 <h3>Obligations</h3>
@@ -2429,7 +2430,7 @@
                     <label>Recurrence <select id="obligation-recurrence"><option>none</option><option>monthly</option><option>quarterly</option><option>half-yearly</option><option>annual</option></select></label>
                     <label>End date <input id="obligation-end-date" type="date"></label>
                     <label>Source <input id="obligation-source-label" type="text"></label>
-                    <label>Notes <input id="obligation-notes" type="text"></label>
+                    <label>Notes <input id="obligation-notes" aria-label="Obligation notes" type="text"></label>
                     <button id="family-obligation-add" type="button">Add obligation</button>
                 </div>
                 <p id="obligations-register-message" role="status"></p>

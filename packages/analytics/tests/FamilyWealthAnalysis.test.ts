@@ -218,6 +218,53 @@ describe('analyzeFamilyWealth', () => {
         expect(family.netWorthIncludingEstimates.value).toBe(50_775_000);
     });
 
+    it('carries a per-loan liability drill-down reconciling to member and family totals', () => {
+        const input = completeInput();
+        const result = analyzeFamilyWealth({
+            ...input,
+            liabilities: [
+                ...(input.liabilities ?? []),
+                {
+                    memberId: 'member-asha',
+                    description: 'Home loan',
+                    amountMinorUnits: 10_000_000,
+                    basis: 'verified' as const,
+                    accountId: 'acct-asha-broker',
+                    institutionId: 'bank-1',
+                },
+            ],
+        });
+        // Identical rows are two loans, never merged.
+        expect(result.liabilities).toHaveLength(3);
+        expect(result.liabilities?.[2]).toEqual({
+            memberId: 'member-asha',
+            memberName: 'Asha',
+            description: 'Home loan',
+            amountMinorUnits: 10_000_000,
+            basis: 'verified',
+            accountId: 'acct-asha-broker',
+            institutionId: 'bank-1',
+        });
+        const verified = (result.liabilities ?? [])
+            .filter((row) => row.basis === 'verified')
+            .reduce((sum, row) => sum + row.amountMinorUnits, 0);
+        const estimated = (result.liabilities ?? [])
+            .filter((row) => row.basis === 'manual-estimate')
+            .reduce((sum, row) => sum + row.amountMinorUnits, 0);
+        expect(verified).toBe(result.family.liabilitiesVerifiedMinorUnits);
+        expect(estimated).toBe(result.family.liabilitiesEstimatedMinorUnits);
+        expect(() => analyzeFamilyWealth({
+            ...input,
+            liabilities: [{
+                memberId: 'member-asha',
+                description: 'Ghost loan',
+                amountMinorUnits: 1,
+                basis: 'verified' as const,
+                accountId: 'acct-missing',
+            }],
+        })).toThrow(/unknown account/);
+    });
+
     it('splits actual and beneficial ownership into separate subtotals', () => {
         const result = analyzeFamilyWealth(completeInput());
         const { actual, beneficial } = result.family.ownershipSplit;

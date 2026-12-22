@@ -682,6 +682,8 @@ export function buildPortfolioSnapshot(input: PortfolioSnapshotInput): Portfolio
             memberId,
             description: description.trim(),
             amountMinorUnits: amount,
+            ...(typeof accountId === 'string' ? { accountId } : {}),
+            ...(typeof institutionId === 'string' ? { institutionId } : {}),
             // Narrowed by the check above: only 'verified' or
             // 'manual-estimate' reaches this line.
             basis: basis === 'verified' ? 'verified' : 'manual-estimate',

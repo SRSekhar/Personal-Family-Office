@@ -62,7 +62,11 @@ describe('Market Intelligence Lab dashboard (synthetic only)', () => {
         const records = readLabRecords(store);
         expect(records.runs).toHaveLength(1);
         expect(records.ideas[0].advisoryOnly).toBe(true);
-        expect(() => appendLabIdea(store, createLabIdea(idea))).toThrow(/duplicate id/);
+        // Identical retry is idempotent; same id, new thesis conflicts.
+        appendLabIdea(store, createLabIdea(idea));
+        expect(readLabRecords(store).ideas).toHaveLength(1);
+        expect(() => appendLabIdea(store, createLabIdea({ ...idea, thesis: 'Changed thesis' })))
+            .toThrow(/duplicate id/);
     });
 
     it('refuses credential/execution fields and tampered provenance', () => {
@@ -268,5 +272,181 @@ describe('Lab append incremental + atomic (wave A1)', () => {
         })).toThrow(/not persisted/);
         // Refused appends leave storage byte-identical.
         expect(readLabRecords(store).costLedger).toHaveLength(1);
+    });
+});
+
+describe('Lab append remaining collections + registry/gate (wave C)', () => {
+    const NS = 'pfo-os.market-intelligence-lab.v1';
+    const doc = (id, body = 'ACME profit growth of 12%.') => ingestLabDocument({
+        id, sourceKind: 'official-filing', sourceLabel: 'exchange filing',
+        publishedAt: '2026-12-20T00:00:00.000Z', title: 'Acme results',
+        body, permissionEvidence: 'exchange filing reference recorded',
+    });
+    const seededStore = () => {
+        const store = storage();
+        upsertLabRegistryEntry(store, { ticker: 'ACME', company: 'Acme Industries', aliases: ['Acme'], synthetic: false });
+        appendLabRecord(store, 'documents', doc('d1'));
+        const research = buildLabResearchDoc({
+            id: 'r1', createdAt: '2026-12-20T00:00:00.000Z', ticker: 'ACME',
+            documents: [doc('d1')], registry: effectiveLabRegistry(readLabRecords(store)),
+        });
+        appendLabRecord(store, 'researchDocs', research);
+        appendLabRecord(store, 'virtualPositions', {
+            id: 'v1', ticker: 'ACME', quantity: 10, entryPricePaise: 10000, currentPricePaise: 12000, ideaId: null,
+        });
+        appendLabRun(store, runSyntheticLabAnalysis({ id: 'run-1', createdAt: idea.createdAt }));
+        return { store, research };
+    };
+
+    it('identical re-append is a no-op in every collection; conflicting id refused', () => {
+        const { store, research } = seededStore();
+        const before = store.getItem(NS);
+        appendLabRecord(store, 'documents', doc('d1'));
+        appendLabRecord(store, 'researchDocs', research);
+        appendLabRecord(store, 'virtualPositions', {
+            id: 'v1', ticker: 'ACME', quantity: 10, entryPricePaise: 10000, currentPricePaise: 12000, ideaId: null,
+        });
+        appendLabRun(store, runSyntheticLabAnalysis({ id: 'run-1', createdAt: idea.createdAt }));
+        expect(store.getItem(NS)).toBe(before);
+        expect(() => appendLabRecord(store, 'documents', doc('d1', 'ACME loss decline.')))
+            .toThrow(/duplicate id "d1" with different contents/);
+        expect(() => appendLabRecord(store, 'virtualPositions', {
+            id: 'v1', ticker: 'ACME', quantity: 11, entryPricePaise: 10000, currentPricePaise: 12000, ideaId: null,
+        })).toThrow(/duplicate id "v1" with different contents/);
+        expect(() => appendLabRecord(store, 'researchDocs', { ...research, criticFindings: ['tampered'] }))
+            .toThrow(/duplicate id "r1" with different contents/);
+        // Id already used by another collection conflicts even if shaped alike.
+        expect(() => appendLabIdea(store, createLabIdea({ ...idea, id: 'd1' })))
+            .toThrow(/duplicate id "d1" in documents/);
+        expect(store.getItem(NS)).toBe(before);
+    });
+
+    it('registry upsert: identical no-op, update replaces, invalid refused byte-identical', () => {
+        const { store } = seededStore();
+        const before = store.getItem(NS);
+        upsertLabRegistryEntry(store, { ticker: 'acme', company: 'Acme Industries', aliases: ['Acme'], synthetic: false });
+        expect(store.getItem(NS)).toBe(before);
+        upsertLabRegistryEntry(store, { ticker: 'ACME', company: 'Acme Industries Ltd', aliases: ['Acme'], synthetic: false });
+        const records = readLabRecords(store);
+        expect(records.registry).toHaveLength(1);
+        expect(records.registry[0].company).toBe('Acme Industries Ltd');
+        expect(records.documents).toHaveLength(1);
+        expect(records.researchDocs).toHaveLength(1);
+        const after = store.getItem(NS);
+        expect(() => upsertLabRegistryEntry(store, { ticker: 'SYNALPHA', company: 'Fake', aliases: [], synthetic: false }))
+            .toThrow(/synthetic demo/);
+        expect(store.getItem(NS)).toBe(after);
+    });
+
+    it('provider gate: identical no-op, change persists, invalid refused byte-identical', () => {
+        const { store } = seededStore();
+        const gate = { provider: 'gemini', ownerApprovedActivation: false, monthlySpendLimitUsd: null, keyEnvVar: 'GEMINI_API_KEY' };
+        setLabProviderGate(store, gate);
+        const before = store.getItem(NS);
+        setLabProviderGate(store, { ...gate });
+        expect(store.getItem(NS)).toBe(before);
+        setLabProviderGate(store, { ...gate, monthlySpendLimitUsd: 5 });
+        expect(readLabRecords(store).providerGate.monthlySpendLimitUsd).toBe(5);
+        const after = store.getItem(NS);
+        expect(() => setLabProviderGate(store, { ...gate, keyEnvVar: 'PATH' })).toThrow(/GEMINI_API_KEY/);
+        expect(store.getItem(NS)).toBe(after);
+    });
+
+    it('concurrent writer during registry upsert and gate set is merged, not overwritten', () => {
+        for (const write of [
+            (s) => upsertLabRegistryEntry(s, { ticker: 'BETA2', company: 'Beta Two', aliases: [], synthetic: false }),
+            (s) => setLabProviderGate(s, { provider: 'claude', ownerApprovedActivation: false, monthlySpendLimitUsd: null, keyEnvVar: 'ANTHROPIC_API_KEY' }),
+        ]) {
+            const inner = storage();
+            appendLabRecord(inner, 'documents', doc('base'));
+            const preWrite = inner.getItem(NS);
+            let interfered = false;
+            const racing = {
+                getItem: (k) => inner.getItem(k),
+                setItem: (k, v) => {
+                    inner.setItem(k, v);
+                    if (!interfered) {
+                        interfered = true;
+                        // Other tab appends onto the pre-write value,
+                        // overwriting ours; the write must merge onto it.
+                        const other = JSON.parse(preWrite);
+                        other.documents = [doc('base'), doc('other-tab')];
+                        inner.setItem(k, JSON.stringify(other));
+                    }
+                },
+            };
+            write(racing);
+            const records = readLabRecords(inner);
+            expect(records.documents.map((d) => d.id).sort()).toEqual(['base', 'other-tab']);
+            expect(records.registry?.some((e) => e.ticker === 'BETA2')
+                || records.providerGate?.provider === 'claude').toBe(true);
+        }
+    });
+
+    it('throwing setItem during registry upsert/gate set leaves prior value intact, retry succeeds', () => {
+        const inner = storage();
+        appendLabRecord(inner, 'documents', doc('base'));
+        const before = inner.getItem(NS);
+        let failures = 2;
+        const flaky = {
+            getItem: (k) => inner.getItem(k),
+            setItem: (k, v) => {
+                if (failures > 0) { failures -= 1; throw new Error('QuotaExceededError'); }
+                inner.setItem(k, v);
+            },
+        };
+        expect(() => upsertLabRegistryEntry(flaky, { ticker: 'ACME', company: 'Acme', aliases: [], synthetic: false }))
+            .toThrow(/Quota/);
+        expect(inner.getItem(NS)).toBe(before);
+        expect(() => setLabProviderGate(flaky, { provider: 'ollama', ownerApprovedActivation: false, monthlySpendLimitUsd: null, keyEnvVar: null }))
+            .toThrow(/Quota/);
+        expect(inner.getItem(NS)).toBe(before);
+        upsertLabRegistryEntry(flaky, { ticker: 'ACME', company: 'Acme', aliases: [], synthetic: false });
+        setLabProviderGate(flaky, { provider: 'ollama', ownerApprovedActivation: false, monthlySpendLimitUsd: null, keyEnvVar: null });
+        const records = readLabRecords(inner);
+        expect(records.registry).toHaveLength(1);
+        expect(records.providerGate.provider).toBe('ollama');
+        expect(records.documents).toHaveLength(1);
+    });
+
+    it('registry/gate writes at scale do not revalidate history (seeded 2000 cost entries)', () => {
+        const store = storage();
+        const cost = (id) => ({
+            id, at: '2026-12-20T00:00:00.000Z', provider: 'gemini', model: 'm',
+            promptTokens: 10, completionTokens: 5, costUsd: 0.01, estimatedBeforeCallUsd: 0.02,
+        });
+        store.setItem(NS, JSON.stringify({
+            version: 1, runs: [], ideas: [],
+            costLedger: Array.from({ length: 2000 }, (_, i) => cost(`seed-${i}`)),
+        }));
+        readLabRecords(store); // warm cache: one full parse, as on load
+        const started = performance.now();
+        for (let i = 0; i < 100; i += 1) {
+            upsertLabRegistryEntry(store, { ticker: 'ACME', company: `Acme ${i}`, aliases: [], synthetic: false });
+            setLabProviderGate(store, {
+                provider: 'gemini', ownerApprovedActivation: false,
+                monthlySpendLimitUsd: i + 1, keyEnvVar: 'GEMINI_API_KEY',
+            });
+        }
+        const elapsed = performance.now() - started;
+        expect(readLabRecords(store).costLedger).toHaveLength(2000);
+        expect(readLabRecords(store).registry[0].company).toBe('Acme 99');
+        // Full revalidation of 2000 entries x200 writes measured >10x
+        // this shape; bound generous to stay non-flaky under load.
+        expect(elapsed).toBeLessThan(4000);
+    });
+
+    it('cached records are deep-frozen and appends do not alias caller objects', () => {
+        const { store } = seededStore();
+        const records = readLabRecords(store);
+        expect(() => { records.documents[0].body = 'poisoned'; }).toThrow(TypeError);
+        expect(() => { records.registry[0].company = 'poisoned'; }).toThrow(TypeError);
+        const run = runSyntheticLabAnalysis({ id: 'run-2', createdAt: idea.createdAt });
+        appendLabRun(store, run);
+        run.results[0].title = 'caller mutation after append';
+        expect(readLabRecords(store).runs.find((r) => r.id === 'run-2').results[0].title)
+            .not.toBe('caller mutation after append');
+        // Stored history still strict-parses cleanly.
+        expect(parseLabRecords(JSON.parse(store.getItem(NS))).runs).toHaveLength(2);
     });
 });
