@@ -4022,6 +4022,7 @@ try {
     process.stdout.write('PASS: no uncaught browser JavaScript errors.\n');
     await context.close();
 } catch (error) {
+    process.stdout.write('::error title=smoke-diagnostic::' + String(error?.stack ?? error).replace(/%/g,'%25').replace(/\r/g,'%0D').replace(/\n/g,'%0A').slice(0,3000) + '\n');
     process.stderr.write('FIRE planner browser smoke test failed.\n');
     throw error;
 } finally {
