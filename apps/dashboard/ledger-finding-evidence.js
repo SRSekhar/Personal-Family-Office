@@ -23,6 +23,23 @@
  * withdrawal is itself an audit entry) before another is made; a
  * selection is never silently replaced.
  *
+ * Keep-ledger acknowledgement: selecting
+ * 'accept-ledger-with-explanation' alone is only a local-first
+ * selection, not a reconciled state. The case becomes an
+ * acknowledged reconciliation only when an explicit
+ * `acknowledgedReconciliation` record is recorded against the
+ * attachment — per case, bound to the finding reference, the exact
+ * statement/ledger paise, currency and owner explanation, and
+ * attributed to the operator who recorded the selection. The
+ * record rides the existing finding-evidence collection, so it is
+ * carried by the workspace payload and backup/restore with the
+ * same strict validation; the server endpoint additionally binds
+ * it to stored statement evidence and the current net ledger
+ * amount before persisting. Acknowledgement is terminal for the
+ * case: the selection can no longer be withdrawn, and a changed
+ * mind is a fresh discrepancy case, never a rewrite. Until the
+ * record exists the discrepancy stays visibly unacknowledged.
+ *
  * Duplicate detection strengthens import classification after the
  * fact: exact fingerprint groups, external-reference collisions
  * (same reference, different amount), and near duplicates (same
@@ -43,7 +60,13 @@ export const DISCREPANCY_PATHS = ['correct-ledger-to-statement', 'accept-ledger-
 
 const CURRENCIES = new Set(['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'JPY', 'AUD', 'CAD', 'CHF']);
 const ATTACHMENT_KEYS = [
-    'schemaVersion', 'attachmentId', 'createdAt', 'findingRef', 'evidence', 'discrepancy', 'history',
+    'schemaVersion', 'attachmentId', 'createdAt', 'findingRef', 'evidence', 'discrepancy',
+    'acknowledgedReconciliation', 'history',
+];
+const ACKNOWLEDGED_RECONCILIATION_KEYS = [
+    'schemaVersion', 'recordId', 'status', 'path', 'attachmentId', 'findingRef',
+    'expectedPaise', 'actualPaise', 'deltaPaise', 'currency', 'explanation',
+    'acknowledgedBy', 'acknowledgedAt',
 ];
 const FINDING_REF_KEYS = ['checkId', 'runId', 'statementId', 'sourceRowId', 'transactionId', 'findingKind'];
 const EVIDENCE_KEYS = [
@@ -53,7 +76,9 @@ const DISCREPANCY_KEYS = [
     'expectedPaise', 'actualPaise', 'currency', 'ownerSelection', 'selectedBy', 'selectedAt', 'explanation',
 ];
 const HISTORY_KEYS = ['at', 'by', 'action', 'note'];
-const HISTORY_ACTIONS = ['attached', 'owner-selected', 'selection-withdrawn'];
+const HISTORY_ACTIONS = [
+    'attached', 'owner-selected', 'selection-withdrawn', 'reconciliation-acknowledged',
+];
 
 function isRecord(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -166,6 +191,7 @@ function validateHistory(value, createdAt) {
     }
     let previousAt = null;
     let selectionOpen = false;
+    let acknowledged = false;
     const history = value.map((entry, index) => {
         if (!isRecord(entry)) throw new Error('Finding evidence history entry must be an object.');
         rejectUnknownKeys(entry, HISTORY_KEYS, 'Finding evidence history entry');
@@ -193,13 +219,85 @@ function validateHistory(value, createdAt) {
             if (!selectionOpen) {
                 throw new Error('Finding evidence history cannot withdraw a selection that was never made.');
             }
+            if (acknowledged) {
+                throw new Error('Finding evidence history cannot withdraw a selection after the reconciliation was acknowledged; acknowledgement is terminal for the case.');
+            }
             selectionOpen = false;
+        }
+        if (entry.action === 'reconciliation-acknowledged') {
+            if (!selectionOpen) {
+                throw new Error('Finding evidence history cannot acknowledge a reconciliation without an open owner selection.');
+            }
+            if (acknowledged) {
+                throw new Error('Finding evidence history may contain exactly one reconciliation-acknowledged entry.');
+            }
+            acknowledged = true;
         }
         previousAt = at;
         const note = optionalText(entry.note, 'Finding evidence history note');
         return { at, by, action: entry.action, ...(note === undefined ? {} : { note }) };
     });
-    return { history, selectionOpen };
+    return { history, selectionOpen, acknowledged };
+}
+
+function validateAcknowledgedReconciliation(value, attachment) {
+    if (value === undefined) return undefined;
+    if (!isRecord(value)) throw new Error('Acknowledged reconciliation record must be an object.');
+    rejectUnknownKeys(value, ACKNOWLEDGED_RECONCILIATION_KEYS, 'Acknowledged reconciliation record');
+    if (value.schemaVersion !== 1) {
+        throw new Error('Unsupported acknowledged reconciliation record schema version.');
+    }
+    if (value.status !== 'acknowledged') {
+        throw new Error('Acknowledged reconciliation record status must be acknowledged.');
+    }
+    if (value.path !== 'accept-ledger-with-explanation') {
+        throw new Error('Acknowledged reconciliation record path must be accept-ledger-with-explanation; only the keep-ledger path is acknowledged this way.');
+    }
+    const record = {
+        schemaVersion: 1,
+        recordId: nonEmptyText(value.recordId, 'Acknowledged reconciliation recordId'),
+        status: 'acknowledged',
+        path: 'accept-ledger-with-explanation',
+        attachmentId: nonEmptyText(value.attachmentId, 'Acknowledged reconciliation attachmentId'),
+        findingRef: validateFindingRef(value.findingRef),
+        expectedPaise: integerPaise(value.expectedPaise, 'Acknowledged reconciliation expectedPaise'),
+        actualPaise: integerPaise(value.actualPaise, 'Acknowledged reconciliation actualPaise'),
+        deltaPaise: integerPaise(value.deltaPaise, 'Acknowledged reconciliation deltaPaise'),
+        currency: value.currency,
+        explanation: nonEmptyText(value.explanation, 'Acknowledged reconciliation explanation'),
+        acknowledgedBy: nonEmptyText(value.acknowledgedBy, 'Acknowledged reconciliation acknowledgedBy'),
+        acknowledgedAt: canonicalTimestamp(value.acknowledgedAt, 'Acknowledged reconciliation acknowledgedAt'),
+    };
+    if (!CURRENCIES.has(record.currency)) {
+        throw new Error('Acknowledged reconciliation currency must be a supported currency.');
+    }
+    if (record.deltaPaise !== record.expectedPaise - record.actualPaise || record.deltaPaise === 0) {
+        throw new Error('Acknowledged reconciliation deltaPaise must be the non-zero statement-minus-ledger difference.');
+    }
+    // Evidence binding: the record must name this exact case — same
+    // attachment, same finding reference, same amounts, currency and
+    // explanation as the discrepancy the owner accepted. Anything
+    // diverged fails closed instead of acknowledging another case.
+    const { discrepancy } = attachment;
+    if (discrepancy === undefined
+        || discrepancy.ownerSelection !== 'accept-ledger-with-explanation') {
+        throw new Error('Acknowledged reconciliation requires the accept-ledger-with-explanation owner selection on the same attachment.');
+    }
+    if (record.attachmentId !== attachment.attachmentId
+        || JSON.stringify(record.findingRef) !== JSON.stringify(attachment.findingRef)
+        || record.expectedPaise !== discrepancy.expectedPaise
+        || record.actualPaise !== discrepancy.actualPaise
+        || record.currency !== discrepancy.currency
+        || record.explanation !== discrepancy.explanation) {
+        throw new Error('Acknowledged reconciliation record does not match the evidence-bound discrepancy case it claims to acknowledge.');
+    }
+    if (record.acknowledgedBy !== discrepancy.selectedBy) {
+        throw new Error('Acknowledged reconciliation acknowledgedBy must be the operator who recorded the owner selection.');
+    }
+    if (record.acknowledgedAt < discrepancy.selectedAt) {
+        throw new Error('Acknowledged reconciliation cannot predate the owner selection it acknowledges.');
+    }
+    return record;
 }
 
 /** Validate one evidence attachment record, returning a normalized copy. */
@@ -217,10 +315,25 @@ export function validateLedgerFindingEvidenceAttachment(value) {
         throw new Error('Finding evidence cannot be captured after the attachment was created.');
     }
     const discrepancy = validateDiscrepancy(value.discrepancy);
-    const { history, selectionOpen } = validateHistory(value.history, createdAt);
+    const acknowledgedReconciliation = validateAcknowledgedReconciliation(
+        value.acknowledgedReconciliation,
+        { attachmentId, findingRef, discrepancy },
+    );
+    const { history, selectionOpen, acknowledged } = validateHistory(value.history, createdAt);
     const hasSelection = discrepancy !== undefined && discrepancy.ownerSelection !== null;
     if (selectionOpen !== hasSelection) {
         throw new Error('Finding evidence history selection state must match the discrepancy ownerSelection.');
+    }
+    if (acknowledged !== (acknowledgedReconciliation !== undefined)) {
+        throw new Error('Finding evidence history acknowledgement state must match the acknowledgedReconciliation record.');
+    }
+    if (acknowledgedReconciliation !== undefined) {
+        const entry = history.find((item) => item.action === 'reconciliation-acknowledged');
+        if (entry.at !== acknowledgedReconciliation.acknowledgedAt
+            || entry.by !== acknowledgedReconciliation.acknowledgedBy
+            || entry.note !== acknowledgedReconciliation.recordId) {
+            throw new Error('Finding evidence acknowledgement history entry must carry the record id, actor and timestamp of the acknowledgedReconciliation record.');
+        }
     }
     if (hasSelection && discrepancy.selectedAt < createdAt) {
         throw new Error('Finding evidence discrepancy cannot be selected before the attachment was created.');
@@ -232,6 +345,7 @@ export function validateLedgerFindingEvidenceAttachment(value) {
         findingRef,
         evidence,
         ...(discrepancy === undefined ? {} : { discrepancy }),
+        ...(acknowledgedReconciliation === undefined ? {} : { acknowledgedReconciliation }),
         history,
     };
 }
@@ -244,11 +358,19 @@ export function validateLedgerFindingEvidenceCollection(collection) {
     const validated = collection.map(validateLedgerFindingEvidenceAttachment);
     const ids = new Set();
     const evidenceKeys = new Set();
+    const acknowledgementIds = new Set();
     for (const attachment of validated) {
         if (ids.has(attachment.attachmentId)) {
             throw new Error('Ledger finding evidence collection contains duplicate attachment "' + attachment.attachmentId + '".');
         }
         ids.add(attachment.attachmentId);
+        const recordId = attachment.acknowledgedReconciliation?.recordId;
+        if (recordId !== undefined) {
+            if (acknowledgementIds.has(recordId)) {
+                throw new Error('Ledger finding evidence collection contains duplicate acknowledged reconciliation record "' + recordId + '".');
+            }
+            acknowledgementIds.add(recordId);
+        }
         const key = JSON.stringify([
             attachment.findingRef,
             attachment.evidence.sourceName,
@@ -336,6 +458,11 @@ export function withdrawLedgerDiscrepancySelection(collection, attachmentId, by,
         if (attachment.discrepancy === undefined || attachment.discrepancy.ownerSelection === null) {
             throw new Error('Finding evidence attachment "' + attachmentId + '" has no open selection to withdraw.');
         }
+        if (attachment.acknowledgedReconciliation !== undefined) {
+            throw new Error('Finding evidence attachment "' + attachmentId + '" is an acknowledged keep-ledger reconciliation ('
+                + attachment.acknowledgedReconciliation.recordId
+                + '); acknowledgement is terminal for the case and its selection cannot be withdrawn. Record a fresh discrepancy case instead.');
+        }
         const { ownerSelection, selectedBy, selectedAt, explanation, ...rest } = attachment.discrepancy;
         void ownerSelection; void selectedBy; void selectedAt; void explanation;
         return {
@@ -344,6 +471,61 @@ export function withdrawLedgerDiscrepancySelection(collection, attachmentId, by,
             history: [...attachment.history, {
                 at: withdrawnAt, by: withdrawnBy, action: 'selection-withdrawn',
                 ...(note === undefined ? {} : { note }),
+            }],
+        };
+    });
+}
+
+/**
+ * Record the acknowledged keep-ledger reconciliation for one case.
+ * Requires the explicit accept-ledger-with-explanation selection
+ * (with its explanation) already recorded by the same operator;
+ * unselected and correct-ledger cases fail closed, and an already
+ * acknowledged case cannot be acknowledged again or rewritten.
+ * The record snapshots the evidence-bound case (finding reference,
+ * exact paise, currency, explanation) so later reads never have to
+ * infer the acknowledged state from the selection alone. Nothing
+ * is applied to the ledger.
+ */
+export function acknowledgeLedgerKeepReconciliation(collection, attachmentId, recordId, by, at) {
+    const acknowledgedRecordId = nonEmptyText(recordId, 'Acknowledged reconciliation recordId');
+    const acknowledgedBy = nonEmptyText(by, 'Acknowledged reconciliation acknowledgedBy');
+    const acknowledgedAt = canonicalTimestamp(at, 'Acknowledged reconciliation acknowledgedAt');
+    return replaceAttachment(collection, attachmentId, (attachment) => {
+        if (attachment.discrepancy === undefined) {
+            throw new Error('Finding evidence attachment "' + attachmentId + '" carries no amount discrepancy to acknowledge.');
+        }
+        if (attachment.acknowledgedReconciliation !== undefined) {
+            throw new Error('Finding evidence attachment "' + attachmentId + '" is already an acknowledged keep-ledger reconciliation ('
+                + attachment.acknowledgedReconciliation.recordId + '); it cannot be acknowledged again.');
+        }
+        if (attachment.discrepancy.ownerSelection !== 'accept-ledger-with-explanation') {
+            throw new Error('Only an explicit accept-ledger-with-explanation selection can be acknowledged as a keep-ledger reconciliation; the owner selection for this case is '
+                + (attachment.discrepancy.ownerSelection === null ? 'not recorded' : attachment.discrepancy.ownerSelection) + '.');
+        }
+        const { discrepancy } = attachment;
+        return {
+            ...attachment,
+            acknowledgedReconciliation: {
+                schemaVersion: 1,
+                recordId: acknowledgedRecordId,
+                status: 'acknowledged',
+                path: 'accept-ledger-with-explanation',
+                attachmentId: attachment.attachmentId,
+                findingRef: attachment.findingRef,
+                expectedPaise: discrepancy.expectedPaise,
+                actualPaise: discrepancy.actualPaise,
+                deltaPaise: discrepancy.expectedPaise - discrepancy.actualPaise,
+                currency: discrepancy.currency,
+                explanation: discrepancy.explanation,
+                acknowledgedBy,
+                acknowledgedAt,
+            },
+            history: [...attachment.history, {
+                at: acknowledgedAt,
+                by: acknowledgedBy,
+                action: 'reconciliation-acknowledged',
+                note: acknowledgedRecordId,
             }],
         };
     });
@@ -392,9 +574,16 @@ export function planLedgerAmountDiscrepancy(attachment) {
         };
     }
     const chosen = preparedPaths.find((item) => item.path === ownerSelection);
+    const acknowledged = validated.acknowledgedReconciliation;
     return {
         attachmentId: validated.attachmentId,
-        status: 'owner-selected',
+        // Keep-ledger is only an acknowledged reconciliation once
+        // the explicit record exists; a bare accept selection is
+        // still pending acknowledgement, never silently reconciled.
+        status: acknowledged === undefined ? 'owner-selected' : 'acknowledged-keep-ledger',
+        acknowledgementStatus: ownerSelection !== 'accept-ledger-with-explanation'
+            ? 'not-applicable'
+            : acknowledged === undefined ? 'pending' : 'acknowledged',
         currency,
         expectedPaise,
         actualPaise,
@@ -404,6 +593,7 @@ export function planLedgerAmountDiscrepancy(attachment) {
         selectedAt: validated.discrepancy.selectedAt,
         ...(validated.discrepancy.explanation === undefined
             ? {} : { explanation: validated.discrepancy.explanation }),
+        ...(acknowledged === undefined ? {} : { acknowledgedReconciliation: acknowledged }),
         plan: chosen,
         preparedPaths,
     };
@@ -565,7 +755,10 @@ export function buildLedgerAuditTrail({
                 detail: entry.action === 'attached'
                     ? 'Evidence attached: ' + attachment.evidence.documentLabel
                         + ' (' + attachment.evidence.sourceName + ')'
-                    : entry.action + (entry.note ? ': ' + entry.note : ''),
+                    : entry.action === 'reconciliation-acknowledged'
+                        ? 'Acknowledged keep-ledger reconciliation ' + entry.note
+                            + ': ledger amount accepted unchanged against the statement evidence'
+                        : entry.action + (entry.note ? ': ' + entry.note : ''),
             });
         }
     }
@@ -649,6 +842,7 @@ export function ledgerFindingEvidenceToCsv(collection) {
         'transactionId', 'findingKind', 'sourceName', 'statementReference', 'documentLabel',
         'page', 'rowLabel', 'recordedBy', 'expectedPaise', 'actualPaise', 'deltaPaise',
         'currency', 'ownerSelection', 'selectedBy', 'selectedAt',
+        'acknowledgedRecordId', 'acknowledgedBy', 'acknowledgedAt',
     ]];
     for (const attachment of validated) {
         const discrepancy = attachment.discrepancy;
@@ -664,6 +858,9 @@ export function ledgerFindingEvidenceToCsv(collection) {
             discrepancy === undefined ? '' : discrepancy.expectedPaise - discrepancy.actualPaise,
             discrepancy?.currency, discrepancy?.ownerSelection ?? '',
             discrepancy?.selectedBy, discrepancy?.selectedAt,
+            attachment.acknowledgedReconciliation?.recordId,
+            attachment.acknowledgedReconciliation?.acknowledgedBy,
+            attachment.acknowledgedReconciliation?.acknowledgedAt,
         ]);
     }
     return rows.map((row) => row.map(quote).join(',')).join('\r\n') + '\r\n';

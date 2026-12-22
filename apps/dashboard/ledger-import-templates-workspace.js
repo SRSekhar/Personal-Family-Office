@@ -23,6 +23,7 @@
  * `pfo:workspace-updated`.
  */
 import { validateLedgerImportTemplates } from './ledger-import-templates.js';
+import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 const STORAGE_KEY = 'pfo-os.ledger-import-templates.v1';
 const $ = (selector) => document.querySelector(selector);
@@ -32,10 +33,8 @@ function privateWorkspace() {
 }
 
 function readStoredTemplates() {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw === null) return [];
     return validateLedgerImportTemplates({
-        ledgerImportTemplates: JSON.parse(raw),
+        ledgerImportTemplates: sharedWorkspaceSnapshot().read(STORAGE_KEY, []),
     }).ledgerImportTemplates;
 }
 
@@ -387,7 +386,7 @@ function initialize() {
             clearForm();
             // Status is set after dispatch: the workspace-updated
             // listener renders, and renders must not clobber it.
-            window.dispatchEvent(new Event('pfo:workspace-updated'));
+            announceWorkspaceUpdated(window, [STORAGE_KEY]);
             $('#ledger-import-templates-status').textContent = statusMessage;
         } catch (error) {
             showError(
@@ -432,7 +431,7 @@ function initialize() {
             saveStoredTemplates([...stored, ...fresh]);
             $('#ledger-import-templates-json').value = '';
             $('#ledger-import-templates-file').value = '';
-            window.dispatchEvent(new Event('pfo:workspace-updated'));
+            announceWorkspaceUpdated(window, [STORAGE_KEY]);
             $('#ledger-import-templates-status').textContent =
                 fresh.length === 0
                     ? 'Every template in the pasted collection is already stored; nothing new was recorded.'
@@ -464,9 +463,7 @@ function initialize() {
         if (raw === null) return;
         download('pfo-ledger-import-templates.raw.json', raw, 'application/json;charset=utf-8');
     });
-    window.addEventListener('pfo:workspace-updated', () => {
-        render();
-    });
+    onWorkspaceUpdated([STORAGE_KEY], render);
     render();
 }
 if (document.readyState === 'loading')

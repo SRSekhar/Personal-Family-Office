@@ -55,6 +55,7 @@ export const AUDIT_EVENTS = Object.freeze({
     LEDGER_CORRECTION_PROPOSAL_TRANSITION: 'ledger.correction-proposal.transition',
     LEDGER_CORRECTION_PROPOSAL_APPLY: 'ledger.correction-proposal.apply',
     LEDGER_CORRECTION_PROPOSAL_IMPORT: 'ledger.correction-proposal.import',
+    LEDGER_ACKNOWLEDGED_RECONCILIATION: 'ledger.acknowledged-reconciliation.record',
     // Mission 9, sequence 5: family wealth + account links
     // (identifiers/counts only, never payloads).
     FAMILY_WEALTH_SAVE: 'family-wealth.save',
@@ -88,29 +89,39 @@ export function createAuditLogger({
     }
 
     function record(event, detail = {}, requestId = null) {
-        const line =
-            JSON.stringify({
-                ...detail,
-                ts: now(),
-                event,
-                ...(requestId ? { requestId } : {}),
-            }) + '\n';
-        if (fileReady) {
-            try {
-                appendFileSync(filePath, line);
-                return;
-            } catch {
-                // Fall through to the logger: the event must not be
-                // silently dropped when the file sink fails.
+        // Never throws (see the module contract): callers record
+        // after the audited operation commits — a restore, for
+        // example — so a throwing audit sink would turn a committed
+        // operation into a false failure response and invite a
+        // retry against state that already changed.
+        try {
+            const line =
+                JSON.stringify({
+                    ...detail,
+                    ts: now(),
+                    event,
+                    ...(requestId ? { requestId } : {}),
+                }) + '\n';
+            if (fileReady) {
+                try {
+                    appendFileSync(filePath, line);
+                    return;
+                } catch {
+                    // Fall through to the logger: the event must not be
+                    // silently dropped when the file sink fails.
+                }
             }
-        }
-        if (output && typeof output.info === 'function') {
-            output.info('audit.event', {
-                ...detail,
-                audit: true,
-                event,
-                ...(requestId ? { requestId } : {}),
-            });
+            if (output && typeof output.info === 'function') {
+                output.info('audit.event', {
+                    ...detail,
+                    audit: true,
+                    event,
+                    ...(requestId ? { requestId } : {}),
+                });
+            }
+        } catch {
+            // Losing the audit line is reported nowhere else by
+            // design; failing the audited request would be worse.
         }
     }
 

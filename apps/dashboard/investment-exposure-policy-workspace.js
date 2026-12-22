@@ -1,5 +1,5 @@
 import { analyzeInvestmentPortfolio } from './investment-portfolio.js';
-import { dividendDoubleCountWarnings, partitionedCorporateActions, unappliedCorporateActionWarnings } from './investment-corporate-actions.js';
+import { dividendDoubleCountWarnings, partitionedCorporateActions, unappliedCorporateActionWarnings, CORPORATE_ACTIONS_STORAGE_NAMESPACE } from './investment-corporate-actions.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { analyzeInvestmentExposurePositions, validateInvestmentExposureClassifications } from './investment-exposure.js';
 import {
@@ -7,6 +7,7 @@ import {
     selectInvestmentExposurePolicy,
     validateInvestmentExposurePolicyCollections
 } from './investment-exposure-policy.js';
+import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 const POLICY_KEY = 'pfo-os.' + 'investment-exposure-policies.v1';
 const CLASSIFICATION_KEY = 'pfo-os.investment-exposure-classifications.v1';
@@ -26,22 +27,19 @@ const localDateTimeValue = (date) => new Date(date.getTime() - date.getTimezoneO
 function readLedger() {
     const collections = {};
     for (const [name, key] of Object.entries(LEDGER_KEYS)) {
-        const raw = localStorage.getItem(key);
-        const value = raw === null ? [] : JSON.parse(raw);
+        const value = sharedWorkspaceSnapshot().read(key, []);
         if (!Array.isArray(value)) throw new Error('Saved ' + name + ' data is not a collection.');
         collections[name] = value;
     }
     return validateInvestmentLedgerCollections(collections);
 }
 function readClassifications(ledger) {
-    const raw = localStorage.getItem(CLASSIFICATION_KEY);
-    const values = raw === null ? [] : JSON.parse(raw);
+    const values = sharedWorkspaceSnapshot().read(CLASSIFICATION_KEY, []);
     if (!Array.isArray(values)) throw new Error('Saved exposure classifications are not a collection.');
     return validateInvestmentExposureClassifications(values, { instruments: ledger.investmentInstruments });
 }
 function readPolicies(ledger, classifications) {
-    const raw = localStorage.getItem(POLICY_KEY);
-    const values = raw === null ? [] : JSON.parse(raw);
+    const values = sharedWorkspaceSnapshot().read(POLICY_KEY, []);
     if (!Array.isArray(values)) throw new Error('Saved exposure policies are not a collection.');
     return validateInvestmentExposurePolicyCollections({
         ...ledger, investmentExposureClassifications: classifications, investmentExposurePolicies: values
@@ -358,7 +356,7 @@ function savePolicy(form) {
         investmentExposurePolicies: [...policies, policy]
     });
     localStorage.setItem(POLICY_KEY, JSON.stringify(validated.investmentExposurePolicies));
-    window.dispatchEvent(new Event('pfo:workspace-updated'));
+    announceWorkspaceUpdated(window, [POLICY_KEY]);
 }
 if ($('#investment-exposure-policy-workspace')) {
     $('#investment-exposure-policy-currency').innerHTML = '<option value="">Select currency</option>' + CURRENCIES
@@ -405,6 +403,6 @@ if ($('#investment-exposure-policy-workspace')) {
     }
     $('#investment-exposure-policy-as-of').value = new Date().toISOString().slice(0, 10);
     $('#investment-exposure-policy-recorded-at').value = localDateTimeValue(new Date());
-    window.addEventListener('pfo:workspace-updated', render);
+    onWorkspaceUpdated([...Object.values(LEDGER_KEYS), CLASSIFICATION_KEY, POLICY_KEY, CORPORATE_ACTIONS_STORAGE_NAMESPACE], render);
     render();
 }

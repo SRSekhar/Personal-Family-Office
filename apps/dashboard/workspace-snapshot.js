@@ -77,3 +77,36 @@ export function announceWorkspaceUpdated(target, collections) {
         detail: scoped ? { collections: [...collections] } : undefined,
     }));
 }
+
+/**
+ * Register a targeted `pfo:workspace-updated` listener: `handler`
+ * runs only when the announced collections intersect
+ * `dependencies`, and always when the announcement is unscoped or
+ * malformed (fail-safe — a workspace switch or full restore is
+ * announced unscoped, so private figures never survive it).
+ * `dependencies` must name every storage key the render reads,
+ * including transitive reads (e.g. corporate actions behind
+ * `partitionedCorporateActions`); an omitted key would go stale
+ * on a scoped announcement.
+ */
+export function onWorkspaceUpdated(dependencies, handler, target = globalThis) {
+    target.addEventListener('pfo:workspace-updated', (event) => {
+        if (shouldRefreshForEvent(event, dependencies)) handler(event);
+    });
+}
+
+/**
+ * Parsed JSON for `key` from a storage-parameterised reader: the
+ * shared snapshot when `storage` is the browser localStorage
+ * (parsed once, deep-frozen — feed it to a validator, never
+ * mutate it), a plain parse for any other storage (unit tests,
+ * CLI), so injected-storage semantics are unchanged. Absent key
+ * returns `fallback`; corrupt JSON throws, as a direct parse did.
+ */
+export function readStoredJson(storage, key, fallback = null) {
+    if (storage && storage === globalThis.localStorage) {
+        return sharedWorkspaceSnapshot().read(key, fallback);
+    }
+    const raw = storage.getItem(key);
+    return raw === null ? fallback : JSON.parse(raw);
+}

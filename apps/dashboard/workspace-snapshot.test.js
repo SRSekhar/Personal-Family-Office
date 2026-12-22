@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
     announceWorkspaceUpdated,
     createWorkspaceSnapshot,
+    onWorkspaceUpdated,
+    readStoredJson,
     shouldRefreshForEvent,
 } from './workspace-snapshot.js';
 
@@ -63,5 +65,44 @@ describe('shared workspace snapshot (ruling 4A)', () => {
         expect(seen[0].type).toBe('pfo:workspace-updated');
         expect(seen[0].detail).toEqual({ collections: ['k1'] });
         expect(seen[1].detail).toBeNull();
+    });
+
+    it('onWorkspaceUpdated fires for dependents and unscoped events only', () => {
+        const listeners = [];
+        const target = { addEventListener: (type, fn) => listeners.push([type, fn]) };
+        let calls = 0;
+        onWorkspaceUpdated(['k1'], () => { calls += 1; }, target);
+        expect(listeners[0][0]).toBe('pfo:workspace-updated');
+        const fire = (detail) => listeners[0][1]({ detail });
+        fire({ collections: ['k1'] });
+        fire({ collections: ['other'] });
+        fire(undefined);
+        fire({ collections: 'malformed' });
+        fire({ collections: [] });
+        expect(calls).toBe(4);
+    });
+
+    it('readStoredJson parses injected storage and honours the fallback', () => {
+        const storage = fakeStorage({ a: '[1,2]', bad: '{no' });
+        expect(readStoredJson(storage, 'a', [])).toEqual([1, 2]);
+        expect(readStoredJson(storage, 'missing', [])).toEqual([]);
+        expect(readStoredJson(storage, 'missing')).toBeNull();
+        expect(() => readStoredJson(storage, 'bad', [])).toThrow();
+    });
+
+    it('readStoredJson reuses the shared snapshot for localStorage', () => {
+        const storage = fakeStorage({ a: '[{"id":1}]' });
+        const previous = globalThis.localStorage;
+        globalThis.localStorage = storage;
+        try {
+            const first = readStoredJson(storage, 'a', []);
+            expect(readStoredJson(storage, 'a', [])).toBe(first);
+            expect(Object.isFrozen(first)).toBe(true);
+            storage.setItem('a', '[{"id":2}]');
+            expect(readStoredJson(storage, 'a', [])).toEqual([{ id: 2 }]);
+        } finally {
+            if (previous === undefined) delete globalThis.localStorage;
+            else globalThis.localStorage = previous;
+        }
     });
 });

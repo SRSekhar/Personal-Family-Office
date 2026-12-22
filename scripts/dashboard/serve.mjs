@@ -8,7 +8,7 @@ import { readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL, URL } from 'node:url';
 import process from 'node:process';
-import { WORKSPACE_PAYLOAD_MAX_BYTES, WorkspaceConflictError, WorkspaceDatabase, WorkspaceValidationError, deriveFamilyWealthRecord, resolveDatabasePath, validateRestoreCandidate } from './workspace-database.mjs';
+import { WORKSPACE_PAYLOAD_MAX_BYTES, WorkspaceConflictError, WorkspaceDatabase, WorkspaceValidationError, deriveFamilyWealthRecord, resolveDatabasePath, validateRestoreCandidate, validatedRestorePayload } from './workspace-database.mjs';
 import {
     appendReconciliationHistoryEntry,
     commitPendingReviewItems,
@@ -30,6 +30,7 @@ import {
     applyCorrectionProposal,
     generateAmountDiscrepancyCorrectionProposal,
     generateCorrectionProposal,
+    recordAcknowledgedKeepLedgerReconciliation,
     getAccountLinks,
     getReconciliationState,
     importCorrectionProposalLog,
@@ -1304,15 +1305,24 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     sendJson(response, 415, { error: 'Content-Type must be application/json.' });
                     return;
                 }
+                // Hoisted so a failure after the pre-restore backup
+                // was written can name it in the error response: an
+                // unnamed orphan backup is not recoverable evidence.
+                let preRestoreBackup = null;
                 try {
                     const body = await readJsonRequest(request, WORKSPACE_BODY_LIMIT_BYTES);
+                    const validToken = (value) => value === null
+                        || (typeof value === 'string' && Number.isFinite(Date.parse(value)));
                     if (!body || typeof body !== 'object' || !Object.hasOwn(body, 'payload')
                         || !Object.hasOwn(body, 'expectedUpdatedAt')
-                        || !(body.expectedUpdatedAt === null || (typeof body.expectedUpdatedAt === 'string' && Number.isFinite(Date.parse(body.expectedUpdatedAt))))) {
+                        || !validToken(body.expectedUpdatedAt)
+                        || (Object.hasOwn(body, 'expectedFamilyWealthUpdatedAt') && !validToken(body.expectedFamilyWealthUpdatedAt))
+                        || (Object.hasOwn(body, 'expectedAccountLinksUpdatedAt') && !validToken(body.expectedAccountLinksUpdatedAt))) {
                         sendJson(response, 400, { error: 'Request must include a complete workspace backup payload and its last-read database timestamp (or null when no snapshot exists).' });
                         return;
                     }
-                    const candidate = validateRestoreCandidate(body.payload, database.getWorkspace()?.payload ?? null);
+                    const storedWorkspace = database.getWorkspace();
+                    const candidate = validateRestoreCandidate(body.payload, storedWorkspace?.payload ?? null);
                     if (!candidate.ok) {
                         sendJson(response, 400, { error: candidate.failures.join(' '), failures: candidate.failures });
                         return;
@@ -1320,41 +1330,84 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     // Derive and strict-validate the canonical family
                     // record before anything is written: a backup whose
                     // registry cannot become a valid server record is
-                    // refused whole, never partially restored.
+                    // refused whole, never partially restored. Derive
+                    // from the VALIDATED payload (the exact form the
+                    // snapshot will store), never the raw body: raw
+                    // collections can carry stripped fields or
+                    // untrimmed text, so the family record could
+                    // diverge from — or be refused beside — the
+                    // snapshot it is written with (wave B).
                     const { parseFamilyWealthRecord } = await import('../../packages/models/dist/index.js');
                     const existingFamily = database.getFamilyWealth();
+                    const existingLinks = database.getAccountLinks();
                     const familyRecord = parseFamilyWealthRecord(JSON.stringify(
-                        deriveFamilyWealthRecord(body.payload, existingFamily?.record ?? null)));
+                        deriveFamilyWealthRecord(
+                            validatedRestorePayload(body.payload, storedWorkspace?.payload ?? null),
+                            existingFamily?.record ?? null)));
                     // Concurrency first: a stale restore must create
                     // nothing — checking only inside restoreWorkspace
                     // meant every stale attempt still wrote a verified
                     // pre-restore backup file before the 409. The
-                    // transaction in restoreWorkspace re-checks, so a
-                    // write racing in after this point still fails
-                    // closed (with at most that one backup written).
+                    // transaction in restoreWorkspace re-checks every
+                    // token, so a write racing in after this point
+                    // (including a family/links save during the
+                    // pre-restore backup) still fails closed, with at
+                    // most that one verified backup written.
                     const currentWorkspace = database.getWorkspace();
                     if ((currentWorkspace?.updatedAt ?? null) !== body.expectedUpdatedAt) {
                         throw new WorkspaceConflictError('The SQLite workspace changed since this browser last read it. Review the latest snapshot before restoring over it.');
                     }
+                    const statusBefore = database.getStatus();
+                    if (Object.hasOwn(body, 'expectedFamilyWealthUpdatedAt')
+                        && statusBefore.familyWealthUpdatedAt !== body.expectedFamilyWealthUpdatedAt) {
+                        throw new WorkspaceConflictError('The family-wealth record changed since this browser last read it. Review the latest registry before restoring over it.');
+                    }
+                    if (Object.hasOwn(body, 'expectedAccountLinksUpdatedAt')
+                        && statusBefore.accountLinksUpdatedAt !== body.expectedAccountLinksUpdatedAt) {
+                        throw new WorkspaceConflictError('The account-links record changed since this browser last read it. Review the latest links before restoring over them.');
+                    }
+                    if ((existingFamily?.updatedAt ?? null) !== statusBefore.familyWealthUpdatedAt
+                        || (existingLinks?.updatedAt ?? null) !== statusBefore.accountLinksUpdatedAt) {
+                        throw new WorkspaceConflictError('The family-wealth or account-links record changed while the restore was being prepared. Nothing was restored; review the latest records and retry.');
+                    }
+                    // Pin both side-record tokens for the restore
+                    // transaction: the client's expected tokens when
+                    // supplied, otherwise the server tokens read
+                    // here, before the pre-restore backup — a
+                    // family/links save landing during that
+                    // asynchronous backup must refuse the restore,
+                    // not be silently overwritten by it (and
+                    // possibly absent from that backup).
+                    const expectedSideRecords = {
+                        familyWealthUpdatedAt: Object.hasOwn(body, 'expectedFamilyWealthUpdatedAt')
+                            ? body.expectedFamilyWealthUpdatedAt : statusBefore.familyWealthUpdatedAt,
+                        accountLinksUpdatedAt: Object.hasOwn(body, 'expectedAccountLinksUpdatedAt')
+                            ? body.expectedAccountLinksUpdatedAt : statusBefore.accountLinksUpdatedAt,
+                    };
                     // Preserve the current database as a verified online
                     // backup before replacing it; if that fails the
                     // restore is cancelled with nothing changed. Exempt
                     // from the backup-creation quota (see
                     // createBackupCreationQuota).
-                    let preRestoreBackup = null;
                     if (currentWorkspace) {
                         const backup = await database.createOnlineBackup();
                         preRestoreBackup = backup.filename;
                     }
-                    const restored = database.restoreWorkspace(body.payload, familyRecord, body.expectedUpdatedAt);
-                    audit.record(AUDIT_EVENTS.WORKSPACE_RESTORE, {
-                        schemaVersion: restored.schemaVersion,
-                        recordCount: restored.collectionCounts.records,
-                        accountLinkCount: restored.accountLinkCount,
-                        familyLiabilityCount: restored.familyLiabilityCount,
-                        updatedAt: restored.updatedAt,
-                        preRestoreBackup,
-                    }, requestId);
+                    const restored = database.restoreWorkspace(
+                        body.payload, familyRecord, body.expectedUpdatedAt, expectedSideRecords);
+                    // The restore has committed: an audit-sink failure
+                    // must never turn it into a 500 claiming the
+                    // previous snapshot was preserved (wave B).
+                    try {
+                        audit.record(AUDIT_EVENTS.WORKSPACE_RESTORE, {
+                            schemaVersion: restored.schemaVersion,
+                            recordCount: restored.collectionCounts.records,
+                            accountLinkCount: restored.accountLinkCount,
+                            familyLiabilityCount: restored.familyLiabilityCount,
+                            updatedAt: restored.updatedAt,
+                            preRestoreBackup,
+                        }, requestId);
+                    } catch { /* committed restore stands; audit loss is logged by the sink */ }
                     sendJson(response, 200, { ...restored, preRestoreBackup });
                 } catch (error) {
                     const status = error instanceof WorkspaceConflictError ? 409
@@ -1364,7 +1417,8 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     sendJson(response, status, {
                         error: status === 500
                             ? 'The workspace could not be restored. The previous database snapshot was preserved.'
-                            : error instanceof Error ? error.message : 'The restore request is invalid.'
+                            : error instanceof Error ? error.message : 'The restore request is invalid.',
+                        ...(preRestoreBackup ? { preRestoreBackup } : {}),
                     });
                 }
                 return;
@@ -1844,6 +1898,28 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                         sendJson(response, 200, saved);
                     } catch (error) {
                         ledgerError(error, 'The amount discrepancy correction proposal could not be saved to SQLite. The previous database snapshot was preserved.');
+                    }
+                    return;
+                }
+                const acknowledgedReconciliation = pathname.match(/^\/api\/v1\/ledger\/finding-evidence\/([^/]+)\/acknowledged-reconciliation$/);
+                if (request.method === 'POST' && acknowledgedReconciliation) {
+                    if (!hasJsonContentType(request)) {
+                        sendJson(response, 415, { error: 'Content-Type must be application/json.' });
+                        return;
+                    }
+                    try {
+                        const body = await readJsonRequest(request);
+                        if (!validExpectedUpdatedAt(body) || typeof body.acknowledgedBy !== 'string' || !body.attachment) {
+                            sendJson(response, 400, { error: 'Request must include who recorded the owner selection, the evidence attachment carrying the acknowledged record, and the last-read database timestamp (or null when no snapshot exists).' });
+                            return;
+                        }
+                        const { expectedUpdatedAt, ...acknowledgementBody } = body;
+                        const attachmentId = decodeURIComponent(acknowledgedReconciliation[1]);
+                        const saved = await recordAcknowledgedKeepLedgerReconciliation(database, attachmentId, acknowledgementBody, expectedUpdatedAt);
+                        audit.record(AUDIT_EVENTS.LEDGER_ACKNOWLEDGED_RECONCILIATION, { attachmentId, recordId: saved.acknowledgedReconciliation.recordId, created: saved.created, updatedAt: saved.updatedAt }, requestId);
+                        sendJson(response, 200, saved);
+                    } catch (error) {
+                        ledgerError(error, 'The acknowledged keep-ledger reconciliation could not be saved to SQLite. The previous database snapshot was preserved.');
                     }
                     return;
                 }

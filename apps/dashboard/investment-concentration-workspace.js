@@ -1,6 +1,6 @@
 import { analyzeInvestmentPortfolio } from './investment-portfolio.js';
 import { validateInstrumentClassifications } from './instrument-classification.js';
-import { dividendDoubleCountWarnings, partitionedCorporateActions, unappliedCorporateActionWarnings } from './investment-corporate-actions.js';
+import { dividendDoubleCountWarnings, partitionedCorporateActions, unappliedCorporateActionWarnings, CORPORATE_ACTIONS_STORAGE_NAMESPACE } from './investment-corporate-actions.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import {
     analyzeInvestmentConcentrationPositions,
@@ -8,6 +8,7 @@ import {
     selectInvestmentConcentrationPolicy,
     validateInvestmentConcentrationPolicies
 } from './investment-concentration.js';
+import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 const POLICY_KEY = 'pfo-os.' + 'investment-concentration-policies.v1';
 const LEDGER_KEYS = {
@@ -25,16 +26,14 @@ const percent = (value) => new Intl.NumberFormat('en-IN', { maximumFractionDigit
 function readLedger() {
     const collections = {};
     for (const [name, key] of Object.entries(LEDGER_KEYS)) {
-        const raw = localStorage.getItem(key);
-        const value = raw === null ? [] : JSON.parse(raw);
+        const value = sharedWorkspaceSnapshot().read(key, []);
         if (!Array.isArray(value)) throw new Error('Saved ' + name + ' data is not a collection.');
         collections[name] = value;
     }
     return validateInvestmentLedgerCollections(collections);
 }
 function readPolicies(ledger) {
-    const raw = localStorage.getItem(POLICY_KEY);
-    const values = raw === null ? [] : JSON.parse(raw);
+    const values = sharedWorkspaceSnapshot().read(POLICY_KEY, []);
     if (!Array.isArray(values)) throw new Error('Saved concentration policies are not a collection.');
     return validateInvestmentConcentrationPolicies(values, {
         accounts: ledger.investmentAccounts, instruments: ledger.investmentInstruments
@@ -166,9 +165,9 @@ function renderAnalysis(ledger, policies) {
             asOfDate, recordedAtCutoff,
             ...partitionedCorporateActions(asOfDate)
         });
-        const classificationRaw = localStorage.getItem('pfo-os.instrument-classifications.v1');
-        const classifications = classificationRaw === null ? [] : validateInstrumentClassifications(
-            JSON.parse(classificationRaw), { instruments: ledger.investmentInstruments });
+        const classifications = validateInstrumentClassifications(
+            sharedWorkspaceSnapshot().read('pfo-os.instrument-classifications.v1', []),
+            { instruments: ledger.investmentInstruments });
         const allocation = analyzeInvestmentConcentrationPositions({
             positions, instruments: ledger.investmentInstruments, accounts: ledger.investmentAccounts,
             policy, asOfDate, recordedAtCutoff, classifications
@@ -377,12 +376,14 @@ export function initializeInvestmentConcentrationWorkspace() {
             $('#investment-concentration-analyze-set').value = policy.policySetId;
             $('#investment-concentration-policy-set').dispatchEvent(new Event('change', { bubbles: true }));
             window.dispatchEvent(new Event('pfo:investment-concentration-updated'));
-            window.dispatchEvent(new Event('pfo:workspace-updated'));
+            announceWorkspaceUpdated(window, [POLICY_KEY]);
             message('Saved user-defined concentration policy version ' + policy.version + '.');
         } catch (error) { message(error instanceof Error ? error.message : 'Concentration policy could not be saved.', true); }
     });
-    window.addEventListener('pfo:workspace-updated', render);
-    window.addEventListener('pfo:workspace-updated', render);
+    onWorkspaceUpdated([
+        ...Object.values(LEDGER_KEYS), POLICY_KEY,
+        'pfo-os.instrument-classifications.v1', CORPORATE_ACTIONS_STORAGE_NAMESPACE,
+    ], render);
     window.addEventListener('pfo:investment-concentration-updated', render);
     window.addEventListener('storage', (event) => { if (event.key === POLICY_KEY) render(); });
     const now = new Date();

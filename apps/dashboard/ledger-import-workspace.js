@@ -42,6 +42,7 @@ import {
     ledgerImportStatusReportLines,
 } from './ledger-import.js';
 import { validateLedgerImportTemplates } from './ledger-import-templates.js';
+import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 const TEMPLATES_STORAGE_KEY = 'pfo-os.ledger-import-templates.v1';
 const LEDGER_MIRROR_KEYS = {
@@ -151,10 +152,9 @@ async function refreshMirrorsFromServer() {
 }
 
 function readTemplates() {
-    const raw = localStorage.getItem(TEMPLATES_STORAGE_KEY);
-    if (raw === null) return [];
-    return validateLedgerImportTemplates({ ledgerImportTemplates: JSON.parse(raw) })
-        .ledgerImportTemplates;
+    return validateLedgerImportTemplates({
+        ledgerImportTemplates: sharedWorkspaceSnapshot().read(TEMPLATES_STORAGE_KEY, []),
+    }).ledgerImportTemplates;
 }
 
 function fillTemplateSelect() {
@@ -426,8 +426,7 @@ function commitOptions() {
 async function assertMirrorSavedToServer() {
     const mirror = {};
     for (const [collection, key] of Object.entries(LEDGER_MIRROR_KEYS)) {
-        const raw = localStorage.getItem(key);
-        mirror[collection] = raw === null ? [] : JSON.parse(raw);
+        mirror[collection] = sharedWorkspaceSnapshot().read(key, []);
     }
     const response = await fetch('/api/v1/workspace', {
         headers: { Accept: 'application/json' },
@@ -585,7 +584,7 @@ function initialize() {
             await refreshMirrorsFromServer();
             await refresh();
             renderSessionDetail();
-            window.dispatchEvent(new Event('pfo:workspace-updated'));
+            announceWorkspaceUpdated(window, [LEDGER_TRANSACTIONS_STORAGE_KEY, LEDGER_IMPORT_OUTCOMES_STORAGE_KEY, LEDGER_IMPORT_SESSIONS_STORAGE_KEY]);
             setStatus(
                 `${action === 'commit' ? 'Commit' : 'Resume'} complete for "${saved.session.sourceName}": `
                 + `${saved.report.committedCount} committed, ${saved.report.alreadyCommittedCount} already committed, `
@@ -636,9 +635,10 @@ function initialize() {
             error instanceof Error ? error.message : 'Import sessions could not be refreshed.',
         ));
     });
-    window.addEventListener('pfo:workspace-updated', () => {
-        render();
-    });
+    onWorkspaceUpdated([
+        TEMPLATES_STORAGE_KEY, LEDGER_TRANSACTIONS_STORAGE_KEY,
+        LEDGER_IMPORT_OUTCOMES_STORAGE_KEY, LEDGER_IMPORT_SESSIONS_STORAGE_KEY,
+    ], render);
     render();
 }
 if (document.readyState === 'loading')

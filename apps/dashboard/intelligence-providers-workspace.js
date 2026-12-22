@@ -16,11 +16,12 @@ import {
     partitionStoredCorporateActionsForPortfolio,
     partitionedCorporateActions,
     readStoredCorporateActions,
+    CORPORATE_ACTIONS_STORAGE_NAMESPACE,
 } from './investment-corporate-actions.js';
 import { buildTaxLotReport } from './investment-tax-lots.js';
 import { analyzePortfolioRisk } from './portfolio-risk.js';
-import { readAiResearchRecords } from './ai-research-records.js';
-import { sharedWorkspaceSnapshot, shouldRefreshForEvent } from './workspace-snapshot.js';
+import { AI_RESEARCH_RECORDS_STORAGE_NAMESPACE, readAiResearchRecords } from './ai-research-records.js';
+import { onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 import {
     corporateActionsProvider,
     drillDownFilter,
@@ -230,9 +231,8 @@ async function generateMonthlyReport() {
         const fireProgress = monthlyFireProgress(latestFireRun);
         let householdCashFlow = null;
         try {
-            const raw = localStorage.getItem('pfo-os.cash-flow.v1');
             householdCashFlow = monthlyHouseholdCashFlow(
-                raw === null ? [] : JSON.parse(raw), period,
+                sharedWorkspaceSnapshot().read('pfo-os.cash-flow.v1', []), period,
             );
         } catch { householdCashFlow = null; }
         latestReport = reports.createMonthlyFamilyOfficeReport({
@@ -341,9 +341,10 @@ function handleDrillDown(event) {
 }
 
 function initialize() {
-    window.addEventListener('pfo:workspace-updated', (event) => {
-        if (shouldRefreshForEvent(event, [...Object.values(KEYS), 'pfo-os.instrument-classifications.v1'])) refreshLedgerProviders();
-    });
+    onWorkspaceUpdated([
+        ...Object.values(KEYS), 'pfo-os.instrument-classifications.v1',
+        CORPORATE_ACTIONS_STORAGE_NAMESPACE, AI_RESEARCH_RECORDS_STORAGE_NAMESPACE,
+    ], refreshLedgerProviders);
     window.addEventListener('pfo:fire-simulation-run', (event) => {
         latestFireRun = event.detail ?? null;
     });

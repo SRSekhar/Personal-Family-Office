@@ -234,6 +234,15 @@ export function screenInstruments(input: ScreenInstrumentsInput): ScreeningRepor
             if (benchmarkEligibility.eligibility !== 'licensed_for_analysis'
                 && benchmarkEligibility.eligibility !== 'licensed_for_backtesting') {
                 unavailableReason = `Benchmark dataset ${benchmarkId} is not eligible for analysis use (eligibility is '${benchmarkEligibility.eligibility}'): ${benchmarkEligibility.reason} No alpha is computed from it.`;
+            } else if (
+                benchmarkRecord.source?.permittedUses !== undefined &&
+                !benchmarkRecord.source.permittedUses.includes('analysis')
+            ) {
+                // Exact-grant intersection: the named state may imply
+                // analysis, but an explicit permitted-uses list that
+                // omits `analysis` (for example `['backtesting']`
+                // alone) never grants the analysis screening performs.
+                unavailableReason = `Benchmark dataset ${benchmarkId} recorded permitted uses do not include 'analysis' (eligibility is '${benchmarkEligibility.eligibility}'); an explicit grant for another use never implies analysis. No alpha is computed from it.`;
             }
             const benchmarkReport = validateHistoricalDataset(benchmarkDataset as BacktestDataset, {
                 asOf: checkedAt,
@@ -325,6 +334,34 @@ export function screenInstruments(input: ScreenInstrumentsInput): ScreeningRepor
                 datasetId,
                 reason: `Instrument ${instrumentId} (dataset ${datasetId}) failed the quality gate (${String(errors.length)} error(s)) and is excluded from the comparison; nothing was repaired or auto-corrected.`,
                 findings: gate.findings,
+            });
+            continue;
+        }
+        // Screening computes a descriptive return from each candidate:
+        // that is an analysis use. The quality gate proves run
+        // (backtesting) eligibility, but an explicit permitted-uses
+        // list that omits `analysis` (for example `['backtesting']`
+        // alone) never grants analysis, so such a candidate is
+        // excluded with the reason named rather than analysed.
+        if (
+            dataset.source.permittedUses !== undefined &&
+            !dataset.source.permittedUses.includes('analysis')
+        ) {
+            const message = `Dataset ${datasetId} recorded permitted uses do not include 'analysis'; screening is an analysis use and an explicit grant for another use never implies it.`;
+            excluded.push({
+                instrumentId,
+                datasetId,
+                reason: `Instrument ${instrumentId} (dataset ${datasetId}) is not eligible for analysis use and is excluded from the comparison: ${message}`,
+                findings: [
+                    ...gate.findings,
+                    {
+                        instrumentId,
+                        datasetId,
+                        check: 'dataset-validation',
+                        severity: 'error',
+                        message,
+                    },
+                ],
             });
             continue;
         }

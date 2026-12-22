@@ -11,6 +11,7 @@
  * optional schema-v16 backup collections: absent in older backups
  * (preserved on restore), strictly validated when present.
  */
+import { readStoredJson } from './workspace-snapshot.js';
 
 export const INSURANCE_POLICIES_STORAGE_NAMESPACE = 'pfo-os.insurance-policies.v1';
 export const ESTATE_NOMINATIONS_STORAGE_NAMESPACE = 'pfo-os.estate-nominations.v1';
@@ -193,11 +194,10 @@ export function validateFamilyObligations(value) {
 
 /** Read one register collection from storage; corrupt storage throws. */
 export function readRegisterCollection(storage, namespace, validate) {
-    const raw = storage.getItem(namespace);
-    if (raw === null) return undefined;
+    if (storage.getItem(namespace) === null) return undefined;
     let parsed;
     try {
-        parsed = JSON.parse(raw);
+        parsed = readStoredJson(storage, namespace);
     } catch {
         throw new Error(`Saved ${namespace} data could not be read; it was left untouched.`);
     }

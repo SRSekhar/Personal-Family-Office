@@ -1,6 +1,7 @@
-import { partitionedCorporateActions } from './investment-corporate-actions.js';
+import { partitionedCorporateActions, CORPORATE_ACTIONS_STORAGE_NAMESPACE } from './investment-corporate-actions.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { buildTaxLotReport, formatMinorUnits, sessionTaxRuleSet } from './investment-tax-lots.js';
+import { onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 /**
  * Mission 10 B: tax lots & capital gains workspace. Read-only
@@ -23,8 +24,7 @@ function privateWorkspace() {
 function readLedger() {
     const collections = {};
     for (const [name, key] of Object.entries(LEDGER_KEYS)) {
-        const raw = localStorage.getItem(key);
-        const value = raw === null ? [] : JSON.parse(raw);
+        const value = sharedWorkspaceSnapshot().read(key, []);
         if (!Array.isArray(value)) throw new Error('Saved ' + name + ' data is not a collection.');
         collections[name] = value;
     }
@@ -249,8 +249,8 @@ export function initializeTaxLotsWorkspace() {
     for (const selector of ['#tax-lots-as-of', '#tax-lots-equity-days', '#tax-lots-other-days']) {
         $(selector)?.addEventListener('change', render);
     }
-    window.addEventListener('pfo:workspace-updated', render);
-    window.addEventListener('pfo:workspace-updated', render);
+    onWorkspaceUpdated(
+        [...Object.values(LEDGER_KEYS), CORPORATE_ACTIONS_STORAGE_NAMESPACE], render);
     render();
 }
 

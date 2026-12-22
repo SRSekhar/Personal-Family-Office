@@ -943,9 +943,14 @@ describe('account linking workspace integrity', () => {
         // values mid-flow and cross-link a wrong pair. Each action must
         // render once, via the listener.
         const workspace = await readDashboardFile('account-linking-workspace.js');
-        expect(workspace).toContain("window.addEventListener('pfo:workspace-updated', () => {");
+        // Targeted listener (ruling 4A migration): link actions
+        // announce ACCOUNT_LINKS_STORAGE_KEY, which is a declared
+        // dependency, so the listener still renders exactly once;
+        // unscoped announcements (workspace switch) always render.
+        expect(workspace).toContain('onWorkspaceUpdated(');
+        expect(workspace).toContain('ACCOUNT_LINKS_STORAGE_KEY, ...Object.values(LEDGER_KEYS), REGISTRY_KEY], render)');
         expect(workspace).not.toMatch(
-            /dispatchEvent\(new Event\('pfo:workspace-updated'\)\);\s*\n\s*render\(\);/,
+            /(?:dispatchEvent\(new Event\('pfo:workspace-updated'\)|announceWorkspaceUpdated\(window,.*\));\s*\n\s*render\(\);/,
         );
     });
 
@@ -960,7 +965,7 @@ describe('account linking workspace integrity', () => {
         const offenders = [];
         for (const name of names) {
             const source = await readDashboardFile(name);
-            if (/dispatchEvent\(new Event\('pfo:workspace-updated'\)\);\s*\n\s*render\(\);/.test(source)) {
+            if (/(?:dispatchEvent\(new Event\('pfo:workspace-updated'\)|announceWorkspaceUpdated\(window,.*\));\s*\n\s*render\(\);/.test(source)) {
                 offenders.push(name);
             }
         }
@@ -1109,13 +1114,16 @@ describe('financial intelligence shell contract (Mission 10, J)', () => {
         // update listener at all, so both kept stale/private
         // figures after a workspace switch or ledger edit.
         const risk = await readDashboardFile('portfolio-risk-workspace.js');
-        expect(risk).toContain("window.addEventListener('pfo:workspace-updated', render)");
+        // onWorkspaceUpdated registers on window (globalThis) with
+        // declared dependencies; unscoped announcements refresh all.
+        expect(risk).toContain('onWorkspaceUpdated([...Object.values(KEYS)');
         expect(risk).not.toContain("document.addEventListener('pfo:workspace-updated'");
         const performance = await readDashboardFile('consolidated-performance.js');
         // Ruling 4A: targeted invalidation — refresh only when a
-        // ledger dependency changed; unknown scope refreshes all.
-        expect(performance).toContain("window.addEventListener('pfo:workspace-updated', (event) => {");
-        expect(performance).toContain('shouldRefreshForEvent(event,');
+        // ledger/corporate-action dependency changed; unknown
+        // scope refreshes all.
+        expect(performance).toContain('onWorkspaceUpdated([');
+        expect(performance).toContain('CORPORATE_ACTIONS_STORAGE_NAMESPACE');
     });
 
     it('loads consolidated performance dynamically so a missing runtime module cannot kill app.js', async () => {

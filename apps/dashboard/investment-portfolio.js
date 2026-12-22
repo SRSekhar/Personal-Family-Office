@@ -6,6 +6,7 @@ import {
     partitionStoredCorporateActionsForPortfolio,
     readStoredCorporateActions,
     unappliedCorporateActionWarnings,
+    CORPORATE_ACTIONS_STORAGE_NAMESPACE,
 } from './investment-corporate-actions.js';
 // Mission 9, sequence 6/7: the FIFO / corporate-action projection is
 // the canonical analytics engine, bundled by prepare-calculators.mjs.
@@ -19,6 +20,7 @@ import {
     InvestmentTransaction,
     Money,
 } from './models-runtime/index.js';
+import { onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 const EPSILON = 1e-10;
 const $ = (selector) => document.querySelector(selector);
@@ -223,12 +225,18 @@ export function analyzeInvestmentPortfolio({ accounts, instruments, transactions
     }).sort((a, b) => a.instrumentName.localeCompare(b.instrumentName) || a.accountName.localeCompare(b.accountName));
 }
 
+const LEDGER_KEYS = { investmentAccounts: 'pfo-os.investment-accounts.v1', investmentInstruments: 'pfo-os.investment-instruments.v1',
+    investmentTransactions: 'pfo-os.investment-transactions.v1', investmentValuations: 'pfo-os.investment-valuations.v1' };
+const CASH_KEYS = {
+    investmentCashAccounts: 'pfo-os.investment-cash-accounts.v1',
+    investmentCashMovements: 'pfo-os.investment-cash-movements.v1',
+    investmentCashTransfers: 'pfo-os.investment-cash-transfers.v1',
+    investmentCashStatements: 'pfo-os.investment-cash-statements.v1'
+};
 function readLedger() {
-    const keys = { investmentAccounts: 'pfo-os.investment-accounts.v1', investmentInstruments: 'pfo-os.investment-instruments.v1',
-        investmentTransactions: 'pfo-os.investment-transactions.v1', investmentValuations: 'pfo-os.investment-valuations.v1' };
     const input = {};
-    for (const [name, key] of Object.entries(keys)) {
-        const raw = localStorage.getItem(key), value = raw === null ? [] : JSON.parse(raw);
+    for (const [name, key] of Object.entries(LEDGER_KEYS)) {
+        const value = sharedWorkspaceSnapshot().read(key, []);
         if (!Array.isArray(value)) throw new Error('Saved ' + name + ' data is not an array.');
         input[name] = value;
     }
@@ -269,15 +277,9 @@ function renderPortfolio(performanceCalculator) {
         let performanceResults = [];
         let performanceError = null;
         try {
-            const cashKeys = {
-                investmentCashAccounts: 'pfo-os.investment-cash-accounts.v1',
-                investmentCashMovements: 'pfo-os.investment-cash-movements.v1',
-                investmentCashTransfers: 'pfo-os.investment-cash-transfers.v1',
-                investmentCashStatements: 'pfo-os.investment-cash-statements.v1'
-            };
             const cashCollections = {};
-            for (const [name, key] of Object.entries(cashKeys)) {
-                const raw = localStorage.getItem(key), value = raw === null ? [] : JSON.parse(raw);
+            for (const [name, key] of Object.entries(CASH_KEYS)) {
+                const value = sharedWorkspaceSnapshot().read(key, []);
                 if (!Array.isArray(value)) throw new Error('Saved ' + name + ' data is not a collection.');
                 cashCollections[name] = value;
             }
@@ -383,8 +385,10 @@ export function initializeInvestmentPortfolioView(performanceCalculator) {
         const filename = 'pfo-investment-portfolio-review-' + latestPortfolioReport.asOfAt.slice(0, 10) + '.csv';
         downloadPortfolioReport(report, 'text/csv;charset=utf-8', filename);
     });
-    window.addEventListener('pfo:workspace-updated', () => renderPortfolio(performanceCalculator));
-    window.addEventListener('pfo:workspace-updated', () => renderPortfolio(performanceCalculator));
+    onWorkspaceUpdated([
+        ...Object.values(LEDGER_KEYS), ...Object.values(CASH_KEYS),
+        CORPORATE_ACTIONS_STORAGE_NAMESPACE,
+    ], () => renderPortfolio(performanceCalculator));
     renderPortfolio(performanceCalculator);
 }
 

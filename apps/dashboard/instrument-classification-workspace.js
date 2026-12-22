@@ -9,6 +9,7 @@ import {
     resolveInstrumentClassification,
     validateInstrumentClassifications
 } from './instrument-classification.js';
+import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 /**
  * Instrument classification master editor (Mission 11, workstream R).
@@ -30,16 +31,14 @@ const $ = (selector) => document.querySelector(selector);
 function readLedger() {
     const collections = {};
     for (const [name, key] of Object.entries(LEDGER_KEYS)) {
-        const raw = localStorage.getItem(key);
-        const value = raw === null ? [] : JSON.parse(raw);
+        const value = sharedWorkspaceSnapshot().read(key, []);
         if (!Array.isArray(value)) throw new Error('Saved ' + name + ' data is not a collection.');
         collections[name] = value;
     }
     return validateInvestmentLedgerCollections(collections);
 }
 function readClassifications(ledger) {
-    const raw = localStorage.getItem(CLASSIFICATION_NAMESPACE);
-    const values = raw === null ? [] : JSON.parse(raw);
+    const values = sharedWorkspaceSnapshot().read(CLASSIFICATION_NAMESPACE, []);
     if (!Array.isArray(values)) throw new Error('Saved instrument classifications are not a collection.');
     return validateInstrumentClassifications(values, { instruments: ledger.investmentInstruments });
 }
@@ -168,7 +167,7 @@ function persist(records, ledger) {
     const validated = validateInstrumentClassifications([...existing, ...records],
         { instruments: ledger.investmentInstruments });
     localStorage.setItem(CLASSIFICATION_NAMESPACE, JSON.stringify(validated));
-    window.dispatchEvent(new Event('pfo:workspace-updated'));
+    announceWorkspaceUpdated(window, [CLASSIFICATION_NAMESPACE]);
 }
 
 function initialize() {
@@ -228,7 +227,7 @@ function initialize() {
             showMessage(error instanceof Error ? error.message : 'Bulk classification could not be recorded.', true);
         }
     });
-    window.addEventListener('pfo:workspace-updated', render);
+    onWorkspaceUpdated([...Object.values(LEDGER_KEYS), CLASSIFICATION_NAMESPACE], render);
     render();
 }
 

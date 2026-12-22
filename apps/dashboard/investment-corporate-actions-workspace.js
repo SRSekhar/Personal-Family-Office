@@ -50,6 +50,7 @@ import {
 } from './investment-corporate-actions.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { analyzeInvestmentPortfolio } from './investment-portfolio.js';
+import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 const STORAGE_KEY = 'pfo-os.investment-corporate-actions.v1';
 const LEDGER_KEYS = {
@@ -65,10 +66,8 @@ function privateWorkspace() {
 }
 
 function readStoredRecords() {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw === null) return [];
     return validateInvestmentCorporateActions({
-        investmentCorporateActions: JSON.parse(raw),
+        investmentCorporateActions: sharedWorkspaceSnapshot().read(STORAGE_KEY, []),
     }).investmentCorporateActions;
 }
 
@@ -100,8 +99,7 @@ function saveStoredRecords(records) {
 function readLedgerCollections() {
     const input = {};
     for (const [name, key] of Object.entries(LEDGER_KEYS)) {
-        const raw = localStorage.getItem(key);
-        input[name] = raw === null ? [] : JSON.parse(raw);
+        input[name] = sharedWorkspaceSnapshot().read(key, []);
     }
     return validateInvestmentLedgerCollections(input);
 }
@@ -233,7 +231,7 @@ function renderRecords(records) {
                     saveStoredRecords(
                         stored.map((entry) => (entry.id === record.id ? updated : entry)),
                     );
-                    window.dispatchEvent(new Event('pfo:workspace-updated'));
+                    announceWorkspaceUpdated(window, [STORAGE_KEY]);
                     $('#investment-corporate-actions-status').textContent =
                         `Evidence "${record.id}" is now ${updated.validationStatus}. No ledger record was changed.`;
                 } catch (error) {
@@ -687,7 +685,7 @@ function initialize() {
             const added = fresh.length;
             $('#investment-corporate-actions-json').value = '';
             $('#investment-corporate-actions-file').value = '';
-            window.dispatchEvent(new Event('pfo:workspace-updated'));
+            announceWorkspaceUpdated(window, [STORAGE_KEY]);
             $('#investment-corporate-actions-status').textContent =
                 added === 0
                     ? 'Every record in the pasted evidence is already stored; nothing new was recorded.'
@@ -771,7 +769,7 @@ function initialize() {
             // Saving validates the whole collection, so a duplicate id
             // or identical evidence is refused here instead of stored.
             saveStoredRecords([...stored, record]);
-            window.dispatchEvent(new Event('pfo:workspace-updated'));
+            announceWorkspaceUpdated(window, [STORAGE_KEY]);
             $('#investment-corporate-actions-status').textContent =
                 `Evidence "${record.id}" recorded for event "${record.eventId}" and awaiting review. No ledger record was changed.`;
         } catch (error) {
@@ -809,9 +807,7 @@ function initialize() {
             'application/json;charset=utf-8',
         );
     });
-    window.addEventListener('pfo:workspace-updated', () => {
-        render();
-    });
+    onWorkspaceUpdated([...Object.values(LEDGER_KEYS), STORAGE_KEY], render);
     render();
 }
 if (document.readyState === 'loading') {

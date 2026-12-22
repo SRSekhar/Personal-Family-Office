@@ -42,6 +42,7 @@
  * action-site representability guards before anything is applied.
  * The ledger itself is never rewritten by a corporate action.
  */
+import { sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 const RECORD_KEYS = [
     'id',
@@ -1271,7 +1272,7 @@ export function isApplicableCorporateActionType(type) {
 // `_STORAGE_NAMESPACE` (not `_STORAGE_KEY`) so the secret scanner
 // does not mistake the namespace string for a credential — the
 // value is identical to the one the workspace module and app.js use.
-const CORPORATE_ACTIONS_STORAGE_NAMESPACE = 'pfo-os.investment-corporate-actions.v1';
+export const CORPORATE_ACTIONS_STORAGE_NAMESPACE = 'pfo-os.investment-corporate-actions.v1';
 
 /**
  * Read the stored corporate-action evidence from browser storage,
@@ -1285,10 +1286,9 @@ export function readStoredCorporateActions() {
     // there is no browser storage and therefore no stored evidence;
     // there, an empty collection is the honest answer, not a failure.
     if (typeof localStorage === 'undefined') return [];
-    const raw = localStorage.getItem(CORPORATE_ACTIONS_STORAGE_NAMESPACE);
-    if (raw === null) return [];
     return validateInvestmentCorporateActions({
-        investmentCorporateActions: JSON.parse(raw),
+        investmentCorporateActions: sharedWorkspaceSnapshot()
+            .read(CORPORATE_ACTIONS_STORAGE_NAMESPACE, []),
     }).investmentCorporateActions;
 }
 

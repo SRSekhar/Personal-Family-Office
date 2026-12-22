@@ -38,6 +38,7 @@ import {
 } from './account-linking.js';
 import { familyRegistryCollectionsFromServerRecord } from './family-registry.js';
 import { formatInrPaise, formatPercent } from './ux-toolkit.js';
+import { sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 const LEDGER_KEYS = {
     investmentAccounts: 'pfo-os.investment-accounts.v1',
@@ -62,9 +63,7 @@ function privateWorkspace() {
 }
 
 function readJsonArray(key) {
-    const raw = localStorage.getItem(key);
-    if (raw === null) return [];
-    const parsed = JSON.parse(raw);
+    const parsed = sharedWorkspaceSnapshot().read(key, []);
     if (!Array.isArray(parsed)) throw new Error(`Saved ${key} data is not a collection.`);
     return parsed;
 }
@@ -97,11 +96,10 @@ function readClassifications() {
 // server falls back to the mirror. An unreadable or invalid link
 // collection is a friendly error, never a page error.
 async function readLinks() {
-    const raw = localStorage.getItem(ACCOUNT_LINKS_STORAGE_KEY);
     let mirrored = [];
-    if (raw !== null) {
+    if (localStorage.getItem(ACCOUNT_LINKS_STORAGE_KEY) !== null) {
         try {
-            mirrored = JSON.parse(raw);
+            mirrored = sharedWorkspaceSnapshot().read(ACCOUNT_LINKS_STORAGE_KEY, []);
         } catch (error) {
             throw new Error('Saved account links are not valid JSON. Fix them in Account linking or restore a backup.', { cause: error });
         }
@@ -148,8 +146,7 @@ async function readRegistry() {
             // its reason instead of being silently dropped.
             let mirror = null;
             try {
-                const mirrorRaw = localStorage.getItem(REGISTRY_KEY);
-                mirror = mirrorRaw === null ? null : JSON.parse(mirrorRaw);
+                mirror = sharedWorkspaceSnapshot().read(REGISTRY_KEY);
             } catch { mirror = null; }
             return {
                 source: 'server family record (the live UI-managed record)',
@@ -163,13 +160,12 @@ async function readRegistry() {
         if (error instanceof Error && /could not be read/.test(error.message)) throw error;
         // Unreachable server: fall through to the localStorage registry.
     }
-    const raw = localStorage.getItem(REGISTRY_KEY);
-    if (raw === null) {
+    if (localStorage.getItem(REGISTRY_KEY) === null) {
         throw new Error(
             'No family registry is available: the server has no family record and this workspace has no stored registry. Set up the family in Family setup first.',
         );
     }
-    const stored = JSON.parse(raw);
+    const stored = sharedWorkspaceSnapshot().read(REGISTRY_KEY);
     return {
         source: 'localStorage family registry (populated by backup restore; liabilities included)',
         registry: stored,

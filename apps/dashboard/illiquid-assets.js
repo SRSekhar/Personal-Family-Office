@@ -20,6 +20,7 @@
  */
 
 import { allocateByOwnershipShares } from './family-shared-ownership.js';
+import { readStoredJson } from './workspace-snapshot.js';
 
 export const ILLIQUID_ASSETS_STORAGE_NAMESPACE = 'pfo-os.illiquid-assets.v1';
 export const ILLIQUID_ASSET_KINDS = ['property', 'gold', 'vehicle', 'private-equity', 'other-illiquid'];
@@ -281,10 +282,15 @@ export function validateIlliquidAssetCollection(assets) {
 }
 
 export function readIlliquidAssets(storage) {
-    const raw = storage.getItem(ILLIQUID_ASSETS_STORAGE_NAMESPACE);
-    if (raw === null) return { ok: true, present: false, assets: [] };
+    if (storage.getItem(ILLIQUID_ASSETS_STORAGE_NAMESPACE) === null) {
+        return { ok: true, present: false, assets: [] };
+    }
     try {
-        return { ok: true, present: true, assets: validateIlliquidAssetCollection(JSON.parse(raw)) };
+        return {
+            ok: true, present: true,
+            assets: validateIlliquidAssetCollection(
+                readStoredJson(storage, ILLIQUID_ASSETS_STORAGE_NAMESPACE, [])),
+        };
     } catch {
         return { ok: false, present: true, assets: [] };
     }

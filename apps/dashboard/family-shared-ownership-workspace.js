@@ -17,15 +17,17 @@ import {
     serializeConsolidatedFamilyWealthRecords,
 } from './family-shared-ownership.js';
 import { formatInrPaise } from './ux-toolkit.js';
+import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 const FAMILY_REGISTRY_STORAGE_KEY = 'pfo-os.family-registry.v1';
 const $ = (selector) => document.querySelector(selector);
 
 function registry() {
     try {
-        const raw = localStorage.getItem(FAMILY_REGISTRY_STORAGE_KEY);
-        if (raw === null) return { familyMembers: [], familyManualHoldings: [], familyLiabilities: [] };
-        const parsed = JSON.parse(raw);
+        if (localStorage.getItem(FAMILY_REGISTRY_STORAGE_KEY) === null) {
+            return { familyMembers: [], familyManualHoldings: [], familyLiabilities: [] };
+        }
+        const parsed = sharedWorkspaceSnapshot().read(FAMILY_REGISTRY_STORAGE_KEY);
         return {
             familyMembers: Array.isArray(parsed.familyMembers) ? parsed.familyMembers : [],
             familyManualHoldings: Array.isArray(parsed.familyManualHoldings) ? parsed.familyManualHoldings : [],
@@ -88,7 +90,7 @@ function render() {
     const save = (next) => {
         localStorage.setItem(CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE,
             serializeConsolidatedFamilyWealthRecords(next));
-        window.dispatchEvent(new Event('pfo:workspace-updated'));
+        announceWorkspaceUpdated(window, [CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE]);
     };
     for (const asset of records.sharedAssets) {
         const shares = asset.shares.map((s) => `${memberName.get(s.memberId) ?? s.memberId} ${s.basisPoints / 100}%`).join(', ');
@@ -234,7 +236,7 @@ function onSubmit(event) {
         localStorage.setItem(CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE,
             serializeConsolidatedFamilyWealthRecords(next));
         event.target.reset();
-        window.dispatchEvent(new Event('pfo:workspace-updated'));
+        announceWorkspaceUpdated(window, [CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE]);
     } catch (error) {
         errorBox.textContent = error.message;
         errorBox.hidden = false;
@@ -243,6 +245,6 @@ function onSubmit(event) {
 
 if (typeof document !== 'undefined' && document.querySelector('#shared-ownership')) {
     document.querySelector('#shared-ownership-form')?.addEventListener('submit', onSubmit);
-    window.addEventListener('pfo:workspace-updated', render);
+    onWorkspaceUpdated([CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE, FAMILY_REGISTRY_STORAGE_KEY], render);
     render();
 }

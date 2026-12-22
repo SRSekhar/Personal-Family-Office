@@ -404,3 +404,51 @@ describe('benchmark eligibility gate (QA calc audit)', () => {
         expect(report.included[0]?.alphaVsBenchmark).toBeNull();
     });
 });
+
+describe('exact analysis grant (Wave B eligibility audit)', () => {
+    function withPermittedUses(dataset: BacktestDataset, permittedUses: ReadonlyArray<'display' | 'analysis' | 'backtesting'>): BacktestDataset {
+        const bare: Omit<BacktestDataset, 'contentDigest'> = {
+            ...dataset,
+            source: { ...dataset.source, permittedUses },
+        };
+        const { contentDigest: _ignored, ...rest } = bare as BacktestDataset;
+        return { ...rest, contentDigest: computeDatasetContentDigest(rest) };
+    }
+    it('makes alpha unavailable when the benchmark list omits analysis', () => {
+        const bench = withPermittedUses(
+            datasetFor('instrument-bench', 'Synthetic Benchmark', 'BENCH', [100, 100, 100, 110], 'dataset-bench'),
+            ['backtesting'],
+        );
+        const report = screenInstruments(screenInput({ benchmarkDataset: bench }));
+        expect(report.benchmark?.totalReturn).toBeNull();
+        // Stricter nested semantics (waveb2): ['backtesting'] alone
+        // establishes no nested grant, so permission is required.
+        expect(report.benchmark?.totalReturnUnavailableReason).toMatch(/permission_required/);
+        expect(report.included[0]?.alphaVsBenchmark).toBeNull();
+    });
+    it('excludes a candidate whose list omits analysis instead of analysing it', () => {
+        const candidate = withPermittedUses(
+            datasetFor('instrument-1', 'Synthetic Instrument One', 'SYN1', [100, 110, 90, 120], 'dataset-1'),
+            ['backtesting'],
+        );
+        const report = screenInstruments(screenInput({ datasets: [candidate] }));
+        expect(report.included).toEqual([]);
+        expect(report.excluded[0]?.reason).toMatch(/quality gate/);
+        expect(report.excluded[0]?.findings.some((f) => /permission_required/.test(f.message))).toBe(true);
+    });
+    it('still screens a candidate and benchmark whose lists name analysis', () => {
+        const candidate = withPermittedUses(
+            datasetFor('instrument-1', 'Synthetic Instrument One', 'SYN1', [100, 110, 90, 120], 'dataset-1'),
+            ['display', 'analysis', 'backtesting'],
+        );
+        const bench = withPermittedUses(
+            datasetFor('instrument-bench', 'Synthetic Benchmark', 'BENCH', [100, 100, 100, 110], 'dataset-bench'),
+            ['display', 'analysis'],
+        );
+        const report = screenInstruments(
+            screenInput({ datasets: [candidate], benchmarkDataset: bench }),
+        );
+        expect(report.included.map((item) => item.instrumentId)).toEqual(['instrument-1']);
+        expect(report.included[0]?.alphaVsBenchmark).toBeCloseTo(0.1, 12);
+    });
+});

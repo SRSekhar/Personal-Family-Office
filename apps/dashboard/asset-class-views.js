@@ -14,7 +14,7 @@
 
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { analyzeInvestmentPortfolio } from './investment-portfolio.js';
-import { partitionedCorporateActions } from './investment-corporate-actions.js';
+import { partitionedCorporateActions, CORPORATE_ACTIONS_STORAGE_NAMESPACE } from './investment-corporate-actions.js';
 import {
     ASSET_CLASSES,
     filterAndSortAssetClassRows,
@@ -23,6 +23,7 @@ import {
     summarizeAssetClassRows,
 } from './asset-class-views-data.js';
 import { escapeHtml, formatInr, formatInrPaise, paginate, renderPager, setViewState } from './ux-toolkit.js';
+import { onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 const $ = (selector) => document.querySelector(selector);
 
@@ -44,8 +45,7 @@ function rerenderClass(assetClass) {
 function readLedgerCollections() {
     const input = {};
     for (const [name, key] of Object.entries(INVESTMENT_STORAGE_KEYS)) {
-        const raw = localStorage.getItem(key);
-        const value = raw === null ? [] : JSON.parse(raw);
+        const value = sharedWorkspaceSnapshot().read(key, []);
         if (!Array.isArray(value)) throw new Error('Saved ' + name + ' data is not a collection.');
         input[name] = value;
     }
@@ -203,4 +203,11 @@ for (const assetClass of ASSET_CLASSES) {
     }
 }
 
+// Re-render on ledger/corporate-action/registry changes (and on
+// every unscoped workspace switch); previously this view loaded
+// once and went stale after ledger edits.
+onWorkspaceUpdated([
+    ...Object.values(INVESTMENT_STORAGE_KEYS),
+    CORPORATE_ACTIONS_STORAGE_NAMESPACE, 'pfo-os.family-registry.v1',
+], () => { void loadAll(); });
 loadAll();

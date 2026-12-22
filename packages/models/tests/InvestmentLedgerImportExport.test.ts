@@ -53,6 +53,21 @@ function dividend(id: string): InvestmentTransaction {
     });
 }
 
+function correction(id: string = 'tx-2-correction'): InvestmentTransaction {
+    return new InvestmentTransaction({
+        id: Identifier.create(id),
+        accountId: 'account-1',
+        instrumentId: 'instrument-1',
+        type: InvestmentTransactionType.Dividend,
+        cashAmount: new Money(-10, Currency.INR),
+        date: new Date('2026-02-01T00:00:00.000Z'),
+        recordedAt: new Date('2026-02-02T00:00:00.000Z'),
+        externalReference: 'correction:proposal-1',
+        provenance: { source: 'reconciliation-proposal', sourceId: 'proposal-1' },
+        correctionOfTransactionId: 'tx-2',
+    });
+}
+
 function ledgerWithTwo(): InvestmentLedger {
     return new InvestmentLedger([purchase('tx-1'), dividend('tx-2')]);
 }
@@ -114,19 +129,7 @@ describe('exportInvestmentLedgerToJson', () => {
     });
 
     it('round-trips an append-only amount correction linked to its basis (ruling 1C)', () => {
-        const correction = new InvestmentTransaction({
-            id: Identifier.create('tx-2-correction'),
-            accountId: 'account-1',
-            instrumentId: 'instrument-1',
-            type: InvestmentTransactionType.Dividend,
-            cashAmount: new Money(-10, Currency.INR),
-            date: new Date('2026-02-01T00:00:00.000Z'),
-            recordedAt: new Date('2026-02-02T00:00:00.000Z'),
-            externalReference: 'correction:proposal-1',
-            provenance: { source: 'reconciliation-proposal', sourceId: 'proposal-1' },
-            correctionOfTransactionId: 'tx-2',
-        });
-        const ledger = new InvestmentLedger([dividend('tx-2'), correction]);
+        const ledger = new InvestmentLedger([dividend('tx-2'), correction()]);
         const data = exportInvestmentLedgerToJson(ledger, { sourceName, exportedAt });
         expect(data.formatVersion).toBe(3);
         expect(data.transactions[1]).toMatchObject({
@@ -148,7 +151,7 @@ describe('exportInvestmentLedgerToJson', () => {
         expect(committed.ledger.transactions[1]?.correctionOfTransactionId).toBe('tx-2');
         // A correction without its basis, or without proposal
         // provenance, fails closed; ordinary opposite-sign events too.
-        expect(() => new InvestmentLedger([correction])).toThrow(/unknown basis/);
+        expect(() => new InvestmentLedger([correction()])).toThrow(/unknown basis/);
         expect(
             () =>
                 new InvestmentTransaction({
@@ -161,6 +164,122 @@ describe('exportInvestmentLedgerToJson', () => {
                     recordedAt: new Date('2026-02-02T00:00:00.000Z'),
                 }),
         ).toThrow(/must be positive/);
+    });
+});
+
+describe('correction order and batch resilience (strict commit)', () => {
+    it('commits a correction listed before its basis, preserving order, link and provenance', () => {
+        // A ledger may hold the correction before its basis; its export
+        // lists them in that order and must re-import identically.
+        const ledger = new InvestmentLedger([correction(), dividend('tx-2')]);
+        expect(
+            verifyInvestmentLedgerRoundTrip(ledger, {
+                sourceName,
+                exportedAt,
+                parsedAt,
+                importedAt,
+            }),
+        ).toMatchObject({ transactionCount: 2, jsonVerified: true, csvVerified: true });
+
+        const preview = previewInvestmentLedgerJsonImport(jsonText(ledger), {
+            sourceName,
+            parsedAt,
+        });
+        expect(preview.errorCount).toBe(0);
+        const committed = commitInvestmentLedgerImportPreview(InvestmentLedger.empty(), preview, {
+            sourceName,
+            importedAt,
+        });
+        expect(committed.rejected).toEqual([]);
+        expect(
+            committed.ledger.transactions.map((transaction) => transaction.id.toString()),
+        ).toEqual(['tx-2-correction', 'tx-2']);
+        expect(committed.ledger.transactions[0]?.correctionOfTransactionId).toBe('tx-2');
+        expect(committed.ledger.transactions[0]?.provenance).toEqual({
+            source: 'reconciliation-proposal',
+            sourceId: 'proposal-1',
+        });
+
+        const csvPreview = previewInvestmentLedgerCsvImport(
+            exportInvestmentLedgerToCsv(ledger, { sourceName, exportedAt }),
+            { sourceName, parsedAt },
+        );
+        const csvCommitted = commitInvestmentLedgerImportPreview(
+            InvestmentLedger.empty(),
+            csvPreview,
+            { sourceName, importedAt },
+        );
+        expect(csvCommitted.rejected).toEqual([]);
+        expect(
+            csvCommitted.ledger.transactions.map((transaction) => transaction.id.toString()),
+        ).toEqual(['tx-2-correction', 'tx-2']);
+    });
+
+    it('rejects only the correction whose basis is absent, then resumes it once the basis lands', () => {
+        const full = exportInvestmentLedgerToJson(
+            new InvestmentLedger([purchase('tx-1'), dividend('tx-2'), correction()]),
+            { sourceName, exportedAt },
+        );
+        const record = (id: string): (typeof full.transactions)[number] =>
+            full.transactions.find(
+                (transaction) => transaction.id === id,
+            ) as (typeof full.transactions)[number];
+        const withoutBasis = {
+            ...full,
+            transactionCount: 2,
+            transactions: [record('tx-2-correction'), record('tx-1')],
+        };
+        const preview = previewInvestmentLedgerJsonImport(JSON.stringify(withoutBasis), {
+            sourceName,
+            parsedAt,
+        });
+        expect(preview.errorCount).toBe(0);
+
+        // No batch-fatal throw: the good row commits, the orphan
+        // correction is a per-row rejection naming its submitted index.
+        const committed = commitInvestmentLedgerImportPreview(InvestmentLedger.empty(), preview, {
+            sourceName,
+            importedAt,
+        });
+        expect(committed.accepted.map((transaction) => transaction.id.toString())).toEqual([
+            'tx-1',
+        ]);
+        expect(committed.rejected).toHaveLength(1);
+        expect(committed.rejected[0]?.index).toBe(0);
+        expect(committed.rejected[0]?.classification).toBe('invalid-transaction');
+        expect(committed.rejected[0]?.transactionId).toBe('tx-2-correction');
+        expect(committed.rejected[0]?.reason).toMatch(/unknown basis transaction "tx-2"/);
+        expect(committed.ledger.has('tx-2-correction')).toBe(false);
+
+        // Resume: land the basis, then re-submit only the correction row.
+        const basisOnly = { ...full, transactionCount: 1, transactions: [record('tx-2')] };
+        const withBasis = commitInvestmentLedgerImportPreview(
+            committed.ledger,
+            previewInvestmentLedgerJsonImport(JSON.stringify(basisOnly), { sourceName, parsedAt }),
+            { sourceName, importedAt },
+        );
+        expect(withBasis.rejected).toEqual([]);
+        const correctionOnly = {
+            ...full,
+            transactionCount: 1,
+            transactions: [record('tx-2-correction')],
+        };
+        const resumed = commitInvestmentLedgerImportPreview(
+            withBasis.ledger,
+            previewInvestmentLedgerJsonImport(JSON.stringify(correctionOnly), {
+                sourceName,
+                parsedAt,
+            }),
+            { sourceName, importedAt },
+        );
+        expect(resumed.rejected).toEqual([]);
+        expect(resumed.accepted).toHaveLength(1);
+        expect(resumed.accepted[0]?.correctionOfTransactionId).toBe('tx-2');
+        expect(resumed.accepted[0]?.provenance).toEqual({
+            source: 'reconciliation-proposal',
+            sourceId: 'proposal-1',
+        });
+        expect(resumed.ledger.size).toBe(3);
     });
 });
 

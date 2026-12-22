@@ -93,3 +93,21 @@ describe('audit logging', () => {
         );
     });
 });
+
+describe('audit record never fails the audited operation', () => {
+    it('does not throw when the logger sink throws', () => {
+        const audit = createAuditLogger({
+            output: { info: () => { throw new Error('logger unavailable'); } },
+        });
+        // Callers record after commit (e.g. workspace restore): a
+        // throwing sink would report a committed restore as failed.
+        expect(() => audit.record(AUDIT_EVENTS.WORKSPACE_RESTORE, { recordCount: 1 }, 'req-9')).not.toThrow();
+    });
+
+    it('does not throw on unserializable detail', () => {
+        const audit = createAuditLogger({ output: { info: () => {} } });
+        const detail = {};
+        detail.self = detail;
+        expect(() => audit.record(AUDIT_EVENTS.WORKSPACE_RESTORE, detail, 'req-10')).not.toThrow();
+    });
+});

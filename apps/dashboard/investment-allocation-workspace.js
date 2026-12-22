@@ -1,11 +1,12 @@
 import { analyzeInvestmentAllocation, selectInvestmentAllocationPolicy, validateInvestmentAllocationPolicies } from './investment-allocation.js';
 import { analyzeInvestmentPortfolio } from './investment-portfolio.js';
-import { dividendDoubleCountWarnings, partitionedCorporateActions, unappliedCorporateActionWarnings } from './investment-corporate-actions.js';
+import { dividendDoubleCountWarnings, partitionedCorporateActions, unappliedCorporateActionWarnings, CORPORATE_ACTIONS_STORAGE_NAMESPACE } from './investment-corporate-actions.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import {
     INSTRUMENT_ASSET_CLASSES, INSTRUMENT_CAP_BANDS, INSTRUMENT_FUND_CATEGORIES, INSTRUMENT_GEOGRAPHIES,
     validateInstrumentClassifications
 } from './instrument-classification.js';
+import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 const CLASSIFICATION_KEY = 'pfo-os.instrument-classifications.v1';
 const GROUPING_LABELS = { instrumentType: 'Instrument type', instrument: 'Instrument', assetClass: 'Asset class',
@@ -13,8 +14,7 @@ const GROUPING_LABELS = { instrumentType: 'Instrument type', instrument: 'Instru
 const GROUPING_VALUES = { assetClass: INSTRUMENT_ASSET_CLASSES, capBand: INSTRUMENT_CAP_BANDS,
     fundCategory: INSTRUMENT_FUND_CATEGORIES, geography: INSTRUMENT_GEOGRAPHIES };
 function readClassifications(ledger) {
-    const raw = localStorage.getItem(CLASSIFICATION_KEY);
-    const values = raw === null ? [] : JSON.parse(raw);
+    const values = sharedWorkspaceSnapshot().read(CLASSIFICATION_KEY, []);
     if (!Array.isArray(values)) throw new Error('Saved instrument classifications are not a collection.');
     return validateInstrumentClassifications(values, { instruments: ledger.investmentInstruments });
 }
@@ -36,16 +36,14 @@ const percent = (value) => new Intl.NumberFormat('en-IN', { maximumFractionDigit
 function readLedger() {
     const collections = {};
     for (const [name, key] of Object.entries(LEDGER_KEYS)) {
-        const raw = localStorage.getItem(key);
-        const value = raw === null ? [] : JSON.parse(raw);
+        const value = sharedWorkspaceSnapshot().read(key, []);
         if (!Array.isArray(value)) throw new Error('Saved ' + name + ' data is not a collection.');
         collections[name] = value;
     }
     return validateInvestmentLedgerCollections(collections);
 }
 function readPolicies(ledger) {
-    const raw = localStorage.getItem(POLICY_KEY);
-    const values = raw === null ? [] : JSON.parse(raw);
+    const values = sharedWorkspaceSnapshot().read(POLICY_KEY, []);
     if (!Array.isArray(values)) throw new Error('Saved allocation policies are not a collection.');
     return validateInvestmentAllocationPolicies(values, {
         accounts: ledger.investmentAccounts, instruments: ledger.investmentInstruments
@@ -415,12 +413,14 @@ export function initializeInvestmentAllocationWorkspace() {
             $('#investment-allocation-analyze-set').value = policy.policySetId;
             $('#investment-allocation-policy-set').dispatchEvent(new Event('change', { bubbles: true }));
             window.dispatchEvent(new Event('pfo:investment-allocation-updated'));
-            window.dispatchEvent(new Event('pfo:workspace-updated'));
+            announceWorkspaceUpdated(window, [POLICY_KEY]);
             message('Saved policy version ' + policy.version + '. Prior versions were preserved.');
         } catch (error) { message(error instanceof Error ? error.message : 'Allocation policy could not be saved.', true); }
     });
-    window.addEventListener('pfo:workspace-updated', render);
-    window.addEventListener('pfo:workspace-updated', render);
+    onWorkspaceUpdated([
+        ...Object.values(LEDGER_KEYS), CLASSIFICATION_KEY, POLICY_KEY,
+        CORPORATE_ACTIONS_STORAGE_NAMESPACE,
+    ], render);
     window.addEventListener('storage', (event) => { if (event.key === POLICY_KEY) render(); });
     const now = new Date();
     const today = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');
