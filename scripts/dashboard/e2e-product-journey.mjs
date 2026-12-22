@@ -920,7 +920,6 @@ try {
     // navigation (no reload): the intelligence workspace holds the
     // built snapshot in module state from the snapshot-built event.
     await page.goto(baseUrl + '#monthly-report', { waitUntil: 'load' });
-    process.stdout.write('::notice title=monthly-status::' + JSON.stringify(await page.locator('#monthly-report-status').innerText().catch(() => 'missing')) + ' url=' + page.url() + '\n');
     await page.waitForFunction(() => globalThis.document.querySelector('#monthly-report-status')
         ?.textContent.includes('Snapshot ready'));
     await page.locator('#monthly-report-period').fill('2026-10');
@@ -1839,7 +1838,6 @@ try {
 
     process.stdout.write('PASS: product journey — navigation, family setup, ledger seeding, asset entry, import, template → pending → approve → commit, portfolio, snapshot, account connections, reconcile → history, corporate actions, FIRE planner/compare/simulator (blank assumptions, explicit fills, reload), monthly report, Lab/monitoring content, 320px wrapping, reports, backup/restore, login/logout.\n');
 } catch (error) {
-    process.stdout.write('::error title=journey-diagnostic::' + String(error?.stack ?? error).replace(/%/g,'%25').replace(/\r/g,'%0D').replace(/\n/g,'%0A').slice(0,3000) + '\n');
     process.stderr.write('FAIL: product journey — ' + (error instanceof Error ? error.stack : String(error)) + '\n');
     // Capture browser-side failure evidence into the temporary directory
     // (uploaded by CI as product-journey-evidence): a screenshot, the

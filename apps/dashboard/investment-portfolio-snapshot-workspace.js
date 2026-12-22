@@ -351,7 +351,11 @@ async function buildSnapshot() {
     if (asOfDate === '') {
         throw new Error('Enter the snapshot as-of date.');
     }
-    const asOf = new Date(asOfDate + 'T23:59:59.999Z');
+    // The as-of date is a household (Asia/Kolkata) calendar date, so
+    // end-of-day is 18:29:59.999Z. Using 23:59:59.999Z would roll a
+    // month-end snapshot into the next IST month and mislabel the
+    // monthly report period.
+    const asOf = new Date(asOfDate + 'T18:29:59.999Z');
     $('#investment-portfolio-snapshot-status').textContent = 'Building the snapshot…';
     $('#investment-portfolio-snapshot-error').hidden = true;
     const [analytics, models] = await Promise.all([
