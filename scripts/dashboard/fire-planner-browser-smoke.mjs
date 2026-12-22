@@ -3620,6 +3620,7 @@ try {
     delete legacyV6Backup.accountSyncHistory;
     delete legacyV6Backup.dashboardImportHistory;
     delete legacyV6Backup.consolidatedFamilyWealthRecords;
+    delete legacyV6Backup.fireSimulationRecords;
     const legacyV6BackupPath = join(temporaryDirectory, 'pfo-os-legacy-v6-backup.json');
     await writeFile(legacyV6BackupPath, JSON.stringify(legacyV6Backup));
 
@@ -3652,6 +3653,7 @@ try {
     delete invalidLegacyPolicyBackup.accountSyncHistory;
     delete invalidLegacyPolicyBackup.dashboardImportHistory;
     delete invalidLegacyPolicyBackup.consolidatedFamilyWealthRecords;
+    delete invalidLegacyPolicyBackup.fireSimulationRecords;
     invalidLegacyPolicyBackup.investmentExposureClassifications[0].allocations[0].groupId = 'different-group';
     const invalidLegacyPolicyBackupPath = join(temporaryDirectory, 'pfo-os-invalid-legacy-policy-backup.json');
     await writeFile(invalidLegacyPolicyBackupPath, JSON.stringify(invalidLegacyPolicyBackup));
@@ -4022,7 +4024,6 @@ try {
     process.stdout.write('PASS: no uncaught browser JavaScript errors.\n');
     await context.close();
 } catch (error) {
-    process.stdout.write('::error title=smoke-diagnostic::' + String(error?.stack ?? error).replace(/%/g,'%25').replace(/\r/g,'%0D').replace(/\n/g,'%0A').slice(0,3000) + '\n');
     process.stderr.write('FIRE planner browser smoke test failed.\n');
     throw error;
 } finally {
