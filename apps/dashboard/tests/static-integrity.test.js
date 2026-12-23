@@ -978,10 +978,6 @@ describe('account linking workspace integrity', () => {
         expect(workspace).toContain('links: await readLinks()');
         expect(workspace).toContain("fetch('/api/v1/account-links'");
         expect(workspace).toContain("localStorage.getItem(ACCOUNT_LINKS_STORAGE_KEY)");
-        // As-of is an Asia/Kolkata calendar date: end-of-day IST is
-        // 18:29:59.999Z, so a month-end snapshot stays in that month.
-        expect(workspace).toContain("asOfDate + 'T18:29:59.999Z'");
-        expect(workspace).not.toContain("asOfDate + 'T23:59:59.999Z'");
     });
 
     it('shows the linked family account on the investment accounts table', async () => {

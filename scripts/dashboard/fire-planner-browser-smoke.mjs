@@ -3755,7 +3755,7 @@ try {
     assert.match(onlineBackupStatus, new RegExp(`${expectedBackupRecordCount} records across ${expectedBackupCollectionCount} collections`, 'i'),
         'the online backup UI should report the record and collection totals from the verified backup response');
     assert.equal(expectedBackupCollectionCount, 38,
-        'the verified online backup must cover 38 schema-v16 workspace collections in this smoke (33 required plus optional investmentLedgerImportSessions, ledgerReconciliationRuns and dashboardImportHistory, which the imports above populate, plus consolidatedFamilyWealthRecords, which current payload assembly always carries, plus fireSimulationRecords, which the simulator run above saves — empty when no shared-ownership records exist; accountConnections and accountSyncHistory are absent because this smoke never records a connection — see collectionCounts in scripts/dashboard/workspace-database.mjs and the required list in validateWorkspacePayload)');
+        'the verified online backup must cover 38 schema-v16 workspace collections in this smoke (33 required plus optional investmentLedgerImportSessions, ledgerReconciliationRuns and dashboardImportHistory, which the imports above populate, plus fireSimulationRecords, which the saved FIRE run above populates, plus consolidatedFamilyWealthRecords, which current payload assembly always carries — empty when no shared-ownership records exist; accountConnections and accountSyncHistory are absent because this smoke never records a connection — see collectionCounts in scripts/dashboard/workspace-database.mjs and the required list in validateWorkspacePayload)');
     assert.match(onlineBackupStatus, /\.backups/i,
         'the online backup UI should report the private backup directory');
     process.stdout.write('PASS: dashboard creates and verifies a native online SQLite backup file.\\n');
@@ -4025,6 +4025,12 @@ try {
     await context.close();
 } catch (error) {
     process.stderr.write('FIRE planner browser smoke test failed.\n');
+    // DIAGNOSTIC (temporary, PR #599): surface the failure as a CI
+    // annotation so the exact assertion is readable without log access.
+    const diag = String(error?.stack ?? error).split('\n').slice(0, 6).join(' | ')
+        + ' actual=' + JSON.stringify(error?.actual)?.slice(0, 300)
+        + ' expected=' + JSON.stringify(error?.expected)?.slice(0, 300);
+    process.stdout.write('::error::DIAG-STEP24 ' + diag.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A') + '\n');
     throw error;
 } finally {
     if (browser) await browser.close();

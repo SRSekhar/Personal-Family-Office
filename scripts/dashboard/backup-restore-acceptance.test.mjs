@@ -489,9 +489,6 @@ describe('restore atomicity: family/links concurrency (wave B2)', () => {
         expect(database.getFamilyWealth().updatedAt).toBe(restored.updatedAt);
         expect(database.getAccountLinks().updatedAt).toBe(restored.updatedAt);
         expect(database.getWorkspace().updatedAt).toBe(restored.updatedAt);
-    });
-});
-
 describe('fireSimulationRecords threading (Wave C slice 2)', () => {
     const fireRecords = () => {
         const input = {

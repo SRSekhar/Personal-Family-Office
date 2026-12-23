@@ -1838,8 +1838,21 @@ try {
 
     process.stdout.write('PASS: product journey — navigation, family setup, ledger seeding, asset entry, import, template → pending → approve → commit, portfolio, snapshot, account connections, reconcile → history, corporate actions, FIRE planner/compare/simulator (blank assumptions, explicit fills, reload), monthly report, Lab/monitoring content, 320px wrapping, reports, backup/restore, login/logout.\n');
 } catch (error) {
-    process.stdout.write('::error title=journey-diagnostic::' + String(error?.stack ?? error).replace(/%/g,'%25').replace(/\r/g,'%0D').replace(/\n/g,'%0A').slice(0,3000) + '\n');
     process.stderr.write('FAIL: product journey — ' + (error instanceof Error ? error.stack : String(error)) + '\n');
+    // DIAGNOSTIC (temporary, PR #599): surface failure + page state as
+    // a CI annotation readable without log access.
+    try {
+        const state = page ? await page.evaluate(() => ({
+            hash: globalThis.location.hash,
+            toast: globalThis.document.querySelector('#toast')?.textContent?.slice(0, 200),
+            statuses: [...globalThis.document.querySelectorAll('[id$="-status"]')]
+                .map((el) => el.id + '=' + el.textContent.slice(0, 120)).slice(0, 12),
+        })) : null;
+        const diag = String(error?.stack ?? error).split('\n').slice(0, 6).join(' | ')
+            + ' state=' + JSON.stringify(state)?.slice(0, 900)
+            + ' pageErrors=' + JSON.stringify(pageErrors)?.slice(0, 300);
+        process.stdout.write('::error::DIAG-STEP28 ' + diag.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A') + '\n');
+    } catch { /* diagnostic must not mask failure */ }
     // Capture browser-side failure evidence into the temporary directory
     // (uploaded by CI as product-journey-evidence): a screenshot, the
     // DOM, and the collected page/console/request diagnostics. Each
