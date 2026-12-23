@@ -1850,6 +1850,15 @@ try {
             toast: globalThis.document.querySelector('#toast')?.textContent?.slice(0, 200),
             statuses: [...globalThis.document.querySelectorAll('[id$="-status"]')]
                 .map((el) => el.id + '=' + el.textContent.slice(0, 120)).slice(0, 12),
+            docW: globalThis.document.documentElement.scrollWidth
+                + '/' + globalThis.document.documentElement.clientWidth,
+            wide: [...globalThis.document.querySelectorAll('body *')]
+                .map((el) => ({ el, r: el.getBoundingClientRect() }))
+                .filter(({ r }) => r.right > globalThis.document.documentElement.clientWidth + 1 && r.width > 0)
+                .sort((a, b) => b.r.right - a.r.right).slice(0, 8)
+                .map(({ el, r }) => el.tagName + '#' + el.id + '.' + String(el.className).slice(0, 40)
+                    + ' right=' + Math.round(r.right) + ' w=' + Math.round(r.width)
+                    + ' text=' + el.textContent.trim().slice(0, 80)),
         })) : null;
         const diag = String(error?.stack ?? error).split('\n').slice(0, 6).join(' | ')
             + ' state=' + JSON.stringify(state)?.slice(0, 900)
