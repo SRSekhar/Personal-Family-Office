@@ -4025,12 +4025,6 @@ try {
     await context.close();
 } catch (error) {
     process.stderr.write('FIRE planner browser smoke test failed.\n');
-    // DIAGNOSTIC (temporary, PR #599): surface the failure as a CI
-    // annotation so the exact assertion is readable without log access.
-    const diag = String(error?.stack ?? error).split('\n').slice(0, 6).join(' | ')
-        + ' actual=' + JSON.stringify(error?.actual)?.slice(0, 300)
-        + ' expected=' + JSON.stringify(error?.expected)?.slice(0, 300);
-    process.stdout.write('::error::DIAG-STEP24 ' + diag.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A') + '\n');
     throw error;
 } finally {
     if (browser) await browser.close();
