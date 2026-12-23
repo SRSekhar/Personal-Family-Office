@@ -405,3 +405,8 @@ preview is taller than the period-comparison preview. */
 @media(max-width:680px){#planning,#obligations-register,#monthly-report,#research{padding:16px}}
 .table-scroll{width:100%;max-width:100%;min-width:0;overflow-x:auto}
 .form-note,.financial-health-note{overflow-wrap:anywhere}
+#research input,#research select,#research textarea,#research button{max-width:100%;min-width:0}
+#market-intelligence-lab{min-width:0;overflow-wrap:anywhere}
+.intelligence-card .metric-heading{flex-wrap:wrap;gap:6px}
+.intelligence-state{white-space:normal;overflow-wrap:anywhere}
+@media(max-width:680px){.intelligence-grid{grid-template-columns:minmax(0,1fr)}}

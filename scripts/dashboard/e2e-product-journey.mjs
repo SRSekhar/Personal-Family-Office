@@ -1850,6 +1850,7 @@ try {
             toast: globalThis.document.querySelector('#toast')?.textContent?.slice(0, 200),
             statuses: [...globalThis.document.querySelectorAll('[id$="-status"]')]
                 .map((el) => el.id + '=' + el.textContent.slice(0, 120)).slice(0, 12),
+            panelWide: (() => { const panel = globalThis.document.querySelector('#market-intelligence-lab'); if (!panel) return null; const pr = panel.getBoundingClientRect(); return [...panel.querySelectorAll('*')].map((el) => ({ el, r: el.getBoundingClientRect() })).filter(({ r }) => r.right > pr.right + 1 && r.width > 0).sort((a, b) => b.r.right - a.r.right).slice(0, 6).map(({ el, r }) => el.tagName + '#' + el.id + '.' + String(el.className).slice(0, 40) + ' right=' + Math.round(r.right) + ' panelRight=' + Math.round(pr.right) + ' w=' + Math.round(r.width) + ' text=' + el.textContent.trim().slice(0, 60)); })(),
             docW: globalThis.document.documentElement.scrollWidth
                 + '/' + globalThis.document.documentElement.clientWidth,
             wide: [...globalThis.document.querySelectorAll('body *')]
