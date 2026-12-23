@@ -410,3 +410,4 @@ preview is taller than the period-comparison preview. */
 .intelligence-card .metric-heading{flex-wrap:wrap;gap:6px}
 .intelligence-state{white-space:normal;overflow-wrap:anywhere}
 @media(max-width:680px){.intelligence-grid{grid-template-columns:minmax(0,1fr)}}
+.field-label input[type="checkbox"]{width:auto;height:auto;margin:0;justify-self:start}
