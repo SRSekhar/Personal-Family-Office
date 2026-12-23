@@ -126,6 +126,27 @@ export interface FamilyWealthLiabilityInput {
     readonly description: string;
     readonly amountMinorUnits: number;
     readonly basis: ValuationBasis;
+    /** Account the loan is recorded against, when known. Must reference a supplied account. */
+    readonly accountId?: string;
+    /** Institution the loan is with, when known (carried as recorded; no registry to check here). */
+    readonly institutionId?: string;
+}
+
+/**
+ * One recorded liability (loan) in the analysis drill-down. Rows
+ * are carried unchanged from the liability inputs — identical rows
+ * are two loans, never merged — and verified rows sum to
+ * `family.liabilitiesVerifiedMinorUnits`, manual-estimate rows to
+ * `family.liabilitiesEstimatedMinorUnits`, per member and family.
+ */
+export interface FamilyWealthLiabilityRow {
+    readonly memberId: string;
+    readonly memberName: string;
+    readonly description: string;
+    readonly amountMinorUnits: number;
+    readonly basis: ValuationBasis;
+    readonly accountId: string | null;
+    readonly institutionId: string | null;
 }
 
 export interface FamilyWealthPriorSnapshot {
@@ -364,6 +385,14 @@ export interface FamilyWealthAnalysis {
     readonly asOf: string;
     readonly members: readonly FamilyWealthMemberResult[];
     readonly accounts: readonly FamilyWealthAccountResult[];
+    /**
+     * Per-loan liability drill-down reconciling to the member and
+     * family liability totals. Optional only so analyses serialized
+     * before the drill-down existed stay readable; analyses built
+     * by `analyzeFamilyWealth` always carry it (empty when no
+     * liabilities are recorded).
+     */
+    readonly liabilities?: readonly FamilyWealthLiabilityRow[];
     readonly family: FamilyWealthFamilyResult;
     readonly allocationVerified: FamilyWealthAllocation | null;
     readonly allocationVerifiedUnavailableReason: string | null;
@@ -903,11 +932,23 @@ export function analyzeFamilyWealth(input: FamilyWealthAnalysisInput): FamilyWea
         if (!isRecord(raw)) {
             throw new RangeError(`${label} must be an object.`);
         }
-        rejectUnknownKeys(raw, ['memberId', 'description', 'amountMinorUnits', 'basis'], label);
+        rejectUnknownKeys(
+            raw,
+            ['memberId', 'description', 'amountMinorUnits', 'basis', 'accountId', 'institutionId'],
+            label,
+        );
         const memberId = requireNonEmptyString(raw['memberId'], `${label} memberId`);
         if (!memberById.has(memberId)) {
             throw new RangeError(`${label} references unknown member '${memberId}'.`);
         }
+        const accountId = requireOptionalNonEmptyString(raw['accountId'], `${label} accountId`);
+        if (accountId !== undefined && !accountById.has(accountId)) {
+            throw new RangeError(`${label} references unknown account '${accountId}'.`);
+        }
+        const institutionId = requireOptionalNonEmptyString(
+            raw['institutionId'],
+            `${label} institutionId`,
+        );
         return {
             memberId,
             description: requireNonEmptyString(raw['description'], `${label} description`),
@@ -916,6 +957,8 @@ export function analyzeFamilyWealth(input: FamilyWealthAnalysisInput): FamilyWea
                 `${label} amountMinorUnits`,
             ),
             basis: requireValuation(raw['basis'], `${label} basis`),
+            ...(accountId === undefined ? {} : { accountId }),
+            ...(institutionId === undefined ? {} : { institutionId }),
         };
     });
 
@@ -1967,6 +2010,15 @@ export function analyzeFamilyWealth(input: FamilyWealthAnalysisInput): FamilyWea
         asOf: asOf.toISOString(),
         members: memberResults,
         accounts: accountResults,
+        liabilities: liabilities.map((liability) => ({
+            memberId: liability.memberId,
+            memberName: memberById.get(liability.memberId)?.name ?? liability.memberId,
+            description: liability.description,
+            amountMinorUnits: liability.amountMinorUnits,
+            basis: liability.basis,
+            accountId: liability.accountId ?? null,
+            institutionId: liability.institutionId ?? null,
+        })),
         family,
         allocationVerified,
         allocationVerifiedUnavailableReason,

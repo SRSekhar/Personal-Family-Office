@@ -44,3 +44,42 @@ Owner ruling 4A: shared snapshots and targeted invalidation without stale dashbo
   server), and `app.js` itself. Asset-class views previously loaded
   once and went stale after ledger edits; it now has a targeted
   listener (ledger + corporate actions + family registry).
+
+## Remaining readers: finding evidence + app.js payload (2026-12-22, Wave C)
+
+- `ledger-finding-evidence-workspace.js` was the last workspace
+  render path parsing `localStorage` per render, and its `readJson`
+  swallowed corrupt JSON into the fallback (an empty collection /
+  empty audit trail). It now reads the evidence collection,
+  duplicate-scan transactions and every audit-trail source through
+  `sharedWorkspaceSnapshot()` — corrupt JSON throws and surfaces in
+  the workspace error / duplicate-scan panel — announces
+  `detail.collections` on persist, and registers a targeted listener
+  naming all six keys it reads.
+- `app.js` payload readers (the `read*Collections` /
+  `read*Policies` / family-registry / account-links /
+  corporate-actions readers, historical snapshots, cash-flow and
+  budgets in export, monthly/annual/planning reports and financial
+  health, the optional backup collections, the
+  preserved-collection validation reads on backup import, and the
+  browser-data presence check) now read through the shared
+  snapshot, so payload assembly shares the one parse each workspace
+  render already made and can never carry stale figures after an
+  external write. `ledger-workspace-collections.js` (the six v16
+  ledger collections in every payload) reads through
+  `readStoredJson(storage, …)`, keeping injected-storage semantics
+  and its labelled corrupt-JSON error.
+- Presence checks stay raw `getItem` where absent must be
+  distinguished from a stored `null` (which must still fail
+  validation, not read as absent); the size-guarded raw-text
+  account-connection/sync parsers, rollback baselines and the
+  non-JSON auto-save preference also keep raw reads. Records and
+  goals stay on `readJsonArray`: mutable in-memory editing state
+  with deliberate `ok:false` health semantics, not frozen snapshot
+  values.
+- `app.js` single-collection writes (records, goals, historical
+  capture/removal — removal previously announced nothing) now
+  announce scoped `detail.collections`; the workspace switch and
+  full restore stay unscoped, and the `app.js` listener itself
+  stays full-refresh because it schedules the database auto-save
+  for any scoped change.

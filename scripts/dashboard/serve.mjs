@@ -1246,7 +1246,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                                     body.payload[key] = stored.payload[key];
                                 }
                             }
-                            for (const key of ['accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'aiProviderSelection', 'marketIntelligenceRecords', 'excludedCollections']) {
+                            for (const key of ['accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'aiProviderSelection', 'marketIntelligenceRecords', 'fireSimulationRecords', 'excludedCollections']) {
                                 const incoming = body.payload[key];
                                 const incomingEmpty = incoming === undefined
                                     || (Array.isArray(incoming) && incoming.length === 0)

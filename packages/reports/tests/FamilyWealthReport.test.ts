@@ -138,6 +138,26 @@ describe('createFamilyWealthReport', () => {
         ).toThrow(/does not reconcile/);
     });
 
+    it('rejects a per-loan liability drill-down that does not reconcile', () => {
+        const base = analysis();
+        expect(base.liabilities?.length).toBeGreaterThan(0);
+        const broken = {
+            ...base,
+            liabilities: (base.liabilities ?? []).map((row) => ({
+                ...row,
+                amountMinorUnits: row.amountMinorUnits + 1,
+            })),
+        };
+        expect(() =>
+            createFamilyWealthReport({ analysis: broken, generatedAt: GENERATED_AT }),
+        ).toThrow(/liability drill-down rows do not reconcile/);
+        // Legacy analysis without the drill-down stays readable.
+        const { liabilities: _dropped, ...legacy } = base;
+        expect(() =>
+            createFamilyWealthReport({ analysis: legacy, generatedAt: GENERATED_AT }),
+        ).not.toThrow();
+    });
+
     it('rejects an analysis with a family XIRR value', () => {
         const tampered = analysis();
         const broken = {

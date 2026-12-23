@@ -5,6 +5,13 @@
  * real browser against a loopback-only server with temporary storage:
  *
  *   1. Navigation — every product area is reachable and renders.
+ *   1B. Content, not just anchors — planning (sample-workspace gate,
+ *      then private summary lines), obligations (empty register,
+ *      alerts/calendar, disclaimer), monthly report (snapshot-first
+ *      refusal, downloads disabled), Market Intelligence Lab
+ *      (permitted-source copy, paid gate off, persisted counts),
+ *      monitoring (refresh renders overall/backup/drill state) and
+ *      distinct accessible names for their primary controls.
  *   2. Family setup — members, institutions, accounts and a manual
  *      holding are created, saved, and still there after a server
  *      restart on the same database.
@@ -65,9 +72,18 @@
  *      states, and a provider registered through the documented
  *      event renders its figure with basis, freshness, warning
  *      and drill-down.
+ *   5J. Monthly report — after the 5B snapshot, a wrong report month
+ *      is refused by name and the valuation month generates a report
+ *      whose summary carries the verified net worth, disclosed
+ *      missing data and drill-downs; downloads enable only then.
  *   6. FIRE planner, compare scenarios and simulator — blank required
  *      assumptions (ruling 7A) are asserted before explicit fills,
  *      including after a reload; nothing is prefilled or restored.
+ *      Compare/simulator results assert their assumption echoes,
+ *      per-scenario figures, status wording and no-ranking notes,
+ *      distinct Scenario A/B/C accessible names, and 320px wrapping
+ *      (no panel or document horizontal overflow) for planning,
+ *      obligations, monthly report, Lab, monitoring and FIRE.
  *   7. Reports — a standalone report downloads with no scripts.
  *   8. Audit & backup — a verified workspace backup is created, a
  *      backtesting backup is created through the real workspace,
@@ -459,14 +475,111 @@ try {
     assert.match(await page.locator('#planning .cash-flow-intro').textContent(), /unavailable data is stated/);
     assert.match(await page.locator('#obligations-register-heading').textContent(), /Insurance, nominations/);
     assert.match(await page.locator('#obligations-register').textContent(), /Nothing is inferred/);
+
+    // 1B. Content assertions for the editors/reporting/Lab/monitoring
+    // panels: dynamic empty/gated states and explanatory copy, not
+    // just section anchors. Still in the sample workspace here.
+    await page.waitForFunction(() => globalThis.document.querySelector('#planning-summary')
+        ?.textContent.includes('available only in the loopback-only private workspace'));
+    assert.match(await page.locator('#planning').innerText(), /Record EMI \/ SIP forecast rule/);
+    assert.match(await page.locator('#planning').innerText(), /Link allocation to a goal/);
+    assert.match(await page.locator('#planning').innerText(), /no return assumed/);
+    assert.equal(await page.locator('#planning-rule-label').isDisabled(), true,
+        'planning forms stay disabled in the sample workspace');
+    assert.equal(await page.getByRole('button', { name: 'Record rule', exact: true }).count(), 1);
+    assert.equal(await page.getByRole('button', { name: 'Save allocation', exact: true }).count(), 1);
+
+    await page.waitForFunction(() => globalThis.document.querySelector('#obligations-register-summary')
+        ?.textContent.includes('active policies'));
+    assert.match(await page.locator('#obligations-register-summary').innerText(),
+        /0 active policies · cover ₹0 · annualised premium ₹0 · 0 without a nominee recorded/);
+    assert.match(await page.locator('#obligations-alert-rows').innerText(),
+        /No local alerts from recorded dates\./);
+    assert.match(await page.locator('#obligations-calendar-rows').innerText(),
+        /No obligations due in the next 90 days from recorded dates\./);
+    assert.match(await page.locator('#insurance-policy-rows').innerText(), /No insurance policies recorded yet\./);
+    assert.match(await page.locator('#estate-nomination-rows').innerText(),
+        /No estate nomination records yet\./);
+    assert.match(await page.locator('#family-obligation-rows').innerText(),
+        /No obligations recorded yet\./);
+    assert.match(await page.locator('#obligations-register-message').innerText(),
+        /not legal advice and do not create, change or validate any legal instrument/);
+    for (const name of ['Add policy', 'Add nomination record', 'Add obligation']) {
+        assert.equal(await page.getByRole('button', { name, exact: true }).count(), 1,
+            'obligations control must have a distinct accessible name: ' + name);
+    }
+    for (const name of ['Insurance policy notes', 'Estate nomination notes', 'Obligation notes']) {
+        assert.equal(await page.getByLabel(name, { exact: true }).count(), 1,
+            'obligations notes fields must be distinguishable: ' + name);
+    }
+
+    assert.match(await page.locator('#monthly-report-heading').innerText(),
+        /Monthly family-office report/);
+    assert.match(await page.locator('#monthly-report').innerText(),
+        /sections without data are disclosed as missing, never filled in/);
+    assert.match(await page.locator('#monthly-report').innerText(), /Dated · missing data disclosed/);
+    assert.equal(await page.locator('#monthly-report-download-html').isDisabled(), true,
+        'monthly HTML download stays disabled before a report is generated');
+    assert.equal(await page.locator('#monthly-report-download-csv').isDisabled(), true,
+        'monthly CSV download stays disabled before a report is generated');
+    assert.equal(await page.getByRole('button', { name: 'Generate monthly report', exact: true }).count(), 1);
+    await page.locator('#monthly-report-generate').click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#monthly-report-status')
+        ?.textContent.includes('Build a portfolio snapshot first'));
+    assert.equal(await page.locator('#monthly-report-summary li').count(), 0,
+        'no monthly summary is invented before a snapshot exists');
+
+    assert.match(await page.locator('#market-intelligence-lab').innerText(), /Market Intelligence Lab/);
+    assert.match(await page.locator('#market-intelligence-lab').innerText(),
+        /Permitted sources only[\s\S]*no scraping, no private messages, no orders/);
+    assert.match(await page.locator('#market-intelligence-lab').innerText(),
+        /Synthetic fixtures are labelled demo data/);
+    await page.waitForFunction(() => globalThis.document.querySelector('#market-lab-gate-status')
+        ?.textContent.includes('Paid activation off'));
+    assert.match(await page.locator('#market-lab-gate-status').innerText(),
+        /Selection alone never activates/);
+    await page.waitForFunction(() => globalThis.document.querySelector('#market-lab-status')
+        ?.textContent.includes('advisory only'));
+    assert.match(await page.locator('#market-lab-status').innerText(),
+        /0 permitted document\(s\), 0 research document\(s\), 0 idea\(s\), 0 synthetic demo run\(s\) persisted locally/);
+    assert.match(await page.locator('#market-lab-ticker').innerText(), /SYNALPHA[\s\S]*SYNBETA/);
+    assert.equal(await page.getByRole('button', { name: 'Run synthetic analysis', exact: true }).count(), 1);
+    assert.equal(await page.getByRole('button', { name: 'Save provider gate', exact: true }).count(), 1);
+
+    assert.match(await page.locator('#ops-monitoring-heading').innerText(),
+        /Local monitoring & alerts/);
+    assert.match(await page.locator('#ops-monitoring').innerText(),
+        /Unknown means not recorded — never assume healthy\. Nothing is transmitted\./);
+    assert.equal(await page.getByRole('button', { name: 'Refresh monitoring', exact: true }).count(), 1);
+    await page.locator('#ops-monitoring-refresh-button').click();
+    await page.waitForFunction(() => /^Overall: /.test(
+        globalThis.document.querySelector('#ops-monitoring-status')?.textContent ?? ''));
+    assert.match(await page.locator('#ops-monitoring-status').innerText(),
+        /Overall: \S+ · Ready: (yes|no) · Backup verification: [^·]+· Rollback drill: /);
+    assert.ok(await page.locator('#ops-monitoring-alerts li').count() >= 1,
+        'monitoring refresh must render at least the no-alerts line or a real alert');
+    assertNoPageErrors(pageErrors, 'planning/obligations/monthly/Lab/monitoring content');
     await page.locator('.nav-item[href="#family-setup"]').click();
     await page.waitForFunction(() => globalThis.location.hash === '#family-setup');
-    assert.equal(await page.locator('.nav-item[href="#family-setup"]').getAttribute('aria-current'), 'page');
+    // aria-current syncs on hashchange, which can land after the hash
+    // itself is observable; wait for the synced state, not just hash.
+    await page.waitForFunction(() => globalThis.document
+        .querySelector('.nav-item[href="#family-setup"]')?.getAttribute('aria-current') === 'page');
     assertNoPageErrors(pageErrors, 'navigation');
 
     // Private workspace: the family record and the ledger live here.
     await page.locator('#switch-private-button').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#workspace-label')?.textContent === 'PRIVATE WORKSPACE');
+    // Private planning content: honest empty lines, forms enabled.
+    await page.waitForFunction(() => globalThis.document.querySelector('#planning-summary')
+        ?.textContent.includes('Goals: none recorded yet'));
+    assert.match(await page.locator('#planning-summary').innerText(),
+        /Budget \d{4}-\d{2}: unavailable — no budgets recorded for this month\./);
+    assert.match(await page.locator('#planning-summary').innerText(),
+        /Cash-flow forecast: unavailable — tag recurring income\/expenses in Cash flow/);
+    assert.equal(await page.locator('#planning-rule-label').isDisabled(), false,
+        'planning forms enable in the private workspace');
+    assertNoPageErrors(pageErrors, 'private planning content');
 
     // 2. Family setup: create, save, reload, restart.
     await page.goto(baseUrl + '#family-setup', { waitUntil: 'load' });
@@ -805,6 +918,39 @@ try {
     assert.doesNotMatch(allocationText, /3,098%|4,313\.7%|2,588\.2%|6,902%|10,000%/,
         'allocation weights must not render 100x too large');
     assertNoPageErrors(pageErrors, 'portfolio snapshot');
+
+    // 5J. Monthly report from the 5B snapshot. Fragment-only
+    // navigation (no reload): the intelligence workspace holds the
+    // built snapshot in module state from the snapshot-built event.
+    await page.goto(baseUrl + '#monthly-report', { waitUntil: 'load' });
+    await page.waitForFunction(() => globalThis.document.querySelector('#monthly-report-status')
+        ?.textContent.includes('Snapshot ready'));
+    await page.locator('#monthly-report-period').fill('2026-10');
+    await page.locator('#monthly-report-generate').click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#monthly-report-status')
+        ?.textContent.includes('Report month must be 2026-11'));
+    assert.match(await page.locator('#monthly-report-status').innerText(),
+        /month of the valuation date 2026-11-30/);
+    assert.equal(await page.locator('#monthly-report-download-html').isDisabled(), true,
+        'a refused report month must not enable downloads');
+    await page.locator('#monthly-report-period').fill('');
+    await page.locator('#monthly-report-generate').click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#monthly-report-status')
+        ?.textContent.includes('Monthly report for 2026-11 generated'));
+    assert.match(await page.locator('#monthly-report-status').innerText(),
+        /Valuation date 2026-11-30\./);
+    assert.match(await page.locator('#monthly-report-summary').innerText(),
+        /Verified net worth at the valuation date: INR 1,27,500\.00/);
+    assert.match(await page.locator('#monthly-report-summary').innerText(),
+        /Net worth including estimates \(labelled, not verified\):/);
+    assert.match(await page.locator('#monthly-report-summary').innerText(), /Drill down:/);
+    assert.ok(await page.locator('#monthly-report-summary a').count() >= 1,
+        'monthly summary must link to the workspaces behind its figures');
+    assert.equal(await page.locator('#monthly-report-download-html').isDisabled(), false,
+        'monthly HTML download enables after generation');
+    assert.equal(await page.locator('#monthly-report-download-csv').isDisabled(), false,
+        'monthly CSV download enables after generation');
+    assertNoPageErrors(pageErrors, 'monthly report');
 
     // 5C. Account connections: fixture data only — no live
     // credentials exist anywhere in this journey.
@@ -1437,6 +1583,18 @@ try {
     await page.locator('#fire-compare-toggle').click();
     assert.equal(await page.locator('#fire-comparison').isVisible(), true,
         'scenario comparison panel should open');
+    assert.match(await page.locator('#fire-comparison').innerText(), /Compare three scenarios/);
+    assert.match(await page.locator('#fire-comparison').innerText(),
+        /Each scenario has its own annual contribution, return, inflation, withdrawal rate/);
+    for (const name of ['Scenario A expected return (%)', 'Scenario B expected return (%)',
+        'Scenario C expected return (%)', 'Scenario A annual contribution (₹)',
+        'Scenario B inflation (%)', 'Scenario C withdrawal rate (%)']) {
+        assert.equal(await page.getByLabel(name, { exact: true }).count(), 1,
+            'FIRE compare fields must have distinct accessible names: ' + name);
+    }
+    assert.equal(await page.getByRole('button', { name: 'Compare three FIRE scenarios', exact: true }).count(), 1);
+    assert.equal(await page.getByRole('button', { name: 'Compare scenarios', exact: true }).count(), 1,
+        'the compare toggle and run button must not share an accessible name');
     await fillFields({
         'fire-compare-a-name': 'Conservative', 'fire-compare-a-contribution': '200000',
         'fire-compare-a-return': '6', 'fire-compare-a-inflation': '3.5', 'fire-compare-a-withdrawal': '4',
@@ -1451,6 +1609,15 @@ try {
         'comparison should render all three explicitly filled scenarios');
     assert.match(await page.locator('#fire-compare-body').innerText(),
         /Conservative[\s\S]*Baseline[\s\S]*Higher saving/);
+    // Content per row: shared inputs and each scenario's own
+    // assumptions are echoed, with a status under those assumptions.
+    const compareText = await page.locator('#fire-compare-results').innerText();
+    assert.match(compareText, /Scenario and assumptions[\s\S]*Projected portfolio[\s\S]*Target corpus[\s\S]*Surplus \/ shortfall[\s\S]*Status/);
+    assert.match(compareText, /Contribution ₹2,00,000 \/ year · Return 6% · Inflation 3\.5% · Withdrawal 4%/);
+    assert.match(compareText, /Contribution ₹5,00,000 \/ year · Return 8% · Inflation 3\.5% · Withdrawal 4%/);
+    assert.match(compareText, /(On track|Shortfall) under assumptions/);
+    assert.match(compareText, /Scenarios are not ranked or recommended\./);
+    assert.match(compareText, /deterministic illustrations, not forecasts or guarantees/);
     assertNoPageErrors(pageErrors, 'FIRE compare scenarios');
 
     // FIRE simulator: required and explicit-only fields blank, then
@@ -1469,6 +1636,15 @@ try {
     assert.match(await page.locator('#firesim-results').innerText(),
         /Your assumptions: return 8\.00%, inflation 5\.00%/,
         'simulator should echo the explicitly chosen assumptions');
+    const simulatorText = await page.locator('#firesim-results').innerText();
+    assert.match(simulatorText, /contribution ₹50,000\/month growing 5\.00%\/yr/);
+    assert.match(simulatorText, /age 40 → target 55 → life expectancy 85\. Simulation only\./);
+    assert.match(simulatorText, /Net worth [\s\S]*investable [\s\S]*illiquid excluded/);
+    assert.match(simulatorText, /target corpus today ₹/);
+    assert.match(simulatorText, /(Balance at target age|Ending balance at age) ₹/);
+    assert.match(simulatorText, /Required starting monthly contribution for target age: ₹/);
+    assert.match(simulatorText, /Totals over simulated horizon: contributions ₹[\s\S]*withdrawals ₹/);
+    assert.match(simulatorText, /Age[\s\S]*Phase[\s\S]*Balance[\s\S]*Target corpus/);
     await assertBlankFields(FIRE_SIMULATOR_EXPLICIT_FIELDS, 'FIRE simulator scenarios before compare');
     await fillFields({
         'firesim-scenario-a-name': 'Lower return', 'firesim-scenario-a-return': '6',
@@ -1480,7 +1656,42 @@ try {
     assert.match(await page.locator('#firesim-results').innerText(),
         /Scenario comparison[\s\S]*Lower return[\s\S]*Higher return/,
         'simulator comparison should render both explicitly labelled scenarios');
+    const simulatorCompareText = await page.locator('#firesim-results').innerText();
+    assert.match(simulatorCompareText,
+        /your labelled assumptions only; no scenario is ranked or recommended\. Simulation only\./);
+    assert.match(simulatorCompareText, /Lower return[\s\S]*6\.00%[\s\S]*5\.00%/);
+    assert.match(simulatorCompareText, /Higher return[\s\S]*10\.00%[\s\S]*4\.00%/);
+    assert.match(simulatorCompareText, /FI age[\s\S]*Balance at target age[\s\S]*Depletion age/);
     assertNoPageErrors(pageErrors, 'FIRE simulator');
+
+    // Small-viewport wrapping: at 320 CSS pixels every content panel
+    // above (now populated where applicable) contains its content —
+    // no panel-level or document-level horizontal overflow.
+    // Fragment-only navigation keeps the populated results in place.
+    await page.setViewportSize({ width: 320, height: 900 });
+    for (const [fragment, selector, label] of [
+        ['planning', '#planning', 'planning'],
+        ['obligations-register', '#obligations-register', 'obligations'],
+        ['monthly-report', '#monthly-report', 'monthly report'],
+        ['research', '#market-intelligence-lab', 'Market Intelligence Lab'],
+        ['database-storage', '#ops-monitoring', 'monitoring'],
+        ['fire-planner', '#fire-planner', 'FIRE planner/compare'],
+        ['fire-simulator', '#fire-simulator', 'FIRE simulator'],
+    ]) {
+        await page.goto(baseUrl + '#' + fragment, { waitUntil: 'load' });
+        const panel = page.locator(selector);
+        assert.ok(await panel.isVisible(), label + ' should remain visible at 320px');
+        assert.ok(await panel.evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
+            label + ' panel should contain its content at 320px (scrollWidth '
+            + await panel.evaluate((element) => element.scrollWidth) + ' vs clientWidth '
+            + await panel.evaluate((element) => element.clientWidth) + ')');
+        assert.ok(await page.evaluate(() =>
+            globalThis.document.documentElement.scrollWidth
+                <= globalThis.document.documentElement.clientWidth + 1),
+            label + ' should not cause document horizontal overflow at 320px');
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
+    assertNoPageErrors(pageErrors, 'small-viewport wrapping');
 
     // Reload blanks planner, compare and simulator assumptions; they
     // are refilled explicitly, never restored from storage/prefills.
@@ -1628,7 +1839,7 @@ try {
     assert.equal(afterLogout, 401, 'sign-out must end the session');
     assertNoPageErrors(pageErrors, 'login and logout');
 
-    process.stdout.write('PASS: product journey — navigation, family setup, ledger seeding, asset entry, import, template → pending → approve → commit, portfolio, snapshot, account connections, reconcile → history, corporate actions, FIRE planner/compare/simulator (blank assumptions, explicit fills, reload), reports, backup/restore, login/logout.\n');
+    process.stdout.write('PASS: product journey — navigation, family setup, ledger seeding, asset entry, import, template → pending → approve → commit, portfolio, snapshot, account connections, reconcile → history, corporate actions, FIRE planner/compare/simulator (blank assumptions, explicit fills, reload), monthly report, Lab/monitoring content, 320px wrapping, reports, backup/restore, login/logout.\n');
 } catch (error) {
     process.stderr.write('FAIL: product journey — ' + (error instanceof Error ? error.stack : String(error)) + '\n');
     // Capture browser-side failure evidence into the temporary directory

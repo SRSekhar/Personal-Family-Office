@@ -39,7 +39,16 @@ export interface MonthlyReportCashMovements {
     readonly scopeNote: string;
 }
 
-/** FIRE progress supplied whole by the caller; assumptions travel with it. */
+/**
+ * FIRE progress supplied whole by the caller; assumptions travel
+ * with it. When the progress comes from a persisted simulation
+ * run, `valuationDate` is that run's as-of date (YYYY-MM-DD): it
+ * must not be after the report valuation date and must be within
+ * FIRE_PROGRESS_MAX_AGE_DAYS before it, so stale progress is
+ * refused here and disclosed unavailable by the caller instead of
+ * rendering as current. Absent only for legacy callers that carry
+ * no run date.
+ */
 export interface MonthlyReportFireProgress {
     readonly currentCorpusMinorUnits: number;
     readonly targetCorpusMinorUnits: number;
@@ -47,7 +56,20 @@ export interface MonthlyReportFireProgress {
     readonly progressFraction: number;
     /** Assumed return/inflation etc. — a scenario, never a guarantee. */
     readonly assumptionsNote: string;
+    /** As-of (valuation) date of the persisted FIRE run, YYYY-MM-DD. */
+    readonly valuationDate?: string;
+    /** When the run was recorded, canonical ISO-8601 timestamp. */
+    readonly recordedAt?: string;
+    /** Liabilities deducted from investable assets in the run. */
+    readonly liabilitiesMinorUnits?: number;
+    /** Investable assets minus liabilities: the simulated opening balance. */
+    readonly openingBalanceMinorUnits?: number;
+    /** Projected FI date under the stated assumptions, or null. */
+    readonly financialIndependenceDate?: string | null;
 }
+
+/** Staleness horizon for persisted FIRE progress, in days. */
+export const FIRE_PROGRESS_MAX_AGE_DAYS = 45;
 
 export interface MonthlyReportOwnerDecision {
     readonly id: string;
@@ -134,6 +156,11 @@ export interface MonthlyReportLiabilityRow {
     readonly label: string;
     readonly amountMinorUnits: number;
     readonly basis: 'verified' | 'estimated';
+    /** Per-loan identity when the row is one recorded loan. */
+    readonly description?: string;
+    readonly memberName?: string;
+    readonly accountId?: string | null;
+    readonly institutionId?: string | null;
 }
 
 /**
@@ -268,7 +295,7 @@ export function createMonthlyFamilyOfficeReport(
     }
     const fireProgress = input.fireProgress ?? null;
     if (fireProgress !== null) {
-        validateFireProgress(fireProgress);
+        validateFireProgress(fireProgress, input.valuationDate);
     }
     const ownerDecisions = [...(input.ownerDecisions ?? [])];
     validateOwnerDecisions(ownerDecisions);
@@ -356,7 +383,7 @@ export function validateMonthlyFamilyOfficeReport(value: unknown): void {
         throw new RangeError('fireProgress must be an object or null.');
     }
     if (report.fireProgress !== null) {
-        validateFireProgress(report.fireProgress);
+        validateFireProgress(report.fireProgress, new Date(report.valuationDate));
     }
     validateOwnerDecisions(report.ownerDecisions);
     // Additive sections: a legacy report carrying none of them stays
@@ -556,7 +583,10 @@ function buildExecutiveSummary(
     }
     if (fireProgress !== null) {
         lines.push(
-            `FIRE corpus progress ${formatPercentage(fireProgress.progressFraction)} of target under the stated assumptions (scenario, not a guarantee).`,
+            `FIRE corpus progress ${formatPercentage(fireProgress.progressFraction)} of target under the stated assumptions (scenario, not a guarantee)`
+                + (fireProgress.valuationDate
+                    ? `, from the saved run valued ${fireProgress.valuationDate}.`
+                    : '.'),
         );
     }
     if (sections?.performanceDetail) {
@@ -659,15 +689,40 @@ export function renderMonthlyFamilyOfficeReportHtml(report: MonthlyFamilyOfficeR
         report.fireProgress === null
             ? '<p class="empty-state">Not included in this report: FIRE progress was not supplied.</p>'
             : metricRows([
+                  ...(report.fireProgress.valuationDate
+                      ? [['FIRE run valuation date', report.fireProgress.valuationDate] as const]
+                      : []),
+                  ...(report.fireProgress.recordedAt
+                      ? [['FIRE run recorded', report.fireProgress.recordedAt] as const]
+                      : []),
                   [
-                      'Current corpus',
+                      'Current corpus (investable assets)',
                       formatMoney(report.fireProgress.currentCorpusMinorUnits, currency),
                   ],
+                  ...(report.fireProgress.liabilitiesMinorUnits !== undefined
+                      ? [[
+                            'Liabilities deducted in the simulation',
+                            formatMoney(report.fireProgress.liabilitiesMinorUnits, currency),
+                        ] as const]
+                      : []),
+                  ...(report.fireProgress.openingBalanceMinorUnits !== undefined
+                      ? [[
+                            'Opening simulated balance (investable − liabilities)',
+                            formatMoney(report.fireProgress.openingBalanceMinorUnits, currency),
+                        ] as const]
+                      : []),
                   [
-                      'Target corpus',
+                      'Target corpus today',
                       formatMoney(report.fireProgress.targetCorpusMinorUnits, currency),
                   ],
                   ['Progress', formatPercentage(report.fireProgress.progressFraction)],
+                  ...(report.fireProgress.financialIndependenceDate !== undefined
+                      ? [[
+                            'Projected FI date (scenario)',
+                            report.fireProgress.financialIndependenceDate
+                                ?? 'Not reached under the stated assumptions',
+                        ] as const]
+                      : []),
               ]) +
               `<p>Scenario under stated assumptions, not a guaranteed outcome. ${escapeHtml(report.fireProgress.assumptionsNote)}</p>`;
 
@@ -806,10 +861,10 @@ export function renderMonthlyFamilyOfficeReportHtml(report: MonthlyFamilyOfficeR
             ? '<p class="empty-state">Liability drill-down rows were not supplied; totals above still apply.</p>'
             : sections.liabilitiesDetail.rows.length === 0
               ? '<p>No liabilities recorded.</p>'
-              : `<table><caption>Liabilities (reconciles to the totals above)</caption><thead><tr><th scope="col">Liability</th><th scope="col">Basis</th><th scope="col" class="numeric">Amount</th></tr></thead><tbody>${sections.liabilitiesDetail.rows
+              : `<table><caption>Liabilities by loan (reconciles to the totals above)</caption><thead><tr><th scope="col">Liability</th><th scope="col">Member</th><th scope="col">Basis</th><th scope="col" class="numeric">Amount</th></tr></thead><tbody>${sections.liabilitiesDetail.rows
                     .map(
                         (row) =>
-                            `<tr><th scope="row">${escapeHtml(row.label)}</th><td>${escapeHtml(row.basis)}</td><td class="numeric">${escapeHtml(formatMoney(row.amountMinorUnits, currency))}</td></tr>`,
+                            `<tr><th scope="row">${escapeHtml(row.description ?? row.label)}</th><td>${escapeHtml(row.memberName ?? '')}</td><td>${escapeHtml(row.basis)}</td><td class="numeric">${escapeHtml(formatMoney(row.amountMinorUnits, currency))}</td></tr>`,
                     )
                     .join('')}</tbody></table>`;
 
@@ -1055,6 +1110,38 @@ export function renderMonthlyFamilyOfficeReportCsv(report: MonthlyFamilyOfficeRe
             String(report.fireProgress.progressFraction),
             'scenario, not a guarantee',
         ]);
+        if (report.fireProgress.valuationDate !== undefined) {
+            rows.push(['fire', 'valuationDate', report.fireProgress.valuationDate, 'saved FIRE run as-of date']);
+        }
+        if (report.fireProgress.recordedAt !== undefined) {
+            rows.push(['fire', 'recordedAt', report.fireProgress.recordedAt, '']);
+        }
+        if (report.fireProgress.liabilitiesMinorUnits !== undefined) {
+            rows.push([
+                'fire',
+                'liabilitiesDeducted',
+                String(report.fireProgress.liabilitiesMinorUnits),
+                '',
+            ]);
+        }
+        if (report.fireProgress.openingBalanceMinorUnits !== undefined) {
+            rows.push([
+                'fire',
+                'openingBalance',
+                String(report.fireProgress.openingBalanceMinorUnits),
+                'investable minus liabilities',
+            ]);
+        }
+        if (report.fireProgress.financialIndependenceDate !== undefined) {
+            rows.push([
+                'fire',
+                'financialIndependenceDate',
+                report.fireProgress.financialIndependenceDate ?? '',
+                report.fireProgress.financialIndependenceDate === null
+                    ? 'not reached under the stated assumptions'
+                    : 'scenario, not a guarantee',
+            ]);
+        }
     }
     for (const alert of report.riskAlerts) {
         rows.push(['risk-alert', alert.kind, String(alert.share), alert.message]);
@@ -1178,7 +1265,14 @@ export function renderMonthlyFamilyOfficeReportCsv(report: MonthlyFamilyOfficeRe
         }
         if (sections.liabilitiesDetail !== null) {
             for (const row of sections.liabilitiesDetail.rows) {
-                rows.push(['liability', row.label, String(row.amountMinorUnits), row.basis]);
+                rows.push([
+                    'liability',
+                    row.label,
+                    String(row.amountMinorUnits),
+                    [row.basis, row.memberName, row.accountId, row.institutionId]
+                        .filter((part) => part)
+                        .join(' · '),
+                ]);
             }
         }
         if (sections.riskDetail !== null) {
@@ -1430,6 +1524,18 @@ function validateLiabilitiesDetail(
     let estimated = 0;
     for (const row of liabilityRows as readonly MonthlyReportLiabilityRow[]) {
         assertNonEmptyString('liability label', row.label);
+        if (row.description !== undefined) {
+            assertNonEmptyString('liability description', row.description);
+        }
+        if (row.memberName !== undefined) {
+            assertNonEmptyString('liability memberName', row.memberName);
+        }
+        if (row.accountId !== undefined && row.accountId !== null) {
+            assertNonEmptyString('liability accountId', row.accountId);
+        }
+        if (row.institutionId !== undefined && row.institutionId !== null) {
+            assertNonEmptyString('liability institutionId', row.institutionId);
+        }
         assertSafeInteger('liability amountMinorUnits', row.amountMinorUnits);
         if (row.amountMinorUnits < 0) {
             throw new RangeError('Liability amounts must be non-negative.');
@@ -1521,7 +1627,10 @@ function validateCashMovements(value: MonthlyReportCashMovements): void {
     }
 }
 
-function validateFireProgress(value: MonthlyReportFireProgress): void {
+function validateFireProgress(
+    value: MonthlyReportFireProgress,
+    reportValuationDate: Date,
+): void {
     if (!Number.isSafeInteger(value.currentCorpusMinorUnits) || value.currentCorpusMinorUnits < 0) {
         throw new RangeError('currentCorpusMinorUnits must be a non-negative integer.');
     }
@@ -1541,6 +1650,53 @@ function validateFireProgress(value: MonthlyReportFireProgress): void {
         throw new RangeError(
             'fireProgress.assumptionsNote is required; scenarios must state assumptions.',
         );
+    }
+    if (value.valuationDate !== undefined) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(value.valuationDate)
+            || Number.isNaN(Date.parse(`${value.valuationDate}T00:00:00.000Z`))
+            || new Date(`${value.valuationDate}T00:00:00.000Z`).toISOString().slice(0, 10)
+                !== value.valuationDate) {
+            throw new RangeError('fireProgress.valuationDate must be a valid YYYY-MM-DD date.');
+        }
+        const ageDays = Math.floor(
+            (reportValuationDate.getTime()
+                - Date.parse(`${value.valuationDate}T00:00:00.000Z`))
+                / (24 * 60 * 60 * 1000),
+        );
+        if (ageDays < 0) {
+            throw new RangeError(
+                'fireProgress.valuationDate is after the report valuation date; a future-dated FIRE run cannot support this report.',
+            );
+        }
+        if (ageDays > FIRE_PROGRESS_MAX_AGE_DAYS) {
+            throw new RangeError(
+                `fireProgress is stale: valued ${value.valuationDate}, ${String(ageDays)} days before the report valuation date (limit ${String(FIRE_PROGRESS_MAX_AGE_DAYS)} days); disclose it unavailable instead of rendering it as current.`,
+            );
+        }
+    }
+    if (value.recordedAt !== undefined) {
+        assertValidDateString('fireProgress.recordedAt', value.recordedAt);
+    }
+    if (value.liabilitiesMinorUnits !== undefined) {
+        assertSafeInteger('fireProgress.liabilitiesMinorUnits', value.liabilitiesMinorUnits);
+        if (value.liabilitiesMinorUnits < 0) {
+            throw new RangeError('fireProgress.liabilitiesMinorUnits must be non-negative.');
+        }
+    }
+    if (value.openingBalanceMinorUnits !== undefined) {
+        assertSafeInteger('fireProgress.openingBalanceMinorUnits', value.openingBalanceMinorUnits);
+        if (value.liabilitiesMinorUnits !== undefined
+            && value.openingBalanceMinorUnits
+                !== value.currentCorpusMinorUnits - value.liabilitiesMinorUnits) {
+            throw new RangeError(
+                'fireProgress.openingBalanceMinorUnits must equal current corpus minus liabilities deducted.',
+            );
+        }
+    }
+    if (value.financialIndependenceDate !== undefined
+        && value.financialIndependenceDate !== null
+        && !/^\d{4}-\d{2}-\d{2}$/.test(value.financialIndependenceDate)) {
+        throw new RangeError('fireProgress.financialIndependenceDate must be YYYY-MM-DD or null.');
     }
 }
 

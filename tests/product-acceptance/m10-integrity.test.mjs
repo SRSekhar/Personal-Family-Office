@@ -50,6 +50,10 @@ const OPTIONAL_V16 = [
     'aiResearchRecords',
     // Ruling 11 switcher: selected AI provider + per-provider gate config.
     'aiProviderSelection',
+    // Market Intelligence Lab records.
+    'marketIntelligenceRecords',
+    // Wave C slice 2: persisted FIRE runs/assumptions.
+    'fireSimulationRecords',
 ];
 
 function minimalV16Payload() {
@@ -59,10 +63,10 @@ function minimalV16Payload() {
 }
 
 describe('backup/restore collection coverage (tripwires)', () => {
-    it('pins 33 required + 14 optional v16 collections', () => {
+    it('pins 33 required + 16 optional v16 collections', () => {
         expect(REQUIRED_V16).toHaveLength(33);
-        expect(OPTIONAL_V16).toHaveLength(14);
-        expect(new Set([...REQUIRED_V16, ...OPTIONAL_V16]).size).toBe(47);
+        expect(OPTIONAL_V16).toHaveLength(16);
+        expect(new Set([...REQUIRED_V16, ...OPTIONAL_V16]).size).toBe(49);
     });
 
     it('accepts a minimal complete v16 payload and preserves optional absence', () => {
@@ -93,9 +97,9 @@ describe('backup/restore collection coverage (tripwires)', () => {
         }
     });
 
-    it('keeps the FIRE online-backup tripwire at 37 with its rationale', () => {
+    it('keeps the FIRE online-backup tripwire at 38 with its rationale', () => {
         const smoke = readRepo('scripts/dashboard/fire-planner-browser-smoke.mjs');
-        expect(smoke).toContain('expectedBackupCollectionCount, 37');
+        expect(smoke).toContain('expectedBackupCollectionCount, 38');
         // 33 required + sessions + runs + dashboardImportHistory populated by
         // that smoke; connections/sync/illiquidAssets absent (never populated there). If a workstream adds an
         // that smoke; connections/sync/instrumentClassifications absent (optional, unpopulated there). If a workstream adds an
@@ -105,7 +109,7 @@ describe('backup/restore collection coverage (tripwires)', () => {
         // current payload assembly (Mission 10 F persistence); connections/
         // sync absent. If a workstream adds an always-carried collection,
         // this pin and the smoke must move together.
-        expect(33 + 4).toBe(37);
+        expect(33 + 5).toBe(38);
     });
 
     it('keeps exactly 9 license pins, each present in the lockfile', () => {

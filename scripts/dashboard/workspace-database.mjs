@@ -187,6 +187,13 @@ export function validateWorkspacePayload(payload, options = {}) {
             ...(validated.marketIntelligenceRecords === undefined
                 ? {}
                 : { marketIntelligenceRecords: validated.marketIntelligenceRecords }),
+            // Optional v16 collection (Wave C slice 2): saved FIRE
+            // runs/assumptions; absence preserved, presence was
+            // strict-validated (result recomputed) by
+            // validateBackupPayload.
+            ...(validated.fireSimulationRecords === undefined
+                ? {}
+                : { fireSimulationRecords: validated.fireSimulationRecords }),
             ...(validated.excludedCollections === undefined
                 ? {}
                 : { excludedCollections: validated.excludedCollections }),
@@ -912,7 +919,7 @@ export const WORKSPACE_OPTIONAL_COLLECTION_KEYS = ['investmentLedgerImportSessio
     'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'ledgerFindingEvidence',
     'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets',
     'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords',
-    'aiProviderSelection', 'marketIntelligenceRecords', 'excludedCollections'];
+    'aiProviderSelection', 'marketIntelligenceRecords', 'fireSimulationRecords', 'excludedCollections'];
 
 /** Per-collection record counts; null when a collection is absent. */
 export function workspaceCollectionCounts(payload) {
@@ -1284,7 +1291,9 @@ export class WorkspaceDatabase {
             marketIntelligenceRunCount: validated.marketIntelligenceRecords?.runs.length ?? null,
             marketIntelligenceIdeaCount: validated.marketIntelligenceRecords?.ideas.length ?? null,
             marketIntelligenceRecordCount: validated.marketIntelligenceRecords
-                ? workspaceCollectionCounts(validated).marketIntelligenceRecords : null };
+                ? workspaceCollectionCounts(validated).marketIntelligenceRecords : null,
+            fireSimulationRunCount: validated.fireSimulationRecords?.runs.length ?? null,
+            latestFireSimulationAsOfDate: validated.fireSimulationRecords?.runs.at(-1)?.input.asOfDate ?? null };
     }
     getFamilyWealth() {
         const row = this.#database.prepare('SELECT payload_json, updated_at FROM family_wealth_record WHERE singleton = 1').get();
@@ -1640,7 +1649,12 @@ export class WorkspaceDatabase {
                     // present, so the tripwire stays 37 otherwise.
                     ...(payload.marketIntelligenceRecords === undefined
                         ? {}
-                        : { marketIntelligenceRecords: workspaceCollectionCounts(payload).marketIntelligenceRecords })
+                        : { marketIntelligenceRecords: workspaceCollectionCounts(payload).marketIntelligenceRecords }),
+                    // Optional, absent-preserved: only counted when
+                    // present, so the tripwire stays 37 otherwise.
+                    ...(payload.fireSimulationRecords === undefined
+                        ? {}
+                        : { fireSimulationRecords: payload.fireSimulationRecords.runs.length })
                 }
             };
         } catch (error) {

@@ -7,6 +7,12 @@
  * must choose and see every assumption. Liabilities are deducted from
  * investable assets by the calculator and labelled in the results, as
  * is any 1200-month truncation. Results are simulations, not guarantees.
+ *
+ * Each run is persisted (assumptions + result summary) to the
+ * fireSimulationRecords workspace collection so the monthly report
+ * reads the latest saved run with its valuation date instead of
+ * depending on this session. A persistence failure is named in the
+ * results and never hides the simulation itself.
  */
 import {
     simulateFireLifecycle,
@@ -21,6 +27,12 @@ import {
     requiredAssumptionPaise,
     requiredAssumptionPercent,
 } from './fire-simulator-input.js';
+import {
+    FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE,
+    appendFireSimulationRun,
+    readFireSimulationRecords,
+} from './fire-simulation-records.js';
+import { announceWorkspaceUpdated } from './workspace-snapshot.js';
 
 const $ = (id) => document.getElementById(id);
 const rupees = (paise) => '₹' + Math.round(paise / 100).toLocaleString('en-IN');
@@ -193,14 +205,28 @@ function run(mode) {
         renderTable(results, ['Age', 'Phase', 'Balance', 'Target corpus', 'Contributions (cum.)', 'Withdrawals (cum.)', 'Events net (cum.)'],
             result.rows.map((r) => [r.ageYears.toFixed(0), r.phase, rupees(r.balancePaise), rupees(r.targetCorpusPaise),
                 rupees(r.contributionsPaise), rupees(r.withdrawalsPaise), rupees(r.eventNetPaise)]));
-        window.dispatchEvent(new CustomEvent('pfo:fire-simulation-run', {
-            detail: {
-                investableAssetsPaise: result.investableAssetsPaise,
-                targetCorpusTodayPaise: result.targetCorpusTodayPaise,
-                assumptionsNote: 'FIRE simulator run this session with owner-supplied assumptions; '
-                    + 'a simulation, not a guarantee.',
-            },
-        }));
+        // Persist the run for the monthly report (and backup/server
+        // workspace). Identical re-runs are idempotent. Failure is
+        // disclosed, never silently session-only again.
+        try {
+            const { run: savedRun, appended } = appendFireSimulationRun(localStorage, {
+                input,
+                result,
+                recordedAt: new Date().toISOString(),
+            });
+            announceWorkspaceUpdated(window, [FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE]);
+            window.dispatchEvent(new CustomEvent('pfo:fire-simulation-run', {
+                detail: { run: savedRun },
+            }));
+            line(results, appended
+                ? `Run saved (valued ${savedRun.input.asOfDate}). The monthly report will read this `
+                    + 'saved run with its valuation date; it is disclosed unavailable there once stale.'
+                : `Identical run already saved (valued ${savedRun.input.asOfDate}); no duplicate was stored.`);
+            renderSavedRunStatus();
+        } catch (error) {
+            line(results, 'Warning: this run could not be saved, so the monthly report cannot use it: '
+                + (error instanceof Error ? error.message : String(error)));
+        }
         line(results, result.disclaimer);
         results.hidden = false;
     } catch (error) {
@@ -208,6 +234,24 @@ function run(mode) {
     }
 }
 
+function renderSavedRunStatus() {
+    const status = $('firesim-saved-status');
+    if (!status) return;
+    try {
+        const latest = readFireSimulationRecords(localStorage).runs.at(-1) ?? null;
+        status.textContent = latest === null
+            ? 'No FIRE run saved yet. Running the simulator saves the run and your assumptions '
+                + 'for the monthly report; assumption fields themselves are never prefilled.'
+            : `Latest saved FIRE run: valued ${latest.input.asOfDate}, recorded ${latest.recordedAt}, `
+                + `projected FI date ${latest.result.financialIndependenceDate ?? 'not reached under its assumptions'}. `
+                + 'The monthly report reads this run and discloses it unavailable once stale.';
+    } catch (error) {
+        status.textContent = 'Saved FIRE runs could not be read: '
+            + (error instanceof Error ? error.message : String(error));
+    }
+}
+
+renderSavedRunStatus();
 $('firesim-form')?.addEventListener('submit', (event) => { event.preventDefault(); run('base'); });
 $('firesim-sensitivity')?.addEventListener('click', () => run('sensitivity'));
 $('firesim-montecarlo')?.addEventListener('click', () => run('montecarlo'));

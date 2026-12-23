@@ -2,6 +2,7 @@ import { validateLedgerCorrectionProposalLogData } from './ledger-correction-pro
 import { validateLedgerReconciliationFindingsLogData } from './ledger-reconciliation-findings-log.js';
 import { validateLedgerFindingEvidenceCollection } from './ledger-finding-evidence.js';
 import { isCanonicalTimestamp } from './canonical-timestamp.js';
+import { readStoredJson } from './workspace-snapshot.js';
 
 export const LEDGER_CORRECTION_PROPOSALS_STORAGE_KEY = 'pfo-ledger-' + 'correction-proposals-v1';
 export const LEDGER_RECONCILIATION_FINDINGS_STORAGE_KEY = 'pfo-os.ledger-reconciliation-findings-log.v1';
@@ -30,11 +31,15 @@ const SESSION_ROW_STATES = [
 ];
 
 function parseStoredJson(storage, key, label) {
-    const raw = storage.getItem(key);
-    if (raw === null) return null;
+    // Shared snapshot when storage is the browser localStorage (one
+    // deep-frozen parse per raw value; an external write changes the
+    // raw string, so a payload can never carry stale collections),
+    // a plain parse for injected storage. Absent reads as null;
+    // corrupt JSON throws, labelled, instead of dropping a collection.
     try {
-        return JSON.parse(raw);
+        return readStoredJson(storage, key, null);
     } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
         throw new Error(label + ' storage is not valid JSON.', { cause: error });
     }
 }

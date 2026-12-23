@@ -112,7 +112,7 @@ export function corporateActionsProvider(partition, asOf) {
 /** D: FIRE simulation result -> projected FI date text, or honest empty. */
 export function fireProvider(result, asOf) {
     if (!isObject(result)) {
-        return empty('No FIRE simulation has been run. Open the simulator and choose your own return and inflation assumptions — none are assumed for you.');
+        return empty('No FIRE simulation run has been saved yet. Open the simulator and choose your own return and inflation assumptions — none are assumed for you.');
     }
     const warnings = ['Simulation from assumptions you chose — not a guaranteed outcome.'];
     if (result.reachedByTargetAge === false) {
@@ -335,22 +335,60 @@ export function ownerDecisionsFromAlerts(alerts, limit = 10) {
 }
 
 /**
- * Monthly-report FIRE progress from a simulator run this session.
- * Null unless a run supplied both figures; assumptions travel with
- * the section and it stays labelled a simulation.
+ * Monthly-report FIRE progress from the latest PERSISTED simulator
+ * run (Wave C slice 2), read back with its valuation (as-of) date.
+ * Null when no run is supplied, the run is future-dated relative
+ * to the report valuation date, or it is stale (as-of more than
+ * 45 days before the valuation — the same horizon the canonical
+ * report validator enforces). Assumptions are read from the
+ * persisted run itself; nothing is prefilled or invented, and the
+ * section stays labelled a simulation.
  */
-export function monthlyFireProgress(run) {
-    if (!isObject(run)
-        || !Number.isSafeInteger(run.investableAssetsPaise) || run.investableAssetsPaise < 0
-        || !Number.isSafeInteger(run.targetCorpusTodayPaise) || run.targetCorpusTodayPaise <= 0
-        || typeof run.assumptionsNote !== 'string' || run.assumptionsNote.trim() === '') {
+export const MONTHLY_FIRE_MAX_AGE_DAYS = 45;
+export function monthlyFireProgress(run, valuationDate) {
+    if (!isObject(run) || !isObject(run.input) || !isObject(run.result)
+        || typeof run.recordedAt !== 'string' || run.recordedAt.trim() === '') {
         return null;
     }
+    const { input, result } = run;
+    if (!Number.isSafeInteger(result.investableAssetsPaise) || result.investableAssetsPaise < 0
+        || !Number.isSafeInteger(result.targetCorpusTodayPaise) || result.targetCorpusTodayPaise <= 0
+        || !Number.isSafeInteger(result.liabilitiesPaise) || result.liabilitiesPaise < 0
+        || !Number.isSafeInteger(result.openingBalancePaise)
+        || result.openingBalancePaise !== result.investableAssetsPaise - result.liabilitiesPaise
+        || typeof input.asOfDate !== 'string'
+        || !/^\d{4}-\d{2}-\d{2}$/.test(input.asOfDate)) {
+        return null;
+    }
+    const rates = [
+        input.expectedAnnualReturn, input.annualInflationRate,
+        input.annualContributionGrowthRate, input.withdrawalRate,
+    ];
+    if (!rates.every((rate) => typeof rate === 'number' && Number.isFinite(rate))) return null;
+    const valuationMs = valuationDate instanceof Date
+        ? valuationDate.getTime()
+        : Date.parse(valuationDate);
+    if (!Number.isFinite(valuationMs)) return null;
+    const ageDays = Math.floor(
+        (valuationMs - Date.parse(`${input.asOfDate}T00:00:00.000Z`)) / (24 * 60 * 60 * 1000),
+    );
+    if (ageDays < 0 || ageDays > MONTHLY_FIRE_MAX_AGE_DAYS) return null;
+    const pct = (rate) => `${(rate * 100).toFixed(2)}%`;
     return {
-        currentCorpusMinorUnits: run.investableAssetsPaise,
-        targetCorpusMinorUnits: run.targetCorpusTodayPaise,
-        progressFraction: run.investableAssetsPaise / run.targetCorpusTodayPaise,
-        assumptionsNote: run.assumptionsNote,
+        currentCorpusMinorUnits: result.investableAssetsPaise,
+        targetCorpusMinorUnits: result.targetCorpusTodayPaise,
+        progressFraction: result.investableAssetsPaise / result.targetCorpusTodayPaise,
+        valuationDate: input.asOfDate,
+        recordedAt: run.recordedAt,
+        liabilitiesMinorUnits: result.liabilitiesPaise,
+        openingBalanceMinorUnits: result.openingBalancePaise,
+        financialIndependenceDate: result.financialIndependenceDate ?? null,
+        assumptionsNote: `Saved FIRE simulator run valued ${input.asOfDate}, recorded ${run.recordedAt}, `
+            + `with owner-supplied assumptions: return ${pct(input.expectedAnnualReturn)}, `
+            + `inflation ${pct(input.annualInflationRate)}, contribution growth `
+            + `${pct(input.annualContributionGrowthRate)}, withdrawal rate ${pct(input.withdrawalRate)}. `
+            + 'Liabilities are deducted from investable assets for the opening simulated balance; '
+            + 'illiquid assets are excluded. A simulation, not a guarantee.',
     };
 }
 
@@ -506,28 +544,52 @@ export function monthlyHouseholdCashFlow(entries, period) {
     };
 }
 
-/** Liability drill-down rows per member; reconciles to family totals. */
+/**
+ * Liability drill-down rows per loan, from the analysis per-loan
+ * drill-down (`analysis.liabilities`). Rows reconcile to the
+ * verified/estimated family totals or the section is null
+ * (disclosed missing) — per-member aggregates are never shown as
+ * if they were loans. An analysis serialized before the
+ * drill-down existed supports the section only when it records
+ * no liabilities at all.
+ */
 export function monthlyLiabilitiesDetail(analysis) {
     if (!isObject(analysis) || !Array.isArray(analysis.members)) return null;
-    const rows = [];
+    let verifiedTotal = 0;
+    let estimatedTotal = 0;
     for (const member of analysis.members) {
         if (!Number.isSafeInteger(member.liabilitiesVerifiedMinorUnits)
             || !Number.isSafeInteger(member.liabilitiesEstimatedMinorUnits)) return null;
-        if (member.liabilitiesVerifiedMinorUnits > 0) {
-            rows.push({
-                label: `${member.memberName} — verified liabilities`,
-                amountMinorUnits: member.liabilitiesVerifiedMinorUnits,
-                basis: 'verified',
-            });
-        }
-        if (member.liabilitiesEstimatedMinorUnits > 0) {
-            rows.push({
-                label: `${member.memberName} — estimated liabilities (labelled)`,
-                amountMinorUnits: member.liabilitiesEstimatedMinorUnits,
-                basis: 'estimated',
-            });
-        }
+        verifiedTotal += member.liabilitiesVerifiedMinorUnits;
+        estimatedTotal += member.liabilitiesEstimatedMinorUnits;
     }
+    if (!Array.isArray(analysis.liabilities)) {
+        return verifiedTotal === 0 && estimatedTotal === 0 ? { rows: [] } : null;
+    }
+    const rows = [];
+    let verified = 0;
+    let estimated = 0;
+    for (const loan of analysis.liabilities) {
+        if (!isObject(loan)
+            || typeof loan.description !== 'string' || loan.description.trim() === ''
+            || typeof loan.memberName !== 'string' || loan.memberName.trim() === ''
+            || !Number.isSafeInteger(loan.amountMinorUnits) || loan.amountMinorUnits < 0
+            || !['verified', 'manual-estimate'].includes(loan.basis)) return null;
+        const basis = loan.basis === 'verified' ? 'verified' : 'estimated';
+        if (basis === 'verified') verified += loan.amountMinorUnits;
+        else estimated += loan.amountMinorUnits;
+        rows.push({
+            label: `${loan.description} — ${loan.memberName}`
+                + (basis === 'estimated' ? ' (estimated, labelled)' : ''),
+            description: loan.description,
+            memberName: loan.memberName,
+            accountId: loan.accountId ?? null,
+            institutionId: loan.institutionId ?? null,
+            amountMinorUnits: loan.amountMinorUnits,
+            basis,
+        });
+    }
+    if (verified !== verifiedTotal || estimated !== estimatedTotal) return null;
     return { rows };
 }
 
@@ -583,6 +645,7 @@ export function monthlyDataQualityExceptions({
     generatedAt = null,
     householdCashFlowAvailable = true,
     fireAvailable = true,
+    fireUnavailableReason = null,
 } = {}) {
     const exceptions = [];
     for (const entry of unappliedCorporateActions) {
@@ -635,7 +698,9 @@ export function monthlyDataQualityExceptions({
         exceptions.push({
             severity: 'low',
             label: 'FIRE progress not included',
-            detail: 'No FIRE simulation has been run this session with owner-chosen assumptions.',
+            detail: typeof fireUnavailableReason === 'string' && fireUnavailableReason.trim() !== ''
+                ? fireUnavailableReason
+                : 'No saved FIRE simulation run with owner-chosen assumptions supports this report.',
             href: '#fire-simulator',
         });
     }

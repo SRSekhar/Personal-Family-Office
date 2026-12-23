@@ -21,6 +21,11 @@ import {
 import { buildTaxLotReport } from './investment-tax-lots.js';
 import { analyzePortfolioRisk } from './portfolio-risk.js';
 import { AI_RESEARCH_RECORDS_STORAGE_NAMESPACE, readAiResearchRecords } from './ai-research-records.js';
+import {
+    FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE,
+    latestUsableFireRun,
+    readFireSimulationRecords,
+} from './fire-simulation-records.js';
 import { onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 import {
     corporateActionsProvider,
@@ -54,7 +59,6 @@ const KEYS = {
 
 let latestSnapshot = null;
 let latestReport = null;
-let latestFireRun = null;
 let latestPerformance = null;
 let latestTaxReport = null;
 let latestRiskSummary = null;
@@ -150,7 +154,23 @@ function refreshLedgerProviders() {
             register(slotId, { state: 'error', reason });
         }
     }
-    register('fire', fireProvider(null));
+    // D slot: latest persisted FIRE run, honestly empty until one
+    // is saved; corrupt records surface as an error, never a
+    // silently session-only figure.
+    try {
+        const latestRun = readFireSimulationRecords(localStorage).runs.at(-1) ?? null;
+        register('fire', latestRun === null
+            ? fireProvider(null)
+            : fireProvider(
+                { ...latestRun.result, reachedByTargetAge: latestRun.result.reachedByTargetAge },
+                latestRun.input.asOfDate,
+            ));
+    } catch (error) {
+        register('fire', {
+            state: 'error',
+            reason: error instanceof Error ? error.message : 'Saved FIRE simulation records are invalid.',
+        });
+    }
     // G slot: latest persisted explanation, honestly empty until the
     // producer appends one; corrupt records surface as an error.
     try {
@@ -228,7 +248,27 @@ async function generateMonthlyReport() {
             ownerDecisions = ownerDecisionsFromAlerts(alerts);
         } catch { ownerDecisions = []; }
         const generatedAt = new Date();
-        const fireProgress = monthlyFireProgress(latestFireRun);
+        // FIRE progress reads the latest persisted run with its
+        // valuation date; absent/stale/future-dated runs are
+        // disclosed unavailable with the reason, never filled in.
+        let fireProgress = null;
+        let fireUnavailableReason = null;
+        try {
+            const usable = latestUsableFireRun(
+                readFireSimulationRecords(localStorage), valuationDate,
+            );
+            fireUnavailableReason = usable.unavailableReason;
+            fireProgress = usable.run === null
+                ? null
+                : monthlyFireProgress(usable.run, valuationDate);
+            if (usable.run !== null && fireProgress === null) {
+                fireUnavailableReason = 'The latest saved FIRE run could not support the monthly '
+                    + 'report section; re-run the FIRE simulator with your own assumptions.';
+            }
+        } catch (error) {
+            fireUnavailableReason = 'Saved FIRE simulation records are invalid: '
+                + (error instanceof Error ? error.message : String(error));
+        }
         let householdCashFlow = null;
         try {
             householdCashFlow = monthlyHouseholdCashFlow(
@@ -256,6 +296,7 @@ async function generateMonthlyReport() {
                 generatedAt: generatedAt.toISOString(),
                 householdCashFlowAvailable: householdCashFlow !== null,
                 fireAvailable: fireProgress !== null,
+                fireUnavailableReason,
             }),
         });
         register('monthly-report', monthlyReportProvider(latestReport));
@@ -344,9 +385,10 @@ function initialize() {
     onWorkspaceUpdated([
         ...Object.values(KEYS), 'pfo-os.instrument-classifications.v1',
         CORPORATE_ACTIONS_STORAGE_NAMESPACE, AI_RESEARCH_RECORDS_STORAGE_NAMESPACE,
+        FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE,
     ], refreshLedgerProviders);
-    window.addEventListener('pfo:fire-simulation-run', (event) => {
-        latestFireRun = event.detail ?? null;
+    window.addEventListener('pfo:fire-simulation-run', () => {
+        refreshLedgerProviders();
     });
     window.addEventListener('pfo:intelligence-drilldown', handleDrillDown);
     window.addEventListener('pfo:portfolio-snapshot-built', (event) => {

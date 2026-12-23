@@ -10,6 +10,7 @@ import {
     withdrawLedgerDiscrepancySelection,
     LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE,
 } from './ledger-finding-evidence.js';
+import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 const $ = (selector) => document.querySelector(selector);
 const TRANSACTIONS_NAMESPACE = 'pfo-os.investment-transactions.v1';
@@ -21,22 +22,23 @@ const FINDINGS_NAMESPACE = 'pfo-os.ledger-reconciliation-findings-log.v1';
 function privateWorkspace() {
     return $('#workspace-label')?.textContent.includes('PRIVATE') === true;
 }
+// Shared snapshot reads (ruling 4A): one deep-frozen parse per raw
+// value, keyed by the exact stored string, so an external write can
+// never serve stale figures. Corrupt JSON throws and surfaces in
+// render()/the duplicate-scan panel instead of silently reading as
+// an empty collection.
 function readJson(key, fallback) {
-    try {
-        const raw = localStorage.getItem(key);
-        return raw === null ? fallback : JSON.parse(raw);
-    } catch {
-        return fallback;
-    }
+    return sharedWorkspaceSnapshot().read(key, fallback);
 }
 function readCollection() {
-    const raw = localStorage.getItem(LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE);
-    if (raw === null) return [];
-    return validateLedgerFindingEvidenceCollection(JSON.parse(raw));
+    return validateLedgerFindingEvidenceCollection(
+        sharedWorkspaceSnapshot().read(LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE, []),
+    );
 }
 function persist(collection) {
     localStorage.setItem(LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE, JSON.stringify(collection));
     window.dispatchEvent(new Event('pfo:database-updated'));
+    announceWorkspaceUpdated(window, [LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE]);
 }
 function setError(message) {
     const node = $('#ledger-finding-evidence-error');
@@ -276,6 +278,8 @@ function renderDuplicates() {
     try {
         result = detectLedgerDuplicateTransactions(readJson(TRANSACTIONS_NAMESPACE, []));
     } catch (error) {
+        // No stale summary beside the unavailable scan.
+        $('#ledger-finding-evidence-duplicate-summary').textContent = '';
         const row = document.createElement('tr');
         const node = cell(row, 'Duplicate scan unavailable: ' + (error instanceof Error ? error.message : String(error)));
         node.colSpan = 3;
@@ -418,6 +422,17 @@ document.addEventListener('DOMContentLoaded', () => {
             setError(error instanceof Error ? error.message : String(error));
         }
     });
-    window.addEventListener('pfo:workspace-updated', render);
+    // Targeted invalidation: every key render() reads, including the
+    // audit-trail sources and the duplicate-scan transactions. An
+    // unscoped announcement (workspace switch, full restore) still
+    // refreshes, so private figures never survive it.
+    onWorkspaceUpdated([
+        LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE,
+        TRANSACTIONS_NAMESPACE,
+        RUNS_NAMESPACE,
+        SESSIONS_NAMESPACE,
+        PROPOSALS_NAMESPACE,
+        FINDINGS_NAMESPACE,
+    ], render);
     render();
 });

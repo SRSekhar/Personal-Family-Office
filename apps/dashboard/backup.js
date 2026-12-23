@@ -28,6 +28,7 @@ import { parseConsolidatedFamilyWealthRecords } from './family-shared-ownership.
 import { parseAiResearchRecords } from './ai-research-records.js';
 import { parseAiProviderSelection, parseAiProviderSelectionForRestore } from './ai-provider-selection.js';
 import { labRecordCount, parseLabRecords, parseLabRecordsForRestore } from './market-intelligence-lab.js';
+import { parseFireSimulationRecords } from './fire-simulation-records.js';
 
 /**
  * Collections a workspace backup deliberately does not carry, with the
@@ -74,7 +75,7 @@ const BACKUP_VERSION_KEYS = {
         'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'ledgerFindingEvidence',
         'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets',
         'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'aiProviderSelection',
-        'marketIntelligenceRecords']
+        'marketIntelligenceRecords', 'fireSimulationRecords']
 };
 
 function knownBackupKeys(schemaVersion) {
@@ -172,6 +173,21 @@ function validateOptionalAiResearchRecords(value) {
         return parseAiResearchRecords(value);
     } catch (error) {
         throw new Error(`The backup AI research records are invalid: ${error instanceof Error ? error.message : String(error)} No records were imported.`, { cause: error });
+    }
+}
+
+function validateOptionalFireSimulationRecords(value) {
+    // Present-but-null/empty must not silently wipe saved FIRE runs
+    // on restore; absent preserves them. Present runs are
+    // strict-validated, including re-running the canonical
+    // simulator against the persisted assumptions.
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw new Error('The backup FIRE simulation records are invalid: a present collection must be an object. No records were imported.');
+    }
+    try {
+        return parseFireSimulationRecords(value);
+    } catch (error) {
+        throw new Error(`The backup FIRE simulation records are invalid: ${error instanceof Error ? error.message : String(error)} No records were imported.`, { cause: error });
     }
 }
 
@@ -334,6 +350,13 @@ export function validateBackupPayload(payload, expectedCurrency, options = {}) {
     const marketIntelligenceRecords = payload.schemaVersion === 16 && payload.marketIntelligenceRecords !== undefined
         ? validateOptionalMarketIntelligenceRecords(payload.marketIntelligenceRecords, forRestore)
         : undefined;
+    // Wave C slice 2: persisted FIRE runs/assumptions are an
+    // optional v16 collection. Absent preserves existing runs;
+    // present is strict-validated (result recomputed from the
+    // persisted owner assumptions, never trusted).
+    const fireSimulationRecords = payload.schemaVersion === 16 && payload.fireSimulationRecords !== undefined
+        ? validateOptionalFireSimulationRecords(payload.fireSimulationRecords)
+        : undefined;
     return {
         ...(excludedCollections === undefined ? {} : { excludedCollections }),
         ...(accountConnections === undefined ? {} : { accountConnections }),
@@ -348,6 +371,7 @@ export function validateBackupPayload(payload, expectedCurrency, options = {}) {
         ...(aiResearchRecords === undefined ? {} : { aiResearchRecords }),
         ...(aiProviderSelection === undefined ? {} : { aiProviderSelection }),
         ...(marketIntelligenceRecords === undefined ? {} : { marketIntelligenceRecords }),
+        ...(fireSimulationRecords === undefined ? {} : { fireSimulationRecords }),
         records, goals, cashFlowEntries, budgets, historicalSnapshots, ...(investmentLedger ?? {}), ...(cashLedger ?? {}), ...(allocationPolicies ?? {}), ...(concentrationPolicies ?? {}), ...(exposureClassifications ?? {}), ...(exposurePolicies ?? {}), ...(drawdownSnapshots ?? {}), ...(drawdownCalendars ?? {}), ...(statementEvidence ?? {}), ...(familyRegistry ?? {}), ...(ledgerTemplates ?? {}), ...(ledgerPendingReview ?? {}), ...(ledgerReconciliationHistory ?? {}), ...(v16Collections ?? {}),
         includesGoals: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].includes(payload.schemaVersion), includesCashFlow, includesHistoricalSnapshots,
         ...(investmentLedger ? { includesInvestmentLedger: true } : {}),
@@ -381,7 +405,8 @@ export function validateBackupPayload(payload, expectedCurrency, options = {}) {
         ...(consolidatedFamilyWealthRecords !== undefined ? { includesConsolidatedFamilyWealthRecords: true } : {}),
         ...(aiResearchRecords !== undefined ? { includesAiResearchRecords: true } : {}),
         ...(aiProviderSelection !== undefined ? { includesAiProviderSelection: true } : {}),
-        ...(marketIntelligenceRecords !== undefined ? { includesMarketIntelligenceRecords: true } : {})
+        ...(marketIntelligenceRecords !== undefined ? { includesMarketIntelligenceRecords: true } : {}),
+        ...(fireSimulationRecords !== undefined ? { includesFireSimulationRecords: true } : {})
     };
 }
 
@@ -518,6 +543,10 @@ export function summarizeValidatedBackup(backup) {
                     ownerApprovedActivation: backup.marketIntelligenceRecords.providerGate.ownerApprovedActivation,
                     monthlySpendLimitUsd: backup.marketIntelligenceRecords.providerGate.monthlySpendLimitUsd }
                 : null
+        } : {}),
+        ...(backup.includesFireSimulationRecords === true ? { includesFireSimulationRecords: true,
+            fireSimulationRunCount: backup.fireSimulationRecords.runs.length,
+            latestFireSimulationAsOfDate: backup.fireSimulationRecords.runs.at(-1)?.input.asOfDate ?? null
         } : {}),
         ...(Array.isArray(backup.excludedCollections) ? { excludedCollections: backup.excludedCollections } : {}),
         ...(backup.includesInvestmentLedger === true ? {

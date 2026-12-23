@@ -83,6 +83,7 @@ export type {
     FamilyWealthHoldingInput,
     FamilyWealthInstrumentConcentration,
     FamilyWealthLiabilityInput,
+    FamilyWealthLiabilityRow,
     FamilyWealthMemberResult,
     FamilyWealthMetric,
     FamilyWealthOwnershipSplit,

@@ -351,7 +351,11 @@ async function buildSnapshot() {
     if (asOfDate === '') {
         throw new Error('Enter the snapshot as-of date.');
     }
-    const asOf = new Date(asOfDate + 'T23:59:59.999Z');
+    // End-of-day in Asia/Kolkata (UTC+05:30): 23:59:59.999 IST is
+    // 18:29:59.999Z on the same date. A UTC end-of-day instant is
+    // already the next day/month in IST, which would shift the
+    // derived valuation month.
+    const asOf = new Date(asOfDate + 'T18:29:59.999Z');
     $('#investment-portfolio-snapshot-status').textContent = 'Building the snapshot…';
     $('#investment-portfolio-snapshot-error').hidden = true;
     const [analytics, models] = await Promise.all([
