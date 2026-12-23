@@ -561,7 +561,10 @@ try {
     assertNoPageErrors(pageErrors, 'planning/obligations/monthly/Lab/monitoring content');
     await page.locator('.nav-item[href="#family-setup"]').click();
     await page.waitForFunction(() => globalThis.location.hash === '#family-setup');
-    assert.equal(await page.locator('.nav-item[href="#family-setup"]').getAttribute('aria-current'), 'page');
+    // aria-current syncs on hashchange, which can land after the hash
+    // itself is observable; wait for the synced state, not just hash.
+    await page.waitForFunction(() => globalThis.document
+        .querySelector('.nav-item[href="#family-setup"]')?.getAttribute('aria-current') === 'page');
     assertNoPageErrors(pageErrors, 'navigation');
 
     // Private workspace: the family record and the ledger live here.
