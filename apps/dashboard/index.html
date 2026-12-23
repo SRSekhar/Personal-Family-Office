@@ -2346,12 +2346,31 @@
                         <label class="field-label" for="market-lab-reg-aliases">Aliases (comma separated)<input id="market-lab-reg-aliases" type="text"></label>
                         <div class="button-row"><button class="button button-secondary button-small" type="submit">Add/update registry entry</button></div>
                     </form>
+                    <form id="market-lab-consent-form">
+                        <h4>Source consent</h4>
+                        <p class="form-note">Licensed-feed, RSS, official-filing, X and Telegram documents can only be ingested under a recorded, unexpired consent with the ingestion use permitted. Consent always expires — indefinite consent is refused. Private Telegram chats and scraped content are never accepted, with or without consent. Revoking or expiry quarantines already-ingested documents (kept for provenance, excluded from new research/AI); they are never silently deleted.</p>
+                        <label class="field-label" for="market-lab-consent-kind">Consent source kind<select id="market-lab-consent-kind"><option value="official-filing">Official filing</option><option value="rss-permitted">Permitted RSS</option><option value="licensed-feed">Licensed feed</option><option value="x-api-permitted">Official X API</option><option value="telegram-consent">Telegram (consented group/channel only)</option></select></label>
+                        <label class="field-label" for="market-lab-consent-scope">Consent scope (account, chat or feed identifier)<input id="market-lab-consent-scope" type="text"></label>
+                        <label class="field-label" for="market-lab-consent-by">Consented by<input id="market-lab-consent-by" type="text"></label>
+                        <label class="field-label" for="market-lab-consent-evidence">Consent evidence (where permission is recorded)<input id="market-lab-consent-evidence" type="text"></label>
+                        <label class="field-label" for="market-lab-consent-expiry">Consent expires (end of day IST)<input id="market-lab-consent-expiry" type="date"></label>
+                        <label class="field-label" for="market-lab-use-ingestion">Permitted use: ingestion into the Lab<input id="market-lab-use-ingestion" type="checkbox" checked></label>
+                        <label class="field-label" for="market-lab-use-research-analysis">Permitted use: research analysis<input id="market-lab-use-research-analysis" type="checkbox" checked></label>
+                        <label class="field-label" for="market-lab-use-ai-commentary">Permitted use: AI commentary (external transmission)<input id="market-lab-use-ai-commentary" type="checkbox"></label>
+                        <div class="button-row"><button class="button button-secondary button-small" type="submit">Record source consent</button></div>
+                    </form>
+                    <form id="market-lab-revoke-form">
+                        <label class="field-label" for="market-lab-revoke-consent">Consent to revoke<select id="market-lab-revoke-consent"><option value="">No revocable consent recorded</option></select></label>
+                        <label class="field-label" for="market-lab-revoke-reason">Revocation reason<input id="market-lab-revoke-reason" type="text"></label>
+                        <div class="button-row"><button class="button button-secondary button-small" type="submit">Revoke selected consent</button></div>
+                    </form>
                     <form id="market-lab-ingest-form">
-                        <label class="field-label" for="market-lab-source-kind">Source kind<select id="market-lab-source-kind"><option value="owner-provided">Owner-provided</option><option value="official-filing">Official filing</option><option value="rss-permitted">Permitted RSS</option><option value="licensed-feed">Licensed feed (evidence required)</option><option value="x-api-permitted">Official X API (consent required)</option><option value="telegram-consent">Telegram consent (evidence required)</option></select></label>
+                        <label class="field-label" for="market-lab-source-kind">Source kind<select id="market-lab-source-kind"><option value="owner-provided">Owner-provided</option><option value="official-filing">Official filing (consent required)</option><option value="rss-permitted">Permitted RSS (consent required)</option><option value="licensed-feed">Licensed feed (consent required)</option><option value="x-api-permitted">Official X API (consent required)</option><option value="telegram-consent">Telegram consent (consent required)</option></select></label>
+                        <label class="field-label" for="market-lab-consent">Linked source consent (required except owner-provided)<select id="market-lab-consent"><option value="">No linked consent — owner-provided documents only</option></select></label>
                         <label class="field-label" for="market-lab-source-label">Source label<input id="market-lab-source-label" type="text"></label>
                         <label class="field-label" for="market-lab-doc-title">Document title<input id="market-lab-doc-title" type="text"></label>
                         <label class="field-label" for="market-lab-doc-body">Document text<textarea id="market-lab-doc-body" rows="4"></textarea></label>
-                        <label class="field-label" for="market-lab-evidence">Permission/consent evidence<input id="market-lab-evidence" type="text" placeholder="Required for licensed/X/Telegram"></label>
+                        <label class="field-label" for="market-lab-evidence">Permission evidence note (owner-provided only; consent-linked documents use the consent evidence)<input id="market-lab-evidence" type="text" placeholder="Optional for owner-provided"></label>
                         <div class="button-row"><button class="button button-secondary button-small" type="submit">Ingest permitted document</button></div>
                     </form>
                     <form id="market-lab-research-form">

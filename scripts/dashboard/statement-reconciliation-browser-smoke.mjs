@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import process from 'node:process';
 import { createRequire } from 'node:module';
 import { once } from 'node:events';
 import { createDashboardServer } from './serve.mjs';
+import { armDialog, createSmokeTracker, expectToast } from './smoke-harness.mjs';
+
+const tracker = createSmokeTracker('Investment statement reconciliation browser smoke');
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
@@ -62,6 +64,7 @@ try {
         'statement evidence import controls must be disabled in sample mode');
 
     await page.locator('#switch-private-button').click();
+    await page.waitForFunction(() => globalThis.document.querySelector('#workspace-label')?.textContent === 'PRIVATE WORKSPACE');
     assert.equal(await page.locator('#workspace-label').innerText(), 'PRIVATE WORKSPACE');
     await page.waitForFunction(() => globalThis.document.querySelector('#database-storage-status')?.textContent.includes('SQLite ready'));
     assert.equal(await controls.evaluateAll((items) => items.every((item) => !item.disabled)), true,
@@ -93,15 +96,16 @@ try {
     // ledger) must be saved to SQLite first, and the run records
     // who checked it.
     await page.locator('#investment-statement-checked-by').fill('Browser Smoke Operator');
-    // Wait for this save's own PUT, not the toast: a previous save's
-    // toast text satisfies the wait instantly while the PUT is
-    // still in flight, letting later steps race the save.
-    await Promise.all([
-        page.waitForResponse((response) => response.request().method() === 'PUT'
-            && response.url().includes('/api/v1/workspace') && response.ok()),
-        page.locator('#database-save-button').click()
-    ]);
-    await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('Complete private workspace saved'));
+    // Wait for this save's own PUT and a FRESH toast: expectToast
+    // clears the previous save's toast text before the click, so
+    // neither wait can be satisfied stale while the PUT is in flight.
+    await expectToast(page, 'Complete private workspace saved', async () => {
+        await Promise.all([
+            page.waitForResponse((response) => response.request().method() === 'PUT'
+                && response.url().includes('/api/v1/workspace') && response.ok()),
+            page.locator('#database-save-button').click()
+        ]);
+    });
     await page.locator('#investment-statement-run').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#investment-statement-result-summary')?.textContent.includes('1 reconciled'));
     assert.match(await page.locator('#investment-statement-result-rows').innerText(), /matched/);
@@ -116,7 +120,7 @@ try {
     assert.match(csv, /browser-statement-1/);
     assert.match(csv, /transaction-1/);
     assert.match(csv, /matched/);
-    process.stdout.write('PASS: normalized transaction evidence imports privately, reconciles, and exports CSV.\n');
+    tracker.pass('normalized transaction evidence imports privately, reconciles, and exports CSV.');
 
     const ledgerAfter = await page.evaluate(() => ({
         accounts: JSON.parse(globalThis.localStorage.getItem('pfo-os.investment-accounts.v1') || '[]'),
@@ -126,29 +130,29 @@ try {
     }));
     assert.deepEqual(ledgerAfter, ledgerBefore, 'statement reconciliation must not mutate the investment ledger');
 
-    // Wait for this save's own PUT, not the toast: a previous save's
-    // toast text satisfies the wait instantly while the PUT is
-    // still in flight, letting later steps race the save.
-    await Promise.all([
-        page.waitForResponse((response) => response.request().method() === 'PUT'
-            && response.url().includes('/api/v1/workspace') && response.ok()),
-        page.locator('#database-save-button').click()
-    ]);
-    await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('Complete private workspace saved'));
+    // Wait for this save's own PUT and a FRESH toast: expectToast
+    // clears the previous save's toast text before the click, so
+    // neither wait can be satisfied stale while the PUT is in flight.
+    await expectToast(page, 'Complete private workspace saved', async () => {
+        await Promise.all([
+            page.waitForResponse((response) => response.request().method() === 'PUT'
+                && response.url().includes('/api/v1/workspace') && response.ok()),
+            page.locator('#database-save-button').click()
+        ]);
+    });
     const saved = await page.evaluate(async () => {
-        const response = await globalThis.fetch('/api/v1/workspace');
+        const response = await globalThis.fetch('/api/v1/workspace', { signal: globalThis.AbortSignal.timeout(30000) });
         if (!response.ok) throw new Error('Could not read the saved SQLite workspace.');
         return (await response.json()).payload;
     });
     assert.equal(saved.schemaVersion, 16);
     assert.deepEqual(saved.investmentStatementEvidence, [statement],
         'SQLite schema v16 should persist the exact immutable statement evidence');
-    const restoreDialogPromise = page.waitForEvent('dialog');
-    await page.locator('#database-restore-button').click();
-    const restoreDialog = await restoreDialogPromise;
-    assert.match(restoreDialog.message(), /Backup import preview/);
-    await restoreDialog.accept();
-    await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('Restored full workspace from the local SQLite database'));
+    const restoreDialogMessage = armDialog(page, 'accept');
+    await expectToast(page, 'Restored full workspace from the local SQLite database', async () => {
+        await page.locator('#database-restore-button').click();
+        assert.match(await restoreDialogMessage, /Backup import preview/);
+    });
     assert.deepEqual(await page.evaluate(() => JSON.parse(globalThis.localStorage.getItem('pfo-os.investment-statement-evidence.v1') || '[]')),
         [statement], 'SQLite restore should preserve the statement evidence collection');
     assert.deepEqual(await page.evaluate(() => JSON.parse(globalThis.localStorage.getItem('pfo-os.investment-transactions.v1') || '[]')), [{
@@ -156,20 +160,23 @@ try {
         cashAmount: { amount: -200, currency: 'INR' }, quantity: 2, unitPrice: { amount: 100, currency: 'INR' },
         date: '2026-10-01T00:00:00.000Z', recordedAt: '2026-10-02T00:00:00.000Z'
     }], 'SQLite round-trip must not change existing ledger transactions');
-    process.stdout.write('PASS: SQLite schema v16 save/restore round-trips statement evidence without ledger mutation.\n');
+    tracker.pass('SQLite schema v16 save/restore round-trips statement evidence without ledger mutation.');
 
     await page.locator('#switch-demo-button').click();
+    await page.locator('#investment-statement-demo-note').waitFor({ state: 'visible' });
     assert.ok(await page.locator('#investment-statement-demo-note').isVisible());
     assert.equal(await controls.evaluateAll((items) => items.every((item) => item.disabled)), true,
         'switching back to sample mode must disable statement evidence import');
     assert.deepEqual(pageErrors, [], 'statement reconciliation browser workflow must not produce uncaught JavaScript errors');
-    process.stdout.write('PASS: statement reconciliation remains isolated from the sample workspace.\n');
+    tracker.pass('statement reconciliation remains isolated from the sample workspace.');
     await context.close();
 } catch (error) {
-    process.stderr.write('Investment statement reconciliation browser smoke test failed.\n');
+    tracker.fail(error);
     throw error;
 } finally {
-    if (browser) await browser.close();
-    if (server?.listening) await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-    if (temporaryDirectory) await rm(temporaryDirectory, { recursive: true, force: true });
+    await tracker.cleanup(async () => {
+        if (browser) await browser.close();
+        if (server?.listening) await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+        if (temporaryDirectory) await rm(temporaryDirectory, { recursive: true, force: true });
+    });
 }

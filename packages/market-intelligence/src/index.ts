@@ -95,6 +95,12 @@ export interface IngestedDocument {
     /** Permission/consent/licence reference; required for gated sources. */
     readonly permissionEvidence: string | null;
     readonly synthetic: boolean;
+    /** Linked source-consent record id; null for owner/synthetic/legacy. */
+    readonly consentId: string | null;
+    /** Consent scope (account/chat/feed) the document was ingested under. */
+    readonly scopeId: string | null;
+    /** When ingestion happened; consent validity is judged at this instant. */
+    readonly ingestedAt: string | null;
 }
 
 export function ingestDocument(input: {
@@ -105,6 +111,9 @@ export function ingestDocument(input: {
     title: string;
     body: string;
     permissionEvidence?: string | null;
+    consentId?: string | null;
+    scopeId?: string | null;
+    ingestedAt?: string | null;
 }): IngestedDocument {
     if (!PERMITTED_SOURCES.has(input.sourceKind)) {
         fail(
@@ -134,6 +143,9 @@ export function ingestDocument(input: {
         body: requireText(input.body, 'body'),
         permissionEvidence: evidence,
         synthetic: input.sourceKind === 'synthetic-fixture',
+        consentId: input.consentId === null || input.consentId === undefined ? null : requireText(input.consentId, 'consentId'),
+        scopeId: input.scopeId === null || input.scopeId === undefined ? null : requireText(input.scopeId, 'scopeId'),
+        ingestedAt: input.ingestedAt === null || input.ingestedAt === undefined ? null : requireIsoDate(input.ingestedAt, 'ingestedAt'),
     });
 }
 

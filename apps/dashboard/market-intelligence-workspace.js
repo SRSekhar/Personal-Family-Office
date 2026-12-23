@@ -11,7 +11,9 @@
 import {
     appendLabIdea, appendLabRecord, appendLabRun, attributeLabVirtualPortfolio,
     buildLabResearchDoc, createLabIdea, effectiveLabRegistry, ingestLabDocument,
-    labCostStatus, readLabRecords, runSyntheticLabAnalysis, setLabProviderGate,
+    labConsentState, labCostStatus, labDocumentConsentState, LAB_PERMITTED_USE_LABELS,
+    readLabRecords, recordLabConsent, revokeLabConsent, runSyntheticLabAnalysis,
+    setLabProviderGate, usableLabDocuments,
     MARKET_INTELLIGENCE_LAB_NAMESPACE, upsertLabRegistryEntry,
 } from './market-intelligence-lab.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated } from './workspace-snapshot.js';
@@ -57,19 +59,75 @@ function render() {
             records.providerGate ?? null, records.costLedger ?? [], null, new Date().toISOString(),
         ).detail;
     }
+    const now = new Date().toISOString();
+    const consents = records.consents ?? [];
+    const consentSelect = $('#market-lab-consent');
+    if (consentSelect) {
+        const selected = consentSelect.value;
+        const placeholder = document.createElement('option');
+        placeholder.value = '';
+        placeholder.textContent = 'No linked consent — owner-provided documents only';
+        consentSelect.replaceChildren(placeholder, ...consents.map((consent) => {
+            const option = document.createElement('option');
+            option.value = consent.id;
+            option.textContent = `${consent.sourceKind} · ${consent.scopeId} · ${labConsentState(consent, now)} until ${consent.expiresAt}`;
+            return option;
+        }));
+        if (consents.some((c) => c.id === selected)) consentSelect.value = selected;
+    }
+    const revokeSelect = $('#market-lab-revoke-consent');
+    if (revokeSelect) {
+        const selected = revokeSelect.value;
+        const revocable = consents.filter((c) => c.status !== 'revoked');
+        const placeholder = document.createElement('option');
+        placeholder.value = '';
+        placeholder.textContent = revocable.length ? 'Select a consent to revoke' : 'No revocable consent recorded';
+        revokeSelect.replaceChildren(placeholder, ...revocable.map((consent) => {
+            const option = document.createElement('option');
+            option.value = consent.id;
+            option.textContent = `${consent.sourceKind} · ${consent.scopeId} · ${labConsentState(consent, now)}`;
+            return option;
+        }));
+        if (revocable.some((c) => c.id === selected)) revokeSelect.value = selected;
+    }
     status.textContent = `${(records.documents ?? []).length} permitted document(s), `
+        + `${consents.filter((c) => labConsentState(c, now) === 'active').length} active source consent(s) of ${consents.length} recorded, `
         + `${(records.researchDocs ?? []).length} research document(s), ${records.ideas.length} idea(s), `
         + `${records.runs.length} synthetic demo run(s) persisted locally · advisory only`;
+    if (consents.length === 0) {
+        line(output, 'No source consent recorded: licensed-feed, RSS, official-filing, X and Telegram ingestion is refused until consent is captured below. Owner-provided and synthetic demo documents need no consent.');
+    }
+    for (const consent of consents) {
+        const state = labConsentState(consent, now);
+        line(output, `Consent [${consent.sourceKind}] scope ${consent.scopeId} — ${state}; consented by ${consent.consentedBy}, `
+            + `recorded ${consent.recordedAt}, expires ${consent.expiresAt}; permitted uses: `
+            + `${consent.permittedUses.map((use) => LAB_PERMITTED_USE_LABELS[use]).join(', ')}; evidence: ${consent.evidence}`
+            + (consent.status === 'revoked' ? `; revoked ${consent.revokedAt}: ${consent.revocationReason}` : ''));
+    }
+    const usable = usableLabDocuments(records, now, 'research-analysis');
+    const quarantined = (records.documents ?? []).length - usable.length;
+    if (quarantined > 0) {
+        line(output, `${quarantined} document(s) quarantined from new research/AI (consent missing, expired, revoked, or research use not permitted); retained for provenance only, never silently deleted.`);
+    }
     for (const doc of records.documents ?? []) {
         line(output, `Document [${doc.sourceKind}] ${doc.title} — ${doc.sourceLabel}`
             + `${doc.permissionEvidence ? ` · evidence: ${doc.permissionEvidence}` : ''}`
-            + `${doc.synthetic ? ' · synthetic demo' : ''}`);
+            + `${doc.synthetic ? ' · synthetic demo' : ''}`
+            + ` · ${labDocumentConsentState(records, doc, now).detail}`);
     }
     for (const research of records.researchDocs ?? []) {
+        const docById = new Map((records.documents ?? []).map((d) => [d.id, d]));
+        const quarantinedSources = research.documentIds
+            .map((id) => docById.get(id))
+            .filter((doc) => doc && !usable.some((u) => u.id === doc.id)
+                && labDocumentConsentState(records, doc, now).state !== 'not-required');
         line(output, `Research ${research.ticker}: critic ${research.criticVerdict}`
             + `${research.syntheticOnly ? ' (synthetic demo)' : ''} · `
             + research.perspectives.map((p) => `${p.perspective}: ${p.observations.join(' ')}`).join(' | ')
-            + (research.criticFindings.length ? ` Critic: ${research.criticFindings.join(' ')}` : ''));
+            + (research.criticFindings.length ? ` Critic: ${research.criticFindings.join(' ')}` : '')
+            + (quarantinedSources.length
+                ? ` Note: ${quarantinedSources.length} source document(s) are now quarantined (consent missing/expired/revoked); this research is retained for provenance and must not be cited as currently consented.`
+                : ''));
     }
     const latest = records.runs.at(-1);
     if (latest) {
@@ -133,24 +191,69 @@ if (typeof document !== 'undefined') {
             synthetic: false,
         }));
     });
+    document.querySelector('#market-lab-consent-form')?.addEventListener('submit', (event) => {
+        event.preventDefault();
+        act(() => {
+            const expiryDate = value('#market-lab-consent-expiry');
+            if (!expiryDate) throw new RangeError('Consent expiry date is required; indefinite consent is refused.');
+            const permittedUses = ['ingestion', 'research-analysis', 'ai-commentary']
+                .filter((use) => document.querySelector(`#market-lab-use-${use}`)?.checked === true);
+            recordLabConsent(window.localStorage, {
+                id: stamp('lab-consent'), sourceKind: value('#market-lab-consent-kind'),
+                scopeId: value('#market-lab-consent-scope'),
+                consentedBy: value('#market-lab-consent-by'),
+                recordedAt: new Date().toISOString(),
+                // Expiry is end of the chosen day in IST.
+                expiresAt: new Date(`${expiryDate}T23:59:59.999+05:30`).toISOString(),
+                permittedUses, evidence: value('#market-lab-consent-evidence'),
+            });
+        });
+    });
+    document.querySelector('#market-lab-revoke-form')?.addEventListener('submit', (event) => {
+        event.preventDefault();
+        act(() => {
+            const consentId = value('#market-lab-revoke-consent');
+            if (!consentId) throw new RangeError('Select a recorded consent to revoke.');
+            revokeLabConsent(window.localStorage, {
+                consentId, revokedAt: new Date().toISOString(),
+                reason: value('#market-lab-revoke-reason'),
+            });
+        });
+    });
     document.querySelector('#market-lab-ingest-form')?.addEventListener('submit', (event) => {
         event.preventDefault();
-        act(() => appendLabRecord(window.localStorage, 'documents', ingestLabDocument({
-            id: stamp('lab-doc'), sourceKind: value('#market-lab-source-kind'),
-            sourceLabel: value('#market-lab-source-label'),
-            publishedAt: new Date().toISOString(),
-            title: value('#market-lab-doc-title'), body: value('#market-lab-doc-body'),
-            permissionEvidence: value('#market-lab-evidence').trim() || undefined,
-        })));
+        act(() => {
+            const records = readLabRecords(window.localStorage);
+            const consentId = value('#market-lab-consent') || null;
+            const consent = consentId
+                ? (records.consents ?? []).find((c) => c.id === consentId) : null;
+            if (consentId && !consent) throw new RangeError('Selected consent is no longer recorded; capture consent before ingesting.');
+            const now = new Date().toISOString();
+            appendLabRecord(window.localStorage, 'documents', ingestLabDocument({
+                id: stamp('lab-doc'), sourceKind: value('#market-lab-source-kind'),
+                sourceLabel: value('#market-lab-source-label'),
+                publishedAt: now, ingestedAt: now,
+                title: value('#market-lab-doc-title'), body: value('#market-lab-doc-body'),
+                permissionEvidence: consent ? consent.evidence
+                    : value('#market-lab-evidence').trim() || undefined,
+                consentId: consent ? consent.id : undefined,
+                scopeId: consent ? consent.scopeId : undefined,
+            }));
+        });
     });
     document.querySelector('#market-lab-research-form')?.addEventListener('submit', (event) => {
         event.preventDefault();
         act(() => {
             const records = readLabRecords(window.localStorage);
-            const documents = records.documents ?? [];
-            if (documents.length === 0) throw new RangeError('Ingest a permitted document before building research.');
+            const now = new Date().toISOString();
+            const documents = usableLabDocuments(records, now, 'research-analysis');
+            if (documents.length === 0) {
+                throw new RangeError((records.documents ?? []).length === 0
+                    ? 'Ingest a permitted document before building research.'
+                    : 'All ingested documents are quarantined (consent missing, expired, revoked, or research use not permitted); research is refused until consent is recorded/renewed and documents re-ingested.');
+            }
             appendLabRecord(window.localStorage, 'researchDocs', buildLabResearchDoc({
-                id: stamp('lab-research'), createdAt: new Date().toISOString(),
+                id: stamp('lab-research'), createdAt: now,
                 ticker: value('#market-lab-research-ticker'), documents,
                 registry: effectiveLabRegistry(records),
             }));

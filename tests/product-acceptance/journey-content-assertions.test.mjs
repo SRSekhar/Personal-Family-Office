@@ -82,6 +82,9 @@ describe('product journey asserts content, not just anchors', () => {
             'Paid activation off',
             'Selection alone never activates',
             '0 synthetic demo run\\(s\\) persisted locally',
+            'No source consent recorded',
+            'Record source consent',
+            'Revoke selected consent',
         ],
         monitoring: [
             'Unknown means not recorded — never assume healthy',

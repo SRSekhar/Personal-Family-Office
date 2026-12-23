@@ -203,6 +203,7 @@ export const MONTHLY_REPORT_DEFAULT_DRILL_DOWNS: Readonly<Record<string, string>
     fire: '#fire-simulator',
     risk: '#portfolio-risk',
     'data-quality': '#monthly-report',
+    decisions: '#obligations-register',
 };
 
 /** Concentration alert thresholds as fractions (0.25 = 25%). Report policy, caller-configurable. */
@@ -325,6 +326,8 @@ export function createMonthlyFamilyOfficeReport(
             cashMovements,
             fireProgress,
             sections,
+            ownerDecisions,
+            deriveRiskAlerts(analysis, riskPolicy),
         ),
     };
     validateMonthlyFamilyOfficeReport(report);
@@ -420,6 +423,8 @@ export function validateMonthlyFamilyOfficeReport(value: unknown): void {
         report.cashMovements,
         report.fireProgress,
         sections,
+        report.ownerDecisions,
+        report.riskAlerts,
     );
     if (JSON.stringify(expectedSummary) !== JSON.stringify(report.executiveSummary)) {
         throw new RangeError(
@@ -561,6 +566,8 @@ function buildExecutiveSummary(
     cashMovements: MonthlyReportCashMovements | null,
     fireProgress: MonthlyReportFireProgress | null,
     sections: MonthlyReportSections | null,
+    ownerDecisions: readonly MonthlyReportOwnerDecision[] = [],
+    riskAlerts: readonly MonthlyReportRiskAlert[] = [],
 ): string[] {
     const currency = analysis.currency;
     const lines: string[] = [
@@ -599,6 +606,26 @@ function buildExecutiveSummary(
         const flow = sections.householdCashFlow;
         lines.push(
             `Household cash flow in ${period}: income ${formatMoney(flow.incomeMinorUnits, currency)}, expenses ${formatMoney(flow.expensesMinorUnits, currency)}, net ${formatMoney(flow.netMinorUnits, currency)}.`,
+        );
+    }
+    lines.push(
+        `Liabilities: verified ${formatMoney(analysis.family.liabilitiesVerifiedMinorUnits, currency)}, estimated (labelled) ${formatMoney(analysis.family.liabilitiesEstimatedMinorUnits, currency)}.`,
+    );
+    if (sections?.capitalGains && sections.capitalGains.rows.length > 0) {
+        for (const row of sections.capitalGains.rows) {
+            lines.push(
+                `Capital gains (${row.currency}, never added across currencies): realised ${formatMoney(row.realizedTotalMinorUnits, row.currency)} (short-term ${formatMoney(row.realizedShortTermMinorUnits, row.currency)}, long-term ${formatMoney(row.realizedLongTermMinorUnits, row.currency)}).`,
+            );
+        }
+    }
+    if (riskAlerts.length > 0) {
+        lines.push(
+            `${String(riskAlerts.length)} concentration risk alert(s) against the report policy; see the risk section.`,
+        );
+    }
+    if (ownerDecisions.length > 0) {
+        lines.push(
+            `${String(ownerDecisions.length)} decision(s) require owner attention; see the decisions section.`,
         );
     }
     if (sections && sections.dataQualityExceptions.length > 0) {
@@ -1041,8 +1068,13 @@ export function renderMonthlyFamilyOfficeReportCsv(report: MonthlyFamilyOfficeRe
                 : '',
         ]);
     };
+    for (const line of report.executiveSummary) {
+        rows.push(['executive-summary', line, '', '']);
+    }
     metric('net-worth', 'verifiedNetWorth', analysis.family.netWorthVerified);
     metric('net-worth', 'netWorthIncludingEstimates', analysis.family.netWorthIncludingEstimates);
+    metric('net-worth', 'holdingsVerifiedValue', analysis.family.holdingsVerifiedValue);
+    metric('net-worth', 'cash', analysis.family.cash);
     if (analysis.changeSincePrior !== null) {
         rows.push(['net-worth-movement', 'priorAsOf', analysis.changeSincePrior.priorAsOf, '']);
         rows.push([
@@ -1051,8 +1083,28 @@ export function renderMonthlyFamilyOfficeReportCsv(report: MonthlyFamilyOfficeRe
             String(analysis.changeSincePrior.verifiedNetWorthChangeMinorUnits),
             '',
         ]);
+        rows.push([
+            'net-worth-movement',
+            'priorVerifiedNetWorth',
+            String(analysis.changeSincePrior.priorVerifiedNetWorthMinorUnits),
+            '',
+        ]);
+        rows.push([
+            'net-worth-movement',
+            'verifiedNetWorthChangePercent',
+            analysis.changeSincePrior.verifiedNetWorthChangePercent === null
+                ? ''
+                : String(analysis.changeSincePrior.verifiedNetWorthChangePercent),
+            analysis.changeSincePrior.verifiedNetWorthChangePercent === null
+                ? `Unavailable — ${analysis.changeSincePrior.verifiedNetWorthChangePercentUnavailableReason ?? 'no reason recorded'}`
+                : 'fraction',
+        ]);
     }
     rows.push(['gains', 'realizedPnl', String(analysis.performance.realizedPnlMinorUnits), '']);
+    rows.push(['gains', 'dividends', String(analysis.performance.dividendsMinorUnits), '']);
+    rows.push(['gains', 'interest', String(analysis.performance.interestMinorUnits), '']);
+    metric('gains', 'netGainVerified', analysis.performance.netGainVerified);
+    metric('gains', 'familyXirr', analysis.performance.xirr);
     metric('gains', 'unrealizedPnlVerified', analysis.performance.unrealizedPnlVerified);
     metric(
         'gains',
@@ -1069,6 +1121,41 @@ export function renderMonthlyFamilyOfficeReportCsv(report: MonthlyFamilyOfficeRe
             ]);
         }
     }
+    if (analysis.instrumentConcentration !== null) {
+        for (const row of analysis.instrumentConcentration.topInstruments) {
+            rows.push([
+                'concentration-instrument',
+                row.instrumentName ?? row.instrumentId,
+                String(row.valueMinorUnits),
+                `share ${String(row.share)}`,
+            ]);
+        }
+    }
+    if (analysis.sectorConcentration !== null) {
+        for (const row of analysis.sectorConcentration.sectors) {
+            rows.push([
+                'concentration-sector',
+                row.assetClass,
+                String(row.valueMinorUnits),
+                `weight ${String(row.weight)}`,
+            ]);
+        }
+        if (analysis.sectorConcentration.valueWithoutSectorMinorUnits > 0) {
+            rows.push([
+                'concentration-sector',
+                'withoutRecordedSector',
+                String(analysis.sectorConcentration.valueWithoutSectorMinorUnits),
+                'disclosed, never redistributed',
+            ]);
+        }
+    }
+    rows.push([
+        'risk-policy',
+        'maxInstrumentShare',
+        String(report.riskPolicy.maxInstrumentShare),
+        'fraction',
+    ]);
+    rows.push(['risk-policy', 'maxSectorShare', String(report.riskPolicy.maxSectorShare), 'fraction']);
     if (report.cashMovements !== null) {
         rows.push([
             'movements',
@@ -1154,6 +1241,11 @@ export function renderMonthlyFamilyOfficeReportCsv(report: MonthlyFamilyOfficeRe
     }
     for (const member of analysis.members) {
         metric('net-worth-by-member', member.memberName, member.netWorthVerified);
+        metric(
+            'net-worth-including-estimates-by-member',
+            member.memberName,
+            member.netWorthIncludingEstimates,
+        );
         rows.push([
             'liabilities-by-member',
             member.memberName,
@@ -1163,6 +1255,13 @@ export function renderMonthlyFamilyOfficeReportCsv(report: MonthlyFamilyOfficeRe
     }
     for (const account of analysis.accounts) {
         metric('account-holdings-verified', account.accountName, account.holdingsVerifiedValue);
+        metric('account-cash', account.accountName, account.cash);
+        rows.push([
+            'account-realized-pnl',
+            account.accountName,
+            String(account.realizedPnlMinorUnits),
+            account.memberName,
+        ]);
         metric('account-xirr', account.accountName, account.xirr);
     }
     const sections = isLegacySections(report) ? null : normalizeSections(report);

@@ -118,7 +118,11 @@ import process from 'node:process';
 import { createRequire } from 'node:module';
 import { once } from 'node:events';
 import { createDashboardServer } from './serve.mjs';
+import { armDialog, createSmokeTracker, expectElementText, expectToast } from './smoke-harness.mjs';
+
 import { BacktestDatasetWorkspace } from '../../packages/backtesting/dist/index.js';
+
+const tracker = createSmokeTracker('Product journey (browser)');
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
@@ -454,6 +458,7 @@ try {
     pageErrors = trackPageErrors(page);
     pageDiagnostics = trackPageDiagnostics(page);
 
+    tracker.step('1. navigation');
     // 1. Navigation: every product area renders.
     // Wait for the load event and then for rendered content, not networkidle:
     // the dashboard loads 19 module scripts plus several load-time API calls,
@@ -476,6 +481,7 @@ try {
     assert.match(await page.locator('#obligations-register-heading').textContent(), /Insurance, nominations/);
     assert.match(await page.locator('#obligations-register').textContent(), /Nothing is inferred/);
 
+    tracker.step('1B. planning/obligations/monthly/Lab/monitoring content');
     // 1B. Content assertions for the editors/reporting/Lab/monitoring
     // panels: dynamic empty/gated states and explanatory copy, not
     // just section anchors. Still in the sample workspace here.
@@ -541,10 +547,14 @@ try {
     await page.waitForFunction(() => globalThis.document.querySelector('#market-lab-status')
         ?.textContent.includes('advisory only'));
     assert.match(await page.locator('#market-lab-status').innerText(),
-        /0 permitted document\(s\), 0 research document\(s\), 0 idea\(s\), 0 synthetic demo run\(s\) persisted locally/);
+        /0 permitted document\(s\), 0 active source consent\(s\) of 0 recorded, 0 research document\(s\), 0 idea\(s\), 0 synthetic demo run\(s\) persisted locally/);
+    assert.match(await page.locator('#market-intelligence-lab').innerText(),
+        /No source consent recorded: licensed-feed, RSS, official-filing, X and Telegram ingestion is refused until consent is captured/);
     assert.match(await page.locator('#market-lab-ticker').innerText(), /SYNALPHA[\s\S]*SYNBETA/);
     assert.equal(await page.getByRole('button', { name: 'Run synthetic analysis', exact: true }).count(), 1);
     assert.equal(await page.getByRole('button', { name: 'Save provider gate', exact: true }).count(), 1);
+    assert.equal(await page.getByRole('button', { name: 'Record source consent', exact: true }).count(), 1);
+    assert.equal(await page.getByRole('button', { name: 'Revoke selected consent', exact: true }).count(), 1);
 
     assert.match(await page.locator('#ops-monitoring-heading').innerText(),
         /Local monitoring & alerts/);
@@ -581,6 +591,7 @@ try {
         'planning forms enable in the private workspace');
     assertNoPageErrors(pageErrors, 'private planning content');
 
+    tracker.step('2. family setup, save, reload, restart');
     // 2. Family setup: create, save, reload, restart.
     await page.goto(baseUrl + '#family-setup', { waitUntil: 'load' });
     await page.locator('#family-member-name').fill('E2E Self');
@@ -592,8 +603,8 @@ try {
     await page.locator('#family-institution-form button[type="submit"]').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#family-institutions-list')?.textContent.includes('Synthetic Bank'));
     await page.locator('#family-account-name').fill('E2E Savings');
-    await page.locator('#family-account-member').selectOption({ index: 1 });
-    await page.locator('#family-account-institution').selectOption({ index: 1 });
+    await page.locator('#family-account-member').selectOption({ label: 'E2E Self' });
+    await page.locator('#family-account-institution').selectOption({ label: 'Synthetic Bank' });
     await page.locator('#family-account-form button[type="submit"]').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#family-accounts-list')?.textContent.includes('E2E Savings'));
     // A second family account: the ledger seed (step 2B) aligns the
@@ -602,11 +613,11 @@ try {
     // them explicitly.
     await page.locator('#family-account-name').fill('E2E AMC');
     await page.locator('#family-account-type').selectOption('MutualFund');
-    await page.locator('#family-account-member').selectOption({ index: 1 });
-    await page.locator('#family-account-institution').selectOption({ index: 1 });
+    await page.locator('#family-account-member').selectOption({ label: 'E2E Self' });
+    await page.locator('#family-account-institution').selectOption({ label: 'Synthetic Bank' });
     await page.locator('#family-account-form button[type="submit"]').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#family-accounts-list')?.textContent.includes('E2E AMC'));
-    await page.locator('#family-holding-member').selectOption({ index: 1 });
+    await page.locator('#family-holding-member').selectOption({ label: 'E2E Self' });
     await page.locator('#family-holding-class').fill('Real estate');
     await page.locator('#family-holding-description').fill('E2E test flat');
     await page.locator('#family-holding-value').fill('5000000');
@@ -619,7 +630,7 @@ try {
     // saved in the canonical server record. Estimated basis, so the
     // verified snapshot net worth in step 5B is unchanged; the
     // estimated-liabilities line there must show it.
-    await page.locator('#family-liability-member').selectOption({ index: 1 });
+    await page.locator('#family-liability-member').selectOption({ label: 'E2E Self' });
     await page.locator('#family-liability-description').fill('E2E home loan');
     await page.locator('#family-liability-amount').fill('10000');
     await page.locator('#family-liability-basis').selectOption('manual-estimate');
@@ -642,6 +653,7 @@ try {
         'liabilities must survive a server restart in the canonical family record');
     assertNoPageErrors(pageErrors, 'family setup');
 
+    tracker.step('2B. ledger seeding');
     // 2B. Seed the ledger from the family account ids step 2 created,
     // so the snapshot can join ledger positions to family accounts.
     // (The server restart changed the port, so this runs after it, on
@@ -705,6 +717,7 @@ try {
     );
     assertNoPageErrors(pageErrors, 'ledger seeding');
 
+    tracker.step('2C. account linking');
     // 2C. Account linking (Mission 9, workstream D): the snapshot
     // joins ledger positions to family accounts ONLY through an
     // explicit link — id equality is not a join — so link both seeded
@@ -743,6 +756,7 @@ try {
     );
     assertNoPageErrors(pageErrors, 'account linking');
 
+    tracker.step('3. asset entry');
     // 3. Asset entry through the add-record dialog.
     await page.goto(baseUrl, { waitUntil: 'load' });
     if (await page.locator('#switch-private-button').isVisible()) {
@@ -758,19 +772,23 @@ try {
         'the overview net worth must include the record just added');
     assertNoPageErrors(pageErrors, 'asset entry');
 
+    tracker.step('4. records CSV import');
     // 4. Import a records CSV through the file input. The CSV import
     // replaces the private records, so it asks for confirmation first;
     // accept that dialog, then check the replacement landed.
     const csvPath = join(temporaryDirectory, 'records.csv');
     await writeFile(csvPath, 'Name,Category,Type,Value,Currency\nE2E Imported deposit,Deposits,asset,100000,INR\n', 'utf8');
-    page.once('dialog', (dialog) => { void dialog.accept(); });
-    await page.locator('#import-csv-file').setInputFiles(csvPath);
-    await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('Imported 1 financial records'));
+    const csvImportDialog = armDialog(page, 'accept');
+    await expectToast(page, 'Imported 1 financial records', async () => {
+        await page.locator('#import-csv-file').setInputFiles(csvPath);
+        await csvImportDialog;
+    });
     await page.waitForFunction(() => globalThis.document.querySelector('#record-count')?.textContent.trim() === '1');
     assert.match(await page.locator('#net-worth').innerText(), /₹1,00,000/,
         'the imported record must replace the records and set the overview net worth');
     assertNoPageErrors(pageErrors, 'CSV import');
 
+    tracker.step('5A. template pending approve commit');
     // 5A. Template → pending → approve → commit. The candidate is a
     // canonical export record (integer paise, per the Mission 8 v15
     // contract); committing converts it to a dashboard ledger record.
@@ -836,6 +854,7 @@ try {
     assert.equal(committed.cashAmount.amount, -10500, 'the committed transaction must carry -10500 rupees');
     assertNoPageErrors(pageErrors, 'template, pending review and commit');
 
+    tracker.step('5. portfolio overview');
     // 5. Portfolio overview and asset-class views from the seeded ledger.
     await page.goto(baseUrl + '#investment-portfolio-overview', { waitUntil: 'load' });
     await page.locator('#investment-portfolio-overview-as-of').fill('2026-11-30');
@@ -858,6 +877,7 @@ try {
         'the manual holding must show its valuation basis');
     assertNoPageErrors(pageErrors, 'portfolio and asset-class views');
 
+    tracker.step('5B. portfolio snapshot');
     // 5B. Portfolio snapshot: the canonical snapshot for 2026-11-30.
     // Expected verified net worth is hand-computed (see
     // EXPECTED_SNAPSHOT_NET_WORTH); the manual holding is excluded
@@ -919,6 +939,7 @@ try {
         'allocation weights must not render 100x too large');
     assertNoPageErrors(pageErrors, 'portfolio snapshot');
 
+    tracker.step('5J. monthly report');
     // 5J. Monthly report from the 5B snapshot. Fragment-only
     // navigation (no reload): the intelligence workspace holds the
     // built snapshot in module state from the snapshot-built event.
@@ -952,6 +973,7 @@ try {
         'monthly CSV download enables after generation');
     assertNoPageErrors(pageErrors, 'monthly report');
 
+    tracker.step('5C. account connections');
     // 5C. Account connections: fixture data only — no live
     // credentials exist anywhere in this journey.
     await page.goto(baseUrl + '#account-connections', { waitUntil: 'load' });
@@ -1012,6 +1034,7 @@ try {
     await page.waitForFunction(() => globalThis.document.querySelector('#account-sync-runs-rows')?.textContent.includes('e2e-run-1'));
     assertNoPageErrors(pageErrors, 'account connections');
 
+    tracker.step('5D. statement reconciliation');
     // 5D. Reconcile: import the statement evidence matching the
     // committed transaction and the post-commit holdings, run the
     // reconciliation, and record the run in the history.
@@ -1031,8 +1054,12 @@ try {
     // The server is the reconciliation authority, so the workspace
     // (evidence + ledger) must be in SQLite before the run.
     await page.goto(baseUrl + '#audit-backup', { waitUntil: 'load' });
-    await page.locator('#database-save-button').click();
-    await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('Complete private workspace saved'));
+    // Fresh-toast wait: the toast retains the previous save's text,
+    // so a bare text wait passes stale while this save is in flight
+    // and the next step races it (see smoke-harness.mjs).
+    await expectToast(page, 'Complete private workspace saved', async () => {
+        await page.locator('#database-save-button').click();
+    });
     await page.goto(baseUrl + '#investment-statement-reconciliation', { waitUntil: 'load' });
     await page.locator('#investment-statement-checked-by').fill('E2E Operator');
     await page.locator('#investment-statement-cutoff').fill(new Date().toISOString());
@@ -1049,6 +1076,7 @@ try {
     await page.waitForFunction(() => globalThis.document.querySelector('#ledger-reconciliation-history-summary')?.textContent.includes('2 run(s)'));
     assertNoPageErrors(pageErrors, 'reconciliation and history');
 
+    tracker.step('5E. corporate actions');
     // 5E. Corporate actions (Mission 9, C1): history view, add form,
     // JSON import, review transitions, validation preview with
     // before/after and refusals, export. The portfolio views do not
@@ -1073,8 +1101,9 @@ try {
     // Preview with no evidence: the set validates clean and nothing
     // is applicable.
     await page.locator('#investment-corporate-actions-preview-as-of').fill('2026-11-30');
-    await page.locator('#investment-corporate-actions-preview').click();
-    await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-preview-results')?.textContent.includes('Checked 0 corporate-action evidence record(s)'));
+    await expectElementText(page, '#investment-corporate-actions-preview-results', 'Checked 0 corporate-action evidence record(s)', async () => {
+        await page.locator('#investment-corporate-actions-preview').click();
+    });
     assert.match(await page.locator('#investment-corporate-actions-preview-results').innerText(), /Checked 0 corporate-action evidence record\(s\) across 0 event\(s\); no errors\. Nothing was adjusted\./);
     assert.match(await page.locator('#investment-corporate-actions-preview-results').innerText(), /No valid, applicable evidence resolves at this as-of date/);
 
@@ -1131,8 +1160,9 @@ try {
     // it): 15 shares at ₹30,500.00 become 30 shares at ₹30,500.00.
     const todayIso = new Date().toISOString().slice(0, 10);
     await page.locator('#investment-corporate-actions-preview-as-of').fill(todayIso);
-    await page.locator('#investment-corporate-actions-preview').click();
-    await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-preview-results')?.textContent.includes('Checked 1 corporate-action evidence record(s)'));
+    await expectElementText(page, '#investment-corporate-actions-preview-results', 'Checked 1 corporate-action evidence record(s)', async () => {
+        await page.locator('#investment-corporate-actions-preview').click();
+    });
     const previewToday = await page.locator('#investment-corporate-actions-preview-results').innerText();
     assert.match(previewToday, /Checked 1 corporate-action evidence record\(s\) across 1 event\(s\); no errors\. Nothing was adjusted\./);
     assert.match(previewToday, /Split e2e-event-split-equity — e2e-instrument-equity/);
@@ -1186,8 +1216,9 @@ try {
     // event is never applied. The form-recorded split is
     // future-dated at this as-of date, so the set report flags it.
     await page.locator('#investment-corporate-actions-preview-as-of').fill('2026-11-30');
-    await page.locator('#investment-corporate-actions-preview').click();
-    await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-preview-results')?.textContent.includes('Checked 4 corporate-action evidence record(s)'));
+    await expectElementText(page, '#investment-corporate-actions-preview-results', 'Checked 4 corporate-action evidence record(s)', async () => {
+        await page.locator('#investment-corporate-actions-preview').click();
+    });
     const previewNov30 = await page.locator('#investment-corporate-actions-preview-results').innerText();
     assert.match(previewNov30, /Checked 4 corporate-action evidence record\(s\) across 4 event\(s\); 1 error\(s\) found\. Nothing was adjusted\./);
     assert.match(previewNov30, /\[error\] future-dated-data: Event "e2e-event-split-equity" was recorded at .* after the reference time 2026-11-30T23:59:59\.999Z\./);
@@ -1213,8 +1244,9 @@ try {
     assert.ok(await corporateActionRow('e2e-event-div-equity', '₹6.00 / share'), 'the correction must be recorded alongside the original');
     await page.locator('#investment-corporate-actions-rows tr', { hasText: '₹6.00 / share' }).locator('button', { hasText: 'Confirm' }).click();
     await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-status')?.textContent.includes('Evidence "e2e-evidence-div-2" is now valid.'));
-    await page.locator('#investment-corporate-actions-preview').click();
-    await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-preview-results')?.textContent.includes('Checked 5 corporate-action evidence record(s)'));
+    await expectElementText(page, '#investment-corporate-actions-preview-results', 'Checked 5 corporate-action evidence record(s)', async () => {
+        await page.locator('#investment-corporate-actions-preview').click();
+    });
     const previewCorrected = await page.locator('#investment-corporate-actions-preview-results').innerText();
     assert.match(previewCorrected, /Checked 5 corporate-action evidence record\(s\) across 4 event\(s\); 1 error\(s\) found\. Nothing was adjusted\./);
     assert.match(previewCorrected, /E2E Savings: 15 shares → dividend income ₹90\.00 \(was ₹0\.00\)\. No ledger transaction was changed\./);
@@ -1228,15 +1260,17 @@ try {
     await page.locator('#investment-corporate-actions-rows tr', { hasText: '₹6.00 / share' }).locator('button', { hasText: 'Mark ambiguous' }).click();
     await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-status')?.textContent.includes('Evidence "e2e-evidence-div-2" is now ambiguous.'));
     assert.equal((await corporateActionRow('e2e-event-div-equity', '₹6.00 / share')).status, 'ambiguous');
-    await page.locator('#investment-corporate-actions-preview').click();
-    await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-preview-results')?.textContent.includes('Checked 5 corporate-action evidence record(s)'));
+    await expectElementText(page, '#investment-corporate-actions-preview-results', 'Checked 5 corporate-action evidence record(s)', async () => {
+        await page.locator('#investment-corporate-actions-preview').click();
+    });
     const previewAmbiguous = await page.locator('#investment-corporate-actions-preview-results').innerText();
     assert.doesNotMatch(previewAmbiguous, /Dividend e2e-event-div-equity/, 'ambiguous evidence must never be applied');
     assert.match(previewAmbiguous, /Refused: restated unit cost ₹666\.67 leaves a residual of -0\.3333333333430346 paise/);
     await page.locator('#investment-corporate-actions-rows tr', { hasText: '₹6.00 / share' }).locator('button', { hasText: 'Confirm' }).click();
     await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-status')?.textContent.includes('Evidence "e2e-evidence-div-2" is now valid.'));
-    await page.locator('#investment-corporate-actions-preview').click();
-    await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-preview-results')?.textContent.includes('dividend income ₹90.00'));
+    await expectElementText(page, '#investment-corporate-actions-preview-results', 'dividend income ₹90.00', async () => {
+        await page.locator('#investment-corporate-actions-preview').click();
+    });
     assert.match(await page.locator('#investment-corporate-actions-preview-results').innerText(), /E2E Savings: 15 shares → dividend income ₹90\.00 \(was ₹0\.00\)/);
 
     // Invalid is terminal and never applied: mark the refused split
@@ -1246,8 +1280,9 @@ try {
     await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-status')?.textContent.includes('Evidence "e2e-evidence-split3-1" is now invalid.'));
     assert.equal((await corporateActionRow('e2e-event-split3-equity', '× 3')).status, 'invalid');
     assert.equal((await corporateActionRow('e2e-event-split3-equity', '× 3')).review, '—', 'invalid is terminal: no review action remains');
-    await page.locator('#investment-corporate-actions-preview').click();
-    await page.waitForFunction(() => globalThis.document.querySelector('#investment-corporate-actions-preview-results')?.textContent.includes('dividend income ₹90.00'));
+    await expectElementText(page, '#investment-corporate-actions-preview-results', 'dividend income ₹90.00', async () => {
+        await page.locator('#investment-corporate-actions-preview').click();
+    });
     const previewInvalid = await page.locator('#investment-corporate-actions-preview-results').innerText();
     assert.doesNotMatch(previewInvalid, /Split e2e-event-split3-equity/, 'invalid evidence must never be applied');
     assert.doesNotMatch(previewInvalid, /Refused:/, 'no refused action may appear once its evidence is invalid');
@@ -1304,6 +1339,7 @@ try {
     assert.match(await page.locator('#investment-corporate-actions-summary').innerText(), /5 evidence record\(s\): 0 pending · 4 valid · 0 ambiguous · 1 invalid/);
     assertNoPageErrors(pageErrors, 'corporate actions');
 
+    tracker.step('5F. ledger import');
     // 5F. Ledger import workspace (Mission 9, sequence 2b): preview
     // a canonical CSV as a persisted session, partially commit one
     // approved row, reload, find the session resumable in history,
@@ -1314,8 +1350,12 @@ try {
     // The import server classifies duplicates against the saved
     // SQLite ledger, so the seeded mirror ledger must be saved
     // first — previewing against an unsaved ledger fails closed.
-    await page.locator('#database-save-button').click();
-    await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('Complete private workspace saved'));
+    // Fresh-toast wait: the toast retains the previous save's text,
+    // so a bare text wait passes stale while this save is in flight
+    // and the next step races it (see smoke-harness.mjs).
+    await expectToast(page, 'Complete private workspace saved', async () => {
+        await page.locator('#database-save-button').click();
+    });
     await page.goto(baseUrl + '#ledger-import', { waitUntil: 'load' });
     if (await page.locator('#switch-private-button').isVisible()) {
         await page.locator('#switch-private-button').click();
@@ -1372,7 +1412,9 @@ try {
     );
     assert.match(await page.locator('#ledger-import-history-rows').innerText(), /partially-committed/);
     assert.match(await page.locator('#ledger-import-history-rows').innerText(), /Yes — 1 row\(s\) remaining/);
-    await page.locator('[data-ledger-import-inspect]').first().click();
+    const importHistoryRow = page.locator('#ledger-import-history-rows tr', { hasText: 'e2e-ledger-import.csv' });
+    assert.equal(await importHistoryRow.count(), 1, 'exactly one import-history row for the sequence-2 session');
+    await importHistoryRow.locator('[data-ledger-import-inspect]').click();
     await page.waitForFunction(
         () => globalThis.document.querySelector('#ledger-import-detail-summary')?.textContent.includes('partially-committed'),
     );
@@ -1387,6 +1429,7 @@ try {
     assert.match(await page.locator('#ledger-import-detail-summary').innerText(), /completed/);
     assertNoPageErrors(pageErrors, 'ledger import');
 
+    tracker.step('5G. reconciliation loop');
     // 5G. Reconciliation loop (Mission 9, sequence 3): a dividend
     // the statement evidences but the ledger lacks traces from
     // finding -> proposal -> approve -> apply -> re-run matched.
@@ -1416,8 +1459,12 @@ try {
     await page.locator('#investment-statement-evidence-form button[type="submit"]').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#investment-statement-status')?.textContent.includes('1 statement evidence document(s) saved.'));
     await page.goto(baseUrl + '#audit-backup', { waitUntil: 'load' });
-    await page.locator('#database-save-button').click();
-    await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('Complete private workspace saved'));
+    // Fresh-toast wait: the toast retains the previous save's text,
+    // so a bare text wait passes stale while this save is in flight
+    // and the next step races it (see smoke-harness.mjs).
+    await expectToast(page, 'Complete private workspace saved', async () => {
+        await page.locator('#database-save-button').click();
+    });
     await page.goto(baseUrl + '#investment-statement-reconciliation', { waitUntil: 'load' });
     await page.locator('#investment-statement-checked-by').fill('E2E Operator');
     await page.locator('#investment-statement-cutoff').fill(new Date().toISOString());
@@ -1450,6 +1497,7 @@ try {
     });
     assertNoPageErrors(pageErrors, 'reconciliation loop');
 
+    tracker.step('5H. transaction lifecycle');
     // 5H. Transaction lifecycle (Mission 9, sequence 6/7): record a
     // manual Deposit (cash-only, no instrument) and a manual
     // Transfer (holdings move, zero cash) through the transaction
@@ -1474,6 +1522,8 @@ try {
     await page.waitForFunction(
         () => globalThis.document.querySelector('#investment-transaction-rows')?.textContent.includes('Deposit'),
     );
+    assert.equal(await page.locator('#investment-transaction-rows tr', { hasText: 'Deposit' }).count(), 1,
+        'exactly one Deposit history row');
     const depositRow = await page.locator('#investment-transaction-rows tr', { hasText: 'Deposit' }).first().innerText();
     assert.match(depositRow, /cash only/, 'deposit history row must show cash-only: ' + depositRow);
     assert.match(depositRow, /manual/, 'deposit history row must show manual provenance: ' + depositRow);
@@ -1487,6 +1537,8 @@ try {
     await page.waitForFunction(
         () => globalThis.document.querySelector('#investment-transaction-rows')?.textContent.includes('Transfer'),
     );
+    assert.equal(await page.locator('#investment-transaction-rows tr', { hasText: 'Transfer' }).count(), 1,
+        'exactly one Transfer history row');
     const transferRow = await page.locator('#investment-transaction-rows tr', { hasText: 'Transfer' }).first().innerText();
     assert.match(transferRow, /→/, 'transfer history row must show source → destination: ' + transferRow);
     assert.match(transferRow, /manual/, 'transfer history row must show manual provenance: ' + transferRow);
@@ -1498,6 +1550,7 @@ try {
         'import-status report must summarize the completed sequence-2 session');
     assertNoPageErrors(pageErrors, 'transaction lifecycle');
 
+    tracker.step('5I. financial intelligence');
     // 5I. Financial intelligence shell (Mission 10, J): eight
     // decision-support cards, honest unavailable states, and the
     // provider-registration contract workstreams A-H will use.
@@ -1558,6 +1611,7 @@ try {
     assert.doesNotMatch(await page.locator('#intelligence-card-performance').innerText(), /Synthetic journey warning/);
     assertNoPageErrors(pageErrors, 'financial intelligence shell');
 
+    tracker.step('6. FIRE planner/compare/simulator');
     // 6. FIRE planner, compare scenarios and simulator from typed
     // assumptions. Blank required fields are asserted before filling:
     // fragment navigation to #fire-planner does not itself clear
@@ -1696,6 +1750,10 @@ try {
     // Reload blanks planner, compare and simulator assumptions; they
     // are refilled explicitly, never restored from storage/prefills.
     await page.reload({ waitUntil: 'load' });
+    // Nav-sync wait: blank asserts must run after app init, or an
+    // async prefill could land after the assert and pass unseen.
+    await page.waitForFunction(() => globalThis.document
+        .querySelector('.nav-item[aria-current="page"]') !== null);
     await assertBlankFields(FIRE_PLANNER_ASSUMPTION_FIELDS, 'FIRE planner after reload');
     await assertBlankFields(FIRE_COMPARE_ASSUMPTION_FIELDS, 'FIRE compare scenarios after reload');
     await assertBlankFields(FIRE_SIMULATOR_REQUIRED_FIELDS, 'FIRE simulator after reload');
@@ -1712,6 +1770,7 @@ try {
         'FIRE readiness should calculate again after explicit refill following reload');
     assertNoPageErrors(pageErrors, 'FIRE planner after reload');
 
+    tracker.step('7. reports');
     // 7. Reports: a standalone ratios report downloads with no scripts.
     const [download] = await Promise.all([
         page.waitForEvent('download'),
@@ -1725,6 +1784,7 @@ try {
     assert.doesNotMatch(report, /<script\b/i, 'offline reports must not contain executable scripts');
     assertNoPageErrors(pageErrors, 'reports');
 
+    tracker.step('8. audit and backup');
     // 8. Audit & backup: verified workspace backup, backtesting backup, restore.
     await page.reload({ waitUntil: 'load' });
     if (await page.locator('#switch-private-button').isVisible()) {
@@ -1734,18 +1794,39 @@ try {
         );
     }
     await page.goto(baseUrl + '#audit-backup', { waitUntil: 'load' });
-    await page.locator('#database-save-button').click();
-    await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('Complete private workspace saved'));
+    // Fresh-toast wait: the toast retains the previous save's text,
+    // so a bare text wait passes stale while this save is in flight
+    // and the next step races it (see smoke-harness.mjs).
+    await expectToast(page, 'Complete private workspace saved', async () => {
+        await page.locator('#database-save-button').click();
+    });
     await page.locator('#audit-backup-workspace-button').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#audit-backup-message')?.textContent.includes('Verified SQLite backup created'));
     await page.locator('#audit-backup-backtesting-button').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#audit-backup-list')?.textContent.includes('backup-'));
     await page.waitForFunction(() => globalThis.document.querySelector('#audit-backup-message')?.textContent.includes('Backtesting backup created'));
-    const restoreButton = page.locator('#audit-backup-list .family-row button').first();
+    // Select the restore button by the backup id the creation
+    // message named, not by list position: the list is rebuilt by
+    // an async refresh, so position is order-dependent.
+    const backupMessage = await page.locator('#audit-backup-message').innerText();
+    const createdBackupId = backupMessage.match(/backup-[0-9]+-[0-9a-f-]+/u)?.[0];
+    assert.ok(createdBackupId, 'backtesting backup message must name the backup id: ' + backupMessage);
+    const restoreRow = page.locator('#audit-backup-list .family-row', { hasText: createdBackupId });
+    assert.equal(await restoreRow.count(), 1, 'exactly one audit-backup row for the created backup');
+    const restoreButton = restoreRow.locator('button');
     await restoreButton.click();
+    // Wait for the armed state instead of reading it immediately: a
+    // list rebuild landing between the click and the read resets
+    // the button text.
+    await page.waitForFunction((backupId) => {
+        const rows = [...globalThis.document.querySelectorAll('#audit-backup-list .family-row')];
+        const row = rows.find((candidate) => candidate.textContent.includes(backupId));
+        return row?.querySelector('button')?.textContent === 'Confirm restore';
+    }, createdBackupId);
     assert.equal(await restoreButton.innerText(), 'Confirm restore', 'restore is two-step');
-    await restoreButton.click();
-    await page.waitForFunction(() => globalThis.document.querySelector('#audit-backup-message')?.textContent.includes('restored and verified'));
+    await expectElementText(page, '#audit-backup-message', 'restored and verified', async () => {
+        await restoreButton.click();
+    });
     // JSON workspace export: the three new v15 collections must be
     // present as arrays with the entries this journey created, and
     // they must survive a file-input restore.
@@ -1775,9 +1856,15 @@ try {
     assert.ok(workspaceBackup.excludedCollections.some((entry) => entry.collection === 'serverAuditLog'),
         'the backup must name the server audit log as excluded');
     assert.ok(Array.isArray(workspaceBackup.dashboardImportHistory), 'the backup must include dashboardImportHistory');
-    page.once('dialog', (dialog) => { void dialog.accept(); });
-    await page.locator('#import-file').setInputFiles(workspaceBackupPath);
-    await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('Restored full workspace'));
+    const restoreDialog = armDialog(page, 'accept');
+    // Fresh toast carrying the atomic-restore wording: this both
+    // proves this restore finished and that the canonical server
+    // records were written (a stale toast from an earlier restore
+    // cannot satisfy it, the text is cleared before the trigger).
+    await expectToast(page, 'Server workspace, family record and account links were restored atomically', async () => {
+        await page.locator('#import-file').setInputFiles(workspaceBackupPath);
+        await restoreDialog;
+    });
     const restored = await page.evaluate(() => ({
         templates: JSON.parse(globalThis.localStorage.getItem('pfo-os.ledger-import-templates.v1') ?? '[]'),
         queue: JSON.parse(globalThis.localStorage.getItem('pfo-os.ledger-pending-review.v1') ?? '[]'),
@@ -1788,11 +1875,9 @@ try {
     assert.equal(restored.queue.length, 1, 'the queue item must survive the JSON restore');
     assert.equal(restored.history.length, workspaceBackup.ledgerReconciliationHistory.length, 'the history entries must survive the JSON restore');
     assert.equal(restored.runs.length, workspaceBackup.ledgerReconciliationRuns.length, 'the persisted runs must survive the JSON restore');
-    const restoreToast = await page.locator('#toast').innerText();
-    assert.match(restoreToast, /Server workspace, family record and account links were restored atomically/,
-        'restore must write the canonical server records: ' + restoreToast);
     assertNoPageErrors(pageErrors, 'audit and backup');
 
+    tracker.step('9. login/logout');
     // 9. Login/logout with the operator-token gate enabled.
     await stopServer();
     reopenBacktestWorkspace();
@@ -1839,9 +1924,9 @@ try {
     assert.equal(afterLogout, 401, 'sign-out must end the session');
     assertNoPageErrors(pageErrors, 'login and logout');
 
-    process.stdout.write('PASS: product journey — navigation, family setup, ledger seeding, asset entry, import, template → pending → approve → commit, portfolio, snapshot, account connections, reconcile → history, corporate actions, FIRE planner/compare/simulator (blank assumptions, explicit fills, reload), monthly report, Lab/monitoring content, 320px wrapping, reports, backup/restore, login/logout.\n');
+    tracker.pass('product journey — navigation, family setup, ledger seeding, asset entry, import, template → pending → approve → commit, portfolio, snapshot, account connections, reconcile → history, corporate actions, FIRE planner/compare/simulator (blank assumptions, explicit fills, reload), monthly report, Lab/monitoring content, 320px wrapping, reports, backup/restore, login/logout.');
 } catch (error) {
-    process.stderr.write('FAIL: product journey — ' + (error instanceof Error ? error.stack : String(error)) + '\n');
+    tracker.fail(error);
     // Capture browser-side failure evidence into the temporary directory
     // (uploaded by CI as product-journey-evidence): a screenshot, the
     // DOM, and the collected page/console/request diagnostics. Each
@@ -1872,17 +1957,19 @@ try {
     }
     process.exitCode = 1;
 } finally {
-    try { await browser?.close(); } catch { /* already closed */ }
-    await stopServer();
-    try { backtestWorkspace?.close(); } catch { /* already closed */ }
-    if (temporaryDirectory) {
-        // Keep the evidence on failure so CI can upload the temporary
-        // directory (server database, downloads, backtesting store) as
-        // an artifact; a passing run cleans up after itself.
-        if (process.exitCode) {
-            process.stderr.write('Product journey failed; temporary evidence kept at ' + temporaryDirectory + '\n');
-        } else {
-            await rm(temporaryDirectory, { recursive: true, force: true });
+    await tracker.cleanup(async () => {
+        try { await browser?.close(); } catch { /* already closed */ }
+        await stopServer();
+        try { backtestWorkspace?.close(); } catch { /* already closed */ }
+        if (temporaryDirectory) {
+            // Keep the evidence on failure so CI can upload the temporary
+            // directory (server database, downloads, backtesting store) as
+            // an artifact; a passing run cleans up after itself.
+            if (process.exitCode) {
+                process.stderr.write('Product journey failed; temporary evidence kept at ' + temporaryDirectory + '\n');
+            } else {
+                await rm(temporaryDirectory, { recursive: true, force: true });
+            }
         }
-    }
+    });
 }
