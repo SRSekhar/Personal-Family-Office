@@ -1861,7 +1861,7 @@ try {
                     + ' text=' + el.textContent.trim().slice(0, 80)),
         })) : null;
         const diag = String(error?.stack ?? error).split('\n').slice(0, 6).join(' | ')
-            + ' state=' + JSON.stringify(state)?.slice(0, 900)
+            + ' state=' + JSON.stringify(state)?.slice(0, 2500)
             + ' pageErrors=' + JSON.stringify(pageErrors)?.slice(0, 300);
         process.stdout.write('::error::DIAG-STEP28 ' + diag.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A') + '\n');
     } catch { /* diagnostic must not mask failure */ }
