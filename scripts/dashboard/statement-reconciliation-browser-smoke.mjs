@@ -12,6 +12,7 @@ const { chromium } = require('playwright');
 let server;
 let browser;
 let temporaryDirectory;
+let page;
 
 try {
     temporaryDirectory = await mkdtemp(join(tmpdir(), 'pfo-statement-browser-'));
@@ -24,7 +25,7 @@ try {
 
     browser = await chromium.launch({ headless: true });
     const context = await browser.newContext({ acceptDownloads: true });
-    const page = await context.newPage();
+    page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', (error) => {
         // Sandboxed report-preview frames intentionally lack same-origin storage access.
@@ -167,6 +168,36 @@ try {
     await context.close();
 } catch (error) {
     process.stderr.write('Investment statement reconciliation browser smoke test failed.\n');
+    // DIAGNOSTIC (temporary, PR #599): CI annotation with exact failure.
+    let state = null;
+    try {
+        state = page ? await page.evaluate(() => {
+            const button = globalThis.document.querySelector('#database-restore-button');
+            const r = button?.getBoundingClientRect();
+            const cx = r ? r.left + r.width / 2 : 0;
+            const cy = r ? r.top + r.height / 2 : 0;
+            const hit = globalThis.document.elementFromPoint(cx, cy);
+            return {
+                hit: hit ? hit.tagName + '#' + hit.id + '.' + String(hit.className).slice(0, 60) : null,
+                buttonRect: r ? [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)] : null,
+                buttonDisabled: button?.disabled,
+                scrollY: Math.round(globalThis.scrollY),
+                inner: [globalThis.innerWidth, globalThis.innerHeight],
+                dialogs: [...globalThis.document.querySelectorAll('dialog[open]')].map((d) => d.id),
+                toast: globalThis.document.querySelector('#toast')?.textContent?.slice(0, 120),
+                toastClass: globalThis.document.querySelector('#toast')?.className,
+                dbStatus: globalThis.document.querySelector('#database-storage-status')?.textContent?.slice(0, 160),
+                active: globalThis.document.activeElement?.id
+            };
+        }) : null;
+    } catch { /* diagnostic must not mask failure */ }
+    const lines = String(error?.stack ?? error).split('\n');
+    const diag = lines.slice(0, 4).join(' | ')
+        + ' || ' + lines.filter((l) => /intercept|retrying|waiting|scrolling|stable|visible|enabled|covered|outside/i.test(l)).slice(-14).join(' | ')
+        + ' state=' + JSON.stringify(state)?.slice(0, 900)
+        + ' actual=' + JSON.stringify(error?.actual)?.slice(0, 200)
+        + ' expected=' + JSON.stringify(error?.expected)?.slice(0, 200);
+    process.stdout.write('::error::DIAG-STEP25 ' + diag.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A') + '\n');
     throw error;
 } finally {
     if (browser) await browser.close();
