@@ -3245,6 +3245,12 @@ async function restoreWorkspaceFromDatabase() {
     }
     const button = $('#database-restore-button');
     button.disabled = true;
+    // A save still in flight would advance the server version after
+    // this restore reads it, so the restore's expected-updatedAt
+    // check would 409 and the restored workspace never lands.
+    // Drain the save queue first; queued saves assembled before the
+    // restore still complete against the pre-restore version.
+    await databaseSaveQueue;
     setDatabaseStatus('Reading saved workspace from SQLite…');
     try {
         const response = await fetch('./api/v1/workspace', { headers: { Accept: 'application/json' } });

@@ -93,7 +93,14 @@ try {
     // ledger) must be saved to SQLite first, and the run records
     // who checked it.
     await page.locator('#investment-statement-checked-by').fill('Browser Smoke Operator');
-    await page.locator('#database-save-button').click();
+    // Wait for this save's own PUT, not the toast: a previous save's
+    // toast text satisfies the wait instantly while the PUT is
+    // still in flight, letting later steps race the save.
+    await Promise.all([
+        page.waitForResponse((response) => response.request().method() === 'PUT'
+            && response.url().includes('/api/v1/workspace') && response.ok()),
+        page.locator('#database-save-button').click()
+    ]);
     await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('Complete private workspace saved'));
     await page.locator('#investment-statement-run').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#investment-statement-result-summary')?.textContent.includes('1 reconciled'));
@@ -119,7 +126,14 @@ try {
     }));
     assert.deepEqual(ledgerAfter, ledgerBefore, 'statement reconciliation must not mutate the investment ledger');
 
-    await page.locator('#database-save-button').click();
+    // Wait for this save's own PUT, not the toast: a previous save's
+    // toast text satisfies the wait instantly while the PUT is
+    // still in flight, letting later steps race the save.
+    await Promise.all([
+        page.waitForResponse((response) => response.request().method() === 'PUT'
+            && response.url().includes('/api/v1/workspace') && response.ok()),
+        page.locator('#database-save-button').click()
+    ]);
     await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('Complete private workspace saved'));
     const saved = await page.evaluate(async () => {
         const response = await globalThis.fetch('/api/v1/workspace');
@@ -153,6 +167,11 @@ try {
     await context.close();
 } catch (error) {
     process.stderr.write('Investment statement reconciliation browser smoke test failed.\n');
+    // DIAGNOSTIC (temporary, PR #599): CI annotation with exact failure.
+    const diag = String(error?.stack ?? error).split('\n').slice(0, 8).join(' | ')
+        + ' actual=' + JSON.stringify(error?.actual)?.slice(0, 400)
+        + ' expected=' + JSON.stringify(error?.expected)?.slice(0, 400);
+    process.stdout.write('::error::DIAG-STEP25 ' + diag.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A') + '\n');
     throw error;
 } finally {
     if (browser) await browser.close();

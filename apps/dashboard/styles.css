@@ -403,3 +403,5 @@ preview is taller than the period-comparison preview. */
 #monthly-report .button{margin:8px 8px 0 0}
 #obligations-register label{display:inline-block;max-width:100%;margin:6px 10px 6px 0;vertical-align:top}
 @media(max-width:680px){#planning,#obligations-register,#monthly-report,#research{padding:16px}}
+.table-scroll{width:100%;max-width:100%;min-width:0;overflow-x:auto}
+.form-note,.financial-health-note{overflow-wrap:anywhere}

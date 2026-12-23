@@ -1854,9 +1854,15 @@ try {
                 + '/' + globalThis.document.documentElement.clientWidth,
             wide: [...globalThis.document.querySelectorAll('body *')]
                 .map((el) => ({ el, r: el.getBoundingClientRect() }))
-                .filter(({ r }) => r.right > globalThis.document.documentElement.clientWidth + 1 && r.width > 0)
+                .filter(({ el, r }) => r.right > globalThis.document.documentElement.clientWidth + 1 && r.width > 0
+                    // Exclude elements clipped by an overflow-x:auto/scroll
+                    // ancestor: they cannot widen the document.
+                    && ![...function* ancestors(node) { let n = node.parentElement; while (n) { yield n; n = n.parentElement; } }(el)]
+                        .some((a) => ['auto', 'scroll'].includes(globalThis.getComputedStyle(a).overflowX)
+                            && a.getBoundingClientRect().right <= globalThis.document.documentElement.clientWidth + 1))
                 .sort((a, b) => b.r.right - a.r.right).slice(0, 8)
                 .map(({ el, r }) => el.tagName + '#' + el.id + '.' + String(el.className).slice(0, 40)
+                    + ' in #' + (el.closest('[id]')?.id ?? '')
                     + ' right=' + Math.round(r.right) + ' w=' + Math.round(r.width)
                     + ' text=' + el.textContent.trim().slice(0, 80)),
         })) : null;
