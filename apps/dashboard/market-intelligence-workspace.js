@@ -150,7 +150,9 @@ function render() {
                 + `value ${rupees(row.valuePaise)}, gain ${rupees(row.gainPaise)} · ${row.note}`);
         }
         line(output, `Virtual portfolio (simulation): cost ${rupees(report.totalCostPaise)}, `
-            + `value ${rupees(report.totalValuePaise)}, gain ${rupees(report.totalGainPaise)}. ${report.disclaimer}`);
+            + `value ${rupees(report.totalValuePaise)}, gain ${rupees(report.totalGainPaise)}`
+            + (report.unpricedCount ? `; ${report.unpricedCount} unpriced position(s) costing ${rupees(report.unpricedCostPaise)} excluded from totals (no current price supplied)` : '')
+            + `. ${report.disclaimer}`);
     }
 }
 

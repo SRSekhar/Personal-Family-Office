@@ -644,9 +644,15 @@ export function attributeLabVirtualPortfolio(positions) {
             note: valuePaise === null ? 'No caller-supplied current price; value unavailable, never invented.' : 'Simulation with caller-supplied prices.' };
     });
     const priced = rows.filter((r) => r.valuePaise !== null);
+    const unpriced = rows.filter((r) => r.valuePaise === null);
     return {
         simulation: true, rows,
-        totalCostPaise: rows.reduce((s, r) => s + r.costPaise, 0),
+        // Totals cover priced rows only, so cost = value - gain
+        // always reconciles; unpriced cost is disclosed separately,
+        // never silently folded into a total it cannot tie to.
+        totalCostPaise: priced.reduce((s, r) => s + r.costPaise, 0),
+        unpricedCount: unpriced.length,
+        unpricedCostPaise: unpriced.reduce((s, r) => s + r.costPaise, 0),
         totalValuePaise: priced.length ? priced.reduce((s, r) => s + r.valuePaise, 0) : null,
         totalGainPaise: priced.length ? priced.reduce((s, r) => s + r.gainPaise, 0) : null,
         disclaimer: 'Virtual portfolio simulation only; no real holdings, orders or money movement.',

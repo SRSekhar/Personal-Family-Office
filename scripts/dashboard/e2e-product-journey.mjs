@@ -623,6 +623,7 @@ try {
     await page.locator('#family-holding-value').fill('5000000');
     await page.locator('#family-holding-source').fill('Synthetic test deed');
     await page.locator('#family-holding-asof').fill('2026-11-30');
+    await page.locator('#family-holding-valuation').selectOption('verified');
     await page.locator('#family-holding-form button[type="submit"]').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#family-holdings-list')?.textContent.includes('E2E test flat'));
     assert.match(await page.locator('#family-setup-verified').innerText(), /₹50,00,000\.00/);

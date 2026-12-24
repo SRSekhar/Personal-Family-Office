@@ -18,6 +18,20 @@ const goals = [
 ];
 
 describe('monthly financial review', () => {
+    it('renders paise exactly so rows tie to totals', () => {
+        const review = buildMonthlyFinancialReview({
+            entries: [
+                { id: 'i', date: '2026-09-01', type: 'income', category: 'Salary', description: 's', amount: 100.6, recurring: false },
+                { id: 'e', date: '2026-09-02', type: 'expense', category: 'Food', description: 'f', amount: 0.4, recurring: false },
+            ],
+            budgets: [], goals: [], month: '2026-09', generatedAt: new Date('2026-10-21T08:00:00.000Z'),
+        });
+        const html = renderMonthlyFinancialReviewHtml(review);
+        expect(html).toContain('₹100.60');
+        expect(html).toContain('₹0.40');
+        expect(html).toContain('₹100.20');
+    });
+
     it('compares recorded selected-month cash flow with the prior month and calculates savings rate', () => {
         const review = buildMonthlyFinancialReview({ entries, budgets, goals, month: '2026-09', generatedAt: new Date('2026-10-21T08:00:00.000Z') });
         expect(review.current).toMatchObject({ income: 100000, expenses: 50000, net: 50000, savingsRate: 50, transactionCount: 3 });
