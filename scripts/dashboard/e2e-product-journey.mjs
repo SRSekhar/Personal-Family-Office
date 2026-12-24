@@ -646,6 +646,15 @@ try {
     reopenBacktestWorkspace();
     baseUrl = await startServer(databasePath, backtestOptions);
     await page.goto(baseUrl + '#family-setup', { waitUntil: 'load' });
+    // The restart changed the origin, so the persisted workspace
+    // choice is absent and the sample workspace is active; family
+    // setup is private-only, so switch before expecting the record.
+    if (await page.locator('#switch-private-button').isVisible()) {
+        await page.locator('#switch-private-button').click();
+    }
+    await page.waitForFunction(
+        () => globalThis.document.querySelector('#workspace-label')?.textContent === 'PRIVATE WORKSPACE',
+    );
     await page.waitForFunction(() => globalThis.document.querySelector('#family-members-list')?.textContent.includes('E2E Self'),
         null, { timeout: 10000 });
     assert.match(await page.locator('#family-holdings-list').innerText(), /E2E test flat/,
