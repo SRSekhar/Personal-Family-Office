@@ -3,7 +3,7 @@ import { parseAccountConnectionCollection, parseAccountSyncHistory, serializeAcc
 import { CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE, readConsolidatedFamilyWealthRecords, serializeConsolidatedFamilyWealthRecords } from './family-shared-ownership.js';
 import { AI_RESEARCH_RECORDS_STORAGE_NAMESPACE, parseAiResearchRecords, serializeAiResearchRecords } from './ai-research-records.js';
 import { AI_PROVIDER_SELECTION_KEY, parseAiProviderSelection } from './ai-provider-selection.js';
-import { MARKET_INTELLIGENCE_LAB_NAMESPACE, parseLabRecords, serializeLabRecords } from './market-intelligence-lab.js';
+import { MARKET_INTELLIGENCE_LAB_NAMESPACE, labRecordCount, parseLabRecords, serializeLabRecords } from './market-intelligence-lab.js';
 import { FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE, parseFireSimulationRecords, serializeFireSimulationRecords } from './fire-simulation-records.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { validateInvestmentCashCollections } from './investment-cash-ledger.js';
@@ -75,6 +75,7 @@ import { buildAnnualFinancialReview, renderAnnualFinancialReviewHtml } from './a
 import { announceWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 const STORAGE_KEY = 'pfo-os.dashboard.private.v1';
+const WORKSPACE_CHOICE_NAMESPACE = 'pfo-os.workspace-choice.v1';
 const HISTORICAL_STORAGE_KEY = 'pfo-os.historical-snapshots.v1';
 const INVESTMENT_STORAGE_KEYS = {
     investmentAccounts: 'pfo-os.investment-accounts.v1',
@@ -1426,6 +1427,11 @@ async function hydrateLedgerCollectionsFromDatabase() {
 
 function switchWorkspace(nextWorkspace) {
     workspace = nextWorkspace;
+    // Remember the choice so a returning owner lands on their own
+    // data, not the sample workspace. Restore is fail-closed: a
+    // stored 'private' is honoured only on a loopback host (see
+    // startup below), never on the hosted demo.
+    try { localStorage.setItem(WORKSPACE_CHOICE_NAMESPACE, workspace); } catch { /* choice simply will not persist */ }
     records = workspace === 'demo' ? structuredClone(demoRecords) : readPrivateRecords();
     if (workspace === 'private') { readInvestmentLedgerCollections(); readInvestmentCashCollections(); readInvestmentAllocationPolicies(); readInvestmentConcentrationPolicies(); readInvestmentExposureClassifications(); readInvestmentExposurePolicies(); readInvestmentDrawdownSnapshots(); readInvestmentDrawdownCalendars(); readInvestmentStatementEvidence(); readFamilyRegistryCollections(); readLedgerImportTemplates(); readLedgerPendingReviewQueue(); readLedgerReconciliationHistory(); readAccountLinks(); }
     else { investmentStorageHealthy = true; investmentAllocationStorageHealthy = true; investmentConcentrationStorageHealthy = true; investmentExposureStorageHealthy = true; investmentExposurePolicyStorageHealthy = true; investmentDrawdownSnapshotStorageHealthy = true; investmentDrawdownCalendarStorageHealthy = true; investmentStatementEvidenceStorageHealthy = true; familyRegistryStorageHealthy = true; ledgerCollectionsStorageHealthy = true; }
@@ -2865,7 +2871,11 @@ function hasBrowserWorkspaceData() {
             // Empty shared-ownership records are the always-carried
             // default, not user data.
             if (key === MARKET_INTELLIGENCE_LAB_NAMESPACE) {
-                return (parsed?.runs?.length ?? 0) + (parsed?.ideas?.length ?? 0) > 0;
+                // Every Lab collection counts: consent/document/
+                // research/virtual records alone are real operator
+                // data, and missing them would invite a restore over
+                // them. A parse failure lands in the catch (data).
+                return labRecordCount(parseLabRecords(parsed)) > 0;
             }
             if (key === FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE) {
                 return (parsed?.runs?.length ?? 0) > 0;
@@ -4802,4 +4812,8 @@ periodComparisonWorkspace = initializeInvestmentPeriodComparisonWorkspace({
     isCalendarStorageHealthy: () => investmentDrawdownCalendarStorageHealthy
 });
 
-switchWorkspace('demo');
+// Restore the last workspace choice; private only where allowed.
+switchWorkspace(
+    isPrivateWorkspaceAllowed(window.location.hostname)
+        && (() => { try { return localStorage.getItem(WORKSPACE_CHOICE_NAMESPACE); } catch { return null; } })() === 'private'
+        ? 'private' : 'demo');

@@ -60,6 +60,21 @@ describe('parseRecordsCsv', () => {
         expect(() => parseRecordsCsv(header + '"Cash","Other","asset",1,"USD"')).toThrow('CSV currency must be INR');
     });
 
+    it('names the spreadsheet row to fix when a later row is invalid', () => {
+        const source = header
+            + '"Cash","Other","asset",1,"INR"\n'
+            + '"Loan","Other","other",2,"INR"\n';
+        expect(() => parseRecordsCsv(source)).toThrow(/Row 3:.*invalid financial record/);
+        expect(() => parseRecordsCsv(header + '"Cash","Other","asset",1\n'))
+            .toThrow(/Row 2:.*incomplete financial record/);
+    });
+
+    it('ignores trailing blank lines but not blank lines between records', () => {
+        expect(parseRecordsCsv(header + '"Cash","Other","asset",1,"INR"\n\n\n')).toHaveLength(1);
+        expect(() => parseRecordsCsv(header + '"Cash","Other","asset",1,"INR"\n\n"Loan","Other","liability",2,"INR"\n'))
+            .toThrow(/Row 3:.*incomplete/);
+    });
+
     it('rejects an empty currency configuration', () => {
         expect(() => parseRecordsCsv(header, ' ')).toThrow('Currency must be a non-empty string');
     });

@@ -78,6 +78,9 @@ export function parseRecordsCsv(source, expectedCurrency = 'INR') {
     }
 
     const rows = parseCsvRows(source.replace(/^\uFEFF/u, ''));
+    // Ignore trailing blank lines only (a common spreadsheet export
+    // artefact); a blank line between records still fails closed.
+    while (rows.length > 1 && rows[rows.length - 1].every((value) => value.trim() === '')) rows.pop();
     if (!rows.length || rows[0].length !== HEADER.length
         || !HEADER.every((column, index) => rows[0][index] === column)) {
         throw new Error('Unsupported CSV format. Expected columns: Name, Category, Type, Value, Currency.');
@@ -87,9 +90,14 @@ export function parseRecordsCsv(source, expectedCurrency = 'INR') {
         throw new Error('The CSV contains no financial records. Existing records were not changed.');
     }
 
-    return rows.slice(1).map((columns) => {
+    return rows.slice(1).map((columns, index) => {
+        // Row numbers count the header as row 1, matching what the
+        // operator sees in a spreadsheet, so a refused import names
+        // the exact line to fix instead of failing the whole file
+        // anonymously. Nothing is imported until every row validates.
+        const rowNumber = index + 2;
         if (columns.length !== HEADER.length || columns.some((value) => value.trim() === '')) {
-            throw new Error('The CSV contains an incomplete financial record.');
+            throw new Error(`Row ${rowNumber}: the CSV contains an incomplete financial record (expected Name, Category, Type, Value, Currency, none blank). No records were imported.`);
         }
         const [rawName, rawCategory, rawType, rawValue, rawCurrency] = columns;
         const name = rawName.trim();
@@ -100,13 +108,13 @@ export function parseRecordsCsv(source, expectedCurrency = 'INR') {
 
         if (!name || name.length > 500 || category.length > 200 || !['asset', 'liability'].includes(type)
             || !Number.isFinite(value) || value < 0 || value > Number.MAX_SAFE_INTEGER / 100) {
-            throw new Error('The CSV contains an invalid financial record.');
+            throw new Error(`Row ${rowNumber}: the CSV contains an invalid financial record (Type must be asset or liability; Value must be a non-negative amount). No records were imported.`);
         }
         if (amountTextExceedsPaisePrecision(rawValue)) {
-            throw new Error('The CSV contains a sub-paise value (more than 2 decimal places); sub-paise amounts are refused, not rounded. No records were imported.');
+            throw new Error(`Row ${rowNumber}: the CSV contains a sub-paise value (more than 2 decimal places); sub-paise amounts are refused, not rounded. No records were imported.`);
         }
         if (currency !== expectedCurrency) {
-            throw new Error(`CSV currency must be ${expectedCurrency}; this file uses ${currency}. No records were imported.`);
+            throw new Error(`Row ${rowNumber}: CSV currency must be ${expectedCurrency}; this file uses ${currency}. No records were imported.`);
         }
         return { name, category, type, value };
     });

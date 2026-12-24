@@ -55,7 +55,7 @@ function validateGoals(goals) {
 }
 
 function money(value, currency = 'INR') {
-    return new Intl.NumberFormat('en-IN', { style: 'currency', currency, maximumFractionDigits: 0 }).format(value);
+    return new Intl.NumberFormat('en-IN', { style: 'currency', currency, minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);
 }
 
 function monthLabel(month) {

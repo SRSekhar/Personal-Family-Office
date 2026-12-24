@@ -59,6 +59,11 @@ describe('family setup survives a truncated family-wealth response body', () => 
             addEventListener() {},
         };
         globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+        // Family setup is private-workspace only (Wave E): the stub
+        // must present a private loopback workspace or loadRecord
+        // correctly refuses to fetch at all.
+        querySelector('#workspace-label').textContent = 'PRIVATE WORKSPACE';
+        globalThis.window = { location: { hostname: '127.0.0.1' }, addEventListener() {} };
         let fetchCalls = 0;
         globalThis.fetch = async () => {
             fetchCalls += 1;
@@ -112,5 +117,21 @@ describe('family setup survives a truncated family-wealth response body', () => 
         expect(unhandled).toEqual([]);
         expect(elements.get('#family-setup-error')?.textContent).toMatch(/could not be saved/);
         expect(saveButton.disabled).toBe(false);
+    });
+});
+
+describe('family setup stays gated in the sample workspace', () => {
+    it('does not fetch the family record while demo is active', async () => {
+        elements.clear();
+        querySelector('#workspace-label').textContent = 'SAMPLE WORKSPACE';
+        globalThis.window = { location: { hostname: '127.0.0.1' }, addEventListener() {} };
+        let fetchCalls = 0;
+        globalThis.fetch = async () => { fetchCalls += 1; throw new Error('must not fetch in demo'); };
+        await import('../family-setup.js?family-setup-demo-gate');
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(fetchCalls).toBe(0);
+        expect(elements.get('#family-setup-demo-note')?.hidden).toBe(false);
+        expect(elements.get('#family-setup-content')?.hidden).toBe(true);
+        expect(elements.get('#family-setup-status')?.textContent).toMatch(/Private workspace only/);
     });
 });

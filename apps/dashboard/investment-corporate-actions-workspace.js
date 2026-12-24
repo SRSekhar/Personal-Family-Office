@@ -572,7 +572,17 @@ function render() {
         $('#investment-corporate-actions-summary').textContent = '';
         renderRecords([]);
     }
-    const hasStored = readStoredRaw() !== null;
+    // An empty stored array (written by workspace hydration) is no
+    // evidence: both downloads stay disabled. Non-empty or invalid
+    // stored text keeps the raw download available for recovery.
+    const raw = readStoredRaw();
+    let hasStored = raw !== null;
+    if (hasStored) {
+        try {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed) && parsed.length === 0) hasStored = false;
+        } catch { /* invalid stored text: keep raw download for recovery */ }
+    }
     $('#investment-corporate-actions-export-json').disabled = !enabled || !hasStored;
     $('#investment-corporate-actions-download-raw').disabled = !enabled || !hasStored;
 }

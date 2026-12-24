@@ -34,6 +34,7 @@ import {
 } from './account-linking.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { familyRegistryCollectionsFromServerRecord } from './family-registry.js';
+import { isPrivateWorkspaceAllowed } from './workspace-security.js';
 
 const INVESTMENT_ACCOUNTS_STORAGE_KEY = 'pfo-os.investment-accounts.v1';
 
@@ -42,6 +43,41 @@ const $ = (selector) => document.querySelector(selector);
 let record = null;
 let expectedUpdatedAt = null;
 let dirty = false;
+
+// Private-workspace only, like sibling workspaces: the family record
+// is real household data, so it is neither fetched nor shown while
+// the sample workspace is active or on the hosted demo. Switching to
+// the private workspace loads it; switching back hides it again
+// (unsaved edits stay in memory, never displayed as sample data).
+function privateWorkspace() {
+    return $('#workspace-label')?.textContent.includes('PRIVATE') === true
+        && isPrivateWorkspaceAllowed(globalThis.window?.location?.hostname);
+}
+
+function applyWorkspaceGate() {
+    const enabled = privateWorkspace();
+    const note = $('#family-setup-demo-note');
+    if (note) note.hidden = enabled;
+    const panel = $('#family-setup');
+    panel?.querySelectorAll?.('input, textarea, select, button').forEach((control) => {
+        control.disabled = !enabled;
+    });
+    if (!enabled) {
+        const content = $('#family-setup-content');
+        if (content) content.hidden = true;
+        const loading = $('#family-setup-loading');
+        if (loading) loading.hidden = true;
+        const error = $('#family-setup-error');
+        if (error) error.hidden = true;
+        const status = $('#family-setup-status');
+        if (status) status.textContent = 'Private workspace only';
+    } else if (record !== null) {
+        const content = $('#family-setup-content');
+        if (content) content.hidden = false;
+        renderAll();
+    }
+    return enabled;
+}
 
 // Read-only link column (Mission 9, workstream D): the ledger accounts
 // linked to each family account, from the localStorage link
@@ -248,6 +284,7 @@ function newId(prefix) {
 }
 
 async function loadRecord() {
+    if (!applyWorkspaceGate()) return;
     setViewState({
         loading: $('#family-setup-loading'), empty: null,
         error: $('#family-setup-error'), content: $('#family-setup-content'), state: 'loading',
@@ -370,6 +407,7 @@ if (asOfInput) {
 const saveButton = $('#family-setup-save');
 if (saveButton) {
     saveButton.addEventListener('click', async () => {
+        if (!privateWorkspace()) return;
         showError('');
         saveButton.disabled = true;
         let response;
@@ -430,6 +468,24 @@ if (saveButton) {
 }
 
 const refreshButton = $('#family-setup-refresh');
-if (refreshButton) refreshButton.addEventListener('click', () => { loadRecord(); });
+if (refreshButton) refreshButton.addEventListener('click', () => {
+    if (dirty && typeof globalThis.confirm === 'function'
+        && !globalThis.confirm('Reloading discards unsaved family changes. Continue?')) return;
+    loadRecord();
+});
+
+// Unsaved family edits are memory-only until Save; warn before the
+// page goes away so a refresh cannot silently discard them.
+globalThis.window?.addEventListener?.('beforeunload', (event) => {
+    if (!dirty) return;
+    event.preventDefault();
+    event.returnValue = '';
+});
+
+globalThis.window?.addEventListener?.('pfo:workspace-updated', () => {
+    if (!privateWorkspace()) { applyWorkspaceGate(); return; }
+    if (record === null) loadRecord();
+    else applyWorkspaceGate();
+});
 
 loadRecord();

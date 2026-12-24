@@ -2390,7 +2390,7 @@ try {
     tracker.pass('failed writes to records, goals, cash flow, budgets, history, and exposure classifications each roll back the entire workspace.');
 
     await page.reload({ waitUntil: 'load' });
-    await page.locator('#switch-private-button').click();
+    if (await page.locator('#switch-private-button').isVisible()) await page.locator('#switch-private-button').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#saved-goals-list')?.innerText.includes('Browser test emergency fund'));
     assert.equal(await page.locator('#investment-account-count').innerText(), '1',
         'investment account should persist across page reloads');
@@ -2424,7 +2424,7 @@ try {
     assert.match(await page.locator('#saved-goals-list').innerText(), /2,50,000 saved/,
         'cancelling deletion should preserve the saved goal progress');
     await page.reload({ waitUntil: 'load' });
-    await page.locator('#switch-private-button').click();
+    if (await page.locator('#switch-private-button').isVisible()) await page.locator('#switch-private-button').click();
     await page.waitForFunction(() =>
         globalThis.document.querySelector('#saved-goals-list')?.innerText.includes('Browser test emergency fund')
     );
@@ -2459,7 +2459,7 @@ try {
     await page.waitForFunction(() => globalThis.document.querySelector('#saved-goals-empty')?.hidden === false);
 
     await page.reload({ waitUntil: 'load' });
-    await page.locator('#switch-private-button').click();
+    if (await page.locator('#switch-private-button').isVisible()) await page.locator('#switch-private-button').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#saved-goals-count')?.textContent === '0 goals');
 
     const customCategoryConfirmation = armDialog(page, 'accept');

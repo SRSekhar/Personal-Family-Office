@@ -619,3 +619,18 @@ describe('Lab source consent lifecycle (wave D3)', () => {
         })).toThrow(/AI commentary \(external transmission\).*ingestion into the Lab, research analysis/);
     });
 });
+
+describe('virtual portfolio partial pricing reconciles', () => {
+    it('totals cover priced rows only and disclose unpriced cost', () => {
+        const report = attributeLabVirtualPortfolio([
+            { id: 'v1', ticker: 'ACME', quantity: 10, entryPricePaise: 10000, currentPricePaise: 11000, ideaId: null },
+            { id: 'v2', ticker: 'BETA', quantity: 10, entryPricePaise: 10000, currentPricePaise: null, ideaId: null },
+        ]);
+        expect(report.totalCostPaise).toBe(100000);
+        expect(report.totalValuePaise).toBe(110000);
+        expect(report.totalGainPaise).toBe(10000);
+        expect(report.totalCostPaise).toBe(report.totalValuePaise - report.totalGainPaise);
+        expect(report.unpricedCount).toBe(1);
+        expect(report.unpricedCostPaise).toBe(100000);
+    });
+});
