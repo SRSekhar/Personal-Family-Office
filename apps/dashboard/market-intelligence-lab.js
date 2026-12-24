@@ -5,6 +5,17 @@
  * runs/ideas are advisory only and strict-parsed on read: unknown
  * fields, credential/execution fields, duplicate ids and any
  * non-synthetic provenance are refused, never silently dropped.
+ *
+ * Source consent is a first-class record, not a free-text note:
+ * licensed/RSS/official-filing/X/Telegram ingestion must link to a
+ * recorded consent (scope, consented-by, evidence, permitted uses,
+ * expiry) that was active at ingestion time. Missing, expired or
+ * revoked consent fails closed — nothing is silently ingested.
+ * Revocation/expiry quarantines already-ingested documents (kept
+ * for provenance, excluded from new research/AI use); it never
+ * silently deletes them. Legacy documents ingested before consent
+ * records existed still parse, but are quarantined from new
+ * research until re-ingested under a recorded consent.
  */
 export const MARKET_INTELLIGENCE_LAB_NAMESPACE = 'pfo-os.market-intelligence-lab.v1';
 export const MARKET_INTELLIGENCE_LAB_VERSION = 1;
@@ -52,7 +63,8 @@ export function labRecordCount(records) {
     return (records.runs?.length ?? 0) + (records.ideas?.length ?? 0)
         + (records.documents?.length ?? 0) + (records.registry?.length ?? 0)
         + (records.researchDocs?.length ?? 0) + (records.virtualPositions?.length ?? 0)
-        + (records.costLedger?.length ?? 0) + (records.providerGate ? 1 : 0);
+        + (records.costLedger?.length ?? 0) + (records.consents?.length ?? 0)
+        + (records.providerGate ? 1 : 0);
 }
 export function isEmptyLabRecords(records) { return labRecordCount(records) === 0; }
 
@@ -176,7 +188,7 @@ export function emptyLabRecords() {
     return { version: MARKET_INTELLIGENCE_LAB_VERSION, runs: [], ideas: [] };
 }
 
-const OPERATIONAL_KEYS = ['documents', 'registry', 'researchDocs', 'virtualPositions', 'costLedger', 'providerGate'];
+const OPERATIONAL_KEYS = ['documents', 'registry', 'researchDocs', 'virtualPositions', 'costLedger', 'providerGate', 'consents'];
 export function parseLabRecords(value) {
     if (!isRecord(value)) fail('Lab records must be an object.');
     rejectUnknown(value, ['version', 'runs', 'ideas', ...OPERATIONAL_KEYS], 'Lab records');
@@ -191,13 +203,19 @@ export function parseLabRecords(value) {
     const virtualPositions = value.virtualPositions === undefined ? [] : listOf(value.virtualPositions, parseLabVirtualPosition, 'virtualPositions');
     const costLedger = value.costLedger === undefined ? [] : listOf(value.costLedger, parseLabCostEntry, 'costLedger');
     const providerGate = value.providerGate === undefined ? null : parseLabProviderGate(value.providerGate);
+    const consents = value.consents === undefined ? [] : listOf(value.consents, parseLabConsent, 'consents');
+    const consentById = new Map(consents.map((c) => [c.id, c]));
+    for (const doc of documents) validateDocumentConsentHistory(doc, consentById);
     const docById = new Map(documents.map((d) => [d.id, d]));
-    for (const doc of researchDocs) validateResearchProvenance(doc, effectiveRegistry, docById);
+    for (const doc of researchDocs) {
+        validateResearchProvenance(doc, effectiveRegistry, docById);
+        validateResearchConsent(doc, docById, consentById, { allowLegacy: true });
+    }
     for (const pos of virtualPositions) {
         if (pos.ideaId !== null && !ideas.some((i) => i.id === pos.ideaId)) fail('Lab virtual position references an idea that is not persisted.');
     }
     const ids = new Set();
-    for (const record of [...runs, ...ideas, ...documents, ...researchDocs, ...virtualPositions, ...costLedger]) {
+    for (const record of [...runs, ...ideas, ...documents, ...researchDocs, ...virtualPositions, ...costLedger, ...consents]) {
         if (ids.has(record.id)) fail(`Lab records contain duplicate id "${record.id}".`);
         ids.add(record.id);
     }
@@ -207,6 +225,7 @@ export function parseLabRecords(value) {
     if (researchDocs.length) records.researchDocs = researchDocs;
     if (virtualPositions.length) records.virtualPositions = virtualPositions;
     if (costLedger.length) records.costLedger = costLedger;
+    if (consents.length) records.consents = consents;
     if (providerGate) records.providerGate = providerGate;
     return records;
 }
@@ -234,7 +253,15 @@ function validateResearchProvenance(doc, effectiveRegistry, docById) {
         fail('Lab critic verdict usable-with-caution is inconsistent with its evidence; provenance refused.');
     }
 }
-/** A backup is not owner approval: restore forces paid activation off. */
+/**
+ * A backup is not owner approval: restore forces paid activation
+ * off. Consent records restore exactly as recorded — revoked stays
+ * revoked and expired stays expired; restore never resurrects a
+ * consent within the restored payload. (Restoring an older backup
+ * taken before a revocation is a whole-payload rollback like any
+ * other record; the consent list is shown after restore so the
+ * owner can re-revoke.)
+ */
 export function parseLabRecordsForRestore(value) {
     const records = parseLabRecords(value);
     if (records.providerGate) {
@@ -279,12 +306,13 @@ function freezeRecords(records) {
 }
 function indexRecords(records) {
     const byId = new Map();
-    for (const key of ['runs', 'ideas', 'documents', 'researchDocs', 'virtualPositions', 'costLedger']) {
+    for (const key of ['runs', 'ideas', 'documents', 'researchDocs', 'virtualPositions', 'costLedger', 'consents']) {
         for (const record of records[key] ?? []) byId.set(record.id, { key, record });
     }
     return {
         byId,
         docById: new Map((records.documents ?? []).map((d) => [d.id, d])),
+        consentById: new Map((records.consents ?? []).map((c) => [c.id, c])),
         ideaIds: new Set((records.ideas ?? []).map((i) => i.id)),
     };
 }
@@ -305,10 +333,28 @@ function parseAppendCandidate(key, record, records, index) {
     switch (key) {
         case 'runs': return parseLabRun(record);
         case 'ideas': return parseLabIdea(record, registry);
-        case 'documents': return parseLabDocument(record);
+        case 'consents': {
+            const consent = parseLabConsent(record);
+            // One live consent per source scope: renewal is recorded
+            // after revocation/expiry, never as a silent overlap.
+            for (const other of records.consents ?? []) {
+                if (other.id !== consent.id && other.sourceKind === consent.sourceKind
+                    && other.scopeId === consent.scopeId
+                    && labConsentState(other, consent.recordedAt) === 'active') {
+                    fail(`An active consent already covers ${consent.sourceKind} scope "${consent.scopeId}"; revoke it or wait for expiry before recording a replacement.`);
+                }
+            }
+            return consent;
+        }
+        case 'documents': {
+            const doc = parseLabDocument(record);
+            validateDocumentConsentForAppend(doc, index.consentById);
+            return doc;
+        }
         case 'researchDocs': {
             const doc = parseLabResearchDoc(record);
             validateResearchProvenance(doc, registry, index.docById);
+            validateResearchConsent(doc, index.docById, index.consentById, { allowLegacy: false });
             return doc;
         }
         case 'virtualPositions': {
@@ -381,6 +427,7 @@ function append(storage, key, record) {
         if (commitLabRecords(storage, entry, next) === null) continue;
         entry.index.byId.set(parsed.id, { key, record: parsed });
         if (key === 'documents') entry.index.docById.set(parsed.id, parsed);
+        if (key === 'consents') entry.index.consentById.set(parsed.id, parsed);
         if (key === 'ideas') entry.index.ideaIds.add(parsed.id);
         return next;
     }
@@ -428,14 +475,21 @@ export function parseLabRegistry(value) {
 }
 export function ingestLabDocument(input) {
     if (!isRecord(input)) fail('Lab document must be an object.');
-    rejectUnknown(input, ['id', 'sourceKind', 'sourceLabel', 'publishedAt', 'title', 'body', 'permissionEvidence'], 'Lab document');
+    rejectUnknown(input, ['id', 'sourceKind', 'sourceLabel', 'publishedAt', 'title', 'body', 'permissionEvidence', 'consentId', 'scopeId', 'ingestedAt'], 'Lab document');
     if (!SOURCE_KINDS.includes(input.sourceKind)) {
         fail(`Source kind "${String(input.sourceKind)}" is not permitted. Scraped content, private messages and unknown provenance are refused.`);
     }
     const evidence = typeof input.permissionEvidence === 'string' && input.permissionEvidence.trim()
-        ? input.permissionEvidence.trim() : null;
+        ? refuseCredentialValue(input.permissionEvidence.trim(), 'document permissionEvidence') : null;
     if (CONSENT_KINDS.includes(input.sourceKind) && evidence === null) {
         fail(`Source kind "${input.sourceKind}" requires recorded permission/consent evidence.`);
+    }
+    const consentId = input.consentId ?? null;
+    if (consentId !== null && typeof consentId !== 'string') fail('Lab document consentId must be a string or null.');
+    const scopeId = input.scopeId ?? null;
+    if (scopeId !== null && typeof scopeId !== 'string') fail('Lab document scopeId must be a string or null.');
+    if (consentId !== null && !CONSENT_KINDS.includes(input.sourceKind)) {
+        fail(`Source kind "${input.sourceKind}" does not take a consent link; consent records cover licensed/RSS/official-filing/X/Telegram sources only.`);
     }
     return {
         id: text(input.id, 'document id'), sourceKind: input.sourceKind,
@@ -444,15 +498,21 @@ export function ingestLabDocument(input) {
         title: refuseCredentialValue(text(input.title, 'document title'), 'document title'),
         body: refuseCredentialValue(text(input.body, 'document body'), 'document body'),
         permissionEvidence: evidence, synthetic: input.sourceKind === 'synthetic-fixture',
+        consentId: consentId === null ? null : text(consentId, 'document consentId'),
+        scopeId: scopeId === null ? null : refuseCredentialValue(text(scopeId, 'document scopeId'), 'document scopeId'),
+        ingestedAt: input.ingestedAt == null ? null : canonicalTime(input.ingestedAt, 'document ingestedAt'),
     };
 }
 function parseLabDocument(value) {
     if (!isRecord(value)) fail('Lab document must be an object.');
-    rejectUnknown(value, ['id', 'sourceKind', 'sourceLabel', 'publishedAt', 'title', 'body', 'permissionEvidence', 'synthetic'], 'Lab document');
+    rejectUnknown(value, ['id', 'sourceKind', 'sourceLabel', 'publishedAt', 'title', 'body', 'permissionEvidence', 'synthetic', 'consentId', 'scopeId', 'ingestedAt'], 'Lab document');
     const doc = ingestLabDocument({
         id: value.id, sourceKind: value.sourceKind, sourceLabel: value.sourceLabel,
         publishedAt: value.publishedAt, title: value.title, body: value.body,
         permissionEvidence: value.permissionEvidence ?? undefined,
+        consentId: value.consentId ?? undefined,
+        scopeId: value.scopeId ?? undefined,
+        ingestedAt: value.ingestedAt ?? undefined,
     });
     if (doc.synthetic !== value.synthetic) fail('Lab document synthetic flag does not match its source kind; provenance refused.');
     return doc;
@@ -654,6 +714,204 @@ export function labCostStatus(gate, costLedger, estimatedUsd, atIso) {
     }
     return { activationReady: true, spentUsd, remainingUsd,
         detail: `Owner-activated with monthly limit USD ${parsed.monthlySpendLimitUsd}; spent USD ${spentUsd.toFixed(6)} this month. Key is read server-side from ${parsed.keyEnvVar} only.` };
+}
+/* ---- Source consent records: capture, expiry, revocation,
+   permitted uses, quarantine. Consent is required for licensed
+   feeds, permitted RSS, official filings, official X API and
+   Telegram; owner-provided and synthetic documents need none.
+   Private Telegram chats and scraped content are never accepted,
+   with or without a consent record. ---- */
+export const LAB_CONSENT_SOURCE_KINDS = [...CONSENT_KINDS];
+export const LAB_PERMITTED_USES = ['ingestion', 'research-analysis', 'ai-commentary'];
+export const LAB_PERMITTED_USE_LABELS = {
+    ingestion: 'ingestion into the Lab',
+    'research-analysis': 'research analysis',
+    'ai-commentary': 'AI commentary (external transmission)',
+};
+export function parseLabConsent(value) {
+    if (!isRecord(value)) fail('Lab consent must be an object.');
+    rejectUnknown(value, ['id', 'sourceKind', 'scopeId', 'consentedBy', 'recordedAt', 'expiresAt', 'permittedUses', 'evidence', 'status', 'revokedAt', 'revocationReason'], 'Lab consent');
+    if (!CONSENT_KINDS.includes(value.sourceKind)) {
+        fail(`Consent source kind "${String(value.sourceKind)}" is invalid; consent covers licensed-feed, rss-permitted, official-filing, x-api-permitted and telegram-consent only.`);
+    }
+    const recordedAt = canonicalTime(value.recordedAt, 'consent recordedAt');
+    const expiresAt = canonicalTime(value.expiresAt, 'consent expiresAt');
+    if (expiresAt <= recordedAt) fail('Consent expiresAt must be after recordedAt; indefinite or already-expired consent is refused.');
+    if (!Array.isArray(value.permittedUses) || value.permittedUses.length === 0) {
+        fail('Consent permittedUses must be a non-empty list; consent with no permitted use authorizes nothing and is refused.');
+    }
+    const permittedUses = [];
+    for (const use of value.permittedUses) {
+        if (!LAB_PERMITTED_USES.includes(use)) fail(`Consent permitted use "${String(use)}" is unknown; refused rather than guessed.`);
+        if (permittedUses.includes(use)) fail(`Consent permitted use "${use}" is duplicated.`);
+        permittedUses.push(use);
+    }
+    if (!['active', 'revoked'].includes(value.status)) fail('Consent status must be active or revoked.');
+    let revokedAt = null;
+    let revocationReason = null;
+    if (value.status === 'revoked') {
+        revokedAt = canonicalTime(value.revokedAt, 'consent revokedAt');
+        if (revokedAt < recordedAt) fail('Consent revokedAt cannot precede recordedAt.');
+        revocationReason = refuseCredentialValue(text(value.revocationReason, 'consent revocationReason'), 'consent revocationReason');
+    } else if (value.revokedAt != null || value.revocationReason != null) {
+        fail('An active consent cannot carry revocation fields; provenance refused.');
+    }
+    return {
+        id: text(value.id, 'consent id'), sourceKind: value.sourceKind,
+        scopeId: refuseCredentialValue(text(value.scopeId, 'consent scopeId'), 'consent scopeId'),
+        consentedBy: refuseCredentialValue(text(value.consentedBy, 'consent consentedBy'), 'consent consentedBy'),
+        recordedAt, expiresAt, permittedUses,
+        evidence: refuseCredentialValue(text(value.evidence, 'consent evidence'), 'consent evidence'),
+        status: value.status, revokedAt, revocationReason,
+    };
+}
+export function createLabConsent(input) {
+    if (!isRecord(input)) fail('Lab consent must be an object.');
+    rejectUnknown(input, ['id', 'sourceKind', 'scopeId', 'consentedBy', 'recordedAt', 'expiresAt', 'permittedUses', 'evidence'], 'Lab consent');
+    return parseLabConsent({ ...input, status: 'active', revokedAt: null, revocationReason: null });
+}
+/** Derived state at an instant; expiry is never a stored mutation. */
+export function labConsentState(consent, atIso) {
+    const parsed = parseLabConsent(consent);
+    const at = canonicalTime(atIso, 'consent state at');
+    if (parsed.status === 'revoked' && at >= parsed.revokedAt) return 'revoked';
+    if (at < parsed.recordedAt) return 'not-yet-effective';
+    if (at >= parsed.expiresAt) return 'expired';
+    return 'active';
+}
+export function assertLabConsentUsable(consent, { sourceKind, scopeId, use, at }) {
+    if (!consent) fail('No linked source consent record; ingestion is refused until consent is captured.');
+    const parsed = parseLabConsent(consent);
+    if (sourceKind !== undefined && parsed.sourceKind !== sourceKind) {
+        fail(`Consent covers ${parsed.sourceKind}, not ${sourceKind}; refused.`);
+    }
+    if (scopeId !== undefined && parsed.scopeId !== scopeId) {
+        fail(`Consent scope "${parsed.scopeId}" does not cover "${scopeId}"; refused.`);
+    }
+    const state = labConsentState(parsed, at);
+    if (state === 'revoked') fail(`Consent for ${parsed.sourceKind} scope "${parsed.scopeId}" was revoked at ${parsed.revokedAt} (${parsed.revocationReason}); refused.`);
+    if (state === 'expired') fail(`Consent for ${parsed.sourceKind} scope "${parsed.scopeId}" expired at ${parsed.expiresAt}; record renewed consent before ingesting.`);
+    if (state === 'not-yet-effective') fail(`Consent for ${parsed.sourceKind} scope "${parsed.scopeId}" is not effective until ${parsed.recordedAt}; refused.`);
+    if (use !== undefined && !parsed.permittedUses.includes(use)) {
+        fail(`Consent for ${parsed.sourceKind} scope "${parsed.scopeId}" does not permit ${LAB_PERMITTED_USE_LABELS[use] ?? use}; permitted uses: ${parsed.permittedUses.map((u) => LAB_PERMITTED_USE_LABELS[u]).join(', ')}.`);
+    }
+    return parsed;
+}
+function validateDocumentConsentHistory(doc, consentById) {
+    if (!CONSENT_KINDS.includes(doc.sourceKind)) return;
+    if (doc.consentId === null) return; // legacy: parses, quarantined from new use
+    const consent = consentById.get(doc.consentId);
+    if (!consent) fail(`Lab document "${doc.id}" links consent "${doc.consentId}" that is not persisted; provenance refused.`);
+    if (consent.sourceKind !== doc.sourceKind) fail(`Lab document "${doc.id}" consent covers ${consent.sourceKind}, not ${doc.sourceKind}; provenance refused.`);
+    if (doc.scopeId !== consent.scopeId) fail(`Lab document "${doc.id}" scope does not match its consent scope; provenance refused.`);
+    if (doc.ingestedAt !== null) {
+        // Ingestion must have happened while consent was live and
+        // permitted ingestion; later revocation/expiry quarantines
+        // the document but does not rewrite this history.
+        assertLabConsentUsable(consent, {
+            sourceKind: doc.sourceKind, scopeId: doc.scopeId, use: 'ingestion', at: doc.ingestedAt,
+        });
+    }
+}
+function validateDocumentConsentForAppend(doc, consentById) {
+    if (!CONSENT_KINDS.includes(doc.sourceKind)) return;
+    if (doc.consentId === null) {
+        fail(`Source kind "${doc.sourceKind}" requires a linked source consent record; capture consent first — a free-text evidence note alone no longer authorizes ingestion.`);
+    }
+    if (doc.ingestedAt === null) fail('Consent-linked Lab documents must record ingestedAt so consent validity at ingestion can be verified.');
+    const consent = consentById.get(doc.consentId);
+    if (!consent) fail(`Linked consent "${doc.consentId}" is not recorded; capture consent before ingesting.`);
+    assertLabConsentUsable(consent, {
+        sourceKind: doc.sourceKind, scopeId: doc.scopeId, use: 'ingestion', at: doc.ingestedAt,
+    });
+}
+function validateResearchConsent(research, docById, consentById, { allowLegacy }) {
+    for (const documentId of research.documentIds) {
+        const doc = docById.get(documentId);
+        if (!doc || !CONSENT_KINDS.includes(doc.sourceKind)) continue;
+        if (doc.consentId === null) {
+            if (allowLegacy) continue;
+            fail(`Document "${doc.id}" has no linked source consent record (legacy evidence note only); it is quarantined from new research until re-ingested under recorded consent.`);
+        }
+        const consent = consentById.get(doc.consentId);
+        if (!consent) fail(`Document "${doc.id}" links consent "${doc.consentId}" that is not persisted; provenance refused.`);
+        assertLabConsentUsable(consent, {
+            sourceKind: doc.sourceKind, scopeId: doc.scopeId,
+            use: 'research-analysis', at: research.createdAt,
+        });
+    }
+}
+/**
+ * Consent state of one document at an instant, for display and
+ * quarantine decisions. Revoked/expired/missing consent keeps the
+ * document for provenance but excludes it from new research/AI.
+ */
+export function labDocumentConsentState(records, document, atIso) {
+    const doc = parseLabDocument(document);
+    const at = canonicalTime(atIso, 'document consent state at');
+    if (!CONSENT_KINDS.includes(doc.sourceKind)) {
+        return { state: 'not-required', consentId: null, detail: 'Owner-provided/synthetic document; no source consent required.' };
+    }
+    if (doc.consentId === null) {
+        return { state: 'missing', consentId: null, detail: 'No linked consent record (legacy evidence note only); quarantined from new research/AI until re-ingested under recorded consent.' };
+    }
+    const consent = (records.consents ?? []).find((c) => c.id === doc.consentId);
+    if (!consent) {
+        return { state: 'missing', consentId: doc.consentId, detail: `Linked consent "${doc.consentId}" is not recorded; quarantined.` };
+    }
+    const state = labConsentState(consent, at);
+    const detail = state === 'active'
+        ? `Consent active for scope "${consent.scopeId}" until ${consent.expiresAt}; permitted uses: ${consent.permittedUses.map((u) => LAB_PERMITTED_USE_LABELS[u]).join(', ')}.`
+        : state === 'revoked'
+            ? `Consent revoked at ${consent.revokedAt} (${consent.revocationReason}); document retained for provenance only, quarantined from new research/AI.`
+            : state === 'expired'
+                ? `Consent expired at ${consent.expiresAt}; document retained for provenance only, quarantined from new research/AI until consent is renewed and the document re-ingested.`
+                : `Consent not effective until ${consent.recordedAt}; quarantined.`;
+    return { state, consentId: consent.id, detail };
+}
+/** Documents usable for a new use at an instant (quarantine filter). */
+export function usableLabDocuments(records, atIso, use = 'research-analysis') {
+    const at = canonicalTime(atIso, 'usable documents at');
+    return (records.documents ?? []).filter((doc) => {
+        if (!CONSENT_KINDS.includes(doc.sourceKind)) return true;
+        if (doc.consentId === null) return false;
+        const consent = (records.consents ?? []).find((c) => c.id === doc.consentId);
+        if (!consent || labConsentState(consent, at) !== 'active') return false;
+        return consent.permittedUses.includes(use);
+    });
+}
+export function recordLabConsent(storage, consent) {
+    return append(storage, 'consents', createLabConsent(consent));
+}
+/**
+ * Revoke a consent atomically (compare-and-swap like append).
+ * Already-ingested documents are retained and quarantined, never
+ * deleted. Re-revoking with identical details is an idempotent
+ * no-op; a different revocation of the same consent is refused.
+ */
+export function revokeLabConsent(storage, { consentId, revokedAt, reason }) {
+    const id = text(consentId, 'consent id');
+    const at = canonicalTime(revokedAt, 'consent revokedAt');
+    const why = text(reason, 'consent revocationReason');
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+        const cached = cachedLabEntry(storage);
+        const current = cached.records.consents ?? [];
+        const existing = current.find((c) => c.id === id);
+        if (!existing) fail(`Consent "${id}" is not recorded; nothing to revoke.`);
+        if (existing.status === 'revoked') {
+            if (existing.revokedAt === at && existing.revocationReason === why) return cached.records;
+            fail(`Consent "${id}" was already revoked at ${existing.revokedAt} (${existing.revocationReason}).`);
+        }
+        const revoked = parseLabConsent({ ...existing, status: 'revoked', revokedAt: at, revocationReason: why });
+        const consents = current.map((c) => (c.id === id ? revoked : c));
+        const next = freezeRecords({ ...cached.records, consents });
+        if (commitLabRecords(storage, cached, next) !== null) {
+            cached.index.byId.set(id, { key: 'consents', record: revoked });
+            cached.index.consentById.set(id, revoked);
+            return next;
+        }
+    }
+    return fail('Lab records changed concurrently on every consent revocation attempt; retry the revocation.');
 }
 export function appendLabRecord(storage, key, record) {
     if (!['documents', 'researchDocs', 'virtualPositions', 'costLedger'].includes(key)) fail(`Lab collection "${key}" is not appendable.`);

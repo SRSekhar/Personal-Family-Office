@@ -435,6 +435,29 @@ describe('connected sections (performance, gains, cash flow, liabilities, risk, 
         ]) {
             expect(csv).toContain(text);
         }
+        // CSV parity with HTML figures and complete drill-downs.
+        for (const text of [
+            '"executive-summary","Verified net worth',
+            '"net-worth","holdingsVerifiedValue"',
+            '"net-worth","cash"',
+            '"gains","dividends"',
+            '"gains","interest"',
+            '"gains","netGainVerified"',
+            '"net-worth-movement","priorVerifiedNetWorth"',
+            '"concentration-instrument"',
+            '"risk-policy","maxInstrumentShare","0.25"',
+            '"net-worth-including-estimates-by-member","Asha"',
+            '"account-cash"',
+            '"account-realized-pnl"',
+            '"drill-down","decisions","#obligations-register"',
+            '"drill-down","allocation","#family-wealth"',
+            '"drill-down","movements","#investment-cash-ledger"',
+        ]) {
+            expect(csv).toContain(text);
+        }
+        expect(report.executiveSummary.join(' ')).toContain('Liabilities: verified');
+        expect(report.executiveSummary.join(' ')).toContain('Capital gains (INR');
+        expect(html).toContain('href="#obligations-register"');
     });
 
     it('fails closed on inconsistent section identities', () => {

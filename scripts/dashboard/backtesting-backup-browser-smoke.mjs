@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
-/* global fetch */
+/* global AbortSignal, fetch */
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { once } from 'node:events';
-import process from 'node:process';
 import { createDashboardServer } from './serve.mjs';
+import { createSmokeTracker, expectElementText } from './smoke-harness.mjs';
+
+const tracker = createSmokeTracker('Historical dataset backup/restore browser smoke');
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
@@ -93,8 +95,11 @@ try {
     assert.equal(await page.locator('#backtesting-create-backup').isEnabled(), true,
         'managed backup creation should be enabled only after the workspace is available');
 
-    await page.locator('#backtesting-create-backup').click();
-    await page.waitForFunction(() => globalThis.document.querySelector('#backtesting-status')?.textContent.includes('Backup verified'));
+    // Fresh-text wait: the status element retains its previous
+    // message, so clear it before the click (see smoke-harness.mjs).
+    await expectElementText(page, '#backtesting-status', 'Backup verified', async () => {
+        await page.locator('#backtesting-create-backup').click();
+    });
     assert.equal(backupCalls.length, 1, 'the create control should issue exactly one backup operation');
     assert.equal(await page.locator('#backtesting-backup-list article').count(), 1,
         'the newly-created managed backup should appear in the browser list');
@@ -104,8 +109,9 @@ try {
 
     const restoreButton = page.locator('#backtesting-backup-list article button');
     assert.equal(await restoreButton.innerText(), 'Validate restore to new location');
-    await restoreButton.click();
-    await page.waitForFunction(() => globalThis.document.querySelector('#backtesting-restore-result')?.textContent.includes('Restore candidate verified'));
+    await expectElementText(page, '#backtesting-restore-result', 'Restore candidate verified', async () => {
+        await restoreButton.click();
+    });
 
     assert.deepEqual(restoreCalls, [backupId], 'restore must send the generated backup ID, not a browser-supplied path');
     assert.match(await page.locator('#backtesting-restore-result').innerText(), /Existing datasets were not changed/u);
@@ -115,6 +121,7 @@ try {
         'restoring a candidate must not replace or mutate the active dataset listing');
 
     const crossOrigin = await fetch(baseUrl + 'api/v1/backtesting/restore', {
+        signal: AbortSignal.timeout(30000),
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Origin: 'https://attacker.example' },
         body: JSON.stringify({ backupId })
@@ -123,13 +130,15 @@ try {
     assert.deepEqual(restoreCalls, [backupId], 'a rejected cross-origin request must not invoke restore');
 
     assert.deepEqual(pageErrors, [], 'backup and restore UI interactions must not produce uncaught browser errors');
-    process.stdout.write('PASS: managed historical dataset backup creation, listing, candidate restore and UI isolation.\\n');
+    tracker.pass('managed historical dataset backup creation, listing, candidate restore and UI isolation.');
     await context.close();
 } catch (error) {
-    process.stderr.write('Historical dataset backup/restore browser smoke test failed.\\n');
+    tracker.fail(error);
     throw error;
 } finally {
-    if (browser) await browser.close();
-    if (server?.listening) await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-    if (temporaryDirectory) await rm(temporaryDirectory, { recursive: true, force: true });
+    await tracker.cleanup(async () => {
+        if (browser) await browser.close();
+        if (server?.listening) await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+        if (temporaryDirectory) await rm(temporaryDirectory, { recursive: true, force: true });
+    });
 }

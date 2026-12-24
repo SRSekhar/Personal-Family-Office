@@ -74,7 +74,7 @@
  */
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-/* global fetch */
+/* global AbortSignal, fetch */
 import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -83,7 +83,11 @@ import { randomUUID } from 'node:crypto';
 import process from 'node:process';
 import { once } from 'node:events';
 import { createDashboardServer } from './serve.mjs';
+import { createSmokeTracker } from './smoke-harness.mjs';
+
 import { BacktestDatasetWorkspace } from '../../packages/backtesting/dist/index.js';
+
+const tracker = createSmokeTracker('HTTP journey');
 
 const OPERATOR_TOKEN = 'e2e-http-journey-' + 'x'.repeat(32);
 
@@ -236,7 +240,10 @@ async function stopServer() {
 }
 
 async function call(origin, path, init = {}) {
-    const response = await fetch(origin + path, init);
+    // Bounded wait: a hung request must fail this step, not hang
+    // until the CI job timeout with no step context. 30s matches the
+    // Playwright default the browser journeys already use.
+    const response = await fetch(origin + path, { signal: AbortSignal.timeout(30000), ...init });
     const text = await response.text();
     let body = null;
     try { body = JSON.parse(text); } catch { /* HTML or plain-text body */ }
@@ -289,6 +296,7 @@ try {
     }
     let origin = await startServer(databasePath, backtestOptions);
 
+    tracker.step('1. dashboard page serves');
     // 1. The dashboard page serves with the new product areas.
     const page = await call(origin, '');
     assert.equal(page.status, 200);
@@ -302,6 +310,7 @@ try {
     assert.ok(page.text.includes('"@pfo/analytics"'), 'dashboard page must contain the @pfo/analytics import map');
     assert.ok(!page.text.includes('<script src="e2e-'), 'dashboard page must not reference test scripts');
 
+    tracker.step('2. family-wealth round-trip');
     // 2. Family-wealth record round-trip with fail-closed guards.
     assert.equal((await call(origin, 'api/v1/family-wealth')).status, 404);
     const familySave = await call(origin, 'api/v1/family-wealth',
@@ -326,6 +335,7 @@ try {
         { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ record: FAMILY_RECORD, expectedUpdatedAt: '2020-01-01T00:00:00.000Z' }) });
     assert.equal(stale.status, 409);
 
+    tracker.step('2b. account links');
     // 2b. Account links server record (Mission 9 sequence 5): saved
     // before any workspace snapshot exists, duplicate pairs refused,
     // tombstones preserved by the extend-only merge.
@@ -359,6 +369,7 @@ try {
     assert.deepEqual(linksStaleSave.body.accountLinks, [httpTombstone],
         'an empty collection from a new origin must not drop the tombstone');
 
+    tracker.step('3. workspace round-trip');
     // 3. Workspace round-trip, status, integrity, verified backup.
     assert.equal((await call(origin, 'api/v1/workspace')).status, 404);
     const workspaceSave = await call(origin, 'api/v1/workspace',
@@ -390,6 +401,7 @@ try {
     assert.equal(dbBackup.status, 201);
     assert.equal(typeof dbBackup.body.filename, 'string');
 
+    tracker.step('3b. corporate actions');
     // 3b. Corporate actions (Mission 9, C1): record, confirm and preview.
     // Hand-computed from the acceptance ledger: buy 10 @ ₹100, 2-for-1
     // split, sell 5 @ ₹70, dividend ₹5/share on 15 held, valued at ₹60
@@ -561,6 +573,7 @@ try {
     assert.equal(rereadOriginal.history.length, 2);
     actionVersion = reread.body.updatedAt;
 
+    tracker.step('3c. import sessions');
     // 3c. Import sessions (Mission 9, sequence 2): preview persists a
     // restart-safe session, partial commit approves one row, resume
     // commits the rest, and a repeated commit duplicates nothing.
@@ -603,6 +616,7 @@ try {
     assert.equal(workspaceAfterImport.body.payload.investmentLedgerImportOutcomes.length, 3);
     actionVersion = sessionRepeated.body.updatedAt;
 
+    tracker.step('3d. reconciliation loop');
     // 3d. Reconciliation loop (Mission 9, sequence 3).
     const workspaceBeforeRecon = await call(origin, 'api/v1/workspace');
     assert.equal(workspaceBeforeRecon.status, 200);
@@ -674,6 +688,7 @@ try {
     assert.equal(workspaceAfterRecon.body.payload.ledgerReconciliationRuns.length, 2);
     assert.equal(workspaceAfterRecon.body.payload.ledgerCorrectionProposals.length, 1);
 
+    tracker.step('3e. transaction lifecycle');
     // 3e. Transaction lifecycle (Mission 9, sequence 6/7): a v2
     // import session carrying Deposit, Withdrawal and Transfer rows
     // commits with import-session provenance stamped by the server;
@@ -733,6 +748,7 @@ try {
     assert.equal(lifecycleTxs.find((item) => item.type === 'Withdrawal').cashAmount.amount, -1000);
     actionVersion = lifecycleCommitted.body.updatedAt;
 
+    tracker.step('3f. backup/restore acceptance');
     // 3f. Backup/restore acceptance (Mission 9, sequence 8): the
     // exported workspace validates as a restore candidate, restores
     // atomically through the server endpoint (workspace + canonical
@@ -780,6 +796,7 @@ try {
         'restore must write the account-links record');
     actionVersion = serverRestored.body.updatedAt;
 
+    tracker.step('4. backtesting import/backup/restore');
     // 4. Backtesting: import, list, integrity, backup, restore.
     const imported = await call(origin, 'api/v1/backtesting/import',
         jsonBody({ csvBase64: Buffer.from(BACKTEST_CSV, 'utf8').toString('base64'), metadata: BACKTEST_METADATA }));
@@ -803,6 +820,7 @@ try {
     const unknownRestore = await call(origin, 'api/v1/backtesting/restore', jsonBody({ backupId: 'backup-0000000000000-00000000-0000-0000-0000-000000000000' }));
     assert.equal(unknownRestore.status, 404);
 
+    tracker.step('5. operator auth');
     // 5a. Auth gate off: status disabled, session endpoints absent.
     const statusOff = await call(origin, 'api/v1/auth/status');
     assert.equal(statusOff.status, 200);
@@ -816,7 +834,7 @@ try {
     // unhandled rejection (modelled on the restart-readiness test in
     // serve.test.mjs; the fetch sends Connection: close so the server
     // close does not wait out a keep-alive socket).
-    const inFlight = fetch(origin + 'api/v1/backtesting/backups', { headers: { Connection: 'close' } })
+    const inFlight = fetch(origin + 'api/v1/backtesting/backups', { headers: { Connection: 'close' }, signal: AbortSignal.timeout(30000) })
         .then((response) => String(response.status))
         .catch((error) => error.cause?.code ?? 'rejected');
     const [settled] = await Promise.all([inFlight, stopServer()]);
@@ -865,6 +883,7 @@ try {
     assert.equal((await call(origin, 'api/v1/auth/session', { headers: { Cookie: sessionCookie, Origin: origin.slice(0, -1) } })).body.authenticated, false);
     assert.equal((await call(origin, 'api/v1/workspace', { headers: { Cookie: sessionCookie } })).status, 401);
 
+    tracker.step('6. restart readiness');
     // 6. Restart readiness on the same database, gate off: the family
     // record and the workspace survive, and the re-opened backtesting
     // workspace serves again. This is the expected-status contract
@@ -931,12 +950,14 @@ try {
     assert.equal(runsAfterRestart.status, 503);
     assert.equal(runsAfterRestart.body.error, 'Run history is not configured for this server instance.');
 
-    process.stdout.write('PASS: HTTP journey — dashboard page, family-wealth, workspace v16 with ledger and Mission 9 collections, corporate actions (collections hydration, corrections), reconciliation loop (run, proposal, approve, apply, re-run), backup/restore acceptance (candidate validation, atomic server restore, pre-restore backup), database backup, backtesting backup/restore, operator auth, restart persistence (in-flight request settles, workspace re-opened, post-restart status contract, managed backup after restart, runs 503).\n');
+    tracker.pass('HTTP journey — dashboard page, family-wealth, workspace v16 with ledger and Mission 9 collections, corporate actions (collections hydration, corrections), reconciliation loop (run, proposal, approve, apply, re-run), backup/restore acceptance (candidate validation, atomic server restore, pre-restore backup), database backup, backtesting backup/restore, operator auth, restart persistence (in-flight request settles, workspace re-opened, post-restart status contract, managed backup after restart, runs 503).');
 } catch (error) {
-    process.stderr.write('FAIL: HTTP journey — ' + (error instanceof Error ? error.stack : String(error)) + '\n');
+    tracker.fail(error);
     process.exitCode = 1;
 } finally {
-    await stopServer();
-    try { backtestWorkspace?.close(); } catch { /* already closed */ }
-    if (temporaryDirectory) await rm(temporaryDirectory, { recursive: true, force: true });
+    await tracker.cleanup(async () => {
+        await stopServer();
+        try { backtestWorkspace?.close(); } catch { /* already closed */ }
+        if (temporaryDirectory) await rm(temporaryDirectory, { recursive: true, force: true });
+    });
 }

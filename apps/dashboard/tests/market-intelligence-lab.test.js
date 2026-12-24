@@ -5,22 +5,45 @@ import {
     appendLabIdea,
     appendLabRecord,
     appendLabRun,
+    assertLabConsentUsable,
     attributeLabVirtualPortfolio,
     buildLabResearchDoc,
+    createLabConsent,
     createLabIdea,
     effectiveLabRegistry,
     ingestLabDocument,
+    labConsentState,
     labCostStatus,
+    labDocumentConsentState,
     parseLabProviderGate,
     parseLabRecords,
     parseLabRecordsForRestore,
     readLabRecords,
+    recordLabConsent,
+    revokeLabConsent,
     runSyntheticLabAnalysis,
     serializeLabRecords,
     setLabProviderGate,
     syntheticLabDocuments,
     upsertLabRegistryEntry,
+    usableLabDocuments,
 } from '../market-intelligence-lab.js';
+
+const filingConsent = (overrides = {}) => ({
+    id: 'consent-filing', sourceKind: 'official-filing', scopeId: 'exchange-filings',
+    consentedBy: 'owner', recordedAt: '2026-12-01T00:00:00.000Z',
+    expiresAt: '2027-12-01T00:00:00.000Z',
+    permittedUses: ['ingestion', 'research-analysis'],
+    evidence: 'exchange filing reference recorded', ...overrides,
+});
+const filingDoc = (id, overrides = {}) => ingestLabDocument({
+    id, sourceKind: 'official-filing', sourceLabel: 'exchange filing',
+    publishedAt: '2026-12-20T00:00:00.000Z', title: 'Acme results',
+    body: 'ACME profit growth of 12% and strong expansion.',
+    permissionEvidence: 'exchange filing reference recorded',
+    consentId: 'consent-filing', scopeId: 'exchange-filings',
+    ingestedAt: '2026-12-20T00:00:00.000Z', ...overrides,
+});
 
 const storage = () => {
     const map = new Map();
@@ -112,12 +135,9 @@ describe('Market Intelligence Lab operational records', () => {
     it('registry, research doc with critic, virtual attribution, gate and cost status persist', () => {
         const store = storage();
         upsertLabRegistryEntry(store, { ticker: 'ACME', company: 'Acme Industries', aliases: ['Acme'], synthetic: false });
+        recordLabConsent(store, filingConsent());
         const records0 = readLabRecords(store);
-        const doc = ingestLabDocument({
-            id: 'd1', sourceKind: 'official-filing', sourceLabel: 'exchange filing',
-            publishedAt: '2026-12-20T00:00:00.000Z', title: 'Acme results',
-            body: 'ACME profit growth of 12% and strong expansion.', permissionEvidence: 'exchange filing reference recorded',
-        });
+        const doc = filingDoc('d1');
         appendLabRecord(store, 'documents', doc);
         const research = buildLabResearchDoc({
             id: 'r1', createdAt: '2026-12-20T00:00:00.000Z', ticker: 'ACME',
@@ -277,13 +297,10 @@ describe('Lab append incremental + atomic (wave A1)', () => {
 
 describe('Lab append remaining collections + registry/gate (wave C)', () => {
     const NS = 'pfo-os.market-intelligence-lab.v1';
-    const doc = (id, body = 'ACME profit growth of 12%.') => ingestLabDocument({
-        id, sourceKind: 'official-filing', sourceLabel: 'exchange filing',
-        publishedAt: '2026-12-20T00:00:00.000Z', title: 'Acme results',
-        body, permissionEvidence: 'exchange filing reference recorded',
-    });
+    const doc = (id, body = 'ACME profit growth of 12%.') => filingDoc(id, { body });
     const seededStore = () => {
         const store = storage();
+        recordLabConsent(store, filingConsent());
         upsertLabRegistryEntry(store, { ticker: 'ACME', company: 'Acme Industries', aliases: ['Acme'], synthetic: false });
         appendLabRecord(store, 'documents', doc('d1'));
         const research = buildLabResearchDoc({
@@ -358,6 +375,7 @@ describe('Lab append remaining collections + registry/gate (wave C)', () => {
             (s) => setLabProviderGate(s, { provider: 'claude', ownerApprovedActivation: false, monthlySpendLimitUsd: null, keyEnvVar: 'ANTHROPIC_API_KEY' }),
         ]) {
             const inner = storage();
+            recordLabConsent(inner, filingConsent());
             appendLabRecord(inner, 'documents', doc('base'));
             const preWrite = inner.getItem(NS);
             let interfered = false;
@@ -385,6 +403,7 @@ describe('Lab append remaining collections + registry/gate (wave C)', () => {
 
     it('throwing setItem during registry upsert/gate set leaves prior value intact, retry succeeds', () => {
         const inner = storage();
+        recordLabConsent(inner, filingConsent());
         appendLabRecord(inner, 'documents', doc('base'));
         const before = inner.getItem(NS);
         let failures = 2;
@@ -448,5 +467,155 @@ describe('Lab append remaining collections + registry/gate (wave C)', () => {
             .not.toBe('caller mutation after append');
         // Stored history still strict-parses cleanly.
         expect(parseLabRecords(JSON.parse(store.getItem(NS))).runs).toHaveLength(2);
+    });
+});
+
+describe('Lab source consent lifecycle (wave D3)', () => {
+    const NS = 'pfo-os.market-intelligence-lab.v1';
+    it('capture validates expiry, uses, kind and credential-shaped evidence', () => {
+        expect(createLabConsent(filingConsent()).status).toBe('active');
+        expect(() => createLabConsent(filingConsent({ expiresAt: '2026-12-01T00:00:00.000Z' })))
+            .toThrow(/expiresAt must be after/);
+        expect(() => createLabConsent(filingConsent({ permittedUses: [] }))).toThrow(/non-empty/);
+        expect(() => createLabConsent(filingConsent({ permittedUses: ['redistribution'] }))).toThrow(/unknown/);
+        expect(() => createLabConsent(filingConsent({ sourceKind: 'owner-provided' }))).toThrow(/invalid/);
+        expect(() => createLabConsent(filingConsent({ evidence: 'api_key=AIzaSyFAKEFAKEFAKE' })))
+            .toThrow(/credential-shaped/);
+        expect(labConsentState(createLabConsent(filingConsent()), '2026-12-20T00:00:00.000Z')).toBe('active');
+        expect(labConsentState(createLabConsent(filingConsent()), '2027-12-01T00:00:00.000Z')).toBe('expired');
+        expect(labConsentState(createLabConsent(filingConsent()), '2026-11-30T00:00:00.000Z'))
+            .toBe('not-yet-effective');
+    });
+    it('missing consent fails closed: free-text evidence alone no longer ingests', () => {
+        const store = storage();
+        const before = store.getItem(NS);
+        expect(() => appendLabRecord(store, 'documents', ingestLabDocument({
+            id: 'd-no-consent', sourceKind: 'telegram-consent', sourceLabel: 'chat',
+            publishedAt: '2026-12-20T00:00:00.000Z', title: 't', body: 'ACME growth',
+            permissionEvidence: 'someone said ok',
+        }))).toThrow(/linked source consent/);
+        expect(() => appendLabRecord(store, 'documents', filingDoc('d-ghost'))).toThrow(/not recorded/);
+        expect(store.getItem(NS)).toBe(before);
+        // Owner-provided needs no consent.
+        appendLabRecord(store, 'documents', ingestLabDocument({
+            id: 'd-owner', sourceKind: 'owner-provided', sourceLabel: 'owner note',
+            publishedAt: '2026-12-20T00:00:00.000Z', title: 't', body: 'ACME growth',
+        }));
+        expect(readLabRecords(store).documents).toHaveLength(1);
+    });
+    it('expired, revoked, wrong-scope and use-not-permitted consent refuse ingestion', () => {
+        const store = storage();
+        recordLabConsent(store, filingConsent({ expiresAt: '2026-12-10T00:00:00.000Z' }));
+        expect(() => appendLabRecord(store, 'documents', filingDoc('d-expired'))).toThrow(/expired/);
+        const store2 = storage();
+        recordLabConsent(store2, filingConsent({ permittedUses: ['research-analysis'] }));
+        expect(() => appendLabRecord(store2, 'documents', filingDoc('d-use'))).toThrow(/does not permit ingestion/);
+        expect(() => appendLabRecord(store2, 'documents', filingDoc('d-scope', { scopeId: 'other' })))
+            .toThrow(/does not permit ingestion|does not cover/);
+        const store3 = storage();
+        recordLabConsent(store3, filingConsent());
+        revokeLabConsent(store3, {
+            consentId: 'consent-filing', revokedAt: '2026-12-15T00:00:00.000Z', reason: 'owner withdrew',
+        });
+        expect(() => appendLabRecord(store3, 'documents', filingDoc('d-revoked'))).toThrow(/revoked/);
+        expect(readLabRecords(store3).documents ?? []).toHaveLength(0);
+    });
+    it('revocation quarantines ingested docs and blocks new research, never deletes', () => {
+        const store = storage();
+        recordLabConsent(store, filingConsent());
+        upsertLabRegistryEntry(store, { ticker: 'ACME', company: 'Acme Industries', aliases: ['Acme'], synthetic: false });
+        appendLabRecord(store, 'documents', filingDoc('d1'));
+        const research = buildLabResearchDoc({
+            id: 'r1', createdAt: '2026-12-20T00:00:00.000Z', ticker: 'ACME',
+            documents: [filingDoc('d1')], registry: effectiveLabRegistry(readLabRecords(store)),
+        });
+        appendLabRecord(store, 'researchDocs', research);
+        revokeLabConsent(store, {
+            consentId: 'consent-filing', revokedAt: '2026-12-21T00:00:00.000Z', reason: 'consent withdrawn',
+        });
+        const records = readLabRecords(store);
+        expect(records.documents).toHaveLength(1);
+        expect(records.researchDocs).toHaveLength(1);
+        expect(labDocumentConsentState(records, records.documents[0], '2026-12-22T00:00:00.000Z').state)
+            .toBe('revoked');
+        expect(usableLabDocuments(records, '2026-12-22T00:00:00.000Z')).toHaveLength(0);
+        const later = buildLabResearchDoc({
+            id: 'r2', createdAt: '2026-12-22T00:00:00.000Z', ticker: 'ACME',
+            documents: [filingDoc('d1')], registry: effectiveLabRegistry(records),
+        });
+        expect(() => appendLabRecord(store, 'researchDocs', later)).toThrow(/revoked/);
+        // Historical records still strict-parse (research predates revocation).
+        expect(parseLabRecords(JSON.parse(store.getItem(NS))).consents[0].status).toBe('revoked');
+        // Idempotent re-revoke; different revocation refused.
+        revokeLabConsent(store, {
+            consentId: 'consent-filing', revokedAt: '2026-12-21T00:00:00.000Z', reason: 'consent withdrawn',
+        });
+        expect(() => revokeLabConsent(store, {
+            consentId: 'consent-filing', revokedAt: '2026-12-22T00:00:00.000Z', reason: 'again',
+        })).toThrow(/already revoked/);
+        // Renewal after revocation is a new record.
+        recordLabConsent(store, filingConsent({
+            id: 'consent-filing-2', recordedAt: '2026-12-22T00:00:00.000Z',
+        }));
+        expect(readLabRecords(store).consents).toHaveLength(2);
+    });
+    it('one live consent per scope; overlapping replacement refused', () => {
+        const store = storage();
+        recordLabConsent(store, filingConsent());
+        recordLabConsent(store, filingConsent()); // identical retry no-op
+        expect(readLabRecords(store).consents).toHaveLength(1);
+        expect(() => recordLabConsent(store, filingConsent({ id: 'consent-other' })))
+            .toThrow(/already covers/);
+    });
+    it('legacy unlinked documents parse but are quarantined from new research', () => {
+        const legacy = {
+            version: 1, runs: [], ideas: [],
+            registry: [{ ticker: 'ACME', company: 'Acme Industries', aliases: ['Acme'], synthetic: false }],
+            documents: [{
+                id: 'legacy-1', sourceKind: 'official-filing', sourceLabel: 'exchange filing',
+                publishedAt: '2026-12-20T00:00:00.000Z', title: 'Acme results',
+                body: 'ACME profit growth of 12%.', permissionEvidence: 'old note', synthetic: false,
+            }],
+        };
+        const store = storage();
+        store.setItem(NS, JSON.stringify(legacy));
+        const records = readLabRecords(store);
+        expect(records.documents).toHaveLength(1);
+        expect(labDocumentConsentState(records, records.documents[0], '2026-12-20T00:00:00.000Z').state)
+            .toBe('missing');
+        expect(usableLabDocuments(records, '2026-12-20T00:00:00.000Z')).toHaveLength(0);
+        const research = buildLabResearchDoc({
+            id: 'r-legacy', createdAt: '2026-12-20T00:00:00.000Z', ticker: 'ACME',
+            documents: records.documents, registry: effectiveLabRegistry(records),
+        });
+        expect(() => appendLabRecord(store, 'researchDocs', research)).toThrow(/quarantined/);
+    });
+    it('consent evidence persists through serialize/backup-restore; revoked stays revoked', () => {
+        const store = storage();
+        recordLabConsent(store, filingConsent());
+        appendLabRecord(store, 'documents', filingDoc('d1'));
+        revokeLabConsent(store, {
+            consentId: 'consent-filing', revokedAt: '2026-12-21T00:00:00.000Z', reason: 'withdrawn',
+        });
+        const records = readLabRecords(store);
+        expect(JSON.parse(serializeLabRecords(records))).toEqual(records);
+        const restored = parseLabRecordsForRestore(JSON.parse(serializeLabRecords(records)));
+        expect(restored.consents[0].status).toBe('revoked');
+        expect(restored.consents[0].revocationReason).toBe('withdrawn');
+        expect(restored.documents[0].consentId).toBe('consent-filing');
+        // Tampered consent linkage is refused, never silently dropped.
+        const tampered = structuredClone(records);
+        tampered.documents[0].consentId = 'ghost';
+        expect(() => parseLabRecords(tampered)).toThrow(/not persisted/);
+        const tamperedUse = structuredClone(records);
+        tamperedUse.consents[0].permittedUses = ['research-analysis'];
+        expect(() => parseLabRecords(tamperedUse)).toThrow(/does not permit ingestion/);
+    });
+    it('assertLabConsentUsable names the permitted uses on refusal', () => {
+        const consent = createLabConsent(filingConsent());
+        expect(() => assertLabConsentUsable(consent, {
+            sourceKind: 'official-filing', scopeId: 'exchange-filings',
+            use: 'ai-commentary', at: '2026-12-20T00:00:00.000Z',
+        })).toThrow(/AI commentary \(external transmission\).*ingestion into the Lab, research analysis/);
     });
 });

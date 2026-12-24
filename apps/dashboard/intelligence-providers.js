@@ -20,6 +20,22 @@ function empty(reason) {
 function isObject(value) {
     return value !== null && typeof value === 'object';
 }
+const IST_MONTH = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit',
+});
+/**
+ * Household (Asia/Kolkata) month `YYYY-MM` containing a record date.
+ * Plain calendar dates bucket as written; canonical UTC timestamps
+ * bucket by their IST month, matching the monthly report period —
+ * a deposit at 00:30 IST on 1 Dec is a December movement even
+ * though its UTC timestamp falls on 30 Nov. Null when unparseable.
+ */
+export function householdMonthOf(value) {
+    if (typeof value !== 'string') return null;
+    if (/^\d{4}-(0[1-9]|1[0-2])-\d{2}$/.test(value)) return value.slice(0, 7);
+    const ms = Date.parse(value);
+    return Number.isFinite(ms) ? IST_MONTH.format(new Date(ms)).slice(0, 7) : null;
+}
 function isoDate(value) {
     if (value instanceof Date && Number.isFinite(value.getTime())) {
         return value.toISOString().slice(0, 10);
@@ -258,7 +274,7 @@ export const DRILL_DOWN_FILTERS = Object.freeze({
     'tax-lots': Object.freeze({ types: Object.freeze(['Purchase', 'Sale', 'Transfer']), label: 'Buys, sells and transfers behind tax lots' }),
     'corporate-actions': Object.freeze({ types: Object.freeze(['Dividend']), label: 'Dividend credits; actions themselves are in the corporate-actions view' }),
     fire: Object.freeze({ types: Object.freeze(['Deposit', 'Withdrawal']), label: 'Contributions and withdrawals behind FIRE progress' }),
-    risk: Object.freeze({ types: Object.freeze(['Purchase', 'Sale']), label: 'Buys and sells behind current holdings' }),
+    risk: Object.freeze({ types: Object.freeze(['Purchase', 'Sale', 'Transfer']), label: 'Buys, sells and transfers behind current holdings' }),
     'family-wealth': Object.freeze({ types: null, label: 'All ledger transactions behind family wealth' }),
     research: Object.freeze({ types: null, label: 'All ledger transactions cited by research' }),
     'monthly-report': Object.freeze({ types: null, label: 'All ledger transactions in the report period' }),
@@ -270,7 +286,11 @@ export function drillDownFilter(slotId, period = null) {
     return {
         slotId,
         types: spec.types === null ? null : [...spec.types],
-        period: typeof period === 'string' && /^\d{4}-\d{2}$/.test(period) ? period : null,
+        // Only the monthly-report slot is period-scoped; applying the
+        // report month to other slots would silently hide the older
+        // records behind their figures.
+        period: slotId === 'monthly-report' && typeof period === 'string'
+            && /^\d{4}-(0[1-9]|1[0-2])$/.test(period) ? period : null,
         label: spec.label,
     };
 }
@@ -279,9 +299,8 @@ export function filterTransactionsForDrillDown(transactions, filter) {
     if (!Array.isArray(transactions) || !isObject(filter)) return [];
     return transactions.filter((transaction) => {
         if (filter.types !== null && !filter.types.includes(transaction?.type)) return false;
-        if (filter.period !== null) {
-            const date = typeof transaction?.date === 'string' ? transaction.date.slice(0, 7) : null;
-            if (date !== filter.period) return false;
+        if (filter.period !== null && householdMonthOf(transaction?.date) !== filter.period) {
+            return false;
         }
         return true;
     });
@@ -303,9 +322,18 @@ export function monthlyCashMovements(transactions, period) {
     let contributionsMinorUnits = 0;
     let withdrawalsMinorUnits = 0;
     for (const item of funding) {
-        if (typeof item.date !== 'string' || item.date.slice(0, 7) !== period) continue;
+        const month = householdMonthOf(item.date);
+        if (month === null) return null;
+        if (month !== period) continue;
         const amount = item.cashAmount?.amount;
         if (typeof amount !== 'number' || !Number.isFinite(amount)) return null;
+        // The report is denominated in INR paise; a foreign-currency
+        // funding event must never be summed as rupees (no FX assumed).
+        if (item.cashAmount?.currency !== 'INR') return null;
+        // Sign must agree with the event type; Math.abs would mask a
+        // mis-signed record as a plausible contribution/withdrawal.
+        if ((item.type === 'Deposit' && amount < 0)
+            || (item.type === 'Withdrawal' && amount > 0)) return null;
         const paise = Math.round(Math.abs(amount) * 100);
         if (Math.abs(Math.abs(amount) * 100 - paise) > 1e-6) return null;
         if (item.type === 'Deposit') contributionsMinorUnits += paise;
@@ -327,11 +355,20 @@ export function monthlyCashMovements(transactions, period) {
  */
 export function ownerDecisionsFromAlerts(alerts, limit = 10) {
     if (!Array.isArray(alerts)) return [];
-    return alerts.slice(0, limit).map((alert, index) => ({
+    const decisions = alerts.slice(0, limit).map((alert, index) => ({
         id: `alert-${alert.sourceId ?? index}-${alert.type}`,
         title: `${alert.severity} · ${alert.type}${alert.date ? ` · ${alert.date}` : ''}`,
         detail: alert.label,
     }));
+    if (alerts.length > limit) {
+        decisions.push({
+            id: 'alert-overflow',
+            title: 'More alerts not listed',
+            detail: `${alerts.length - limit} further alert(s) exist beyond the ${limit} listed; `
+                + 'open the obligations register for the full list.',
+        });
+    }
+    return decisions;
 }
 
 /**
@@ -507,7 +544,7 @@ export function monthlyHouseholdCashFlow(entries, period) {
     let expensesMinorUnits = 0;
     let transactionCount = 0;
     for (const entry of entries) {
-        if (typeof entry?.date !== 'string' || entry.date.slice(0, 7) !== period) continue;
+        if (householdMonthOf(entry?.date) !== period) continue;
         if (!['income', 'expense'].includes(entry.type)
             || typeof entry.category !== 'string' || entry.category.trim() === '') return null;
         const paise = exactPaise(entry.amount);
@@ -646,6 +683,11 @@ export function monthlyDataQualityExceptions({
     householdCashFlowAvailable = true,
     fireAvailable = true,
     fireUnavailableReason = null,
+    cashMovementsAvailable = true,
+    performanceAvailable = true,
+    capitalGainsAvailable = true,
+    liabilitiesAvailable = true,
+    riskAvailable = true,
 } = {}) {
     const exceptions = [];
     for (const entry of unappliedCorporateActions) {
@@ -693,6 +735,27 @@ export function monthlyDataQualityExceptions({
                 + 'was sub-paise and refused rather than rounded.',
             href: '#cash-flow',
         });
+    }
+    const missingSections = [
+        [!cashMovementsAvailable, 'Contributions and withdrawals not included',
+            'No recorded investment funding events support the period, or a funding event was '
+            + 'foreign-currency, mis-signed or sub-paise and refused rather than converted or rounded.',
+            '#investment-cash-ledger'],
+        [!performanceAvailable, 'Performance detail not included',
+            'Consolidated performance could not support XIRR/TWR detail for this report.',
+            '#consolidated-performance'],
+        [!capitalGainsAvailable, 'Capital-gains detail not included',
+            'Tax lots could not support per-currency capital-gains detail for this report.',
+            '#tax-lots'],
+        [!liabilitiesAvailable, 'Liability drill-down not included',
+            'Per-loan rows do not reconcile to the family liability totals, so only totals are shown.',
+            '#family-setup'],
+        [!riskAvailable, 'Risk detail not included',
+            'Portfolio risk could not support stale/estimated shares and history detail for this report.',
+            '#portfolio-risk'],
+    ];
+    for (const [missing, label, detail, href] of missingSections) {
+        if (missing) exceptions.push({ severity: 'low', label, detail, href });
     }
     if (!fireAvailable) {
         exceptions.push({

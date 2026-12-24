@@ -536,6 +536,9 @@ export function summarizeValidatedBackup(backup) {
             marketIntelligenceIdeaCount: backup.marketIntelligenceRecords.ideas.length,
             marketIntelligenceRecordCount: labRecordCount(backup.marketIntelligenceRecords),
             marketIntelligenceDocumentCount: backup.marketIntelligenceRecords.documents?.length ?? 0,
+            marketIntelligenceConsentCount: backup.marketIntelligenceRecords.consents?.length ?? 0,
+            marketIntelligenceRevokedConsentCount: (backup.marketIntelligenceRecords.consents ?? [])
+                .filter((consent) => consent.status === 'revoked').length,
             marketIntelligenceResearchCount: backup.marketIntelligenceRecords.researchDocs?.length ?? 0,
             marketIntelligenceCostEntryCount: backup.marketIntelligenceRecords.costLedger?.length ?? 0,
             marketIntelligenceProviderGate: backup.marketIntelligenceRecords.providerGate

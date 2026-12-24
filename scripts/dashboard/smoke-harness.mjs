@@ -1,0 +1,230 @@
+/**
+ * Shared hardening for the CI browser/HTTP smoke and journey scripts
+ * (CI steps 24-28). Wave D slice 1: the PR #599 intermittency audit
+ * found that the remaining races were mostly in the scripts, not the
+ * product:
+ *
+ *  - Stale text waits. The dashboard toast keeps its text after it
+ *    fades (app.js only removes the `visible` class), and status
+ *    elements keep their last message, so waiting for a text that an
+ *    earlier step already produced passes instantly while the real
+ *    operation is still in flight. `expectToast` /
+ *    `expectElementText` clear the element BEFORE running the
+ *    trigger, so the waited-for text can only be produced by this
+ *    trigger. The assertions are unchanged; only freshness is added.
+ *  - Dialog handlers that assert before accept/dismiss. A failed
+ *    assert inside a `page.once('dialog')` handler leaves the dialog
+ *    open, blocks the page, and the next locator timeout masks the
+ *    real failure; a handler that is never consumed leaks into the
+ *    next step's dialog. `armDialog` always handles the dialog,
+ *    resolves with its message for assertions afterwards, and
+ *    rejects if no dialog arrives within the Playwright default
+ *    timeout instead of leaking.
+ *  - Uncapturable failures. Each script records its last completed
+ *    PASS segment (and explicit steps where a script has one long
+ *    segment); on failure `tracker.fail` prints the step, the error
+ *    and, under GitHub Actions, a `::error` annotation naming the
+ *    script and step, so the failing segment is visible in the CI
+ *    summary without downloading logs or artifacts.
+ *  - Cleanup masking. `tracker.cleanup` runs finally-block teardown
+ *    so a close/remove failure is reported but never replaces the
+ *    original failure; on an otherwise passing run a cleanup failure
+ *    still fails the script.
+ *
+ * Nothing here weakens an assertion, raises a timeout, or retries an
+ * operation: waits keep the Playwright default timeout unless the
+ * call site already specified a shorter one.
+ */
+/* global clearTimeout, setTimeout */
+import process from 'node:process';
+
+// Playwright's default action/wait timeout. armDialog uses the same
+// bound so a missing dialog fails in the same time a waitForEvent
+// would, instead of hanging until the CI job timeout.
+export const SMOKE_DEFAULT_TIMEOUT_MS = 30_000;
+
+// Whole-script watchdog. PR #600's Build job was cancelled by the
+// 20-minute job timeout twice with no annotation naming the step, so
+// a hang anywhere in a smoke/journey script was indistinguishable
+// from a hung Chromium install. Every script using the tracker now
+// fails itself, with the current step in a ::error annotation, well
+// before the job timeout: normal scripts finish in tens of seconds,
+// so five minutes is a hang, not a slow pass. This only converts a
+// silent cancellation into an annotated failure; it does not retry,
+// skip, or weaken any assertion.
+export const SMOKE_WATCHDOG_MS = 300_000;
+
+function escapeAnnotationData(value) {
+    return String(value)
+        .replaceAll('%', '%25')
+        .replaceAll('\r', '%0D')
+        .replaceAll('\n', '%0A');
+}
+
+function escapeAnnotationProperty(value) {
+    return escapeAnnotationData(value)
+        .replaceAll(':', '%3A')
+        .replaceAll(',', '%2C');
+}
+
+/**
+ * One tracker per smoke/journey script. `pass` records (and prints)
+ * a completed segment; `step` names the segment currently running
+ * for scripts whose PASS line only comes at the end; `fail` prints
+ * the failure with the step context and the GitHub annotation.
+ */
+export function createSmokeTracker(name, streams = {}) {
+    const stdout = streams.stdout ?? process.stdout;
+    const stderr = streams.stderr ?? process.stderr;
+    const env = streams.env ?? process.env;
+    let currentStep = 'startup';
+    let lastPass = null;
+    let failed = false;
+
+    const watchdogMs = streams.watchdogMs ?? SMOKE_WATCHDOG_MS;
+    const onWatchdogExpire = streams.onWatchdogExpire
+        ?? (() => process.exit(1));
+    const watchdog = setTimeout(() => {
+        tracker.fail(new Error(
+            'Watchdog: script exceeded ' + watchdogMs + 'ms during ['
+            + currentStep + ']; treating the hang as a failure so the '
+            + 'step is named instead of the job timing out silently.',
+        ));
+        onWatchdogExpire();
+    }, watchdogMs);
+    // Never keep a finished script alive for the watchdog; a genuine
+    // hang keeps the event loop busy via browser/server handles, so
+    // the timer still fires then.
+    watchdog.unref?.();
+
+    const tracker = {
+        get failed() { return failed; },
+        get currentStep() { return currentStep; },
+        get lastPass() { return lastPass; },
+
+        step(label) {
+            currentStep = label;
+        },
+
+        pass(message) {
+            lastPass = message;
+            currentStep = 'segment after: ' + message;
+            stdout.write('PASS: ' + message + '\n');
+        },
+
+        fail(error) {
+            failed = true;
+            const detail = error instanceof Error ? error.stack ?? error.message : String(error);
+            const firstLine = detail.split('\n')[0];
+            const context = lastPass
+                ? 'last completed segment: ' + lastPass
+                : 'no segment completed';
+            stderr.write(
+                'FAIL: ' + name + ' — failed during [' + currentStep + '] (' + context + ')\n'
+                + detail + '\n',
+            );
+            if (env.GITHUB_ACTIONS === 'true') {
+                stderr.write(
+                    '::error title=' + escapeAnnotationProperty(name + ' smoke failure')
+                    + '::' + escapeAnnotationData(
+                        'Failed during [' + currentStep + '] (' + context + '): ' + firstLine,
+                    ) + '\n',
+                );
+            }
+        },
+
+        /**
+         * Run finally-block teardown. A teardown failure is always
+         * reported; it only fails the script when the script itself
+         * had not already failed, so it never masks the root cause.
+         */
+        async cleanup(teardown) {
+            try {
+                await teardown();
+            } catch (error) {
+                const detail = error instanceof Error ? error.message : String(error);
+                stderr.write('Cleanup after ' + name + ' failed: ' + detail + '\n');
+                if (!failed) throw error;
+            }
+        },
+    };
+    return tracker;
+}
+
+/**
+ * Clear an element's text, run the trigger, then wait for the
+ * element to contain `text`. Clearing first is what makes the wait
+ * proof that THIS trigger produced the text: status/toast elements
+ * otherwise retain the previous step's identical message and the
+ * wait passes stale (the statement-smoke save race fixed in Wave C,
+ * generalised). Returns the trigger's result.
+ */
+export async function clearElementText(page, selector) {
+    await page.evaluate((target) => {
+        const element = globalThis.document.querySelector(target);
+        if (element) {
+            element.textContent = '';
+            element.classList.remove('visible');
+        }
+    }, selector);
+}
+
+/** clearElementText for the dashboard toast (`#toast`). */
+export function clearToast(page) {
+    return clearElementText(page, '#toast');
+}
+
+export async function expectElementText(page, selector, text, trigger, options = {}) {
+    // A modal dialog blocks page.evaluate, so when the trigger is
+    // accepting/dismissing an already-open dialog the caller must
+    // clear BEFORE opening that dialog (clearToast) and pass
+    // preCleared; clearing here would deadlock until the watchdog.
+    // That deadlock is exactly what hung PR #600 step 24 at startup.
+    if (!options.preCleared) await clearElementText(page, selector);
+    const result = await trigger();
+    await page.waitForFunction(
+        ({ target, expected }) => globalThis.document.querySelector(target)?.textContent.includes(expected),
+        { target: selector, expected: text },
+        options.timeout === undefined ? undefined : { timeout: options.timeout },
+    );
+    return result;
+}
+
+/** expectElementText for the dashboard toast (`#toast`). */
+export function expectToast(page, text, trigger, options = {}) {
+    return expectElementText(page, '#toast', text, trigger, options);
+}
+
+/**
+ * Arm a one-shot dialog handler BEFORE the trigger runs. The dialog
+ * is always accepted/dismissed (assertions on the message happen on
+ * the resolved value afterwards, never inside the handler), and the
+ * promise rejects after the Playwright default timeout if no dialog
+ * arrives, removing the listener so it cannot consume a later
+ * step's dialog.
+ */
+export function armDialog(page, action = 'accept', options = {}) {
+    const timeout = options.timeout ?? SMOKE_DEFAULT_TIMEOUT_MS;
+    return new Promise((resolve, reject) => {
+        const handler = async (dialog) => {
+            clearTimeout(timer);
+            const message = dialog.message();
+            try {
+                if (action === 'dismiss') await dialog.dismiss();
+                else await dialog.accept();
+                resolve(message);
+            } catch (error) {
+                reject(error);
+            }
+        };
+        const timer = setTimeout(() => {
+            page.off('dialog', handler);
+            reject(new Error(
+                'No dialog arrived within ' + timeout + 'ms; the armed handler was removed '
+                + 'so it cannot consume a later dialog.',
+            ));
+        }, timeout);
+        timer.unref?.();
+        page.once('dialog', handler);
+    });
+}

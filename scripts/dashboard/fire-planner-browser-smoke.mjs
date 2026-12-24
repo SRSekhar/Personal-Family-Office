@@ -4,10 +4,12 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import process from 'node:process';
 import { createRequire } from 'node:module';
 import { once } from 'node:events';
 import { createDashboardServer } from './serve.mjs';
+import { armDialog, clearToast, createSmokeTracker, expectElementText, expectToast } from './smoke-harness.mjs';
+
+const tracker = createSmokeTracker('FIRE planner browser smoke');
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
@@ -118,6 +120,7 @@ try {
         'the trend chart should contain one point per actual sample snapshot');
     assert.ok(!(await page.locator('#historical-net-worth-chart').innerText()).includes('2023'),
         'sample history must not invent a missing year');
+    await clearToast(page);
     const cancelledDemoImport = page.waitForEvent('dialog');
     await page.locator('#import-file').setInputFiles({
         name: 'cancelled-demo-import.json',
@@ -130,32 +133,28 @@ try {
     });
     const cancelledDemoImportDialog = await cancelledDemoImport;
     assert.match(cancelledDemoImportDialog.message(), /Backup import preview/);
-    await cancelledDemoImportDialog.dismiss();
-    await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('Import cancelled.'));
+    await expectToast(page, 'Import cancelled.', async () => {
+        await cancelledDemoImportDialog.dismiss();
+    }, { preCleared: true });
     assert.equal(await page.locator('#workspace-label').innerText(), 'SAMPLE WORKSPACE',
         'cancelling a backup import must not switch away from the sample workspace');
     assert.ok(!(await page.locator('#records-body').innerText()).includes('Must not import'),
         'cancelling a backup import must not import any records');
 
-    const cancelledCsvImport = new Promise((resolve) => {
-        page.once('dialog', async (dialog) => {
-            const message = dialog.message();
-            await dialog.dismiss();
-            resolve(message);
+    const cancelledCsvImport = armDialog(page, 'dismiss');
+    await expectToast(page, 'CSV import cancelled.', async () => {
+        await page.locator('#import-csv-file').setInputFiles({
+            name: 'cancelled-records.csv',
+            mimeType: 'text/csv',
+            buffer: Buffer.from('Name,Category,Type,Value,Currency\r\n"Should not appear","Cash & deposits","asset",100,"INR"\r\n')
         });
+        assert.match(await cancelledCsvImport, /cash-flow transactions, budgets, and historical snapshots are preserved/i);
     });
-    await page.locator('#import-csv-file').setInputFiles({
-        name: 'cancelled-records.csv',
-        mimeType: 'text/csv',
-        buffer: Buffer.from('Name,Category,Type,Value,Currency\r\n"Should not appear","Cash & deposits","asset",100,"INR"\r\n')
-    });
-    assert.match(await cancelledCsvImport, /cash-flow transactions, budgets, and historical snapshots are preserved/i);
-    await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('CSV import cancelled.'));
     assert.equal(await page.locator('#workspace-label').innerText(), 'SAMPLE WORKSPACE',
         'cancelling a CSV import from the sample workspace must not switch workspaces');
     assert.ok(!(await page.locator('#records-body').innerText()).includes('Should not appear'),
         'cancelling a CSV import must not change the sample records');
-    process.stdout.write('PASS: cancelling CSV replacement preserves the current workspace and all saved data.\n');
+    tracker.pass('cancelling CSV replacement preserves the current workspace and all saved data.');
 
     await page.evaluate(() => {
         const originalSetItem = globalThis.Storage.prototype.setItem;
@@ -169,6 +168,7 @@ try {
             return originalSetItem.call(this, key, value);
         };
     });
+    await clearToast(page);
     const failedDemoImport = page.waitForEvent('dialog');
     await page.locator('#import-file').setInputFiles({
         name: 'failed-demo-import.json',
@@ -181,8 +181,9 @@ try {
     });
     const failedDemoImportDialog = await failedDemoImport;
     assert.match(failedDemoImportDialog.message(), /Backup import preview/);
-    await failedDemoImportDialog.accept();
-    await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('Could not save locally.'));
+    await expectToast(page, 'Could not save locally.', async () => {
+        await failedDemoImportDialog.accept();
+    }, { preCleared: true });
     assert.equal(await page.locator('#workspace-label').innerText(), 'SAMPLE WORKSPACE',
         'a failed backup write must not switch the sample workspace to private');
     assert.ok(!(await page.locator('#records-body').innerText()).includes('Must not replace workspace'),
@@ -218,7 +219,7 @@ try {
         'main-content',
         'activating the skip link should move focus to the main content landmark'
     );
-    process.stdout.write('PASS: keyboard skip link is first in tab order and moves focus to main content.\n');
+    tracker.pass('keyboard skip link is first in tab order and moves focus to main content.');
 
     const comparisonControls = page.locator('#investment-period-comparison-form').locator('input, select, textarea, button');
     assert.ok(await page.locator('#investment-period-comparison-demo-note').isVisible(),
@@ -236,7 +237,7 @@ try {
     assert.equal(await page.locator('#workspace-label').innerText(), 'SAMPLE WORKSPACE');
     assert.equal(await comparisonControls.evaluateAll((controls) => controls.every((control) => control.disabled)), true,
         'switching back to demo must disable historical comparison controls');
-    process.stdout.write('PASS: historical comparison is isolated to the local private workspace.\\n');
+    tracker.pass('historical comparison is isolated to the local private workspace.');
     const [historyHtmlDownload] = await Promise.all([
         page.waitForEvent('download'),
         page.locator('#export-historical-snapshots-html').click()
@@ -246,7 +247,7 @@ try {
     assert.ok(historyHtml.includes('44,75,000'), 'history report should include the latest captured net worth');
     assert.ok(historyHtml.includes('missing dates are not interpolated'), 'history report must not imply missing years were captured');
     await assertOpensWithoutNetwork(browser, join(temporaryDirectory, 'pfo-os-sample-historical-net-worth.html'), 'Historical net worth');
-    process.stdout.write('PASS: historical net worth report includes captured snapshots and opens offline.\\n');
+    tracker.pass('historical net worth report includes captured snapshots and opens offline.');
     const [allocationHtmlDownload] = await Promise.all([
         page.waitForEvent('download'),
         page.locator('#export-allocation-html').click()
@@ -272,7 +273,7 @@ try {
         'exported effective category count should match the dashboard value');
     assert.ok(allocationHtml.includes('does not measure holding-level diversification'), 'allocation report should disclose concentration limitations');
     await assertOpensWithoutNetwork(browser, join(temporaryDirectory, 'pfo-os-asset-allocation.html'), 'Asset allocation by category');
-    process.stdout.write('PASS: asset allocation report includes category totals and opens offline without network dependencies.\n');
+    tracker.pass('asset allocation report includes category totals and opens offline without network dependencies.');
     const [ratiosHtmlDownload] = await Promise.all([
         page.waitForEvent('download'),
         page.locator('#export-financial-ratios-html').click()
@@ -281,7 +282,7 @@ try {
     assert.ok(ratiosHtml.includes('18.64%'), 'ratio report should reconcile the liabilities-to-assets ratio');
     assert.ok(ratiosHtml.includes('do not measure liquidity'), 'ratio report should disclose interpretation limits');
     await assertOpensWithoutNetwork(browser, join(temporaryDirectory, 'pfo-os-balance-sheet-ratios.html'), 'Balance-sheet ratios');
-    process.stdout.write('PASS: balance-sheet ratios report reconciles sample totals and opens offline.\n');
+    tracker.pass('balance-sheet ratios report reconciles sample totals and opens offline.');
     const historyDetailsTrigger = page.locator('[data-history-details="2025-12-31"]');
     await historyDetailsTrigger.click();
     assert.equal(await page.locator('#historical-snapshot-detail').isVisible(), true);
@@ -318,7 +319,7 @@ try {
     assert.equal(await page.evaluate(() => globalThis.document.activeElement?.getAttribute('data-history-details')), '2025-12-31',
         'closing narrow-viewport details should restore focus to the trigger');
     await page.setViewportSize({ width: 1280, height: 900 });
-    process.stdout.write('PASS: historical trend and snapshot details reflow and retain focus at a 320 CSS-pixel viewport.\\n');
+    tracker.pass('historical trend and snapshot details reflow and retain focus at a 320 CSS-pixel viewport.');
 
     await page.setViewportSize({ width: 320, height: 900 });
     for (const [fragment, selector, label] of [
@@ -335,14 +336,14 @@ try {
             `${label} should not cause document-level horizontal overflow at a 320 CSS-pixel viewport`);
     }
     await page.setViewportSize({ width: 1280, height: 900 });
-    process.stdout.write('PASS: FIRE planner, Goal Tracker, and return-risk panels contain content at a 320 CSS-pixel viewport.\\n');
+    tracker.pass('FIRE planner, Goal Tracker, and return-risk panels contain content at a 320 CSS-pixel viewport.');
 
     await page.goto(`${baseUrl}#fire-planner`, { waitUntil: 'load' });
     await page.waitForFunction(() => globalThis.document.querySelector('.nav-item[href="#fire-planner"]')?.getAttribute('aria-current') === 'page');
     assert.equal(await page.locator('#page-breadcrumb').innerText(), 'FIRE planner',
         'initial URL fragment should synchronize the breadcrumb');
     assert.equal(await page.locator('.nav-item[href="#fire-planner"]').getAttribute('aria-current'), 'page');
-    process.stdout.write('PASS: initial URL fragment synchronizes sidebar and breadcrumb.\n');
+    tracker.pass('initial URL fragment synchronizes sidebar and breadcrumb.');
 
     await page.locator('.nav-item[href="#records"]').click();
     await page.waitForFunction(() => globalThis.location.hash === '#records'
@@ -350,7 +351,7 @@ try {
     assert.equal(await page.locator('#page-breadcrumb').innerText(), 'Financial records');
     assert.equal(await page.locator('.nav-item[href="#fire-planner"]').getAttribute('aria-current'), null,
         'only the current navigation item should expose aria-current');
-    process.stdout.write('PASS: sidebar navigation updates active state and breadcrumb.\n');
+    tracker.pass('sidebar navigation updates active state and breadcrumb.');
 
     await page.goBack();
     await page.waitForFunction(() => globalThis.location.hash === '#fire-planner'
@@ -362,7 +363,7 @@ try {
         && globalThis.document.querySelector('.nav-item[href="#records"]')?.getAttribute('aria-current') === 'page');
     assert.equal(await page.locator('#page-breadcrumb').innerText(), 'Financial records',
         'browser Forward should restore the matching breadcrumb');
-    process.stdout.write('PASS: browser Back and Forward keep navigation state synchronized.\n');
+    tracker.pass('browser Back and Forward keep navigation state synchronized.');
     const fullCsvDownload = page.waitForEvent('download');
     await page.locator('#export-csv-button').click();
     const fullCsv = await fullCsvDownload;
@@ -373,7 +374,7 @@ try {
     assert.match(fullCsvText, /^Name,Category,Type,Value,Currency\r\n/);
     assert.ok(fullCsvText.includes('Savings account'), 'full CSV should include the matching demo record');
     assert.ok(fullCsvText.includes('Mutual fund portfolio'), 'full CSV should include records beyond the first row');
-    process.stdout.write('PASS: full CSV export downloads and contains the complete record set.\n');
+    tracker.pass('full CSV export downloads and contains the complete record set.');
 
     await page.locator('#record-search').fill('Savings account');
     const filteredCsvDownload = page.waitForEvent('download');
@@ -385,7 +386,7 @@ try {
     const filteredCsvText = await readFile(filteredCsvPath, 'utf8');
     assert.ok(filteredCsvText.includes('Savings account'), 'filtered CSV should include matching records');
     assert.ok(!filteredCsvText.includes('Mutual fund portfolio'), 'filtered CSV must exclude non-matching records');
-    process.stdout.write('PASS: filtered CSV export contains only matching records.\n');
+    tracker.pass('filtered CSV export contains only matching records.');
     await page.locator('#record-search').fill('');
     const financialReportDownload = page.waitForEvent('download');
     await page.locator('#export-report-button').click();
@@ -405,25 +406,23 @@ try {
     assert.ok(financialReportHtml.includes('@page{margin:14mm}'), 'financial report should define printable page margins');
     assert.ok(financialReportHtml.includes('thead{display:table-header-group}'), 'printed report should repeat table headings');
     await assertOpensWithoutNetwork(browser, join(temporaryDirectory, 'pfo-os-financial-summary.html'), 'Financial overview');
-    process.stdout.write('PASS: financial summary opens from a local file without network access.\\n');
-    const [printReportPage] = await Promise.all([
+    tracker.pass('financial summary opens from a local file without network access.');
+    const [printReportPage] = await expectToast(page, 'Choose Save as PDF', async () => Promise.all([
         page.waitForEvent('popup'),
         page.locator('#print-report-button').click()
-    ]);
+    ]));
     await printReportPage.waitForLoadState('load');
     assert.ok((await printReportPage.locator('body').innerText()).includes('Financial overview'),
         'print workflow should open the same self-contained financial report');
     await printReportPage.waitForFunction(() => globalThis.__pfoPrintInvoked === true);
-    assert.ok((await page.locator('#toast').innerText()).includes('Choose Save as PDF'),
-        'dashboard should explain how to save the print-ready report as PDF');
     await printReportPage.close();
-    process.stdout.write('PASS: financial summary can open a print-ready window and invoke Save as PDF workflow.\n');
-    process.stdout.write('PASS: financial summary report downloads with totals, records, and valuation-date limitation.\n');
+    tracker.pass('financial summary can open a print-ready window and invoke Save as PDF workflow.');
+    tracker.pass('financial summary report downloads with totals, records, and valuation-date limitation.');
 
     // Ruling 7A: assumption fields start empty; choose explicitly.
     // Asserted before the first fill anywhere in this run.
     await assertBlankFields(page, FIRE_PLANNER_ASSUMPTION_FIELDS, 'FIRE planner on first use');
-    process.stdout.write('PASS: FIRE planner return, inflation and withdrawal start empty.\n');
+    tracker.pass('FIRE planner return, inflation and withdrawal start empty.');
     await page.locator('#fire-return').fill('7');
     await page.locator('#fire-inflation').fill('3');
     await page.locator('#fire-withdrawal').fill('4');
@@ -435,7 +434,7 @@ try {
         'editing a shared assumption must hide the stale required-contribution result');
     assert.equal(await page.locator('#fire-results').isHidden(), true,
         'editing a shared assumption must hide stale readiness results');
-    process.stdout.write('PASS: editing FIRE assumptions invalidates stale required-contribution and readiness results.\n');
+    tracker.pass('editing FIRE assumptions invalidates stale required-contribution and readiness results.');
 
     await page.getByLabel('Current investable portfolio (₹)').fill('10000000');
     await page.locator('#fire-annual-contribution').fill('300000');
@@ -461,7 +460,7 @@ try {
     assert.equal(await page.locator('#fire-results').isVisible(), true, 'readiness results should appear');
     assert.notEqual((await page.locator('#fire-projected-portfolio').innerText()).trim(), '—');
     assert.notEqual((await page.locator('#fire-target-corpus').innerText()).trim(), '—');
-    process.stdout.write('PASS: FIRE readiness calculates and displays results.\n');
+    tracker.pass('FIRE readiness calculates and displays results.');
 
     // Bypass the input event intentionally so this specifically exercises the invalid-submit stale-result guard.
     await page.locator('#fire-spending').evaluate((element) => { element.value = ''; });
@@ -477,7 +476,7 @@ try {
         'an invalid required-contribution solve must clear stale results');
     assert.equal(await page.locator('#fire-required-result').isHidden(), true,
         'an invalid solve must clear the previous required-contribution message');
-    process.stdout.write('PASS: keyboard-submitted invalid contribution solve clears stale results and retains focus.\n');
+    tracker.pass('keyboard-submitted invalid contribution solve clears stale results and retains focus.');
 
     await page.getByLabel("Annual spending in today's money (₹)").fill('600000');
     // Assumption fields still hold the explicitly chosen 7/3/4 from above.
@@ -486,7 +485,7 @@ try {
     assert.equal(await page.locator('#fire-required-result').isVisible(), true,
         'required annual contribution should be displayed');
     assert.match(await page.locator('#fire-required-result').innerText(), /Required constant annual contribution:/);
-    process.stdout.write('PASS: required annual contribution solver returns a visible result.\n');
+    tracker.pass('required annual contribution solver returns a visible result.');
 
     let reachedSingleReportDownload = false;
     for (let index = 0; index < 6; index += 1) {
@@ -504,8 +503,8 @@ try {
     ]);
     await assertOfflineReport(singleDownload, 'pfo-fire-scenario-report.html', 'Annual spending today:');
     await assertOpensWithoutNetwork(browser, join(temporaryDirectory, 'pfo-fire-scenario-report.html'), 'Annual spending today:');
-    process.stdout.write('PASS: single-scenario FIRE report opens from a local file without network access.\\n');
-    process.stdout.write('PASS: single-scenario report downloads as standalone, script-free HTML.\n');
+    tracker.pass('single-scenario FIRE report opens from a local file without network access.');
+    tracker.pass('single-scenario report downloads as standalone, script-free HTML.');
 
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.evaluate(() => {
@@ -525,12 +524,12 @@ try {
     await page.evaluate(() => { globalThis.Element.prototype.scrollIntoView = globalThis.__originalScrollIntoView; });
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     assert.equal(await page.locator('#fire-comparison').isVisible(), true, 'scenario comparison panel should open');
-    process.stdout.write('PASS: scenario navigation respects the reduced-motion preference.\n');
+    tracker.pass('scenario navigation respects the reduced-motion preference.');
     assert.equal(await page.locator('#fire-comparison').isVisible(), true, 'scenario comparison panel should open');
     // Blank BEFORE the copy action: copying first would overwrite (and
     // hide) any prefilled scenario assumption.
     await assertBlankFields(page, FIRE_COMPARE_ASSUMPTION_FIELDS, 'FIRE compare scenarios on first open');
-    process.stdout.write('PASS: all compare-scenario contribution, return, inflation and withdrawal fields start empty.\n');
+    tracker.pass('all compare-scenario contribution, return, inflation and withdrawal fields start empty.');
     await page.getByRole('button', { name: 'Copy current assumptions into all scenarios' }).click();
     // The copy is the explicit action that populates scenarios from the
     // main 7/3/4 assumptions chosen above (numeric compare: the copy
@@ -570,7 +569,7 @@ try {
     assert.equal(await page.locator('#fire-compare-results').isVisible(), true, 'comparison results should appear');
     assert.equal(await page.locator('#fire-compare-body tr').count(), 3, 'comparison should render all three scenarios');
     assert.match(await page.locator('#fire-compare-body').innerText(), /Conservative[\s\S]*Baseline[\s\S]*Higher saving/);
-    process.stdout.write('PASS: three-scenario comparison renders each scenario in entered order.\n');
+    tracker.pass('three-scenario comparison renders each scenario in entered order.');
 
     await page.keyboard.press('Tab');
     assert.equal(
@@ -614,8 +613,8 @@ try {
     assert.match(comparisonHtml, /not a forecast, investment recommendation, or guarantee/iu,
         'comparison report should disclose that results are illustrations, not guarantees');
     await assertOpensWithoutNetwork(browser, join(temporaryDirectory, 'pfo-fire-comparison-report.html'), 'Conservative');
-    process.stdout.write('PASS: comparison FIRE report opens from a local file without network access.\\n');
-    process.stdout.write('PASS: comparison report downloads with all scenario assumptions and no remote dependencies.\n');
+    tracker.pass('comparison FIRE report opens from a local file without network access.');
+    tracker.pass('comparison report downloads with all scenario assumptions and no remote dependencies.');
 
     await page.locator('#fire-compare-a-contribution').fill('250000');
     assert.equal(await page.locator('#fire-compare-results').isHidden(), true,
@@ -626,12 +625,12 @@ try {
     // may occur after invalidation), it only observes longer.
     const staleComparisonDownload = page.waitForEvent('download', { timeout: 5000 })
         .then(() => true, () => false);
-    await page.locator('#fire-download-comparison-report').evaluate((button) => button.click());
+    await expectToast(page, 'Calculate a scenario before downloading its report', async () => {
+        await page.locator('#fire-download-comparison-report').evaluate((button) => button.click());
+    });
     assert.equal(await staleComparisonDownload, false,
         'an invalidated comparison must not retain a downloadable report snapshot');
-    assert.match(await page.locator('#toast').innerText(), /Calculate a scenario before downloading its report/,
-        'attempting to use an invalidated comparison report should explain that a fresh comparison is required');
-    process.stdout.write('PASS: editing comparison assumptions invalidates the old report snapshot.\n');
+    tracker.pass('editing comparison assumptions invalidates the old report snapshot.');
     await page.locator('#fire-compare-run').click();
     assert.equal(await page.locator('#fire-compare-results').isVisible(), true,
         'running the comparison again should refresh results after assumptions change');
@@ -674,8 +673,8 @@ try {
     assert.ok(narrowReportButton && narrowReportButton.x >= 0
         && narrowReportButton.x + narrowReportButton.width <= narrowComparison.viewportWidth,
     `comparison report action should fit within the narrow viewport: ${JSON.stringify(narrowReportButton)}`);
-    process.stdout.write('PASS: narrow comparison layout contains table overflow without widening the page.\n');
-    process.stdout.write('PASS: comparison recalculation and report-action keyboard focus work at 320px.\n');
+    tracker.pass('narrow comparison layout contains table overflow without widening the page.');
+    tracker.pass('comparison recalculation and report-action keyboard focus work at 320px.');
     await page.setViewportSize({ width: 1280, height: 800 });
 
     // A 320 CSS-pixel viewport is the automated reflow proxy for 400% zoom from a 1280px baseline.
@@ -696,7 +695,11 @@ try {
     assert.ok(zoomEquivalentViewport.documentWidth <= zoomEquivalentViewport.width,
         `FIRE planner should not create page-level horizontal overflow at a 400%-zoom-equivalent viewport: ${JSON.stringify(zoomEquivalentViewport)}`);
     // Reload cleared every assumption field (ruling 7A: no prefills);
-    // assert blank before refilling explicitly.
+    // assert blank before refilling explicitly. Wait for nav sync
+    // first so app init has run: asserting blank before init could
+    // pass while an async prefill was still on its way.
+    await page.waitForFunction(() => globalThis.document
+        .querySelector('.nav-item[href="#fire-planner"]')?.getAttribute('aria-current') === 'page');
     await assertBlankFields(page, FIRE_PLANNER_ASSUMPTION_FIELDS, 'FIRE planner after reload');
     await assertBlankFields(page, FIRE_COMPARE_ASSUMPTION_FIELDS, 'FIRE compare scenarios after reload');
     await page.getByLabel('Current investable portfolio (₹)').fill('10000000');
@@ -713,7 +716,7 @@ try {
     assert.equal(await page.locator('#fire-projected-portfolio').isVisible(), true,
         'FIRE results should remain available at a 400%-zoom-equivalent viewport');
     await page.setViewportSize({ width: initialCssViewportWidth, height: 800 });
-    process.stdout.write('PASS: FIRE planner reflows and remains operable at a 320 CSS-pixel viewport (400% zoom equivalent from 1280px); this is not a browser-chrome zoom test.\n');
+    tracker.pass('FIRE planner reflows and remains operable at a 320 CSS-pixel viewport (400% zoom equivalent from 1280px); this is not a browser-chrome zoom test.');
 
     // FIRE simulator: no smoke coverage existed for its blank fields.
     // The reload above cleared them; navigate, assert blank, then fill
@@ -721,7 +724,7 @@ try {
     await page.goto(`${baseUrl}#fire-simulator`, { waitUntil: 'load' });
     await assertBlankFields(page, FIRE_SIMULATOR_REQUIRED_FIELDS, 'FIRE simulator on first use');
     await assertBlankFields(page, FIRE_SIMULATOR_EXPLICIT_FIELDS, 'FIRE simulator explicit-only fields on first use');
-    process.stdout.write('PASS: FIRE simulator required and explicit-only assumption fields start empty.\n');
+    tracker.pass('FIRE simulator required and explicit-only assumption fields start empty.');
     const simulatorValues = {
         'firesim-age': '40', 'firesim-investable': '5000000', 'firesim-illiquid': '0',
         'firesim-liabilities': '0', 'firesim-monthly': '50000', 'firesim-growth': '5',
@@ -736,7 +739,7 @@ try {
         'simulator should echo the explicitly chosen return and inflation');
     assert.match(await page.locator('#firesim-results').innerText(), /Simulation only/,
         'simulator results must be labelled a simulation');
-    process.stdout.write('PASS: FIRE simulator runs from explicitly filled assumptions.\n');
+    tracker.pass('FIRE simulator runs from explicitly filled assumptions.');
 
     // Simulator scenario compare: scenario fields are still blank after
     // the base run (nothing populates them), so assert, then fill.
@@ -754,7 +757,7 @@ try {
     assert.match(simulatorCompareText, /Scenario comparison/);
     assert.match(simulatorCompareText, /Lower return[\s\S]*6\.00%[\s\S]*Higher return[\s\S]*10\.00%/,
         'simulator comparison should render both explicitly labelled scenarios in entered order');
-    process.stdout.write('PASS: FIRE simulator compares explicitly filled scenarios.\n');
+    tracker.pass('FIRE simulator compares explicitly filled scenarios.');
 
     // Monte Carlo volatility is explicit-only: blank must fail closed
     // (the button bypasses form required-validation), then an explicit
@@ -773,11 +776,14 @@ try {
     assert.match(await page.locator('#firesim-results').innerText(),
         /Monte Carlo \(500 seeded paths, volatility 12\.0% supplied by you\)/,
         'Monte Carlo should run only with the explicitly supplied volatility');
-    process.stdout.write('PASS: Monte Carlo refuses blank volatility and runs with an explicit value.\n');
+    tracker.pass('Monte Carlo refuses blank volatility and runs with an explicit value.');
 
     // Reload: planner, compare and simulator assumptions are blank
     // again and must be refilled explicitly, never restored/prefilled.
+    // Nav-sync wait as above: blank asserts must run after app init.
     await page.reload({ waitUntil: 'load' });
+    await page.waitForFunction(() => globalThis.document
+        .querySelector('.nav-item[aria-current="page"]') !== null);
     await assertBlankFields(page, FIRE_PLANNER_ASSUMPTION_FIELDS, 'FIRE planner after simulator reload');
     await assertBlankFields(page, FIRE_COMPARE_ASSUMPTION_FIELDS, 'FIRE compare scenarios after simulator reload');
     await assertBlankFields(page, FIRE_SIMULATOR_REQUIRED_FIELDS, 'FIRE simulator after reload');
@@ -787,7 +793,7 @@ try {
     assert.equal(await page.locator('#firesim-results').isVisible(), true,
         'simulator should run again after explicit refill following reload');
     assert.match(await page.locator('#firesim-results').innerText(), /Your assumptions: return 8\.00%/);
-    process.stdout.write('PASS: reload blanks FIRE planner, compare and simulator fields; explicit refill runs again.\n');
+    tracker.pass('reload blanks FIRE planner, compare and simulator fields; explicit refill runs again.');
 
     const futureDate = new Date();
     futureDate.setFullYear(futureDate.getFullYear() + 1);
@@ -819,7 +825,7 @@ try {
     assert.equal(await page.locator('#goal-results').isHidden(), true,
         'invalid keyboard submission must not restore stale goal results');
     await page.locator('#goal-target').fill('1000000');
-    process.stdout.write('PASS: invalid keyboard-submitted goal assumptions clear stale results and focus the required target field.\\n');
+    tracker.pass('invalid keyboard-submitted goal assumptions clear stale results and focus the required target field.');
 
     await page.locator('#goal-current').fill('1500000');
     await page.getByRole('button', { name: 'Calculate goal progress' }).focus();
@@ -834,11 +840,11 @@ try {
         'a goal above its target should be marked as reached');
     assert.equal((await page.locator('#goal-remaining-result').innerText()).replace(/[^0-9]/g, ''), '0',
         'amount remaining should not become negative after exceeding the target');
-    process.stdout.write('PASS: over-target goal progress stays accurate while the native progress bar and accessible value remain valid.\\n');
+    tracker.pass('over-target goal progress stays accurate while the native progress bar and accessible value remain valid.');
 
     await page.locator('#goal-reset-button').click();
     assert.equal(await page.locator('#goal-results').isHidden(), true, 'reset should clear goal results');
-    process.stdout.write('PASS: goal tracker calculates accessible progress and reset clears its results.\n');
+    tracker.pass('goal tracker calculates accessible progress and reset clears its results.');
 
     await page.goto(`${baseUrl}#return-risk-analysis`, { waitUntil: 'load' });
     assert.equal(await page.locator('#page-breadcrumb').innerText(), 'Return risk analysis',
@@ -937,7 +943,7 @@ try {
     await page.locator('#return-risk-form button[type="submit"]').click();
     assert.equal(await page.locator('#return-risk-validation').isVisible(), true,
         'invalid calendar dates should show an actionable validation message');
-    process.stdout.write('PASS: return risk calculator validates dates, calculates metrics, exports CSV, and invalidates stale results.\n');
+    tracker.pass('return risk calculator validates dates, calculates metrics, exports CSV, and invalidates stale results.');
 
     const cashFlowDate = await page.evaluate(() => {
         const now = new Date();
@@ -1098,6 +1104,7 @@ try {
     assert.equal((await page.locator('#cash-flow-rows tr').innerText()).includes('Browser test rent'), true);
     await page.locator('#cash-flow-reset-filters').click();
     await page.reload({ waitUntil: 'load' });
+    await page.waitForFunction(() => globalThis.document.querySelector('#cash-flow-income-total')?.textContent.includes('1,00,000'));
     assert.equal((await page.locator('#cash-flow-income-total').innerText()).replace(/[^0-9]/g, ''), '100000',
         'cash flow transactions should persist across reloads');
     const salaryRow = page.locator('#cash-flow-rows tr').filter({ hasText: 'Browser test salary' });
@@ -1123,28 +1130,29 @@ try {
     await page.locator('#cash-flow-description').fill('Temporary extra income');
     await page.locator('#cash-flow-amount').fill('1000');
     await page.locator('#cash-flow-save').click();
-    page.once('dialog', (dialog) => {
-        assert.match(dialog.message(), /Import preview: 2 transactions/);
-        assert.match(dialog.message(), /Income:/);
-        assert.match(dialog.message(), /Expenses:/);
-        assert.match(dialog.message(), /Net cash flow:/);
-        dialog.dismiss();
+    const cashFlowImportPreview = armDialog(page, 'dismiss');
+    await expectElementText(page, '#cash-flow-message', 'Import cancelled', async () => {
+        await page.locator('#cash-flow-import-json').setInputFiles({
+            name: 'cash-flow-backup.json',
+            mimeType: 'application/json',
+            buffer: Buffer.from(JSON.stringify(cashFlowBackup))
+        });
+        const previewMessage = await cashFlowImportPreview;
+        assert.match(previewMessage, /Import preview: 2 transactions/);
+        assert.match(previewMessage, /Income:/);
+        assert.match(previewMessage, /Expenses:/);
+        assert.match(previewMessage, /Net cash flow:/);
     });
-    await page.locator('#cash-flow-import-json').setInputFiles({
-        name: 'cash-flow-backup.json',
-        mimeType: 'application/json',
-        buffer: Buffer.from(JSON.stringify(cashFlowBackup))
-    });
-    await page.waitForFunction(() => globalThis.document.querySelector('#cash-flow-message')?.innerText.includes('Import cancelled'));
     assert.equal(await page.locator('#cash-flow-count').innerText(), '3 transactions',
         'cancelling import preview should leave the existing ledger unchanged');
 
-    page.once('dialog', (dialog) => dialog.accept());
+    const cashFlowImportConfirm = armDialog(page, 'accept');
     await page.locator('#cash-flow-import-json').setInputFiles({
         name: 'cash-flow-backup.json',
         mimeType: 'application/json',
         buffer: Buffer.from(JSON.stringify(cashFlowBackup))
     });
+    await cashFlowImportConfirm;
     await page.waitForFunction(() => globalThis.document.querySelector('#cash-flow-count')?.innerText === '2 transactions');
     assert.equal((await page.locator('#cash-flow-net-total').innerText()).replace(/[^0-9]/g, ''), '90000',
         'restoring the cash flow backup should replace all transactions with the validated backup');
@@ -1162,16 +1170,15 @@ try {
     await page.locator('#cash-flow-reset-filters').click();
 
     const rentRow = page.locator('#cash-flow-rows tr').filter({ hasText: 'Browser test rent' });
-    page.once('dialog', async (dialog) => {
-        assert.match(dialog.message(), /Delete this cash-flow transaction/);
-        assert.match(dialog.message(), /Description: Browser test rent/);
-        assert.match(dialog.message(), /Date: \d{4}-\d{2}-\d{2}/);
-        assert.match(dialog.message(), /Type: Expense/);
-        assert.match(dialog.message(), /Category: Housing/);
-        assert.match(dialog.message(), /20,000/);
-        await dialog.dismiss();
-    });
+    const deleteRentDialog = armDialog(page, 'dismiss');
     await rentRow.getByRole('button', { name: 'Delete Browser test rent' }).click();
+    const deleteRentMessage = await deleteRentDialog;
+    assert.match(deleteRentMessage, /Delete this cash-flow transaction/);
+    assert.match(deleteRentMessage, /Description: Browser test rent/);
+    assert.match(deleteRentMessage, /Date: \d{4}-\d{2}-\d{2}/);
+    assert.match(deleteRentMessage, /Type: Expense/);
+    assert.match(deleteRentMessage, /Category: Housing/);
+    assert.match(deleteRentMessage, /20,000/);
     assert.equal(await page.locator('#cash-flow-rows tr').count(), 2,
         'cancelling deletion should preserve the transaction row');
     assert.equal((await page.locator('#cash-flow-net-total').innerText()).replace(/[^0-9]/g, ''), '90000',
@@ -1179,16 +1186,15 @@ try {
     assert.equal(await page.locator('#cash-flow-savings-rate').innerText(), '81.8%',
         'cancelling deletion should preserve the savings rate');
 
-    page.once('dialog', (dialog) => {
-        assert.match(dialog.message(), /Delete this cash-flow transaction/);
-        assert.match(dialog.message(), /Description: Browser test rent/);
-        assert.match(dialog.message(), /Date: \d{4}-\d{2}-\d{2}/);
-        assert.match(dialog.message(), /Type: Expense/);
-        assert.match(dialog.message(), /Category: Housing/);
-        assert.match(dialog.message(), /20,000/);
-        dialog.accept();
-    });
+    const deleteRentConfirmDialog = armDialog(page, 'accept');
     await rentRow.getByRole('button', { name: 'Delete Browser test rent' }).click();
+    const deleteRentConfirmMessage = await deleteRentConfirmDialog;
+    assert.match(deleteRentConfirmMessage, /Delete this cash-flow transaction/);
+    assert.match(deleteRentConfirmMessage, /Description: Browser test rent/);
+    assert.match(deleteRentConfirmMessage, /Date: \d{4}-\d{2}-\d{2}/);
+    assert.match(deleteRentConfirmMessage, /Type: Expense/);
+    assert.match(deleteRentConfirmMessage, /Category: Housing/);
+    assert.match(deleteRentConfirmMessage, /20,000/);
     assert.equal(await page.locator('#cash-flow-rows tr').count(), 1, 'deleting a transaction should remove it');
     assert.equal((await page.locator('#cash-flow-net-total').innerText()).replace(/[^0-9]/g, ''), '110000',
         'deleting an expense should recalculate net cash flow');
@@ -1200,17 +1206,16 @@ try {
         'duplicate action should clearly indicate that a new entry will be created');
     assert.equal(await page.locator('#cash-flow-description').inputValue(), 'Browser test salary',
         'duplicate action should prefill the selected transaction');
-    page.once('dialog', async (dialog) => {
-        assert.match(dialog.message(), /same date, type, category, description, amount, and frequency/i);
-        await dialog.accept();
-    });
+    const duplicateDialog = armDialog(page, 'accept');
     await page.locator('#cash-flow-save').click();
+    assert.match(await duplicateDialog, /same date, type, category, description, amount, and frequency/i);
+    await page.waitForFunction(() => globalThis.document.querySelectorAll('#cash-flow-rows tr').length === 2);
     assert.equal(await page.locator('#cash-flow-rows tr').count(), 2,
         'saving a duplicate should add a new transaction rather than edit the original');
     assert.equal((await page.locator('#cash-flow-income-total').innerText()).replace(/[^0-9]/g, ''), '220000',
         'duplicating an income transaction should update totals using the edited source amount');
     assert.match(await page.locator('#cash-flow-message').innerText(), /duplicated locally/);
-    process.stdout.write('PASS: local cash flow add, persistence, edit, delete, summaries, and JSON backup/restore work in Chromium.\n');
+    tracker.pass('local cash flow add, persistence, edit, delete, summaries, and JSON backup/restore work in Chromium.');
     const [cashFlowCsvDownload] = await Promise.all([
         page.waitForEvent('download'),
         page.locator('#cash-flow-export-all-csv').click()
@@ -1221,7 +1226,7 @@ try {
     const cashFlowCsv = await readFile(cashFlowCsvPath, 'utf8');
     assert.match(cashFlowCsv, /"date","type","category","description","amount","recurring"/);
     assert.ok(cashFlowCsv.includes('Browser test salary'));
-    process.stdout.write('PASS: cash flow CSV export downloads the current ledger.\n');
+    tracker.pass('cash flow CSV export downloads the current ledger.');
 
     // Repeated budget insights render from the exact saved budgets and recorded expenses.
     // Preserve the earlier ledger fixture so later backup assertions still exercise that workspace.
@@ -1276,7 +1281,7 @@ try {
         else globalThis.localStorage.setItem('pfo-os.cash-flow.v1', previous.entries);
         globalThis.document.querySelector('#cash-flow').dispatchEvent(new globalThis.Event('click', { bubbles: true }));
     }, priorBudgetStorage);
-    process.stdout.write('PASS: repeated budget-overrun insights render correct browser results and the no-repeat-overrun empty state.\\n');
+    tracker.pass('repeated budget-overrun insights render correct browser results and the no-repeat-overrun empty state.');
 
     // Cash-flow tests do not depend on the asset/liability workspace; switch back explicitly for its backup assertions.
     await page.locator('#switch-private-button').click();
@@ -1286,23 +1291,19 @@ try {
         || globalThis.document.querySelector('#historical-snapshot-rows')?.innerText.includes('31 Dec 2023'));
     assert.equal(await page.evaluate(() => JSON.parse(globalThis.globalThis.localStorage.getItem('pfo-os.historical-snapshots.v1') || '[]').length), 1,
         'capturing a dated snapshot should persist it locally');
-    await page.locator('#capture-historical-snapshot-button').click();
-    await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.innerText.includes('A historical snapshot already exists for this date.'));
+    await expectToast(page, 'A historical snapshot already exists for this date.', async () => {
+        await page.locator('#capture-historical-snapshot-button').click();
+    });
     assert.equal(await page.evaluate(() => JSON.parse(globalThis.globalThis.localStorage.getItem('pfo-os.historical-snapshots.v1') || '[]').length), 1,
         'a duplicate capture must leave the original saved snapshot unchanged');
-    let cancelledRemovalMessage = '';
-    page.once('dialog', async (dialog) => {
-        cancelledRemovalMessage = dialog.message();
-        await dialog.dismiss();
-    });
+    const cancelledRemovalDialog = armDialog(page, 'dismiss');
     await page.locator('[data-history-remove="2023-12-31"]').focus();
     await page.keyboard.press('Enter');
-    assert.match(cancelledRemovalMessage, /export a full workspace backup first/i);
+    assert.match(await cancelledRemovalDialog, /export a full workspace backup first/i);
     assert.equal(await page.evaluate(() => JSON.parse(globalThis.globalThis.localStorage.getItem('pfo-os.historical-snapshots.v1') || '[]').length), 1,
         'cancelling snapshot removal must preserve saved history');
     assert.equal(await page.evaluate(() => globalThis.document.activeElement?.getAttribute('data-history-remove')), '2023-12-31',
         'cancelling keyboard-initiated removal should return focus to its trigger');
-    let removalFailureMessage = '';
     await page.evaluate(() => {
         const originalSetItem = globalThis.Storage.prototype.setItem;
         globalThis.__pfoHistoryOriginalSetItem = originalSetItem;
@@ -1315,14 +1316,12 @@ try {
             return originalSetItem.call(this, key, value);
         };
     });
-    page.once('dialog', async (dialog) => {
-        removalFailureMessage = dialog.message();
-        await dialog.accept();
+    const removalFailureDialog = armDialog(page, 'accept');
+    await expectToast(page, 'previous saved history was left unchanged', async () => {
+        await page.locator('[data-history-remove="2023-12-31"]').focus();
+        await page.keyboard.press('Enter');
+        assert.match(await removalFailureDialog, /does not change current financial records/i);
     });
-    await page.locator('[data-history-remove="2023-12-31"]').focus();
-    await page.keyboard.press('Enter');
-    assert.match(removalFailureMessage, /does not change current financial records/i);
-    await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.innerText.includes('previous saved history was left unchanged'));
     assert.equal(await page.evaluate(() => JSON.parse(globalThis.globalThis.localStorage.getItem('pfo-os.historical-snapshots.v1') || '[]').length), 1,
         'failed snapshot removal persistence must leave the original history intact');
     assert.equal(await page.locator('#historical-snapshot-rows tr').count(), 1,
@@ -1333,14 +1332,10 @@ try {
         globalThis.Storage.prototype.setItem = globalThis.__pfoHistoryOriginalSetItem;
         delete globalThis.__pfoHistoryOriginalSetItem;
     });
-    let confirmedRemovalMessage = '';
-    page.once('dialog', async (dialog) => {
-        confirmedRemovalMessage = dialog.message();
-        await dialog.accept();
-    });
+    const confirmedRemovalDialog = armDialog(page, 'accept');
     await page.locator('[data-history-remove="2023-12-31"]').focus();
     await page.keyboard.press('Enter');
-    assert.match(confirmedRemovalMessage, /does not change current financial records/i);
+    assert.match(await confirmedRemovalDialog, /does not change current financial records/i);
     await page.waitForFunction(() => globalThis.document.querySelector('#historical-snapshot-rows')?.children.length === 0);
     assert.deepEqual(await page.evaluate(() => JSON.parse(globalThis.globalThis.localStorage.getItem('pfo-os.historical-snapshots.v1') || '[]')), [],
         'confirmed removal should persist an empty history collection');
@@ -1357,7 +1352,7 @@ try {
         page.locator('#export-historical-snapshots-csv').click()
     ]);
     assert.equal(historyCsvDownload.suggestedFilename(), 'pfo-os-historical-snapshots.csv');
-    process.stdout.write('PASS: explicit historical snapshot capture persists locally and exports to CSV.\n');
+    tracker.pass('explicit historical snapshot capture persists locally and exports to CSV.');
     await page.locator('#switch-demo-button').click();
     assert.equal(await page.locator('#historical-snapshots-source').innerText(), 'Fictional development fixture · not saved');
     assert.equal(await page.locator('#historical-snapshot-rows tr').count(), 3);
@@ -1512,7 +1507,7 @@ try {
         'a fully classified direct holding should reconcile to 100% look-through exposure');
     assert.match(await page.locator('#investment-exposure-history').innerText(), /Browser test factsheet/,
         'classification history should retain source provenance');
-    process.stdout.write('PASS: private weighted exposure classification saves immutably and reconciles to the valued position.\\n');
+    tracker.pass('private weighted exposure classification saves immutably and reconciles to the valued position.');
 
     // Create and evaluate an explicit user-defined maximum exposure policy.
     await page.locator('#investment-exposure-policy-form [name="name"]').fill('Browser test sector limits');
@@ -1545,7 +1540,7 @@ try {
     await page.waitForFunction(() => globalThis.document.querySelector('#investment-exposure-policy-analysis')?.textContent.includes('1 of 1'));
     assert.match(await page.locator('#investment-exposure-policy-analysis').innerText(), /1 of 1 user-defined exposure limits are breached/);
     assert.match(await page.locator('#investment-exposure-policy-analysis').innerText(), /Technology/);
-    process.stdout.write('PASS: private exposure policy saves an immutable version and evaluates the explicit >= 50% limit against complete look-through exposure.\\n');
+    tracker.pass('private exposure policy saves an immutable version and evaluates the explicit >= 50% limit against complete look-through exposure.');
 
 
     const investmentStorage = await page.evaluate(() => ({
@@ -1571,7 +1566,7 @@ try {
     assert.equal(investmentStorage.cashStatements.length, 1);
     assert.equal(investmentStorage.cashTransfers.length, 0);
     assert.equal(investmentStorage.exposurePolicies.length, 1, 'the saved exposure policy version should persist locally');
-    process.stdout.write('PASS: private investment and cash ledgers record funding, withdrawals, trade settlement and statement reconciliation.\n');
+    tracker.pass('private investment and cash ledgers record funding, withdrawals, trade settlement and statement reconciliation.');
     await page.locator('#investment-drawdown-calendar-form').scrollIntoViewIfNeeded();
     await page.locator('#investment-drawdown-calendar-form [name="calendarSetId"]').fill('browser-portfolio-inr-2026');
     await page.locator('#investment-drawdown-calendar-form [name="startAt"]').fill('2026-11-02T00:00:00.000Z');
@@ -1586,7 +1581,7 @@ try {
     assert.equal(investmentStorage.drawdownCalendars.length, 1, 'private calendar UI should persist one explicitly entered schedule');
     assert.equal(investmentStorage.drawdownCalendars[0].expectedDailyCloseAt.length, 3,
         'calendar UI should persist only the three explicitly entered close timestamps');
-    process.stdout.write('PASS: private calendar authoring stores an explicit UTC close schedule without generating dates.\\n');
+    tracker.pass('private calendar authoring stores an explicit UTC close schedule without generating dates.');
 
     // Capture a manually valued daily-close observation from the explicitly synthetic
     // browser-test investment ledger. The UI derives quantities/balances from the ledgers
@@ -1601,6 +1596,11 @@ try {
     drawdownIds.cashAccountId = drawdownIds.cashAccount.id;
     await page.locator('#investment-drawdown-snapshot-form').scrollIntoViewIfNeeded();
     const drawdownAccountCreatedAt = Date.parse(drawdownIds.cashAccount.createdAt);
+    // The one intentional fixed wait in this script: the snapshot's
+    // effectiveAt (account creation + 1s) must be in the past with
+    // margin before capture, and no UI state signals that -- only
+    // wall-clock time does. Bounded by construction (<= 4s, usually
+    // already elapsed) and not a readiness sleep.
     const waitForPastDrawdownWindow = drawdownAccountCreatedAt + 4000 - Date.now();
     if (waitForPastDrawdownWindow > 0) await page.waitForTimeout(waitForPastDrawdownWindow);
     const drawdownEffectiveAt = new Date(drawdownAccountCreatedAt + 1000).toISOString();
@@ -1672,7 +1672,7 @@ try {
     assert.equal(capturedFlowSnapshots[1].totalValue.amount, 1605);
     assert.equal(capturedFlowSnapshots[2].totalValue.amount, 1655);
     investmentStorage.drawdownSnapshots = capturedFlowSnapshots;
-    process.stdout.write('PASS: paired pre-flow/post-flow capture is tied to an authoritative ledger flow and reconciles both cash boundaries.\\n');
+    tracker.pass('paired pre-flow/post-flow capture is tied to an authoritative ledger flow and reconciles both cash boundaries.');
     await page.locator('#switch-demo-button').click();
     const demoDrawdownHistory = await page.evaluate(() => globalThis.document.querySelector('#investment-drawdown-snapshot-history')?.innerText ?? '');
     assert.match(demoDrawdownHistory, /Switch to the local private workspace/u,
@@ -1748,7 +1748,7 @@ try {
         page.locator('#investment-drawdown-report-download-csv').click()
     ]);
     assert.match(drawdownCsvDownload.suggestedFilename(), /\.csv$/u);
-    process.stdout.write('PASS: private flow-adjusted drawdown analysis generates a descriptive HTML report and spreadsheet-safe CSV export.\\n');
+    tracker.pass('private flow-adjusted drawdown analysis generates a descriptive HTML report and spreadsheet-safe CSV export.');
 
     await page.locator('#investment-period-comparison-form').scrollIntoViewIfNeeded();
     await page.locator('#investment-period-comparison-form [name="scope"]').selectOption('portfolio');
@@ -1815,7 +1815,7 @@ try {
         snapshots[0].sourceName = 'Browser test broker valuation and cash statement';
         globalThis.localStorage.setItem(key, JSON.stringify(snapshots));
     });
-    process.stdout.write('PASS: historical comparison produces HTML/CSV and blocks stale exports after source data changes.\\n');
+    tracker.pass('historical comparison produces HTML/CSV and blocks stale exports after source data changes.');
 
 
     await page.locator('#switch-demo-button').click();
@@ -1827,7 +1827,7 @@ try {
     assert.equal(await page.locator('#investment-drawdown-report-preview').isHidden(), true,
         'switching back to private mode must not restore a stale drawdown report');
     investmentStorage.drawdownSnapshots = capturedFinalSnapshots;
-    process.stdout.write('PASS: private drawdown reports and exports are cleared when switching to demo mode.\\n');
+    tracker.pass('private drawdown reports and exports are cleared when switching to demo mode.');
     const [backupDownload] = await Promise.all([
         page.waitForEvent('download'),
         page.locator('#export-button').click()
@@ -1890,7 +1890,7 @@ try {
     assert.deepEqual(backup.investmentCashTransfers, investmentStorage.cashTransfers);
     assert.deepEqual(backup.investmentCashStatements, investmentStorage.cashStatements);
     assert.equal(typeof backup.exportedAt, 'string', 'JSON backup should include an export timestamp');
-    process.stdout.write('PASS: private workspace JSON backup downloads and contains a valid versioned payload.\n');
+    tracker.pass('private workspace JSON backup downloads and contains a valid versioned payload.');
     const [investmentLedgerCollectionCsvDownload] = await Promise.all([
         page.waitForEvent('download'),
         page.locator('[data-investment-csv-export="investmentAccounts"]').click()
@@ -1918,11 +1918,13 @@ try {
     const investmentCsvErrorReport = await readFile(investmentCsvErrorReportPath, 'utf8');
     assert.match(investmentCsvErrorReport, /rawRowJson/);
     assert.match(investmentCsvErrorReport, /investmentAccounts-invalid\.pfo\.csv/);
-    await page.locator('#investment-csv-files').setInputFiles(investmentLedgerCollectionCsvPath);
-    await page.waitForFunction(() => globalThis.document.querySelector('#investment-csv-status')?.textContent.includes('Preview validated'));
+    await expectElementText(page, '#investment-csv-status', 'Preview validated', async () => {
+        await page.locator('#investment-csv-files').setInputFiles(investmentLedgerCollectionCsvPath);
+    });
     assert.match(await page.locator('#investment-csv-preview').innerText(), /investmentAccounts: 1 rows/);
-    await page.locator('#investment-csv-confirm').click();
-    await page.waitForFunction(() => globalThis.document.querySelector('#investment-csv-status')?.textContent.includes('Import committed'));
+    await expectElementText(page, '#investment-csv-status', 'Import committed', async () => {
+        await page.locator('#investment-csv-confirm').click();
+    });
     assert.equal(await page.locator('#investment-account-count').innerText(), '1',
         'PFO-native CSV replace import should round-trip the existing account without duplication');
 
@@ -1940,10 +1942,12 @@ try {
         'CSV import must survive reload and re-export to byte-identical PFO-native CSV');
 
     // Re-import the exported file and verify the canonical data remains unchanged.
-    await page.locator('#investment-csv-files').setInputFiles(investmentLedgerReloadCsvPath);
-    await page.waitForFunction(() => globalThis.document.querySelector('#investment-csv-status')?.textContent.includes('Preview validated'));
-    await page.locator('#investment-csv-confirm').click();
-    await page.waitForFunction(() => globalThis.document.querySelector('#investment-csv-status')?.textContent.includes('Import committed'));
+    await expectElementText(page, '#investment-csv-status', 'Preview validated', async () => {
+        await page.locator('#investment-csv-files').setInputFiles(investmentLedgerReloadCsvPath);
+    });
+    await expectElementText(page, '#investment-csv-status', 'Import committed', async () => {
+        await page.locator('#investment-csv-confirm').click();
+    });
     const reimportedInvestmentAccount = await page.evaluate(() =>
         JSON.parse(globalThis.localStorage.getItem('pfo-os.investment-accounts.v1') || '[]'));
     assert.equal(reimportedInvestmentAccount.length, 1);
@@ -1958,14 +1962,14 @@ try {
     await investmentLedgerReimportCsvDownload.saveAs(investmentLedgerReimportCsvPath);
     assert.equal(await readFile(investmentLedgerReimportCsvPath, 'utf8'), await readFile(investmentLedgerReloadCsvPath, 'utf8'),
         'a second export after re-import must remain byte-identical');
-    process.stdout.write('PASS: CSV import survives reload and export/re-import preserves byte-identical CSV and stable IDs.\\n');
+    tracker.pass('CSV import survives reload and export/re-import preserves byte-identical CSV and stable IDs.');
 
     await page.locator('input[name="investment-csv-mode"][value="append"]').check();
     await page.waitForFunction(() => /unique/i.test(globalThis.document.querySelector('#investment-csv-status')?.textContent ?? ''));
     assert.equal(await page.locator('#investment-account-count').innerText(), '1',
         'duplicate-ID append preview must reject without mutating the saved investment ledger');
     await page.locator('input[name="investment-csv-mode"][value="replace"]').check();
-    process.stdout.write('PASS: investment CSV export, preview, confirmed round-trip and duplicate-append rejection.\\n');
+    tracker.pass('investment CSV export, preview, confirmed round-trip and duplicate-append rejection.');
 
     const [investmentInstrumentCsvDownload] = await Promise.all([
         page.waitForEvent('download'),
@@ -1992,8 +1996,9 @@ try {
             return originalSetItem.call(this, key, value);
         };
     });
-    await page.locator('#investment-csv-files').setInputFiles([investmentLedgerCollectionCsvPath, investmentInstrumentCsvPath]);
-    await page.waitForFunction(() => globalThis.document.querySelector('#investment-csv-status')?.textContent.includes('Preview validated'));
+    await expectElementText(page, '#investment-csv-status', 'Preview validated', async () => {
+        await page.locator('#investment-csv-files').setInputFiles([investmentLedgerCollectionCsvPath, investmentInstrumentCsvPath]);
+    });
     await page.locator('#investment-csv-confirm').click();
     await page.waitForFunction(() => /quota failure/i.test(globalThis.document.querySelector('#investment-csv-status')?.textContent ?? ''));
     const csvStorageAfterFailedCommit = await page.evaluate(() => {
@@ -2012,7 +2017,7 @@ try {
         'failed CSV persistence must not change the visible investment ledger');
     assert.equal(await page.locator('#investment-instrument-count').innerText(), '1',
         'failed CSV persistence must not change the visible instrument ledger');
-    process.stdout.write('PASS: failed multi-collection CSV persistence rolls every browser-storage key back byte-for-byte.\\n');
+    tracker.pass('failed multi-collection CSV persistence rolls every browser-storage key back byte-for-byte.');
 
     await page.locator('#investment-csv-files').setInputFiles({
         name: 'oversized-investment.csv',
@@ -2032,9 +2037,10 @@ try {
     ].map((key) => [key, globalThis.localStorage.getItem(key)])));
     assert.deepEqual(csvStorageAfterOversizedImport, csvStorageBeforeFailedCommit,
         'oversized CSV rejection must preserve every investment/cash browser-storage value');
-    process.stdout.write('PASS: oversized investment CSV is rejected before reading and preserves all saved collections.\\n');
+    tracker.pass('oversized investment CSV is rejected before reading and preserves all saved collections.');
 
 
+    await clearToast(page);
     const investmentRestoreDialogPromise = page.waitForEvent('dialog');
     await page.locator('#import-file').setInputFiles({
         name: 'investment-ledger-v12-roundtrip.json',
@@ -2044,10 +2050,9 @@ try {
     const investmentRestoreDialog = await investmentRestoreDialogPromise;
     assert.match(investmentRestoreDialog.message(), /Backup import preview/);
     assert.match(investmentRestoreDialog.message(), /Investment accounts: 1/);
-    await investmentRestoreDialog.accept();
-    await page.waitForFunction(() =>
-        globalThis.document.querySelector('#toast')?.textContent.includes('Restored full workspace')
-    );
+    await expectToast(page, 'Restored full workspace', async () => {
+        await investmentRestoreDialog.accept();
+    }, { preCleared: true });
     const restoredInvestmentStorage = await page.evaluate(() => ({
         accounts: JSON.parse(globalThis.localStorage.getItem('pfo-os.investment-accounts.v1') || '[]'),
         instruments: JSON.parse(globalThis.localStorage.getItem('pfo-os.investment-instruments.v1') || '[]'),
@@ -2064,20 +2069,14 @@ try {
     }));
     assert.deepEqual(restoredInvestmentStorage, investmentStorage,
         'schema-v12 JSON restore must round-trip investment and exposure collections without changing IDs or values');
-    process.stdout.write('PASS: schema-v12 JSON backup restore round-trips accounts, instruments, transactions, valuations and exposure classifications.\n');
+    tracker.pass('schema-v12 JSON backup restore round-trips accounts, instruments, transactions, valuations and exposure classifications.');
 
     const legacyV3Backup = {
         schemaVersion: 3, currency: 'INR', exportedAt: new Date().toISOString(),
         records: [{ name: 'Legacy full backup asset', category: 'Investments', type: 'asset', value: 321000 }],
         goals: [], cashFlowEntries: [], budgets: []
     };
-    const legacyV3Confirmation = new Promise((resolve) => {
-        page.once('dialog', async (dialog) => {
-            const message = dialog.message();
-            await dialog.accept();
-            resolve(message);
-        });
-    });
+    const legacyV3Confirmation = armDialog(page, 'accept');
     await page.locator('#import-file').setInputFiles({
         name: 'legacy-v3-backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(legacyV3Backup))
     });
@@ -2085,7 +2084,7 @@ try {
     await page.waitForFunction(() => globalThis.document.querySelector('#records-body')?.innerText.includes('Legacy full backup asset'));
     assert.equal(await page.evaluate(() => JSON.parse(globalThis.globalThis.localStorage.getItem('pfo-os.historical-snapshots.v1') || '[]').length), 1,
         'restoring a schema v3 backup should preserve historical snapshots');
-    process.stdout.write('PASS: schema v3 full-workspace restore preserves history omitted by the legacy format.\n');
+    tracker.pass('schema v3 full-workspace restore preserves history omitted by the legacy format.');
 
     const validBackup = {
         schemaVersion: 1,
@@ -2117,21 +2116,20 @@ try {
         'imported financial records should update the dashboard totals');
     assert.equal(await page.locator('#ratio-assets-to-liabilities').innerText(), '—',
         'zero liabilities should produce an unavailable assets-to-liabilities ratio rather than infinity');
-    process.stdout.write('PASS: importing a valid backup updates the private workspace and totals.\n');
+    tracker.pass('importing a valid backup updates the private workspace and totals.');
 
-    await page.locator('#import-file').setInputFiles({
-        name: 'invalid-backup.json',
-        mimeType: 'application/json',
-        buffer: Buffer.from(JSON.stringify({ schemaVersion: 999, currency: 'INR', records: [] }))
+    await expectToast(page, 'Unsupported backup format.', async () => {
+        await page.locator('#import-file').setInputFiles({
+            name: 'invalid-backup.json',
+            mimeType: 'application/json',
+            buffer: Buffer.from(JSON.stringify({ schemaVersion: 999, currency: 'INR', records: [] }))
+        });
     });
-    await page.waitForFunction(() =>
-        globalThis.document.querySelector('#toast')?.textContent.includes('Unsupported backup format.')
-    );
     assert.ok((await page.locator('#records-body').innerText()).includes('Imported browser asset'),
         'a rejected backup must not overwrite the previously imported records');
     assert.match(await page.locator('#net-worth').innerText(), /1,23,456/,
         'a rejected backup must preserve the prior financial totals');
-    process.stdout.write('PASS: invalid backup rejection preserves the current records and totals.\n');
+    tracker.pass('invalid backup rejection preserves the current records and totals.');
 
     const workspaceBeforeMalformedBackup = await page.evaluate(() => ({
         records: globalThis.localStorage.getItem('pfo-os.dashboard.private.v1'),
@@ -2140,10 +2138,11 @@ try {
         budgets: globalThis.localStorage.getItem('pfo-os.cash-flow-budgets.v1'),
         history: globalThis.localStorage.getItem('pfo-os.historical-snapshots.v1')
     }));
-    await page.locator('#import-file').setInputFiles({
-        name: 'truncated-backup.json', mimeType: 'application/json', buffer: Buffer.from('{"schemaVersion":4,"currency":"INR","records":[')
+    await expectToast(page, 'Unexpected end of JSON input', async () => {
+        await page.locator('#import-file').setInputFiles({
+            name: 'truncated-backup.json', mimeType: 'application/json', buffer: Buffer.from('{"schemaVersion":4,"currency":"INR","records":[')
+        });
     });
-    await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('Unexpected end of JSON input'));
     assert.deepEqual(await page.evaluate(() => ({
         records: globalThis.localStorage.getItem('pfo-os.dashboard.private.v1'),
         goals: globalThis.localStorage.getItem('pfo-os.dashboard.goals.v1'),
@@ -2152,11 +2151,12 @@ try {
         history: globalThis.localStorage.getItem('pfo-os.historical-snapshots.v1')
     })), workspaceBeforeMalformedBackup, 'truncated JSON must preserve all five browser workspace collections');
 
-    await page.locator('#import-file').setInputFiles({
-        name: 'oversized-backup.json', mimeType: 'application/json',
-        buffer: Buffer.alloc(32 * 1024 * 1024 + 1, 0x20)
+    await expectToast(page, 'exceeds the 32 MiB limit', async () => {
+        await page.locator('#import-file').setInputFiles({
+            name: 'oversized-backup.json', mimeType: 'application/json',
+            buffer: Buffer.alloc(32 * 1024 * 1024 + 1, 0x20)
+        });
     });
-    await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('exceeds the 32 MiB limit'));
     assert.deepEqual(await page.evaluate(() => ({
         records: globalThis.localStorage.getItem('pfo-os.dashboard.private.v1'),
         goals: globalThis.localStorage.getItem('pfo-os.dashboard.goals.v1'),
@@ -2166,7 +2166,7 @@ try {
     })), workspaceBeforeMalformedBackup, 'oversized JSON must be rejected before changing any browser workspace collection');
     assert.match(await page.locator('#net-worth').innerText(), /1,23,456/,
         'malformed and oversized backup rejection must preserve visible financial totals');
-    process.stdout.write('PASS: truncated and oversized full-workspace backups are rejected without changing any browser collection.\\n');
+    tracker.pass('truncated and oversized full-workspace backups are rejected without changing any browser collection.');
 
     const replacementBackup = {
         schemaVersion: 1,
@@ -2174,35 +2174,22 @@ try {
         exportedAt: new Date().toISOString(),
         records: [{ name: 'Replacement browser asset', category: 'Investments', type: 'asset', value: 654321 }]
     };
-    const dismissedConfirmation = new Promise((resolve) => {
-        page.once('dialog', async (dialog) => {
-            const message = dialog.message();
-            await dialog.dismiss();
-            resolve(message);
+    const dismissedConfirmation = armDialog(page, 'dismiss');
+    await expectToast(page, 'Import cancelled.', async () => {
+        await page.locator('#import-file').setInputFiles({
+            name: 'replacement-cancelled.json',
+            mimeType: 'application/json',
+            buffer: Buffer.from(JSON.stringify(replacementBackup))
         });
+        assert.match(await dismissedConfirmation, /Importing replaces financial records/i);
     });
-    await page.locator('#import-file').setInputFiles({
-        name: 'replacement-cancelled.json',
-        mimeType: 'application/json',
-        buffer: Buffer.from(JSON.stringify(replacementBackup))
-    });
-    assert.match(await dismissedConfirmation, /Importing replaces financial records/i);
-    await page.waitForFunction(() =>
-        globalThis.document.querySelector('#toast')?.textContent.includes('Import cancelled.')
-    );
     assert.ok((await page.locator('#records-body').innerText()).includes('Imported browser asset'),
         'cancelling replacement must preserve existing records');
     assert.ok(!(await page.locator('#records-body').innerText()).includes('Replacement browser asset'),
         'cancelling replacement must not import the replacement records');
-    process.stdout.write('PASS: cancelling backup replacement preserves existing records.\n');
+    tracker.pass('cancelling backup replacement preserves existing records.');
 
-    const acceptedConfirmation = new Promise((resolve) => {
-        page.once('dialog', async (dialog) => {
-            const message = dialog.message();
-            await dialog.accept();
-            resolve(message);
-        });
-    });
+    const acceptedConfirmation = armDialog(page, 'accept');
     await page.locator('#import-file').setInputFiles({
         name: 'replacement-confirmed.json',
         mimeType: 'application/json',
@@ -2217,7 +2204,7 @@ try {
         'confirmed replacement should replace rather than append existing records');
     assert.match(await page.locator('#net-worth').innerText(), /6,54,321/,
         'confirmed replacement should recalculate totals from the new backup');
-    process.stdout.write('PASS: confirming backup replacement imports the new records and recalculates totals.\n');
+    tracker.pass('confirming backup replacement imports the new records and recalculates totals.');
 
     // Saved financial goals are private, persist across reloads, and support update/delete.
     await page.locator('#goal-name').fill('Browser test emergency fund');
@@ -2243,16 +2230,10 @@ try {
     assert.ok(goalProgressCsv.includes('Browser test emergency fund'), 'goal CSV should include the saved goal name');
     assert.ok(goalProgressCsv.includes('500000,125000,375000,25'), 'goal CSV should include target, current, remaining, and progress');
     assert.ok(goalProgressCsv.includes('2027-12-31'), 'goal CSV should include the target date');
-    process.stdout.write('PASS: saved goal progress can be exported as a local CSV.\n');
-    process.stdout.write('PASS: a financial goal can be saved with calculated progress and monthly pace in the private workspace.\n');
+    tracker.pass('saved goal progress can be exported as a local CSV.');
+    tracker.pass('a financial goal can be saved with calculated progress and monthly pace in the private workspace.');
 
-    const csvImportConfirmation = new Promise((resolve) => {
-        page.once('dialog', async (dialog) => {
-            const message = dialog.message();
-            await dialog.accept();
-            resolve(message);
-        });
-    });
+    const csvImportConfirmation = armDialog(page, 'accept');
     await page.locator('#import-csv-file').setInputFiles(fullCsvPath);
     assert.match(await csvImportConfirmation, /replace all financial records in your private workspace/i);
     await page.waitForFunction(() =>
@@ -2265,56 +2246,53 @@ try {
         'CSV import should recalculate totals from all imported rows');
     assert.ok((await page.locator('#saved-goals-list').innerText()).includes('Browser test emergency fund'),
         'CSV import must preserve saved goals');
-    process.stdout.write('PASS: CSV import replaces financial records, recalculates totals, and preserves saved goals.\n');
+    tracker.pass('CSV import replaces financial records, recalculates totals, and preserves saved goals.');
 
-    await page.locator('#import-csv-file').setInputFiles({
-        name: 'invalid-records.csv',
-        mimeType: 'text/csv',
-        buffer: Buffer.from('Name,Value\nCash,1')
+    await expectToast(page, 'Unsupported CSV format', async () => {
+        await page.locator('#import-csv-file').setInputFiles({
+            name: 'invalid-records.csv',
+            mimeType: 'text/csv',
+            buffer: Buffer.from('Name,Value\nCash,1')
+        });
     });
-    await page.waitForFunction(() =>
-        globalThis.document.querySelector('#toast')?.textContent.includes('Unsupported CSV format')
-    );
     assert.ok((await page.locator('#records-body').innerText()).includes('Savings account'),
         'invalid CSV must not overwrite imported records');
     assert.ok((await page.locator('#saved-goals-list').innerText()).includes('Browser test emergency fund'),
         'invalid CSV must not alter saved goals');
-    process.stdout.write('PASS: malformed CSV is rejected without changing records or saved goals.\n');
+    tracker.pass('malformed CSV is rejected without changing records or saved goals.');
 
     
-    await page.locator('#import-csv-file').setInputFiles({
-        name: 'partially-invalid-records.csv',
-        mimeType: 'text/csv',
-        buffer: Buffer.from(
-            'Name,Category,Type,Value,Currency\r\n'
-            + '"Would be first","Investments","asset",100,"INR"\r\n'
-            + '"Invalid second","Investments","asset",-1,"INR"\r\n'
-        )
+    await expectToast(page, 'invalid financial record', async () => {
+        await page.locator('#import-csv-file').setInputFiles({
+            name: 'partially-invalid-records.csv',
+            mimeType: 'text/csv',
+            buffer: Buffer.from(
+                'Name,Category,Type,Value,Currency\r\n'
+                + '"Would be first","Investments","asset",100,"INR"\r\n'
+                + '"Invalid second","Investments","asset",-1,"INR"\r\n'
+            )
+        });
     });
-    await page.waitForFunction(() =>
-        globalThis.document.querySelector('#toast')?.textContent.includes('invalid financial record')
-    );
     assert.ok((await page.locator('#records-body').innerText()).includes('Savings account'),
         'a CSV with a valid first row and invalid later row must not partially replace saved records');
     assert.ok(!(await page.locator('#records-body').innerText()).includes('Would be first'),
         'CSV validation must complete before any imported record is persisted');
-    process.stdout.write('PASS: a later invalid CSV row rejects the entire import without partial persistence.\n');
+    tracker.pass('a later invalid CSV row rejects the entire import without partial persistence.');
 
-    await page.locator('#import-csv-file').setInputFiles({
-        name: 'empty-records.csv',
-        mimeType: 'text/csv',
-        buffer: Buffer.from('Name,Category,Type,Value,Currency\r\n')
+    await expectToast(page, 'CSV contains no financial records', async () => {
+        await page.locator('#import-csv-file').setInputFiles({
+            name: 'empty-records.csv',
+            mimeType: 'text/csv',
+            buffer: Buffer.from('Name,Category,Type,Value,Currency\r\n')
+        });
     });
-    await page.waitForFunction(() =>
-        globalThis.document.querySelector('#toast')?.textContent.includes('CSV contains no financial records')
-    );
     assert.ok((await page.locator('#records-body').innerText()).includes('Savings account'),
         'header-only CSV must not erase previously imported financial records');
     assert.ok((await page.locator('#saved-goals-list').innerText()).includes('Browser test emergency fund'),
         'header-only CSV must preserve saved goals');
     assert.match(await page.locator('#net-worth').innerText(), /63,30,000/,
         'header-only CSV must leave financial totals unchanged');
-    process.stdout.write('PASS: header-only CSV is rejected without prompting to replace or changing saved records.\n');
+    tracker.pass('header-only CSV is rejected without prompting to replace or changing saved records.');
 
     const [goalBackupDownload] = await Promise.all([
         page.waitForEvent('download'),
@@ -2333,7 +2311,7 @@ try {
     assert.ok(Array.isArray(goalBackup.cashFlowEntries), 'backup should include validated cash-flow transactions');
     assert.ok(Array.isArray(goalBackup.budgets), 'backup should include validated category budgets');
     assert.equal(goalBackup.historicalSnapshots.length, 1, 'goal backup should also preserve historical snapshots');
-    process.stdout.write('PASS: private schema-v16 backup includes records, goals, cash flow, budgets, history, and complete investment exposure policy history.\\n');
+    tracker.pass('private schema-v16 backup includes records, goals, cash flow, budgets, history, and complete investment exposure policy history.');
 
     const restoreFailureCases = [
         { key: 'pfo-os.dashboard.private.v1', message: 'Could not save financial records.' },
@@ -2389,23 +2367,16 @@ try {
                 return originalSetItem.call(this, key, value);
             };
         }, failureCase.key);
-        const failedRestoreConfirmation = new Promise((resolve) => {
-            page.once('dialog', async (dialog) => {
-                const message = dialog.message();
-                await dialog.accept();
-                resolve(message);
+        const failedRestoreConfirmation = armDialog(page, 'accept');
+        await expectToast(page, failureCase.message, async () => {
+            await page.locator('#import-file').setInputFiles({
+                name: 'restore-write-failure.json',
+                mimeType: 'application/json',
+                buffer: await readFile(goalBackupPath)
             });
-        });
-        await page.locator('#import-file').setInputFiles({
-            name: 'restore-write-failure.json',
-            mimeType: 'application/json',
-            buffer: await readFile(goalBackupPath)
-        });
-        const confirmationMessage = await failedRestoreConfirmation;
-        assert.match(confirmationMessage, /Backup import preview/);
-        await page.waitForFunction((expectedMessage) =>
-            globalThis.document.querySelector('#toast')?.textContent.includes(expectedMessage),
-        failureCase.message, { timeout: 5000 });
+            const confirmationMessage = await failedRestoreConfirmation;
+            assert.match(confirmationMessage, /Backup import preview/);
+        }, { timeout: 5000 });
         const afterFailedRestore = await readWorkspaceStorage();
         assert.deepEqual(afterFailedRestore, priorWorkspace,
             'a failed write to ' + failureCase.key + ' must roll back every workspace collection');
@@ -2416,7 +2387,7 @@ try {
             delete globalThis.__pfoOriginalSetItem;
         });
     }
-    process.stdout.write('PASS: failed writes to records, goals, cash flow, budgets, history, and exposure classifications each roll back the entire workspace.\\n');
+    tracker.pass('failed writes to records, goals, cash flow, budgets, history, and exposure classifications each roll back the entire workspace.');
 
     await page.reload({ waitUntil: 'load' });
     await page.locator('#switch-private-button').click();
@@ -2440,15 +2411,9 @@ try {
     await page.locator('#goal-current').fill('250000');
     await page.locator('#goal-save-button').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#saved-goals-list')?.innerText.includes('2,50,000 saved'));
-    process.stdout.write('PASS: saved goal can be edited and progress updates persist.\n');
+    tracker.pass('saved goal can be edited and progress updates persist.');
 
-    const cancelledDeleteConfirmation = new Promise((resolve) => {
-        page.once('dialog', async (dialog) => {
-            const message = dialog.message();
-            await dialog.dismiss();
-            resolve(message);
-        });
-    });
+    const cancelledDeleteConfirmation = armDialog(page, 'dismiss');
     await page.locator('[data-goal-delete]').click();
     assert.match(await cancelledDeleteConfirmation, /Delete saved goal "Browser test emergency fund"/);
     await page.waitForFunction(() =>
@@ -2465,28 +2430,16 @@ try {
     );
     assert.match(await page.locator('#saved-goals-list').innerText(), /2,50,000 saved/,
         'a cancelled deletion must preserve the persisted goal across reload');
-    process.stdout.write('PASS: cancelling saved-goal deletion preserves the goal and persisted progress.\n');
+    tracker.pass('cancelling saved-goal deletion preserves the goal and persisted progress.');
 
-    const deleteGoalConfirmation = new Promise((resolve) => {
-        page.once('dialog', async (dialog) => {
-            const message = dialog.message();
-            await dialog.accept();
-            resolve(message);
-        });
-    });
+    const deleteGoalConfirmation = armDialog(page, 'accept');
     await page.locator('[data-goal-delete]').click();
     assert.match(await deleteGoalConfirmation, /Delete saved goal "Browser test emergency fund"/);
     await page.waitForFunction(() => globalThis.document.querySelector('#saved-goals-empty')?.hidden === false);
     assert.match(await page.locator('#saved-goals-count').innerText(), /0 goals/);
-    process.stdout.write('PASS: saved goal can be deleted after confirmation.\n');
+    tracker.pass('saved goal can be deleted after confirmation.');
 
-    const restoreGoalConfirmation = new Promise((resolve) => {
-        page.once('dialog', async (dialog) => {
-            const message = dialog.message();
-            await dialog.accept();
-            resolve(message);
-        });
-    });
+    const restoreGoalConfirmation = armDialog(page, 'accept');
     await page.locator('#import-file').setInputFiles({
         name: 'goal-aware-backup.json',
         mimeType: 'application/json',
@@ -2498,14 +2451,9 @@ try {
     );
     assert.match(await page.locator('#saved-goals-list').innerText(), /1,25,000 saved/,
         'restoring a backup should recover saved-goal progress');
-    process.stdout.write('PASS: importing a goal-aware backup restores saved goals and progress.\n');
+    tracker.pass('importing a goal-aware backup restores saved goals and progress.');
 
-    const finalDeleteConfirmation = new Promise((resolve) => {
-        page.once('dialog', async (dialog) => {
-            await dialog.accept();
-            resolve();
-        });
-    });
+    const finalDeleteConfirmation = armDialog(page, 'accept');
     await page.locator('[data-goal-delete]').click();
     await finalDeleteConfirmation;
     await page.waitForFunction(() => globalThis.document.querySelector('#saved-goals-empty')?.hidden === false);
@@ -2514,13 +2462,7 @@ try {
     await page.locator('#switch-private-button').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#saved-goals-count')?.textContent === '0 goals');
 
-    const customCategoryConfirmation = new Promise((resolve) => {
-        page.once('dialog', async (dialog) => {
-            const message = dialog.message();
-            await dialog.accept();
-            resolve(message);
-        });
-    });
+    const customCategoryConfirmation = armDialog(page, 'accept');
     await page.locator('#import-csv-file').setInputFiles({
         name: 'custom-category.csv',
         mimeType: 'text/csv',
@@ -2536,7 +2478,7 @@ try {
     await page.waitForFunction(() => globalThis.document.querySelector('#records-body')?.innerText.includes('Private equity holding updated'));
     assert.ok((await page.locator('#records-body').innerText()).includes('Private equity'),
         'saving an edited imported record must not silently replace its category');
-    process.stdout.write('PASS: editing an imported record preserves its custom category.\n');
+    tracker.pass('editing an imported record preserves its custom category.');
 
     let reachedFireInput = false;
     // Cap has headroom for sidebar growth: each new nav item is one
@@ -2561,7 +2503,7 @@ try {
     }));
     assert.ok(viewport.documentWidth <= viewport.width,
         `narrow viewport should not cause page-level horizontal overflow (viewport ${viewport.width}, document ${viewport.documentWidth}, offenders ${JSON.stringify(viewport.offenders)})`);
-    process.stdout.write('PASS: keyboard tab order reaches FIRE controls and 320px layout has no page-level horizontal overflow.\n');
+    tracker.pass('keyboard tab order reaches FIRE controls and 320px layout has no page-level horizontal overflow.');
 
     // Fields were cleared by the reloads above; assert blank before
     // filling explicitly (asserting after a fill would prove nothing).
@@ -2582,7 +2524,7 @@ try {
         'with zero years, projected portfolio should equal the current portfolio regardless of annual contribution');
     assert.equal((await page.locator('#fire-target-corpus').innerText()).replaceAll('₹', '').replaceAll(',', '').trim(), '15000000',
         'with zero years, target corpus should use current annual spending without future inflation');
-    process.stdout.write('PASS: zero-year FIRE boundary preserves current portfolio and applies no future inflation.\n');
+    tracker.pass('zero-year FIRE boundary preserves current portfolio and applies no future inflation.');
 
     await page.locator('#fire-reset-button').click();
     assert.equal(await page.locator('#fire-current-portfolio').inputValue(), '0',
@@ -2618,7 +2560,7 @@ try {
         assert.equal(await page.locator(`#fire-compare-${key}-name`).inputValue(),
             `Scenario ${key.toUpperCase()}`, 'reset should restore the scenario name label');
     }
-    process.stdout.write('PASS: FIRE reset restores defaults, clears assumptions to empty, and clears stale results and report actions.\n');
+    tracker.pass('FIRE reset restores defaults, clears assumptions to empty, and clears stale results and report actions.');
 
     await page.locator('#cagr-beginning-value').fill('1000');
     await page.locator('#cagr-ending-value').fill('1331');
@@ -2648,7 +2590,7 @@ try {
     assert.ok(cagrHtml.includes('10%'), 'CAGR HTML report should include the annualized rate');
     assert.ok(cagrHtml.includes('interim cash flows'), 'CAGR HTML report should disclose its cash-flow limitation');
     await assertOpensWithoutNetwork(browser, join(temporaryDirectory, 'pfo-cagr-report.html'), 'Annualized growth rate');
-    process.stdout.write('PASS: CAGR HTML report reconciles assumptions and opens offline without network dependencies.\\n');
+    tracker.pass('CAGR HTML report reconciles assumptions and opens offline without network dependencies.');
 
     // Keyboard submission must respect native required-field validation and never leave stale results visible.
     await page.locator('#cagr-beginning-value').fill('');
@@ -2665,7 +2607,7 @@ try {
     assert.equal(await page.locator('#cagr-results').isHidden(), true,
         'invalid keyboard submission must not restore stale CAGR results');
     await page.locator('#cagr-beginning-value').fill('1000');
-    process.stdout.write('PASS: invalid keyboard-submitted CAGR assumptions clear stale results and focus the required beginning value.\n');
+    tracker.pass('invalid keyboard-submitted CAGR assumptions clear stale results and focus the required beginning value.');
 
     await page.locator('#cagr-ending-value').fill('1400');
     assert.equal(await page.locator('#cagr-results').isHidden(), true,
@@ -2797,7 +2739,7 @@ try {
         'HTML report must be self-contained and script-free');
     await assertOfflineReport(investmentHtmlDownload, 'pfo-investment-performance.html', 'Investment performance');
     await assertOpensWithoutNetwork(browser, investmentHtmlPath, 'Investment performance');
-    process.stdout.write('PASS: investment performance HTML report opens offline with the exact signed cash flows.\\n');
+    tracker.pass('investment performance HTML report opens offline with the exact signed cash flows.');
 
     const [investmentCashFlowsDownload] = await Promise.all([
         page.waitForEvent('download'),
@@ -2832,13 +2774,15 @@ try {
     assert.equal(await page.locator('#investment-cash-flows .investment-flow-row').count(), 1,
         'investment performance reset should restore one empty cash-flow row');
 
-    page.once('dialog', (dialog) => dialog.accept());
-    await page.locator('#investment-import-csv').setInputFiles({
-        name: 'investment-cash-flows.csv',
-        mimeType: 'text/csv',
-        buffer: await readFile(investmentCashFlowsPath)
+    const investmentCsvImportDialog = armDialog(page, 'accept');
+    await expectElementText(page, '#investment-performance-import-status', 'Imported 2 investment cash flows from CSV.', async () => {
+        await page.locator('#investment-import-csv').setInputFiles({
+            name: 'investment-cash-flows.csv',
+            mimeType: 'text/csv',
+            buffer: await readFile(investmentCashFlowsPath)
+        });
+        await investmentCsvImportDialog;
     });
-    await page.waitForFunction(() => globalThis.document.querySelector('#investment-performance-import-status')?.innerText.includes('Imported 2 investment cash flows from CSV.'));
     assert.equal(await page.locator('#investment-cash-flows .investment-flow-row').count(), 2,
         'investment CSV import should replace inputs with the imported dated cash flows');
     assert.equal(await page.locator('#investment-cash-flows .investment-flow-row').nth(0).locator('.investment-flow-amount').inputValue(), '-1000',
@@ -2856,13 +2800,15 @@ try {
     assert.equal(await page.locator('#investment-cash-flows .investment-flow-row').count(), 2,
         'invalid investment CSV must preserve the previously entered cash flows');
 
-    page.once('dialog', (dialog) => dialog.dismiss());
-    await page.locator('#investment-import-csv').setInputFiles({
-        name: 'cancelled-investment-cash-flows.csv',
-        mimeType: 'text/csv',
-        buffer: Buffer.from('date,amount\r\n2025-01-01,-500\r\n')
+    const investmentCsvCancelDialog = armDialog(page, 'dismiss');
+    await expectElementText(page, '#investment-performance-import-status', 'CSV import cancelled.', async () => {
+        await page.locator('#investment-import-csv').setInputFiles({
+            name: 'cancelled-investment-cash-flows.csv',
+            mimeType: 'text/csv',
+            buffer: Buffer.from('date,amount\r\n2025-01-01,-500\r\n')
+        });
+        await investmentCsvCancelDialog;
     });
-    await page.waitForFunction(() => globalThis.document.querySelector('#investment-performance-import-status')?.innerText.includes('CSV import cancelled.'));
     assert.equal(await page.locator('#investment-cash-flows .investment-flow-row').count(), 2,
         'cancelling investment CSV replacement must preserve the existing cash flows');
 
@@ -2876,7 +2822,7 @@ try {
         'rejecting an oversized investment CSV must preserve the previously imported cash flows');
     assert.equal(await page.locator('#investment-import-csv').inputValue(), '',
         'rejecting an oversized investment CSV must reset the file input so the user can retry');
-    process.stdout.write('PASS: oversized investment CSV is rejected in Chromium without reading/replacing existing cash flows.\\n');
+    tracker.pass('oversized investment CSV is rejected in Chromium without reading/replacing existing cash flows.');
 
     await page.locator('#loan-outstanding-principal').fill('1200');
     await page.locator('#loan-annual-rate').fill('0');
@@ -2997,16 +2943,18 @@ try {
         'tax reset should disable HTML export until another valid estimate');
     assert.equal(await page.locator('#tax-brackets .tax-bracket-row').count(), 1,
         'tax reset should restore a single final bracket');
-    process.stdout.write('PASS: progressive tax estimator applies caller-supplied marginal brackets and validates bad schedules.\n');
+    tracker.pass('progressive tax estimator applies caller-supplied marginal brackets and validates bad schedules.');
 
     await page.locator('#cash-flow-period').selectOption('all');
-    page.once('dialog', (dialog) => dialog.accept());
-    await page.locator('#cash-flow-import-csv').setInputFiles({
-        name: 'cash-flow-import.csv',
-        mimeType: 'text/csv',
-        buffer: Buffer.from('date,type,category,description,amount,recurring\r\n"2026-10-20","income","Salary","CSV import, test",50000,"true"\r\n')
+    const cashFlowCsvImportDialog = armDialog(page, 'accept');
+    await expectElementText(page, '#cash-flow-message', 'Imported 1 cash flow transactions from CSV', async () => {
+        await page.locator('#cash-flow-import-csv').setInputFiles({
+            name: 'cash-flow-import.csv',
+            mimeType: 'text/csv',
+            buffer: Buffer.from('date,type,category,description,amount,recurring\r\n"2026-10-20","income","Salary","CSV import, test",50000,"true"\r\n')
+        });
+        await cashFlowCsvImportDialog;
     });
-    await page.waitForFunction(() => globalThis.document.querySelector('#cash-flow-message')?.innerText.includes('Imported 1 cash flow transactions from CSV'));
     assert.equal((await page.locator('#cash-flow-income-total').innerText()).replace(/[^0-9]/g, ''), '50000',
         'CSV import should replace the ledger with the validated imported income');
     assert.equal(await page.locator('#cash-flow-rows tr').count(), 1,
@@ -3015,15 +2963,9 @@ try {
         'CSV import should preserve quoted commas in transaction descriptions');
     assert.match(await page.locator('#cash-flow-message').innerText(), /Imported 1 cash flow transactions from CSV/,
         'CSV import should announce successful replacement');
-    process.stdout.write('PASS: cash-flow CSV import validates exported schema, previews replacement, and preserves quoted fields.\n');
+    tracker.pass('cash-flow CSV import validates exported schema, previews replacement, and preserves quoted fields.');
 
-    const appendConfirmation = new Promise((resolve) => {
-        page.once('dialog', async (dialog) => {
-            const confirmationMessage = dialog.message();
-            await dialog.accept();
-            resolve(confirmationMessage);
-        });
-    });
+    const appendConfirmation = armDialog(page, 'accept');
     await page.locator('#cash-flow-append-csv').setInputFiles({
         name: 'cash-flow-append.csv',
         mimeType: 'text/csv',
@@ -3039,7 +2981,7 @@ try {
     assert.equal(await page.locator('#cash-flow-rows tr').count(), 2,
         'CSV append should preserve the original transaction and add the repeated transaction');
     assert.match(await page.locator('#cash-flow-message').innerText(), /Appended 1 cash flow transactions from CSV/);
-    process.stdout.write('PASS: cash-flow CSV append preserves existing transactions and warns about potential duplicates.\n');
+    tracker.pass('cash-flow CSV append preserves existing transactions and warns about potential duplicates.');
     await page.locator('#cash-flow-import-csv').setInputFiles({
         name: 'invalid-calendar-date.csv',
         mimeType: 'text/csv',
@@ -3050,15 +2992,9 @@ try {
         'a rejected CSV replacement must leave existing cash-flow totals unchanged');
     assert.equal(await page.locator('#cash-flow-rows tr').count(), 2,
         'a rejected CSV replacement must leave every existing transaction unchanged');
-    process.stdout.write('PASS: invalid cash-flow CSV dates are rejected without changing the saved ledger.\n');
+    tracker.pass('invalid cash-flow CSV dates are rejected without changing the saved ledger.');
 
-    const cancelledCashFlowImport = new Promise((resolve) => {
-        page.once('dialog', async (dialog) => {
-            const confirmationMessage = dialog.message();
-            await dialog.dismiss();
-            resolve(confirmationMessage);
-        });
-    });
+    const cancelledCashFlowImport = armDialog(page, 'dismiss');
     await page.locator('#cash-flow-import-csv').setInputFiles({
         name: 'cancelled-cash-flow-replacement.csv',
         mimeType: 'text/csv',
@@ -3070,14 +3006,15 @@ try {
         'cancelling a CSV replacement must preserve existing cash-flow totals');
     assert.equal(await page.locator('#cash-flow-rows tr').count(), 2,
         'cancelling a CSV replacement must preserve the existing transactions');
-    process.stdout.write('PASS: cancelling cash-flow CSV replacement preserves the existing ledger.\n');
+    tracker.pass('cancelling cash-flow CSV replacement preserves the existing ledger.');
 
 
     await page.locator('#cash-flow-budget-month').fill('2026-10');
     await page.locator('#cash-flow-budget-category').fill('Groceries');
     await page.locator('#cash-flow-budget-amount').fill('10000');
-    await page.locator('#cash-flow-budget-save').click();
-    await page.waitForFunction(() => globalThis.document.querySelector('#cash-flow-budget-message')?.innerText.includes('Monthly category budget saved'));
+    await expectElementText(page, '#cash-flow-budget-message', 'Monthly category budget saved', async () => {
+        await page.locator('#cash-flow-budget-save').click();
+    });
     assert.match(await page.locator('#cash-flow-budget-rows').innerText(), /Groceries[\s\S]*₹10,000[\s\S]*Not spent/,
         'saved budget should appear with zero actual spending');
     await page.locator('#cash-flow-date').fill('2026-10-20');
@@ -3091,8 +3028,9 @@ try {
         'budget comparison should aggregate category actuals case-insensitively and flag overspending');
     await page.locator('#cash-flow-budget-category').fill('Review <img src=x> category');
     await page.locator('#cash-flow-budget-amount').fill('10000');
-    await page.locator('#cash-flow-budget-save').click();
-    await page.waitForFunction(() => globalThis.document.querySelector('#cash-flow-budget-message')?.innerText.includes('Monthly category budget saved'));
+    await expectElementText(page, '#cash-flow-budget-message', 'Monthly category budget saved', async () => {
+        await page.locator('#cash-flow-budget-save').click();
+    });
     await page.locator('#cash-flow-date').fill('2026-10-21');
     await page.locator('#cash-flow-type').selectOption('expense');
     await page.locator('#cash-flow-category').fill('Review <img src=x> category');
@@ -3104,9 +3042,11 @@ try {
         'HTML-looking category text should still participate in normal budget calculations');
     await page.reload({ waitUntil: 'load' });
     await page.locator('#cash-flow-budget-month').fill('2026-10');
+    await page.waitForFunction(() => /Groceries[\s\S]*Over budget/.test(
+        globalThis.document.querySelector('#cash-flow-budget-rows')?.innerText ?? ''));
     assert.match(await page.locator('#cash-flow-budget-rows').innerText(), /Groceries[\s\S]*Over budget/,
         'budget and ledger values should remain available after reload');
-    process.stdout.write('PASS: monthly category budgets persist, aggregate recorded expenses, and flag overspending.\n');
+    tracker.pass('monthly category budgets persist, aggregate recorded expenses, and flag overspending.');
 
 
     if (await page.locator('#switch-private-button').isVisible()) {
@@ -3140,7 +3080,7 @@ try {
         'monthly review must not turn user-entered goal or category text into an HTML element');
     await assertOfflineReport(monthlyReviewDownload, 'pfo-os-monthly-financial-review-2026-10.html', 'Monthly financial review');
     await assertOpensWithoutNetwork(browser, monthlyReviewPath, 'Monthly financial review');
-    process.stdout.write('PASS: monthly financial review opens offline and reconciles saved cash flow, budget, and goal data.\\n');
+    tracker.pass('monthly financial review opens offline and reconciles saved cash flow, budget, and goal data.');
 
     await page.locator('#annual-review-year').fill('2026');
     const [annualReviewDownload] = await Promise.all([
@@ -3164,7 +3104,7 @@ try {
         'annual review must not create executable or user-injected HTML elements');
     await assertOfflineReport(annualReviewDownload, 'pfo-os-annual-financial-review-2026.html', 'Annual financial review');
     await assertOpensWithoutNetwork(browser, annualReviewPath, 'Annual financial review');
-    process.stdout.write('PASS: annual financial review opens offline and aggregates only recorded annual data.\n');
+    tracker.pass('annual financial review opens offline and aggregates only recorded annual data.');
 
     // Ensure the selected October report has a deterministic, fictional prior-month baseline.
     // Keep existing smoke transactions while adding two uniquely identified September entries.
@@ -3233,7 +3173,7 @@ try {
     });
     await healthMonth.fill('2026-10');
     await page.waitForFunction(() => globalThis.document.querySelector('#financial-health-status')?.innerText === 'Local data · October 2026');
-    process.stdout.write('PASS: financial health reports unavailable savings rates, missing comparison baselines, and unbudgeted expense-only months without inventing data.\\n');
+    tracker.pass('financial health reports unavailable savings rates, missing comparison baselines, and unbudgeted expense-only months without inventing data.');
     assert.match(await page.locator('#financial-health-status').innerText(), /^Local data · /,
         'financial health HTML export should only be available after validated private data is displayed');
     const financialHealthStatus = await page.locator('#financial-health-status').innerText();
@@ -3296,7 +3236,7 @@ try {
     assert.ok(!financialHealthCsv.includes('<!doctype html'), 'financial health CSV must remain a CSV file, not an HTML report');
     assert.ok(financialHealthCsv.includes('"Private local workspace"'),
         'financial health CSV should label its local private-data scope');
-    process.stdout.write('PASS: financial health HTML and CSV exports reconcile to the selected, displayed private metrics.\n');
+    tracker.pass('financial health HTML and CSV exports reconcile to the selected, displayed private metrics.');
 
     assert.equal(await page.locator('#saved-goals-export-html').isEnabled(), true,
         'saved goal HTML export should be enabled for validated saved goals in the private workspace');
@@ -3319,7 +3259,7 @@ try {
         'goal report must not include executable or injected elements');
     await assertOfflineReport(goalReportDownload, 'pfo-saved-goal-progress.html', 'Saved goal progress');
     await assertOpensWithoutNetwork(browser, goalReportPath, 'Saved goal progress');
-    process.stdout.write('PASS: saved goal progress HTML report reconciles goals and opens offline.\n');
+    tracker.pass('saved goal progress HTML report reconciles goals and opens offline.');
 
     const validHistoryBeforeCorruption = await page.evaluate(() => globalThis.globalThis.localStorage.getItem('pfo-os.historical-snapshots.v1'));
     assert.ok(validHistoryBeforeCorruption, 'private history should be available before the malformed-storage check');
@@ -3335,13 +3275,15 @@ try {
         'malformed history should not be presented as valid snapshot data');
     assert.equal(await page.evaluate(() => globalThis.globalThis.localStorage.getItem('pfo-os.historical-snapshots.v1')), '{invalid',
         'reading malformed history must not overwrite or silently clear the original storage value');
+    await clearToast(page);
     const historyRecoveryDialogPromise = page.waitForEvent('dialog');
     await page.locator('#import-file').setInputFiles(backupPath);
     const historyRecoveryDialog = await historyRecoveryDialogPromise;
     assert.match(historyRecoveryDialog.message(), /Backup import preview/);
     assert.match(historyRecoveryDialog.message(), /Historical snapshots: 1/);
-    await historyRecoveryDialog.accept();
-    await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.innerText.includes('Restored full workspace:'));
+    await expectToast(page, 'Restored full workspace:', async () => {
+        await historyRecoveryDialog.accept();
+    }, { preCleared: true });
     assert.equal(await page.evaluate(() => JSON.parse(globalThis.globalThis.localStorage.getItem('pfo-os.historical-snapshots.v1') || '[]').length), 1,
         'restoring a valid full-workspace backup should recover history after malformed storage');
     assert.equal(await page.locator('#historical-snapshot-rows tr').count(), 1,
@@ -3460,7 +3402,7 @@ try {
         'a stale cross-tab policy append must not overwrite or duplicate the winning version');
     assert.deepEqual(secondPageErrors, [], 'stale cross-tab allocation flow must not cause browser exceptions');
     await secondPage.close();
-    process.stdout.write('PASS: stale cross-tab allocation policy writes are rejected without overwriting committed history.\\n');
+    tracker.pass('stale cross-tab allocation policy writes are rejected without overwriting committed history.');
 
 
     // A failed browser-storage write must leave the previously committed policy history unchanged.
@@ -3491,8 +3433,8 @@ try {
         globalThis.confirm = globalThis.__pfoAllocationOriginalConfirm;
         delete globalThis.__pfoAllocationOriginalConfirm;
     });
-    process.stdout.write('PASS: failed allocation policy storage writes preserve the prior immutable policy history.\\n');
-    process.stdout.write('PASS: private allocation policy creation is immutable/versioned and drift analysis reconciles the valued FIFO position.\\n');
+    tracker.pass('failed allocation policy storage writes preserve the prior immutable policy history.');
+    tracker.pass('private allocation policy creation is immutable/versioned and drift analysis reconciles the valued FIFO position.');
 
     // User-configured concentration limits are independent from allocation targets.
     await page.locator('#investment-concentration-name').fill('Browser smoke concentration');
@@ -3574,8 +3516,8 @@ try {
         globalThis.Storage.prototype.setItem = globalThis.__pfoConcentrationOriginalSetItem;
         delete globalThis.__pfoConcentrationOriginalSetItem;
     });
-    process.stdout.write('PASS: concentration policy storage failures preserve the prior immutable policy history.\\n');
-    process.stdout.write('PASS: users can save immutable concentration limits with no default thresholds and evaluate them against complete valued positions.\\n');
+    tracker.pass('concentration policy storage failures preserve the prior immutable policy history.');
+    tracker.pass('users can save immutable concentration limits with no default thresholds and evaluate them against complete valued positions.');
 
     const [policyBackupDownload] = await Promise.all([
         page.waitForEvent('download'),
@@ -3657,22 +3599,24 @@ try {
     invalidLegacyPolicyBackup.investmentExposureClassifications[0].allocations[0].groupId = 'different-group';
     const invalidLegacyPolicyBackupPath = join(temporaryDirectory, 'pfo-os-invalid-legacy-policy-backup.json');
     await writeFile(invalidLegacyPolicyBackupPath, JSON.stringify(invalidLegacyPolicyBackup));
-    const invalidLegacyPolicyImport = page.locator('#import-file').setInputFiles(invalidLegacyPolicyBackupPath);
-    await invalidLegacyPolicyImport;
-    await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('invalidate existing exposure policy'));
+    await expectToast(page, 'invalidate existing exposure policy', async () => {
+        await page.locator('#import-file').setInputFiles(invalidLegacyPolicyBackupPath);
+    });
     assert.equal(await page.evaluate(() => JSON.parse(globalThis.localStorage.getItem('pfo-os.' + 'investment-exposure-policies.v1') || '[]').length), 1,
         'a legacy backup with incompatible group references must not discard existing exposure policy history');
     assert.equal(await page.locator('#investment-exposure-policy-count').innerText(), '1',
         'an invalid legacy policy restore must leave the saved exposure policy visible');
-    process.stdout.write('PASS: legacy imports that orphan exposure-policy group references are rejected before workspace writes.\\n');
+    tracker.pass('legacy imports that orphan exposure-policy group references are rejected before workspace writes.');
 
+    await clearToast(page);
     const legacyImportDialogPromise = page.waitForEvent('dialog');
     const legacyImport = page.locator('#import-file').setInputFiles(legacyV6BackupPath);
     const legacyImportDialog = await legacyImportDialogPromise;
     assert.match(legacyImportDialog.message(), /Backup import preview/);
-    await legacyImportDialog.accept();
-    await legacyImport;
-    await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('Restored full workspace'));
+    await expectToast(page, 'Restored full workspace', async () => {
+        await legacyImportDialog.accept();
+        await legacyImport;
+    }, { preCleared: true });
     assert.equal(await page.evaluate(() => JSON.parse(globalThis.localStorage.getItem('pfo-os.investment-allocation-policies.v1') || '[]').length), 3,
         'a compatible legacy v6 backup must preserve allocation policies that were not present in that backup');
     assert.equal(await page.locator('#investment-allocation-policy-count').innerText(), '3',
@@ -3687,18 +3631,19 @@ try {
         'legacy restore must leave exposure classifications visible in the private dashboard');
     assert.equal(await page.locator('#investment-exposure-policy-count').innerText(), '1',
         'a compatible legacy backup must preserve valid exposure policy history');
-    process.stdout.write('PASS: compatible legacy v6 backup import preserves allocation policy versions.\\n');
+    tracker.pass('compatible legacy v6 backup import preserves allocation policy versions.');
 
     // SQLite persistence is explicit and round-trips the full validated private workspace.
     if ((await page.locator('#workspace-label').innerText()).toLowerCase().includes('sample')) {
         await page.locator('#switch-private-button').click();
     }
-    await page.locator('#database-save-button').click();
-    await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('Complete private workspace saved to the local SQLite database'));
+    await expectToast(page, 'Complete private workspace saved to the local SQLite database', async () => {
+        await page.locator('#database-save-button').click();
+    });
     await page.locator('#database-integrity-button').click();
     await page.waitForFunction(() =>
         globalThis.document.querySelector('#database-integrity-result')?.textContent.includes('SQLite integrity check passed'));
-    process.stdout.write('PASS: dashboard exposes a read-only SQLite integrity check.\\n');
+    tracker.pass('dashboard exposes a read-only SQLite integrity check.');
     const [databaseBackupDownload] = await Promise.all([
         page.waitForEvent('download'),
         page.locator('#database-export-backup-button').click()
@@ -3722,7 +3667,7 @@ try {
     });
     assert.deepEqual(databaseBackup, committedDatabaseWorkspace,
         'portable JSON export must exactly match the committed SQLite snapshot across every field and nested collection');
-    process.stdout.write('PASS: portable SQLite backup exactly matches the committed full workspace.\\n');
+    tracker.pass('portable SQLite backup exactly matches the committed full workspace.');
     assert.equal(databaseBackup.investmentAllocationPolicies.length, 3,
         'schema-v16 backup should include all saved allocation policy versions, including those preserved by legacy restore');
     assert.equal(databaseBackup.investmentConcentrationPolicies.length, 2,
@@ -3758,7 +3703,7 @@ try {
         'the verified online backup must cover 38 schema-v16 workspace collections in this smoke (33 required plus optional investmentLedgerImportSessions, ledgerReconciliationRuns and dashboardImportHistory, which the imports above populate, plus fireSimulationRecords, which the saved FIRE run above populates, plus consolidatedFamilyWealthRecords, which current payload assembly always carries — empty when no shared-ownership records exist; accountConnections and accountSyncHistory are absent because this smoke never records a connection — see collectionCounts in scripts/dashboard/workspace-database.mjs and the required list in validateWorkspacePayload)');
     assert.match(onlineBackupStatus, /\.backups/i,
         'the online backup UI should report the private backup directory');
-    process.stdout.write('PASS: dashboard creates and verifies a native online SQLite backup file.\\n');
+    tracker.pass('dashboard creates and verifies a native online SQLite backup file.');
 
 
     const savedDatabaseState = await page.evaluate(() => ({
@@ -3785,13 +3730,15 @@ try {
     }));
     assert.equal(await page.locator('#database-restore-button').isDisabled(), false,
         'a successful SQLite save should enable database restore');
+    await clearToast(page);
     const databaseRestoreDialogPromise = page.waitForEvent('dialog');
     await page.locator('#database-restore-button').click();
     const databaseRestoreDialog = await databaseRestoreDialogPromise;
     assert.match(databaseRestoreDialog.message(), /Backup import preview/);
     assert.match(databaseRestoreDialog.message(), /Historical snapshots:/);
-    await databaseRestoreDialog.accept();
-    await page.waitForFunction(() => globalThis.document.querySelector('#toast')?.textContent.includes('Restored full workspace from the local SQLite database'));
+    await expectToast(page, 'Restored full workspace from the local SQLite database', async () => {
+        await databaseRestoreDialog.accept();
+    }, { preCleared: true });
     const restoredDatabaseState = await page.evaluate(() => ({
         records: JSON.parse(globalThis.globalThis.localStorage.getItem('pfo-os.dashboard.private.v1') || '[]'),
         goals: JSON.parse(globalThis.globalThis.localStorage.getItem('pfo-os.dashboard.goals.v1') || '[]'),
@@ -3816,7 +3763,7 @@ try {
     }));
     assert.deepEqual(restoredDatabaseState, savedDatabaseState,
         'SQLite restore must exactly preserve all values, stable IDs, and nested historical records across the twenty localStorage collections compared in this round-trip (the family-registry and ledger mirrors are covered by the backup-content checks above, not by this comparison)');
-    process.stdout.write('PASS: explicit SQLite save/restore exactly round-trips the twenty localStorage collections compared in this round-trip.\\n');
+    tracker.pass('explicit SQLite save/restore exactly round-trips the twenty localStorage collections compared in this round-trip.');
 
     // Open an isolated second browser tab with the same persisted browser baseline.
     // Its localStorage copy is deliberately isolated so it cannot see the first tab's later edit.
@@ -3846,9 +3793,9 @@ try {
     await page.locator('#investment-valuation-form button[type="submit"]').click();
     await page.waitForFunction(() =>
         globalThis.document.querySelector('#investment-ledger-message')?.textContent.includes('Saved locally in this browser.'));
-    await page.locator('#database-save-button').click();
-    await page.waitForFunction(() =>
-        globalThis.document.querySelector('#toast')?.textContent.includes('Complete private workspace saved to the local SQLite database'));
+    await expectToast(page, 'Complete private workspace saved to the local SQLite database', async () => {
+        await page.locator('#database-save-button').click();
+    });
     await secondTab.locator('#database-save-button').click();
     await secondTab.waitForFunction(() =>
         globalThis.document.querySelector('#database-storage-status')?.textContent.includes('SQLite changed elsewhere'));
@@ -3861,7 +3808,7 @@ try {
         'a stale second-tab save must not overwrite the valuation committed by the first tab');
     assert.deepEqual(secondTabErrors, [], 'second browser tab should not report uncaught JavaScript errors');
     await secondTabContext.close();
-    process.stdout.write('PASS: isolated second browser tab receives a stale-write conflict and cannot overwrite the latest investment valuation.\\n');
+    tracker.pass('isolated second browser tab receives a stale-write conflict and cannot overwrite the latest investment valuation.');
 
     await page.locator('#database-auto-save-button').click();
     await page.waitForFunction(() =>
@@ -3884,7 +3831,7 @@ try {
     });
     assert.equal(autoSavedTransaction, true,
         'a cash-flow edit after enabling automatic persistence must reach the SQLite database');
-    process.stdout.write('PASS: opt-in automatic SQLite saves persist subsequent cash-flow edits.\\n');
+    tracker.pass('opt-in automatic SQLite saves persist subsequent cash-flow edits.');
 
     // Transient failures retry automatically with bounded backoff; no second user edit is required.
     let failNextAutomaticDatabaseWrite = true;
@@ -3922,6 +3869,10 @@ try {
         entry.description === 'SQLite transient failure smoke'), false,
     'a rejected SQLite write must not partially persist the new transaction');
 
+    // Fresh by transition: the status currently reads 'retry
+    // scheduled' (asserted above), so 'Auto-save saved' can only be
+    // produced by the retry itself. Clearing the status here would
+    // race the retry timer and could erase its success message.
     await page.waitForFunction(() =>
         globalThis.document.querySelector('#database-storage-status')?.textContent.includes('Auto-save saved to SQLite'),
     null, { timeout: 10000 });
@@ -3934,7 +3885,7 @@ try {
         entry.description === 'SQLite transient failure smoke' && entry.amount === 321),
     'the automatic retry must persist the failed edit without requiring another user edit');
     await page.unroute('**/api/v1/workspace');
-    process.stdout.write('PASS: transient SQLite failure is recovered by bounded automatic retry without another edit.\\n');
+    tracker.pass('transient SQLite failure is recovered by bounded automatic retry without another edit.');
 
     // Repeated transient failures stop after three retries; a later user edit starts a fresh retry window.
     let failingWritesRemaining = 4;
@@ -3992,7 +3943,7 @@ try {
         'the successful save after retry exhaustion must persist all retained browser-local edits: ' + description);
     }
     await page.unroute('**/api/v1/workspace');
-    process.stdout.write('PASS: SQLite autosave retries are bounded, preserve browser data, and reset after a later edit.\\n');
+    tracker.pass('SQLite autosave retries are bounded, preserve browser data, and reset after a later edit.');
 
     // Simulate browser workspace data being cleared while the durable SQLite snapshot remains.
     await page.evaluate(() => {
@@ -4018,16 +3969,18 @@ try {
     });
     assert.equal(databaseAfterRecoveryDetection, true,
         'startup recovery detection must not auto-save an empty browser workspace over the database');
-    process.stdout.write('PASS: startup recovery detection pauses automatic saves when browser data is empty.\\n');
+    tracker.pass('startup recovery detection pauses automatic saves when browser data is empty.');
 
     assert.deepEqual(pageErrors, [], 'browser should not report uncaught JavaScript errors');
-    process.stdout.write('PASS: no uncaught browser JavaScript errors.\n');
+    tracker.pass('no uncaught browser JavaScript errors.');
     await context.close();
 } catch (error) {
-    process.stderr.write('FIRE planner browser smoke test failed.\n');
+    tracker.fail(error);
     throw error;
 } finally {
-    if (browser) await browser.close();
-    if (server?.listening) await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-    if (temporaryDirectory) await rm(temporaryDirectory, { recursive: true, force: true });
+    await tracker.cleanup(async () => {
+        if (browser) await browser.close();
+        if (server?.listening) await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+        if (temporaryDirectory) await rm(temporaryDirectory, { recursive: true, force: true });
+    });
 }

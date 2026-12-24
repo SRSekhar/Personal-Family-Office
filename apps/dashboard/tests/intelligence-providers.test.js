@@ -5,6 +5,7 @@ import {
     familyWealthProvider,
     filterTransactionsForDrillDown,
     fireProvider,
+    householdMonthOf,
     monthlyCapitalGains,
     monthlyCashMovements,
     monthlyDataQualityExceptions,
@@ -302,5 +303,66 @@ describe('monthly report section mappers', () => {
         );
         expect(exceptions[0].href).toBe('#investment-corporate-actions');
         expect(monthlyDataQualityExceptions({})).toEqual([]);
+    });
+});
+
+describe('drilldown/report gap fixes (Wave D slice 2)', () => {
+    it('buckets canonical UTC timestamps by Asia/Kolkata month', () => {
+        // 00:30 IST on 1 Dec 2026 is 19:00 UTC on 30 Nov.
+        expect(householdMonthOf('2026-11-30T19:00:00.000Z')).toBe('2026-12');
+        expect(householdMonthOf('2026-12-01')).toBe('2026-12');
+        expect(householdMonthOf('not-a-date')).toBeNull();
+        const movements = monthlyCashMovements([
+            { type: 'Deposit', date: '2026-11-30T19:00:00.000Z', cashAmount: { amount: 1000, currency: 'INR' } },
+        ], '2026-12');
+        expect(movements.contributionsMinorUnits).toBe(100_000);
+    });
+
+    it('period scopes only the monthly-report drill-down', () => {
+        expect(drillDownFilter('performance', '2026-12').period).toBeNull();
+        expect(drillDownFilter('monthly-report', '2026-12').period).toBe('2026-12');
+        expect(drillDownFilter('monthly-report', '2026-13').period).toBeNull();
+        const transactions = [
+            { id: 'old', type: 'Purchase', date: '2025-01-01T00:00:00.000Z' },
+            { id: 'ist-dec', type: 'Purchase', date: '2026-11-30T19:00:00.000Z' },
+        ];
+        expect(filterTransactionsForDrillDown(transactions, drillDownFilter('performance', '2026-12'))
+            .map((t) => t.id)).toEqual(['old', 'ist-dec']);
+        expect(filterTransactionsForDrillDown(transactions, drillDownFilter('monthly-report', '2026-12'))
+            .map((t) => t.id)).toEqual(['ist-dec']);
+        expect(drillDownFilter('risk').types).toContain('Transfer');
+    });
+
+    it('cash movements refuse foreign currency and mis-signed funding', () => {
+        const base = { type: 'Deposit', date: '2026-12-03T00:00:00.000Z' };
+        expect(monthlyCashMovements([
+            { ...base, cashAmount: { amount: 100, currency: 'USD' } },
+        ], '2026-12')).toBeNull();
+        expect(monthlyCashMovements([
+            { ...base, cashAmount: { amount: -100, currency: 'INR' } },
+        ], '2026-12')).toBeNull();
+        expect(monthlyCashMovements([
+            { type: 'Withdrawal', date: '2026-12-03', cashAmount: { amount: 100, currency: 'INR' } },
+        ], '2026-12')).toBeNull();
+        expect(monthlyCashMovements([
+            { ...base, date: 'garbage', cashAmount: { amount: 100, currency: 'INR' } },
+        ], '2026-12')).toBeNull();
+    });
+
+    it('owner-decision truncation and missing sections are disclosed', () => {
+        const alerts = Array.from({ length: 12 }, (_, i) => ({
+            severity: 'low', type: 'due', label: `Alert ${i}`, sourceId: `s${i}`,
+        }));
+        const decisions = ownerDecisionsFromAlerts(alerts);
+        expect(decisions).toHaveLength(11);
+        expect(decisions.at(-1).detail).toContain('2 further alert(s)');
+        const exceptions = monthlyDataQualityExceptions({
+            cashMovementsAvailable: false, performanceAvailable: false,
+            capitalGainsAvailable: false, liabilitiesAvailable: false, riskAvailable: false,
+        });
+        expect(exceptions.map((e) => e.href)).toEqual([
+            '#investment-cash-ledger', '#consolidated-performance', '#tax-lots',
+            '#family-setup', '#portfolio-risk',
+        ]);
     });
 });

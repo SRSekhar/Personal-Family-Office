@@ -275,6 +275,10 @@ async function generateMonthlyReport() {
                 sharedWorkspaceSnapshot().read('pfo-os.cash-flow.v1', []), period,
             );
         } catch { householdCashFlow = null; }
+        const performanceDetail = monthlyPerformanceDetail(latestPerformance);
+        const capitalGains = monthlyCapitalGains(latestTaxReport);
+        const liabilitiesDetail = monthlyLiabilitiesDetail(latestSnapshot.familyWealth);
+        const riskDetail = monthlyRiskDetail(latestRiskSummary);
         latestReport = reports.createMonthlyFamilyOfficeReport({
             period,
             valuationDate,
@@ -283,11 +287,11 @@ async function generateMonthlyReport() {
             cashMovements,
             fireProgress,
             ownerDecisions,
-            performanceDetail: monthlyPerformanceDetail(latestPerformance),
-            capitalGains: monthlyCapitalGains(latestTaxReport),
+            performanceDetail,
+            capitalGains,
             householdCashFlow,
-            liabilitiesDetail: monthlyLiabilitiesDetail(latestSnapshot.familyWealth),
-            riskDetail: monthlyRiskDetail(latestRiskSummary),
+            liabilitiesDetail,
+            riskDetail,
             dataQualityExceptions: monthlyDataQualityExceptions({
                 unappliedCorporateActions: latestUnappliedCorporateActions,
                 performanceWarnings: latestPerformance?.warnings ?? [],
@@ -295,6 +299,11 @@ async function generateMonthlyReport() {
                 snapshotAsOf: latestSnapshot.familyWealth.asOf,
                 generatedAt: generatedAt.toISOString(),
                 householdCashFlowAvailable: householdCashFlow !== null,
+                cashMovementsAvailable: cashMovements !== null,
+                performanceAvailable: performanceDetail !== null,
+                capitalGainsAvailable: capitalGains !== null,
+                liabilitiesAvailable: liabilitiesDetail !== null,
+                riskAvailable: riskDetail !== null,
                 fireAvailable: fireProgress !== null,
                 fireUnavailableReason,
             }),
@@ -328,8 +337,11 @@ async function generateMonthlyReport() {
             drillItem.textContent = 'Drill down: ';
             const drillLabels = {
                 'net-worth': 'Net worth', performance: 'Performance',
-                'capital-gains': 'Capital gains', 'household-cash-flow': 'Cash flow',
+                'capital-gains': 'Capital gains', allocation: 'Allocation',
+                movements: 'Contributions/withdrawals',
+                'household-cash-flow': 'Cash flow',
                 liabilities: 'Liabilities', fire: 'FIRE', risk: 'Risk',
+                'data-quality': 'Data quality', decisions: 'Decisions',
             };
             for (const [sectionId, label] of Object.entries(drillLabels)) {
                 const href = latestReport.drillDowns?.[sectionId];
@@ -364,7 +376,7 @@ async function downloadMonthlyReport(kind) {
 /** Drill-down: announce the filtered transaction set for the ledger view. */
 function handleDrillDown(event) {
     const slotId = event.detail?.slotId;
-    const filter = drillDownFilter(slotId, latestReport?.period ?? null);
+    const filter = drillDownFilter(slotId, slotId === 'monthly-report' ? latestReport?.period ?? null : null);
     if (filter === null || !isPrivate()) return;
     try {
         const ledger = readLedger();

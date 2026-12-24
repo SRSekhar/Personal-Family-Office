@@ -1,19 +1,33 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import {
-    assertWithinMonthlyLimit, buildMultiPerspectiveAnalysis, createEvidenceRecord,
-    createGeminiLabTransport, createResearchDocument, criticReview, estimateCostUsd,
-    extractClaims, fetchXDocuments, ingestOfficialFiling, ingestOwnerDocument,
-    mapTelegramBotDocuments, mapXApiDocuments, monthSpendUsd, parsePermittedRssFeed,
-    removeRegistryEntry, runCostCheckedLabCall, syntheticFixtureDocuments,
-    upsertRegistryEntry, validateRegistry,
+    assertWithinMonthlyLimit, buildMultiPerspectiveAnalysis, consentStateAt,
+    createEvidenceRecord, createGeminiLabTransport, createResearchDocument,
+    criticReview, estimateCostUsd, extractClaims, fetchXDocuments,
+    ingestOfficialFiling, ingestOwnerDocument, mapTelegramBotDocuments,
+    mapXApiDocuments, monthSpendUsd, parsePermittedRssFeed, removeRegistryEntry,
+    runCostCheckedLabCall, syntheticFixtureDocuments, upsertRegistryEntry,
+    validateConsentRecord, validateRegistry,
 } from '../src/index.js';
+import type { ConsentRecord } from '../src/index.js';
+
+const AT = '2026-12-20T00:00:00.000Z';
+const consentFor = (sourceKind: ConsentRecord['sourceKind'], scopeId: string,
+    overrides: Partial<ConsentRecord> = {}): ConsentRecord => ({
+    id: `consent-${sourceKind}-${scopeId}`, sourceKind, scopeId, consentedBy: 'owner',
+    recordedAt: '2026-12-01T00:00:00.000Z', expiresAt: '2027-12-01T00:00:00.000Z',
+    permittedUses: ['ingestion', 'research-analysis', 'ai-commentary'],
+    evidence: 'permission recorded', status: 'active', revokedAt: null,
+    revocationReason: null, ...overrides,
+});
+const filingConsent = consentFor('official-filing', 'exchange-filings');
 
 const pricing = { inputUsdPerMillionTokens: 0.25, outputUsdPerMillionTokens: 1.5, pricingSource: 'owner-entered test price list' };
 const gate = { kind: 'gemini' as const, ownerApprovedActivation: true, monthlySpendLimitUsd: 5, keyEnvVar: 'GEMINI_API_KEY' };
 const doc = ingestOfficialFiling({
     id: 'filing-1', sourceLabel: 'Example exchange filing', publishedAt: '2026-12-01',
-    title: 'Acme results', body: 'ACME revenue growth of 12% with dividend and strong profit.', permissionEvidence: 'exchange filing reference recorded',
+    title: 'Acme results', body: 'ACME revenue growth of 12% with dividend and strong profit.',
+    consent: filingConsent, scopeId: 'exchange-filings', at: AT,
 });
 const registry = [{ ticker: 'ACME', companyName: 'Acme Industries', aliases: ['Acme'] }];
 
@@ -29,7 +43,7 @@ describe('cost tracking and hard monthly limit', () => {
         const transport = vi.fn(() => Promise.resolve({ text: 'x', promptTokens: 1, completionTokens: 1 }));
         await expect(runCostCheckedLabCall({
             id: 'c1', at: '2026-12-20T00:00:00.000Z', config: gate, model: 'm', pricing,
-            ledger, documents: [doc], maxOutputTokens: 100_000, transport,
+            ledger, documents: [doc], maxOutputTokens: 100_000, transport, consents: [filingConsent],
         })).rejects.toThrow(/exceeds remaining/);
         expect(transport).not.toHaveBeenCalled();
     });
@@ -37,13 +51,13 @@ describe('cost tracking and hard monthly limit', () => {
         const transport = vi.fn(() => Promise.resolve({ text: 'Advisory note.', promptTokens: 1000, completionTokens: 500 }));
         const out = await runCostCheckedLabCall({
             id: 'c2', at: '2026-12-20T00:00:00.000Z', config: gate, model: 'm', pricing,
-            ledger: [], documents: [doc], maxOutputTokens: 1000, transport,
+            ledger: [], documents: [doc], maxOutputTokens: 1000, transport, consents: [filingConsent],
         });
         expect(out.entry.costUsd).toBeCloseTo((1000 * 0.25 + 500 * 1.5) / 1e6);
         await expect(runCostCheckedLabCall({
             id: 'c3', at: '2026-12-20T00:00:00.000Z',
             config: { ...gate, ownerApprovedActivation: false }, model: 'm', pricing,
-            ledger: [], documents: [doc], maxOutputTokens: 10, transport,
+            ledger: [], documents: [doc], maxOutputTokens: 10, transport, consents: [filingConsent],
         })).rejects.toThrow(/Paid activation off/);
     });
 });
@@ -72,27 +86,29 @@ describe('permitted ingestion', () => {
     });
     it('parses permitted RSS with evidence; empty feed refused', () => {
         const xml = '<rss><channel><item><title>Acme &amp; growth</title><description>ACME profit growth 10%</description><pubDate>Mon, 01 Dec 2026 00:00:00 GMT</pubDate></item></channel></rss>';
-        const docs = parsePermittedRssFeed(xml, { idPrefix: 'rss', sourceLabel: 'permitted feed', permissionEvidence: 'feed terms recorded' });
+        const rssConsent = consentFor('rss-permitted', 'feed-1');
+        const docs = parsePermittedRssFeed(xml, { idPrefix: 'rss', sourceLabel: 'permitted feed', consent: rssConsent, scopeId: 'feed-1', at: AT });
         expect(docs[0].title).toBe('Acme & growth');
-        expect(docs[0].permissionEvidence).toBe('feed terms recorded');
-        expect(() => parsePermittedRssFeed('<rss></rss>', { idPrefix: 'r', sourceLabel: 's', permissionEvidence: 'e' })).toThrow(/no items/);
+        expect(docs[0].permissionEvidence).toBe('permission recorded');
+        expect(docs[0].consentId).toBe(rssConsent.id);
+        expect(() => parsePermittedRssFeed('<rss></rss>', { idPrefix: 'r', sourceLabel: 's', consent: rssConsent, scopeId: 'feed-1', at: AT })).toThrow(/no items/);
     });
 });
 
 describe('X and Telegram consent adapters', () => {
-    const consent = { scopeId: 'acct-1', consentedBy: 'owner', recordedAt: '2026-12-01', evidence: 'X API paid tier approved' };
+    const consent = consentFor('x-api-permitted', 'acct-1', { evidence: 'X API paid tier approved' });
     it('maps official X payload only with matching consent', async () => {
         const payload = { data: [{ id: '42', text: 'ACME growth', created_at: '2026-12-01T00:00:00.000Z', author_id: 'acct-1' }] };
-        expect(mapXApiDocuments(payload, { consent, accountScope: 'acct-1' })[0].sourceKind).toBe('x-api-permitted');
-        expect(() => mapXApiDocuments(payload, { consent, accountScope: 'other' })).toThrow(/does not cover/);
-        expect(() => mapXApiDocuments({ scraped: [] }, { consent, accountScope: 'acct-1' })).toThrow(/official API v2/);
-        await expect(fetchXDocuments(null, { consent, accountScope: 'acct-1' })).rejects.toThrow(/paid tier/);
+        expect(mapXApiDocuments(payload, { consent, accountScope: 'acct-1', at: AT })[0].sourceKind).toBe('x-api-permitted');
+        expect(() => mapXApiDocuments(payload, { consent, accountScope: 'other', at: AT })).toThrow(/does not cover/);
+        expect(() => mapXApiDocuments({ scraped: [] }, { consent, accountScope: 'acct-1', at: AT })).toThrow(/official API v2/);
+        await expect(fetchXDocuments(null, { consent, accountScope: 'acct-1', at: AT })).rejects.toThrow(/paid tier/);
     });
     it('Telegram: consented chat only, other chats refused unread', () => {
         const updates = [{ message: { message_id: 1, date: 1764547200, chat: { id: -100 }, text: 'ACME dividend' } }];
-        const consents = [{ scopeId: '-100', consentedBy: 'chat owner', recordedAt: '2026-12-01', evidence: 'bot added with consent' }];
-        expect(mapTelegramBotDocuments(updates, { consents })[0].sourceKind).toBe('telegram-consent');
-        expect(() => mapTelegramBotDocuments(updates, { consents: [] })).toThrow(/refused unread/);
+        const consents = [consentFor('telegram-consent', '-100', { consentedBy: 'chat owner', evidence: 'bot added with consent' })];
+        expect(mapTelegramBotDocuments(updates, { consents, at: AT })[0].sourceKind).toBe('telegram-consent');
+        expect(() => mapTelegramBotDocuments(updates, { consents: [], at: AT })).toThrow(/refused unread/);
     });
 });
 
@@ -127,5 +143,58 @@ describe('registry, evidence, perspectives, critic, research doc', () => {
                 risks: ['r'], counterarguments: ['c'], evidenceStatus: 'unverified',
             },
         })).toThrow(/Critic refused/);
+    });
+});
+
+describe('source consent expiry, revocation and permitted uses (wave D3)', () => {
+    const AT = '2026-12-20T00:00:00.000Z';
+    it('validates consent shape: expiry mandatory, uses known, revocation coherent', () => {
+        const base = consentFor('x-api-permitted', 'acct-1');
+        expect(validateConsentRecord(base).status).toBe('active');
+        expect(() => validateConsentRecord({ ...base, expiresAt: base.recordedAt })).toThrow(/expiresAt/);
+        expect(() => validateConsentRecord({ ...base, permittedUses: [] })).toThrow(/permittedUses/);
+        expect(() => validateConsentRecord({ ...base, status: 'revoked' })).toThrow(/revokedAt/);
+        expect(consentStateAt(base, AT)).toBe('active');
+        expect(consentStateAt(base, '2027-12-01T00:00:00.000Z')).toBe('expired');
+        expect(consentStateAt({ ...base, status: 'revoked', revokedAt: '2026-12-15T00:00:00.000Z', revocationReason: 'withdrawn' }, AT)).toBe('revoked');
+    });
+    it('expired/revoked X consent refuses before transport runs', async () => {
+        const transport = vi.fn(() => Promise.resolve({ data: [] }));
+        const expired = consentFor('x-api-permitted', 'acct-1', { expiresAt: '2026-12-10T00:00:00.000Z' });
+        await expect(fetchXDocuments(transport, { consent: expired, accountScope: 'acct-1', at: AT }))
+            .rejects.toThrow(/expired/);
+        const revoked = consentFor('x-api-permitted', 'acct-1', {
+            status: 'revoked', revokedAt: '2026-12-15T00:00:00.000Z', revocationReason: 'withdrawn',
+        });
+        await expect(fetchXDocuments(transport, { consent: revoked, accountScope: 'acct-1', at: AT }))
+            .rejects.toThrow(/revoked/);
+        expect(transport).not.toHaveBeenCalled();
+    });
+    it('Telegram private chats refused even with consent; expired consent refused unread', () => {
+        const privateUpdates = [{ message: { message_id: 1, date: 1764547200, chat: { id: 42, type: 'private' }, text: 'secret' } }];
+        const consents = [consentFor('telegram-consent', '42')];
+        expect(() => mapTelegramBotDocuments(privateUpdates, { consents, at: AT })).toThrow(/Private Telegram/);
+        const groupUpdates = [{ message: { message_id: 1, date: 1764547200, chat: { id: -100, type: 'supergroup' }, text: 'ACME' } }];
+        const expired = [consentFor('telegram-consent', '-100', { expiresAt: '2026-12-10T00:00:00.000Z' })];
+        expect(() => mapTelegramBotDocuments(groupUpdates, { consents: expired, at: AT })).toThrow(/expired/);
+    });
+    it('hosted AI call refuses documents whose consent lacks ai-commentary use', async () => {
+        const transport = vi.fn(() => Promise.resolve({ text: 'Note.', promptTokens: 1, completionTokens: 1 }));
+        const noAi = consentFor('official-filing', 'exchange-filings', {
+            permittedUses: ['ingestion', 'research-analysis'],
+        });
+        const filing = ingestOfficialFiling({
+            id: 'filing-no-ai', sourceLabel: 'filing', publishedAt: '2026-12-01',
+            title: 'Acme', body: 'ACME growth.', consent: noAi, scopeId: 'exchange-filings', at: AT,
+        });
+        await expect(runCostCheckedLabCall({
+            id: 'c-no-ai', at: AT, config: gate, model: 'm', pricing, ledger: [],
+            documents: [filing], maxOutputTokens: 10, transport, consents: [noAi],
+        })).rejects.toThrow(/does not permit ai-commentary/);
+        await expect(runCostCheckedLabCall({
+            id: 'c-no-consent', at: AT, config: gate, model: 'm', pricing, ledger: [],
+            documents: [filing], maxOutputTokens: 10, transport,
+        })).rejects.toThrow(/not supplied/);
+        expect(transport).not.toHaveBeenCalled();
     });
 });
