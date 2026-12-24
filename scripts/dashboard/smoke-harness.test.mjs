@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
     armDialog,
+    clearToast,
     createSmokeTracker,
     expectElementText,
     expectToast,
@@ -125,6 +126,20 @@ describe('fresh-text waits', () => {
         });
         expect(result).toBe('trigger-result');
         expect(page.calls).toEqual(['clear', 'trigger', 'wait']);
+    });
+
+    it('preCleared skips the clear evaluate that would deadlock on an open dialog', async () => {
+        const page = fakePage('Restored full workspace');
+        await clearToast(page);
+        expect(page.element.textContent).toBe('');
+        page.calls.length = 0;
+        await expectToast(page, 'Restored full workspace', async () => {
+            page.calls.push('trigger');
+            page.element.textContent = 'Restored full workspace from backup.';
+        }, { preCleared: true });
+        // No second clear: with a modal dialog open, page.evaluate
+        // never returns (PR #600 step 24 hang).
+        expect(page.calls).toEqual(['trigger', 'wait']);
     });
 
     it('a trigger that produces no text fails the wait instead of passing stale', async () => {

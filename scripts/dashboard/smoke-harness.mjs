@@ -159,7 +159,7 @@ export function createSmokeTracker(name, streams = {}) {
  * wait passes stale (the statement-smoke save race fixed in Wave C,
  * generalised). Returns the trigger's result.
  */
-export async function expectElementText(page, selector, text, trigger, options = {}) {
+export async function clearElementText(page, selector) {
     await page.evaluate((target) => {
         const element = globalThis.document.querySelector(target);
         if (element) {
@@ -167,6 +167,20 @@ export async function expectElementText(page, selector, text, trigger, options =
             element.classList.remove('visible');
         }
     }, selector);
+}
+
+/** clearElementText for the dashboard toast (`#toast`). */
+export function clearToast(page) {
+    return clearElementText(page, '#toast');
+}
+
+export async function expectElementText(page, selector, text, trigger, options = {}) {
+    // A modal dialog blocks page.evaluate, so when the trigger is
+    // accepting/dismissing an already-open dialog the caller must
+    // clear BEFORE opening that dialog (clearToast) and pass
+    // preCleared; clearing here would deadlock until the watchdog.
+    // That deadlock is exactly what hung PR #600 step 24 at startup.
+    if (!options.preCleared) await clearElementText(page, selector);
     const result = await trigger();
     await page.waitForFunction(
         ({ target, expected }) => globalThis.document.querySelector(target)?.textContent.includes(expected),
