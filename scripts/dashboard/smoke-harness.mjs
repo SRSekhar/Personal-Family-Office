@@ -43,6 +43,17 @@ import process from 'node:process';
 // would, instead of hanging until the CI job timeout.
 export const SMOKE_DEFAULT_TIMEOUT_MS = 30_000;
 
+// Whole-script watchdog. PR #600's Build job was cancelled by the
+// 20-minute job timeout twice with no annotation naming the step, so
+// a hang anywhere in a smoke/journey script was indistinguishable
+// from a hung Chromium install. Every script using the tracker now
+// fails itself, with the current step in a ::error annotation, well
+// before the job timeout: normal scripts finish in tens of seconds,
+// so five minutes is a hang, not a slow pass. This only converts a
+// silent cancellation into an annotated failure; it does not retry,
+// skip, or weaken any assertion.
+export const SMOKE_WATCHDOG_MS = 300_000;
+
 function escapeAnnotationData(value) {
     return String(value)
         .replaceAll('%', '%25')
@@ -70,7 +81,23 @@ export function createSmokeTracker(name, streams = {}) {
     let lastPass = null;
     let failed = false;
 
-    return {
+    const watchdogMs = streams.watchdogMs ?? SMOKE_WATCHDOG_MS;
+    const onWatchdogExpire = streams.onWatchdogExpire
+        ?? (() => process.exit(1));
+    const watchdog = setTimeout(() => {
+        tracker.fail(new Error(
+            'Watchdog: script exceeded ' + watchdogMs + 'ms during ['
+            + currentStep + ']; treating the hang as a failure so the '
+            + 'step is named instead of the job timing out silently.',
+        ));
+        onWatchdogExpire();
+    }, watchdogMs);
+    // Never keep a finished script alive for the watchdog; a genuine
+    // hang keeps the event loop busy via browser/server handles, so
+    // the timer still fires then.
+    watchdog.unref?.();
+
+    const tracker = {
         get failed() { return failed; },
         get currentStep() { return currentStep; },
         get lastPass() { return lastPass; },
@@ -121,6 +148,7 @@ export function createSmokeTracker(name, streams = {}) {
             }
         },
     };
+    return tracker;
 }
 
 /**

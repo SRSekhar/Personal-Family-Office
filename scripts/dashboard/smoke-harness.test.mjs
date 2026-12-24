@@ -5,6 +5,7 @@
  * trigger, dialogs are always handled and never leak, failure
  * annotations name the step, and cleanup never masks a failure.
  */
+/* global setTimeout */
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -74,6 +75,26 @@ describe('smoke tracker', () => {
         expect(err.join('')).toContain('failed during [6. restart readiness]');
         expect(err.join('')).toContain('no segment completed');
         expect(err.join('')).not.toContain('::error');
+    });
+
+    it('watchdog fails a hung script naming the current step', async () => {
+        const { err, streams } = fakeStreams({ GITHUB_ACTIONS: 'true' });
+        let expired = false;
+        const tracker = createSmokeTracker('FIRE planner browser smoke', {
+            ...streams,
+            watchdogMs: 10,
+            onWatchdogExpire: () => { expired = true; },
+        });
+        tracker.pass('first segment done.');
+        tracker.step('restore dialog segment');
+        await new Promise((resolve) => { setTimeout(resolve, 40); });
+        expect(expired).toBe(true);
+        expect(tracker.failed).toBe(true);
+        const stderr = err.join('');
+        expect(stderr).toContain('Watchdog: script exceeded 10ms');
+        expect(stderr).toContain('failed during [restore dialog segment]');
+        expect(stderr).toContain('last completed segment: first segment done.');
+        expect(stderr).toContain('::error');
     });
 
     it('cleanup failure never masks the original failure but fails a passing run', async () => {
