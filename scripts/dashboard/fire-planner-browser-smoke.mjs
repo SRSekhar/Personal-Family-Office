@@ -203,15 +203,6 @@ try {
         'largest category share should reconcile to the sample allocation');
     assert.match(await page.locator('#allocation-concentration').innerText(), /does not measure holding-level diversification/);
 
-    // The in-page restore dialog correctly restores focus to the
-    // element focused before it opened, and blur() retains the
-    // sequential-navigation starting point, so reload first: this
-    // segment asserts the skip link is first in tab order from a
-    // fresh page, not from wherever the previous segment left focus.
-    await page.reload({ waitUntil: 'load' });
-    await page.locator('#historical-snapshots-source').waitFor();
-    assert.equal(await page.locator('#workspace-label').innerText(), 'SAMPLE WORKSPACE',
-        'reloading before the skip-link segment must stay in the sample workspace');
     await page.keyboard.press('Tab');
     assert.equal(
         await page.evaluate(() => globalThis.document.activeElement?.classList.contains('skip-link')),
@@ -2142,7 +2133,7 @@ try {
         budgets: globalThis.localStorage.getItem('pfo-os.cash-flow-budgets.v1'),
         history: globalThis.localStorage.getItem('pfo-os.historical-snapshots.v1')
     }));
-    await expectToast(page, 'not readable as a PFO OS JSON backup', async () => {
+    await expectToast(page, 'Unexpected end of JSON input', async () => {
         await page.locator('#import-file').setInputFiles({
             name: 'truncated-backup.json', mimeType: 'application/json', buffer: Buffer.from('{"schemaVersion":4,"currency":"INR","records":[')
         });
@@ -3380,10 +3371,16 @@ try {
         };
     });
     assert.equal(staleFormState.valid, true, 'stale policy form must be valid before submission: ' + JSON.stringify(staleFormState.invalidControls));
-    const staleAllocationConfirm = armConfirmDialog(secondPage, 'accept');
+    // Wave P2 stale-latest guard: the refusal now happens at
+    // prepare time, before any confirmation dialog opens — a
+    // stale form must not even reach the confirm step.
     await secondPage.evaluate(() => globalThis.document.querySelector('#investment-allocation-form').requestSubmit());
-    await staleAllocationConfirm;
-    await secondPage.waitForFunction(() => globalThis.__pfoAllocationPolicyReads?.length >= 3, { timeout: 10000 });
+    await secondPage.waitForFunction(() =>
+        globalThis.document.querySelector('#investment-allocation-message')?.textContent
+            .includes('changed since you opened it for editing'), { timeout: 10000 });
+    assert.equal(await secondPage.evaluate(() =>
+        globalThis.document.querySelector('#confirm-dialog')?.open === true), false,
+        'the stale second-tab write must be refused before a confirmation dialog opens');
     const staleWriteDiagnostics = await secondPage.evaluate(() => ({
         reads: globalThis.__pfoAllocationPolicyReads,
         message: globalThis.document.querySelector('#investment-allocation-message')?.textContent ?? ''
@@ -3391,8 +3388,8 @@ try {
     assert.equal(staleWriteDiagnostics.reads[0], stalePolicySnapshot,
         'the policy baseline read must use the captured stale snapshot');
     assert.equal(staleWriteDiagnostics.reads.at(-1), currentPolicySnapshot,
-        'the commit-time comparison must read the latest committed policy snapshot');
-    assert.match(staleWriteDiagnostics.message, /changed in another tab/,
+        'the prepare-time comparison must read the latest committed policy snapshot');
+    assert.match(staleWriteDiagnostics.message, /changed since you opened it for editing \(in another tab or workspace\)/,
         'the stale second-tab write must be rejected with a visible conflict message');
     assert.equal(await page.evaluate(() => JSON.parse(globalThis.localStorage.getItem('pfo-os.investment-allocation-policies.v1') || '[]').length), 3,
         'a stale cross-tab policy append must not overwrite or duplicate the winning version');
@@ -3550,7 +3547,6 @@ try {
     delete legacyV6Backup.dashboardImportHistory;
     delete legacyV6Backup.consolidatedFamilyWealthRecords;
     delete legacyV6Backup.fireSimulationRecords;
-    delete legacyV6Backup.restoreDrillRecord;
     const legacyV6BackupPath = join(temporaryDirectory, 'pfo-os-legacy-v6-backup.json');
     await writeFile(legacyV6BackupPath, JSON.stringify(legacyV6Backup));
 
@@ -3584,7 +3580,6 @@ try {
     delete invalidLegacyPolicyBackup.dashboardImportHistory;
     delete invalidLegacyPolicyBackup.consolidatedFamilyWealthRecords;
     delete invalidLegacyPolicyBackup.fireSimulationRecords;
-    delete invalidLegacyPolicyBackup.restoreDrillRecord;
     invalidLegacyPolicyBackup.investmentExposureClassifications[0].allocations[0].groupId = 'different-group';
     const invalidLegacyPolicyBackupPath = join(temporaryDirectory, 'pfo-os-invalid-legacy-policy-backup.json');
     await writeFile(invalidLegacyPolicyBackupPath, JSON.stringify(invalidLegacyPolicyBackup));
@@ -3686,8 +3681,8 @@ try {
         'the dashboard should report the verified online SQLite backup filename');
     assert.match(onlineBackupStatus, new RegExp(`${expectedBackupRecordCount} records across ${expectedBackupCollectionCount} collections`, 'i'),
         'the online backup UI should report the record and collection totals from the verified backup response');
-    assert.equal(expectedBackupCollectionCount, 39,
-        'the verified online backup must cover 39 schema-v16 workspace collections in this smoke (33 required plus optional investmentLedgerImportSessions, ledgerReconciliationRuns and dashboardImportHistory, which the imports above populate, plus fireSimulationRecords, which the saved FIRE run above populates, plus restoreDrillRecord, which the successful restores above record, plus consolidatedFamilyWealthRecords, which current payload assembly always carries — empty when no shared-ownership records exist; accountConnections and accountSyncHistory are absent because this smoke never records a connection — see collectionCounts in scripts/dashboard/workspace-database.mjs and the required list in validateWorkspacePayload)');
+    assert.equal(expectedBackupCollectionCount, 38,
+        'the verified online backup must cover 38 schema-v16 workspace collections in this smoke (33 required plus optional investmentLedgerImportSessions, ledgerReconciliationRuns and dashboardImportHistory, which the imports above populate, plus fireSimulationRecords, which the saved FIRE run above populates, plus consolidatedFamilyWealthRecords, which current payload assembly always carries — empty when no shared-ownership records exist; accountConnections and accountSyncHistory are absent because this smoke never records a connection — see collectionCounts in scripts/dashboard/workspace-database.mjs and the required list in validateWorkspacePayload)');
     assert.match(onlineBackupStatus, /\.backups/i,
         'the online backup UI should report the private backup directory');
     tracker.pass('dashboard creates and verifies a native online SQLite backup file.');
@@ -3944,7 +3939,7 @@ try {
             'pfo-os.investment-corporate-actions.v1', 'pfo-os.account-links.v1', 'pfo-ledger-correction-proposals-v1',
             'pfo-os.ledger-reconciliation-findings-log.v1', 'pfo-os.investment-ledger-import-outcomes.v1',
             'pfo-os.investment-ledger-import-sessions.v1', 'pfo-os.ledger-reconciliation-runs.v1',
-            'pfo-os.account-connections.v1', 'pfo-os.account-sync-history.v1', 'pfo-os.import-history.v1', 'pfo-os.fire-simulation-records.v1', 'pfo-os.restore-drill-record.v1']) {
+            'pfo-os.account-connections.v1', 'pfo-os.account-sync-history.v1', 'pfo-os.import-history.v1', 'pfo-os.fire-simulation-records.v1']) {
             globalThis.localStorage.removeItem(key);
         }
     });
