@@ -10,8 +10,16 @@ import {
 } from './investment-concentration.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 import { confirmInPage } from './confirm-dialog.js';
-import { createCollectionGuard } from './storage.js';
+import { assertRecordFormUnchanged, captureRecordFormBaseline, createCollectionGuard } from './storage.js';
 const collectionGuard = createCollectionGuard(() => localStorage);
+// Wave P2 stale-latest guard: this form is populated from the
+// latest immutable policy version, and saving appends the next
+// version — so a version saved in another tab since the form was
+// populated would be silently superseded by stale fields becoming
+// the new latest. Capture the latest record at populate time and
+// refuse at save if the latest has moved (storage.js O2 guard).
+let populatedPolicyBaseline = null;
+
 
 const POLICY_KEY = 'pfo-os.' + 'investment-concentration-policies.v1';
 const LEDGER_KEYS = {
@@ -317,6 +325,9 @@ export function initializeInvestmentConcentrationWorkspace() {
             const ledger = readLedger(), policies = readPolicies(ledger);
             const selected = policies.filter((item) => item.policySetId === $('#investment-concentration-policy-set').value)
                 .sort((a, b) => b.version - a.version)[0];
+            populatedPolicyBaseline = selected
+                ? { policySetId: selected.policySetId, baseline: captureRecordFormBaseline(selected) }
+                : null;
             $('#investment-concentration-name').value = selected?.name ?? '';
             $('#investment-concentration-currency').value = selected?.currency ?? 'INR';
             $('#investment-concentration-scope').value = selected?.scope ?? 'portfolio';
@@ -344,6 +355,10 @@ export function initializeInvestmentConcentrationWorkspace() {
             const selectedSet = $('#investment-concentration-policy-set').value;
             const existing = selectedSet ? policies.filter((item) => item.policySetId === selectedSet) : [];
             const latest = [...existing].sort((a, b) => b.version - a.version)[0];
+            if (populatedPolicyBaseline && populatedPolicyBaseline.policySetId === selectedSet) {
+                assertRecordFormUnchanged(populatedPolicyBaseline.baseline, latest ?? null,
+                    'The latest concentration policy version');
+            }
             const currency = $('#investment-concentration-currency').value;
             const scope = $('#investment-concentration-scope').value;
             const accountId = scope === 'account' ? $('#investment-concentration-account').value : undefined;

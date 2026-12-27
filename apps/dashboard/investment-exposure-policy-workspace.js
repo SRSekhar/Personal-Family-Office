@@ -8,7 +8,7 @@ import {
     validateInvestmentExposurePolicyCollections
 } from './investment-exposure-policy.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
-import { createCollectionGuard } from './storage.js';
+import { assertRecordFormUnchanged, captureRecordFormBaseline, createCollectionGuard } from './storage.js';
 // Wave N1 cross-tab guard (see storage.js): baseline at
 // load/render/fresh-read, refuse whole-collection saves
 // over a divergence since that sync point.
@@ -311,6 +311,13 @@ function render() {
         $('#investment-exposure-policy-analysis').replaceChildren();
     }
 }
+// Wave P2 stale-latest guard: this form is populated from the
+// latest immutable policy version, and saving appends the next
+// version — so a version saved in another tab since the form was
+// populated would be silently superseded by stale fields becoming
+// the new latest. Capture the latest record at populate time and
+// refuse at save if the latest has moved (storage.js O2 guard).
+let populatedPolicyBaseline = null;
 function loadPolicyAsNewVersion(policyId) {
     const policy = currentPolicies.find((item) => item.id === policyId);
     if (!policy || !currentLedger) throw new Error('That exposure policy version is no longer recorded.');
@@ -327,8 +334,12 @@ function loadPolicyAsNewVersion(policyId) {
         policy.dimensionId, policy.currency);
     $('#investment-exposure-policy-rules').replaceChildren();
     for (const rule of policy.rules) addRuleRow(groups, rule);
-    const nextVersion = currentPolicies.filter((item) => item.policySetId === policy.policySetId)
-        .reduce((maximum, item) => Math.max(maximum, item.version), 0) + 1;
+    const latest = currentPolicies.filter((item) => item.policySetId === policy.policySetId)
+        .sort((a, b) => b.version - a.version)[0];
+    populatedPolicyBaseline = latest
+        ? { policySetId: latest.policySetId, baseline: captureRecordFormBaseline(latest) }
+        : null;
+    const nextVersion = (latest?.version ?? 0) + 1;
     showMessage('Loaded ' + policy.name + ' v' + policy.version + ' into the form. Saving creates immutable v'
         + nextVersion + ' of the same policy set; the loaded version is never changed.');
 }
@@ -338,6 +349,11 @@ function savePolicy(form) {
     const policySetId = String(form.get('policySetId')).trim();
     if (!policySetId) throw new Error('Enter a stable policy-set ID.');
     const versions = policies.filter((item) => item.policySetId === policySetId);
+    if (populatedPolicyBaseline && populatedPolicyBaseline.policySetId === policySetId) {
+        const latest = [...versions].sort((a, b) => b.version - a.version)[0];
+        assertRecordFormUnchanged(populatedPolicyBaseline.baseline, latest ?? null,
+            'The latest exposure policy version');
+    }
     const version = versions.reduce((maximum, item) => Math.max(maximum, item.version), 0) + 1;
     const dimensionId = $('#investment-exposure-policy-dimension').value;
     const name = String(form.get('name')).trim();
@@ -389,6 +405,7 @@ if ($('#investment-exposure-policy-workspace')) {
         event.preventDefault();
         try {
             savePolicy(new FormData(event.currentTarget));
+            populatedPolicyBaseline = null;
             event.currentTarget.reset();
             $('#investment-exposure-policy-rules').replaceChildren();
             $('#investment-exposure-policy-recorded-at').value = localDateTimeValue(new Date());

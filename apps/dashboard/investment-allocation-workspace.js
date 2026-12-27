@@ -8,8 +8,16 @@ import {
 } from './instrument-classification.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 import { confirmInPage } from './confirm-dialog.js';
-import { createCollectionGuard } from './storage.js';
+import { assertRecordFormUnchanged, captureRecordFormBaseline, createCollectionGuard } from './storage.js';
 const collectionGuard = createCollectionGuard(() => localStorage);
+// Wave P2 stale-latest guard: this form is populated from the
+// latest immutable policy version, and saving appends the next
+// version — so a version saved in another tab since the form was
+// populated would be silently superseded by stale fields becoming
+// the new latest. Capture the latest record at populate time and
+// refuse at save if the latest has moved (storage.js O2 guard).
+let populatedPolicyBaseline = null;
+
 
 const CLASSIFICATION_KEY = 'pfo-os.instrument-classifications.v1';
 const GROUPING_LABELS = { instrumentType: 'Instrument type', instrument: 'Instrument', assetClass: 'Asset class',
@@ -333,6 +341,9 @@ export function initializeInvestmentAllocationWorkspace() {
             const ledger = readLedger(), policies = readPolicies(ledger);
             const selected = policies.filter((item) => item.policySetId === $('#investment-allocation-policy-set').value)
                 .sort((a, b) => b.version - a.version)[0];
+            populatedPolicyBaseline = selected
+                ? { policySetId: selected.policySetId, baseline: captureRecordFormBaseline(selected) }
+                : null;
             if (selected) {
                 $('#investment-allocation-analyze-set').value = selected.policySetId;
                 $('#investment-allocation-name').value = selected.name;
@@ -378,6 +389,10 @@ export function initializeInvestmentAllocationWorkspace() {
             const selectedSet = $('#investment-allocation-policy-set').value;
             const existing = selectedSet ? policies.filter((item) => item.policySetId === selectedSet) : [];
             const latest = existing.sort((a, b) => b.version - a.version)[0];
+            if (populatedPolicyBaseline && populatedPolicyBaseline.policySetId === selectedSet) {
+                assertRecordFormUnchanged(populatedPolicyBaseline.baseline, latest ?? null,
+                    'The latest allocation policy version');
+            }
             const currency = $('#investment-allocation-currency').value;
             const scope = $('#investment-allocation-scope').value;
             const accountId = scope === 'account' ? $('#investment-allocation-account').value : undefined;

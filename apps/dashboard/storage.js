@@ -63,6 +63,116 @@ export class CrossTabDivergenceError extends Error {
     }
 }
 
+/**
+ * Record-level stale-form guard (Wave O2), the Wave N1 residual.
+ *
+ * The whole-collection guard above cannot see one shape: an edit
+ * form populated from a record, then saved after that record
+ * changed elsewhere. Fresh-read owners re-read (and re-baseline)
+ * at save time and apply the stale form fields onto the fresh
+ * collection, so the collection guard passes while the other
+ * tab's edit to that record is silently overwritten. Stateful
+ * owners have the same hole whenever a re-sync (restore reload,
+ * workspace switch, a same-tab workspace update, a preview read)
+ * re-baselines the collection while the form stays open.
+ *
+ * The record guard closes it fail-closed, per record: capture a
+ * canonical baseline of the exact record when the form is
+ * populated (or the row action is rendered), and assert at save
+ * that the currently stored record is still identical. A changed
+ * or vanished record refuses with reload guidance, storage
+ * untouched; an unrelated record changing does not block a
+ * fresh-read save. Append-only and immutable-version forms need
+ * no baseline: they never overwrite the record they were
+ * populated from, and their history is preserved either way
+ * (investment ledger/cash/corporate-action appends, instrument
+ * and exposure classifications, drawdown calendars/snapshots —
+ * the calendar validator additionally refuses a double
+ * supersede). Allocation/concentration/exposure policy forms
+ * are the exception (Wave P2): they are populated from the
+ * latest version and saving appends the next, so a version
+ * saved elsewhere since populate would be silently superseded
+ * by stale fields; those forms capture the latest record at
+ * populate time and assert it is still latest at save.
+ * Accepted residuals, by the same reasoning: intentional upserts
+ * whose form is not populated from the record it replaces
+ * (planning linked allocation by source id, budget add-replace
+ * under the stateful collection guard), transitions a domain
+ * state machine already refuses from fresh state (finding-
+ * evidence discrepancy select/withdraw, settlement linking),
+ * and server-token workspaces (family setup, ledger import,
+ * correction proposals, Lab compare-and-swap).
+ */
+export class StaleRecordFormError extends Error {
+    constructor(label) {
+        super(label + ' changed since you opened it for editing (in another tab or workspace), '
+            + 'so nothing was saved. Reload the dashboard to see the current record, '
+            + 'then edit it again if still intended.');
+        this.name = 'StaleRecordFormError';
+        this.label = label;
+    }
+}
+
+// Canonical JSON: object keys sorted recursively, undefined object
+// values dropped (JSON semantics), so a record read back through a
+// validator that rebuilds objects in a different key order still
+// compares equal to the baseline captured from the same record.
+function canonicalRecordJson(value) {
+    if (value === null || typeof value !== 'object') {
+        return JSON.stringify(value) ?? 'null';
+    }
+    if (Array.isArray(value)) {
+        return '[' + value.map((item) => canonicalRecordJson(item)).join(',') + ']';
+    }
+    const entries = Object.keys(value)
+        .filter((key) => value[key] !== undefined)
+        .sort()
+        .map((key) => JSON.stringify(key) + ':' + canonicalRecordJson(value[key]));
+    return '{' + entries.join(',') + '}';
+}
+
+/**
+ * Baseline for one record about to be edited, or null when the
+ * form creates a new record (nothing to overwrite, never refuses).
+ */
+export function captureRecordFormBaseline(record) {
+    return record === null || record === undefined ? null : canonicalRecordJson(record);
+}
+
+/**
+ * Refuse (throw StaleRecordFormError) when the currently stored
+ * record no longer matches the form-open baseline, including when
+ * it has vanished or storage could not be verified (undefined).
+ */
+export function assertRecordFormUnchanged(baseline, currentRecord, label) {
+    if (baseline === null || baseline === undefined) return;
+    if (currentRecord === null || currentRecord === undefined
+        || canonicalRecordJson(currentRecord) !== baseline) {
+        throw new StaleRecordFormError(label);
+    }
+}
+
+/**
+ * Find one record in a stored JSON-array collection WITHOUT noting
+ * a collection-guard baseline: stateful owners asserting a form
+ * baseline must not re-sync (and thereby mask) the whole-
+ * collection divergence the Wave N1 guard exists to catch.
+ * Returns the record, null when absent, or undefined when storage
+ * is unreadable or not a JSON array (assert then fails closed).
+ */
+export function findStoredCollectionRecord(storage, key, match) {
+    let parsed;
+    try {
+        const raw = storage.getItem(key);
+        if (raw === null) return null;
+        parsed = JSON.parse(raw);
+    } catch {
+        return undefined;
+    }
+    if (!Array.isArray(parsed)) return undefined;
+    return parsed.find(match) ?? null;
+}
+
 export function createCollectionGuard(storageOrResolver) {
     const baselines = new Map();
     const storage = () => (typeof storageOrResolver === 'function'
@@ -75,6 +185,16 @@ export function createCollectionGuard(storageOrResolver) {
         /** True when a baseline exists and storage no longer matches it. */
         diverged(key) {
             return baselines.has(key) && storage().getItem(key) !== baselines.get(key);
+        },
+        /**
+         * The baseline raw string for a key, or undefined when this
+         * owner never synced it (a synced absence is null, never
+         * undefined). Rollback uses it to tell this tab's own
+         * writes (baseline adopted the written value) from a
+         * divergence it must not overwrite.
+         */
+        baseline(key) {
+            return baselines.get(key);
         },
         /**
          * Refuse (throw CrossTabDivergenceError) when storage has
@@ -270,10 +390,39 @@ export function clearRestoreMarker(storage) {
  * can fail closed instead of assuming the rollback landed.
  */
 export function restoreStorageSnapshot(storage, entries, maxPasses = 3) {
+    // Wave O1 audit: rollback must never clobber a cross-tab write
+    // that landed while the restore was in flight (e.g. during the
+    // server-restore fetch, before the browser phase refused on
+    // that very divergence). The default guard tells the cases
+    // apart: an own write adopted the written value as baseline,
+    // so storage matching the baseline is ours to roll back; a
+    // key whose baseline still equals the rollback target was
+    // never written by this restore, so a diverged stored value
+    // is another tab's and stands (rollback of our writes is
+    // still complete, and the baseline is left stale so the next
+    // whole-collection save refuses until re-sync); a key this
+    // restore wrote and another tab then overwrote is neither
+    // ours to overwrite nor verified rolled back, so it is
+    // reported failed and the caller fails closed.
+    const guard = defaultGuard(storage);
+    const divergedFailed = new Set();
     let pending = [...entries];
     for (let pass = 0; pass < maxPasses && pending.length > 0; pass += 1) {
         const stillPending = [];
         for (const [key, serializedValue] of pending) {
+            let current;
+            let readable = true;
+            try {
+                current = storage.getItem(key);
+            } catch {
+                readable = false;
+            }
+            const baseline = guard.baseline(key);
+            if (readable && baseline !== undefined
+                && current !== baseline && current !== serializedValue) {
+                if (baseline !== serializedValue) divergedFailed.add(key);
+                continue;
+            }
             try {
                 if (serializedValue === null) storage.removeItem(key);
                 else storage.setItem(key, serializedValue);
@@ -290,7 +439,7 @@ export function restoreStorageSnapshot(storage, entries, maxPasses = 3) {
             // A verified rollback is a sync point for the default
             // guard: the stored value is again the pre-restore one
             // this tab's state was derived from.
-            if (verified) defaultGuard(storage).note(key, serializedValue);
+            if (verified) guard.note(key, serializedValue);
             if (!verified) stillPending.push([key, serializedValue]);
         }
         if (stillPending.length === pending.length && pass > 0) {
@@ -299,5 +448,9 @@ export function restoreStorageSnapshot(storage, entries, maxPasses = 3) {
         }
         pending = stillPending;
     }
-    return { ok: pending.length === 0, failedKeys: pending.map(([key]) => key) };
+    const failed = new Set([...divergedFailed, ...pending.map(([key]) => key)]);
+    return {
+        ok: failed.size === 0,
+        failedKeys: entries.map(([key]) => key).filter((key) => failed.has(key)),
+    };
 }
