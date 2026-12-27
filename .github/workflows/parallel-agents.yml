@@ -271,11 +271,48 @@ jobs:
             printf -- '- Action outcome: %s\n' "$CLAUDE_ACTION_OUTCOME"
             if [[ -s "$output" ]] && command -v jq >/dev/null 2>&1; then
               summary="$(jq -s '
-              {
-                result: (map(select(.type == "result") | {subtype, is_error, error_status, api_error_status, terminal_reason, duration_ms, num_turns, total_cost_usd, permission_denials_count, modelUsage}) | last // {}),
-                tool_use_counts: ([.[] | select(.type == "assistant") | .message.content[]? | select(.type == "tool_use") | .name] | group_by(.) | map({tool: .[0], count: length})),
-                denied_tools: ([.[] | select(.type == "result") | .permission_denials[]? | (.tool_name // .toolName // .name // "unknown")] | unique)
-              }
+              . as $events
+              | [
+                  $events[]
+                  | select(.type == "assistant")
+                  | .message.content[]?
+                  | select(.type == "tool_use")
+                  | {id, name}
+                ] as $tool_uses
+              | {
+                  result: (
+                    [$events[] | select(.type == "result") | {
+                      subtype, is_error, error_status, api_error_status, terminal_reason,
+                      duration_ms, num_turns, total_cost_usd, permission_denials_count, modelUsage
+                    }] | last // {}
+                  ),
+                  tool_use_counts: (
+                    [$tool_uses[].name]
+                    | group_by(.)
+                    | map({tool: .[0], count: length})
+                  ),
+                  denied_tools: (
+                    [
+                      $events[]
+                      | select(.type == "user")
+                      | .message.content[]?
+                      | select(.type == "tool_result" and .is_error == true)
+                      | select(
+                          ((.content // "") | if type == "string" then test("permission|denied|not allowed|approval"; "i") else
+                            (map(.text // "") | join(" ") | test("permission|denied|not allowed|approval"; "i")) end)
+                        )
+                      | .tool_use_id as $id
+                      | $tool_uses[] | select(.id == $id) | .name
+                    ]
+                    + [
+                      $events[]
+                      | select(.type == "result")
+                      | .permission_denials[]?
+                      | (.tool_name // .toolName // .name // "unknown")
+                    ]
+                    | unique
+                  )
+                }
               ' "$output" 2>/dev/null)"
               if [[ -n "$summary" ]]; then
                 echo
