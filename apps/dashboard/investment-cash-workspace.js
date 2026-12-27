@@ -1,5 +1,6 @@
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { buildInvestmentCashAccountTrace, reconcileInvestmentCashAccount, validateInvestmentCashCollections } from './investment-cash-ledger.js';
+import { CASH_RENDER_LIMITS, cashCheckpointWindow, cashRenderWindow, cashWindowDisclosure } from './investment-cash-render-window.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 const ledgerKeys = {
@@ -96,6 +97,16 @@ function setOptions(selector, items, label) {
     select.innerHTML = options(items, label);
     if (items.some((item) => item.id === previous)) select.value = previous;
 }
+// Append a render-cap disclosure row (textContent only, never
+// markup) so a capped table states exactly how much it omits.
+function appendDisclosureRow(tbody, colspan, disclosure) {
+    if (!disclosure) return;
+    const row = document.createElement('tr'), cell = document.createElement('td');
+    cell.colSpan = colspan;
+    cell.textContent = disclosure;
+    row.append(cell);
+    tbody.append(row);
+}
 function privateWorkspace() {
     return $('#workspace-label')?.textContent.includes('PRIVATE') === true;
 }
@@ -118,6 +129,9 @@ function render() {
         for (const id of ['investment-cash-account-rows', 'investment-cash-trace', 'investment-cash-unlinked-transaction-rows', 'investment-cash-movement-rows', 'investment-cash-transfer-rows', 'investment-cash-statement-rows']) {
             $('#' + id).replaceChildren();
         }
+        const capNote = $('#investment-cash-correction-cap-note');
+        capNote.textContent = '';
+        capNote.hidden = true;
         return;
     }
     let data;
@@ -126,6 +140,9 @@ function render() {
         $('#investment-cash-error').textContent = error instanceof Error ? error.message : 'Cash-ledger data could not be read.';
         $('#investment-cash-error').hidden = false;
         $('#investment-cash-unlinked-transaction-rows').replaceChildren();
+        const capNote = $('#investment-cash-correction-cap-note');
+        capNote.textContent = '';
+        capNote.hidden = true;
         panel.querySelectorAll('form button, button[data-link-transaction]').forEach((button) => { button.disabled = true; });
         return;
     }
@@ -145,9 +162,21 @@ function render() {
     setOptions('#investment-cash-transfer-source', cash.investmentCashAccounts, cashAccountLabel);
     setOptions('#investment-cash-transfer-destination', cash.investmentCashAccounts, cashAccountLabel);
     const correctionCashAccountId = $('#investment-cash-movement-account').value;
-    setOptions('#investment-cash-correction-target', cash.investmentCashMovements.filter((item) =>
-        item.cashAccountId === correctionCashAccountId && item.type !== 'Correction'),
-    (item) => item.type + ' · ' + item.effectiveAt.slice(0, 10) + ' · ' + money(item.amount.amount, item.amount.currency));
+    // Newest movements first, capped: 100k <option> nodes freeze the
+    // panel just as surely as 100k rows. Older movements beyond the
+    // cap cannot be picked here, and the note says so explicitly
+    // rather than letting the list look complete.
+    const correctionCandidates = cash.investmentCashMovements.filter((item) =>
+        item.cashAccountId === correctionCashAccountId && item.type !== 'Correction')
+        .sort((a, b) => b.effectiveAt.localeCompare(a.effectiveAt)
+            || b.recordedAt.localeCompare(a.recordedAt) || b.id.localeCompare(a.id));
+    const correctionWindow = cashRenderWindow(correctionCandidates, CASH_RENDER_LIMITS.correctionOptions, 'earliest');
+    setOptions('#investment-cash-correction-target', correctionWindow.visible,
+        (item) => item.type + ' · ' + item.effectiveAt.slice(0, 10) + ' · ' + money(item.amount.amount, item.amount.currency));
+    const correctionCapNote = $('#investment-cash-correction-cap-note');
+    correctionCapNote.textContent = cashWindowDisclosure(correctionWindow, 'correctable movements', 'older',
+        'Only the newest movements can be selected for correction in this view; no movement was changed or removed.');
+    correctionCapNote.hidden = correctionWindow.omitted === 0;
 
     const hasOwners = ledger.investmentAccounts.length > 0;
     const hasCashAccounts = cash.investmentCashAccounts.length > 0;
@@ -170,7 +199,12 @@ function render() {
     }).join('');
     $('#investment-cash-account-rows').innerHTML = statusRows;
     renderCashTrace(cash, ledger);
-    const unlinkedRows = ledger.investmentTransactions.filter((item) => item.type !== 'Transfer' && item.cashAccountId === undefined);
+    // Oldest unlinked first, capped: each row carries a select and
+    // a button, so an uncapped 100k-row render froze the panel.
+    // Linking the visible rows reveals the next oldest on re-render.
+    const unlinkedRows = ledger.investmentTransactions.filter((item) => item.type !== 'Transfer' && item.cashAccountId === undefined)
+        .sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+    const unlinkedWindow = cashRenderWindow(unlinkedRows, CASH_RENDER_LIMITS.unlinkedTransactionRows, 'earliest');
     const unlinkedBody = $('#investment-cash-unlinked-transaction-rows');
     unlinkedBody.replaceChildren();
     if (!unlinkedRows.length) {
@@ -179,7 +213,7 @@ function render() {
         row.append(cell); unlinkedBody.append(row);
     } else {
         const instrumentById = new Map(ledger.investmentInstruments.map((item) => [item.id, item]));
-        for (const transaction of unlinkedRows) {
+        for (const transaction of unlinkedWindow.visible) {
             const owner = accountById.get(transaction.accountId), instrument = instrumentById.get(transaction.instrumentId);
             const row = document.createElement('tr'); row.dataset.transactionId = transaction.id;
             for (const value of [transaction.date.slice(0, 10), owner?.name ?? 'Unknown', instrument?.name ?? 'Unknown', transaction.type]) {
@@ -202,23 +236,45 @@ function render() {
             button.textContent = 'Link'; button.dataset.linkTransaction = 'true'; button.disabled = !isPrivate || candidates.length === 0;
             actionCell.append(button); row.append(actionCell); unlinkedBody.append(row);
         }
+        appendDisclosureRow(unlinkedBody, 7, cashWindowDisclosure(unlinkedWindow,
+            'unlinked transactions', 'later',
+            'Link the visible oldest transactions to reveal the next ones; every unlinked transaction remains excluded from cash balances until linked.'));
     }
-    $('#investment-cash-movement-rows').innerHTML = [...cash.investmentCashMovements].sort((a, b) => b.effectiveAt.localeCompare(a.effectiveAt)).map((item) => {
-        const account = cash.investmentCashAccounts.find((candidate) => candidate.id === item.cashAccountId);
+    // History tables are newest-first and capped; the counts above
+    // each table always cover every record, and each capped table
+    // discloses its omitted older rows in a final row.
+    const cashAccountById = new Map(cash.investmentCashAccounts.map((item) => [item.id, item]));
+    const movementWindow = cashRenderWindow(
+        [...cash.investmentCashMovements].sort((a, b) => b.effectiveAt.localeCompare(a.effectiveAt) || b.id.localeCompare(a.id)),
+        CASH_RENDER_LIMITS.historyRows, 'earliest');
+    $('#investment-cash-movement-rows').innerHTML = movementWindow.visible.map((item) => {
+        const account = cashAccountById.get(item.cashAccountId);
         return '<tr><td>' + escape(item.effectiveAt.slice(0, 10)) + '</td><td>' + escape(account?.name ?? 'Unknown') + '</td><td>' + escape(item.type)
             + '</td><td class="align-right">' + money(item.amount.amount, item.amount.currency) + '</td><td>' + escape(item.reason ?? item.openingBalanceSource ?? item.externalReference ?? '—') + '</td></tr>';
     }).join('');
-    $('#investment-cash-transfer-rows').innerHTML = [...cash.investmentCashTransfers].sort((a, b) => b.effectiveAt.localeCompare(a.effectiveAt)).map((item) => {
-        const source = cash.investmentCashAccounts.find((candidate) => candidate.id === item.sourceCashAccountId);
-        const destination = cash.investmentCashAccounts.find((candidate) => candidate.id === item.destinationCashAccountId);
+    appendDisclosureRow($('#investment-cash-movement-rows'), 5, cashWindowDisclosure(movementWindow,
+        'cash movements', 'older', 'The movement count and every balance include all movements.'));
+    const transferWindow = cashRenderWindow(
+        [...cash.investmentCashTransfers].sort((a, b) => b.effectiveAt.localeCompare(a.effectiveAt) || b.id.localeCompare(a.id)),
+        CASH_RENDER_LIMITS.historyRows, 'earliest');
+    $('#investment-cash-transfer-rows').innerHTML = transferWindow.visible.map((item) => {
+        const source = cashAccountById.get(item.sourceCashAccountId);
+        const destination = cashAccountById.get(item.destinationCashAccountId);
         return '<tr><td>' + escape(item.effectiveAt.slice(0, 10)) + '</td><td>' + escape(source?.name ?? 'Unknown') + '</td><td>' + escape(destination?.name ?? 'Unknown')
             + '</td><td class="align-right">' + money(item.amount.amount, item.amount.currency) + '</td></tr>';
     }).join('');
-    $('#investment-cash-statement-rows').innerHTML = [...cash.investmentCashStatements].sort((a, b) => b.statementAsOf.localeCompare(a.statementAsOf)).map((item) => {
-        const account = cash.investmentCashAccounts.find((candidate) => candidate.id === item.cashAccountId);
+    appendDisclosureRow($('#investment-cash-transfer-rows'), 4, cashWindowDisclosure(transferWindow,
+        'cash transfers', 'older', 'The transfer count and every balance include all transfers.'));
+    const statementWindow = cashRenderWindow(
+        [...cash.investmentCashStatements].sort((a, b) => b.statementAsOf.localeCompare(a.statementAsOf) || b.id.localeCompare(a.id)),
+        CASH_RENDER_LIMITS.historyRows, 'earliest');
+    $('#investment-cash-statement-rows').innerHTML = statementWindow.visible.map((item) => {
+        const account = cashAccountById.get(item.cashAccountId);
         return '<tr><td>' + escape(item.statementAsOf.slice(0, 10)) + '</td><td>' + escape(account?.name ?? 'Unknown') + '</td><td class="align-right">'
             + money(item.closingBalance.amount, item.closingBalance.currency) + '</td><td>' + escape(item.sourceName) + '</td></tr>';
     }).join('');
+    appendDisclosureRow($('#investment-cash-statement-rows'), 4, cashWindowDisclosure(statementWindow,
+        'statements', 'older', 'The statement count and every checkpoint include all statements.'));
     updateMovementFields();
 }
 function message(value) {
@@ -275,21 +331,45 @@ function renderCashTrace(cash, ledger) {
             container.append(warning);
             continue;
         }
+        // Display windows only: the trace computation above always
+        // covers every entry and checkpoint; the caps below bound
+        // DOM nodes and each one discloses what it omits.
+        const entryWindow = cashRenderWindow(trace.entries, CASH_RENDER_LIMITS.traceEntries, 'latest');
+        const checkpointWindow = cashCheckpointWindow(trace.checkpoints, CASH_RENDER_LIMITS.checkpoints);
         const summary = document.createElement('p');
         summary.className = 'form-note';
         summary.textContent = trace.entries.length + ' traced entr(ies) · derived balance '
             + money(trace.derivedBalancePaise / 100, trace.currency)
+            + ' · ' + trace.checkpoints.length + ' statement checkpoint(s), '
+            + checkpointWindow.totalDifferences + ' with a difference'
             + ' · ' + trace.unlinked.length + ' unlinked cash-moving transaction(s) excluded'
             + ' · ' + trace.transferTransactionCount + ' transfer transaction(s) carry no cash.';
         container.append(summary);
+        const entryDisclosure = cashWindowDisclosure(entryWindow, 'traced entries', 'earlier',
+            'The derived balance and every running balance include all entries.');
+        if (entryDisclosure) {
+            const note = document.createElement('p');
+            note.className = 'form-note';
+            note.textContent = entryDisclosure;
+            container.append(note);
+        }
+        const checkpointDisclosure = cashWindowDisclosure(checkpointWindow, 'statement checkpoints', 'earlier',
+            checkpointWindow.omittedDifferences + ' of the omitted checkpoint(s) carry a difference; '
+            + 'the checkpoint and difference counts above include all checkpoints.');
+        if (checkpointDisclosure) {
+            const note = document.createElement('p');
+            note.className = 'investment-reconciliation-warning';
+            note.textContent = checkpointDisclosure;
+            container.append(note);
+        }
         const tableWrap = document.createElement('div');
         tableWrap.className = 'table-wrap';
-        const rows = trace.entries.map((entry) =>
+        const rows = entryWindow.visible.map((entry) =>
             '<tr><td>' + escape(entry.date.slice(0, 10)) + '</td><td>' + escape(entry.label)
             + '</td><td class="align-right">' + money(entry.amountPaise / 100, trace.currency)
             + '</td><td class="align-right">' + money(entry.runningBalancePaise / 100, trace.currency)
             + '</td></tr>').join('');
-        const checkpointRows = trace.checkpoints.map((checkpoint) =>
+        const checkpointRows = checkpointWindow.visible.map((checkpoint) =>
             '<tr><td>' + escape(checkpoint.statementAsOf.slice(0, 10)) + '</td><td>Statement checkpoint — '
             + escape(checkpoint.status) + '</td><td class="align-right">'
             + money(checkpoint.differencePaise / 100, trace.currency)
@@ -301,11 +381,16 @@ function renderCashTrace(cash, ledger) {
             + '<tbody>' + rows + checkpointRows + '</tbody></table>';
         container.append(tableWrap);
         if (trace.unlinked.length > 0) {
+            const unlinkedWindow = cashRenderWindow(trace.unlinked, CASH_RENDER_LIMITS.unlinkedTraceEntries, 'earliest');
             const unlinked = document.createElement('p');
             unlinked.className = 'investment-reconciliation-warning';
             unlinked.textContent = 'Unlinked (excluded from running balance): '
-                + trace.unlinked.map((entry) => entry.type + ' ' + entry.date.slice(0, 10)
-                    + ' ' + money(entry.amountPaise / 100, trace.currency)).join('; ');
+                + unlinkedWindow.visible.map((entry) => entry.type + ' ' + entry.date.slice(0, 10)
+                    + ' ' + money(entry.amountPaise / 100, trace.currency)).join('; ')
+                + (unlinkedWindow.omitted > 0
+                    ? '; and ' + unlinkedWindow.omitted + ' more unlinked transaction(s) not listed (render cap) — all '
+                        + trace.unlinked.length + ' remain excluded from the running balance.'
+                    : '');
             container.append(unlinked);
         }
     }
