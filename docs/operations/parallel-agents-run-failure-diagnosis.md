@@ -233,3 +233,10 @@ After PR #603 merged as `e018ff65`, the scheduler completed run #218 and dispatc
 The preflight previously wrote its model catalogue details only to `GITHUB_STEP_SUMMARY`, which was not available through the connected Actions log reader. PR #604 therefore mirrors only non-secret diagnostics to both the step summary and job log: HTTP status, curl exit, catalogue parse state, configured-model match, and up to 50 model IDs. The parser also handles root arrays and nested OpenAI/New-API response shapes. It never prints the response body or credential.
 
 The live catalogue returned HTTP 200 and confirmed that the configured `kimi-k3` ID is no longer available to this key. It returned `Qwen3.8-27B` as an exact chat-model ID. The HCNSEC public model matrix classifies Qwen3.8-27B as free-tier. The workflow therefore maps only the legacy `kimi-k3` value to `Qwen3.8-27B`; any different explicit repository override is preserved. This does not activate a subscription or paid model.
+
+
+## 2026-12-27 follow-up — model initialized, tool permissions remain
+
+After PR #605 merged, worker run #229 initialized the configured `Qwen3.8-27B` model successfully through the HCNSEC gateway. The Claude Code wrapper also launched. The run then ended with `error_max_turns` after 378,610 ms and 36 reported turns, with 11 permission denials; no agent PR was published. The CLI result reported `total_cost_usd=0.6259488`. This is the CLI's reported estimate, not proof of an amount billed by HCNSEC; do not infer actual charges or free-credit deductions from that field alone.
+
+The remaining blocker is therefore agent tool authorization/execution, not missing credentials, an absent model ID, or failure to initialize the CLI. PR #606 adds sanitized tool-use counts, denied tool names when present in the result payload, and permission-denial count to the job log and summary. It deliberately does not enable `bypassPermissions` or broaden shell access before the denied tools are identified.
