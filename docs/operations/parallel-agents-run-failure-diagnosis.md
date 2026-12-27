@@ -224,3 +224,12 @@ Upstream Claude Code Action reports document a gateway-specific failure when its
 
 ### Safety
 The gateway probe is a read-only GET and does not submit inference. No secret, repository variable, billing setting, provider activation, financial data or live financial operation is changed. A successful canary is still required before claiming the agent system is restored.
+
+
+## 2026-12-27 follow-up — expose safe catalogue diagnostics
+
+After PR #603 merged as `e018ff65`, the scheduler completed run #218 and dispatched worker run #227. Credential selection and the read-only gateway probe completed successfully as a job, but the model-readiness output remained false and the matrix worker was skipped. No inference request was submitted.
+
+The preflight previously wrote its model catalogue details only to `GITHUB_STEP_SUMMARY`, which was not available through the connected Actions log reader. PR #604 therefore mirrors only non-secret diagnostics to both the step summary and job log: HTTP status, curl exit, catalogue parse state, configured-model match, and up to 50 model IDs. The parser also handles root arrays and nested OpenAI/New-API response shapes. It never prints the response body or credential.
+
+Do not change `PFO_GATEWAY_MODEL` by guessing. Use the exact model ID surfaced by the next preflight; if the configured ID is absent, update the repository variable only after confirming the exact supported ID and its cost/credit implications.
