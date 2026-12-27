@@ -23,7 +23,7 @@ import {
     summarizePaperPortfolios,
 } from './mission6-view-data.js';
 import { IMPORT_HISTORY_KEY, clearImportHistory, readImportHistory } from './import-history.js';
-import { readJsonArray } from './storage.js';
+import { noteCollectionBaseline, readJsonArray } from './storage.js';
 import { readSavedGoals } from './goals-storage.js';
 import { validateHistoricalSnapshots } from './historical-snapshots.js';
 import { sharedWorkspaceSnapshot } from './workspace-snapshot.js';
@@ -782,6 +782,14 @@ export function initializeMission6Views() {
                 renderImportHistory();
                 return;
             }
+            // Wave O1: the confirmed log is exactly historyBaseline,
+            // so sync the guard baseline to it before clearing. The
+            // render-time baseline may predate an entry recorded
+            // since (own import or another tab, both seen and
+            // confirmed against above); without this the guarded
+            // removal refused silently and the clear did nothing.
+            // Divergence after this point still refuses.
+            noteCollectionBaseline(localStorage, IMPORT_HISTORY_KEY, historyBaseline);
             if (clearImportHistory(localStorage)) renderImportHistory();
         });
     }

@@ -6,6 +6,7 @@ import {
     createCollectionGuard,
     noteCollectionBaseline,
     persistJson,
+    restoreStorageSnapshot,
 } from '../storage.js';
 
 /**
@@ -166,6 +167,76 @@ describe('persistJson cross-tab guard (default guard)', () => {
     });
 });
 
+describe('Wave O1 audit: restore rollback never clobbers cross-tab writes', () => {
+    it('preserves a divergence on a key the restore never wrote, rolls back own writes, and does not mask the divergence', () => {
+        const storage = memoryStorage({ records: 'old-records', goals: 'old-goals' });
+        // Restore confirm syncs baselines to the previewed state.
+        noteCollectionBaseline(storage, 'records');
+        noteCollectionBaseline(storage, 'goals');
+        // Browser phase writes records, then the goals write
+        // refuses over a cross-tab write from the server-fetch gap.
+        expect(persistJson(storage, 'records', ['restored'], 'Financial records')).toBe(true);
+        storage.setItem('goals', 'other-tab-goals');
+        expect(() => persistJson(storage, 'goals', ['restored'], 'Saved goals'))
+            .toThrow(CrossTabDivergenceError);
+        // Rollback restores our records write but must leave the
+        // other tab's goals standing, not overwrite them with the
+        // pre-restore value.
+        const rollback = restoreStorageSnapshot(storage, [['records', 'old-records'], ['goals', 'old-goals']]);
+        expect(rollback).toEqual({ ok: true, failedKeys: [] });
+        expect(storage.getItem('records')).toBe('old-records');
+        expect(storage.getItem('goals')).toBe('other-tab-goals');
+        // The divergence is not masked: a save from the stale
+        // pre-restore state still refuses until re-sync, then works.
+        expect(() => persistJson(storage, 'goals', ['stale'], 'Saved goals'))
+            .toThrow(CrossTabDivergenceError);
+        noteCollectionBaseline(storage, 'goals');
+        expect(persistJson(storage, 'goals', ['other-tab-goals', 'new'], 'Saved goals')).toBe(true);
+    });
+
+    it('reports failed and preserves the other tab value when it overwrote a key this restore wrote', () => {
+        const storage = memoryStorage({ records: 'old-records' });
+        noteCollectionBaseline(storage, 'records');
+        expect(persistJson(storage, 'records', ['restored'], 'Financial records')).toBe(true);
+        storage.setItem('records', 'other-tab-records');
+        const rollback = restoreStorageSnapshot(storage, [['records', 'old-records']]);
+        expect(rollback).toEqual({ ok: false, failedKeys: ['records'] });
+        expect(storage.getItem('records')).toBe('other-tab-records');
+    });
+
+    it('still rolls back own writes normally when nothing diverged', () => {
+        const storage = memoryStorage({ records: 'old-records', goals: 'old-goals' });
+        noteCollectionBaseline(storage, 'records');
+        noteCollectionBaseline(storage, 'goals');
+        expect(persistJson(storage, 'records', ['restored'], 'Financial records')).toBe(true);
+        expect(persistJson(storage, 'goals', ['restored'], 'Saved goals')).toBe(true);
+        const rollback = restoreStorageSnapshot(storage, [['records', 'old-records'], ['goals', 'old-goals']]);
+        expect(rollback).toEqual({ ok: true, failedKeys: [] });
+        expect(storage.getItem('records')).toBe('old-records');
+        expect(storage.getItem('goals')).toBe('old-goals');
+        // Rolled-back state is the sync point: the next save proceeds.
+        expect(persistJson(storage, 'records', ['old-records', 'new'], 'Financial records')).toBe(true);
+    });
+});
+
+describe('Wave O1 audit wiring', () => {
+    it('sync-run rollback restores absence for the first-ever history instead of serializing null', () => {
+        const connections = read('account-connections-workspace.js');
+        expect(connections).toContain("collectionGuard.remove(SYNC_HISTORY_KEY, 'Account sync history')");
+        expect(connections).toContain('if (history === null)');
+    });
+
+    it('import-history clear syncs the guard baseline to the confirmed log before removing', () => {
+        const mission6 = read('mission6-views.js');
+        const confirmCheck = mission6.indexOf('localStorage.getItem(IMPORT_HISTORY_KEY) !== historyBaseline');
+        const sync = mission6.indexOf('noteCollectionBaseline(localStorage, IMPORT_HISTORY_KEY, historyBaseline)');
+        const clear = mission6.indexOf('clearImportHistory(localStorage)');
+        expect(confirmCheck).toBeGreaterThan(-1);
+        expect(sync).toBeGreaterThan(confirmCheck);
+        expect(clear).toBeGreaterThan(sync);
+    });
+});
+
 describe('Wave N1 wiring', () => {
     it('cash-flow entries/budgets baseline at load and guard every whole-collection save', () => {
         const cashflow = read('cashflow.js');
@@ -200,8 +271,11 @@ describe('Wave N1 wiring', () => {
         expect(sync).toBeGreaterThan(refuse);
         expect(marker).toBeGreaterThan(sync);
         // Preview divergence is computed from a fresh records read,
-        // not the possibly stale in-memory copy.
-        expect(app).toContain('compareBackupWithCurrent(backup, readPrivateRecords())');
+        // not the possibly stale in-memory copy — and that read
+        // must not sync the guard baseline (Wave O1), or cancelling
+        // the preview would mask predating divergence.
+        expect(app).toContain('compareBackupWithCurrent(backup, readPrivateRecords({ syncBaseline: false }))');
+        expect(app).toContain('function readPrivateRecords({ syncBaseline = true } = {})');
     });
 
     it('app records/goals sync points note baselines and surface divergence with reload guidance', () => {

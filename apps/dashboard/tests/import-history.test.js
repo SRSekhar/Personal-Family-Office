@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { noteCollectionBaseline } from '../storage.js';
 import {
     IMPORT_HISTORY_KEY,
     MAX_IMPORT_HISTORY_ENTRIES,
@@ -164,5 +165,29 @@ describe('import history', () => {
         expect(clearImportHistory(working)).toBe(true);
         expect(working.getItem(IMPORT_HISTORY_KEY)).toBeNull();
         expect(working.getItem('pfo-os.dashboard.private.v1')).toContain('keep-me');
+    });
+
+    it('clear refuses over an unseen cross-tab append, then clears the confirmed log (Wave O1)', () => {
+        const storage = memoryStorage();
+        expect(recordImportEvent(storage, createImportEvent({
+            kind: 'records-csv', label: 'a.csv', status: 'success',
+        }))).toBe(true);
+        // Render-time read syncs the guard baseline.
+        expect(readImportHistory(storage).entries).toHaveLength(1);
+        // Another tab appends; clearing against the stale baseline
+        // must refuse and leave the unseen entry standing.
+        const otherTab = JSON.parse(storage.getItem(IMPORT_HISTORY_KEY));
+        otherTab.unshift(createImportEvent({
+            kind: 'records-csv', label: 'other-tab.csv', status: 'success',
+        }));
+        storage.setItem(IMPORT_HISTORY_KEY, JSON.stringify(otherTab));
+        expect(clearImportHistory(storage)).toBe(false);
+        expect(JSON.parse(storage.getItem(IMPORT_HISTORY_KEY))).toHaveLength(2);
+        // The clear handler confirms against the current log and
+        // syncs the baseline to that confirmed raw value; the
+        // clear then proceeds instead of refusing silently.
+        noteCollectionBaseline(storage, IMPORT_HISTORY_KEY, storage.getItem(IMPORT_HISTORY_KEY));
+        expect(clearImportHistory(storage)).toBe(true);
+        expect(storage.getItem(IMPORT_HISTORY_KEY)).toBeNull();
     });
 });

@@ -3,7 +3,7 @@ import { validateCashFlowBudgets, validateCashFlowEntries } from './cashflow-led
 import { GOALS_STORAGE_KEY, readSavedGoals, saveSavedGoals } from './goals-storage.js';
 import { isPrivateWorkspaceAllowed } from './workspace-security.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, readStoredJson } from './workspace-snapshot.js';
-import { noteCollectionBaseline, writeCollectionGuarded } from './storage.js';
+import { assertRecordFormUnchanged, captureRecordFormBaseline, noteCollectionBaseline, writeCollectionGuarded } from './storage.js';
 
 export const PLANNING_CASH_FLOW_KEY = 'pfo-os.cash-flow.v1';
 export const PLANNING_BUDGETS_KEY = 'pfo-os.cash-flow-budgets.v1';
@@ -327,6 +327,11 @@ export function renderPlanningSummary(documentRef, storage, now = new Date()) {
     renderAllocationControls(documentRef, goals);
 }
 
+// Wave O2: allocations as last rendered, for remove actions. The
+// remove handler fresh-reads goals, so without this a stale row
+// would remove an allocation another tab changed since render.
+const renderedAllocationBaselines = new Map();
+
 function renderAllocationControls(documentRef, goals) {
     const select = documentRef.querySelector('#planning-allocation-goal');
     const rows = documentRef.querySelector('#planning-allocation-rows');
@@ -343,6 +348,8 @@ function renderAllocationControls(documentRef, goals) {
     rows.replaceChildren();
     for (const goal of goals) {
         for (const allocation of goal.linkedAllocations ?? []) {
+            renderedAllocationBaselines.set(goal.id + '|' + allocation.sourceId,
+                captureRecordFormBaseline(allocation));
             const item = documentRef.createElement('li');
             const text = documentRef.createElement('span');
             text.textContent = `${goal.name}: ${allocation.label} (${allocation.sourceId}) `
@@ -462,7 +469,15 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
         const button = event.target.closest('[data-allocation-goal]');
         if (!button) return;
         noteCollectionBaseline(window.localStorage, GOALS_STORAGE_KEY);
-        const goals = removeLinkedAllocation(loadSavedGoalsOrThrow(window.localStorage),
+        const currentGoals = loadSavedGoalsOrThrow(window.localStorage);
+        const currentAllocation = currentGoals
+            .find((goal) => goal.id === button.dataset.allocationGoal)
+            ?.linkedAllocations?.find((allocation) => allocation.sourceId.trim()
+                === button.dataset.allocationSource.trim()) ?? null;
+        assertRecordFormUnchanged(
+            renderedAllocationBaselines.get(button.dataset.allocationGoal + '|' + button.dataset.allocationSource),
+            currentAllocation, 'This linked allocation');
+        const goals = removeLinkedAllocation(currentGoals,
             button.dataset.allocationGoal, button.dataset.allocationSource);
         if (!saveSavedGoals(window.localStorage, goals)) {
             throw new Error('Allocation removal failed goal validation and was not saved.');

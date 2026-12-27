@@ -31,7 +31,7 @@ import {
     validateInsurancePolicies,
 } from './obligations-register.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
-import { createCollectionGuard } from './storage.js';
+import { assertRecordFormUnchanged, captureRecordFormBaseline, createCollectionGuard } from './storage.js';
 // Wave N1 cross-tab guard (see storage.js): baseline at
 // load/render/fresh-read, refuse whole-collection saves
 // over a divergence since that sync point.
@@ -128,6 +128,15 @@ function render() {
 let editingPolicyId = null;
 let editingNominationId = null;
 let editingObligationId = null;
+// Wave O2: exact record each edit form was populated from, plus
+// the records as last rendered for delete actions. Save/delete
+// handlers fresh-read (re-baselining the collection guard), so
+// without these a stale form or row would silently overwrite or
+// remove a record another tab changed since it was opened.
+let editingPolicyBaseline = null;
+let editingNominationBaseline = null;
+let editingObligationBaseline = null;
+const renderedBaselines = new Map();
 
 function renderEditableRows(host, entries, kind, emptyText, describe) {
     if (!host) return;
@@ -139,6 +148,7 @@ function renderEditableRows(host, entries, kind, emptyText, describe) {
         return;
     }
     for (const entry of entries) {
+        renderedBaselines.set(kind + ':' + entry.id, captureRecordFormBaseline(entry));
         const item = document.createElement('li');
         const text = document.createElement('span');
         text.textContent = describe(entry);
@@ -166,6 +176,7 @@ function renderPolicyRows(root, policies) {
         return;
     }
     for (const policy of policies) {
+        renderedBaselines.set('policy:' + policy.id, captureRecordFormBaseline(policy));
         const item = document.createElement('li');
         const text = document.createElement('span');
         text.textContent = `${policy.policyName} (${policy.insurer}, ${policy.policyType}, ${policy.status}) — cover ${rupees(policy.sumAssuredPaise)}, `
@@ -220,10 +231,11 @@ function setField(root, id, value) {
 }
 
 /** The entry being edited, or null for a new one; stale edits refuse. */
-function editingEntry(entries, editingId, label) {
+function editingEntry(entries, editingId, label, baseline = null) {
     if (editingId === null) return null;
     const existing = entries.find((entry) => entry.id === editingId);
     if (!existing) throw new Error(`That ${label} is no longer recorded; nothing was saved.`);
+    assertRecordFormUnchanged(baseline, existing, 'This ' + label);
     return existing;
 }
 
@@ -242,7 +254,7 @@ function wire(root) {
     };
     root.querySelector('#insurance-policy-add').addEventListener('click', guard(() => {
         const state = readAll();
-        const existing = editingEntry(state.insurancePolicies, editingPolicyId, 'policy');
+        const existing = editingEntry(state.insurancePolicies, editingPolicyId, 'policy', editingPolicyBaseline);
         saveCollection('insurancePolicies', upsertInsurancePolicy(state.insurancePolicies, {
             id: existing?.id ?? newId('policy'),
             policyType: field(root, 'insurance-policy-type'),
@@ -262,6 +274,7 @@ function wire(root) {
             ...(field(root, 'insurance-notes') ? { notes: field(root, 'insurance-notes') } : {}),
         }));
         editingPolicyId = null;
+        editingPolicyBaseline = null;
         root.querySelector('#insurance-policy-add').textContent = 'Add policy';
         clearFields(root, ['insurance-policy-name', 'insurance-insurer', 'insurance-insured-label',
             'insurance-sum-assured', 'insurance-premium', 'insurance-next-premium-date',
@@ -276,8 +289,10 @@ function wire(root) {
         const policy = state.insurancePolicies.find((item) => item.id === button.dataset.policyId);
         if (!policy) throw new Error('That policy is no longer recorded.');
         if (button.dataset.policyAction === 'delete') {
+            assertRecordFormUnchanged(renderedBaselines.get('policy:' + policy.id), policy, 'This policy');
             if (editingPolicyId === policy.id) {
                 editingPolicyId = null;
+                editingPolicyBaseline = null;
                 root.querySelector('#insurance-policy-add').textContent = 'Add policy';
             }
             saveCollection('insurancePolicies', removeInsurancePolicy(state.insurancePolicies, policy.id));
@@ -285,6 +300,7 @@ function wire(root) {
             return;
         }
         editingPolicyId = policy.id;
+        editingPolicyBaseline = captureRecordFormBaseline(policy);
         setField(root, 'insurance-policy-name', policy.policyName);
         setField(root, 'insurance-insurer', policy.insurer);
         setField(root, 'insurance-policy-type', policy.policyType);
@@ -303,7 +319,7 @@ function wire(root) {
     }));
     root.querySelector('#estate-nomination-add').addEventListener('click', guard(() => {
         const state = readAll();
-        const existing = editingEntry(state.estateNominations, editingNominationId, 'nomination record');
+        const existing = editingEntry(state.estateNominations, editingNominationId, 'nomination record', editingNominationBaseline);
         saveCollection('estateNominations', upsertEstateNomination(state.estateNominations, {
             id: existing?.id ?? newId('nomination'),
             assetLabel: field(root, 'estate-asset-label'),
@@ -315,6 +331,7 @@ function wire(root) {
             ...(field(root, 'estate-notes') ? { notes: field(root, 'estate-notes') } : {}),
         }));
         editingNominationId = null;
+        editingNominationBaseline = null;
         root.querySelector('#estate-nomination-add').textContent = 'Add nomination record';
         clearFields(root, ['estate-asset-label', 'estate-account-reference', 'estate-nominee-name',
             'estate-share-percent', 'estate-will-reference', 'estate-recorded-date', 'estate-notes']);
@@ -323,7 +340,7 @@ function wire(root) {
     root.querySelector('#family-obligation-add').addEventListener('click', guard(() => {
         const amount = field(root, 'obligation-amount');
         const state = readAll();
-        const existing = editingEntry(state.familyObligations, editingObligationId, 'obligation');
+        const existing = editingEntry(state.familyObligations, editingObligationId, 'obligation', editingObligationBaseline);
         saveCollection('familyObligations', upsertFamilyObligation(state.familyObligations, {
             id: existing?.id ?? newId('obligation'),
             kind: field(root, 'obligation-kind'),
@@ -336,6 +353,7 @@ function wire(root) {
             ...(field(root, 'obligation-notes') ? { notes: field(root, 'obligation-notes') } : {}),
         }));
         editingObligationId = null;
+        editingObligationBaseline = null;
         root.querySelector('#family-obligation-add').textContent = 'Add obligation';
         clearFields(root, ['obligation-label', 'obligation-amount', 'obligation-due-date',
             'obligation-end-date', 'obligation-source-label', 'obligation-notes']);
@@ -350,8 +368,10 @@ function wire(root) {
                 const nomination = state.estateNominations.find((item) => item.id === button.dataset.registerId);
                 if (!nomination) throw new Error('That nomination record is no longer recorded.');
                 if (button.dataset.registerAction === 'delete') {
+                    assertRecordFormUnchanged(renderedBaselines.get('nomination:' + nomination.id), nomination, 'This nomination record');
                     if (editingNominationId === nomination.id) {
                         editingNominationId = null;
+                        editingNominationBaseline = null;
                         root.querySelector('#estate-nomination-add').textContent = 'Add nomination record';
                     }
                     saveCollection('estateNominations', removeEstateNomination(state.estateNominations, nomination.id));
@@ -359,6 +379,7 @@ function wire(root) {
                     return;
                 }
                 editingNominationId = nomination.id;
+                editingNominationBaseline = captureRecordFormBaseline(nomination);
                 setField(root, 'estate-asset-label', nomination.assetLabel);
                 setField(root, 'estate-account-reference', nomination.accountReference);
                 setField(root, 'estate-nominee-name', nomination.nomineeName);
@@ -372,8 +393,10 @@ function wire(root) {
                 const obligation = state.familyObligations.find((item) => item.id === button.dataset.registerId);
                 if (!obligation) throw new Error('That obligation is no longer recorded.');
                 if (button.dataset.registerAction === 'delete') {
+                    assertRecordFormUnchanged(renderedBaselines.get('obligation:' + obligation.id), obligation, 'This obligation');
                     if (editingObligationId === obligation.id) {
                         editingObligationId = null;
+                        editingObligationBaseline = null;
                         root.querySelector('#family-obligation-add').textContent = 'Add obligation';
                     }
                     saveCollection('familyObligations', removeFamilyObligation(state.familyObligations, obligation.id));
@@ -381,6 +404,7 @@ function wire(root) {
                     return;
                 }
                 editingObligationId = obligation.id;
+                editingObligationBaseline = captureRecordFormBaseline(obligation);
                 setField(root, 'obligation-kind', obligation.kind);
                 setField(root, 'obligation-label', obligation.label);
                 setField(root, 'obligation-amount', obligation.amountPaise === null ? '' : obligation.amountPaise / 100);
