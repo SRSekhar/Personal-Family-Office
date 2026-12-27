@@ -240,3 +240,29 @@ The live catalogue returned HTTP 200 and confirmed that the configured `kimi-k3`
 After PR #605 merged, worker run #229 initialized the configured `Qwen3.8-27B` model successfully through the HCNSEC gateway. The Claude Code wrapper also launched. The run then ended with `error_max_turns` after 378,610 ms and 36 reported turns, with 11 permission denials; no agent PR was published. The CLI result reported `total_cost_usd=0.6259488`. This is the CLI's reported estimate, not proof of an amount billed by HCNSEC; do not infer actual charges or free-credit deductions from that field alone.
 
 The remaining blocker is therefore agent tool authorization/execution, not missing credentials, an absent model ID, or failure to initialize the CLI. PR #606 adds sanitized tool-use counts, denied tool names when present in the result payload, and permission-denial count to the job log and summary. It deliberately does not enable `bypassPermissions` or broaden shell access before the denied tools are identified.
+
+
+## 2026-12-27 final diagnosis — Muse GitHub App installation authorization
+
+The latest owner-provided write-probe result is HTTP 403. This is an installation-permission failure, not an agent workflow permission or model failure. The in-repo workflows cannot grant permissions to an external GitHub App installation, and changing workflow YAML cannot repair this response.
+
+### Required maintainer action
+
+For the Muse GitHub App installation:
+1. Open GitHub **Settings → Applications → Installed GitHub Apps** (for an organization-owned installation, use the organization settings instead).
+2. Select the Muse app and open **Configure**.
+3. Confirm `SRSekhar/Personal-Family-Office` is included in repository access.
+4. Grant only these repository permissions:
+   - **Contents: Read and write**
+   - **Pull requests: Read and write**
+5. Save/approve the permission update and reinstall/authorize if GitHub prompts for it.
+
+### Acceptance sequence after the grant
+
+1. Repeat the same write probe; require HTTP success rather than 403.
+2. Verify creation of a disposable branch at the exact current main tip.
+3. Verify opening a draft PR from that branch; close the test PR and remove the test branch after evidence is captured.
+4. Run the Calculator-only canary; inspect run #237 diagnostics in the GitHub Actions UI as the connected interface cannot retrieve them.
+5. Require one agent-produced commit, focused tests passing, and a published PR before re-enabling parallel agents or any scheduled execution.
+
+Do not widen workflow-level permissions, enable `bypassPermissions`, rotate model credentials, or change the gateway to address this installation-level 403. The hourly cron declaration currently has a job condition that excludes `schedule` events; retain that fail-closed behavior until the acceptance sequence succeeds.
