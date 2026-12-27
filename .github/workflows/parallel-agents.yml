@@ -149,14 +149,6 @@ jobs:
             label: Calculator Agent
             scope: "packages/calculators/** and their direct tests"
             mission: "Find and fix one concrete calculation correctness or edge-case gap supported by the active sprint, backlog, or reproducible defect. Preserve existing domain contracts and avoid duplicating formulas."
-          - role: dashboard
-            label: Dashboard Agent
-            scope: "apps/dashboard/**, scripts/dashboard/**, and direct dashboard/browser tests"
-            mission: "Find and complete one concrete local-first dashboard workflow gap or reproducible browser defect. Preserve sample/private separation and existing local-only privacy boundaries."
-          - role: reports-data
-            label: Reports & Data Integrity Agent
-            scope: "packages/models/**, packages/reports/**, apps/cli/**, and their direct tests"
-            mission: "Find and fix one concrete import/export, backup/restore, validation, or offline-report correctness gap. Use synthetic fixtures and preserve existing schemas unless a documented migration is required."
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
