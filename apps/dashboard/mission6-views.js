@@ -27,6 +27,7 @@ import { readJsonArray } from './storage.js';
 import { readSavedGoals } from './goals-storage.js';
 import { validateHistoricalSnapshots } from './historical-snapshots.js';
 import { sharedWorkspaceSnapshot } from './workspace-snapshot.js';
+import { confirmInPage } from './confirm-dialog.js';
 
 const RECORDS_STORAGE_KEY = 'pfo-os.dashboard.private.v1';
 const SNAPSHOTS_STORAGE_KEY = 'pfo-os.historical-snapshots.v1';
@@ -762,13 +763,18 @@ export function initializeMission6Views() {
     }
     const clearHistory = $('#import-history-clear');
     if (clearHistory) {
-        clearHistory.addEventListener('click', () => {
-            if (
-                !window.confirm(
-                    'Clear the import history log? This removes only the log of past imports, never any financial data.',
-                )
-            )
-                return;
+        clearHistory.addEventListener('click', async () => {
+            const confirmed = await confirmInPage(
+                'Clear the import history log? This removes only the log of past imports, never any financial data.',
+                {
+                    title: 'Clear import history',
+                    confirmLabel: 'Clear import history',
+                    armedLabel: 'Confirm history clear — click again within 15 seconds',
+                },
+            );
+            if (!confirmed) return;
+            // Clearing is idempotent: a log already cleared while
+            // the dialog was open simply re-renders empty.
             if (clearImportHistory(localStorage)) renderImportHistory();
         });
     }

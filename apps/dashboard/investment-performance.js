@@ -1,6 +1,7 @@
 import { analyzeInvestmentPerformanceMath } from './calculators-runtime/InvestmentPerformanceMath.js';
 import { investmentCashFlowsToCsv, investmentPerformanceToCsv, investmentPerformanceToHtml } from './investment-performance-export.js';
 import { isPrivateWorkspaceAllowed } from './workspace-security.js';
+import { confirmInPage } from './confirm-dialog.js';
 
 const $ = (selector) => document.querySelector(selector);
 const money = (amount) => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(amount);
@@ -111,7 +112,7 @@ export function initializeInvestmentPerformanceCalculator() {
             return;
         }
         const reader = new FileReader();
-        reader.addEventListener('load', () => {
+        reader.addEventListener('load', async () => {
             try {
                 const imported = parseInvestmentCashFlowsCsv(String(reader.result));
                 const contributions = imported.reduce((sum, flow) => sum + (flow.amount < 0 ? Math.abs(flow.amount) : 0), 0);
@@ -123,8 +124,27 @@ export function initializeInvestmentPerformanceCalculator() {
                     '',
                     'Importing this CSV replaces all cash flows currently entered in the calculator. Continue?'
                 ].join('\n');
-                if (!window.confirm(preview)) {
+                const rowsBaseline = [...rows.querySelectorAll('.investment-flow-row')]
+                    .map((row) => row.querySelector('.investment-flow-date').value
+                        + '|' + row.querySelector('.investment-flow-amount').value)
+                    .join('\n');
+                const confirmed = await confirmInPage(preview, {
+                    title: 'Investment cash-flow CSV preview',
+                    confirmLabel: 'Replace calculator cash flows',
+                    armedLabel: 'Confirm calculator CSV import — click again within 15 seconds',
+                });
+                if (!confirmed) {
                     $('#investment-performance-import-status').textContent = 'CSV import cancelled. Existing cash flows were not changed.';
+                    return;
+                }
+                // Re-validate after the async confirmation: refuse
+                // if the entered cash flows changed while confirming.
+                const rowsNow = [...rows.querySelectorAll('.investment-flow-row')]
+                    .map((row) => row.querySelector('.investment-flow-date').value
+                        + '|' + row.querySelector('.investment-flow-amount').value)
+                    .join('\n');
+                if (rowsNow !== rowsBaseline) {
+                    $('#investment-performance-import-status').textContent = 'Entered cash flows changed while confirming, so nothing was imported. Review the calculator and import again.';
                     return;
                 }
                 rows.replaceChildren(...imported.map((flow) => createCashFlowRow({ ...flow, onRemove: invalidatePerformance })));

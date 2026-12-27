@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import {
     CONFIRM_ARM_TIMEOUT_MS,
+    confirmInPage,
     createConfirmDialogConfirmer,
 } from '../confirm-dialog.js';
 
@@ -188,22 +189,122 @@ describe('Wave K1 app wiring', () => {
         expect(html).toContain('id="confirm-dialog-text"');
         expect(html).toContain('id="confirm-dialog-confirm-button"');
         expect(html).toContain('id="confirm-dialog-cancel-button"');
-        expect(app).toContain('createConfirmDialogConfirmer');
-        // Save-over, CSV replacement, record/goal delete, snapshot removal.
-        expect(app.match(/await confirmDestructive\(/g)).toHaveLength(5);
+        expect(app).toContain("import { confirmInPage } from './confirm-dialog.js';");
+        // Save-over, CSV replacement, record/goal delete, snapshot
+        // removal, plus the two Wave L2 file-picker pre-confirms.
+        expect(app.match(/await confirmDestructive\(/g)).toHaveLength(7);
         expect(app).not.toContain("window.confirm('Delete saved goal");
         expect(app).not.toContain('window.confirm(`Delete "');
         expect(app).not.toContain('window.confirm(\n        \'Remove the historical snapshot');
         expect(app).not.toContain('window.confirm(restoreMarker');
         expect(app).not.toContain("window.confirm(\n                'Records CSV import preview:");
-        // Only the six file-picker pre-confirms remain native in
-        // app.js (ranked remainder in confirm-dialog.js); a new
-        // native confirm here must be a deliberate, reviewed change.
-        expect(app.match(/window\.confirm\(/g)).toHaveLength(6);
+        // Wave L2 converted the six file-picker pre-confirms too:
+        // no native confirm remains in app.js, and a new one must
+        // be a deliberate, reviewed change.
+        expect(app).not.toContain('window.confirm(');
         // Stacking guard: never confirm over the restore preview.
         expect(app).toContain('if (restorePreviewConfirmer.isOpen) return Promise.resolve(false);');
         // Post-confirm re-validation for the async gap.
         expect(app).toContain('restoreBlocksDatabaseSave()) {\n                // A restore became outstanding');
         expect(app).toContain('restoreImportInProgress || (!restoreMarker && readRestoreMarker(localStorage))');
+    });
+});
+
+describe('shared confirmInPage helper (Wave L2)', () => {
+    function makeDocument({ withDialog = true, restoreOpen = false } = {}) {
+        const elements = {
+            '#confirm-dialog': new StubDialog(),
+            '#confirm-dialog-title': new StubElement(),
+            '#confirm-dialog-text': new StubElement(),
+            '#confirm-dialog-confirm-button': new StubElement(),
+            '#confirm-dialog-cancel-button': new StubElement(),
+            '#restore-preview-dialog': { open: restoreOpen },
+        };
+        return {
+            elements,
+            querySelector(selector) {
+                if (!withDialog && selector.startsWith('#confirm-dialog')) return null;
+                return elements[selector] ?? null;
+            },
+        };
+    }
+
+    it('fails closed when the dialog elements are missing', async () => {
+        await expect(confirmInPage('Delete?', {}, makeDocument({ withDialog: false })))
+            .resolves.toBe(false);
+        await expect(confirmInPage('Delete?', {}, null)).resolves.toBe(false);
+        await expect(confirmInPage('Delete?', {}, {})).resolves.toBe(false);
+    });
+
+    it('refuses to stack over an open restore preview', async () => {
+        const documentRef = makeDocument({ restoreOpen: true });
+        await expect(confirmInPage('Replace?', {}, documentRef)).resolves.toBe(false);
+        expect(documentRef.elements['#confirm-dialog'].open).toBe(false);
+    });
+
+    it('shares one confirmer per document: concurrent requests fail closed', async () => {
+        const documentRef = makeDocument();
+        const options = {
+            title: 'Delete transaction',
+            confirmLabel: 'Delete transaction',
+            armedLabel: 'Confirm transaction delete — click again within 15 seconds',
+        };
+        const pending = confirmInPage('Delete "<b>rent</b>"?', options, documentRef);
+        const { elements } = documentRef;
+        expect(elements['#confirm-dialog'].open).toBe(true);
+        // Inert text and Cancel focused first, via the shared helper.
+        expect(elements['#confirm-dialog-text'].textContent).toBe('Delete "<b>rent</b>"?');
+        expect(elements['#confirm-dialog-cancel-button'].focused).toBe(true);
+        await expect(confirmInPage('Delete again?', options, documentRef)).resolves.toBe(false);
+        elements['#confirm-dialog-confirm-button'].click();
+        elements['#confirm-dialog-confirm-button'].click();
+        await expect(pending).resolves.toBe(true);
+        // The same shared instance serves the next request.
+        const second = confirmInPage('Delete more?', options, documentRef);
+        elements['#confirm-dialog-cancel-button'].click();
+        await expect(second).resolves.toBe(false);
+    });
+});
+
+describe('Wave L2 ranked-remainder wiring', () => {
+    const convertedModules = [
+        'app.js',
+        'cashflow.js',
+        'family-setup.js',
+        'investment-allocation-workspace.js',
+        'investment-concentration-workspace.js',
+        'investment-performance.js',
+        'mission6-views.js',
+    ];
+
+    it('leaves no native confirm in the converted modules', async () => {
+        for (const name of convertedModules) {
+            const source = await readFile(new URL('../' + name, import.meta.url), 'utf8');
+            expect(source, name).not.toMatch(/\b(?:window|windowRef|globalThis)\.confirm\s*\(/);
+            expect(source, name).toContain('confirmInPage');
+        }
+    });
+
+    it('gives every converted site a distinct confirm label', async () => {
+        const labels = [];
+        for (const name of convertedModules) {
+            const source = await readFile(new URL('../' + name, import.meta.url), 'utf8');
+            for (const match of source.matchAll(/confirmLabel: '([^']+)'/g)) {
+                labels.push(match[1]);
+            }
+        }
+        // Wave K five + Wave L2: 2 pre-confirms, 7 cash-flow sites
+        // (CSV import/append count as two labels), 2 policy saves,
+        // calculator CSV, import-history clear, family reload.
+        expect(labels).toHaveLength(5 + 2 + 8 + 2 + 1 + 1 + 1);
+        expect(new Set(labels).size).toBe(labels.length);
+    });
+
+    it('wraps long armed labels inside the dialog at 320px', async () => {
+        const css = await readFile(new URL('../styles.css', import.meta.url), 'utf8');
+        expect(css).toContain('.confirm-dialog .dialog-actions{flex-wrap:wrap}');
+        expect(css).toContain(
+            '.confirm-dialog .dialog-actions .button{max-width:100%;min-width:0;white-space:normal');
+        expect(css).toContain('.restore-preview-dialog,.confirm-dialog{width:min(720px,calc(100% - 30px))}');
     });
 });

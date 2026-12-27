@@ -36,6 +36,7 @@ import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { familyRegistryCollectionsFromServerRecord } from './family-registry.js';
 import { isPrivateWorkspaceAllowed } from './workspace-security.js';
 import { announceWorkspaceUpdated } from './workspace-snapshot.js';
+import { confirmInPage } from './confirm-dialog.js';
 
 const INVESTMENT_ACCOUNTS_STORAGE_KEY = 'pfo-os.investment-accounts.v1';
 
@@ -473,9 +474,15 @@ if (saveButton) {
 }
 
 const refreshButton = $('#family-setup-refresh');
-if (refreshButton) refreshButton.addEventListener('click', () => {
-    if (dirty && typeof globalThis.confirm === 'function'
-        && !globalThis.confirm('Reloading discards unsaved family changes. Continue?')) return;
+if (refreshButton) refreshButton.addEventListener('click', async () => {
+    if (dirty && !await confirmInPage('Reloading discards unsaved family changes. Continue?', {
+        title: 'Discard unsaved family changes',
+        confirmLabel: 'Discard and reload',
+        armedLabel: 'Confirm discard — click again within 15 seconds',
+    })) return;
+    // loadRecord re-checks the private-workspace gate, and if the
+    // record stopped being dirty while confirming (a save landed)
+    // reloading the saved record discards nothing.
     loadRecord();
 });
 

@@ -18,22 +18,19 @@
  *  - Single: one confirmation at a time; requests never stack.
  *  - The safe action (Cancel) takes initial focus.
  *
- * Remaining native confirms, ranked for a later wave (audit Wave K1):
- *  1. Cash-flow replacement previews (cashflow.js CSV/JSON/budget
- *     restore) — destructive, but that module is injected-window
- *     based and needs confirmer plumbing plus its smoke sites.
- *  2. Import-button / CSV-button pre-confirms (app.js) — they only
- *     gate opening the file picker; the destructive step behind
- *     them already re-confirms in-page (restore preview / CSV
- *     preview), and converting them must preserve the user
- *     activation the file picker requires.
- *  3. Immutable allocation/concentration policy saves — additive,
- *     prior versions preserved.
- *  4. Cash-flow transaction/budget deletes, duplicate-save and
- *     budget-copy confirms; investment-performance calculator CSV
- *     replace (unsaved calculator state only).
- *  5. Clear import-history log (log only, no financial data) and
- *     family-setup discard-unsaved-changes reload guard.
+ * Wave L2 converted the ranked remainder (audit Wave K1), in
+ * ranked order: (1) cash-flow replacement previews (CSV/JSON/budget
+ * restore), (2) import-button / CSV-button pre-confirms — the
+ * second confirm click supplies the user activation the file
+ * picker needs, and the destructive step behind them still
+ * re-confirms in-page, (3) immutable allocation/concentration
+ * policy saves, (4) cash-flow transaction/budget deletes,
+ * duplicate-save and budget-copy confirms plus the
+ * investment-performance calculator CSV replace, and (5) clear
+ * import-history log and the family-setup discard-unsaved-changes
+ * reload guard. No native `window.confirm` sites remain in the
+ * dashboard; callers re-validate state that could change while
+ * the dialog is open before acting on a confirmation.
  */
 
 export const CONFIRM_ARM_TIMEOUT_MS = 15000;
@@ -139,4 +136,48 @@ export function createConfirmDialogConfirmer({
             });
         },
     };
+}
+
+// One shared confirmer per document, bound to the single
+// #confirm-dialog element in index.html, so every module confirms
+// through the same dialog instance: requests can never stack, and
+// a second concurrent request fails closed. Modules that used to
+// call window.confirm/globalThis.confirm (cashflow, family-setup,
+// mission6-views, the policy workspaces, the performance
+// calculator) call confirmInPage instead; app.js keeps its
+// confirmDestructive wrapper on top of it.
+const sharedConfirmers = new WeakMap();
+
+/**
+ * Confirm in-page through the shared #confirm-dialog. Fail-closed:
+ * a missing document/dialog element, an open restore preview (a
+ * confirmation must never stack over it), or any path other than
+ * the armed second confirm click resolves `false`.
+ */
+export function confirmInPage(text, options = {}, documentRef = globalThis.document) {
+    if (!documentRef || typeof documentRef.querySelector !== 'function') {
+        return Promise.resolve(false);
+    }
+    if (documentRef.querySelector('#restore-preview-dialog')?.open) {
+        return Promise.resolve(false);
+    }
+    let confirmer = sharedConfirmers.get(documentRef);
+    if (!confirmer) {
+        const dialog = documentRef.querySelector('#confirm-dialog');
+        const messageText = documentRef.querySelector('#confirm-dialog-text');
+        const confirmButton = documentRef.querySelector('#confirm-dialog-confirm-button');
+        const cancelButton = documentRef.querySelector('#confirm-dialog-cancel-button');
+        if (!dialog || !messageText || !confirmButton || !cancelButton) {
+            return Promise.resolve(false);
+        }
+        confirmer = createConfirmDialogConfirmer({
+            dialog,
+            titleText: documentRef.querySelector('#confirm-dialog-title'),
+            messageText,
+            confirmButton,
+            cancelButton,
+        });
+        sharedConfirmers.set(documentRef, confirmer);
+    }
+    return confirmer.confirm(text, options);
 }

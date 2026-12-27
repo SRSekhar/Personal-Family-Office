@@ -364,3 +364,40 @@ describe('cash trace checkpoints at 100k scale (Wave H3)', () => {
         expect(() => validateInvestmentCashCollections(value)).toThrow(/Cash transfers cannot predate/);
     });
 });
+
+describe('investment cash validation memoization (Wave L3)', () => {
+    it('reuses the result for frozen constituents and recomputes after an edit', async () => {
+        const { deepFreeze } = await import('./workspace-snapshot.js');
+        const value = fixture();
+        for (const key of Object.keys(value)) deepFreeze(value[key]);
+        const first = validateInvestmentCashCollections(value);
+        expect(validateInvestmentCashCollections({ ...value })).toBe(first);
+        expect(Object.isFrozen(first.investmentCashMovements)).toBe(true);
+        const edited = {
+            ...value,
+            investmentCashMovements: deepFreeze(value.investmentCashMovements.map((item) =>
+                item.id === 'contribution'
+                    ? { ...item, amount: { amount: 750.25, currency: 'INR' } }
+                    : item)),
+        };
+        const after = validateInvestmentCashCollections(edited);
+        expect(after).not.toBe(first);
+        expect(after.investmentCashMovements[1].amount.amount).toBe(750.25);
+        expect(first.investmentCashMovements[1].amount.amount).toBe(500);
+    });
+
+    it('malformed frozen cash collections fail closed on every call', async () => {
+        const { deepFreeze } = await import('./workspace-snapshot.js');
+        const value = fixture();
+        for (const key of Object.keys(value)) deepFreeze(value[key]);
+        const malformed = {
+            ...value,
+            investmentCashMovements: deepFreeze(value.investmentCashMovements.map((item) =>
+                item.id === 'contribution'
+                    ? { ...item, amount: { amount: -500, currency: 'INR' } }
+                    : item)),
+        };
+        expect(() => validateInvestmentCashCollections(malformed)).toThrow(/contribution must increase/i);
+        expect(() => validateInvestmentCashCollections(malformed)).toThrow(/contribution must increase/i);
+    });
+});

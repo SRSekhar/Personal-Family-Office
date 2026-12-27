@@ -1,4 +1,5 @@
 import { isExactPaiseAmount } from './exact-paise.js';
+import { createValidationMemo } from './workspace-snapshot.js';
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const PERIOD_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -36,7 +37,23 @@ export function findPotentialDuplicateCashFlowEntry(entries, candidate, excludeI
         && entry.recurring === candidate.recurring) ?? null;
 }
 
+const entriesValidationMemo = createValidationMemo();
+const budgetsValidationMemo = createValidationMemo();
+
+/**
+ * Memoized on the exact identity of the entries array when it is
+ * deep-frozen (Wave L3): the snapshot parse behind app.js renders
+ * and the cash-flow workspace's frozen loaded entries validate once
+ * instead of once per summary per render; any edit replaces the
+ * array and recomputes, and mutable inputs always validate fresh.
+ * Memoized results are deep-frozen; treat them as read-only.
+ */
 export function validateCashFlowEntries(entries) {
+    return entriesValidationMemo.run([entries],
+        () => validateCashFlowEntriesFresh(entries));
+}
+
+function validateCashFlowEntriesFresh(entries) {
     if (!Array.isArray(entries)) throw new Error('Cash flow ledger must be an array.');
     const seen = new Set();
     let income = 0;
@@ -61,6 +78,11 @@ export function validateCashFlowEntries(entries) {
 }
 
 export function validateCashFlowBudgets(value) {
+    return budgetsValidationMemo.run([value],
+        () => validateCashFlowBudgetsFresh(value));
+}
+
+function validateCashFlowBudgetsFresh(value) {
     if (!Array.isArray(value)) throw new Error('Saved budgets must be a list.');
     const seen = new Set();
     return value.map((budget) => {
@@ -225,7 +247,9 @@ export function sortCashFlowEntries(entries, order = 'date-newest') {
     if (!Object.hasOwn(comparators, order)) {
         throw new RangeError('Order must be date-newest, date-oldest, amount-high, amount-low, or category-az.');
     }
-    return validateCashFlowEntries(entries).sort((a, b) => comparators[order](a, b)
+    // Copy before sorting: a memoized validated result is frozen
+    // and shared between renders, so it must never be sorted in place.
+    return [...validateCashFlowEntries(entries)].sort((a, b) => comparators[order](a, b)
         || b.date.localeCompare(a.date)
         || a.description.localeCompare(b.description)
         || a.id.localeCompare(b.id));

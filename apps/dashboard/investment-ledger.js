@@ -1,5 +1,6 @@
 import { isCanonicalTimestamp } from './canonical-timestamp.js';
 import { isExactPaiseAmount } from './exact-paise.js';
+import { createValidationMemo } from './workspace-snapshot.js';
 
 const CURRENCIES = new Set(['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'JPY', 'AUD', 'CAD', 'CHF']);
 const ACCOUNT_TYPES = new Set(['Brokerage', 'MutualFund', 'Retirement', 'ProvidentFund', 'FixedDeposit', 'Other']);
@@ -60,8 +61,28 @@ function optionalText(value, label) {
     return value === undefined ? undefined : requireText(value, label);
 }
 
-/** Validate and normalize the serialized investment-ledger collections used by full-workspace backups. */
+const ledgerValidationMemo = createValidationMemo();
+
+/**
+ * Validate and normalize the serialized investment-ledger
+ * collections used by full-workspace backups. When the four
+ * constituent collections are the shared snapshot's deep-frozen
+ * parse (every workspace render), the validated result is memoized
+ * on their exact identity (Wave L3): repeated renders reuse it
+ * instead of re-validating up to 100k transactions, any edit
+ * re-parses to a new identity and recomputes, and mutable inputs
+ * (persist, backup, import) always validate fresh. Memoized
+ * results are deep-frozen; treat them as read-only.
+ */
 export function validateInvestmentLedgerCollections(input) {
+    return ledgerValidationMemo.run(
+        [input?.investmentAccounts, input?.investmentInstruments,
+            input?.investmentTransactions, input?.investmentValuations],
+        () => validateInvestmentLedgerCollectionsFresh(input),
+    );
+}
+
+function validateInvestmentLedgerCollectionsFresh(input) {
     if (!input || typeof input !== 'object') throw new Error('Investment ledger collections are required.');
     const { investmentAccounts, investmentInstruments, investmentTransactions, investmentValuations } = input;
     for (const [items, label] of [

@@ -15,12 +15,114 @@
  * malformed detail refreshes everything — fail-safe, never stale.
  */
 
-function deepFreeze(value) {
-    if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
-        for (const child of Object.values(value)) deepFreeze(child);
-        Object.freeze(value);
+// Nodes proven deep-frozen (by deepFreeze below, or by a full
+// isDeepFrozen traversal), so repeat checks are O(1) instead of
+// re-walking a 100k-record collection on every render.
+const verifiedDeepFrozen = new WeakSet();
+
+function childObjects(node, visit) {
+    if (Array.isArray(node)) {
+        for (let index = 0; index < node.length; index += 1) {
+            const child = node[index];
+            if (child !== null && typeof child === 'object') visit(child);
+        }
+    } else {
+        for (const key in node) {
+            const child = node[key];
+            if (child !== null && typeof child === 'object') visit(child);
+        }
+    }
+}
+
+export function deepFreeze(value) {
+    if (value === null || typeof value !== 'object' || verifiedDeepFrozen.has(value)) {
+        return value;
+    }
+    const seen = new Set();
+    const stack = [value];
+    while (stack.length > 0) {
+        const node = stack.pop();
+        if (seen.has(node) || verifiedDeepFrozen.has(node)) continue;
+        seen.add(node);
+        // Traverse even already-frozen nodes: a shallow-frozen node
+        // can still hold mutable children, and only a full walk
+        // proves (and completes) the deep freeze.
+        childObjects(node, (child) => stack.push(child));
+        Object.freeze(node);
+        verifiedDeepFrozen.add(node);
     }
     return value;
+}
+
+/**
+ * Per-render re-validation memoization (Wave L3, ruling 4A).
+ *
+ * The shared snapshot already parses once per raw string, but every
+ * render still re-ran the collection validators over the frozen
+ * parse: each workspace's readLedger() re-validated the whole
+ * investment ledger (40 call sites, transitive through the cash /
+ * allocation / exposure / drawdown readers), so one
+ * `pfo:workspace-updated` wave re-validated a 100k-transaction
+ * ledger dozens of times at ~300 ms each.
+ *
+ * A validation memo caches a validator's result keyed by the exact
+ * identity of its constituent input collections — never by time,
+ * never by a hash that could collide. Caching is allowed only when
+ * every constituent is deep-frozen (the snapshot's parse, or a
+ * previously memoized frozen result): a frozen input cannot change
+ * under its identity, so a hit can never serve a stale figure, and
+ * any edit produces a new parse with a new identity, which
+ * recomputes. Mutable inputs (persist paths, backup payloads,
+ * imports) bypass the cache entirely and always re-validate, so
+ * fail-closed semantics there are unchanged. A validation failure
+ * is never cached: malformed input throws on every call. Cached
+ * results are deep-frozen before they are shared, so no caller can
+ * mutate another render's view or poison the cache.
+ */
+function isDeepFrozen(value) {
+    if (value === null || typeof value !== 'object') return true;
+    if (verifiedDeepFrozen.has(value)) return true;
+    const seen = new Set();
+    const stack = [value];
+    const verified = [];
+    while (stack.length > 0) {
+        const node = stack.pop();
+        if (seen.has(node) || verifiedDeepFrozen.has(node)) continue;
+        if (!Object.isFrozen(node)) return false;
+        seen.add(node);
+        verified.push(node);
+        childObjects(node, (child) => stack.push(child));
+    }
+    for (const node of verified) verifiedDeepFrozen.add(node);
+    return true;
+}
+
+export function createValidationMemo() {
+    const root = new WeakMap();
+    return {
+        /**
+         * Result of `compute()` for the exact constituent `parts`,
+         * memoized when every part is deep-frozen; computed fresh
+         * (and never cached) otherwise.
+         */
+        run(parts, compute) {
+            if (!Array.isArray(parts) || parts.length === 0
+                || parts.some((part) => part === null || typeof part !== 'object' || !isDeepFrozen(part))) {
+                return compute();
+            }
+            let node = root;
+            for (const part of parts.slice(0, -1)) {
+                let next = node.get(part);
+                if (!next) { next = new WeakMap(); node.set(part, next); }
+                node = next;
+            }
+            const last = parts[parts.length - 1];
+            if (node.has(last)) return node.get(last);
+            const result = deepFreeze(compute());
+            node.set(last, result);
+            return result;
+        },
+    };
 }
 
 export function createWorkspaceSnapshot(storage) {

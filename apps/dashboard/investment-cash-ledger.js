@@ -1,5 +1,6 @@
 import { isCanonicalTimestamp } from './canonical-timestamp.js';
 import { isExactPaiseAmount } from './exact-paise.js';
+import { createValidationMemo } from './workspace-snapshot.js';
 
 const CURRENCIES = new Set(['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'JPY', 'AUD', 'CAD', 'CHF']);
 const MOVEMENT_TYPES = new Set(['OpeningBalance', 'ExternalContribution', 'ExternalWithdrawal', 'Correction']);
@@ -37,8 +38,27 @@ function byRecordedAndEffectiveDate(items, effectiveKey, asOf, recordedCutoff) {
         .sort((a, b) => a[effectiveKey].localeCompare(b[effectiveKey]) || a.recordedAt.localeCompare(b.recordedAt) || a.id.localeCompare(b.id));
 }
 
-/** Validate schema-v6 cash collections without inferring balances or creating cash accounts. */
+const cashValidationMemo = createValidationMemo();
+
+/**
+ * Validate schema-v6 cash collections without inferring balances or
+ * creating cash accounts. Memoized on the exact identity of the six
+ * constituent collections when they are deep-frozen (Wave L3): the
+ * snapshot's cash parse plus the memoized ledger result make every
+ * render after the first a cache hit, any edit recomputes, and
+ * mutable inputs always validate fresh. Memoized results are
+ * deep-frozen; treat them as read-only.
+ */
 export function validateInvestmentCashCollections(input) {
+    return cashValidationMemo.run(
+        [input?.investmentAccounts, input?.investmentCashAccounts,
+            input?.investmentCashMovements, input?.investmentCashTransfers,
+            input?.investmentCashStatements, input?.investmentTransactions],
+        () => validateInvestmentCashCollectionsFresh(input),
+    );
+}
+
+function validateInvestmentCashCollectionsFresh(input) {
     if (!input || typeof input !== 'object') throw new Error('Investment cash collections are required.');
     const { investmentAccounts, investmentCashAccounts, investmentCashMovements, investmentCashTransfers, investmentCashStatements,
         investmentTransactions } = input;

@@ -6,7 +6,7 @@ import { AI_PROVIDER_SELECTION_KEY, parseAiProviderSelection } from './ai-provid
 import { MARKET_INTELLIGENCE_LAB_NAMESPACE, labRecordCount, parseLabRecords, serializeLabRecords } from './market-intelligence-lab.js';
 import { FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE, parseFireSimulationRecords, serializeFireSimulationRecords } from './fire-simulation-records.js';
 import { createRestorePreviewConfirmer } from './restore-preview-dialog.js';
-import { createConfirmDialogConfirmer } from './confirm-dialog.js';
+import { confirmInPage } from './confirm-dialog.js';
 import {
     RESTORE_DRILL_RECORD_STORAGE_NAMESPACE, createRestoreDrillRecord,
     describeRestoreDrillRecord, parseRestoreDrillRecord,
@@ -242,22 +242,17 @@ const $ = (selector) => document.querySelector(selector);
 // Wave K1 generalized the pattern (confirm-dialog.js) to the
 // riskiest remaining destructive confirms: SQLite save-over, the
 // records-CSV replacement preview, record/goal deletion and
-// historical-snapshot removal. The import-button/CSV-button
-// pre-confirms keep window.confirm for now: they only gate the file
-// picker and the destructive step behind them re-confirms in-page
-// (ranked remainder in confirm-dialog.js).
+// historical-snapshot removal. Wave L2 converted the ranked
+// remainder, including the import-button/CSV-button pre-confirms
+// below: the armed second confirm click supplies the user
+// activation the file picker needs, and the destructive step
+// behind them still re-confirms in-page (restore preview / CSV
+// preview).
 const restorePreviewConfirmer = createRestorePreviewConfirmer({
     dialog: $('#restore-preview-dialog'),
     previewText: $('#restore-preview-text'),
     confirmButton: $('#restore-preview-confirm-button'),
     cancelButton: $('#restore-preview-cancel-button'),
-});
-const confirmDialogConfirmer = createConfirmDialogConfirmer({
-    dialog: $('#confirm-dialog'),
-    titleText: $('#confirm-dialog-title'),
-    messageText: $('#confirm-dialog-text'),
-    confirmButton: $('#confirm-dialog-confirm-button'),
-    cancelButton: $('#confirm-dialog-cancel-button'),
 });
 
 /**
@@ -269,7 +264,7 @@ const confirmDialogConfirmer = createConfirmDialogConfirmer({
  */
 function confirmDestructive(text, options) {
     if (restorePreviewConfirmer.isOpen) return Promise.resolve(false);
-    return confirmDialogConfirmer.confirm(text, options);
+    return confirmInPage(text, options);
 }
 
 /** Show the last-landed-restore record (or unknown) in backup/restore UI. */
@@ -4831,31 +4826,51 @@ $('#export-financial-health-html').addEventListener('click', exportFinancialHeal
 $('#export-allocation-csv').addEventListener('click', exportAllocationCsv);
 $('#export-allocation-html').addEventListener('click', exportAllocationHtml);
 $('#export-view-csv-button').addEventListener('click', exportViewCsv);
-$('#import-button').addEventListener('click', () => {
+$('#import-button').addEventListener('click', async () => {
     if (!isPrivateWorkspaceAllowed(window.location.hostname)) {
         showLocalWorkspaceRequired();
         return;
     }
-    if (workspace === 'demo') {
-        if (!window.confirm('Importing replaces the sample view with your private workspace. Continue?')) return;
-    } else if (!privateStorageHealthy) {
-        if (!window.confirm('Saved data could not be read. Importing a valid backup will replace the unreadable saved data. Continue?')) return;
-    } else if (records.length > 0) {
-        if (!window.confirm('Importing replaces all records in your private workspace. Export a backup first if you want to keep them. Continue?')) return;
-    }
+    const preConfirmState = workspace + '|' + privateStorageHealthy + '|' + (records.length > 0);
+    const preConfirmText = workspace === 'demo'
+        ? 'Importing replaces the sample view with your private workspace. Continue?'
+        : !privateStorageHealthy
+            ? 'Saved data could not be read. Importing a valid backup will replace the unreadable saved data. Continue?'
+            : records.length > 0
+                ? 'Importing replaces all records in your private workspace. Export a backup first if you want to keep them. Continue?'
+                : null;
+    if (preConfirmText !== null && !await confirmDestructive(preConfirmText, {
+        title: 'Import backup',
+        confirmLabel: 'Choose backup file',
+        armedLabel: 'Confirm backup import — click again within 15 seconds',
+    })) return;
+    // Re-validate after the async confirmation: if the workspace
+    // state the message described changed while the dialog was
+    // open, do not open the picker on a stale warning.
+    if (workspace + '|' + privateStorageHealthy + '|' + (records.length > 0) !== preConfirmState) return;
     $('#import-file').click();
 });
 $('#import-file').addEventListener('change', (event) => importData(event.target.files?.[0]));
-$('#import-csv-button').addEventListener('click', () => {
+$('#import-csv-button').addEventListener('click', async () => {
     if (!isPrivateWorkspaceAllowed(window.location.hostname)) {
         showLocalWorkspaceRequired();
         return;
     }
-    if (workspace === 'demo' && !window.confirm('Importing a CSV replaces the sample view with your private workspace. Continue?')) return;
-    if (workspace === 'private' && !privateStorageHealthy
-        && !window.confirm('Saved data could not be read. Importing a CSV will replace the unreadable financial records. Continue?')) return;
-    if (workspace === 'private' && privateStorageHealthy && records.length > 0
-        && !window.confirm('Importing a CSV replaces all financial records in your private workspace. Saved goals are preserved. Continue?')) return;
+    const preConfirmState = workspace + '|' + privateStorageHealthy + '|' + (records.length > 0);
+    const preConfirmText = workspace === 'demo'
+        ? 'Importing a CSV replaces the sample view with your private workspace. Continue?'
+        : workspace === 'private' && !privateStorageHealthy
+            ? 'Saved data could not be read. Importing a CSV will replace the unreadable financial records. Continue?'
+            : workspace === 'private' && privateStorageHealthy && records.length > 0
+                ? 'Importing a CSV replaces all financial records in your private workspace. Saved goals are preserved. Continue?'
+                : null;
+    if (preConfirmText !== null && !await confirmDestructive(preConfirmText, {
+        title: 'Import records CSV',
+        confirmLabel: 'Choose CSV file',
+        armedLabel: 'Confirm CSV import — click again within 15 seconds',
+    })) return;
+    // Re-validate after the async confirmation (see import-button).
+    if (workspace + '|' + privateStorageHealthy + '|' + (records.length > 0) !== preConfirmState) return;
     $('#import-csv-file').click();
 });
 $('#import-csv-file').addEventListener('change', (event) => importCsvData(event.target.files?.[0]));

@@ -7,6 +7,7 @@ import {
     validateInstrumentClassifications
 } from './instrument-classification.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
+import { confirmInPage } from './confirm-dialog.js';
 
 const CLASSIFICATION_KEY = 'pfo-os.instrument-classifications.v1';
 const GROUPING_LABELS = { instrumentType: 'Instrument type', instrument: 'Instrument', assetClass: 'Asset class',
@@ -397,9 +398,16 @@ export function initializeInvestmentAllocationWorkspace() {
             const validated = validateInvestmentAllocationPolicies([...policies, policy], {
                 accounts: ledger.investmentAccounts, instruments: ledger.investmentInstruments
             });
-            const confirmed = window.confirm('Save immutable allocation policy ' + policy.name + ' v' + policy.version
-                + '? Existing policy versions will remain unchanged. Target weights must total 100%.');
+            const confirmed = await confirmInPage('Save immutable allocation policy ' + policy.name + ' v' + policy.version
+                + '? Existing policy versions will remain unchanged. Target weights must total 100%.', {
+                title: 'Save allocation policy',
+                confirmLabel: 'Save allocation policy',
+                armedLabel: 'Confirm allocation policy save — click again within 15 seconds',
+            });
             if (!confirmed) return;
+            // Post-confirm re-validation: commitPolicyVersion below
+            // refuses if the policy baseline changed while the
+            // dialog was open.
             const commitPolicyVersion = () => {
                 if (localStorage.getItem(POLICY_KEY) !== policyStorageBaseline) {
                     throw new Error('Allocation policies changed in another tab while this version was being prepared. Reload the policy history and retry; no changes were written.');

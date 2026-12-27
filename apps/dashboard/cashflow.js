@@ -4,9 +4,11 @@ import {
     summarizeCashFlowByMonth, summarizeCashFlowByYear, validateCashFlowEntries
 } from './cashflow-ledger.js';
 import { amountTextExceedsPaisePrecision } from './exact-paise.js';
+import { deepFreeze } from './workspace-snapshot.js';
 import {
     RENDER_WINDOW_LIMITS, appendRenderDisclosureRow, renderWindow, renderWindowDisclosure,
 } from './render-window.js';
+import { confirmInPage } from './confirm-dialog.js';
 
 const STORAGE_KEY = 'pfo-os.cash-flow.v1';
 const BUDGET_STORAGE_KEY = 'pfo-os.cash-flow-budgets.v1';
@@ -124,7 +126,11 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
     function load() {
         try {
             const raw = windowRef.localStorage.getItem(STORAGE_KEY);
-            entries = raw === null ? [] : validateCashFlowEntries(JSON.parse(raw));
+            // Frozen once loaded (Wave L3): edits replace the array,
+            // and the frozen identity lets every per-render summary
+            // reuse the memoized validation instead of re-validating
+            // the whole ledger per summary.
+            entries = raw === null ? [] : deepFreeze(validateCashFlowEntries(JSON.parse(raw)));
             storageHealthy = true;
         } catch {
             entries = [];
@@ -146,7 +152,7 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
             message(error instanceof Error ? error.message : 'Could not safely save cash flow data.', true);
             return false;
         }
-        entries = validated;
+        entries = deepFreeze(validated);
         render();
         windowRef.dispatchEvent(new Event('pfo:cashflow-updated'));
         return true;
@@ -633,7 +639,7 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
             const remove = documentRef.createElement('button');
             remove.type = 'button'; remove.className = 'row-action'; remove.textContent = 'Delete';
             remove.setAttribute('aria-label', 'Delete ' + entry.description);
-            remove.addEventListener('click', () => {
+            remove.addEventListener('click', async () => {
                 const confirmation = [
                     'Delete this cash-flow transaction?',
                     'Description: ' + entry.description,
@@ -642,9 +648,20 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
                     'Category: ' + entry.category,
                     'Amount: ' + money(entry.amount)
                 ].join('\n');
-                if (windowRef.confirm(confirmation)) {
-                    if (save(entries.filter((item) => item.id !== entry.id))) message('Transaction deleted.');
+                const confirmed = await confirmInPage(confirmation, {
+                    title: 'Delete cash-flow transaction',
+                    confirmLabel: 'Delete transaction',
+                    armedLabel: 'Confirm transaction delete — click again within 15 seconds',
+                }, documentRef);
+                if (!confirmed) return;
+                // Re-validate after the async confirmation: the
+                // transaction may have been removed while the
+                // dialog was open.
+                if (!entries.some((item) => item.id === entry.id)) {
+                    message('The transaction was already removed; nothing was deleted.');
+                    return;
                 }
+                if (save(entries.filter((item) => item.id !== entry.id))) message('Transaction deleted.');
             });
             actions.append(edit, duplicate, remove);
             row.append(actions);
@@ -667,7 +684,7 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
     function loadBudgets() {
         try {
             const raw = windowRef.localStorage.getItem(BUDGET_STORAGE_KEY);
-            budgets = raw === null ? [] : validateCashFlowBudgets(JSON.parse(raw));
+            budgets = raw === null ? [] : deepFreeze(validateCashFlowBudgets(JSON.parse(raw)));
             budgetStorageHealthy = true;
         } catch {
             budgets = [];
@@ -684,7 +701,7 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
         try {
             const validated = validateCashFlowBudgets(nextBudgets);
             windowRef.localStorage.setItem(BUDGET_STORAGE_KEY, JSON.stringify(validated));
-            budgets = validated;
+            budgets = deepFreeze(validated);
             renderBudgets();
             windowRef.dispatchEvent(new Event('pfo:cashflow-updated'));
             return true;
@@ -783,8 +800,20 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
                 remove.type = 'button'; remove.className = 'row-action'; remove.textContent = 'Delete';
                 remove.setAttribute('aria-label', 'Delete ' + item.category + ' budget');
                 remove.disabled = !budgetStorageHealthy;
-                remove.addEventListener('click', () => {
-                    if (!windowRef.confirm('Delete the ' + item.category + ' budget for ' + month + '?')) return;
+                remove.addEventListener('click', async () => {
+                    const confirmed = await confirmInPage(
+                        'Delete the ' + item.category + ' budget for ' + month + '?', {
+                            title: 'Delete budget',
+                            confirmLabel: 'Delete budget',
+                            armedLabel: 'Confirm budget delete — click again within 15 seconds',
+                        }, documentRef);
+                    if (!confirmed) return;
+                    // Re-validate after the async confirmation.
+                    if (!budgets.some((budget) => budget.month === month
+                        && budget.category.toLocaleLowerCase('en-US') === item.category.toLocaleLowerCase('en-US'))) {
+                        budgetMessage('The budget was already removed; nothing was deleted.');
+                        return;
+                    }
                     const nextBudgets = budgets.filter((budget) => budget.month !== month
                         || budget.category.toLocaleLowerCase('en-US') !== item.category.toLocaleLowerCase('en-US'));
                     if (saveBudgets(nextBudgets)) budgetMessage('Budget deleted. Recorded transactions were not changed.');
@@ -810,7 +839,7 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
 
     $('#cash-flow-budget-month').value = localMonthString();
     $('#cash-flow-budget-month').addEventListener('change', () => { resetBudgetForm(); renderBudgets(); });
-    $('#cash-flow-budget-copy-previous').addEventListener('click', () => {
+    $('#cash-flow-budget-copy-previous').addEventListener('click', async () => {
         if (!isLoopback(windowRef.location.hostname)) {
             budgetMessage('Use the local-only dashboard to manage personal budgets.', true);
             return;
@@ -846,11 +875,25 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
             '',
             'Existing budgets for ' + month + ' will not be overwritten. Transactions will not be changed.'
         ].join('\n');
-        if (!windowRef.confirm(preview)) {
+        const confirmed = await confirmInPage(preview, {
+            title: 'Copy previous-month budgets',
+            confirmLabel: 'Copy budgets',
+            armedLabel: 'Confirm budget copy — click again within 15 seconds',
+        }, documentRef);
+        if (!confirmed) {
             budgetMessage('Budget copy cancelled. Existing budgets and transactions were not changed.');
             return;
         }
-        const copied = toCopy.map((budget) => ({ ...budget, month }));
+        // Re-validate after the async confirmation: only copy
+        // categories still missing for the target month, so a
+        // budget added while the dialog was open is preserved.
+        const stillMissing = toCopy.filter((budget) => !budgets.some((existing) => existing.month === month
+            && existing.category.toLocaleLowerCase('en-US') === budget.category.toLocaleLowerCase('en-US')));
+        if (stillMissing.length === 0) {
+            budgetMessage('All categories from ' + previousMonth + ' already have budgets for ' + month + '. Existing limits were preserved.');
+            return;
+        }
+        const copied = stillMissing.map((budget) => ({ ...budget, month }));
         if (saveBudgets([...budgets, ...copied])) {
             resetBudgetForm();
             budgetMessage('Copied ' + copied.length + ' budget limit' + (copied.length === 1 ? '' : 's') + ' from ' + previousMonth + '. Existing limits were preserved.');
@@ -1248,7 +1291,7 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
         setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
-    $('#cash-flow-form').addEventListener('submit', (event) => {
+    $('#cash-flow-form').addEventListener('submit', async (event) => {
         event.preventDefault();
         if (!isLoopback(windowRef.location.hostname)) {
             message('Use the local-only dashboard to manage personal cash flow.', true);
@@ -1277,13 +1320,24 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
             return;
         }
         const duplicate = findPotentialDuplicateCashFlowEntry(entries, entry, editingId);
-        if (duplicate && !windowRef.confirm([
+        if (duplicate && !await confirmInPage([
             'A transaction with the same date, type, category, description, amount, and frequency already exists.',
             'Existing transaction: ' + duplicate.date + ' · ' + duplicate.description + ' · ' + money(duplicate.amount),
             '',
             'Save this as a separate transaction anyway?'
-        ].join('\\n'))) {
+        ].join('\n'), {
+            title: 'Possible duplicate transaction',
+            confirmLabel: 'Save duplicate transaction',
+            armedLabel: 'Confirm duplicate save — click again within 15 seconds',
+        }, documentRef)) {
             message('Save cancelled. The existing transaction was left unchanged.');
+            return;
+        }
+        // Re-validate after the async confirmation: the edited
+        // transaction may have been removed while confirming.
+        if (editingId !== null && !entries.some((item) => item.id === editingId)) {
+            message('The transaction being edited no longer exists; nothing was saved.', true);
+            resetForm();
             return;
         }
         const wasEditing = Boolean(editingId);
@@ -1303,7 +1357,7 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
             if (!file) return;
             if (rejectOversizedImport(file, (text) => message(text, true), () => { $('#' + inputId).value = ''; })) return;
             const reader = new FileReader();
-            reader.addEventListener('load', () => {
+            reader.addEventListener('load', async () => {
                 try {
                     if (appendMode && !storageHealthy) {
                         throw new Error('Appending is unavailable because saved data could not be validated. Use Import CSV to replace the ledger with a valid file and recover safely.');
@@ -1348,10 +1402,28 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
                     confirmLines.push('', appendMode
                         ? 'Existing transactions will be kept and the imported transactions appended. Continue?'
                         : 'Importing this CSV replaces all cash flow transactions stored in this browser. Continue?');
-                    if (!windowRef.confirm(confirmLines.join('\n'))) {
+                    const ledgerBaseline = windowRef.localStorage.getItem(STORAGE_KEY);
+                    const confirmed = await confirmInPage(confirmLines.join('\n'), appendMode ? {
+                        title: 'Cash-flow CSV append preview',
+                        confirmLabel: 'Append CSV transactions',
+                        armedLabel: 'Confirm CSV append — click again within 15 seconds',
+                    } : {
+                        title: 'Cash-flow CSV replacement preview',
+                        confirmLabel: 'Replace cash-flow transactions',
+                        armedLabel: 'Confirm CSV replacement — click again within 15 seconds',
+                    }, documentRef);
+                    if (!confirmed) {
                         message(appendMode
                             ? 'CSV append cancelled. Existing transactions were not changed.'
                             : 'CSV import cancelled. Existing transactions were not changed.');
+                        return;
+                    }
+                    // Re-validate after the async confirmation: the
+                    // preview totals described the ledger as it was,
+                    // so refuse if it changed while confirming.
+                    if (windowRef.localStorage.getItem(STORAGE_KEY) !== ledgerBaseline
+                        || (appendMode && !storageHealthy)) {
+                        message('Cash-flow transactions changed while confirming, so nothing was imported. Review the current ledger and import again.', true);
                         return;
                     }
                     const wasHealthy = storageHealthy;
@@ -1710,7 +1782,7 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
         if (!file) return;
         if (rejectOversizedImport(file, (text) => budgetMessage(text, true), () => { $('#cash-flow-budget-import-json').value = ''; })) return;
         const reader = new FileReader();
-        reader.addEventListener('load', () => {
+        reader.addEventListener('load', async () => {
             try {
                 if (!isLoopback(windowRef.location.hostname)) {
                     throw new Error('Use the local-only dashboard to import personal budget data.');
@@ -1733,8 +1805,19 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
                     'This replaces all saved category budgets in this browser. Cash-flow transactions will not be changed.',
                     'Continue?'
                 ].join('\n');
-                if (!windowRef.confirm(preview)) {
+                const budgetBaseline = windowRef.localStorage.getItem(BUDGET_STORAGE_KEY);
+                const confirmed = await confirmInPage(preview, {
+                    title: 'Budget backup restore preview',
+                    confirmLabel: 'Restore budgets',
+                    armedLabel: 'Confirm budget restore — click again within 15 seconds',
+                }, documentRef);
+                if (!confirmed) {
                     budgetMessage('Budget restore cancelled. Existing budgets and transactions were not changed.');
+                    return;
+                }
+                // Re-validate after the async confirmation.
+                if (windowRef.localStorage.getItem(BUDGET_STORAGE_KEY) !== budgetBaseline) {
+                    budgetMessage('Saved budgets changed while confirming, so nothing was restored. Review the current budgets and import again.', true);
                     return;
                 }
                 const wasHealthy = budgetStorageHealthy;
@@ -1823,7 +1906,7 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
         if (!file) return;
         if (rejectOversizedImport(file, (text) => message(text, true), () => { $('#cash-flow-import-json').value = ''; })) return;
         const reader = new FileReader();
-        reader.addEventListener('load', () => {
+        reader.addEventListener('load', async () => {
             try {
                 const payload = JSON.parse(String(reader.result));
                 if (!payload || payload.schemaVersion !== 1 || payload.currency !== CURRENCY || !Array.isArray(payload.entries)) {
@@ -1839,8 +1922,19 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
                     '',
                     'Importing this backup replaces all cash flow transactions stored in this browser. Continue?'
                 ].join('\n');
-                if (!windowRef.confirm(confirmMessage)) {
+                const ledgerBaseline = windowRef.localStorage.getItem(STORAGE_KEY);
+                const confirmed = await confirmInPage(confirmMessage, {
+                    title: 'Cash-flow backup import preview',
+                    confirmLabel: 'Import cash-flow backup',
+                    armedLabel: 'Confirm cash-flow restore — click again within 15 seconds',
+                }, documentRef);
+                if (!confirmed) {
                     message('Import cancelled. Existing transactions were not changed.');
+                    return;
+                }
+                // Re-validate after the async confirmation.
+                if (windowRef.localStorage.getItem(STORAGE_KEY) !== ledgerBaseline) {
+                    message('Cash-flow transactions changed while confirming, so nothing was imported. Review the current ledger and import again.', true);
                     return;
                 }
                 const wasHealthy = storageHealthy;

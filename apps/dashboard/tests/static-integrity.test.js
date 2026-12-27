@@ -257,7 +257,8 @@ describe('copy previous-month budgets contract', () => {
         expect(cashFlow).toContain("const previousMonth = previousDate.getUTCFullYear()");
         expect(cashFlow).toContain("const toCopy = sourceBudgets.filter((budget) => !existingCategories.has");
         expect(cashFlow).toContain("if (toCopy.length === 0)");
-        expect(cashFlow).toContain("if (!windowRef.confirm(preview))");
+        expect(cashFlow).toContain("const confirmed = await confirmInPage(preview, {");
+        expect(cashFlow).toContain("title: 'Copy previous-month budgets'");
         expect(cashFlow).toContain("saveBudgets([...budgets, ...copied])");
         expect(cashFlow).toContain("Transactions will not be changed.");
         expect(cashFlow).toContain("if (!budgetStorageHealthy)");
@@ -275,7 +276,8 @@ describe('monthly budget backup contract', () => {
         expect(cashFlow).toContain("schemaVersion: 1, currency: CURRENCY, exportedAt: new Date().toISOString(), budgets");
         expect(cashFlow).toContain("payload.schemaVersion !== 1");
         expect(cashFlow).toContain("const imported = validateCashFlowBudgets(payload.budgets);");
-        expect(cashFlow).toContain("if (!windowRef.confirm(preview))");
+        expect(cashFlow).toContain("const confirmed = await confirmInPage(preview, {");
+        expect(cashFlow).toContain("title: 'Budget backup restore preview'");
         expect(cashFlow).toContain("Cash-flow transactions will not be changed.");
         expect(cashFlow).toContain("if (!isLoopback(windowRef.location.hostname))");
     });

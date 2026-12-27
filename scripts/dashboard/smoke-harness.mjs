@@ -16,7 +16,12 @@
  *    armRestorePreview is its armDialog equivalent. Wave K1 moved
  *    the riskiest destructive confirms (save-over, records-CSV
  *    replacement, record/goal deletion, snapshot removal) to a
- *    generic in-page confirm dialog: armConfirmDialog is theirs.
+ *    generic in-page confirm dialog, and Wave L2 converted the
+ *    ranked remainder (cash-flow previews/deletes, file-picker
+ *    pre-confirms, policy saves, calculator CSV replace, import
+ *    history, family reload): armConfirmDialog is theirs. No
+ *    native confirm remains in the dashboard; armDialog stays for
+ *    any future native dialog (alert/beforeunload).
  *  - Dialog handlers that assert before accept/dismiss. A failed
  *    assert inside a `page.once('dialog')` handler leaves the dialog
  *    open, blocks the page, and the next locator timeout masks the
@@ -269,13 +274,16 @@ export function armRestorePreview(page, action = 'accept', options = {}) {
 }
 
 /**
- * Wave K1: destructive-action confirmations (SQLite save-over,
+ * Wave K1/L2: destructive-action confirmations (SQLite save-over,
  * records-CSV replacement preview, record/goal deletion, historical
- * snapshot removal) are an in-page dialog, not a native confirm.
- * Same contract as armRestorePreview: arm BEFORE the trigger, the
- * exact message text resolves for assertions afterwards, 'accept'
- * arms then confirms (two clicks), 'dismiss' cancels, and a dialog
- * that never arrives rejects after the Playwright default timeout.
+ * snapshot removal, cash-flow replacement previews and deletes,
+ * file-picker pre-confirms, policy saves, calculator CSV replace,
+ * import-history clear, family reload guard) are an in-page
+ * dialog, not a native confirm. Same contract as
+ * armRestorePreview: arm BEFORE the trigger, the exact message
+ * text resolves for assertions afterwards, 'accept' arms then
+ * confirms (two clicks), 'dismiss' cancels, and a dialog that
+ * never arrives rejects after the Playwright default timeout.
  */
 export function armConfirmDialog(page, action = 'accept', options = {}) {
     return armInPageDialog(page, action, options, {

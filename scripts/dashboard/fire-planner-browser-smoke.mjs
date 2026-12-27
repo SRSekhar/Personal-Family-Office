@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { once } from 'node:events';
 import { createDashboardServer } from './serve.mjs';
-import { armConfirmDialog, armDialog, armRestorePreview, clearToast, createSmokeTracker, expectElementText, expectToast } from './smoke-harness.mjs';
+import { armConfirmDialog, armRestorePreview, clearToast, createSmokeTracker, expectElementText, expectToast } from './smoke-harness.mjs';
 
 const tracker = createSmokeTracker('FIRE planner browser smoke');
 
@@ -1135,7 +1135,7 @@ try {
     await page.locator('#cash-flow-description').fill('Temporary extra income');
     await page.locator('#cash-flow-amount').fill('1000');
     await page.locator('#cash-flow-save').click();
-    const cashFlowImportPreview = armDialog(page, 'dismiss');
+    const cashFlowImportPreview = armConfirmDialog(page, 'dismiss');
     await expectElementText(page, '#cash-flow-message', 'Import cancelled', async () => {
         await page.locator('#cash-flow-import-json').setInputFiles({
             name: 'cash-flow-backup.json',
@@ -1151,7 +1151,7 @@ try {
     assert.equal(await page.locator('#cash-flow-count').innerText(), '3 transactions',
         'cancelling import preview should leave the existing ledger unchanged');
 
-    const cashFlowImportConfirm = armDialog(page, 'accept');
+    const cashFlowImportConfirm = armConfirmDialog(page, 'accept');
     await page.locator('#cash-flow-import-json').setInputFiles({
         name: 'cash-flow-backup.json',
         mimeType: 'application/json',
@@ -1175,7 +1175,7 @@ try {
     await page.locator('#cash-flow-reset-filters').click();
 
     const rentRow = page.locator('#cash-flow-rows tr').filter({ hasText: 'Browser test rent' });
-    const deleteRentDialog = armDialog(page, 'dismiss');
+    const deleteRentDialog = armConfirmDialog(page, 'dismiss');
     await rentRow.getByRole('button', { name: 'Delete Browser test rent' }).click();
     const deleteRentMessage = await deleteRentDialog;
     assert.match(deleteRentMessage, /Delete this cash-flow transaction/);
@@ -1191,7 +1191,7 @@ try {
     assert.equal(await page.locator('#cash-flow-savings-rate').innerText(), '81.8%',
         'cancelling deletion should preserve the savings rate');
 
-    const deleteRentConfirmDialog = armDialog(page, 'accept');
+    const deleteRentConfirmDialog = armConfirmDialog(page, 'accept');
     await rentRow.getByRole('button', { name: 'Delete Browser test rent' }).click();
     const deleteRentConfirmMessage = await deleteRentConfirmDialog;
     assert.match(deleteRentConfirmMessage, /Delete this cash-flow transaction/);
@@ -1211,7 +1211,7 @@ try {
         'duplicate action should clearly indicate that a new entry will be created');
     assert.equal(await page.locator('#cash-flow-description').inputValue(), 'Browser test salary',
         'duplicate action should prefill the selected transaction');
-    const duplicateDialog = armDialog(page, 'accept');
+    const duplicateDialog = armConfirmDialog(page, 'accept');
     await page.locator('#cash-flow-save').click();
     assert.match(await duplicateDialog, /same date, type, category, description, amount, and frequency/i);
     await page.waitForFunction(() => globalThis.document.querySelectorAll('#cash-flow-rows tr').length === 2);
@@ -2778,7 +2778,7 @@ try {
     assert.equal(await page.locator('#investment-cash-flows .investment-flow-row').count(), 1,
         'investment performance reset should restore one empty cash-flow row');
 
-    const investmentCsvImportDialog = armDialog(page, 'accept');
+    const investmentCsvImportDialog = armConfirmDialog(page, 'accept');
     await expectElementText(page, '#investment-performance-import-status', 'Imported 2 investment cash flows from CSV.', async () => {
         await page.locator('#investment-import-csv').setInputFiles({
             name: 'investment-cash-flows.csv',
@@ -2804,7 +2804,7 @@ try {
     assert.equal(await page.locator('#investment-cash-flows .investment-flow-row').count(), 2,
         'invalid investment CSV must preserve the previously entered cash flows');
 
-    const investmentCsvCancelDialog = armDialog(page, 'dismiss');
+    const investmentCsvCancelDialog = armConfirmDialog(page, 'dismiss');
     await expectElementText(page, '#investment-performance-import-status', 'CSV import cancelled.', async () => {
         await page.locator('#investment-import-csv').setInputFiles({
             name: 'cancelled-investment-cash-flows.csv',
@@ -2950,7 +2950,7 @@ try {
     tracker.pass('progressive tax estimator applies caller-supplied marginal brackets and validates bad schedules.');
 
     await page.locator('#cash-flow-period').selectOption('all');
-    const cashFlowCsvImportDialog = armDialog(page, 'accept');
+    const cashFlowCsvImportDialog = armConfirmDialog(page, 'accept');
     await expectElementText(page, '#cash-flow-message', 'Imported 1 cash flow transactions from CSV', async () => {
         await page.locator('#cash-flow-import-csv').setInputFiles({
             name: 'cash-flow-import.csv',
@@ -2969,7 +2969,7 @@ try {
         'CSV import should announce successful replacement');
     tracker.pass('cash-flow CSV import validates exported schema, previews replacement, and preserves quoted fields.');
 
-    const appendConfirmation = armDialog(page, 'accept');
+    const appendConfirmation = armConfirmDialog(page, 'accept');
     await page.locator('#cash-flow-append-csv').setInputFiles({
         name: 'cash-flow-append.csv',
         mimeType: 'text/csv',
@@ -2998,7 +2998,7 @@ try {
         'a rejected CSV replacement must leave every existing transaction unchanged');
     tracker.pass('invalid cash-flow CSV dates are rejected without changing the saved ledger.');
 
-    const cancelledCashFlowImport = armDialog(page, 'dismiss');
+    const cancelledCashFlowImport = armConfirmDialog(page, 'dismiss');
     await page.locator('#cash-flow-import-csv').setInputFiles({
         name: 'cancelled-cash-flow-replacement.csv',
         mimeType: 'text/csv',
@@ -3305,12 +3305,9 @@ try {
         .locator('.investment-allocation-target-key').selectOption('Equity');
     await page.locator('#investment-allocation-targets .investment-allocation-target-row').last()
         .locator('.investment-allocation-target-weight').fill('100');
-    const allocationConfirm = page.waitForEvent('dialog');
-    const allocationSubmit = page.locator('#investment-allocation-form button[type="submit"]').click();
-    const allocationDialog = await allocationConfirm;
-    assert.match(allocationDialog.message(), /Save immutable allocation policy Browser smoke allocation v1/);
-    await allocationDialog.accept();
-    await allocationSubmit;
+    const allocationConfirm = armConfirmDialog(page, 'accept');
+    await page.locator('#investment-allocation-form button[type="submit"]').click();
+    assert.match(await allocationConfirm, /Save immutable allocation policy Browser smoke allocation v1/);
     await page.waitForFunction(() => globalThis.document.querySelector('#investment-allocation-policy-count')?.textContent === '1');
     await page.waitForFunction(() => globalThis.document.querySelector('#investment-allocation-analysis')?.textContent.includes('100%'));
     assert.match(await page.locator('#investment-allocation-policy-rows').innerText(), /Browser smoke allocation/);
@@ -3319,12 +3316,9 @@ try {
     await page.locator('#investment-allocation-policy-set').selectOption('');
     await page.locator('#investment-allocation-policy-set').selectOption(allocationPolicySetId);
     await page.locator('#investment-allocation-name').fill('Browser smoke allocation v2');
-    const allocationV2DialogPromise = page.waitForEvent('dialog');
-    const allocationV2Submit = page.locator('#investment-allocation-form button[type="submit"]').click();
-    const allocationV2Dialog = await allocationV2DialogPromise;
-    assert.match(allocationV2Dialog.message(), /Save immutable allocation policy Browser smoke allocation v2 v2/);
-    await allocationV2Dialog.accept();
-    await allocationV2Submit;
+    const allocationV2Confirm = armConfirmDialog(page, 'accept');
+    await page.locator('#investment-allocation-form button[type="submit"]').click();
+    assert.match(await allocationV2Confirm, /Save immutable allocation policy Browser smoke allocation v2 v2/);
     await page.waitForFunction(() => globalThis.document.querySelector('#investment-allocation-policy-count')?.textContent === '2');
     assert.equal(await page.locator('#investment-allocation-policy-rows tr').count(), 2,
         'saving a new version must preserve the earlier immutable policy version');
@@ -3346,12 +3340,10 @@ try {
         globalThis.localStorage.getItem('pfo-os.investment-allocation-policies.v1'));
     await page.locator('#investment-allocation-policy-set').selectOption(allocationPolicySetId);
     await page.locator('#investment-allocation-name').fill('Browser smoke concurrent v3');
-    await page.evaluate(() => {
-        globalThis.__pfoAllocationOriginalConfirm = globalThis.confirm;
-        globalThis.confirm = () => true;
-    });
+    const concurrentAllocationConfirm = armConfirmDialog(page, 'accept');
     await page.evaluate(() => globalThis.document.querySelector('#investment-allocation-form')
         .dispatchEvent(new globalThis.Event('submit', { bubbles: true, cancelable: true })));
+    await concurrentAllocationConfirm;
     await page.waitForFunction(() => globalThis.document.querySelector('#investment-allocation-policy-count')?.textContent === '3');
     const currentPolicySnapshot = await secondPage.evaluate(() =>
         globalThis.localStorage.getItem('pfo-os.investment-allocation-policies.v1'));
@@ -3373,7 +3365,6 @@ try {
                 return originalGetItem(key);
             }
         });
-        globalThis.confirm = () => true;
     }, stalePolicySnapshot);
     // Use the browser's native form submission algorithm, and fail with the
     // exact invalid controls rather than timing out if HTML validation blocks it.
@@ -3389,7 +3380,9 @@ try {
         };
     });
     assert.equal(staleFormState.valid, true, 'stale policy form must be valid before submission: ' + JSON.stringify(staleFormState.invalidControls));
+    const staleAllocationConfirm = armConfirmDialog(secondPage, 'accept');
     await secondPage.evaluate(() => globalThis.document.querySelector('#investment-allocation-form').requestSubmit());
+    await staleAllocationConfirm;
     await secondPage.waitForFunction(() => globalThis.__pfoAllocationPolicyReads?.length >= 3, { timeout: 10000 });
     const staleWriteDiagnostics = await secondPage.evaluate(() => ({
         reads: globalThis.__pfoAllocationPolicyReads,
@@ -3420,11 +3413,12 @@ try {
         };
     });
     await page.locator('#investment-allocation-name').fill('Browser smoke failed write');
+    const failedAllocationConfirm = armConfirmDialog(page, 'accept');
     await page.evaluate(() => {
-        globalThis.confirm = () => true;
         globalThis.document.querySelector('#investment-allocation-form')
             .dispatchEvent(new globalThis.Event('submit', { bubbles: true, cancelable: true }));
     });
+    await failedAllocationConfirm;
     await page.waitForFunction(() => globalThis.document.querySelector('#investment-allocation-message')?.textContent.includes('Simulated allocation policy storage failure'));
     assert.equal(await page.evaluate(() => JSON.parse(globalThis.localStorage.getItem('pfo-os.investment-allocation-policies.v1') || '[]').length), 3,
         'a failed allocation policy write must preserve every previously saved version');
@@ -3433,8 +3427,6 @@ try {
     await page.evaluate(() => {
         globalThis.Storage.prototype.setItem = globalThis.__pfoAllocationOriginalSetItem;
         delete globalThis.__pfoAllocationOriginalSetItem;
-        globalThis.confirm = globalThis.__pfoAllocationOriginalConfirm;
-        delete globalThis.__pfoAllocationOriginalConfirm;
     });
     tracker.pass('failed allocation policy storage writes preserve the prior immutable policy history.');
     tracker.pass('private allocation policy creation is immutable/versioned and drift analysis reconciles the valued FIFO position.');
@@ -3464,12 +3456,9 @@ try {
     });
     assert.equal(concentrationFormState.valid, true, 'concentration policy form must be valid before submit: ' + JSON.stringify(concentrationFormState.invalidControls));
     assert.equal(concentrationFormState.disabled, false, 'concentration policy submit must be enabled in the private workspace');
-    const concentrationDialogPromise = page.waitForEvent('dialog');
-    const concentrationSubmit = page.locator('#investment-concentration-form button[type="submit"]').click();
-    const concentrationDialog = await concentrationDialogPromise;
-    assert.match(concentrationDialog.message(), /Save immutable concentration policy Browser smoke concentration v1/);
-    await concentrationDialog.accept();
-    await concentrationSubmit;
+    const concentrationConfirm = armConfirmDialog(page, 'accept');
+    await page.locator('#investment-concentration-form button[type="submit"]').click();
+    assert.match(await concentrationConfirm, /Save immutable concentration policy Browser smoke concentration v1/);
     await page.waitForFunction(() => globalThis.document.querySelector('#investment-concentration-policy-count')?.textContent === '1');
     await page.waitForFunction(() => globalThis.document.querySelector('#investment-concentration-analysis')?.textContent.includes('breached'));
     assert.match(await page.locator('#investment-concentration-history').innerText(), /Browser smoke concentration/);
@@ -3481,12 +3470,9 @@ try {
     await page.locator('#investment-concentration-name').fill('Browser smoke concentration v2');
     await page.locator('#investment-concentration-effective-from').fill('2026-01-01');
     await page.locator('#investment-concentration-rules .investment-concentration-rule-limit').fill('75');
-    const concentrationV2DialogPromise = page.waitForEvent('dialog');
-    const concentrationV2Submit = page.locator('#investment-concentration-form button[type="submit"]').click();
-    const concentrationV2Dialog = await concentrationV2DialogPromise;
-    assert.match(concentrationV2Dialog.message(), /Save immutable concentration policy Browser smoke concentration v2 v2/);
-    await concentrationV2Dialog.accept();
-    await concentrationV2Submit;
+    const concentrationV2Confirm = armConfirmDialog(page, 'accept');
+    await page.locator('#investment-concentration-form button[type="submit"]').click();
+    assert.match(await concentrationV2Confirm, /Save immutable concentration policy Browser smoke concentration v2 v2/);
     await page.waitForFunction(() => globalThis.document.querySelector('#investment-concentration-policy-count')?.textContent === '2');
     assert.equal(await page.locator('#investment-concentration-history tr').count(), 2,
         'concentration policy updates must append immutable versions rather than overwrite history');
@@ -3505,11 +3491,9 @@ try {
     });
     await page.locator('#investment-concentration-name').fill('Browser smoke failed concentration write');
     await page.locator('#investment-concentration-rules .investment-concentration-rule-limit').fill('80');
-    const failedConcentrationDialogPromise = page.waitForEvent('dialog');
-    const failedConcentrationSubmit = page.locator('#investment-concentration-form button[type="submit"]').click();
-    const failedConcentrationDialog = await failedConcentrationDialogPromise;
-    await failedConcentrationDialog.accept();
-    await failedConcentrationSubmit;
+    const failedConcentrationConfirm = armConfirmDialog(page, 'accept');
+    await page.locator('#investment-concentration-form button[type="submit"]').click();
+    await failedConcentrationConfirm;
     await page.waitForFunction(() => globalThis.document.querySelector('#investment-concentration-message')?.textContent.includes('Simulated concentration policy storage failure'));
     assert.equal(await page.evaluate(() => JSON.parse(globalThis.localStorage.getItem('pfo-os.' + 'investment-concentration-policies.v1') || '[]').length), 2,
         'a failed concentration policy write must preserve all previously saved versions');

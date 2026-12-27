@@ -19,6 +19,7 @@ import {
     validateCashFlowEntries
 } from '../cashflow-ledger.js';
 import { parseCashFlowCsv } from '../cashflow.js';
+import { deepFreeze } from '../workspace-snapshot.js';
 
 const entries = [
     { id: 'i-1', date: '2026-10-01', type: 'income', category: 'Salary', description: 'Monthly salary', amount: 100000, recurring: true },
@@ -342,5 +343,35 @@ describe('sub-paise refusal (ruling 5B)', () => {
         }
         expect(parseCashFlowCsv(header + '2026-10-01,income,Salary,Pay,100.12,true', cryptoRef)[0].amount)
             .toBe(100.12);
+    });
+});
+
+describe('cash flow validation memoization (Wave L3)', () => {
+    it('reuses validation for frozen entries across summaries, recomputes after edit', () => {
+        const frozen = deepFreeze(structuredClone(entries));
+        const first = validateCashFlowEntries(frozen);
+        expect(validateCashFlowEntries(frozen)).toBe(first);
+        expect(Object.isFrozen(first)).toBe(true);
+        expect(summarizeCashFlow(frozen)).toEqual(summarizeCashFlow(entries));
+        // Sorting a memoized (frozen) result must not throw or mutate it.
+        expect(sortCashFlowEntries(frozen, 'amount-high')[0].id).toBe('i-1');
+        expect(validateCashFlowEntries(frozen)).toBe(first);
+        const edited = deepFreeze(frozen.map((entry) =>
+            entry.id === 'e-2' ? { ...entry, amount: 2600.50 } : entry));
+        expect(validateCashFlowEntries(edited)).not.toBe(first);
+        expect(summarizeCashFlow(edited).expenses).toBe(22600.50);
+        expect(summarizeCashFlow(frozen).expenses).toBe(22500);
+    });
+
+    it('malformed frozen entries fail closed; mutable entries always re-validate', () => {
+        const malformed = deepFreeze([{ ...entries[0], amount: -1 }]);
+        expect(() => validateCashFlowEntries(malformed)).toThrow(/invalid or duplicate/);
+        expect(() => validateCashFlowEntries(malformed)).toThrow(/invalid or duplicate/);
+        const mutable = structuredClone(entries);
+        const first = validateCashFlowEntries(mutable);
+        mutable[1].amount = 21000;
+        const second = validateCashFlowEntries(mutable);
+        expect(second).not.toBe(first);
+        expect(second[1].amount).toBe(21000);
     });
 });

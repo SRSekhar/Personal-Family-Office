@@ -9,6 +9,7 @@ import {
     validateInvestmentConcentrationPolicies
 } from './investment-concentration.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
+import { confirmInPage } from './confirm-dialog.js';
 
 const POLICY_KEY = 'pfo-os.' + 'investment-concentration-policies.v1';
 const LEDGER_KEYS = {
@@ -363,8 +364,15 @@ export function initializeInvestmentConcentrationWorkspace() {
             const validated = validateInvestmentConcentrationPolicies([...policies, policy], {
                 accounts: ledger.investmentAccounts, instruments: ledger.investmentInstruments
             });
-            if (!window.confirm('Save immutable concentration policy ' + policy.name + ' v' + policy.version
-                + '? Each maximum and comparison boundary is user-defined. Existing versions will remain unchanged.')) return;
+            const confirmed = await confirmInPage('Save immutable concentration policy ' + policy.name + ' v' + policy.version
+                + '? Each maximum and comparison boundary is user-defined. Existing versions will remain unchanged.', {
+                title: 'Save concentration policy',
+                confirmLabel: 'Save concentration policy',
+                armedLabel: 'Confirm concentration policy save — click again within 15 seconds',
+            });
+            if (!confirmed) return;
+            // Post-confirm re-validation: commit below refuses if
+            // the policy baseline changed while the dialog was open.
             const commit = () => {
                 if (localStorage.getItem(POLICY_KEY) !== baseline) throw new Error('Concentration policies changed in another tab. Reload policy history and retry; no changes were written.');
                 localStorage.setItem(POLICY_KEY, JSON.stringify(validated));
