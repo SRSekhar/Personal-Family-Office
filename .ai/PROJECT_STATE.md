@@ -2,7 +2,7 @@
 
 **This section supersedes older agent-recovery notes below.**
 
-- Main: `70f1b2e4` (PR #606 merged); zero open PRs at the latest live check.
+- Main: `70f1b2e4` (PR #606 merged); zero open PRs immediately before this documentation PR (#607) was opened.
 - The F–P execution manifests have zero overlap with the workflow changes. Exact-tip pushes for those workstreams are safe; keep their existing scope boundaries and do not rebase them onto an unverified tip.
 - Model/gateway initialization is working. The remaining Muse blocker is **GitHub App installation authorization**: the write probe returns HTTP 403. This is not a YAML, model-catalogue, runner, or Claude tool-permission defect.
 - Maintainer action required on the Muse GitHub App installation for `SRSekhar/Personal-Family-Office`: grant **Contents: Read and write** and **Pull requests: Read and write**; confirm this repository is selected in the installation; approve/reinstall if GitHub prompts for updated permissions. Do not grant broader permissions.
