@@ -203,6 +203,15 @@ try {
         'largest category share should reconcile to the sample allocation');
     assert.match(await page.locator('#allocation-concentration').innerText(), /does not measure holding-level diversification/);
 
+    // The in-page restore dialog correctly restores focus to the
+    // element focused before it opened, and blur() retains the
+    // sequential-navigation starting point, so reload first: this
+    // segment asserts the skip link is first in tab order from a
+    // fresh page, not from wherever the previous segment left focus.
+    await page.reload({ waitUntil: 'load' });
+    await page.locator('#historical-snapshots-source').waitFor();
+    assert.equal(await page.locator('#workspace-label').innerText(), 'SAMPLE WORKSPACE',
+        'reloading before the skip-link segment must stay in the sample workspace');
     await page.keyboard.press('Tab');
     assert.equal(
         await page.evaluate(() => globalThis.document.activeElement?.classList.contains('skip-link')),
@@ -2133,7 +2142,7 @@ try {
         budgets: globalThis.localStorage.getItem('pfo-os.cash-flow-budgets.v1'),
         history: globalThis.localStorage.getItem('pfo-os.historical-snapshots.v1')
     }));
-    await expectToast(page, 'Unexpected end of JSON input', async () => {
+    await expectToast(page, 'not readable as a PFO OS JSON backup', async () => {
         await page.locator('#import-file').setInputFiles({
             name: 'truncated-backup.json', mimeType: 'application/json', buffer: Buffer.from('{"schemaVersion":4,"currency":"INR","records":[')
         });
@@ -3547,6 +3556,7 @@ try {
     delete legacyV6Backup.dashboardImportHistory;
     delete legacyV6Backup.consolidatedFamilyWealthRecords;
     delete legacyV6Backup.fireSimulationRecords;
+    delete legacyV6Backup.restoreDrillRecord;
     const legacyV6BackupPath = join(temporaryDirectory, 'pfo-os-legacy-v6-backup.json');
     await writeFile(legacyV6BackupPath, JSON.stringify(legacyV6Backup));
 
@@ -3580,6 +3590,7 @@ try {
     delete invalidLegacyPolicyBackup.dashboardImportHistory;
     delete invalidLegacyPolicyBackup.consolidatedFamilyWealthRecords;
     delete invalidLegacyPolicyBackup.fireSimulationRecords;
+    delete invalidLegacyPolicyBackup.restoreDrillRecord;
     invalidLegacyPolicyBackup.investmentExposureClassifications[0].allocations[0].groupId = 'different-group';
     const invalidLegacyPolicyBackupPath = join(temporaryDirectory, 'pfo-os-invalid-legacy-policy-backup.json');
     await writeFile(invalidLegacyPolicyBackupPath, JSON.stringify(invalidLegacyPolicyBackup));
@@ -3681,8 +3692,8 @@ try {
         'the dashboard should report the verified online SQLite backup filename');
     assert.match(onlineBackupStatus, new RegExp(`${expectedBackupRecordCount} records across ${expectedBackupCollectionCount} collections`, 'i'),
         'the online backup UI should report the record and collection totals from the verified backup response');
-    assert.equal(expectedBackupCollectionCount, 38,
-        'the verified online backup must cover 38 schema-v16 workspace collections in this smoke (33 required plus optional investmentLedgerImportSessions, ledgerReconciliationRuns and dashboardImportHistory, which the imports above populate, plus fireSimulationRecords, which the saved FIRE run above populates, plus consolidatedFamilyWealthRecords, which current payload assembly always carries — empty when no shared-ownership records exist; accountConnections and accountSyncHistory are absent because this smoke never records a connection — see collectionCounts in scripts/dashboard/workspace-database.mjs and the required list in validateWorkspacePayload)');
+    assert.equal(expectedBackupCollectionCount, 39,
+        'the verified online backup must cover 39 schema-v16 workspace collections in this smoke (33 required plus optional investmentLedgerImportSessions, ledgerReconciliationRuns and dashboardImportHistory, which the imports above populate, plus fireSimulationRecords, which the saved FIRE run above populates, plus restoreDrillRecord, which the successful restores above record, plus consolidatedFamilyWealthRecords, which current payload assembly always carries — empty when no shared-ownership records exist; accountConnections and accountSyncHistory are absent because this smoke never records a connection — see collectionCounts in scripts/dashboard/workspace-database.mjs and the required list in validateWorkspacePayload)');
     assert.match(onlineBackupStatus, /\.backups/i,
         'the online backup UI should report the private backup directory');
     tracker.pass('dashboard creates and verifies a native online SQLite backup file.');
@@ -3939,7 +3950,7 @@ try {
             'pfo-os.investment-corporate-actions.v1', 'pfo-os.account-links.v1', 'pfo-ledger-correction-proposals-v1',
             'pfo-os.ledger-reconciliation-findings-log.v1', 'pfo-os.investment-ledger-import-outcomes.v1',
             'pfo-os.investment-ledger-import-sessions.v1', 'pfo-os.ledger-reconciliation-runs.v1',
-            'pfo-os.account-connections.v1', 'pfo-os.account-sync-history.v1', 'pfo-os.import-history.v1', 'pfo-os.fire-simulation-records.v1']) {
+            'pfo-os.account-connections.v1', 'pfo-os.account-sync-history.v1', 'pfo-os.import-history.v1', 'pfo-os.fire-simulation-records.v1', 'pfo-os.restore-drill-record.v1']) {
             globalThis.localStorage.removeItem(key);
         }
     });
