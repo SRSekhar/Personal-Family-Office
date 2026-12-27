@@ -2138,7 +2138,7 @@ try {
         budgets: globalThis.localStorage.getItem('pfo-os.cash-flow-budgets.v1'),
         history: globalThis.localStorage.getItem('pfo-os.historical-snapshots.v1')
     }));
-    await expectToast(page, 'Unexpected end of JSON input', async () => {
+    await expectToast(page, 'not readable as a PFO OS JSON backup', async () => {
         await page.locator('#import-file').setInputFiles({
             name: 'truncated-backup.json', mimeType: 'application/json', buffer: Buffer.from('{"schemaVersion":4,"currency":"INR","records":[')
         });
