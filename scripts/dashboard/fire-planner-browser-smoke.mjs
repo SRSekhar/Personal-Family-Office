@@ -204,11 +204,14 @@ try {
     assert.match(await page.locator('#allocation-concentration').innerText(), /does not measure holding-level diversification/);
 
     // The in-page restore dialog correctly restores focus to the
-    // element focused before it opened, so reset focus to the body
-    // first: this segment asserts the skip link is first in tab
-    // order from a fresh focus position, not from wherever the
-    // previous segment left focus.
-    await page.evaluate(() => { globalThis.document.activeElement?.blur?.(); });
+    // element focused before it opened, and blur() retains the
+    // sequential-navigation starting point, so reload first: this
+    // segment asserts the skip link is first in tab order from a
+    // fresh page, not from wherever the previous segment left focus.
+    await page.reload({ waitUntil: 'load' });
+    await page.locator('#historical-snapshots-source').waitFor();
+    assert.equal(await page.locator('#workspace-label').innerText(), 'SAMPLE WORKSPACE',
+        'reloading before the skip-link segment must stay in the sample workspace');
     await page.keyboard.press('Tab');
     assert.equal(
         await page.evaluate(() => globalThis.document.activeElement?.classList.contains('skip-link')),
