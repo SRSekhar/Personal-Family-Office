@@ -31,12 +31,8 @@ jobs:
         run: |
           if [[ -n "$CLAUDE_CODE_OAUTH_TOKEN" && -n "$PFO_AUTOMATION_TOKEN" ]]; then
             echo "ready=true" >> "$GITHUB_OUTPUT"
-            echo "auth_mode=hcnsec" >> "$GITHUB_OUTPUT"
-            {
-              echo "## HCNSEC gateway mode selected"
-              echo
-              echo "The gateway will receive the code and prompts used by this engineering run. Do not store private financial records in the repository."
-            } >> "$GITHUB_STEP_SUMMARY"
+            echo "auth_mode=claude" >> "$GITHUB_OUTPUT"
+            echo "Claude Code OAuth mode selected."
           elif [[ -n "$HCNSEC_API_KEY" && -n "$PFO_AUTOMATION_TOKEN" ]]; then
             echo "ready=true" >> "$GITHUB_OUTPUT"
             echo "auth_mode=hcnsec" >> "$GITHUB_OUTPUT"
