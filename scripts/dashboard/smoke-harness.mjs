@@ -266,10 +266,28 @@ async function armInPageDialog(page, action, options, selectors) {
             detail = await page.evaluate(() => {
                 const text = (selector) => globalThis.document.querySelector(selector)?.textContent?.trim().slice(0, 200) ?? '';
                 const open = (selector) => globalThis.document.querySelector(selector)?.open === true;
+                // A submit refused before its confirm (validation,
+                // stale-form guard, render error disabling the
+                // button) reports in a workspace message/error
+                // element, not the toast — capture those, plus
+                // invalid controls and disabled submits, capped.
+                const messages = [...globalThis.document.querySelectorAll('[id$="-message"], [id$="-error"]')]
+                    .filter((node) => !node.hidden && node.textContent.trim())
+                    .slice(0, 4)
+                    .map((node) => node.id + '="' + node.textContent.trim().slice(0, 160) + '"')
+                    .join(' ');
+                const invalid = [...globalThis.document.querySelectorAll('form :invalid')]
+                    .slice(0, 4)
+                    .map((node) => node.id || node.name || node.className)
+                    .join(',');
+                const disabledSubmits = globalThis.document
+                    .querySelectorAll('form button[type="submit"]:disabled').length;
                 return 'toast="' + text('#toast') + '" confirmOpen=' + open('#confirm-dialog')
                     + ' confirmText="' + text('#confirm-dialog-text') + '"'
                     + ' restoreOpen=' + open('#restore-preview-dialog')
-                    + ' restoreText="' + text('#restore-preview-text') + '"';
+                    + ' restoreText="' + text('#restore-preview-text') + '"'
+                    + ' messages=[' + messages + '] invalid=[' + invalid + ']'
+                    + ' disabledSubmits=' + disabledSubmits;
             });
         } catch { /* keep the original timeout as the failure */ }
         throw new Error(
