@@ -6,6 +6,7 @@ import { AI_PROVIDER_SELECTION_KEY, parseAiProviderSelection } from './ai-provid
 import { MARKET_INTELLIGENCE_LAB_NAMESPACE, labRecordCount, parseLabRecords, serializeLabRecords } from './market-intelligence-lab.js';
 import { FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE, parseFireSimulationRecords, serializeFireSimulationRecords } from './fire-simulation-records.js';
 import { createRestorePreviewConfirmer } from './restore-preview-dialog.js';
+import { createConfirmDialogConfirmer } from './confirm-dialog.js';
 import {
     RESTORE_DRILL_RECORD_STORAGE_NAMESPACE, createRestoreDrillRecord,
     describeRestoreDrillRecord, parseRestoreDrillRecord,
@@ -238,15 +239,38 @@ try { databaseAutoSaveEnabled = localStorage.getItem(DATABASE_AUTO_SAVE_KEY) ===
 const $ = (selector) => document.querySelector(selector);
 // Wave J3: the restore preview is confirmed in-page (exact preview
 // text, two-step 15s arming, fail-closed) instead of window.confirm.
-// Scope is restore-only: the CSV-import, save-over and import-button
-// confirms keep window.confirm — they are short single-question
-// guards, not the long restore preview this dialog exists to show.
+// Wave K1 generalized the pattern (confirm-dialog.js) to the
+// riskiest remaining destructive confirms: SQLite save-over, the
+// records-CSV replacement preview, record/goal deletion and
+// historical-snapshot removal. The import-button/CSV-button
+// pre-confirms keep window.confirm for now: they only gate the file
+// picker and the destructive step behind them re-confirms in-page
+// (ranked remainder in confirm-dialog.js).
 const restorePreviewConfirmer = createRestorePreviewConfirmer({
     dialog: $('#restore-preview-dialog'),
     previewText: $('#restore-preview-text'),
     confirmButton: $('#restore-preview-confirm-button'),
     cancelButton: $('#restore-preview-cancel-button'),
 });
+const confirmDialogConfirmer = createConfirmDialogConfirmer({
+    dialog: $('#confirm-dialog'),
+    titleText: $('#confirm-dialog-title'),
+    messageText: $('#confirm-dialog-text'),
+    confirmButton: $('#confirm-dialog-confirm-button'),
+    cancelButton: $('#confirm-dialog-cancel-button'),
+});
+
+/**
+ * Confirm a destructive/irreversible action in-page. Fail-closed:
+ * while the restore preview is open (or another confirmation is
+ * pending) this refuses instead of stacking a second modal over
+ * it, so a stray async trigger cannot confirm a replacement
+ * mid-restore.
+ */
+function confirmDestructive(text, options) {
+    if (restorePreviewConfirmer.isOpen) return Promise.resolve(false);
+    return confirmDialogConfirmer.confirm(text, options);
+}
 
 /** Show the last-landed-restore record (or unknown) in backup/restore UI. */
 function renderRestoreDrillRecord() {
@@ -721,13 +745,20 @@ function editSavedGoal(id) {
     form.elements.goalName.focus();
 }
 
-function deleteSavedGoal(id) {
+async function deleteSavedGoal(id) {
     if (!isPrivateWorkspaceAllowed(window.location.hostname) || workspace !== 'private') {
         showGoalMessage('Switch to your local private workspace to delete saved goals.');
         return;
     }
     const goal = savedGoals.find((item) => item.id === id);
-    if (!goal || !window.confirm('Delete saved goal "' + goal.name + '"? This cannot be undone.')) return;
+    if (!goal) return;
+    const confirmed = await confirmDestructive(
+        'Delete saved goal "' + goal.name + '"? This cannot be undone.',
+        { title: 'Delete saved goal', confirmLabel: 'Delete saved goal', armedLabel: 'Confirm delete — click again within 15 seconds' },
+    );
+    // Re-validate after the async confirmation: the goal or the
+    // workspace may have changed while the dialog was open.
+    if (!confirmed || workspace !== 'private' || !savedGoals.some((item) => item.id === id)) return;
     if (persistGoals(savedGoals.filter((item) => item.id !== id))) {
         if (editingGoalId === id) resetGoal();
         showToast('Saved goal deleted.');
@@ -1609,7 +1640,7 @@ function renderHistoricalSnapshots() {
             removeButton.textContent = 'Remove';
             removeButton.setAttribute('aria-label', 'Remove snapshot for ' + fmtDate(point.date));
             removeButton.dataset.historyRemove = point.date;
-            removeButton.addEventListener('click', () => removeHistoricalSnapshotFromHistory(point.date));
+            removeButton.addEventListener('click', () => { void removeHistoricalSnapshotFromHistory(point.date); });
             detailsCell.append(removeButton);
         }
         row.append(detailsCell);
@@ -1705,7 +1736,7 @@ function closeHistoricalSnapshotDetails() {
     lastHistoricalDetailsTrigger = null;
 }
 
-function removeHistoricalSnapshotFromHistory(date) {
+async function removeHistoricalSnapshotFromHistory(date) {
     if (workspace !== 'private' || !isPrivateWorkspaceAllowed(window.location.hostname)) {
         showLocalWorkspaceRequired();
         return;
@@ -1716,12 +1747,17 @@ function removeHistoricalSnapshotFromHistory(date) {
     }
     const dateLabel = new Intl.DateTimeFormat('en-IN', { dateStyle: 'long', timeZone: 'UTC' })
         .format(new Date(date + 'T00:00:00Z'));
-    const confirmed = window.confirm(
+    const confirmed = await confirmDestructive(
         'Remove the historical snapshot for ' + dateLabel + ' from this browser? This does not change current financial records. ' +
-        'The removal cannot be undone here; export a full workspace backup first if you may need this snapshot later.'
+        'The removal cannot be undone here; export a full workspace backup first if you may need this snapshot later.',
+        { title: 'Remove historical snapshot', confirmLabel: 'Remove snapshot', armedLabel: 'Confirm removal — click again within 15 seconds' },
     );
     if (!confirmed) {
         showToast('Historical snapshot removal cancelled.');
+        return;
+    }
+    if (workspace !== 'private' || !historicalStorageHealthy) {
+        showToast('Snapshot removal is paused because the workspace changed while confirming. Existing data was left untouched.');
         return;
     }
     try {
@@ -2536,7 +2572,7 @@ function importCsvData(file) {
         return;
     }
     const reader = new FileReader();
-    reader.addEventListener('load', () => {
+    reader.addEventListener('load', async () => {
         try {
             const parsed = parseRecordsCsv(String(reader.result), CURRENCY);
             const parsedRecords = parsed
@@ -2552,7 +2588,7 @@ function importCsvData(file) {
             if (preview.duplicateGroups.length > 10) {
                 duplicateLines.push('- And ' + (preview.duplicateGroups.length - 10) + ' more duplicate group(s).');
             }
-            const replacementConfirmed = window.confirm(
+            const replacementConfirmed = await confirmDestructive(
                 'Records CSV import preview: ' + preview.recordCount + ' record(s) ('
                 + preview.assetCount + ' asset(s), ' + preview.liabilityCount + ' liability(ies))'
                 + (preview.duplicateGroups.length === 0
@@ -2560,10 +2596,18 @@ function importCsvData(file) {
                     : '; ' + preview.duplicateRowCount + ' row(s) are exact duplicates:\n'
                         + duplicateLines.join('\n')
                         + '\nDuplicates are imported as separate records and counted each time — cancel and fix the file if that is not intended.')
-                + '\nImporting this CSV will replace all financial records in your private workspace. Saved goals, cash-flow transactions, budgets, and historical snapshots are preserved. Continue?'
+                + '\nImporting this CSV will replace all financial records in your private workspace. Saved goals, cash-flow transactions, budgets, and historical snapshots are preserved. Continue?',
+                { title: 'Records CSV import preview', confirmLabel: 'Import CSV and replace records', armedLabel: 'Confirm import — click again within 15 seconds' },
             );
             if (!replacementConfirmed) {
                 showToast('CSV import cancelled. Existing records, goals, cash flow, budgets, and historical snapshots were not changed.');
+                return;
+            }
+            if (restoreBlocksDatabaseSave()) {
+                // A restore became outstanding (e.g. another tab)
+                // while the preview was open; replacing records now
+                // would mix CSV data into the divergent workspace.
+                showToast('A workspace restore is outstanding and this browser may differ from the server workspace. Restore from SQLite, re-import the backup, or explicitly confirm a save-over before importing CSV records; nothing was imported.');
                 return;
             }
             if (savePrivateRecords(parsedRecords, true)) {
@@ -4626,7 +4670,7 @@ $('#saved-goals-list').addEventListener('click', (event) => {
     const button = event.target.closest('button');
     if (!button) return;
     if (button.dataset.goalEdit) editSavedGoal(button.dataset.goalEdit);
-    if (button.dataset.goalDelete) deleteSavedGoal(button.dataset.goalDelete);
+    if (button.dataset.goalDelete) void deleteSavedGoal(button.dataset.goalDelete);
 });
 $('#goal-reset-button').addEventListener('click', resetGoal);
 $('#goal-tracker-form').addEventListener('input', () => { $('#goal-results').hidden = true; $('#goal-validation').hidden = true; });
@@ -4673,7 +4717,7 @@ $('#record-form').addEventListener('submit', (event) => {
         showToast(wasEditing ? 'Record updated.' : 'Record saved in this browser.');
     }
 });
-$('#records-body').addEventListener('click', (event) => {
+$('#records-body').addEventListener('click', async (event) => {
     const button = event.target.closest('button');
     if (!button) return;
     const editId = button.dataset.edit;
@@ -4689,13 +4733,17 @@ $('#records-body').addEventListener('click', (event) => {
         }
         const record = records.find((item) => item.id === deleteId);
         if (!record) return;
-        if (window.confirm(`Delete "${record.name}" from this workspace?`)) {
-            const nextRecords = records.filter((item) => item.id !== deleteId);
-            if (workspace === 'private' && savePrivateRecords(nextRecords)) {
-                records = nextRecords;
-                render();
-                showToast('Record deleted.');
-            }
+        const confirmed = await confirmDestructive(
+            `Delete "${record.name}" from this workspace?`,
+            { title: 'Delete record', confirmLabel: 'Delete record', armedLabel: 'Confirm delete — click again within 15 seconds' },
+        );
+        // Re-validate after the async confirmation before deleting.
+        if (!confirmed || workspace !== 'private' || !records.some((item) => item.id === deleteId)) return;
+        const nextRecords = records.filter((item) => item.id !== deleteId);
+        if (savePrivateRecords(nextRecords)) {
+            records = nextRecords;
+            render();
+            showToast('Record deleted.');
         }
     }
 });
@@ -4731,10 +4779,19 @@ $('#database-save-button').addEventListener('click', async () => {
         // possibly-restored server workspace: explicit operator
         // confirmation naming the divergence, then clear the
         // marker. Automatic saves never take this path.
-        const confirmed = window.confirm(restoreMarker
+        const confirmed = await confirmDestructive(restoreMarker
             ? 'A confirmed restore did not finish in this browser, so the SQLite workspace may hold the restored data while this browser holds older data. Replace the SQLite workspace with this browser workspace anyway? Export a backup first if you need to preserve both versions.'
-            : 'The SQLite database has a newer snapshot from another tab or process. Replace that newer database snapshot with this browser workspace? Export a backup first if you need to preserve both versions.');
+            : 'The SQLite database has a newer snapshot from another tab or process. Replace that newer database snapshot with this browser workspace? Export a backup first if you need to preserve both versions.',
+        { title: 'Replace SQLite workspace', confirmLabel: 'Replace SQLite workspace', armedLabel: 'Confirm save-over — click again within 15 seconds' });
         if (!confirmed) return;
+        if (restoreImportInProgress || (!restoreMarker && readRestoreMarker(localStorage))) {
+            // The divergence changed while confirming (a restore
+            // started or a restore marker appeared that the
+            // confirmed text did not name): fail closed and make
+            // the operator confirm the current state explicitly.
+            showToast('The restore state changed while confirming, so the save-over was not attempted. Review the current state and confirm again if replacing the SQLite workspace is still intended.');
+            return;
+        }
         if (!await refreshDatabaseStatus()) {
             showToast('SQLite is unavailable, so the save-over was not attempted and the restore marker was kept. Retry when the local server is running.');
             return;

@@ -3,8 +3,11 @@
  *
  * Deliberately aggregate-only: counts by status class and a fixed
  * duration histogram. No paths, request ids, query strings or any
- * household data are retained, so the snapshot is safe to expose on
- * the loopback health endpoint and to paste into a bug report.
+ * household data are retained, so the snapshot is safe to paste into
+ * a bug report. It is still operator detail (activity volume and
+ * error mix since restart), so it is served only on the
+ * operator-gated monitoring endpoint, never on the ungated health
+ * probe (Wave K2).
  * State is per-process and resets on restart — this is an operator
  * glance ("are requests failing? getting slower?"), not a metrics
  * pipeline; nothing is persisted or transmitted.
@@ -35,7 +38,7 @@ export function createRequestMetrics() {
                 durationBuckets[bucket] += 1;
             }
         },
-        /** Aggregate snapshot; safe to serialize on the health endpoint. */
+        /** Aggregate snapshot for the operator-gated monitoring endpoint. */
         snapshot() {
             const counted = durationBuckets.reduce((sum, count) => sum + count, 0);
             return {

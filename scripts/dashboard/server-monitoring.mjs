@@ -6,7 +6,9 @@
  * household data:
  *
  * - readiness components (database, runtime modules, backtesting),
- * - aggregate request metrics (status classes + duration, no paths),
+ * - process uptime and aggregate request metrics (status classes +
+ *   duration, no paths) — operator detail that used to ride on the
+ *   ungated health probe and now lives only here (Wave K2),
  * - the last scheduled backup-verification result, read from the
  *   status file written by scripts/ops/scheduled-backup-verification.mjs
  *   (owner ruling 9A) when the operator points the server at it,
@@ -202,6 +204,7 @@ function alert(id, severity, message, action) {
  */
 export function buildMonitoringStatus({
     readiness = null,
+    uptimeMs = null,
     metrics = null,
     backupVerification = null,
     rollbackDrill = null,
@@ -310,6 +313,7 @@ export function buildMonitoringStatus({
         status,
         generatedAt: new Date(now()).toISOString(),
         ready: readiness?.ready === true,
+        uptimeMs: Number.isFinite(uptimeMs) && uptimeMs >= 0 ? uptimeMs : null,
         checks,
         metrics: metrics ?? null,
         backupVerification: backup,

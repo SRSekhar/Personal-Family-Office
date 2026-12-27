@@ -3,6 +3,7 @@ import { InvestmentTransactionType } from '@pfo/models';
 
 import {
     analyzeInvestmentLedger,
+    analyzeInvestmentLedgerSeries,
     type InvestmentLedgerAnalysisInput,
     type InvestmentLedgerPosition,
 } from './InvestmentLedgerAnalysis.js';
@@ -841,32 +842,40 @@ export function analyzeConsolidatedPerformance(
     );
     const contributionCount = flows.filter((f) => f.kind === 'contribution').length;
 
-    // Each distinct snapshot date replays the full ledger
-    // (O(dates × transactions) at 100k scale); duplicate dates share
-    // one replay instead of repeating it. Distinct dates remain a
-    // full bitemporal replay each — no incremental projection is
-    // invented here.
-    const positionsBySnapshotTime = new Map<number, ReturnType<typeof analyzeInvestmentLedger>>();
-    const snapshots = [...(input.snapshotDates ?? [])]
-        .sort((a, b) => a.getTime() - b.getTime())
-        .map((date) => {
-            if (!(date instanceof Date) || !Number.isFinite(date.getTime())) {
-                throw new RangeError('Snapshot dates must be valid dates.');
-            }
-            if (date.getTime() > asOfMs) {
-                throw new RangeError('Snapshot dates must not be after the as-of date.');
-            }
-            let snapshotPositions = positionsBySnapshotTime.get(date.getTime());
-            if (snapshotPositions === undefined) {
-                snapshotPositions = analyzeInvestmentLedger({
-                    ...input,
-                    asOfDate: date,
-                    recordedAtCutoff: date,
-                });
-                positionsBySnapshotTime.set(date.getTime(), snapshotPositions);
-            }
-            return snapshotOf(snapshotPositions, date, staleAfterDays);
-        });
+    // Snapshot dates share one incremental ledger replay
+    // (Wave K3): a single pass advances across the ascending
+    // distinct dates instead of replaying the full ledger per
+    // date — O(transactions + dates × positions), not
+    // O(dates × transactions) at 100k scale. The series engine
+    // falls back to exact per-date bitemporal replay whenever
+    // incremental advance is not provably identical (late-recorded
+    // events, trade corrections, corporate-action supersession),
+    // so snapshot figures are unchanged. Duplicate dates share
+    // one result. Date validation keeps its original precedence:
+    // dates are checked in sorted order, and the valid prefix is
+    // replayed before an invalid or future date is refused, so a
+    // ledger refusal at an earlier date still surfaces first.
+    const sortedSnapshotDates = [...(input.snapshotDates ?? [])]
+        .sort((a, b) => a.getTime() - b.getTime());
+    const validSnapshotDates: Date[] = [];
+    let snapshotDateRefusal: RangeError | null = null;
+    for (const date of sortedSnapshotDates) {
+        if (!(date instanceof Date) || !Number.isFinite(date.getTime())) {
+            snapshotDateRefusal = new RangeError('Snapshot dates must be valid dates.');
+            break;
+        }
+        if (date.getTime() > asOfMs) {
+            snapshotDateRefusal = new RangeError('Snapshot dates must not be after the as-of date.');
+            break;
+        }
+        validSnapshotDates.push(date);
+    }
+    const snapshotPositions = analyzeInvestmentLedgerSeries(input, validSnapshotDates);
+    if (snapshotDateRefusal !== null) {
+        throw snapshotDateRefusal;
+    }
+    const snapshots = validSnapshotDates.map((date, index) =>
+        snapshotOf(snapshotPositions[index] as InvestmentLedgerPosition[], date, staleAfterDays));
 
     const assetClass = input.assetClassByInstrumentId ?? {};
     return {

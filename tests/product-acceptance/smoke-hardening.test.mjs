@@ -135,8 +135,11 @@ describe('dialog handling', () => {
 
     it('restore previews go through armRestorePreview, not a native dialog', () => {
         const harness = readRepo(HARNESS);
-        expect(harness).toContain('export async function armRestorePreview');
+        expect(harness).toContain('export function armRestorePreview');
         expect(harness).toContain('#restore-preview-confirm-button');
+        // Wave K1: destructive confirms use the generic in-page dialog.
+        expect(harness).toContain('export function armConfirmDialog');
+        expect(harness).toContain('#confirm-dialog-confirm-button');
         for (const script of BROWSER_SCRIPTS) {
             const source = readRepo(script);
             // No restore site may wait on a native confirm for the

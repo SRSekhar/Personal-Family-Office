@@ -75,7 +75,7 @@ import {
     validatePaperOrderInput,
 } from './paper-portfolio.mjs';
 import { REQUEST_ID_HEADER, createServerLogger, logRequest, newRequestId } from './server-log.mjs';
-import { HEALTH_PATH, READINESS_PATH, buildHealthStatus, buildReadinessStatus, verifyDatabaseStartup } from './server-health.mjs';
+import { HEALTH_PATH, READINESS_PATH, buildHealthProbeStatus, buildHealthStatus, buildReadinessProbeStatus, buildReadinessStatus, verifyDatabaseStartup } from './server-health.mjs';
 import { createRequestMetrics } from './server-metrics.mjs';
 import {
     MONITORING_PATH,
@@ -557,15 +557,24 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
         }
         // Liveness and readiness probes (Mission 7, operations). Both
         // are loopback-only like every other API route and ungated by
-        // the operator token, like the auth-status endpoint: they
-        // reveal component state, never household data, and a probe
-        // must work before any credential exists. Health never touches
-        // the database; readiness reports per-component state and
-        // answers 503 while any component is unusable. The richer
-        // monitoring aggregate (backup counts/ages, payload capacity,
-        // request metrics) and the integrations status are NOT
-        // probes: they sit behind the operator gate below (Wave H
-        // auth audit), so enabling the gate actually closes them.
+        // the operator token, like the auth-status endpoint: a probe
+        // must work before any credential exists. Because they are
+        // ungated, their payloads are minimal by construction
+        // (Wave K2): health is exactly { status: 'ok' } and readiness
+        // exactly { ready: boolean } (200/503 carries the verdict).
+        // Health never touches the database; readiness still runs the
+        // full detailed checks internally (database integrity,
+        // runtime modules, backtesting) but projects them through an
+        // allowlist, so uptime, request-metric aggregates, workspace
+        // existence, schema version, missing module paths and
+        // per-component reasons never reach an unauthenticated
+        // caller. That detail lives on the monitoring aggregate
+        // below (with backup counts/ages and payload capacity),
+        // behind the operator gate (Wave H auth audit), so enabling
+        // the gate actually closes it. Authenticated callers get the
+        // same minimal probe bodies — one shape, no dual-surface
+        // leak; detail is monitoring's job. Responses carry the
+        // global no-store/nosniff security headers set above.
         if (pathname === HEALTH_PATH || pathname === READINESS_PATH) {
             if (request.method !== 'GET') {
                 sendJson(response, 405, { error: 'Method not allowed.' });
@@ -576,7 +585,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 return;
             }
             if (pathname === HEALTH_PATH) {
-                sendJson(response, 200, { ...buildHealthStatus({ startedAt: serverStartedAt }), metrics: requestMetrics.snapshot() });
+                sendJson(response, 200, buildHealthProbeStatus());
                 return;
             }
             const readiness = buildReadinessStatus({
@@ -584,7 +593,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 backtestWorkspace,
                 missingRuntimeModules: findMissingRuntimeModules(root),
             });
-            sendJson(response, readiness.ready ? 200 : 503, readiness);
+            sendJson(response, readiness.ready ? 200 : 503, buildReadinessProbeStatus(readiness));
             return;
         }
         // Browser session endpoints (D-2). They exist only while the
@@ -799,15 +808,18 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 backtestWorkspace,
                 missingRuntimeModules: findMissingRuntimeModules(root),
             });
-            // Aggregated local monitoring: readiness + aggregate
-            // metrics + backup-verification / rollback-drill
-            // status summaries + deterministic alerts. Status
-            // files are size-capped and summarized; missing or
-            // malformed reads as unknown, never healthy. Always
-            // 200: the payload status field carries severity so
-            // the dashboard can render degraded state.
+            // Aggregated local monitoring: detailed readiness +
+            // uptime + aggregate metrics + backup-verification /
+            // rollback-drill status summaries + deterministic
+            // alerts. This is where the detail removed from the
+            // ungated probes lives (Wave K2). Status files are
+            // size-capped and summarized; missing or malformed
+            // reads as unknown, never healthy. Always 200: the
+            // payload status field carries severity so the
+            // dashboard can render degraded state.
             sendJson(response, 200, buildMonitoringStatus({
                 readiness,
+                uptimeMs: buildHealthStatus({ startedAt: serverStartedAt }).uptimeMs,
                 metrics: requestMetrics.snapshot(),
                 backupVerification: summarizeBackupVerificationStatus(
                     readStatusFile(backupVerificationStatusFile)),

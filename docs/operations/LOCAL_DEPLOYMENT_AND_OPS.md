@@ -39,10 +39,16 @@ The database directory is created `0700`, database/WAL/SHM files
 ## Health and readiness
 
 - `GET /api/v1/health` — liveness only; never touches the database.
-- `GET /api/v1/ready` — readiness: database status **and full
-  integrity check**, generated runtime modules present, backtesting
-  state (disabled-by-configuration is ready). Answers 200 only when
-  every component is usable; reasons are generic, no household data.
+  Ungated, so the body is exactly `{ "status": "ok" }`.
+- `GET /api/v1/ready` — readiness: internally checks database status
+  **and full integrity**, generated runtime modules present, and
+  backtesting state (disabled-by-configuration is ready), but the
+  ungated body is exactly `{ "ready": true | false }` — 200 only
+  when every component is usable, 503 otherwise. Per-component
+  detail (workspace existence, schema version, missing modules,
+  reasons), uptime and request-metric aggregates are operator
+  detail on gated `GET /api/v1/monitoring`, never probe material
+  (Wave K2). Probe responses are `Cache-Control: no-store`.
 - Startup verifies database integrity before listening and fails
   closed with a recovery pointer on damage. A corrupt or truncated
   database file is never reinitialised over: preserve it and restore
@@ -57,8 +63,8 @@ curl -fsS http://127.0.0.1:4173/api/v1/ready >/dev/null || echo "PFO OS not read
 ## Local monitoring and alerts
 
 `GET /api/v1/monitoring` (behind the operator-token gate when it
-is enabled; health/readiness probes stay ungated) aggregates
-readiness, aggregate request
+is enabled; health/readiness probes stay ungated and minimal)
+aggregates detailed readiness, process uptime, aggregate request
 metrics (status classes + duration; no paths or household data),
 the last scheduled backup-verification result and the last
 rollback-drill result, plus deterministic local alerts

@@ -9,6 +9,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+    armConfirmDialog,
     armDialog,
     armRestorePreview,
     clearToast,
@@ -232,5 +233,40 @@ describe('armRestorePreview', () => {
         await expect(armRestorePreview(page, 'dismiss'))
             .resolves.toMatch(/Backup import preview/);
         expect(page.clicks).toEqual(['#restore-preview-cancel-button']);
+    });
+});
+
+describe('armConfirmDialog', () => {
+    function fakeConfirmPage() {
+        const clicks = [];
+        const waits = [];
+        return {
+            clicks,
+            waits,
+            locator(selector) {
+                return {
+                    async waitFor(options) { waits.push([selector, options]); },
+                    async textContent() { return 'Delete saved goal "x"? This cannot be undone.'; },
+                    async click() { clicks.push(selector); },
+                };
+            },
+        };
+    }
+
+    it('accept arms then confirms (two clicks) and resolves the message text', async () => {
+        const page = fakeConfirmPage();
+        await expect(armConfirmDialog(page, 'accept'))
+            .resolves.toBe('Delete saved goal "x"? This cannot be undone.');
+        expect(page.waits[0][0]).toBe('#confirm-dialog');
+        expect(page.clicks).toEqual([
+            '#confirm-dialog-confirm-button', '#confirm-dialog-confirm-button',
+        ]);
+    });
+
+    it('dismiss cancels with a single click', async () => {
+        const page = fakeConfirmPage();
+        await expect(armConfirmDialog(page, 'dismiss'))
+            .resolves.toMatch(/Delete saved goal/);
+        expect(page.clicks).toEqual(['#confirm-dialog-cancel-button']);
     });
 });
