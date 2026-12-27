@@ -1,8 +1,23 @@
 # Handoff — 2026-12-19 (Mission 10 A–J + next wave P–R/F-persistence merged, PR #542–#562)
 
-## Mission 10 + maximum-execution next wave — current state (2026-12-19)
+## Current verified state — 2026-12-27
 
-**Read this section first. Everything below it is dated history.**
+**Read this section first. The 2026-12-19 snapshot below is historical and superseded.**
+
+- Main base before this recovery PR: `7d027fbf`.
+- Merged recovery PRs:
+  - **#602** — gateway model-catalogue preflight and fail-closed worker dispatch.
+  - **#603** — standalone Claude CLI wrapper to remove incompatible GitHub Action marker variables; one-at-a-time agent execution.
+  - **#604** — safe gateway catalogue diagnostics in job logs and step summaries.
+  - **#605** — migrate the retired `kimi-k3` value to the exact catalogue ID `Qwen3.8-27B` (free-tier), while preserving any other explicit model override.
+- **Worker run #229:** the gateway and CLI initialized `Qwen3.8-27B` successfully. The agent then ended with `error_max_turns` after 36 reported turns and 11 permission denials; no agent PR was published. The CLI reported `total_cost_usd=0.6259488`; this is an estimate field, not proof of HCNSEC billing or free-credit deduction.
+- **PR #606** adds sanitized tool-use/permission diagnostics, removes automatic push-triggered model runs for workflow-only changes, and pauses hourly agent invocations until the permission issue is diagnosed. Manual `workflow_dispatch` remains available. Do not use `bypassPermissions` or widen shell access without identifying the denied tools first.
+- **Bootstrap status:** `scripts/build/Initialize-PFO.ps1` already exists. CI exercises repository bootstrap safety and `-WhatIf` behavior; no duplicate initializer should be created.
+- Next execution gate: merge #606 only after CI and Secret Scan pass; inspect denied tool names from the sanitized result; add only the minimum safe tool permissions; run one manual canary; restore the hourly schedule only after an agent produces a tested commit/PR.
+
+## Historical snapshot — Mission 10 + maximum-execution next wave (2026-12-19)
+
+**Historical snapshot; superseded by the 2026-12-27 current state above.**
 
 - **Merged to main (live-verified):** Mission 9 closed with increment 10
   documentation (PR #541, main `8d5d1079`). Mission 10 (Financial
