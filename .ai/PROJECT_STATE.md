@@ -1,3 +1,7 @@
+# Project State
+
+# Project State
+
 ## Current verified state — 2026-12-27 (Muse write-access gate)
 
 **This section supersedes older agent-recovery notes below.**
@@ -11,7 +15,7 @@
 - `parallel-agent-scheduler.yml` still contains an hourly cron declaration, but its job condition intentionally excludes `schedule` events. It dispatches only on the controlled workflow-file push or intentional manual dispatch. Do not mistake the inert cron event for an active hourly worker.
 - Keep agent execution serial and canary-only until the write probe, branch creation, PR creation, and one tested agent PR all succeed. Do not use `bypassPermissions`, widen workflow permissions, rotate secrets, or change model settings to address this 403.
 
-## Historical snapshot — Mission 10## Historical snapshot — Mission 10 + maximum-execution next wave (2026-12-19)
+## Historical snapshot — Mission 10 + maximum-execution next wave (2026-12-19)
 
 **Historical snapshot; superseded by the 2026-12-27 current state above.**
 
