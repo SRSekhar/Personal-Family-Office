@@ -20,6 +20,11 @@ import {
     upsertIlliquidAsset,
 } from './illiquid-assets.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated } from './workspace-snapshot.js';
+import { createCollectionGuard } from './storage.js';
+// Wave N1 cross-tab guard (see storage.js): baseline at
+// load/render/fresh-read, refuse whole-collection saves
+// over a divergence since that sync point.
+const collectionGuard = createCollectionGuard(() => window.localStorage);
 
 function formatPaise(minorUnits, currency = 'INR') {
     if (minorUnits === null || minorUnits === undefined) return 'Unavailable';
@@ -29,6 +34,11 @@ function formatPaise(minorUnits, currency = 'INR') {
     return currency === 'INR' ? `₹${amount}` : `${currency} ${amount}`;
 }
 
+function readStoredIlliquid() {
+    collectionGuard.note(ILLIQUID_ASSETS_STORAGE_NAMESPACE);
+    return readIlliquidAssets(window.localStorage);
+}
+
 function renderIlliquidAssets() {
     const status = document.querySelector('#illiquid-assets-status');
     const error = document.querySelector('#illiquid-assets-error');
@@ -36,7 +46,7 @@ function renderIlliquidAssets() {
     const rowsBody = document.querySelector('#illiquid-assets-rows');
     const empty = document.querySelector('#illiquid-assets-empty');
     if (!status || !rowsBody) return;
-    const stored = readIlliquidAssets(window.localStorage);
+    const stored = readStoredIlliquid();
     rowsBody.replaceChildren();
     if (!stored.ok) {
         status.textContent = 'Stored registry could not be validated';
@@ -148,7 +158,7 @@ function onSubmit(event) {
     event.preventDefault();
     const error = document.querySelector('#illiquid-assets-error');
     try {
-        const stored = readIlliquidAssets(window.localStorage);
+        const stored = readStoredIlliquid();
         if (!stored.ok) throw new Error('Stored registry is invalid and was left untouched.');
         const editId = textField('illiquid-asset-edit-select');
         const existing = editId
@@ -181,7 +191,7 @@ function onSubmit(event) {
             recordedAt: new Date().toISOString(),
         }, existing);
         const next = upsertIlliquidAsset(stored.assets, record);
-        window.localStorage.setItem(ILLIQUID_ASSETS_STORAGE_NAMESPACE, JSON.stringify(next));
+        collectionGuard.write(ILLIQUID_ASSETS_STORAGE_NAMESPACE, JSON.stringify(next), 'Illiquid assets');
         event.target.reset();
         if (error) { error.hidden = true; error.textContent = ''; }
         const heading = document.querySelector('#illiquid-assets-form-heading');
@@ -196,7 +206,7 @@ function onSubmit(event) {
 }
 
 function onEditSelect(event) {
-    const stored = readIlliquidAssets(window.localStorage);
+    const stored = readStoredIlliquid();
     const asset = stored.assets.find((item) => item.id === event.target.value);
     const heading = document.querySelector('#illiquid-assets-form-heading');
     // A valuation typed for one asset must never be appended to another.
@@ -275,7 +285,7 @@ function renderSubcollections(assets) {
 }
 
 function saveSubcollection(next, message) {
-    window.localStorage.setItem(ILLIQUID_ASSETS_STORAGE_NAMESPACE, JSON.stringify(next));
+    collectionGuard.write(ILLIQUID_ASSETS_STORAGE_NAMESPACE, JSON.stringify(next), 'Illiquid assets');
     const status = document.querySelector('#illiquid-subcollection-status');
     if (status) status.textContent = message;
     announceWorkspaceUpdated(window, [ILLIQUID_ASSETS_STORAGE_NAMESPACE]);
@@ -285,7 +295,7 @@ function onSubcollectionSubmit(event) {
     event.preventDefault();
     const status = document.querySelector('#illiquid-subcollection-status');
     try {
-        const stored = readIlliquidAssets(window.localStorage);
+        const stored = readStoredIlliquid();
         if (!stored.ok) throw new Error('Stored registry is invalid and was left untouched.');
         const assetId = textField('illiquid-sub-asset');
         if (!assetId) throw new Error('Record an asset first, then add subcollection records.');
@@ -352,7 +362,7 @@ function onSubcollectionSubmit(event) {
 }
 
 function prefillSubcollectionFields() {
-    const stored = readIlliquidAssets(window.localStorage);
+    const stored = readStoredIlliquid();
     if (!stored.ok) return;
     const asset = stored.assets.find((item) => item.id === textField('illiquid-sub-asset'));
     if (!asset) return;
@@ -376,7 +386,7 @@ function onSubcollectionRowsClick(event) {
     if (!button) return;
     const status = document.querySelector('#illiquid-subcollection-status');
     try {
-        const stored = readIlliquidAssets(window.localStorage);
+        const stored = readStoredIlliquid();
         if (!stored.ok) throw new Error('Stored registry is invalid and was left untouched.');
         const assetId = textField('illiquid-sub-asset');
         const next = button.dataset.subAction === 'improvement'
@@ -393,7 +403,7 @@ if (typeof document !== 'undefined') {
     document.querySelector('#illiquid-subcollection-form')?.addEventListener('submit', onSubcollectionSubmit);
     document.querySelector('#illiquid-subcollection-rows')?.addEventListener('click', onSubcollectionRowsClick);
     document.querySelector('#illiquid-sub-asset')?.addEventListener('change', () => {
-        const stored = readIlliquidAssets(window.localStorage);
+        const stored = readStoredIlliquid();
         if (stored.ok) renderSubcollections(stored.assets);
         prefillSubcollectionFields();
     });

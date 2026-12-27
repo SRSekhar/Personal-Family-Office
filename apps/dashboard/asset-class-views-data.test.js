@@ -65,6 +65,35 @@ describe('asset-class grouping', () => {
         }], instruments)).toThrow('unknown instrument');
     });
 
+    it('carries unapplied corporate-action flags through grouping (Wave N)', () => {
+        const unapplied = [{
+            eventId: 'event-merger-1', type: 'merger', instrumentId: 'eq-1',
+            effectiveAt: '2026-11-01T00:00:00.000Z', reason: 'economics unmodelled',
+        }];
+        const doubleCounts = [{ eventId: 'event-div-1' }];
+        const { grouped } = groupPositionsByAssetClass([
+            position('eq-1', {
+                unappliedCorporateActions: unapplied,
+                possibleDividendDoubleCounts: doubleCounts,
+            }),
+            position('mf-1'),
+        ], instruments);
+        const equity = grouped.get('indian-equities')[0];
+        expect(equity.unappliedCorporateActions).toEqual(unapplied);
+        expect(equity.possibleDividendDoubleCounts).toEqual(doubleCounts);
+        // Copied, not aliased: mutating the row cannot rewrite the position.
+        expect(equity.unappliedCorporateActions).not.toBe(unapplied);
+        // Positions without flags group with empty arrays, never undefined.
+        expect(grouped.get('mutual-funds')[0].unappliedCorporateActions).toEqual([]);
+        expect(grouped.get('mutual-funds')[0].possibleDividendDoubleCounts).toEqual([]);
+        const manual = realEstateManualHoldings([{
+            assetClass: 'Property', description: 'Plot', valueMinorUnits: 200,
+            valuationBasis: 'manual-estimate', valuationSource: 'Broker quote',
+            asOf: '2026-11-30', memberId: 'm1',
+        }]);
+        expect(manual[0].unappliedCorporateActions).toEqual([]);
+    });
+
     it('summarizes totals per currency and flags missing valuations', () => {
         const rows = [position('mf-1'), position('eq-1', { marketValue: null, unrealizedGain: null })];
         const summary = summarizeAssetClassRows(rows);

@@ -44,7 +44,7 @@ import { captureHistoricalSnapshot, removeHistoricalSnapshot, summarizeHistorica
 import { renderHistoricalSnapshotsReportHtml } from './historical-snapshots-report.js';
 import { filterFinancialRecords } from './record-filter.js';
 import { sortFinancialRecords } from './record-sort.js';
-import { RESTORE_IN_PROGRESS_STORAGE_KEY, clearRestoreMarker, persistJson, readJsonArray, readRestoreMarker, restoreStorageSnapshot, writeRestoreMarker } from './storage.js';
+import { CrossTabDivergenceError, RESTORE_IN_PROGRESS_STORAGE_KEY, assertCollectionUnchanged, clearRestoreMarker, noteCollectionBaseline, persistJson, readJsonArray, readRestoreMarker, restoreStorageSnapshot, writeCollectionGuarded, writeRestoreMarker } from './storage.js';
 import { isExactPaiseAmount } from './exact-paise.js';
 import { GOALS_STORAGE_KEY, readSavedGoals, saveSavedGoals } from './goals-storage.js';
 import { goalProgressToCsv } from './goal-progress-export.js';
@@ -298,8 +298,9 @@ function recordSuccessfulRestoreDrill(backup, options) {
             backupSchemaVersion: backup.schemaVersion,
             recordCount: backup.records.length,
         });
-        localStorage.setItem(
-            RESTORE_DRILL_RECORD_STORAGE_NAMESPACE, serializeRestoreDrillRecord(record));
+        writeCollectionGuarded(localStorage,
+            RESTORE_DRILL_RECORD_STORAGE_NAMESPACE, serializeRestoreDrillRecord(record),
+            'Restore drill record');
         renderRestoreDrillRecord();
         return '';
     } catch {
@@ -316,6 +317,9 @@ const escapeHtml = (value) => String(value)
     .replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 
 function readPrivateRecords() {
+    // Wave N1: sync point for the cross-tab guard — records state
+    // is derived from exactly this stored raw string.
+    try { noteCollectionBaseline(localStorage, STORAGE_KEY); } catch { /* read below fails closed */ }
     const seenIds = new Set();
     let assets = 0;
     let liabilities = 0;
@@ -354,7 +358,16 @@ function savePrivateRecords(nextRecords, allowRecovery = false) {
         showToast(error instanceof Error ? error.message : 'Financial totals are outside the supported numeric range.');
         return false;
     }
-    const saved = persistJson(localStorage, STORAGE_KEY, nextRecords);
+    let saved;
+    try {
+        saved = persistJson(localStorage, STORAGE_KEY, nextRecords, 'Financial records');
+    } catch (error) {
+        if (error instanceof CrossTabDivergenceError) {
+            showToast(error.message);
+            return false;
+        }
+        throw error;
+    }
     if (!saved) {
         showToast('Could not save locally. Check browser storage availability. Your previous saved records are unchanged.');
         return false;
@@ -659,7 +672,17 @@ function persistGoals(nextGoals) {
         showGoalMessage('Goal changes are paused because saved workspace data could not be read safely. Existing data was left untouched.');
         return false;
     }
-    if (!saveSavedGoals(localStorage, nextGoals)) {
+    let goalsSaved;
+    try {
+        goalsSaved = saveSavedGoals(localStorage, nextGoals);
+    } catch (error) {
+        if (error instanceof CrossTabDivergenceError) {
+            showGoalMessage(error.message);
+            return false;
+        }
+        throw error;
+    }
+    if (!goalsSaved) {
         showGoalMessage('Could not save goals in this browser. Check storage availability; your previous saved goals are unchanged.');
         return false;
     }
@@ -815,6 +838,7 @@ function loadSavedGoals() {
         renderSavedGoals();
         return;
     }
+    try { noteCollectionBaseline(localStorage, GOALS_STORAGE_KEY); } catch { /* read below fails closed */ }
     const result = readSavedGoals(localStorage);
     goalsStorageHealthy = result.ok;
     savedGoals = result.records;
@@ -980,6 +1004,7 @@ function readInvestmentLedgerCollections() {
     try {
         const collections = {};
         for (const [collection, key] of Object.entries(INVESTMENT_STORAGE_KEYS)) {
+            noteCollectionBaseline(localStorage, key);
             const parsed = sharedWorkspaceSnapshot().read(key, []);
             if (!Array.isArray(parsed)) throw new Error('Saved ' + collection + ' data is not a collection.');
             collections[collection] = parsed;
@@ -995,6 +1020,12 @@ function readInvestmentLedgerCollections() {
 
 function persistInvestmentLedgerCollections(collections) {
     const validated = validateInvestmentLedgerCollections(collections);
+    // Wave N1: assert every collection before writing any, so a
+    // diverged collection refuses the whole save instead of
+    // landing a partial ledger over another tab's write.
+    for (const key of Object.values(INVESTMENT_STORAGE_KEYS)) {
+        assertCollectionUnchanged(localStorage, key, 'Investment ledger');
+    }
     for (const [collection, key] of Object.entries(INVESTMENT_STORAGE_KEYS)) {
         if (!persistJson(localStorage, key, validated[collection])) throw new Error('Could not save ' + collection + ' to browser storage.');
     }
@@ -1006,6 +1037,7 @@ function readInvestmentCashCollections() {
     try {
         const collections = {};
         for (const [collection, key] of Object.entries(INVESTMENT_CASH_STORAGE_KEYS)) {
+            noteCollectionBaseline(localStorage, key);
             const parsed = sharedWorkspaceSnapshot().read(key, []);
             if (!Array.isArray(parsed)) throw new Error('Saved ' + collection + ' data is not a collection.');
             collections[collection] = parsed;
@@ -1027,6 +1059,9 @@ function readInvestmentCashCollections() {
 
 function persistInvestmentCashCollections(collections) {
     const validated = validateInvestmentCashCollections({ ...readInvestmentLedgerCollections(), ...collections });
+    for (const key of Object.values(INVESTMENT_CASH_STORAGE_KEYS)) {
+        assertCollectionUnchanged(localStorage, key, 'Investment cash ledger');
+    }
     for (const [collection, key] of Object.entries(INVESTMENT_CASH_STORAGE_KEYS)) {
         if (!persistJson(localStorage, key, validated[collection])) throw new Error('Could not save ' + collection + ' to browser storage.');
     }
@@ -1036,6 +1071,7 @@ function persistInvestmentCashCollections(collections) {
 
 function readInvestmentAllocationPolicies() {
     try {
+        noteCollectionBaseline(localStorage, INVESTMENT_ALLOCATION_STORAGE_KEY);
         const policies = sharedWorkspaceSnapshot().read(INVESTMENT_ALLOCATION_STORAGE_KEY, []);
         if (!Array.isArray(policies)) throw new Error('Saved investment allocation policies are not a collection.');
         const validated = validateInvestmentAllocationCollections({ ...readInvestmentLedgerCollections(), investmentAllocationPolicies: policies });
@@ -1050,13 +1086,14 @@ function readInvestmentAllocationPolicies() {
 
 function persistInvestmentAllocationPolicies(policies) {
     const validated = validateInvestmentAllocationCollections({ ...readInvestmentLedgerCollections(), investmentAllocationPolicies: policies });
-    if (!persistJson(localStorage, INVESTMENT_ALLOCATION_STORAGE_KEY, validated.investmentAllocationPolicies)) throw new Error('Could not save investment allocation policies to browser storage.');
+    if (!persistJson(localStorage, INVESTMENT_ALLOCATION_STORAGE_KEY, validated.investmentAllocationPolicies, 'Investment allocation policies')) throw new Error('Could not save investment allocation policies to browser storage.');
     investmentAllocationStorageHealthy = true;
     return validated;
 }
 
 function readInvestmentConcentrationPolicies() {
     try {
+        noteCollectionBaseline(localStorage, INVESTMENT_CONCENTRATION_STORAGE_KEY);
         const policies = sharedWorkspaceSnapshot().read(INVESTMENT_CONCENTRATION_STORAGE_KEY, []);
         if (!Array.isArray(policies)) throw new Error('Saved investment concentration policies are not a collection.');
         const validated = validateInvestmentConcentrationCollections({ ...readInvestmentLedgerCollections(), investmentConcentrationPolicies: policies });
@@ -1071,7 +1108,7 @@ function readInvestmentConcentrationPolicies() {
 
 function persistInvestmentConcentrationPolicies(policies) {
     const validated = validateInvestmentConcentrationCollections({ ...readInvestmentLedgerCollections(), investmentConcentrationPolicies: policies });
-    if (!persistJson(localStorage, INVESTMENT_CONCENTRATION_STORAGE_KEY, validated.investmentConcentrationPolicies)) {
+    if (!persistJson(localStorage, INVESTMENT_CONCENTRATION_STORAGE_KEY, validated.investmentConcentrationPolicies, 'Investment concentration policies')) {
         throw new Error('Could not save investment concentration policies to browser storage.');
     }
     investmentConcentrationStorageHealthy = true;
@@ -1080,6 +1117,7 @@ function persistInvestmentConcentrationPolicies(policies) {
 
 function readInvestmentExposureClassifications() {
     try {
+        noteCollectionBaseline(localStorage, INVESTMENT_EXPOSURE_STORAGE_KEY);
         const classifications = sharedWorkspaceSnapshot().read(INVESTMENT_EXPOSURE_STORAGE_KEY, []);
         if (!Array.isArray(classifications)) throw new Error('Saved investment exposure classifications are not a collection.');
         const ledger = readInvestmentLedgerCollections();
@@ -1097,7 +1135,7 @@ function readInvestmentExposureClassifications() {
 function persistInvestmentExposureClassifications(classifications) {
     const ledger = readInvestmentLedgerCollections();
     const validated = validateInvestmentExposureClassifications(classifications, { instruments: ledger.investmentInstruments });
-    if (!persistJson(localStorage, INVESTMENT_EXPOSURE_STORAGE_KEY, validated)) {
+    if (!persistJson(localStorage, INVESTMENT_EXPOSURE_STORAGE_KEY, validated, 'Investment exposure classifications')) {
         throw new Error('Could not save investment exposure classifications to browser storage.');
     }
     investmentExposureStorageHealthy = true;
@@ -1106,6 +1144,7 @@ function persistInvestmentExposureClassifications(classifications) {
 
 function readInvestmentExposurePolicies() {
     try {
+        noteCollectionBaseline(localStorage, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY);
         const policies = sharedWorkspaceSnapshot().read(INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, []);
         if (!Array.isArray(policies)) throw new Error('Saved investment exposure policies are not a collection.');
         const ledger = readInvestmentLedgerCollections();
@@ -1129,7 +1168,7 @@ function persistInvestmentExposurePolicies(policies) {
     const validated = validateInvestmentExposurePolicyCollections({
         ...ledger, ...classifications, investmentExposurePolicies: policies
     });
-    if (!persistJson(localStorage, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, validated.investmentExposurePolicies)) {
+    if (!persistJson(localStorage, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, validated.investmentExposurePolicies, 'Investment exposure policies')) {
         throw new Error('Could not save investment exposure policies to browser storage.');
     }
     investmentExposurePolicyStorageHealthy = true;
@@ -1138,6 +1177,7 @@ function persistInvestmentExposurePolicies(policies) {
 
 function readInvestmentDrawdownSnapshots() {
     try {
+        noteCollectionBaseline(localStorage, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY);
         const snapshots = sharedWorkspaceSnapshot().read(INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, []);
         if (!Array.isArray(snapshots)) throw new Error('Saved investment drawdown snapshots are not a collection.');
         const ledger = readInvestmentLedgerCollections();
@@ -1157,7 +1197,7 @@ function persistInvestmentDrawdownSnapshots(snapshots, source = null) {
     const ledger = source ?? readInvestmentLedgerCollections();
     const cash = source ?? readInvestmentCashCollections();
     const validated = validateInvestmentDrawdownSnapshots({ ...ledger, ...cash, investmentDrawdownSnapshots: snapshots });
-    if (!persistJson(localStorage, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, validated.investmentDrawdownSnapshots)) {
+    if (!persistJson(localStorage, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, validated.investmentDrawdownSnapshots, 'Investment drawdown snapshots')) {
         throw new Error('Could not save investment drawdown snapshots to browser storage.');
     }
     investmentDrawdownSnapshotStorageHealthy = true;
@@ -1166,6 +1206,7 @@ function persistInvestmentDrawdownSnapshots(snapshots, source = null) {
 
 function readInvestmentDrawdownCalendars() {
     try {
+        noteCollectionBaseline(localStorage, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY);
         const calendars = sharedWorkspaceSnapshot().read(INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, []);
         if (!Array.isArray(calendars)) throw new Error('Saved investment drawdown calendars are not a collection.');
         const ledger = readInvestmentLedgerCollections();
@@ -1183,7 +1224,7 @@ function readInvestmentDrawdownCalendars() {
 function persistInvestmentDrawdownCalendars(calendars, source = null) {
     const ledger = source ?? readInvestmentLedgerCollections();
     const validated = validateInvestmentDrawdownCalendars({ ...ledger, investmentDrawdownCalendars: calendars });
-    if (!persistJson(localStorage, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, validated.investmentDrawdownCalendars)) {
+    if (!persistJson(localStorage, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, validated.investmentDrawdownCalendars, 'Investment drawdown calendars')) {
         throw new Error('Could not save investment drawdown calendars to browser storage.');
     }
     investmentDrawdownCalendarStorageHealthy = true;
@@ -1192,6 +1233,7 @@ function persistInvestmentDrawdownCalendars(calendars, source = null) {
 
 function readInvestmentStatementEvidence() {
     try {
+        noteCollectionBaseline(localStorage, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY);
         const evidence = sharedWorkspaceSnapshot().read(INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, []);
         if (!Array.isArray(evidence)) throw new Error('Saved investment statement evidence is not a collection.');
         const ledger = readInvestmentLedgerCollections();
@@ -1209,7 +1251,7 @@ function readInvestmentStatementEvidence() {
 function persistInvestmentStatementEvidence(evidence, source = null) {
     const ledger = source ?? readInvestmentLedgerCollections();
     const validated = validateInvestmentStatementEvidence({ ...ledger, investmentStatementEvidence: evidence });
-    if (!persistJson(localStorage, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, validated.investmentStatementEvidence)) {
+    if (!persistJson(localStorage, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, validated.investmentStatementEvidence, 'Investment statement evidence')) {
         throw new Error('Could not save investment statement evidence to browser storage.');
     }
     investmentStatementEvidenceStorageHealthy = true;
@@ -1218,6 +1260,7 @@ function persistInvestmentStatementEvidence(evidence, source = null) {
 
 function readFamilyRegistryCollections() {
     try {
+        noteCollectionBaseline(localStorage, FAMILY_REGISTRY_STORAGE_KEY);
         const registry = sharedWorkspaceSnapshot().read(FAMILY_REGISTRY_STORAGE_KEY,
             { familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [] });
         const validated = validateFamilyRegistryCollections(registry);
@@ -1232,7 +1275,7 @@ function readFamilyRegistryCollections() {
 
 function persistFamilyRegistryCollections(registry) {
     const validated = validateFamilyRegistryCollections(registry);
-    if (!persistJson(localStorage, FAMILY_REGISTRY_STORAGE_KEY, validated)) {
+    if (!persistJson(localStorage, FAMILY_REGISTRY_STORAGE_KEY, validated, 'Family registry')) {
         throw new Error('Could not save family registry to browser storage.');
     }
     familyRegistryStorageHealthy = true;
@@ -1286,6 +1329,7 @@ async function resolveCanonicalFamilyRegistryCollections() {
 // database save until a valid backup is restored.
 function readLedgerImportTemplates() {
     try {
+        noteCollectionBaseline(localStorage, LEDGER_IMPORT_TEMPLATES_STORAGE_KEY);
         const templates = sharedWorkspaceSnapshot().read(LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, []);
         const validated = validateLedgerImportTemplates({ ledgerImportTemplates: templates });
         ledgerCollectionsStorageHealthy = true;
@@ -1299,7 +1343,7 @@ function readLedgerImportTemplates() {
 
 function persistLedgerImportTemplates(collections) {
     const validated = validateLedgerImportTemplates(collections);
-    if (!persistJson(localStorage, LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, validated.ledgerImportTemplates)) {
+    if (!persistJson(localStorage, LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, validated.ledgerImportTemplates, 'Ledger import templates')) {
         throw new Error('Could not save ledger import templates to browser storage.');
     }
     ledgerCollectionsStorageHealthy = true;
@@ -1308,6 +1352,7 @@ function persistLedgerImportTemplates(collections) {
 
 function readLedgerPendingReviewQueue() {
     try {
+        noteCollectionBaseline(localStorage, LEDGER_PENDING_REVIEW_STORAGE_KEY);
         const items = sharedWorkspaceSnapshot().read(LEDGER_PENDING_REVIEW_STORAGE_KEY, []);
         const validated = validateLedgerPendingReviewQueue({ ledgerPendingReviewQueue: items });
         ledgerCollectionsStorageHealthy = true;
@@ -1321,7 +1366,7 @@ function readLedgerPendingReviewQueue() {
 
 function persistLedgerPendingReviewQueue(collections) {
     const validated = validateLedgerPendingReviewQueue(collections);
-    if (!persistJson(localStorage, LEDGER_PENDING_REVIEW_STORAGE_KEY, validated.ledgerPendingReviewQueue)) {
+    if (!persistJson(localStorage, LEDGER_PENDING_REVIEW_STORAGE_KEY, validated.ledgerPendingReviewQueue, 'Ledger pending-review queue')) {
         throw new Error('Could not save ledger pending-review queue to browser storage.');
     }
     ledgerCollectionsStorageHealthy = true;
@@ -1330,6 +1375,7 @@ function persistLedgerPendingReviewQueue(collections) {
 
 function readLedgerReconciliationHistory() {
     try {
+        noteCollectionBaseline(localStorage, LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY);
         const entries = sharedWorkspaceSnapshot().read(LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, []);
         const validated = validateLedgerReconciliationHistory({ ledgerReconciliationHistory: entries });
         ledgerCollectionsStorageHealthy = true;
@@ -1343,7 +1389,7 @@ function readLedgerReconciliationHistory() {
 
 function persistLedgerReconciliationHistory(collections) {
     const validated = validateLedgerReconciliationHistory(collections);
-    if (!persistJson(localStorage, LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, validated.ledgerReconciliationHistory)) {
+    if (!persistJson(localStorage, LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, validated.ledgerReconciliationHistory, 'Ledger reconciliation history')) {
         throw new Error('Could not save ledger reconciliation history to browser storage.');
     }
     ledgerCollectionsStorageHealthy = true;
@@ -1358,6 +1404,7 @@ function persistLedgerReconciliationHistory(collections) {
 // ledger collections) and at link time in the Account linking view.
 function readAccountLinks() {
     try {
+        noteCollectionBaseline(localStorage, ACCOUNT_LINKS_STORAGE_KEY);
         const links = sharedWorkspaceSnapshot().read(ACCOUNT_LINKS_STORAGE_KEY, []);
         validateAccountLinkCollection(links);
         ledgerCollectionsStorageHealthy = true;
@@ -1372,7 +1419,7 @@ function readAccountLinks() {
 function persistAccountLinks(collections) {
     const links = collections.accountLinks;
     validateAccountLinkCollection(links);
-    if (!persistJson(localStorage, ACCOUNT_LINKS_STORAGE_KEY, links)) {
+    if (!persistJson(localStorage, ACCOUNT_LINKS_STORAGE_KEY, links, 'Account links')) {
         throw new Error('Could not save account links to browser storage.');
     }
     ledgerCollectionsStorageHealthy = true;
@@ -1420,6 +1467,7 @@ async function resolveCanonicalAccountLinks() {
 // restore, so a backup round-trip preserves the evidence exactly.
 function readInvestmentCorporateActions() {
     try {
+        noteCollectionBaseline(localStorage, INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY);
         const records = sharedWorkspaceSnapshot().read(INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY, []);
         const validated = validateInvestmentCorporateActions({ investmentCorporateActions: records });
         ledgerCollectionsStorageHealthy = true;
@@ -1433,7 +1481,7 @@ function readInvestmentCorporateActions() {
 
 function persistInvestmentCorporateActions(collections) {
     const validated = validateInvestmentCorporateActions(collections);
-    if (!persistJson(localStorage, INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY, validated.investmentCorporateActions)) {
+    if (!persistJson(localStorage, INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY, validated.investmentCorporateActions, 'Investment corporate actions')) {
         throw new Error('Could not save corporate-action evidence to browser storage.');
     }
     ledgerCollectionsStorageHealthy = true;
@@ -1471,6 +1519,23 @@ async function hydrateLedgerCollectionsFromDatabase() {
         };
     } catch { return; }
     if (!Object.values(absent).some(Boolean)) return;
+    // Wave N1: baseline the absent mirrors (null) before the async
+    // fetch, so a collection created in another tab meanwhile is
+    // not overwritten by hydration of the server copy.
+    for (const [flag, key] of [
+        ['templates', LEDGER_IMPORT_TEMPLATES_STORAGE_KEY],
+        ['pendingReview', LEDGER_PENDING_REVIEW_STORAGE_KEY],
+        ['reconciliationHistory', LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY],
+        ['corporateActions', INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY],
+        ['correctionProposals', LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE],
+        ['reconciliationFindings', LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE],
+        ['importOutcomes', INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY],
+        ['importSessions', INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY],
+        ['reconciliationRuns', LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE],
+        ['findingEvidence', LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE],
+    ]) {
+        if (absent[flag]) noteCollectionBaseline(localStorage, key, null);
+    }
     const failures = [];
     try {
         const response = await fetch('./api/v1/ledger/collections', { headers: { Accept: 'application/json' } });
@@ -1536,6 +1601,7 @@ function switchWorkspace(nextWorkspace) {
 
 function readHistoricalSnapshots() {
     try {
+        noteCollectionBaseline(localStorage, HISTORICAL_STORAGE_KEY);
         const parsed = sharedWorkspaceSnapshot().read(HISTORICAL_STORAGE_KEY, []);
         historicalStorageHealthy = true;
         return validateHistoricalSnapshots(parsed, CURRENCY);
@@ -1763,7 +1829,7 @@ async function removeHistoricalSnapshotFromHistory(date) {
         const existing = readHistoricalSnapshots();
         if (existing === null) throw new Error('Saved history could not be validated; nothing was changed.');
         const next = removeHistoricalSnapshot({ snapshots: existing, date, currency: CURRENCY });
-        if (!persistJson(localStorage, HISTORICAL_STORAGE_KEY, next)) {
+        if (!persistJson(localStorage, HISTORICAL_STORAGE_KEY, next, 'Historical snapshots')) {
             throw new Error('Could not save the removal. Your previous saved history was left unchanged.');
         }
         historicalStorageHealthy = true;
@@ -1793,7 +1859,7 @@ function captureCurrentHistoricalSnapshot(event) {
         if (existing === null) throw new Error('Saved history could not be validated; nothing was changed.');
         const date = $('#historical-snapshot-date').value;
         const next = captureHistoricalSnapshot({ records, date, currency: CURRENCY, existingSnapshots: existing });
-        if (!persistJson(localStorage, HISTORICAL_STORAGE_KEY, next)) {
+        if (!persistJson(localStorage, HISTORICAL_STORAGE_KEY, next, 'Historical snapshots')) {
             throw new Error('Could not save the snapshot locally. Existing history was not intentionally replaced; check browser storage availability.');
         }
         historicalStorageHealthy = true;
@@ -2383,51 +2449,51 @@ function readOptionalBackupCollections() {
 
 function persistOptionalBackupCollections(backup) {
     if (backup.includesAccountConnections) {
-        localStorage.setItem(ACCOUNT_CONNECTIONS_STORAGE_NAMESPACE, serializeAccountConnectionCollection(backup.accountConnections));
+        writeCollectionGuarded(localStorage, ACCOUNT_CONNECTIONS_STORAGE_NAMESPACE, serializeAccountConnectionCollection(backup.accountConnections), 'Account connections');
     }
     if (backup.includesAccountSyncHistory) {
-        localStorage.setItem(ACCOUNT_SYNC_HISTORY_STORAGE_NAMESPACE, serializeAccountSyncHistory(backup.accountSyncHistory));
+        writeCollectionGuarded(localStorage, ACCOUNT_SYNC_HISTORY_STORAGE_NAMESPACE, serializeAccountSyncHistory(backup.accountSyncHistory), 'Account sync history');
     }
     if (backup.includesDashboardImportHistory) {
-        localStorage.setItem(IMPORT_HISTORY_KEY, JSON.stringify(backup.dashboardImportHistory));
+        writeCollectionGuarded(localStorage, IMPORT_HISTORY_KEY, JSON.stringify(backup.dashboardImportHistory), 'Import history');
     }
     if (backup.includesInsurancePolicies) {
-        localStorage.setItem(INSURANCE_POLICIES_STORAGE_NAMESPACE, JSON.stringify(backup.insurancePolicies));
+        writeCollectionGuarded(localStorage, INSURANCE_POLICIES_STORAGE_NAMESPACE, JSON.stringify(backup.insurancePolicies), 'Insurance policies');
     }
     if (backup.includesEstateNominations) {
-        localStorage.setItem(ESTATE_NOMINATIONS_STORAGE_NAMESPACE, JSON.stringify(backup.estateNominations));
+        writeCollectionGuarded(localStorage, ESTATE_NOMINATIONS_STORAGE_NAMESPACE, JSON.stringify(backup.estateNominations), 'Estate nominations');
     }
     if (backup.includesFamilyObligations) {
-        localStorage.setItem(FAMILY_OBLIGATIONS_STORAGE_NAMESPACE, JSON.stringify(backup.familyObligations));
+        writeCollectionGuarded(localStorage, FAMILY_OBLIGATIONS_STORAGE_NAMESPACE, JSON.stringify(backup.familyObligations), 'Family obligations');
     }
     if (backup.includesIlliquidAssets) {
-        localStorage.setItem(ILLIQUID_ASSETS_STORAGE_NAMESPACE, JSON.stringify(backup.illiquidAssets));
+        writeCollectionGuarded(localStorage, ILLIQUID_ASSETS_STORAGE_NAMESPACE, JSON.stringify(backup.illiquidAssets), 'Illiquid assets');
     }
     if (backup.includesInstrumentClassifications) {
-        localStorage.setItem(INSTRUMENT_CLASSIFICATIONS_STORAGE_NAMESPACE, JSON.stringify(backup.instrumentClassifications));
+        writeCollectionGuarded(localStorage, INSTRUMENT_CLASSIFICATIONS_STORAGE_NAMESPACE, JSON.stringify(backup.instrumentClassifications), 'Instrument classifications');
     }
     if (backup.includesConsolidatedFamilyWealthRecords) {
-        localStorage.setItem(CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE,
-            serializeConsolidatedFamilyWealthRecords(backup.consolidatedFamilyWealthRecords));
+        writeCollectionGuarded(localStorage, CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE,
+            serializeConsolidatedFamilyWealthRecords(backup.consolidatedFamilyWealthRecords), 'Consolidated family wealth records');
     }
     if (backup.includesAiResearchRecords) {
-        localStorage.setItem(AI_RESEARCH_RECORDS_STORAGE_NAMESPACE,
-            serializeAiResearchRecords(backup.aiResearchRecords));
+        writeCollectionGuarded(localStorage, AI_RESEARCH_RECORDS_STORAGE_NAMESPACE,
+            serializeAiResearchRecords(backup.aiResearchRecords), 'AI research records');
     }
     if (backup.includesAiProviderSelection) {
-        localStorage.setItem(AI_PROVIDER_SELECTION_KEY, JSON.stringify(backup.aiProviderSelection));
+        writeCollectionGuarded(localStorage, AI_PROVIDER_SELECTION_KEY, JSON.stringify(backup.aiProviderSelection), 'AI provider selection');
     }
     if (backup.includesMarketIntelligenceRecords) {
-        localStorage.setItem(MARKET_INTELLIGENCE_LAB_NAMESPACE,
-            serializeLabRecords(backup.marketIntelligenceRecords));
+        writeCollectionGuarded(localStorage, MARKET_INTELLIGENCE_LAB_NAMESPACE,
+            serializeLabRecords(backup.marketIntelligenceRecords), 'Market Intelligence Lab records');
     }
     if (backup.includesFireSimulationRecords) {
-        localStorage.setItem(FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE,
-            serializeFireSimulationRecords(backup.fireSimulationRecords));
+        writeCollectionGuarded(localStorage, FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE,
+            serializeFireSimulationRecords(backup.fireSimulationRecords), 'FIRE simulation records');
     }
     if (backup.includesRestoreDrillRecord) {
-        localStorage.setItem(RESTORE_DRILL_RECORD_STORAGE_NAMESPACE,
-            serializeRestoreDrillRecord(backup.restoreDrillRecord));
+        writeCollectionGuarded(localStorage, RESTORE_DRILL_RECORD_STORAGE_NAMESPACE,
+            serializeRestoreDrillRecord(backup.restoreDrillRecord), 'Restore drill record');
     }
 }
 
@@ -3816,6 +3882,42 @@ async function adoptServerPreservedCollections(backup, serverRestoreUpdatedAt) {
     return '';
 }
 
+/**
+ * Every browser collection a restore (or server-preserved adoption
+ * after it) may replace. Wave N1: the restore preview baselines
+ * these keys and refuses if any changed while confirming, so a
+ * write from another tab during the preview is never silently
+ * overwritten by the confirmed replacement. Divergence predating
+ * the preview is shown in the preview divergence lines (computed
+ * from a fresh records read) and is replaced only as confirmed.
+ */
+function restoreGuardedKeys() {
+    return [
+        STORAGE_KEY, GOALS_STORAGE_KEY, CASH_FLOW_STORAGE_KEY, CASH_FLOW_BUDGETS_STORAGE_KEY,
+        HISTORICAL_STORAGE_KEY,
+        ...Object.values(INVESTMENT_STORAGE_KEYS),
+        ...Object.values(INVESTMENT_CASH_STORAGE_KEYS),
+        INVESTMENT_ALLOCATION_STORAGE_KEY, INVESTMENT_CONCENTRATION_STORAGE_KEY,
+        INVESTMENT_EXPOSURE_STORAGE_KEY, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY,
+        INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY,
+        INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, FAMILY_REGISTRY_STORAGE_KEY,
+        LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, LEDGER_PENDING_REVIEW_STORAGE_KEY,
+        LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY,
+        ACCOUNT_LINKS_STORAGE_KEY, LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE,
+        LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE,
+        INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY,
+        INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY,
+        LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE, LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE,
+        ACCOUNT_CONNECTIONS_STORAGE_NAMESPACE, ACCOUNT_SYNC_HISTORY_STORAGE_NAMESPACE,
+        IMPORT_HISTORY_KEY, INSURANCE_POLICIES_STORAGE_NAMESPACE,
+        ESTATE_NOMINATIONS_STORAGE_NAMESPACE, FAMILY_OBLIGATIONS_STORAGE_NAMESPACE,
+        ILLIQUID_ASSETS_STORAGE_NAMESPACE, INSTRUMENT_CLASSIFICATIONS_STORAGE_NAMESPACE,
+        CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE, AI_RESEARCH_RECORDS_STORAGE_NAMESPACE,
+        AI_PROVIDER_SELECTION_KEY, MARKET_INTELLIGENCE_LAB_NAMESPACE,
+        FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE, RESTORE_DRILL_RECORD_STORAGE_NAMESPACE,
+    ];
+}
+
 function importData(file, options = {}) {
     if (!isPrivateWorkspaceAllowed(window.location.hostname)) {
         showLocalWorkspaceRequired();
@@ -4058,6 +4160,9 @@ function importData(file, options = {}) {
 
             const preview = summarizeValidatedBackup(backup);
             const provenance = assessBackupProvenance(backup);
+            // Wave N1 preview baseline (see restoreGuardedKeys).
+            const restorePreviewBaseline = new Map(
+                restoreGuardedKeys().map((key) => [key, localStorage.getItem(key)]));
             const previewLines = [
                 'Backup import preview',
                 '',
@@ -4074,7 +4179,7 @@ function importData(file, options = {}) {
                 // would change in the current private workspace.
                 // (In the sample workspace the current records are
                 // demo data, so a comparison would mislead.)
-                const divergence = compareBackupWithCurrent(backup, records);
+                const divergence = compareBackupWithCurrent(backup, readPrivateRecords());
                 previewLines.push('Current workspace: ' + divergence.currentRecordCount + ' financial records'
                     + (divergence.currentNetWorth === null ? '' : ', net worth ' + money(divergence.currentNetWorth))
                     + ' → backup: ' + divergence.backupRecordCount + ' records, net worth ' + money(divergence.backupNetWorth)
@@ -4202,6 +4307,22 @@ function importData(file, options = {}) {
                 showToast('Import cancelled. Your existing data was not changed.');
                 return;
             }
+            // Wave N1: refuse if any collection the restore may
+            // replace changed while the preview was open — the
+            // confirmation described the workspace as previewed,
+            // and proceeding would silently overwrite the newer
+            // write. Nothing has committed anywhere yet.
+            if ([...restorePreviewBaseline].some(
+                ([key, raw]) => localStorage.getItem(key) !== raw)) {
+                showToast('Workspace data changed in another tab while the restore preview was open, so nothing was imported. Reload the dashboard, review the current data, and import again if replacing it is still intended.');
+                recordDashboardImport('workspace-backup', file.name, false, 'Restore refused: workspace changed in another tab while the preview was open.');
+                return;
+            }
+            // Sync the cross-tab guard baselines to the confirmed
+            // current state: the guarded writes below replace
+            // exactly what was previewed and confirmed, and any
+            // further divergence during the restore refuses.
+            for (const key of restoreGuardedKeys()) noteCollectionBaseline(localStorage, key);
 
             // Durable divergence guard: from here until the browser
             // mirrors land, a marker in localStorage pauses database
@@ -4925,6 +5046,7 @@ window.addEventListener('pfo:workspace-updated', () => {
     // storage; reload saved goals when they changed underneath us so a
     // later tracker edit cannot overwrite them from a stale copy.
     if (workspace === 'private' && isPrivateWorkspaceAllowed(window.location.hostname)) {
+        try { noteCollectionBaseline(localStorage, GOALS_STORAGE_KEY); } catch { /* read below fails closed */ }
         const result = readSavedGoals(localStorage);
         if (result.ok && JSON.stringify(result.records) !== JSON.stringify(savedGoals)) {
             savedGoals = result.records;

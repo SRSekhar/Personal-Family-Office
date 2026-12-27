@@ -5,6 +5,11 @@ import {
 import { validateInvestmentAllocationCollections } from './investment-allocation.js';
 import { createImportEvent, recordImportEvent } from './import-history.js';
 import { announceWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
+import { createCollectionGuard } from './storage.js';
+// Wave N1 cross-tab guard (see storage.js): baseline at
+// load/render/fresh-read, refuse whole-collection saves
+// over a divergence since that sync point.
+const collectionGuard = createCollectionGuard(() => localStorage);
 
 const MAX_INVESTMENT_CSV_BYTES = 10 * 1024 * 1024;
 const STORAGE_KEYS = {
@@ -109,10 +114,18 @@ function commitPreview() {
     const candidate = pendingPreview.candidate;
     validateInvestmentAllocationCollections({ ...candidate, investmentAllocationPolicies: readAllocationPolicies() });
     const previous = Object.values(STORAGE_KEYS).map((key) => [key, localStorage.getItem(key)]);
+    // Wave N1: append candidates are built from the preview-time
+    // collections, so a write from another tab since the preview
+    // (predating this confirmation) must refuse, not be clobbered.
+    for (const collection of INVESTMENT_CSV_COLLECTIONS) {
+        if (Object.hasOwn(pendingPreview.imported, collection)) {
+            collectionGuard.assertUnchanged(STORAGE_KEYS[collection], 'Investment ' + collection);
+        }
+    }
     try {
         for (const collection of INVESTMENT_CSV_COLLECTIONS) {
             if (Object.hasOwn(pendingPreview.imported, collection)) {
-                localStorage.setItem(STORAGE_KEYS[collection], JSON.stringify(candidate[collection]));
+                collectionGuard.write(STORAGE_KEYS[collection], JSON.stringify(candidate[collection]), 'Investment ' + collection);
             }
         }
     } catch (error) {
@@ -120,6 +133,7 @@ function commitPreview() {
             try {
                 if (value === null) localStorage.removeItem(key);
                 else localStorage.setItem(key, value);
+                collectionGuard.note(key, value);
                 return true;
             } catch { return false; }
         }).every(Boolean);
@@ -166,7 +180,10 @@ async function previewFiles(files) {
         return;
     }
     const mode = document.querySelector('input[name="investment-csv-mode"]:checked')?.value ?? 'replace';
-    const preview = previewInvestmentCsvImport(readWorkspace(), imported, mode);
+    const currentWorkspace = readWorkspace();
+    // Baseline the preview-time stored collections (see commit).
+    for (const key of Object.values(STORAGE_KEYS)) collectionGuard.note(key);
+    const preview = previewInvestmentCsvImport(currentWorkspace, imported, mode);
     validateInvestmentAllocationCollections({ ...preview.candidate, investmentAllocationPolicies: readAllocationPolicies() });
     pendingPreview = { ...preview, imported };
     renderPreview(preview);

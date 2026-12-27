@@ -3,6 +3,11 @@ import { buildInvestmentCashAccountTrace, reconcileInvestmentCashAccount, valida
 import { CASH_RENDER_LIMITS, cashCheckpointWindow, cashRenderWindow, cashWindowDisclosure } from './investment-cash-render-window.js';
 import { correctionCandidates, correctionMovementLabel, correctionPickerDisclosure, filterCorrectionCandidates, resolveCorrectionTarget } from './investment-cash-correction-picker.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
+import { createCollectionGuard } from './storage.js';
+// Wave N1 cross-tab guard (see storage.js): baseline at
+// load/render/fresh-read, refuse whole-collection saves
+// over a divergence since that sync point.
+const collectionGuard = createCollectionGuard(() => localStorage);
 
 const ledgerKeys = {
     investmentAccounts: 'pfo-os.investment-accounts.v1',
@@ -26,6 +31,7 @@ const timestamp = (date) => new Date(date + 'T00:00:00.000Z').toISOString();
 function readCollections(keys) {
     const result = {};
     for (const [name, key] of Object.entries(keys)) {
+        collectionGuard.note(key);
         const value = sharedWorkspaceSnapshot().read(key, []);
         if (!Array.isArray(value)) throw new Error('Saved ' + name + ' data is not a collection.');
         result[name] = value;
@@ -41,13 +47,16 @@ function persistCash(cashCollections) {
     const ledger = validateInvestmentLedgerCollections(readCollections(ledgerKeys));
     const validated = validateInvestmentCashCollections({ ...ledger, ...cashCollections });
     const previous = Object.values(cashKeys).map((key) => [key, localStorage.getItem(key)]);
+    // Assert every cash collection before writing any.
+    for (const key of Object.values(cashKeys)) collectionGuard.assertUnchanged(key, 'Investment cash ledger');
     try {
-        for (const [name, key] of Object.entries(cashKeys)) localStorage.setItem(key, JSON.stringify(validated[name]));
+        for (const [name, key] of Object.entries(cashKeys)) collectionGuard.write(key, JSON.stringify(validated[name]), 'Investment cash ledger');
     } catch (error) {
         const restored = previous.map(([key, value]) => {
             try {
                 if (value === null) localStorage.removeItem(key);
                 else localStorage.setItem(key, value);
+                collectionGuard.note(key, value);
                 return true;
             } catch { return false; }
         }).every(Boolean);
@@ -76,7 +85,7 @@ function linkInvestmentTransaction(transactionId, cashAccountId) {
     const key = ledgerKeys.investmentTransactions;
     const previous = localStorage.getItem(key);
     try {
-        localStorage.setItem(key, JSON.stringify(updatedLedger.investmentTransactions));
+        collectionGuard.write(key, JSON.stringify(updatedLedger.investmentTransactions), 'Investment transactions');
     } catch (error) {
         try {
             if (previous === null) localStorage.removeItem(key);

@@ -11,6 +11,11 @@ import {
     LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE,
 } from './ledger-finding-evidence.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
+import { createCollectionGuard } from './storage.js';
+// Wave N1 cross-tab guard (see storage.js): baseline at
+// load/render/fresh-read, refuse whole-collection saves
+// over a divergence since that sync point.
+const collectionGuard = createCollectionGuard(() => localStorage);
 
 const $ = (selector) => document.querySelector(selector);
 const TRANSACTIONS_NAMESPACE = 'pfo-os.investment-transactions.v1';
@@ -31,12 +36,13 @@ function readJson(key, fallback) {
     return sharedWorkspaceSnapshot().read(key, fallback);
 }
 function readCollection() {
+    collectionGuard.note(LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE);
     return validateLedgerFindingEvidenceCollection(
         sharedWorkspaceSnapshot().read(LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE, []),
     );
 }
 function persist(collection) {
-    localStorage.setItem(LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE, JSON.stringify(collection));
+    collectionGuard.write(LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE, JSON.stringify(collection), 'Ledger finding evidence');
     window.dispatchEvent(new Event('pfo:database-updated'));
     announceWorkspaceUpdated(window, [LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE]);
 }

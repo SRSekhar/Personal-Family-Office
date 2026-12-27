@@ -10,6 +10,11 @@ import {
     validateInstrumentClassifications
 } from './instrument-classification.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
+import { createCollectionGuard } from './storage.js';
+// Wave N1 cross-tab guard (see storage.js): baseline at
+// load/render/fresh-read, refuse whole-collection saves
+// over a divergence since that sync point.
+const collectionGuard = createCollectionGuard(() => localStorage);
 
 /**
  * Instrument classification master editor (Mission 11, workstream R).
@@ -38,6 +43,7 @@ function readLedger() {
     return validateInvestmentLedgerCollections(collections);
 }
 function readClassifications(ledger) {
+    collectionGuard.note(CLASSIFICATION_NAMESPACE);
     const values = sharedWorkspaceSnapshot().read(CLASSIFICATION_NAMESPACE, []);
     if (!Array.isArray(values)) throw new Error('Saved instrument classifications are not a collection.');
     return validateInstrumentClassifications(values, { instruments: ledger.investmentInstruments });
@@ -166,7 +172,7 @@ function persist(records, ledger) {
     const existing = readClassifications(ledger);
     const validated = validateInstrumentClassifications([...existing, ...records],
         { instruments: ledger.investmentInstruments });
-    localStorage.setItem(CLASSIFICATION_NAMESPACE, JSON.stringify(validated));
+    collectionGuard.write(CLASSIFICATION_NAMESPACE, JSON.stringify(validated), 'Instrument classifications');
     announceWorkspaceUpdated(window, [CLASSIFICATION_NAMESPACE]);
 }
 

@@ -14,6 +14,8 @@
  * named, so restored state cannot point a provider at another
  * secret in the process environment.
  */
+import { noteCollectionBaseline, writeCollectionGuarded } from './storage.js';
+
 export const AI_PROVIDER_SELECTION_KEY = 'pfo-os.ai-provider-selection.v1';
 export const SELECTABLE_AI_PROVIDERS = [
     'muse',
@@ -216,6 +218,7 @@ export function parseAiProviderSelectionForRestore(value) {
 
 export function readAiProviderSelection(storage) {
     const raw = storage.getItem(AI_PROVIDER_SELECTION_KEY);
+    noteCollectionBaseline(storage, AI_PROVIDER_SELECTION_KEY, raw);
     return raw === null
         ? parseAiProviderSelection(undefined)
         : parseAiProviderSelection(JSON.parse(raw));
@@ -223,7 +226,7 @@ export function readAiProviderSelection(storage) {
 
 export function writeAiProviderSelection(storage, selection) {
     const parsed = parseAiProviderSelection(selection);
-    storage.setItem(AI_PROVIDER_SELECTION_KEY, JSON.stringify(parsed));
+    writeCollectionGuarded(storage, AI_PROVIDER_SELECTION_KEY, JSON.stringify(parsed), 'AI provider selection');
     return parsed;
 }
 

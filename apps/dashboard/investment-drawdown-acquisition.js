@@ -98,7 +98,7 @@ function buildRequirements(input, { ledger, cash }) {
     }, { ledger, cash });
     const boundaryFlow = boundaryFlows?.flows.find((item) => item.id === flowId);
     const boundarySourceIds = new Set(boundaryFlow?.sourceIds ?? []);
-    const positions = analyzeInvestmentPortfolio({
+    const analysedPositions = analyzeInvestmentPortfolio({
         accounts,
         instruments,
         transactions,
@@ -106,7 +106,8 @@ function buildRequirements(input, { ledger, cash }) {
         asOfDate: new Date(effectiveAt),
         recordedAtCutoff: new Date(recordedAtCutoff),
         ...partitionedCorporateActions(new Date(effectiveAt))
-    }).filter((item) => item.quantity > EPSILON);
+    });
+    const positions = analysedPositions.filter((item) => item.quantity > EPSILON);
     const expectedComponents = positions.map((item) => ({
         type: 'position',
         accountId: item.accountId,
@@ -115,6 +116,27 @@ function buildRequirements(input, { ledger, cash }) {
     }));
 
     const reasons = [];
+    // Wave N: an unapplied corporate action (merger, spin-off,
+    // delisting, rights, ...) flagged on any analysed position —
+    // including a now-closed one, whose cash proceeds are equally
+    // unmodelled — means the ledger quantity/cash at this snapshot
+    // time is not proven. Previously the flag was carried in the
+    // data with no warning and the snapshot could be recorded as
+    // complete on pre-action quantities. Fail closed: incomplete,
+    // with the action named, never silently complete.
+    for (const position of analysedPositions) {
+        for (const unapplied of position.unappliedCorporateActions ?? []) {
+            reasons.push(
+                'Unapplied corporate action: ' + unapplied.type + ' event "'
+                + unapplied.eventId + '" for instrument "' + unapplied.instrumentId
+                + '", effective ' + unapplied.effectiveAt.slice(0, 10)
+                + ', affecting ' + position.accountName
+                + ' — not applied because ' + unapplied.reason
+                + '. Snapshot quantities and cash cannot be proven complete '
+                + 'until its economics are modelled or reviewed.',
+            );
+        }
+    }
     const allCashAccountById = new Map(cash.investmentCashAccounts.map((item) => [item.id, item]));
     if (kind !== 'DailyClose') {
         if (boundaryFlows.status === 'unavailable') reasons.push(boundaryFlows.reason);

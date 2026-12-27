@@ -51,6 +51,11 @@ import {
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { familyRegistryCollectionsFromServerRecord, validateFamilyRegistryCollections } from './family-registry.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
+import { createCollectionGuard, noteCollectionBaseline, writeCollectionGuarded } from './storage.js';
+// Wave N1 cross-tab guard (see storage.js): baseline at
+// load/render/fresh-read, refuse whole-collection saves
+// over a divergence since that sync point.
+const collectionGuard = createCollectionGuard(() => localStorage);
 
 const LEDGER_KEYS = {
     investmentAccounts: 'pfo-os.investment-accounts.v1',
@@ -67,6 +72,7 @@ function privateWorkspace() {
 
 function readStoredLinks() {
     const raw = localStorage.getItem(ACCOUNT_LINKS_STORAGE_KEY);
+    collectionGuard.note(ACCOUNT_LINKS_STORAGE_KEY, raw);
     if (raw === null) return [];
     return parseAccountLinkCollection(raw);
 }
@@ -78,7 +84,7 @@ function readStoredLinksRaw() {
 function saveStoredLinks(links) {
     const previous = readStoredLinksRaw();
     try {
-        localStorage.setItem(ACCOUNT_LINKS_STORAGE_KEY, serializeAccountLinkCollection(links));
+        collectionGuard.write(ACCOUNT_LINKS_STORAGE_KEY, serializeAccountLinkCollection(links), 'Account links');
     } catch (error) {
         try {
             if (previous === null) localStorage.removeItem(ACCOUNT_LINKS_STORAGE_KEY);
@@ -194,9 +200,10 @@ async function readFamilyAccounts() {
             // accounts at workspace save/export. Best effort — payload
             // assembly re-resolves canonically and fails closed.
             try {
+                noteCollectionBaseline(localStorage, REGISTRY_KEY);
                 const existing = sharedWorkspaceSnapshot().read(REGISTRY_KEY);
                 const registry = familyRegistryCollectionsFromServerRecord(record, existing);
-                localStorage.setItem(REGISTRY_KEY, JSON.stringify(registry));
+                writeCollectionGuarded(localStorage, REGISTRY_KEY, JSON.stringify(registry), 'Family registry');
             } catch { /* canonical payload assembly surfaces mirror failures */ }
             return {
                 source: 'server family record',

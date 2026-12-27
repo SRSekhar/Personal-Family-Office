@@ -865,7 +865,7 @@ describe('weighted investment exposure workspace integrity', () => {
         expect(workspace).toContain("$('#investment-exposure-demo-note').hidden = enabled");
         expect(workspace).toContain("if (!enabled)");
         expect(workspace).toContain("panel.querySelectorAll('form input, form select, form button");
-        expect(workspace).toContain("localStorage.setItem(CLASSIFICATION_KEY, JSON.stringify(validated))");
+        expect(workspace).toContain("collectionGuard.write(CLASSIFICATION_KEY, JSON.stringify(validated), 'Investment exposure classifications')");
     });
 });
 
@@ -898,7 +898,7 @@ describe('user-defined investment exposure policy workspace integrity', () => {
         expect(workspace).toContain("$('#investment-exposure-policy-demo-note').hidden = enabled");
         expect(workspace).toContain("if (!enabled)");
         expect(workspace).toContain("panel.querySelectorAll('form input, form select, form button");
-        expect(workspace).toContain("localStorage.setItem(POLICY_KEY, JSON.stringify(validated.investmentExposurePolicies))");
+        expect(workspace).toContain("collectionGuard.write(POLICY_KEY, JSON.stringify(validated.investmentExposurePolicies), 'Investment exposure policies')");
     });
 });
 
@@ -933,7 +933,7 @@ describe('account linking workspace integrity', () => {
         expect(workspace).toContain("$('#account-linking-demo-note').hidden = enabled");
         expect(workspace).toContain("if (!enabled)");
         expect(workspace).toContain("panel.querySelectorAll('input, textarea, select, button'");
-        expect(workspace).toContain("localStorage.setItem(ACCOUNT_LINKS_STORAGE_KEY, serializeAccountLinkCollection(links))");
+        expect(workspace).toContain("collectionGuard.write(ACCOUNT_LINKS_STORAGE_KEY, serializeAccountLinkCollection(links), 'Account links')");
         expect(workspace).toContain('Linked accounts must share a currency');
         expect(workspace).toContain('NEVER matched by similar names');
     });

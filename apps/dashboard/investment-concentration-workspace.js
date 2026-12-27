@@ -10,6 +10,8 @@ import {
 } from './investment-concentration.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 import { confirmInPage } from './confirm-dialog.js';
+import { createCollectionGuard } from './storage.js';
+const collectionGuard = createCollectionGuard(() => localStorage);
 
 const POLICY_KEY = 'pfo-os.' + 'investment-concentration-policies.v1';
 const LEDGER_KEYS = {
@@ -382,8 +384,12 @@ export function initializeInvestmentConcentrationWorkspace() {
                 accounts: ledgerNow.investmentAccounts, instruments: ledgerNow.investmentInstruments
             });
             const commit = () => {
-                if (localStorage.getItem(POLICY_KEY) !== baseline) throw new Error('Concentration policies changed in another tab. Reload policy history and retry; no changes were written.');
-                localStorage.setItem(POLICY_KEY, JSON.stringify(validated));
+                collectionGuard.note(POLICY_KEY, baseline);
+                try {
+                    collectionGuard.write(POLICY_KEY, JSON.stringify(validated), 'Concentration policies');
+                } catch {
+                    throw new Error('Concentration policies changed in another tab. Reload policy history and retry; no changes were written.');
+                }
             };
             if (navigator.locks?.request) await navigator.locks.request('pfo-os-investment-concentration-policy-write', commit);
             else commit();

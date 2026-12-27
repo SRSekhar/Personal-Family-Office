@@ -5,6 +5,11 @@ import {
     serializeLedgerReconciliationFindingsLogData,
 } from './ledger-reconciliation-findings-log.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated } from './workspace-snapshot.js';
+import { createCollectionGuard } from './storage.js';
+// Wave N1 cross-tab guard (see storage.js): baseline at
+// load/render/fresh-read, refuse whole-collection saves
+// over a divergence since that sync point.
+const collectionGuard = createCollectionGuard(() => localStorage);
 import {
     RENDER_WINDOW_LIMITS, appendRenderDisclosureRow, renderWindow,
     renderWindowDisclosure,
@@ -18,6 +23,7 @@ function privateWorkspace() {
 }
 function readStoredLog() {
     const raw = localStorage.getItem(FINDINGS_LOG_KEY);
+    collectionGuard.note(FINDINGS_LOG_KEY, raw);
     if (raw === null) return null;
     return parseLedgerReconciliationFindingsLogJson(raw);
 }
@@ -206,9 +212,10 @@ function initialize() {
             const added = merged.entries.length - (stored === null ? 0 : stored.entries.length);
             const previous = readStoredRaw();
             try {
-                localStorage.setItem(
+                collectionGuard.write(
                     FINDINGS_LOG_KEY,
                     serializeLedgerReconciliationFindingsLogData(merged),
+                    'Ledger reconciliation findings log',
                 );
             } catch (error) {
                 try {

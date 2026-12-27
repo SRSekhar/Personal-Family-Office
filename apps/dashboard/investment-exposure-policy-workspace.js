@@ -8,6 +8,11 @@ import {
     validateInvestmentExposurePolicyCollections
 } from './investment-exposure-policy.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
+import { createCollectionGuard } from './storage.js';
+// Wave N1 cross-tab guard (see storage.js): baseline at
+// load/render/fresh-read, refuse whole-collection saves
+// over a divergence since that sync point.
+const collectionGuard = createCollectionGuard(() => localStorage);
 
 const POLICY_KEY = 'pfo-os.' + 'investment-exposure-policies.v1';
 const CLASSIFICATION_KEY = 'pfo-os.investment-exposure-classifications.v1';
@@ -39,6 +44,7 @@ function readClassifications(ledger) {
     return validateInvestmentExposureClassifications(values, { instruments: ledger.investmentInstruments });
 }
 function readPolicies(ledger, classifications) {
+    collectionGuard.note(POLICY_KEY);
     const values = sharedWorkspaceSnapshot().read(POLICY_KEY, []);
     if (!Array.isArray(values)) throw new Error('Saved exposure policies are not a collection.');
     return validateInvestmentExposurePolicyCollections({
@@ -355,7 +361,7 @@ function savePolicy(form) {
         ...ledger, investmentExposureClassifications: classifications,
         investmentExposurePolicies: [...policies, policy]
     });
-    localStorage.setItem(POLICY_KEY, JSON.stringify(validated.investmentExposurePolicies));
+    collectionGuard.write(POLICY_KEY, JSON.stringify(validated.investmentExposurePolicies), 'Investment exposure policies');
     announceWorkspaceUpdated(window, [POLICY_KEY]);
 }
 if ($('#investment-exposure-policy-workspace')) {

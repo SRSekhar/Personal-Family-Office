@@ -39,6 +39,7 @@ import {
 import { familyRegistryCollectionsFromServerRecord } from './family-registry.js';
 import { formatInrPaise, formatPercent } from './ux-toolkit.js';
 import { sharedWorkspaceSnapshot } from './workspace-snapshot.js';
+import { noteCollectionBaseline, writeCollectionGuarded } from './storage.js';
 
 const LEDGER_KEYS = {
     investmentAccounts: 'pfo-os.investment-accounts.v1',
@@ -96,6 +97,10 @@ function readClassifications() {
 // server falls back to the mirror. An unreadable or invalid link
 // collection is a friendly error, never a page error.
 async function readLinks() {
+    // Baseline before the async server fetch: a mirror write from
+    // another tab during the fetch must not be overwritten by the
+    // merged mirror refresh below.
+    noteCollectionBaseline(localStorage, ACCOUNT_LINKS_STORAGE_KEY);
     let mirrored = [];
     if (localStorage.getItem(ACCOUNT_LINKS_STORAGE_KEY) !== null) {
         try {
@@ -124,7 +129,7 @@ async function readLinks() {
     }
     const merged = mergeAccountLinkCollections(mirrored, stored.accountLinks ?? []);
     try {
-        localStorage.setItem(ACCOUNT_LINKS_STORAGE_KEY, JSON.stringify(merged));
+        writeCollectionGuarded(localStorage, ACCOUNT_LINKS_STORAGE_KEY, JSON.stringify(merged), 'Account links');
     } catch { /* mirror refresh is best effort; the merged set is used either way */ }
     return merged;
 }

@@ -8,6 +8,8 @@ import {
 } from './instrument-classification.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 import { confirmInPage } from './confirm-dialog.js';
+import { createCollectionGuard } from './storage.js';
+const collectionGuard = createCollectionGuard(() => localStorage);
 
 const CLASSIFICATION_KEY = 'pfo-os.instrument-classifications.v1';
 const GROUPING_LABELS = { instrumentType: 'Instrument type', instrument: 'Instrument', assetClass: 'Asset class',
@@ -418,10 +420,16 @@ export function initializeInvestmentAllocationWorkspace() {
                 accounts: ledgerNow.investmentAccounts, instruments: ledgerNow.investmentInstruments
             });
             const commitPolicyVersion = () => {
-                if (localStorage.getItem(POLICY_KEY) !== policyStorageBaseline) {
+                // Wave N1 guard, synced to the prepare-time
+                // baseline: divergence predating preparation was
+                // incorporated into `validated`; divergence since
+                // refuses (same semantics as the prior check).
+                collectionGuard.note(POLICY_KEY, policyStorageBaseline);
+                try {
+                    collectionGuard.write(POLICY_KEY, JSON.stringify(validated), 'Allocation policies');
+                } catch {
                     throw new Error('Allocation policies changed in another tab while this version was being prepared. Reload the policy history and retry; no changes were written.');
                 }
-                localStorage.setItem(POLICY_KEY, JSON.stringify(validated));
             };
             if (navigator.locks?.request) await navigator.locks.request('pfo-os-investment-allocation-policy-write', commitPolicyVersion);
             else commitPolicyVersion();

@@ -15,6 +15,7 @@
  */
 import { simulateFireLifecycle } from './calculators-runtime/FireSimulator.js';
 import { readStoredJson } from './workspace-snapshot.js';
+import { noteCollectionBaseline, writeCollectionGuarded } from './storage.js';
 
 export const FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE = 'pfo-os.fire-simulation-records.v1';
 export const FIRE_SIMULATION_RECORDS_VERSION = 1;
@@ -174,6 +175,8 @@ export function readFireSimulationRecords(storage) {
  * instead of appending a duplicate.
  */
 export function appendFireSimulationRun(storage, { input, result, recordedAt, id }) {
+    // Wave N1: fresh-read append; baseline at the read, guarded write.
+    noteCollectionBaseline(storage, FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE);
     const records = readFireSimulationRecords(storage);
     const latest = records.runs.at(-1) ?? null;
     if (latest !== null
@@ -190,10 +193,9 @@ export function appendFireSimulationRun(storage, { input, result, recordedAt, id
         version: FIRE_SIMULATION_RECORDS_VERSION,
         runs: [...records.runs, run],
     });
-    storage.setItem(
+    writeCollectionGuarded(storage,
         FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE,
-        serializeFireSimulationRecords(next),
-    );
+        serializeFireSimulationRecords(next), 'FIRE simulation records');
     return { records: next, run: next.runs.at(-1), appended: true };
 }
 

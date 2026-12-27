@@ -754,7 +754,14 @@ export function ledgerCorrectionProposalCandidateSummary(proposal) {
 /**
  * Spreadsheet-safe CSV export of a proposal log: every text cell is
  * double-quoted and a formula-like value is prefixed with a single
- * quote, mirroring the ledger CSV exporter.
+ * quote, mirroring the ledger CSV exporter. Wave N: the candidate
+ * destination account, provenance and remaining candidate/basis
+ * fields are exported too (appended after the original columns, so
+ * existing column positions are unchanged) — previously a Transfer
+ * proposal's destination and every candidate's provenance were
+ * visible only in the JSON export, so a CSV reviewer could not see
+ * where holdings would move or where the candidate came from.
+ * Absent optional fields export as empty cells, never invented.
  */
 export function ledgerCorrectionProposalsToCsv(log) {
     validateLedgerCorrectionProposalLogData(log);
@@ -782,6 +789,23 @@ export function ledgerCorrectionProposalsToCsv(log) {
             'lastHistoryAction',
             'lastHistoryAt',
             'lastHistoryBy',
+            'candidateId',
+            'candidateAccountId',
+            'candidateDestinationAccountId',
+            'candidateDate',
+            'candidateRecordedAt',
+            'candidateQuantity',
+            'candidateUnitPricePaise',
+            'candidateCurrency',
+            'candidateCashAccountId',
+            'candidateCashAccountLinkedAt',
+            'candidateNotes',
+            'candidateProvenanceSource',
+            'candidateProvenanceSourceId',
+            'candidateCorrectionOfTransactionId',
+            'basisTransactionId',
+            'basisFingerprint',
+            'lastHistoryNote',
         ].join(','),
     ];
     for (const proposal of log.proposals) {
@@ -806,6 +830,29 @@ export function ledgerCorrectionProposalsToCsv(log) {
                 quote(last.action),
                 quote(last.at),
                 quote(last.by),
+                quote(proposal.candidate?.id ?? ''),
+                quote(proposal.candidate?.accountId ?? ''),
+                quote(proposal.candidate?.destinationAccountId ?? ''),
+                quote(proposal.candidate?.date ?? ''),
+                quote(proposal.candidate?.recordedAt ?? ''),
+                proposal.candidate?.quantity === undefined
+                    ? '' : String(proposal.candidate.quantity),
+                proposal.candidate?.unitPricePaise === undefined
+                    ? '' : String(proposal.candidate.unitPricePaise),
+                quote(proposal.candidate?.currency ?? ''),
+                quote(proposal.candidate?.cashAccountId ?? ''),
+                quote(proposal.candidate?.cashAccountLinkedAt ?? ''),
+                quote(proposal.candidate?.notes ?? ''),
+                // Provenance arrives either as the live object or as
+                // the serialized flat pair; both name the same origin.
+                quote(proposal.candidate?.provenance?.source
+                    ?? proposal.candidate?.provenanceSource ?? ''),
+                quote(proposal.candidate?.provenance?.sourceId
+                    ?? proposal.candidate?.provenanceSourceId ?? ''),
+                quote(proposal.candidate?.correctionOfTransactionId ?? ''),
+                quote(proposal.basisTransactionId ?? ''),
+                quote(proposal.basisFingerprint ?? ''),
+                quote(last.note ?? ''),
             ].join(','),
         );
     }

@@ -290,6 +290,67 @@ describe('ledgerCorrectionProposalsToCsv', () => {
         expect(csv).toContain(`"'=2+2"`);
     });
 
+    it('exports candidate destination, provenance and basis columns (Wave N)', () => {
+        const transfer = {
+            ...candidateRecord(),
+            type: 'Transfer',
+            quantity: 5,
+            cashAmountPaise: 0,
+            destinationAccountId: '=account-2',
+            notes: 'Move to demat',
+            provenance: { source: 'import-session', sourceId: 'session-9' },
+        };
+        const flagged = proposal({
+            proposalId: 'proposal-2',
+            action: 'flag-for-review',
+            basisTransactionId: 'tx-1',
+            basisFingerprint: 'fingerprint-1',
+            history: [
+                { at: createdAt, by: 'operator', action: 'created', note: 'Needs review' },
+            ],
+        });
+        delete flagged.candidate;
+        const csv = ledgerCorrectionProposalsToCsv(
+            log([proposal({ candidate: transfer }), flagged]),
+        );
+        const [header, first, second] = csv.trimEnd().split('\r\n');
+        // Original columns keep their positions; new ones append.
+        expect(header.startsWith('proposalId,createdAt,createdBy,sourceKind')).toBe(true);
+        expect(header).toContain('candidateDestinationAccountId');
+        expect(header).toContain('candidateProvenanceSource');
+        expect(header).toContain('candidateProvenanceSourceId');
+        expect(header).toContain('basisTransactionId');
+        expect(header.split(',')).toHaveLength(first.split(',').length);
+        expect(header.split(',')).toHaveLength(second.split(',').length);
+        // Destination is spreadsheet-safe like every other text cell.
+        expect(first).toContain(`"'=account-2"`);
+        expect(first).toContain('"account-1"');
+        expect(first).toContain('"import-session"');
+        expect(first).toContain('"session-9"');
+        expect(first).toContain('"Move to demat"');
+        expect(first).toContain('"INR"');
+        // Flag-for-review: candidate cells empty, basis/note present.
+        expect(second).toContain('"tx-1"');
+        expect(second).toContain('"fingerprint-1"');
+        expect(second).toContain('"Needs review"');
+        expect(second).not.toContain('account-2');
+    });
+
+    it('exports serialized flat provenance fields too (Wave N)', () => {
+        const candidate = {
+            ...candidateRecord(),
+            provenanceSource: 'reconciliation-proposal',
+            provenanceSourceId: 'proposal-0',
+            correctionOfTransactionId: 'tx-0',
+        };
+        const csv = ledgerCorrectionProposalsToCsv(log([proposal({
+            candidate, basisTransactionId: 'tx-0', basisFingerprint: 'fingerprint-0',
+        })]));
+        expect(csv).toContain('"reconciliation-proposal"');
+        expect(csv).toContain('"proposal-0"');
+        expect(csv).toContain('"tx-0"');
+    });
+
     it('creates an empty log with recomputed zero counts', () => {
         const empty = createLedgerCorrectionProposalLogData('Synthetic proposals', createdAt);
         expect(empty.proposalCount).toBe(0);

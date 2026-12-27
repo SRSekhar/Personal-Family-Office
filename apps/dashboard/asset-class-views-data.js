@@ -88,6 +88,13 @@ export function groupPositionsByAssetClass(positions, instruments, valuations = 
             dividendIncome: position.dividendIncome,
             interestIncome: position.interestIncome,
             latestValuationDate: latestValuation.get(position.instrumentId)?.date ?? null,
+            // Wave N: carry the unapplied-corporate-action and
+            // possible-dividend-double-count flags through grouping.
+            // They were dropped here, so this view showed quantities
+            // and totals with no warning line while every other
+            // portfolio view named the unapplied action.
+            unappliedCorporateActions: [...(position.unappliedCorporateActions ?? [])],
+            possibleDividendDoubleCounts: [...(position.possibleDividendDoubleCounts ?? [])],
         };
         if (classId) grouped.get(classId).push(row);
         else unclassified.push(row);
@@ -119,6 +126,8 @@ export function realEstateManualHoldings(manualHoldings = []) {
             valuationBasis: holding.valuationBasis,
             valuationSource: holding.valuationSource,
             memberId: holding.memberId,
+            unappliedCorporateActions: [],
+            possibleDividendDoubleCounts: [],
         }));
 }
 

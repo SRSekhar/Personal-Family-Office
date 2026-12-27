@@ -34,6 +34,11 @@ import {
     renderWindowDisclosure,
 } from './render-window.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
+import { createCollectionGuard } from './storage.js';
+// Wave N1 cross-tab guard (see storage.js): baseline at
+// load/render/fresh-read, refuse whole-collection saves
+// over a divergence since that sync point.
+const collectionGuard = createCollectionGuard(() => localStorage);
 
 const QUEUE_KEY = 'pfo-os.ledger-pending-review.v1';
 const LEDGER_KEYS = {
@@ -49,6 +54,7 @@ function privateWorkspace() {
 }
 
 function readStoredItems() {
+    collectionGuard.note(QUEUE_KEY);
     return validateLedgerPendingReviewQueue({
         ledgerPendingReviewQueue: sharedWorkspaceSnapshot().read(QUEUE_KEY, []),
     }).ledgerPendingReviewQueue;
@@ -62,7 +68,7 @@ function saveStoredItems(items) {
     const validated = validateLedgerPendingReviewQueue({ ledgerPendingReviewQueue: items });
     const previous = readStoredRaw();
     try {
-        localStorage.setItem(QUEUE_KEY, JSON.stringify(validated.ledgerPendingReviewQueue));
+        collectionGuard.write(QUEUE_KEY, JSON.stringify(validated.ledgerPendingReviewQueue), 'Ledger pending-review queue');
     } catch (error) {
         try {
             if (previous === null) localStorage.removeItem(QUEUE_KEY);
@@ -80,6 +86,7 @@ function saveStoredItems(items) {
 function readLedgerCollections() {
     const input = {};
     for (const [name, key] of Object.entries(LEDGER_KEYS)) {
+        collectionGuard.note(key);
         input[name] = sharedWorkspaceSnapshot().read(key, []);
     }
     return validateInvestmentLedgerCollections(input);
@@ -90,15 +97,17 @@ function saveLedgerCollections(ledger) {
     for (const key of Object.values(LEDGER_KEYS)) {
         previous[key] = localStorage.getItem(key);
     }
+    for (const key of Object.values(LEDGER_KEYS)) collectionGuard.assertUnchanged(key, 'Investment ledger');
     try {
         for (const [name, key] of Object.entries(LEDGER_KEYS)) {
-            localStorage.setItem(key, JSON.stringify(ledger[name]));
+            collectionGuard.write(key, JSON.stringify(ledger[name]), 'Investment ledger');
         }
     } catch (error) {
         try {
             for (const key of Object.values(LEDGER_KEYS)) {
                 if (previous[key] === null) localStorage.removeItem(key);
                 else localStorage.setItem(key, previous[key]);
+                collectionGuard.note(key, previous[key]);
             }
         } catch {
             throw new Error(

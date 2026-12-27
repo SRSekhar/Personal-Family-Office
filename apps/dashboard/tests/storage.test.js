@@ -21,7 +21,7 @@ function memoryStorage(initial = {}) {
 
 describe('persistJson', () => {
     it('writes the complete next value as JSON', () => {
-        const storage = { setItem: vi.fn() };
+        const storage = { getItem: vi.fn(() => null), setItem: vi.fn() };
         const value = [{ id: 'record-1', name: 'Savings', value: 1250 }];
 
         expect(persistJson(storage, 'pfo-records', value)).toBe(true);
@@ -30,13 +30,13 @@ describe('persistJson', () => {
     });
 
     it('returns false when storage rejects a write', () => {
-        const storage = { setItem: vi.fn(() => { throw new Error('Quota exceeded'); }) };
+        const storage = { getItem: vi.fn(() => null), setItem: vi.fn(() => { throw new Error('Quota exceeded'); }) };
 
         expect(persistJson(storage, 'pfo-records', [{ id: 'record-1' }])).toBe(false);
     });
 
     it('returns false when the value cannot be serialized', () => {
-        const storage = { setItem: vi.fn() };
+        const storage = { getItem: vi.fn(() => null), setItem: vi.fn() };
         const value = {};
         value.self = value;
 

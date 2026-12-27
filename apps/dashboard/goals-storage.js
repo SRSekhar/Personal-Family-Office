@@ -63,5 +63,5 @@ export function saveSavedGoals(storage, goals) {
         if (!isValidSavedGoal(goal) || seenIds.has(goal.id)) return false;
         seenIds.add(goal.id);
     }
-    return persistJson(storage, GOALS_STORAGE_KEY, goals);
+    return persistJson(storage, GOALS_STORAGE_KEY, goals, 'Saved goals');
 }

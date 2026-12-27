@@ -4,11 +4,13 @@ Date: 2026-12-26 (refreshed; first written 2026-12-25 in queued
 Wave I, filename retained). Supersedes the 2026-12-20 assessment
 (`pfo-final-assessment-2026-12-20.md`, main `e8b03759`, suite
 308 files / 3,533 tests), the 2026-12-25 version of this document
-(queued Waves F–H only), and the 2026-12-20 execution dashboard /
+(queued Waves F–H only), the Wave M refresh of this document
+(queued Waves F–L), and the 2026-12-20 execution dashboard /
 roadmap classifications where this document differs. This refresh
-itself is queued work (Wave M slice, on Wave L tip `976cf526`): it
-is PARTIAL/BLOCKED like the rest of the queue, never COMPLETE,
-until merged on `main` with CI green on the exact head.
+itself is in-progress local work (Wave N slice, on Wave M tip
+`13bca7c6`): it is PARTIAL/BLOCKED like the rest of the queue,
+never COMPLETE, until merged on `main` with CI green on the
+exact head.
 
 This assessment distinguishes two states that must never be conflated:
 
@@ -41,11 +43,13 @@ A merged PR alone is not evidence: the empty merge of PR #570
 
 PFO OS on live `main` (`65b92970`) is a complete local household
 financial platform for core workflows and PARTIAL as a whole product
-only where owner/external gates remain. Seven further waves
-(F, G, H, I, J, K, L) are complete as engineering work and verified
-locally at their exact tips (queue tip: Wave L `976cf526`,
-326 files / 4,039 tests IST), but they are **not integrated**:
-since Wave E merged on 2026-12-24, GitHub App writes return 403
+only where owner/external gates remain. Eight further waves
+(F, G, H, I, J, K, L, M) are complete as engineering work and
+verified locally at their exact tips (queue tip: Wave M
+`13bca7c6`, 326 files / 4,051 tests IST), but they are **not
+integrated**. Wave N is in progress locally on the Wave M tip;
+it has no recorded tip, diff, or suite count yet and is not part
+of the queue below. Since Wave E merged on 2026-12-24, GitHub App writes return 403
 "Resource not accessible by integration" even with owner approval
 cards approved, including the single owner-chosen write probe on
 2026-12-25, after which the remote was verified unchanged. Reads
@@ -90,11 +94,11 @@ restore-click timeout (passed on same-head close/reopen). The smoke
 watchdog is retained permanently; assertions were not weakened to
 obtain green.
 
-## Locally verified, queued: Waves F–L (PARTIAL / BLOCKED)
+## Locally verified, queued: Waves F–M (PARTIAL / BLOCKED)
 
-All seven waves sit in one stack on main `65b92970` content
+All eight waves sit in one stack on main `65b92970` content
 (local base `9dbc97d1`), each on the previous wave's exact tip.
-Combined diff base→L tip: 117 files, +10,662/−1,252. Each wave
+Combined diff base→M tip: 117 files, +11,209/−1,262. Each wave
 was verified at its exact tip with the full suite under
 `TZ=Asia/Calcutta`; browser steps 24/25/28 are CI-only and
 **unrun** for every queued wave. Local Node is v24; CI uses
@@ -112,16 +116,21 @@ LedgerSpreadsheetImport files might be real (they were a
 borrowed-modules artifact). That fresh-install evidence covers
 the K tip; it does not retroactively make I or J fresh-install
 verified, and none of it substitutes for CI on the exact head.
+Wave M's recorded verification is its full suite at its exact
+tip (326 files / 4,051 tests IST); no fresh-install claim is
+made for it here.
 
-| Wave | Tip        | Base                                   | Diff vs base          | Suite (IST) | Class                                    |
-| ---- | ---------- | -------------------------------------- | --------------------- | ----------- | ---------------------------------------- |
-| F    | `494aa85f` | `9dbc97d1` (= main `65b92970` content) | 27 files, +1,980/−418 | 318 / 3,878 | PARTIAL — BLOCKED on GitHub write access |
-| G    | `13a47099` | F `494aa85f`                           | 32 files, +2,265/−133 | 319 / 3,915 | PARTIAL — BLOCKED on GitHub write access |
-| H    | `ea473004` | G `13a47099`                           | 33 files, +1,102/−154 | 320 / 3,934 | PARTIAL — BLOCKED on GitHub write access |
-| I    | `03f22080` | H `ea473004`                           | 5 files, +556/−16     | 321 / 3,943 | PARTIAL — BLOCKED on GitHub write access |
-| J    | `bff46f0f` | I `03f22080`                           | 33 files, +2,184/−209 | 324 / 3,995 | PARTIAL — BLOCKED on GitHub write access |
-| K    | `bb87db0a` | J `bff46f0f`                           | 27 files, +2,059/−448 | 326 / 4,021 | PARTIAL — BLOCKED on GitHub write access |
-| L    | `976cf526` | K `bb87db0a`                           | 21 files, +794/−152   | 326 / 4,039 | PARTIAL — BLOCKED on GitHub write access |
+| Wave | Tip        | Base                                   | Diff vs base          | Suite (IST) | Class                                             |
+| ---- | ---------- | -------------------------------------- | --------------------- | ----------- | ------------------------------------------------- |
+| F    | `494aa85f` | `9dbc97d1` (= main `65b92970` content) | 27 files, +1,980/−418 | 318 / 3,878 | PARTIAL — BLOCKED on GitHub write access          |
+| G    | `13a47099` | F `494aa85f`                           | 32 files, +2,265/−133 | 319 / 3,915 | PARTIAL — BLOCKED on GitHub write access          |
+| H    | `ea473004` | G `13a47099`                           | 33 files, +1,102/−154 | 320 / 3,934 | PARTIAL — BLOCKED on GitHub write access          |
+| I    | `03f22080` | H `ea473004`                           | 5 files, +556/−16     | 321 / 3,943 | PARTIAL — BLOCKED on GitHub write access          |
+| J    | `bff46f0f` | I `03f22080`                           | 33 files, +2,184/−209 | 324 / 3,995 | PARTIAL — BLOCKED on GitHub write access          |
+| K    | `bb87db0a` | J `bff46f0f`                           | 27 files, +2,059/−448 | 326 / 4,021 | PARTIAL — BLOCKED on GitHub write access          |
+| L    | `976cf526` | K `bb87db0a`                           | 21 files, +794/−152   | 326 / 4,039 | PARTIAL — BLOCKED on GitHub write access          |
+| M    | `13bca7c6` | L `976cf526`                           | 13 files, +662/−125   | 326 / 4,051 | PARTIAL — BLOCKED on GitHub write access          |
+| N    | —          | M `13bca7c6`                           | —                     | —           | PARTIAL — in progress, local only; not yet queued |
 
 - **Wave F** — Lab consent bypasses closed (Telegram `chatType`
   schema on consent and documents: private/missing/unknown refused
@@ -224,40 +233,68 @@ verified, and none of it substitutes for CI on the exact head.
   100k synthetic 280–300ms → ~0.03ms, residual: one fresh
   subset validation per render).
 
-None of F–L may be reported as integrated, and no area below
+- **Wave M** — independent audit of the Wave L confirm
+  conversion closing async-gap fail-open paths (external dialog
+  close settles false instead of hanging every later
+  confirmation, stale close events ignored, focus/element and
+  throwing-selector failures settle false, title reset between
+  requests; restore preview cannot stack over a pending
+  destructive confirmation; cash-flow delete, budget delete/
+  copy, duplicate-save and import-history clear baseline stored
+  state and refuse if it changed while confirming; family
+  discard-reload excluded during an in-flight save, edits during
+  a save stay dirty; allocation/concentration policy saves
+  re-check the workspace gate and re-validate against the
+  current ledger after confirming); cash-flow subset validation
+  by provenance instead of re-validation (validated entries
+  frozen and identity-recorded, filter/sort results frozen as
+  proven subsets, cloned/modified/never-validated entries still
+  take full fail-closed validation; synthetic 100k filter+sort
+  305→93 ms/rep, summarize 419→89 ms); this assessment refreshed
+  for queued Waves F–L. Residuals recorded at the M tip:
+  whole-collection saves still clobber a divergence that
+  predates the confirmation; append-import next is built from
+  in-memory entries.
+- **Wave N** — in progress locally on the Wave M tip
+  `13bca7c6`. No tip, file count, diff, or suite count is
+  recorded yet, so none is stated here; this row is a
+  placeholder only. Wave N is not queued for pushing and is
+  not COMPLETE.
+
+None of F–M may be reported as integrated, and no area below
 is upgraded to COMPLETE on the strength of queued work. Queued
 work stays PARTIAL/BLOCKED however green its local suite is.
 
 ## Programme classification A–V
 
 "On main" is the classification of live `main` `65b92970`.
-"Queued delta" is what Waves F–L would change once merged green;
+"Queued delta" is what Waves F–M would change once merged green;
 until then it does not change the classification.
 
-| ID  | Area                             | On main                           | Evidence / gap                                                                                                                                                                                                                                                                 | Queued delta (F–L)                                                                                                                                                                                                           |
-| --- | -------------------------------- | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A   | Core platform / database         | COMPLETE                          | Schema v16, integrity pins, corruption fail-closed, 32 MiB payload cap with 80% warning, 100k benchmark 85.9% of cap                                                                                                                                                           | H3 quadratic-path fixes at 100k; I2/J1 render caps; L3 re-validation memoization (PARTIAL until merged)                                                                                                                      |
-| B   | Accounts / ledger                | COMPLETE                          | Canonical ledger, provenance, correction folding, no double-count, fractional ownership                                                                                                                                                                                        | F import provenance hardening; J2 correction-picker search beyond newest 500                                                                                                                                                 |
-| C   | Investment management            | COMPLETE                          | Classification master consumed in risk/intelligence (#588)                                                                                                                                                                                                                     | G statement-XLSX import route; J1 investment-workspace render cap                                                                                                                                                            |
-| D   | Performance / XIRR               | COMPLETE                          | Consolidated performance, dividends counted once, multi-root XIRR refusal, flow-adjusted drawdown/volatility, terminal-valuation labelling (1A)                                                                                                                                | H3 drawdown completeness performance; K3 single-pass FIFO replay (59.3s → 0.55–2.2s at 50k × 249 dates)                                                                                                                      |
-| E   | Tax lots / capital gains         | PARTIAL                           | FIFO lots, configurable versioned rules labelled unconfirmed; tax-rule confirmation deferred (ruling 4C), fail-closed                                                                                                                                                          | J1 tax-lot render caps (display-only)                                                                                                                                                                                        |
-| F   | Corporate actions                | PARTIAL                           | Split/dividend/bonus (zero-cost, labelled) and rights (evidence-required) applied; merger/spin-off/delisting economics unapplied, never invented                                                                                                                               | —                                                                                                                                                                                                                            |
-| G   | FIRE / planning                  | COMPLETE                          | Simulator/solver/Monte Carlo, liabilities deducted, prefills removed (7A), scenario comparison                                                                                                                                                                                 | Policy flag: runs older than 45 days counting as stale is unruled (see gates)                                                                                                                                                |
-| H   | Family wealth / liabilities      | COMPLETE                          | Ownership basis points, loans, insurance/estate/obligations registers and editors                                                                                                                                                                                              | G onboarding checklist from real state                                                                                                                                                                                       |
-| I   | Goals / budget / cash flow       | COMPLETE                          | Double-count guard, editors                                                                                                                                                                                                                                                    | I2 cash-workspace cap; J1 cashflow cap; K1/L2 in-page confirms (saved-goal deletion, budget copy, cash-flow deletes/replacement previews)                                                                                    |
-| J   | Property / illiquid              | COMPLETE                          | Registry, family-share equity, create/edit form                                                                                                                                                                                                                                | —                                                                                                                                                                                                                            |
-| K   | Risk / concentration             | COMPLETE                          | HHI/liquidity, sector/cap via classification master                                                                                                                                                                                                                            | —                                                                                                                                                                                                                            |
-| L   | AI research                      | PARTIAL                           | Gemini/Muse/Claude exist and are switchable, Muse selected; explanation persistence; deterministic calculations separated from AI commentary; no AI transaction execution                                                                                                      | — (paid activation gated, see gates)                                                                                                                                                                                         |
-| M   | Market Intelligence Lab          | PARTIAL                           | Operational package + dashboard/persistence, permitted consent-compliant sources only, consent lifecycle with quarantine-never-delete (#600); live connectors gated                                                                                                            | F consent-bypass closures; G ticker relevance + quarantine resolution                                                                                                                                                        |
-| N   | Backtesting / virtual portfolios | PARTIAL                           | Engine, immutable run catalog, dataset-eligibility fail-closed, out-of-sample embargo (2A); restricted datasets refused for runs                                                                                                                                               | E virtual totals reconciled (merged); H restore-arming UX                                                                                                                                                                    |
-| O   | Reporting                        | COMPLETE                          | Monthly HTML/CSV, validators recompute identities, paise-exact (#601)                                                                                                                                                                                                          | F CSV/HTML tie-out (17-column breaking CSV)                                                                                                                                                                                  |
-| P   | Import / reconciliation          | COMPLETE (core) / PARTIAL (edges) | Import sessions, reconciliation loop, per-case discrepancy choice (1C), acknowledged reconciliation; price/cost-basis discrepancy correction remains flag-for-review                                                                                                           | F session-bound provenance, keep-one duplicates; G XLSX statement import end to end; J1 import/reconciliation/pending-review caps (unrendered rows never approved, discrepancies first)                                      |
-| Q   | Backup / restore / DR            | COMPLETE                          | Atomic restore, preserve-merge, local scheduled non-destructive verification, encrypted export; creation/rotation manual                                                                                                                                                       | H1 restore-drill UX, provenance/divergence preview, visible audit feedback; J3 in-page restore dialog + persisted last-drill record                                                                                          |
-| R   | Security / auth                  | PARTIAL                           | Opt-in operator auth + loopback-only (6A), audit fixes; workflow-file hardening is owner/maintainer-side                                                                                                                                                                       | H2 monitoring/integrations behind operator gate, session rotation, bounded session store, token-diversity rule; K1/L2 all native confirms in-page and fail-closed (zero `window.confirm` sites); K2 minimal health/readiness |
-| S   | Market data                      | BLOCKED / DEFERRED                | NSE Terms of Use (updated 29/10/2025) prohibit systematic collection, redistribution, and simulation use without prior written permission; bhavcopy provider integrated but not polled or wired to any automatic workflow, datasets recorded `restricted` and refused for runs | Policy flag: simulation-only licence resolving `permission_required` is unruled                                                                                                                                              |
-| T   | Read-only broker                 | BLOCKED / DEFERRED                | Kite fixture-only, never called; no credentials, no live trading, no money movement                                                                                                                                                                                            | —                                                                                                                                                                                                                            |
-| U   | Production deployment            | PARTIAL                           | Loopback local deployment, release preflight/manifest; parallel-agents workflow deferred (probe log unread); GitHub App write access currently BLOCKED (403)                                                                                                                   | F–L push queue itself                                                                                                                                                                                                        |
-| V   | Monitoring / reliability         | COMPLETE                          | Health metrics, structured-log redaction, backup-verification surfacing, rollback drill; smoke watchdog retained permanently                                                                                                                                                   | H1 honest health states; H2 gate coverage; K2 health exactly `{status:'ok'}`, readiness exactly `{ready:boolean}`, detail gated                                                                                              |
+| ID  | Area                             | On main                           | Evidence / gap                                                                                                                                                                                                                                                                 | Queued delta (F–M)                                                                                                                                                                                                                                                                          |
+| --- | -------------------------------- | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A   | Core platform / database         | COMPLETE                          | Schema v16, integrity pins, corruption fail-closed, 32 MiB payload cap with 80% warning, 100k benchmark 85.9% of cap                                                                                                                                                           | H3 quadratic-path fixes at 100k; I2/J1 render caps; L3 re-validation memoization; M2 cash-flow subset validation by provenance (PARTIAL until merged)                                                                                                                                       |
+| B   | Accounts / ledger                | COMPLETE                          | Canonical ledger, provenance, correction folding, no double-count, fractional ownership                                                                                                                                                                                        | F import provenance hardening; J2 correction-picker search beyond newest 500                                                                                                                                                                                                                |
+| C   | Investment management            | COMPLETE                          | Classification master consumed in risk/intelligence (#588)                                                                                                                                                                                                                     | G statement-XLSX import route; J1 investment-workspace render cap                                                                                                                                                                                                                           |
+| D   | Performance / XIRR               | COMPLETE                          | Consolidated performance, dividends counted once, multi-root XIRR refusal, flow-adjusted drawdown/volatility, terminal-valuation labelling (1A)                                                                                                                                | H3 drawdown completeness performance; K3 single-pass FIFO replay (59.3s → 0.55–2.2s at 50k × 249 dates)                                                                                                                                                                                     |
+| E   | Tax lots / capital gains         | PARTIAL                           | FIFO lots, configurable versioned rules labelled unconfirmed; tax-rule confirmation deferred (ruling 4C), fail-closed                                                                                                                                                          | J1 tax-lot render caps (display-only)                                                                                                                                                                                                                                                       |
+| F   | Corporate actions                | PARTIAL                           | Split/dividend/bonus (zero-cost, labelled) and rights (evidence-required) applied; merger/spin-off/delisting economics unapplied, never invented                                                                                                                               | —                                                                                                                                                                                                                                                                                           |
+| G   | FIRE / planning                  | COMPLETE                          | Simulator/solver/Monte Carlo, liabilities deducted, prefills removed (7A), scenario comparison                                                                                                                                                                                 | Policy flag: runs older than 45 days counting as stale is unruled (see gates)                                                                                                                                                                                                               |
+| H   | Family wealth / liabilities      | COMPLETE                          | Ownership basis points, loans, insurance/estate/obligations registers and editors                                                                                                                                                                                              | G onboarding checklist from real state                                                                                                                                                                                                                                                      |
+| I   | Goals / budget / cash flow       | COMPLETE                          | Double-count guard, editors                                                                                                                                                                                                                                                    | I2 cash-workspace cap; J1 cashflow cap; K1/L2 in-page confirms (saved-goal deletion, budget copy, cash-flow deletes/replacement previews); M1 storage baselines on cash-flow/budget/duplicate-save confirms, family discard-reload save exclusion                                           |
+| J   | Property / illiquid              | COMPLETE                          | Registry, family-share equity, create/edit form                                                                                                                                                                                                                                | —                                                                                                                                                                                                                                                                                           |
+| K   | Risk / concentration             | COMPLETE                          | HHI/liquidity, sector/cap via classification master                                                                                                                                                                                                                            | —                                                                                                                                                                                                                                                                                           |
+| L   | AI research                      | PARTIAL                           | Gemini/Muse/Claude exist and are switchable, Muse selected; explanation persistence; deterministic calculations separated from AI commentary; no AI transaction execution                                                                                                      | — (paid activation gated, see gates)                                                                                                                                                                                                                                                        |
+| M   | Market Intelligence Lab          | PARTIAL                           | Operational package + dashboard/persistence, permitted consent-compliant sources only, consent lifecycle with quarantine-never-delete (#600); live connectors gated                                                                                                            | F consent-bypass closures; G ticker relevance + quarantine resolution                                                                                                                                                                                                                       |
+| N   | Backtesting / virtual portfolios | PARTIAL                           | Engine, immutable run catalog, dataset-eligibility fail-closed, out-of-sample embargo (2A); restricted datasets refused for runs                                                                                                                                               | E virtual totals reconciled (merged); H restore-arming UX                                                                                                                                                                                                                                   |
+| O   | Reporting                        | COMPLETE                          | Monthly HTML/CSV, validators recompute identities, paise-exact (#601)                                                                                                                                                                                                          | F CSV/HTML tie-out (17-column breaking CSV)                                                                                                                                                                                                                                                 |
+| P   | Import / reconciliation          | COMPLETE (core) / PARTIAL (edges) | Import sessions, reconciliation loop, per-case discrepancy choice (1C), acknowledged reconciliation; price/cost-basis discrepancy correction remains flag-for-review                                                                                                           | F session-bound provenance, keep-one duplicates; G XLSX statement import end to end; J1 import/reconciliation/pending-review caps (unrendered rows never approved, discrepancies first)                                                                                                     |
+| Q   | Backup / restore / DR            | COMPLETE                          | Atomic restore, preserve-merge, local scheduled non-destructive verification, encrypted export; creation/rotation manual                                                                                                                                                       | H1 restore-drill UX, provenance/divergence preview, visible audit feedback; J3 in-page restore dialog + persisted last-drill record; M1 restore preview cannot stack over a pending destructive confirmation                                                                                |
+| R   | Security / auth                  | PARTIAL                           | Opt-in operator auth + loopback-only (6A), audit fixes; workflow-file hardening is owner/maintainer-side                                                                                                                                                                       | H2 monitoring/integrations behind operator gate, session rotation, bounded session store, token-diversity rule; K1/L2 all native confirms in-page and fail-closed (zero `window.confirm` sites); K2 minimal health/readiness; M1 confirm-conversion audit closing async-gap fail-open paths |
+| S   | Market data                      | BLOCKED / DEFERRED                | NSE Terms of Use (updated 29/10/2025) prohibit systematic collection, redistribution, and simulation use without prior written permission; bhavcopy provider integrated but not polled or wired to any automatic workflow, datasets recorded `restricted` and refused for runs | Policy flag: simulation-only licence resolving `permission_required` is unruled                                                                                                                                                                                                             |
+| T   | Read-only broker                 | BLOCKED / DEFERRED                | Kite fixture-only, never called; no credentials, no live trading, no money movement                                                                                                                                                                                            | —                                                                                                                                                                                                                                                                                           |
+| U   | Production deployment            | PARTIAL                           | Loopback local deployment, release preflight/manifest; parallel-agents workflow deferred (probe log unread); GitHub App write access currently BLOCKED (403)                                                                                                                   | F–M push queue itself                                                                                                                                                                                                                                                                       |
+| V   | Monitoring / reliability         | COMPLETE                          | Health metrics, structured-log redaction, backup-verification surfacing, rollback drill; smoke watchdog retained permanently                                                                                                                                                   | H1 honest health states; H2 gate coverage; K2 health exactly `{status:'ok'}`, readiness exactly `{ready:boolean}`, detail gated                                                                                                                                                             |
 
 ## Owner / external gates (all fail-closed)
 
@@ -339,16 +376,26 @@ cards, one card at a time:
    `wavek-pushfiles-nul`, same procedure onto the post-J main.
 7. **Wave L** — tip `976cf526`, 21 files, manifest
    `wavel-pushfiles-nul`, same procedure onto the post-K main.
+8. **Wave M** — tip `13bca7c6`, 13 files, manifest
+   `wavem-pushfiles-nul`, same procedure onto the post-L main.
+
+Wave N joins this queue only once it has a recorded tip and
+manifest; until then it is in-progress local work, not a push
+step.
 
 Each push is a 3-way merge onto current `main`, explicitly verifying
 that prior-wave markers survive (the Wave C/E near-misses showed a
 whole-file push from a stale stack can silently revert the previous
-wave). Overlap trap: the seven manifests total 178 entries over
-only 117 unique files, 43 touched by more than one wave
-(`apps/dashboard/index.html` in six waves, `apps/dashboard/app.js`
-in five), so each PR must push file contents from that wave's
+wave). Overlap trap: the eight manifests total 191 entries over
+only 117 unique files, 49 touched by more than one wave
+(`apps/dashboard/index.html` and `apps/dashboard/app.js` in six
+waves each; recomputed 2026-12-26 by counting the NUL-separated
+entries in the `wave{f,g,h,i,j,k,l,m}-pushfiles-nul` manifests,
+a method that reproduces the previously recorded F–L counts of
+178 entries / 117 unique / 43 multi-wave), so each PR must push
+file contents from that wave's
 exact tip, never whole files from a later wave's tree, or later
 waves land silently inside the earlier PR. A wave's areas are
 reclassified only after its merge is read back on `main` with CI
-green on the exact head; until then F–L remain PARTIAL/BLOCKED as
+green on the exact head; until then F–M remain PARTIAL/BLOCKED as
 classified above, never COMPLETE.

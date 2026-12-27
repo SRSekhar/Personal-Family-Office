@@ -43,6 +43,11 @@ import {
     transitionAccountConnection,
 } from './account-connections.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated } from './workspace-snapshot.js';
+import { createCollectionGuard } from './storage.js';
+// Wave N1 cross-tab guard (see storage.js): baseline at
+// load/render/fresh-read, refuse whole-collection saves
+// over a divergence since that sync point.
+const collectionGuard = createCollectionGuard(() => localStorage);
 
 const CONNECTIONS_KEY = 'pfo-os.account-connections.v1';
 const SYNC_HISTORY_KEY = 'pfo-os.account-sync-history.v1';
@@ -63,6 +68,7 @@ function privateWorkspace() {
 
 function readStoredConnections() {
     const raw = localStorage.getItem(CONNECTIONS_KEY);
+    collectionGuard.note(CONNECTIONS_KEY, raw);
     if (raw === null) return null;
     return parseAccountConnectionCollection(raw);
 }
@@ -74,7 +80,7 @@ function readStoredConnectionsRaw() {
 function saveStoredConnections(collection) {
     const previous = readStoredConnectionsRaw();
     try {
-        localStorage.setItem(CONNECTIONS_KEY, serializeAccountConnectionCollection(collection));
+        collectionGuard.write(CONNECTIONS_KEY, serializeAccountConnectionCollection(collection), 'Account connections');
     } catch (error) {
         try {
             if (previous === null) localStorage.removeItem(CONNECTIONS_KEY);
@@ -91,6 +97,7 @@ function saveStoredConnections(collection) {
 
 function readStoredSyncHistory() {
     const raw = localStorage.getItem(SYNC_HISTORY_KEY);
+    collectionGuard.note(SYNC_HISTORY_KEY, raw);
     if (raw === null) return null;
     return parseAccountSyncHistory(raw);
 }
@@ -102,7 +109,7 @@ function readStoredSyncHistoryRaw() {
 function saveStoredSyncHistory(history) {
     const previous = readStoredSyncHistoryRaw();
     try {
-        localStorage.setItem(SYNC_HISTORY_KEY, serializeAccountSyncHistory(history));
+        collectionGuard.write(SYNC_HISTORY_KEY, serializeAccountSyncHistory(history), 'Account sync history');
     } catch (error) {
         try {
             if (previous === null) localStorage.removeItem(SYNC_HISTORY_KEY);

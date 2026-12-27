@@ -31,6 +31,11 @@ import {
     validateInsurancePolicies,
 } from './obligations-register.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
+import { createCollectionGuard } from './storage.js';
+// Wave N1 cross-tab guard (see storage.js): baseline at
+// load/render/fresh-read, refuse whole-collection saves
+// over a divergence since that sync point.
+const collectionGuard = createCollectionGuard(() => localStorage);
 
 const COLLECTIONS = [
     { key: 'insurancePolicies', namespace: INSURANCE_POLICIES_STORAGE_NAMESPACE, validate: validateInsurancePolicies },
@@ -51,6 +56,7 @@ function todayText() {
 function readAll() {
     const state = {};
     for (const { key, namespace, validate } of COLLECTIONS) {
+        collectionGuard.note(namespace);
         state[key] = readRegisterCollection(localStorage, namespace, validate) ?? [];
     }
     return state;
@@ -58,7 +64,7 @@ function readAll() {
 
 function saveCollection(key, entries) {
     const { namespace, validate } = COLLECTIONS.find((collection) => collection.key === key);
-    localStorage.setItem(namespace, JSON.stringify(validate(entries)));
+    collectionGuard.write(namespace, JSON.stringify(validate(entries)), key);
     announceWorkspaceUpdated(window, [namespace]);
 }
 
