@@ -3960,7 +3960,7 @@ try {
             'pfo-os.investment-corporate-actions.v1', 'pfo-os.account-links.v1', 'pfo-ledger-correction-proposals-v1',
             'pfo-os.ledger-reconciliation-findings-log.v1', 'pfo-os.investment-ledger-import-outcomes.v1',
             'pfo-os.investment-ledger-import-sessions.v1', 'pfo-os.ledger-reconciliation-runs.v1',
-            'pfo-os.account-connections.v1', 'pfo-os.account-sync-history.v1', 'pfo-os.import-history.v1', 'pfo-os.fire-simulation-records.v1']) {
+            'pfo-os.account-connections.v1', 'pfo-os.account-sync-history.v1', 'pfo-os.import-history.v1', 'pfo-os.fire-simulation-records.v1', 'pfo-os.restore-drill-record.v1']) {
             globalThis.localStorage.removeItem(key);
         }
     });
