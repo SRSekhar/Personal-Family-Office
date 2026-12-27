@@ -3380,10 +3380,16 @@ try {
         };
     });
     assert.equal(staleFormState.valid, true, 'stale policy form must be valid before submission: ' + JSON.stringify(staleFormState.invalidControls));
-    const staleAllocationConfirm = armConfirmDialog(secondPage, 'accept');
+    // Wave P2 stale-latest guard: the refusal now happens at
+    // prepare time, before any confirmation dialog opens — a
+    // stale form must not even reach the confirm step.
     await secondPage.evaluate(() => globalThis.document.querySelector('#investment-allocation-form').requestSubmit());
-    await staleAllocationConfirm;
-    await secondPage.waitForFunction(() => globalThis.__pfoAllocationPolicyReads?.length >= 3, { timeout: 10000 });
+    await secondPage.waitForFunction(() =>
+        globalThis.document.querySelector('#investment-allocation-message')?.textContent
+            .includes('changed since you opened it for editing'), { timeout: 10000 });
+    assert.equal(await secondPage.evaluate(() =>
+        globalThis.document.querySelector('#confirm-dialog')?.open === true), false,
+        'the stale second-tab write must be refused before a confirmation dialog opens');
     const staleWriteDiagnostics = await secondPage.evaluate(() => ({
         reads: globalThis.__pfoAllocationPolicyReads,
         message: globalThis.document.querySelector('#investment-allocation-message')?.textContent ?? ''
@@ -3391,8 +3397,8 @@ try {
     assert.equal(staleWriteDiagnostics.reads[0], stalePolicySnapshot,
         'the policy baseline read must use the captured stale snapshot');
     assert.equal(staleWriteDiagnostics.reads.at(-1), currentPolicySnapshot,
-        'the commit-time comparison must read the latest committed policy snapshot');
-    assert.match(staleWriteDiagnostics.message, /changed in another tab/,
+        'the prepare-time comparison must read the latest committed policy snapshot');
+    assert.match(staleWriteDiagnostics.message, /changed since you opened it for editing \(in another tab or workspace\)/,
         'the stale second-tab write must be rejected with a visible conflict message');
     assert.equal(await page.evaluate(() => JSON.parse(globalThis.localStorage.getItem('pfo-os.investment-allocation-policies.v1') || '[]').length), 3,
         'a stale cross-tab policy append must not overwrite or duplicate the winning version');

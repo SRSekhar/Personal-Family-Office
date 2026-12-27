@@ -14,7 +14,12 @@
 
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { analyzeInvestmentPortfolio } from './investment-portfolio.js';
-import { partitionedCorporateActions, CORPORATE_ACTIONS_STORAGE_NAMESPACE } from './investment-corporate-actions.js';
+import {
+    dividendDoubleCountWarnings,
+    partitionedCorporateActions,
+    unappliedCorporateActionWarnings,
+    CORPORATE_ACTIONS_STORAGE_NAMESPACE,
+} from './investment-corporate-actions.js';
 import {
     ASSET_CLASSES,
     filterAndSortAssetClassRows,
@@ -102,6 +107,23 @@ function renderClass(assetClass, rows) {
             } else {
                 body.append(tr);
             }
+        }
+        // Wave N: unapplied corporate actions (and possible dividend
+        // double-counts) flagged on this class's positions get the
+        // same warning lines every other portfolio view shows.
+        // Computed over all rows in the class, not just the visible
+        // page/search result, so a warning cannot hide behind
+        // pagination; inert text only.
+        for (const line of [
+            ...unappliedCorporateActionWarnings(rows),
+            ...dividendDoubleCountWarnings(rows),
+        ]) {
+            const note = document.createElement('tr');
+            const cell = document.createElement('td');
+            cell.colSpan = 7;
+            cell.textContent = 'Warning: ' + line;
+            note.append(cell);
+            body.append(note);
         }
     }
     renderPager($('#asset-class-' + assetClass.id + '-pager'), {

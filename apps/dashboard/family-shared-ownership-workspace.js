@@ -18,6 +18,11 @@ import {
 } from './family-shared-ownership.js';
 import { formatInrPaise } from './ux-toolkit.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
+import { createCollectionGuard } from './storage.js';
+// Wave N1 cross-tab guard (see storage.js): baseline at
+// load/render/fresh-read, refuse whole-collection saves
+// over a divergence since that sync point.
+const collectionGuard = createCollectionGuard(() => localStorage);
 
 const FAMILY_REGISTRY_STORAGE_KEY = 'pfo-os.family-registry.v1';
 const $ = (selector) => document.querySelector(selector);
@@ -68,6 +73,7 @@ function render() {
     errorBox.hidden = true;
     let records;
     try {
+        collectionGuard.note(CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE);
         records = readConsolidatedFamilyWealthRecords(localStorage);
     } catch (error) {
         errorBox.textContent = `Saved shared-ownership records could not be validated and were left untouched: ${error.message}`;
@@ -88,8 +94,14 @@ function render() {
         list.append(item);
     };
     const save = (next) => {
-        localStorage.setItem(CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE,
-            serializeConsolidatedFamilyWealthRecords(next));
+        try {
+            collectionGuard.write(CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE,
+                serializeConsolidatedFamilyWealthRecords(next), 'Consolidated family wealth records');
+        } catch (error) {
+            errorBox.textContent = error instanceof Error ? error.message : 'The record could not be saved.';
+            errorBox.hidden = false;
+            return;
+        }
         announceWorkspaceUpdated(window, [CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE]);
     };
     for (const asset of records.sharedAssets) {
@@ -175,6 +187,7 @@ function onSubmit(event) {
     event.preventDefault();
     const errorBox = $('#shared-ownership-error');
     try {
+        collectionGuard.note(CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE);
         const records = readConsolidatedFamilyWealthRecords(localStorage);
         const kind = $('#shared-ownership-kind').value;
         const description = $('#shared-ownership-description').value.trim();
@@ -233,8 +246,8 @@ function onSubmit(event) {
         }
         // Strict validation before anything is stored.
         parseConsolidatedFamilyWealthRecords(next);
-        localStorage.setItem(CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE,
-            serializeConsolidatedFamilyWealthRecords(next));
+        collectionGuard.write(CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE,
+            serializeConsolidatedFamilyWealthRecords(next), 'Consolidated family wealth records');
         event.target.reset();
         announceWorkspaceUpdated(window, [CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE]);
     } catch (error) {

@@ -37,6 +37,7 @@ import { familyRegistryCollectionsFromServerRecord } from './family-registry.js'
 import { isPrivateWorkspaceAllowed } from './workspace-security.js';
 import { announceWorkspaceUpdated } from './workspace-snapshot.js';
 import { confirmInPage } from './confirm-dialog.js';
+import { noteCollectionBaseline, writeCollectionGuarded } from './storage.js';
 
 const INVESTMENT_ACCOUNTS_STORAGE_KEY = 'pfo-os.investment-accounts.v1';
 
@@ -478,9 +479,10 @@ async function saveFamilyRecord() {
         // record now; only a record that still has no liabilities key
         // falls back to preserving mirrored liabilities.
         try {
+            noteCollectionBaseline(localStorage, 'pfo-os.family-registry.v1');
             const existing = JSON.parse(localStorage.getItem('pfo-os.family-registry.v1') ?? 'null');
             const registry = familyRegistryCollectionsFromServerRecord(recordAtSave, existing);
-            localStorage.setItem('pfo-os.family-registry.v1', JSON.stringify(registry));
+            writeCollectionGuarded(localStorage, 'pfo-os.family-registry.v1', JSON.stringify(registry), 'Family registry');
         } catch {
             showError('The family record was saved to the local database, but the browser registry mirror could not be updated. Saving the workspace to SQLite may fail until Family setup is saved again.');
         }

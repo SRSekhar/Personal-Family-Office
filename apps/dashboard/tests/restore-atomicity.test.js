@@ -238,7 +238,7 @@ describe('restore preview dialog + last-drill record (Wave J3)', () => {
         expect(importData).toContain('await restorePreviewConfirmer.confirm(previewLines.join');
         expect(importData).not.toContain('window.confirm(previewLines');
         // Divergence/provenance warnings still feed the same preview.
-        expect(importData).toContain('compareBackupWithCurrent(backup, records)');
+        expect(importData).toContain('compareBackupWithCurrent(backup, readPrivateRecords())');
         expect(importData).toContain('assessBackupProvenance(backup)');
         expect(importData).toContain('preview.includesRestoreDrillRecord');
     });

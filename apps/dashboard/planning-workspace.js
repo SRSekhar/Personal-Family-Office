@@ -3,6 +3,7 @@ import { validateCashFlowBudgets, validateCashFlowEntries } from './cashflow-led
 import { GOALS_STORAGE_KEY, readSavedGoals, saveSavedGoals } from './goals-storage.js';
 import { isPrivateWorkspaceAllowed } from './workspace-security.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, readStoredJson } from './workspace-snapshot.js';
+import { noteCollectionBaseline, writeCollectionGuarded } from './storage.js';
 
 export const PLANNING_CASH_FLOW_KEY = 'pfo-os.cash-flow.v1';
 export const PLANNING_BUDGETS_KEY = 'pfo-os.cash-flow-budgets.v1';
@@ -420,8 +421,9 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
         // Validated load first: appending onto corrupt or invalid saved
         // entries would destroy or entrench them. The combined ledger
         // is re-validated before anything is written.
+        noteCollectionBaseline(window.localStorage, PLANNING_CASH_FLOW_KEY);
         const entries = validateCashFlowEntries([...loadCashFlowEntriesOrThrow(window.localStorage), entry]);
-        window.localStorage.setItem(PLANNING_CASH_FLOW_KEY, JSON.stringify(entries));
+        writeCollectionGuarded(window.localStorage, PLANNING_CASH_FLOW_KEY, JSON.stringify(entries), 'Cash-flow transactions');
         event.target.reset();
         message(`Recorded ${entry.category} rule ${entry.description}; it is a recurring cash-flow entry from ${entry.date}.`);
         // cashflow-restored makes the cash-flow editor reload from
@@ -441,6 +443,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
         if (sourceBalancePaise === null || sourceBalancePaise < 0) {
             throw new Error('Source balance must be exact to paise; it is what stops the same money completing two goals.');
         }
+        noteCollectionBaseline(window.localStorage, GOALS_STORAGE_KEY);
         const goals = applyLinkedAllocation(loadSavedGoalsOrThrow(window.localStorage),
             document.querySelector('#planning-allocation-goal').value, {
                 sourceId: document.querySelector('#planning-allocation-source').value.trim(),
@@ -458,6 +461,7 @@ if (typeof document !== 'undefined' && typeof window !== 'undefined') {
     document.querySelector('#planning-allocation-rows')?.addEventListener('click', guard((event) => {
         const button = event.target.closest('[data-allocation-goal]');
         if (!button) return;
+        noteCollectionBaseline(window.localStorage, GOALS_STORAGE_KEY);
         const goals = removeLinkedAllocation(loadSavedGoalsOrThrow(window.localStorage),
             button.dataset.allocationGoal, button.dataset.allocationSource);
         if (!saveSavedGoals(window.localStorage, goals)) {

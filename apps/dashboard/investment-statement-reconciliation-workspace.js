@@ -26,6 +26,11 @@ import {
     renderWindow, renderWindowDisclosure,
 } from './render-window.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
+import { createCollectionGuard } from './storage.js';
+// Wave N1 cross-tab guard (see storage.js): baseline at
+// load/render/fresh-read, refuse whole-collection saves
+// over a divergence since that sync point.
+const collectionGuard = createCollectionGuard(() => localStorage);
 
 const EVIDENCE_KEY = 'pfo-os.investment-statement-evidence.v1';
 const RUNS_NAMESPACE = 'pfo-os.ledger-reconciliation-runs.v1';
@@ -109,6 +114,7 @@ function readLedger() {
 }
 
 function readEvidence(ledger) {
+    collectionGuard.note(EVIDENCE_KEY);
     const evidence = sharedWorkspaceSnapshot().read(EVIDENCE_KEY, []);
     if (!Array.isArray(evidence)) {
         throw new Error('Saved investment statement evidence is not a collection.');
@@ -531,7 +537,7 @@ function initialize() {
             }).investmentStatementEvidence;
             const previous = localStorage.getItem(EVIDENCE_KEY);
             try {
-                localStorage.setItem(EVIDENCE_KEY, JSON.stringify(validated));
+                collectionGuard.write(EVIDENCE_KEY, JSON.stringify(validated), 'Investment statement evidence');
             } catch (error) {
                 try {
                     if (previous === null) localStorage.removeItem(EVIDENCE_KEY);

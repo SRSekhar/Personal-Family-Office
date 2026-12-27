@@ -1,3 +1,4 @@
+import { noteCollectionBaseline, removeCollectionGuarded, writeCollectionGuarded } from './storage.js';
 /**
  * Import history — the durable record of dashboard imports.
  *
@@ -100,6 +101,7 @@ export function createImportEvent({ kind, label, status, detail = '' }) {
 export function readImportHistory(storage) {
     try {
         const raw = storage.getItem(IMPORT_HISTORY_KEY);
+        noteCollectionBaseline(storage, IMPORT_HISTORY_KEY, raw);
         if (raw === null) return { ok: true, entries: [] };
         const parsed = JSON.parse(raw);
         if (!Array.isArray(parsed) || !parsed.every(isValidImportEvent)) {
@@ -123,7 +125,7 @@ export function recordImportEvent(storage, event) {
     if (!current.ok) return false;
     const next = [event, ...current.entries].slice(0, MAX_IMPORT_HISTORY_ENTRIES);
     try {
-        storage.setItem(IMPORT_HISTORY_KEY, JSON.stringify(next));
+        writeCollectionGuarded(storage, IMPORT_HISTORY_KEY, JSON.stringify(next), 'Import history');
         return true;
     } catch {
         return false;
@@ -136,7 +138,7 @@ export function recordImportEvent(storage, event) {
  */
 export function clearImportHistory(storage) {
     try {
-        storage.removeItem(IMPORT_HISTORY_KEY);
+        removeCollectionGuarded(storage, IMPORT_HISTORY_KEY, 'Import history');
         return true;
     } catch {
         return false;

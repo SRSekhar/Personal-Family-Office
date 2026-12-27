@@ -12,6 +12,11 @@ import { initializeInvestmentPortfolioOverviewView } from './investment-portfoli
 import { initializeInvestmentCashWorkspace } from './investment-cash-workspace.js';
 import { initializeInvestmentAllocationWorkspace } from './investment-allocation-workspace.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
+import { createCollectionGuard } from './storage.js';
+// Wave N1 cross-tab guard (see storage.js): baseline at
+// load/render/fresh-read, refuse whole-collection saves
+// over a divergence since that sync point.
+const collectionGuard = createCollectionGuard(() => localStorage);
 import {
     RENDER_WINDOW_LIMITS, appendRenderDisclosureRow, renderWindow, renderWindowDisclosure,
 } from './render-window.js';
@@ -49,6 +54,7 @@ const dateAtUtcStart = (date) => new Date(date + 'T00:00:00.000Z').toISOString()
 function readLedger() {
     const collections = {};
     for (const [name, key] of Object.entries(keys)) {
+        collectionGuard.note(key);
         const parsed = sharedWorkspaceSnapshot().read(key, []);
         if (!Array.isArray(parsed)) throw new Error('Saved ' + name + ' data is not an array.');
         collections[name] = parsed;
@@ -67,7 +73,7 @@ function readCashAccounts(ledger) {
 function saveCollection(name, items) {
     const current = readLedger();
     const next = validateInvestmentLedgerCollections({ ...current, [name]: items });
-    localStorage.setItem(keys[name], JSON.stringify(next[name]));
+    collectionGuard.write(keys[name], JSON.stringify(next[name]), 'Investment ' + name);
     announceWorkspaceUpdated(window, [keys[name]]);
 }
 function options(items, valueKey, label) {

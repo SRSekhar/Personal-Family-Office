@@ -3,6 +3,7 @@ import { validateLedgerReconciliationFindingsLogData } from './ledger-reconcilia
 import { validateLedgerFindingEvidenceCollection } from './ledger-finding-evidence.js';
 import { isCanonicalTimestamp } from './canonical-timestamp.js';
 import { readStoredJson } from './workspace-snapshot.js';
+import { assertCollectionUnchanged, removeCollectionGuarded, writeCollectionGuarded } from './storage.js';
 
 export const LEDGER_CORRECTION_PROPOSALS_STORAGE_KEY = 'pfo-ledger-' + 'correction-proposals-v1';
 export const LEDGER_RECONCILIATION_FINDINGS_STORAGE_KEY = 'pfo-os.ledger-reconciliation-findings-log.v1';
@@ -369,11 +370,11 @@ function persistSingleLog(storage, key, collection, label, validate) {
         throw new Error(label + ' backup must contain zero or one append-only log document.');
     }
     if (collection.length === 0) {
-        storage.removeItem(key);
+        removeCollectionGuarded(storage, key, label);
         return [];
     }
     validate(collection[0]);
-    storage.setItem(key, JSON.stringify(collection[0]));
+    writeCollectionGuarded(storage, key, JSON.stringify(collection[0]), label);
     return collection;
 }
 
@@ -514,6 +515,19 @@ export function persistLedgerWorkspaceCollections(storage, backup) {
             backup.ledgerFindingEvidence,
         );
     }
+    // Wave N1: assert every carried collection against its
+    // cross-tab baseline before writing any of them, so a
+    // diverged collection refuses the whole persist.
+    for (const [field, key, label] of [
+        ['ledgerCorrectionProposals', LEDGER_CORRECTION_PROPOSALS_STORAGE_KEY, 'Ledger correction proposals'],
+        ['ledgerReconciliationFindings', LEDGER_RECONCILIATION_FINDINGS_STORAGE_KEY, 'Ledger reconciliation findings'],
+        ['investmentLedgerImportOutcomes', INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY, 'Investment ledger import outcomes'],
+        ['investmentLedgerImportSessions', INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY, 'Investment ledger import sessions'],
+        ['ledgerReconciliationRuns', LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE, 'Ledger reconciliation runs'],
+        ['ledgerFindingEvidence', LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE, 'Ledger finding evidence'],
+    ]) {
+        if (validated[field] !== undefined) assertCollectionUnchanged(storage, key, label);
+    }
     const result = {};
     if (validated.ledgerCorrectionProposals !== undefined) {
         result.ledgerCorrectionProposals = persistSingleLog(
@@ -534,31 +548,23 @@ export function persistLedgerWorkspaceCollections(storage, backup) {
         );
     }
     if (validated.investmentLedgerImportOutcomes !== undefined) {
-        storage.setItem(
-            INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY,
-            JSON.stringify(validated.investmentLedgerImportOutcomes),
-        );
+        writeCollectionGuarded(storage, INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY,
+            JSON.stringify(validated.investmentLedgerImportOutcomes), 'Investment ledger import outcomes');
         result.investmentLedgerImportOutcomes = validated.investmentLedgerImportOutcomes;
     }
     if (validated.investmentLedgerImportSessions !== undefined) {
-        storage.setItem(
-            INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY,
-            JSON.stringify(validated.investmentLedgerImportSessions),
-        );
+        writeCollectionGuarded(storage, INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY,
+            JSON.stringify(validated.investmentLedgerImportSessions), 'Investment ledger import sessions');
         result.investmentLedgerImportSessions = validated.investmentLedgerImportSessions;
     }
     if (validated.ledgerReconciliationRuns !== undefined) {
-        storage.setItem(
-            LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE,
-            JSON.stringify(validated.ledgerReconciliationRuns),
-        );
+        writeCollectionGuarded(storage, LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE,
+            JSON.stringify(validated.ledgerReconciliationRuns), 'Ledger reconciliation runs');
         result.ledgerReconciliationRuns = validated.ledgerReconciliationRuns;
     }
     if (validated.ledgerFindingEvidence !== undefined) {
-        storage.setItem(
-            LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE,
-            JSON.stringify(validated.ledgerFindingEvidence),
-        );
+        writeCollectionGuarded(storage, LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE,
+            JSON.stringify(validated.ledgerFindingEvidence), 'Ledger finding evidence');
         result.ledgerFindingEvidence = validated.ledgerFindingEvidence;
     }
     return result;

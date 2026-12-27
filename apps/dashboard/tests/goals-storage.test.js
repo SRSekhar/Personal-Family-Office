@@ -59,14 +59,14 @@ describe('readSavedGoals', () => {
 
 describe('saveSavedGoals', () => {
     it('writes valid goals to a separate key from financial records', () => {
-        const storage = { setItem: vi.fn() };
+        const storage = { getItem: vi.fn(() => null), setItem: vi.fn() };
         expect(saveSavedGoals(storage, [goal])).toBe(true);
         expect(storage.setItem).toHaveBeenCalledWith(GOALS_STORAGE_KEY, JSON.stringify([goal]));
         expect(GOALS_STORAGE_KEY).not.toBe('pfo-os.dashboard.private.v1');
     });
 
     it('rejects invalid or duplicate goals without writing partial data', () => {
-        const storage = { setItem: vi.fn() };
+        const storage = { getItem: vi.fn(() => null), setItem: vi.fn() };
         expect(saveSavedGoals(storage, [{ ...goal, targetAmount: 0 }])).toBe(false);
         expect(saveSavedGoals(storage, [goal, { ...goal, name: 'Duplicate' }])).toBe(false);
         expect(storage.setItem).not.toHaveBeenCalled();

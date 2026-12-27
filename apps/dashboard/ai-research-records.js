@@ -7,6 +7,7 @@
  * provider credential can be stored and nothing here executes.
  */
 import { readStoredJson } from './workspace-snapshot.js';
+import { noteCollectionBaseline, writeCollectionGuarded } from './storage.js';
 
 export const AI_RESEARCH_RECORDS_STORAGE_NAMESPACE = 'pfo-os.ai-research-records.v1';
 export const AI_RESEARCH_RECORDS_VERSION = 1;
@@ -290,23 +291,25 @@ export function readAiResearchRecords(storage) {
 }
 
 export function appendAiResearchExplanation(storage, explanation) {
+    noteCollectionBaseline(storage, AI_RESEARCH_RECORDS_STORAGE_NAMESPACE);
     const records = readAiResearchRecords(storage);
     const next = parseAiResearchRecords({
         version: AI_RESEARCH_RECORDS_VERSION,
         explanations: [...records.explanations, explanation],
         recommendations: records.recommendations,
     });
-    storage.setItem(AI_RESEARCH_RECORDS_STORAGE_NAMESPACE, serializeAiResearchRecords(next));
+    writeCollectionGuarded(storage, AI_RESEARCH_RECORDS_STORAGE_NAMESPACE, serializeAiResearchRecords(next), 'AI research records');
     return next;
 }
 
 export function appendAiResearchRecommendation(storage, recommendation) {
+    noteCollectionBaseline(storage, AI_RESEARCH_RECORDS_STORAGE_NAMESPACE);
     const records = readAiResearchRecords(storage);
     const next = parseAiResearchRecords({
         version: AI_RESEARCH_RECORDS_VERSION,
         explanations: records.explanations,
         recommendations: [...records.recommendations, recommendation],
     });
-    storage.setItem(AI_RESEARCH_RECORDS_STORAGE_NAMESPACE, serializeAiResearchRecords(next));
+    writeCollectionGuarded(storage, AI_RESEARCH_RECORDS_STORAGE_NAMESPACE, serializeAiResearchRecords(next), 'AI research records');
     return next;
 }

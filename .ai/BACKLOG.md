@@ -111,12 +111,11 @@ this documentation refresh is increment 10. Suite on main: 255 files /
 - [ ] **Known limitations carried forward:** statement evidence enters as
   hand-authored JSON (deriving it from an import session is future
   integration); historical import outcome-report bodies have no
-  by-session read endpoint; `.xlsx` statement upload is refused with
-  export-as-CSV guidance (no spreadsheet route); correction-proposal CSV
-  lacks destination/provenance columns (JSON carries them); asset-class /
-  drawdown views carry unapplied-CA flags in data without a warning line;
-  workspace-mode persistence (refresh resets to demo) remains a recorded
-  product decision.
+  by-session read endpoint. (Resolved since: `.xlsx` statement import
+  landed in queued Wave G; workspace-mode persistence landed on main in
+  Wave E; correction-proposal CSV destination/provenance columns and
+  asset-class/drawdown unapplied-CA warnings landed in queued Wave N
+  slice 3.)
 
 ---
 

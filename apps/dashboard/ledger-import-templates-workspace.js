@@ -24,6 +24,11 @@
  */
 import { validateLedgerImportTemplates } from './ledger-import-templates.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
+import { createCollectionGuard } from './storage.js';
+// Wave N1 cross-tab guard (see storage.js): baseline at
+// load/render/fresh-read, refuse whole-collection saves
+// over a divergence since that sync point.
+const collectionGuard = createCollectionGuard(() => localStorage);
 
 const STORAGE_KEY = 'pfo-os.ledger-import-templates.v1';
 const $ = (selector) => document.querySelector(selector);
@@ -33,6 +38,7 @@ function privateWorkspace() {
 }
 
 function readStoredTemplates() {
+    collectionGuard.note(STORAGE_KEY);
     return validateLedgerImportTemplates({
         ledgerImportTemplates: sharedWorkspaceSnapshot().read(STORAGE_KEY, []),
     }).ledgerImportTemplates;
@@ -46,7 +52,7 @@ function saveStoredTemplates(templates) {
     const validated = validateLedgerImportTemplates({ ledgerImportTemplates: templates });
     const previous = readStoredRaw();
     try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(validated.ledgerImportTemplates));
+        collectionGuard.write(STORAGE_KEY, JSON.stringify(validated.ledgerImportTemplates), 'Ledger import templates');
     } catch (error) {
         try {
             if (previous === null) localStorage.removeItem(STORAGE_KEY);

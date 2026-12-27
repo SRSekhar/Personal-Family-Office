@@ -6,6 +6,11 @@ import {
     validateInvestmentExposureClassifications
 } from './investment-exposure.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
+import { createCollectionGuard } from './storage.js';
+// Wave N1 cross-tab guard (see storage.js): baseline at
+// load/render/fresh-read, refuse whole-collection saves
+// over a divergence since that sync point.
+const collectionGuard = createCollectionGuard(() => localStorage);
 
 const CLASSIFICATION_KEY = 'pfo-os.investment-exposure-classifications.v1';
 const LEDGER_KEYS = {
@@ -30,6 +35,7 @@ function readLedger() {
     return validateInvestmentLedgerCollections(collections);
 }
 function readClassifications(ledger) {
+    collectionGuard.note(CLASSIFICATION_KEY);
     const values = sharedWorkspaceSnapshot().read(CLASSIFICATION_KEY, []);
     if (!Array.isArray(values)) throw new Error('Saved exposure classifications are not a collection.');
     return validateInvestmentExposureClassifications(values, { instruments: ledger.investmentInstruments });
@@ -260,7 +266,7 @@ if ($('#investment-exposure-workspace')) {
         };
         const existing = readClassifications(ledger);
         const validated = validateInvestmentExposureClassifications([...existing, classification], { instruments: ledger.investmentInstruments });
-        localStorage.setItem(CLASSIFICATION_KEY, JSON.stringify(validated));
+        collectionGuard.write(CLASSIFICATION_KEY, JSON.stringify(validated), 'Investment exposure classifications');
         const cutoff = new Date(Math.ceil(Date.now() / 1000) * 1000);
         $('#investment-exposure-recorded-at-cutoff').value = new Date(cutoff.getTime() - cutoff.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
         announceWorkspaceUpdated(window, [CLASSIFICATION_KEY]);

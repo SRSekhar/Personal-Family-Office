@@ -5,6 +5,11 @@ import {
     createInvestmentDrawdownCompletenessValidator,
     validateInvestmentDrawdownSnapshotCompleteness
 } from './investment-drawdown-acquisition.js';
+import {
+    createStoredCorporateAction,
+    transitionStoredCorporateAction,
+    CORPORATE_ACTIONS_STORAGE_NAMESPACE,
+} from './investment-corporate-actions.js';
 
 const effectiveAt = '2026-01-05T16:00:00.000Z';
 const recordedAt = '2026-01-05T17:00:00.000Z';
@@ -76,6 +81,43 @@ describe('investment drawdown acquisition and event taxonomy', () => {
             { type: 'position', accountId: 'account-1', instrumentId: 'instrument-1', quantity: 1.5 },
             { type: 'cash', cashAccountId: 'cash-1', balance: 1360, currency: 'INR' }
         ]);
+    });
+
+    it('fails closed when a position carries an unapplied corporate action (Wave N)', () => {
+        const rights = transitionStoredCorporateAction(createStoredCorporateAction({
+            id: 'evidence-rights-1', eventId: 'event-rights-1', instrumentId: 'instrument-1',
+            type: 'rights', effectiveAt: '2026-01-04T00:00:00.000Z',
+            availableAt: '2026-01-02T00:00:00.000Z', recordedAt: '2026-01-02T01:00:00.000Z',
+            sourceKind: 'exchange', sourceEvidenceId: 'synthetic-circular-1',
+            by: 'test-operator',
+        }), { to: 'valid', by: 'test-operator', at: '2026-01-02T02:00:00.000Z' });
+        const store = new Map([
+            [CORPORATE_ACTIONS_STORAGE_NAMESPACE, JSON.stringify([rights])],
+        ]);
+        globalThis.localStorage = {
+            getItem: (key) => store.get(key) ?? null,
+            setItem: (key, value) => store.set(key, value),
+            removeItem: (key) => store.delete(key),
+        };
+        try {
+            const requirements = buildInvestmentDrawdownSnapshotRequirements({
+                ...base(), scope: 'portfolio', currency: 'INR',
+                effectiveAt, recordedAtCutoff: recordedAt,
+            });
+            expect(requirements.status).toBe('incomplete');
+            expect(requirements.reasons.join(' ')).toMatch(
+                /Unapplied corporate action: rights event "event-rights-1"/,
+            );
+            expect(requirements.reasons.join(' ')).toMatch(/cannot be proven complete/);
+            const result = validateInvestmentDrawdownSnapshotCompleteness({
+                ...base(), investmentDrawdownSnapshots: [snapshot()], snapshotId: 'snapshot-1',
+            });
+            expect(result.status).toBe('incomplete');
+            expect(result.complete).toBe(false);
+        } finally {
+            store.clear();
+            delete globalThis.localStorage;
+        }
     });
 
     it('certifies a snapshot only when every open position and eligible cash account is represented accurately', () => {

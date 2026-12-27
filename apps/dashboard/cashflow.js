@@ -9,6 +9,7 @@ import {
     RENDER_WINDOW_LIMITS, appendRenderDisclosureRow, renderWindow, renderWindowDisclosure,
 } from './render-window.js';
 import { confirmInPage } from './confirm-dialog.js';
+import { createCollectionGuard } from './storage.js';
 
 const STORAGE_KEY = 'pfo-os.cash-flow.v1';
 const BUDGET_STORAGE_KEY = 'pfo-os.cash-flow-budgets.v1';
@@ -116,6 +117,13 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
     let editingBudgetKey = null;
     let editingId = null;
     let duplicatingEntry = false;
+    // Wave N1 cross-tab guard: entries/budgets are in-memory state
+    // loaded once, and save()/saveBudgets() rewrite the whole
+    // collection from it (append-import included). Baseline the
+    // stored raw strings at load/last-sync and refuse a save when
+    // another tab has written since — divergence predating any
+    // confirmation included, not only during it (Wave M1 residual).
+    const collectionGuard = createCollectionGuard(windowRef.localStorage);
 
     function message(text, isError = false) {
         $('#cash-flow-message').textContent = text;
@@ -126,6 +134,11 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
     function load() {
         try {
             const raw = windowRef.localStorage.getItem(STORAGE_KEY);
+            // Baseline even when validation fails below: the
+            // recovery replace-import may proceed over exactly this
+            // raw value, but never over a newer write from another
+            // tab that this tab has not seen.
+            collectionGuard.note(STORAGE_KEY, raw);
             // Frozen once loaded (Wave L3): edits replace the array,
             // and the frozen identity lets every per-render summary
             // reuse the memoized validation instead of re-validating
@@ -147,7 +160,7 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
         let validated;
         try {
             validated = validateCashFlowEntries(nextEntries);
-            windowRef.localStorage.setItem(STORAGE_KEY, JSON.stringify(validated));
+            collectionGuard.write(STORAGE_KEY, JSON.stringify(validated), 'Cash-flow transactions');
         } catch (error) {
             message(error instanceof Error ? error.message : 'Could not safely save cash flow data.', true);
             return false;
@@ -694,6 +707,7 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
     function loadBudgets() {
         try {
             const raw = windowRef.localStorage.getItem(BUDGET_STORAGE_KEY);
+            collectionGuard.note(BUDGET_STORAGE_KEY, raw);
             budgets = raw === null ? [] : deepFreeze(validateCashFlowBudgets(JSON.parse(raw)));
             budgetStorageHealthy = true;
         } catch {
@@ -710,7 +724,7 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
         }
         try {
             const validated = validateCashFlowBudgets(nextBudgets);
-            windowRef.localStorage.setItem(BUDGET_STORAGE_KEY, JSON.stringify(validated));
+            collectionGuard.write(BUDGET_STORAGE_KEY, JSON.stringify(validated), 'Saved budgets');
             budgets = deepFreeze(validated);
             renderBudgets();
             windowRef.dispatchEvent(new Event('pfo:cashflow-updated'));

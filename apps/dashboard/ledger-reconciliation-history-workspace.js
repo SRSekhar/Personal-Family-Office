@@ -38,6 +38,11 @@ import {
     reconciliationRunCountsFromStatementReport,
 } from './ledger-review-operations.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
+import { createCollectionGuard } from './storage.js';
+// Wave N1 cross-tab guard (see storage.js): baseline at
+// load/render/fresh-read, refuse whole-collection saves
+// over a divergence since that sync point.
+const collectionGuard = createCollectionGuard(() => localStorage);
 
 const HISTORY_KEY = 'pfo-os.ledger-reconciliation-history.v1';
 const EVIDENCE_KEY = 'pfo-os.investment-statement-evidence.v1';
@@ -50,6 +55,7 @@ function privateWorkspace() {
 }
 
 function readStoredEntries() {
+    collectionGuard.note(HISTORY_KEY);
     return validateLedgerReconciliationHistory({
         ledgerReconciliationHistory: sharedWorkspaceSnapshot().read(HISTORY_KEY, []),
     }).ledgerReconciliationHistory;
@@ -65,9 +71,10 @@ function saveStoredEntries(entries) {
     });
     const previous = readStoredRaw();
     try {
-        localStorage.setItem(
+        collectionGuard.write(
             HISTORY_KEY,
             JSON.stringify(validated.ledgerReconciliationHistory),
+            'Ledger reconciliation history',
         );
     } catch (error) {
         try {

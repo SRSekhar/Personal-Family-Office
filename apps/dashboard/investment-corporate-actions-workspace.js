@@ -51,6 +51,11 @@ import {
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { analyzeInvestmentPortfolio } from './investment-portfolio.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
+import { createCollectionGuard } from './storage.js';
+// Wave N1 cross-tab guard (see storage.js): baseline at
+// load/render/fresh-read, refuse whole-collection saves
+// over a divergence since that sync point.
+const collectionGuard = createCollectionGuard(() => localStorage);
 
 const STORAGE_KEY = 'pfo-os.investment-corporate-actions.v1';
 const LEDGER_KEYS = {
@@ -66,6 +71,7 @@ function privateWorkspace() {
 }
 
 function readStoredRecords() {
+    collectionGuard.note(STORAGE_KEY);
     return validateInvestmentCorporateActions({
         investmentCorporateActions: sharedWorkspaceSnapshot().read(STORAGE_KEY, []),
     }).investmentCorporateActions;
@@ -81,7 +87,7 @@ function saveStoredRecords(records) {
     });
     const previous = readStoredRaw();
     try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(validated.investmentCorporateActions));
+        collectionGuard.write(STORAGE_KEY, JSON.stringify(validated.investmentCorporateActions), 'Investment corporate actions');
     } catch (error) {
         try {
             if (previous === null) localStorage.removeItem(STORAGE_KEY);
