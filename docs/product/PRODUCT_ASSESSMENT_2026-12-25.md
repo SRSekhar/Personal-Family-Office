@@ -6,10 +6,12 @@ Wave I, filename retained). Supersedes the 2026-12-20 assessment
 308 files / 3,533 tests), the 2026-12-25 version of this document
 (queued Waves F–H only), the Wave M refresh of this document
 (queued Waves F–L), the Wave N refresh of this document (queued
-Waves F–M, Wave N placeholder), and the 2026-12-20 execution
-dashboard / roadmap classifications where this document differs.
-This refresh itself is in-progress local work (Wave O slice, on
-Wave N tip `33d9acd9`): it is PARTIAL/BLOCKED like the rest of
+Waves F–M, Wave N placeholder), the Wave O refresh of this
+document (queued Waves F–N, Wave O placeholder), and the
+2026-12-20 execution dashboard / roadmap classifications where
+this document differs.
+This refresh itself is in-progress local work (Wave P slice, on
+Wave O tip `b55a3658`): it is PARTIAL/BLOCKED like the rest of
 the queue, never
 COMPLETE, until merged on `main` with CI green on the
 exact head.
@@ -45,11 +47,11 @@ A merged PR alone is not evidence: the empty merge of PR #570
 
 PFO OS on live `main` (`65b92970`) is a complete local household
 financial platform for core workflows and PARTIAL as a whole product
-only where owner/external gates remain. Nine further waves
-(F, G, H, I, J, K, L, M, N) are complete as engineering work and
-verified locally at their exact tips (queue tip: Wave N
-`33d9acd9`, 327 files / 4,072 tests IST), but they are **not
-integrated**. Wave O is in progress locally on the Wave N tip;
+only where owner/external gates remain. Ten further waves
+(F, G, H, I, J, K, L, M, N, O) are complete as engineering work
+and verified locally at their exact tips (queue tip: Wave O
+`b55a3658`, 328 files / 4,093 tests IST), but they are **not
+integrated**. Wave P is in progress locally on the Wave O tip;
 it has no recorded tip, diff, or suite count yet and is not part
 of the queue below. Since Wave E merged on 2026-12-24, GitHub App writes return 403
 "Resource not accessible by integration" even with owner approval
@@ -96,11 +98,11 @@ restore-click timeout (passed on same-head close/reopen). The smoke
 watchdog is retained permanently; assertions were not weakened to
 obtain green.
 
-## Locally verified, queued: Waves F–N (PARTIAL / BLOCKED)
+## Locally verified, queued: Waves F–O (PARTIAL / BLOCKED)
 
-All nine waves sit in one stack on main `65b92970` content
+All ten waves sit in one stack on main `65b92970` content
 (local base `9dbc97d1`), each on the previous wave's exact tip.
-Combined diff base→N tip: 147 files, +12,353/−1,388. Each wave
+Combined diff base→O tip: 149 files, +13,114/−1,399. Each wave
 was verified at its exact tip with the full suite under
 `TZ=Asia/Calcutta`; browser steps 24/25/28 are CI-only and
 **unrun** for every queued wave. Local Node is v24; CI uses
@@ -126,8 +128,14 @@ eslint clean and HTTP journey PASS at its exact tip (327 files /
 4,072 tests IST); one ECONNRESET failure on the first full run
 (security-hardening over-cap restore, under parallel load) passed
 isolated and on full rerun and is recorded as an intermittent,
-not hidden. The fresh-install caveat Wave L retired for the K
-tip is therefore back for M and N.
+not hidden. Wave O likewise used borrowed `node_modules` (no
+fresh install; pnpm unavailable locally), with changed-file
+eslint clean and HTTP journey PASS at its exact tip (328 files /
+4,093 tests IST); its first full run failed on a
+borrowed-modules artifact (missing per-package `node_modules`
+links, `@e965/xlsx` unresolved — the same known environmental
+cause as M/N) and passed in full after linking, symlinks removed
+before commit. That caveat was retired for M, N and O by Wave P1: isolated fresh install at O tip `b55a3658` (frozen lockfile, build, `eslint .` clean, suite 328/4,093 IST, HTTP journey PASS; warm pnpm store, Node v24 vs CI 22, browser steps CI-only).
 
 | Wave | Tip        | Base                                   | Diff vs base          | Suite (IST) | Class                                             |
 | ---- | ---------- | -------------------------------------- | --------------------- | ----------- | ------------------------------------------------- |
@@ -140,7 +148,8 @@ tip is therefore back for M and N.
 | L    | `976cf526` | K `bb87db0a`                           | 21 files, +794/−152   | 326 / 4,039 | PARTIAL — BLOCKED on GitHub write access          |
 | M    | `13bca7c6` | L `976cf526`                           | 13 files, +662/−125   | 326 / 4,051 | PARTIAL — BLOCKED on GitHub write access          |
 | N    | `33d9acd9` | M `13bca7c6`                           | 46 files, +1,202/−184 | 327 / 4,072 | PARTIAL — BLOCKED on GitHub write access          |
-| O    | —          | N `33d9acd9`                           | —                     | —           | PARTIAL — in progress, local only; not yet queued |
+| O    | `b55a3658` | N `33d9acd9`                           | 15 files, +819/−69    | 328 / 4,093 | PARTIAL — BLOCKED on GitHub write access          |
+| P    | —          | O `b55a3658`                           | —                     | —           | PARTIAL — in progress, local only; not yet queued |
 
 - **Wave F** — Lab consent bypasses closed (Telegram `chatType`
   schema on consent and documents: private/missing/unknown refused
@@ -286,28 +295,59 @@ tip is therefore back for M and N.
   analysed position with an unapplied action. This assessment
   refreshed for queued Waves F–M. Residuals recorded at the N
   tip: record-level stale-form overwrites beyond
-  whole-collection scope; server-hydrate mirror overwrite by
-  design (token-governed).
-- **Wave O** — in progress locally on the Wave N tip
-  `33d9acd9`. No tip, file count, diff, or suite count is
+  whole-collection scope — addressed by queued Wave O below;
+  server-hydrate mirror overwrite by design (token-governed).
+  They remain true of live `main` until those waves merge.
+- **Wave O** — audit-and-close of Wave N, no new surface.
+  Independent audit of the N1 divergence guard closing
+  missed-path clobbers and false refusals: restore rollback is
+  divergence-aware (keys the restore never wrote keep the other
+  tab's value with the baseline left stale so the next save
+  still refuses; keys written then overwritten elsewhere are
+  reported failed, never overwritten; own writes roll back as
+  before); restore-preview records read no longer syncs the
+  guard baseline, so cancelling a preview cannot mask predating
+  divergence; import-history clear syncs its baseline to the
+  confirmed log instead of silently false-refusing on an entry
+  recorded since render (divergence during confirmation still
+  refuses); sync-run rollback of a first-ever history restores
+  absence instead of serializing `null` and throwing. Record-
+  level stale-form overwrite guard closing the N residual: an
+  edit form baselines the exact record at open (canonical JSON,
+  key-order insensitive) and refuses fail-closed at save/delete
+  if the stored record changed, vanished or cannot be verified,
+  storage untouched, unrelated-record changes do not block,
+  new-record forms never refuse — wired across record/saved-goal
+  edit/delete, historical-snapshot capture/removal, cash-flow
+  transaction and budget edits, obligations edits/deletes,
+  illiquid-asset and subcollection replace/removal, ledger
+  import template supersede, pending-review decisions (now from
+  the fresh item) and planning linked-allocation removal.
+  Accepted residuals, documented in code: append-only and
+  immutable-version forms never overwrite the record they were
+  populated from; intentional upserts whose form is not
+  populated from the replaced record. This assessment refreshed
+  for queued Waves F–N.
+- **Wave P** — in progress locally on the Wave O tip
+  `b55a3658`. No tip, file count, diff, or suite count is
   recorded yet, so none is stated here; this row is a
-  placeholder only, to be replaced with the exact Wave O row at
-  the next refresh. Wave O is not queued for pushing and is
+  placeholder only, to be replaced with the exact Wave P row at
+  the next refresh. Wave P is not queued for pushing and is
   not COMPLETE.
 
-None of F–N may be reported as integrated, and no area below
+None of F–O may be reported as integrated, and no area below
 is upgraded to COMPLETE on the strength of queued work. Queued
 work stays PARTIAL/BLOCKED however green its local suite is.
 
 ## Programme classification A–V
 
 "On main" is the classification of live `main` `65b92970`.
-"Queued delta" is what Waves F–N would change once merged green;
+"Queued delta" is what Waves F–O would change once merged green;
 until then it does not change the classification.
 
-| ID  | Area                             | On main                           | Evidence / gap                                                                                                                                                                                                                                                                 | Queued delta (F–N)                                                                                                                                                                                                                                                                          |
+| ID  | Area                             | On main                           | Evidence / gap                                                                                                                                                                                                                                                                 | Queued delta (F–O)                                                                                                                                                                                                                                                                          |
 | --- | -------------------------------- | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A   | Core platform / database         | COMPLETE                          | Schema v16, integrity pins, corruption fail-closed, 32 MiB payload cap with 80% warning, 100k benchmark 85.9% of cap                                                                                                                                                           | H3 quadratic-path fixes at 100k; I2/J1 render caps; L3 re-validation memoization; M2 cash-flow subset validation by provenance; N1 whole-collection cross-tab divergence guard (PARTIAL until merged)                                                                                                                                       |
+| A   | Core platform / database         | COMPLETE                          | Schema v16, integrity pins, corruption fail-closed, 32 MiB payload cap with 80% warning, 100k benchmark 85.9% of cap                                                                                                                                                           | H3 quadratic-path fixes at 100k; I2/J1 render caps; L3 re-validation memoization; M2 cash-flow subset validation by provenance; N1 whole-collection cross-tab divergence guard; O1 divergence-aware restore rollback / non-syncing preview read, O2 record-level stale-form guard (PARTIAL until merged)                                                                                                                                       |
 | B   | Accounts / ledger                | COMPLETE                          | Canonical ledger, provenance, correction folding, no double-count, fractional ownership                                                                                                                                                                                        | F import provenance hardening; J2 correction-picker search beyond newest 500                                                                                                                                                                                                                |
 | C   | Investment management            | COMPLETE                          | Classification master consumed in risk/intelligence (#588)                                                                                                                                                                                                                     | G statement-XLSX import route; J1 investment-workspace render cap                                                                                                                                                                                                                           |
 | D   | Performance / XIRR               | COMPLETE                          | Consolidated performance, dividends counted once, multi-root XIRR refusal, flow-adjusted drawdown/volatility, terminal-valuation labelling (1A)                                                                                                                                | H3 drawdown completeness performance; K3 single-pass FIFO replay (59.3s → 0.55–2.2s at 50k × 249 dates)                                                                                                                                                                                     |
@@ -323,11 +363,11 @@ until then it does not change the classification.
 | N   | Backtesting / virtual portfolios | PARTIAL                           | Engine, immutable run catalog, dataset-eligibility fail-closed, out-of-sample embargo (2A); restricted datasets refused for runs                                                                                                                                               | E virtual totals reconciled (merged); H restore-arming UX                                                                                                                                                                                                                                   |
 | O   | Reporting                        | COMPLETE                          | Monthly HTML/CSV, validators recompute identities, paise-exact (#601)                                                                                                                                                                                                          | F CSV/HTML tie-out (17-column breaking CSV); N3 correction-proposal CSV destination/provenance/basis columns                                                                                                                                                                                                                                                 |
 | P   | Import / reconciliation          | COMPLETE (core) / PARTIAL (edges) | Import sessions, reconciliation loop, per-case discrepancy choice (1C), acknowledged reconciliation; price/cost-basis discrepancy correction remains flag-for-review                                                                                                           | F session-bound provenance, keep-one duplicates; G XLSX statement import end to end; J1 import/reconciliation/pending-review caps (unrendered rows never approved, discrepancies first)                                                                                                     |
-| Q   | Backup / restore / DR            | COMPLETE                          | Atomic restore, preserve-merge, local scheduled non-destructive verification, encrypted export; creation/rotation manual                                                                                                                                                       | H1 restore-drill UX, provenance/divergence preview, visible audit feedback; J3 in-page restore dialog + persisted last-drill record; M1 restore preview cannot stack over a pending destructive confirmation; N1 restore preview baselines refuse on change while confirming                                                                                |
-| R   | Security / auth                  | PARTIAL                           | Opt-in operator auth + loopback-only (6A), audit fixes; workflow-file hardening is owner/maintainer-side                                                                                                                                                                       | H2 monitoring/integrations behind operator gate, session rotation, bounded session store, token-diversity rule; K1/L2 all native confirms in-page and fail-closed (zero `window.confirm` sites); K2 minimal health/readiness; M1 confirm-conversion audit closing async-gap fail-open paths; N1 per-owner whole-collection divergence guard, stale-baseline writes refuse fail-closed |
+| Q   | Backup / restore / DR            | COMPLETE                          | Atomic restore, preserve-merge, local scheduled non-destructive verification, encrypted export; creation/rotation manual                                                                                                                                                       | H1 restore-drill UX, provenance/divergence preview, visible audit feedback; J3 in-page restore dialog + persisted last-drill record; M1 restore preview cannot stack over a pending destructive confirmation; N1 restore preview baselines refuse on change while confirming; O1 divergence-aware rollback, preview read cannot mask divergence                                                                                |
+| R   | Security / auth                  | PARTIAL                           | Opt-in operator auth + loopback-only (6A), audit fixes; workflow-file hardening is owner/maintainer-side                                                                                                                                                                       | H2 monitoring/integrations behind operator gate, session rotation, bounded session store, token-diversity rule; K1/L2 all native confirms in-page and fail-closed (zero `window.confirm` sites); K2 minimal health/readiness; M1 confirm-conversion audit closing async-gap fail-open paths; N1 per-owner whole-collection divergence guard, stale-baseline writes refuse fail-closed; O1 audit fixes (rollback/preview/clear/sync-run), O2 record-level stale-form overwrites refuse fail-closed |
 | S   | Market data                      | BLOCKED / DEFERRED                | NSE Terms of Use (updated 29/10/2025) prohibit systematic collection, redistribution, and simulation use without prior written permission; bhavcopy provider integrated but not polled or wired to any automatic workflow, datasets recorded `restricted` and refused for runs | Policy flag: simulation-only licence resolving `permission_required` is unruled                                                                                                                                                                                                             |
 | T   | Read-only broker                 | BLOCKED / DEFERRED                | Kite fixture-only, never called; no credentials, no live trading, no money movement                                                                                                                                                                                            | —                                                                                                                                                                                                                                                                                           |
-| U   | Production deployment            | PARTIAL                           | Loopback local deployment, release preflight/manifest; parallel-agents workflow deferred (probe log unread); GitHub App write access currently BLOCKED (403)                                                                                                                   | F–N push queue itself                                                                                                                                                                                                                                                                       |
+| U   | Production deployment            | PARTIAL                           | Loopback local deployment, release preflight/manifest; parallel-agents workflow deferred (probe log unread); GitHub App write access currently BLOCKED (403)                                                                                                                   | F–O push queue itself                                                                                                                                                                                                                                                                       |
 | V   | Monitoring / reliability         | COMPLETE                          | Health metrics, structured-log redaction, backup-verification surfacing, rollback drill; smoke watchdog retained permanently                                                                                                                                                   | H1 honest health states; H2 gate coverage; K2 health exactly `{status:'ok'}`, readiness exactly `{ready:boolean}`, detail gated                                                                                                                                                             |
 
 ## Owner / external gates (all fail-closed)
@@ -416,24 +456,27 @@ cards, one card at a time:
    `wavem-pushfiles-nul`, same procedure onto the post-L main.
 9. **Wave N** — tip `33d9acd9`, 46 files, manifest
    `waven-pushfiles-nul`, same procedure onto the post-M main.
+10. **Wave O** — tip `b55a3658`, 15 files, manifest
+    `waveo-pushfiles-nul`, same procedure onto the post-N main.
 
-Wave O joins this queue only once it has a recorded tip and
+Wave P joins this queue only once it has a recorded tip and
 manifest; until then it is in-progress local work, not a push
 step.
 
 Each push is a 3-way merge onto current `main`, explicitly verifying
 that prior-wave markers survive (the Wave C/E near-misses showed a
 whole-file push from a stale stack can silently revert the previous
-wave). Overlap trap: the nine manifests total 237 entries over
-only 147 unique files, 56 touched by more than one wave
-(`apps/dashboard/app.js` in seven waves,
+wave). Overlap trap: the ten manifests total 252 entries over
+only 149 unique files, 63 touched by more than one wave
+(`apps/dashboard/app.js` in eight waves,
 `apps/dashboard/index.html` in six; recomputed 2026-12-27 by
 counting the NUL-separated entries in the
-`wave{f,g,h,i,j,k,l,m,n}-pushfiles-nul` manifests, a method that
-reproduces the previously recorded F–M counts of 191 entries /
-117 unique / 49 multi-wave and F–L counts of 178 / 117 / 43), so each PR must
+`wave{f,g,h,i,j,k,l,m,n,o}-pushfiles-nul` manifests, a method
+that reproduces the previously recorded F–N counts of 237
+entries / 147 unique / 56 multi-wave, F–M counts of 191 / 117 /
+49 and F–L counts of 178 / 117 / 43), so each PR must
 push file contents from that wave's exact tip, never whole files from a later wave's tree, or later
 waves land silently inside the earlier PR. A wave's areas are
 reclassified only after its merge is read back on `main` with CI
-green on the exact head; until then F–N remain PARTIAL/BLOCKED as
+green on the exact head; until then F–O remain PARTIAL/BLOCKED as
 classified above, never COMPLETE.

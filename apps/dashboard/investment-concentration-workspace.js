@@ -412,12 +412,13 @@ export function initializeInvestmentConcentrationWorkspace() {
             };
             if (navigator.locks?.request) await navigator.locks.request('pfo-os-investment-concentration-policy-write', commit);
             else commit();
-            render();
+            // Announce first: the listener renders once and fills
+            // the policy-set options. Direct render + the custom
+            // event's listener + announce triple-rendered (P2).
+            announceWorkspaceUpdated(window, [POLICY_KEY]);
             $('#investment-concentration-policy-set').value = policy.policySetId;
             $('#investment-concentration-analyze-set').value = policy.policySetId;
             $('#investment-concentration-policy-set').dispatchEvent(new Event('change', { bubbles: true }));
-            window.dispatchEvent(new Event('pfo:investment-concentration-updated'));
-            announceWorkspaceUpdated(window, [POLICY_KEY]);
             message('Saved user-defined concentration policy version ' + policy.version + '.');
         } catch (error) { message(error instanceof Error ? error.message : 'Concentration policy could not be saved.', true); }
     });
@@ -425,7 +426,6 @@ export function initializeInvestmentConcentrationWorkspace() {
         ...Object.values(LEDGER_KEYS), POLICY_KEY,
         'pfo-os.instrument-classifications.v1', CORPORATE_ACTIONS_STORAGE_NAMESPACE,
     ], render);
-    window.addEventListener('pfo:investment-concentration-updated', render);
     window.addEventListener('storage', (event) => { if (event.key === POLICY_KEY) render(); });
     const now = new Date();
     const today = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');

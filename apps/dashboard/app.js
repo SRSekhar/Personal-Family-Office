@@ -79,7 +79,7 @@ import { calculateFinancialHealth } from './financial-health.js';
 import { renderFinancialHealthReportHtml } from './financial-health-report.js';
 import { buildMonthlyFinancialReview, renderMonthlyFinancialReviewHtml } from './monthly-financial-review.js';
 import { buildAnnualFinancialReview, renderAnnualFinancialReviewHtml } from './annual-financial-review.js';
-import { announceWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
+import { announceWorkspaceUpdated, sharedWorkspaceSnapshot, shouldRefreshForEvent } from './workspace-snapshot.js';
 
 const STORAGE_KEY = 'pfo-os.dashboard.private.v1';
 const WORKSPACE_CHOICE_NAMESPACE = 'pfo-os.workspace-choice.v1';
@@ -1627,13 +1627,16 @@ function switchWorkspace(nextWorkspace) {
     $('#sample-notice').hidden = workspace !== 'demo';
     $('#switch-demo-button').hidden = workspace !== 'private' || !isPrivateWorkspaceAllowed(window.location.hostname);
     $('#switch-private-button').textContent = isPrivateWorkspaceAllowed(window.location.hostname) ? 'Use my data →' : 'Use locally →';
-    drawdownCalendarWorkspace?.render();
-    drawdownSnapshotWorkspace?.render();
-    drawdownReportWorkspace?.render();
-    periodComparisonWorkspace?.render();
     render();
+    // The unscoped announcement renders calendar/snapshot/period
+    // through the app listener below; rendering them here too
+    // double-rendered every workspace switch (Wave P2). The
+    // report workspace is the exception in private mode: the
+    // listener only invalidates it there, so render once after
+    // the announcement to enable its controls for the new
+    // workspace (in demo mode the listener already rendered it).
     window.dispatchEvent(new Event('pfo:workspace-updated'));
-    drawdownReportWorkspace?.render();
+    if (workspace === 'private') drawdownReportWorkspace?.render();
 }
 
 
@@ -5115,11 +5118,19 @@ window.addEventListener('storage', (event) => {
         clearTimeout(databaseAutoSaveTimer);
     }
 });
-window.addEventListener('pfo:workspace-updated', () => {
+window.addEventListener('pfo:workspace-updated', (event) => {
+    // Wave P2: scope this listener like every other workspace
+    // (ruling 4A). It previously reloaded goals and re-rendered
+    // all four drawdown workspaces on EVERY announcement, scoped
+    // or not — an unrelated goals/Lab/template save paid four
+    // drawdown renders. Unscoped/malformed announcements still
+    // refresh everything (shouldRefreshForEvent fail-safe), and
+    // autosave scheduling below stays unconditional.
     // The planning workspace edits linked allocations directly in
     // storage; reload saved goals when they changed underneath us so a
     // later tracker edit cannot overwrite them from a stale copy.
-    if (workspace === 'private' && isPrivateWorkspaceAllowed(window.location.hostname)) {
+    if (shouldRefreshForEvent(event, [GOALS_STORAGE_KEY])
+        && workspace === 'private' && isPrivateWorkspaceAllowed(window.location.hostname)) {
         try { noteCollectionBaseline(localStorage, GOALS_STORAGE_KEY); } catch { /* read below fails closed */ }
         const result = readSavedGoals(localStorage);
         if (result.ok && JSON.stringify(result.records) !== JSON.stringify(savedGoals)) {
@@ -5130,15 +5141,23 @@ window.addEventListener('pfo:workspace-updated', () => {
             goalsStorageHealthy = false;
         }
     }
-    drawdownCalendarWorkspace?.render();
-    drawdownSnapshotWorkspace?.render();
-    if (workspace === 'private') {
-        drawdownReportWorkspace?.invalidate();
-        periodComparisonWorkspace?.render();
-        periodComparisonWorkspace?.invalidate();
-    } else {
-        drawdownReportWorkspace?.render();
-        periodComparisonWorkspace?.render();
+    if (shouldRefreshForEvent(event, [
+        ...Object.values(INVESTMENT_STORAGE_KEYS),
+        ...Object.values(INVESTMENT_CASH_STORAGE_KEYS),
+        INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY,
+        INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY,
+        INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY,
+    ])) {
+        drawdownCalendarWorkspace?.render();
+        drawdownSnapshotWorkspace?.render();
+        if (workspace === 'private') {
+            drawdownReportWorkspace?.invalidate();
+            periodComparisonWorkspace?.render();
+            periodComparisonWorkspace?.invalidate();
+        } else {
+            drawdownReportWorkspace?.render();
+            periodComparisonWorkspace?.render();
+        }
     }
     scheduleDatabaseAutoSave();
 });

@@ -110,7 +110,8 @@ async function onGenerate(event) {
             id: `explanation-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
             createdAt: new Date().toISOString(),
         });
-        renderLatest();
+        // The workspace-updated listener re-renders; rendering here
+        // too would double-render (Wave P2 sweep).
         announceWorkspaceUpdated(window, [AI_RESEARCH_RECORDS_STORAGE_NAMESPACE]);
     } catch (error) {
         if (status) {

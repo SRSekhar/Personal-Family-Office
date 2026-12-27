@@ -410,7 +410,8 @@ if ($('#investment-exposure-policy-workspace')) {
             $('#investment-exposure-policy-rules').replaceChildren();
             $('#investment-exposure-policy-recorded-at').value = localDateTimeValue(new Date());
             showMessage('A new immutable exposure policy version was saved.');
-            render();
+            // No direct render: savePolicy's announce already
+            // re-rendered through the listener (Wave P2).
         } catch (error) {
             showMessage(error instanceof Error ? error.message : 'Exposure policy could not be saved.', true);
         }

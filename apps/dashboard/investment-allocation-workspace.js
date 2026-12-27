@@ -452,12 +452,13 @@ export function initializeInvestmentAllocationWorkspace() {
             };
             if (navigator.locks?.request) await navigator.locks.request('pfo-os-investment-allocation-policy-write', commitPolicyVersion);
             else commitPolicyVersion();
-            render();
+            // Announce first: the listener renders once and fills
+            // the policy-set options the selections below need.
+            // Rendering directly as well double-rendered (P2).
+            announceWorkspaceUpdated(window, [POLICY_KEY]);
             $('#investment-allocation-policy-set').value = policy.policySetId;
             $('#investment-allocation-analyze-set').value = policy.policySetId;
             $('#investment-allocation-policy-set').dispatchEvent(new Event('change', { bubbles: true }));
-            window.dispatchEvent(new Event('pfo:investment-allocation-updated'));
-            announceWorkspaceUpdated(window, [POLICY_KEY]);
             message('Saved policy version ' + policy.version + '. Prior versions were preserved.');
         } catch (error) { message(error instanceof Error ? error.message : 'Allocation policy could not be saved.', true); }
     });

@@ -31,7 +31,8 @@ function unique(items, label) {
     }
 }
 function money(value, label) {
-    if (!value || typeof value !== 'object' || !Number.isFinite(value.amount)
+    rejectUnknownFields(value, ['amount', 'currency'], label);
+    if (!Number.isFinite(value.amount)
         || typeof value.currency !== 'string' || !CURRENCIES.has(value.currency)) {
         throw new Error(label + ' must contain a finite amount and supported currency.');
     }
@@ -40,11 +41,32 @@ function money(value, label) {
     }
     return { amount: value.amount, currency: value.currency };
 }
+// Statement evidence is hand-authored JSON (the known limitation
+// carried in the backlog): a misspelled field name must refuse
+// loudly, never be silently dropped by normalization — a dropped
+// externalReference or statementReference would degrade matching
+// and provenance with no signal. Same strict-boundary rule as the
+// other evidence collections (correction proposals, findings log,
+// import templates): unknown fields are rejected by name. Stored
+// evidence is already normalized to exactly these fields, so
+// existing collections and backups are unaffected.
+function rejectUnknownFields(value, allowed, label) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw new Error(label + ' must be an object.');
+    }
+    const unknown = Object.keys(value).filter((key) => !allowed.includes(key));
+    if (unknown.length > 0) {
+        throw new Error(label + ' has unknown field(s): ' + unknown.sort().join(', ')
+            + '; unknown fields are rejected rather than ignored.');
+    }
+}
 function optionalText(value, label) {
     return value === undefined || value === null || value === '' ? undefined : text(value, label);
 }
-function normalizeTransactionRow(row, statement, instrumentById, index) {
+function normalizeTransactionRow(row, statement, instrumentById, accountById, index) {
     const label = 'Transaction statement row ' + (index + 1);
+    rejectUnknownFields(row, ['sourceRowId', 'effectiveAt', 'instrumentId', 'type',
+        'cashAmount', 'quantity', 'unitPrice', 'destinationAccountId', 'externalReference'], label);
     const sourceRowId = text(row?.sourceRowId, label + ' sourceRowId');
     const effectiveAt = timestamp(row.effectiveAt, label + ' effectiveAt');
     if (effectiveAt < statement.periodStart || effectiveAt > statement.periodEnd) throw new Error(label + ' effectiveAt must fall inside the statement period.');
@@ -70,6 +92,14 @@ function normalizeTransactionRow(row, statement, instrumentById, index) {
     if (isTransfer) {
         destinationAccountId = text(row.destinationAccountId, label + ' destinationAccountId');
         if (destinationAccountId === statement.accountId) throw new Error(label + ' transfer destinationAccountId must differ from the statement account.');
+        // Same completeness rule as a ledger Transfer: the
+        // destination must be a known account in the statement
+        // currency. An unknown destination could never match a
+        // ledger transfer and would sit as permanent unexplained
+        // evidence instead of refusing at import.
+        const destination = accountById.get(destinationAccountId);
+        if (!destination) throw new Error(label + ' transfer destinationAccountId references an unknown investment account.');
+        if (destination.currency !== statement.currency) throw new Error(label + ' transfer destination account currency must match the statement currency.');
     } else if (row.destinationAccountId !== undefined) {
         throw new Error(label + ' only transfer rows may contain destinationAccountId.');
     }
@@ -112,6 +142,7 @@ function normalizeTransactionRow(row, statement, instrumentById, index) {
 }
 function normalizeHoldingRow(row, statement, instrumentById, index) {
     const label = 'Holdings statement row ' + (index + 1);
+    rejectUnknownFields(row, ['sourceRowId', 'instrumentId', 'quantity'], label);
     const sourceRowId = text(row?.sourceRowId, label + ' sourceRowId');
     const instrumentId = text(row.instrumentId, label + ' instrumentId');
     const instrument = instrumentById.get(instrumentId);
@@ -132,6 +163,9 @@ export function validateInvestmentStatementEvidence(input) {
         throw new Error('Investment account and instrument IDs must be unique.');
     }
     const evidence = input.investmentStatementEvidence.map((item) => {
+        rejectUnknownFields(item, ['id', 'kind', 'accountId', 'currency', 'periodStart',
+            'periodEnd', 'statementAsOf', 'recordedAt', 'sourceName', 'statementReference', 'rows'],
+        'Statement evidence');
         const id = text(item?.id, 'Statement evidence ID');
         const kind = item.kind;
         if (!['transactions', 'holdings'].includes(kind)) throw new Error('Statement evidence kind must be transactions or holdings.');
@@ -148,7 +182,7 @@ export function validateInvestmentStatementEvidence(input) {
         if (recordedAt < statementAsOf) throw new Error('Statement evidence cannot be recorded before its statement as-of timestamp.');
         if (!Array.isArray(item.rows) || item.rows.length === 0) throw new Error('Statement evidence must contain at least one source row.');
         const rows = kind === 'transactions'
-            ? item.rows.map((row, index) => normalizeTransactionRow(row, { periodStart, periodEnd, currency, accountId }, instrumentById, index))
+            ? item.rows.map((row, index) => normalizeTransactionRow(row, { periodStart, periodEnd, currency, accountId }, instrumentById, accountById, index))
             : item.rows.map((row, index) => normalizeHoldingRow(row, { currency }, instrumentById, index));
         const rowIds = new Set();
         for (const row of rows) {

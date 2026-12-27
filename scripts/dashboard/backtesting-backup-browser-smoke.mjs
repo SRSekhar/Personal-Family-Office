@@ -79,6 +79,10 @@ try {
     const page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', (error) => pageErrors.push(error.message));
+    tracker.diagnostics(() => [
+        'url: ' + page.url(),
+        ...pageErrors.map((entry) => 'pageerror: ' + entry),
+    ]);
 
     // See fire-planner-browser-smoke.mjs: wait for the load event, not networkidle,
     // which timed out in CI on PR #505 (run 46614535706) even though every request

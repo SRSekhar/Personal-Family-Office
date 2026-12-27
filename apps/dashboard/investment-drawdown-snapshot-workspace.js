@@ -296,10 +296,12 @@ export function initializeInvestmentDrawdownSnapshotWorkspace(dependencies) {
             });
             const current = dependencies.readSnapshots().investmentDrawdownSnapshots;
             const validated = dependencies.persistSnapshots([...current, ...created], collections);
-            announceWorkspaceUpdated(window, ['pfo-os.investment-drawdown-snapshots.v1']);
+            // Reset before announcing so the single listener render
+            // (app.js) sees the cleared form; announce + direct
+            // render double-rendered (Wave P2).
             form.reset();
             cutoff.value = new Date().toISOString();
-            render();
+            announceWorkspaceUpdated(window, ['pfo-os.investment-drawdown-snapshots.v1']);
             show(message, paired
                 ? 'Both immutable flow-boundary observations were saved. Completeness is independently checked again during analysis.'
                 : 'Immutable daily-close observation saved. Completeness is independently checked again during analysis.');
