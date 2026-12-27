@@ -354,7 +354,12 @@ export function monthlyCashMovements(transactions, period) {
  * Empty stays empty — no decision is invented.
  */
 export function ownerDecisionsFromAlerts(alerts, limit = 10) {
-    if (!Array.isArray(alerts)) return [];
+    // A non-array is a read failure, not "no decisions": throw so
+    // the caller discloses decisions unavailable instead of
+    // rendering a false none.
+    if (!Array.isArray(alerts)) {
+        throw new TypeError('Owner-decision alerts could not be read as a list.');
+    }
     const decisions = alerts.slice(0, limit).map((alert, index) => ({
         id: `alert-${alert.sourceId ?? index}-${alert.type}`,
         title: `${alert.severity} · ${alert.type}${alert.date ? ` · ${alert.date}` : ''}`,
@@ -619,6 +624,7 @@ export function monthlyLiabilitiesDetail(analysis) {
             label: `${loan.description} — ${loan.memberName}`
                 + (basis === 'estimated' ? ' (estimated, labelled)' : ''),
             description: loan.description,
+            memberId: loan.memberId ?? null,
             memberName: loan.memberName,
             accountId: loan.accountId ?? null,
             institutionId: loan.institutionId ?? null,

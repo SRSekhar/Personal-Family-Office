@@ -227,6 +227,7 @@ async function generateMonthlyReport() {
         }
         let cashMovements = null;
         let ownerDecisions = [];
+        let ownerDecisionsUnavailableReason = null;
         try {
             cashMovements = monthlyCashMovements(readLedger().investmentTransactions, period);
         } catch { cashMovements = null; }
@@ -246,7 +247,14 @@ async function generateMonthlyReport() {
                 asOfDate: new Date().toISOString().slice(0, 10),
             });
             ownerDecisions = ownerDecisionsFromAlerts(alerts);
-        } catch { ownerDecisions = []; }
+        } catch (error) {
+            // A failed obligations-register read is disclosed as
+            // decisions unavailable, never rendered as a false
+            // "no owner decisions were recorded".
+            ownerDecisions = [];
+            ownerDecisionsUnavailableReason = 'Obligations register could not be read: '
+                + (error instanceof Error ? error.message : String(error));
+        }
         const generatedAt = new Date();
         // FIRE progress reads the latest persisted run with its
         // valuation date; absent/stale/future-dated runs are
@@ -287,6 +295,7 @@ async function generateMonthlyReport() {
             cashMovements,
             fireProgress,
             ownerDecisions,
+            ownerDecisionsUnavailableReason,
             performanceDetail,
             capitalGains,
             householdCashFlow,

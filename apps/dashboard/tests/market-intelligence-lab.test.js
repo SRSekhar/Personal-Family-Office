@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
     analyzeSyntheticDocument,
     appendLabIdea,
-    appendLabRecord,
+    appendLabRecord as appendLabRecordAt,
     appendLabRun,
     assertLabConsentUsable,
     attributeLabVirtualPortfolio,
@@ -19,8 +19,8 @@ import {
     parseLabRecords,
     parseLabRecordsForRestore,
     readLabRecords,
-    recordLabConsent,
-    revokeLabConsent,
+    recordLabConsent as recordLabConsentAt,
+    revokeLabConsent as revokeLabConsentAt,
     runSyntheticLabAnalysis,
     serializeLabRecords,
     setLabProviderGate,
@@ -28,6 +28,13 @@ import {
     upsertLabRegistryEntry,
     usableLabDocuments,
 } from '../market-intelligence-lab.js';
+
+// Appends are judged at append time; pin it so fixtures stay
+// deterministic regardless of the wall clock the suite runs under.
+const NOW = '2026-12-23T00:00:00.000Z';
+const appendLabRecord = (store, key, record, now = NOW) => appendLabRecordAt(store, key, record, now);
+const recordLabConsent = (store, consent, now = NOW) => recordLabConsentAt(store, consent, now);
+const revokeLabConsent = (store, args, now = NOW) => revokeLabConsentAt(store, args, now);
 
 const filingConsent = (overrides = {}) => ({
     id: 'consent-filing', sourceKind: 'official-filing', scopeId: 'exchange-filings',
@@ -490,7 +497,7 @@ describe('Lab source consent lifecycle (wave D3)', () => {
         const store = storage();
         const before = store.getItem(NS);
         expect(() => appendLabRecord(store, 'documents', ingestLabDocument({
-            id: 'd-no-consent', sourceKind: 'telegram-consent', sourceLabel: 'chat',
+            id: 'd-no-consent', sourceKind: 'telegram-consent', chatType: 'group', sourceLabel: 'chat',
             publishedAt: '2026-12-20T00:00:00.000Z', title: 't', body: 'ACME growth',
             permissionEvidence: 'someone said ok',
         }))).toThrow(/linked source consent/);
@@ -505,8 +512,9 @@ describe('Lab source consent lifecycle (wave D3)', () => {
     });
     it('expired, revoked, wrong-scope and use-not-permitted consent refuse ingestion', () => {
         const store = storage();
-        recordLabConsent(store, filingConsent({ expiresAt: '2026-12-10T00:00:00.000Z' }));
-        expect(() => appendLabRecord(store, 'documents', filingDoc('d-expired'))).toThrow(/expired/);
+        // Already-expired consent is refused at capture (append time).
+        expect(() => recordLabConsent(store, filingConsent({ expiresAt: '2026-12-10T00:00:00.000Z' })))
+            .toThrow(/already expired/);
         const store2 = storage();
         recordLabConsent(store2, filingConsent({ permittedUses: ['research-analysis'] }));
         expect(() => appendLabRecord(store2, 'documents', filingDoc('d-use'))).toThrow(/does not permit ingestion/);
@@ -632,5 +640,141 @@ describe('virtual portfolio partial pricing reconciles', () => {
         expect(report.totalCostPaise).toBe(report.totalValuePaise - report.totalGainPaise);
         expect(report.unpricedCount).toBe(1);
         expect(report.unpricedCostPaise).toBe(100000);
+    });
+});
+
+describe('Lab consent bypasses closed (wave F1)', () => {
+    const NS = 'pfo-os.market-intelligence-lab.v1';
+    const telegramConsent = (overrides = {}) => ({
+        id: 'consent-telegram', sourceKind: 'telegram-consent', scopeId: '-100123',
+        chatType: 'supergroup', consentedBy: 'chat owner',
+        recordedAt: '2026-12-01T00:00:00.000Z', expiresAt: '2027-12-01T00:00:00.000Z',
+        permittedUses: ['ingestion', 'research-analysis'],
+        evidence: 'bot added with owner consent', ...overrides,
+    });
+    const telegramDoc = (id, overrides = {}) => ingestLabDocument({
+        id, sourceKind: 'telegram-consent', chatType: 'supergroup',
+        sourceLabel: 'Telegram supergroup -100123',
+        publishedAt: '2026-12-19T00:00:00.000Z', title: 'Chat message',
+        body: 'ACME profit growth of 12%.',
+        permissionEvidence: 'bot added with owner consent',
+        consentId: 'consent-telegram', scopeId: '-100123',
+        ingestedAt: '2026-12-20T00:00:00.000Z', ...overrides,
+    });
+
+    it('Telegram chat-type schema: private/missing/unknown refused at consent and ingestion', () => {
+        for (const chatType of ['private', undefined, 'dm', '']) {
+            expect(() => createLabConsent(telegramConsent({ chatType })))
+                .toThrow(/Private Telegram|chatType must declare/);
+            expect(() => telegramDoc('d-x', { chatType }))
+                .toThrow(/Private Telegram|chatType must declare/);
+        }
+        for (const chatType of ['group', 'supergroup', 'channel']) {
+            expect(createLabConsent(telegramConsent({ chatType })).chatType).toBe(chatType);
+        }
+        // chatType is Telegram-only provenance.
+        expect(() => createLabConsent(filingConsent({ chatType: 'group' }))).toThrow(/telegram-consent only/);
+        expect(() => filingDoc('d-x', { chatType: 'group' })).toThrow(/telegram-consent only/);
+    });
+
+    it('Telegram document chat type must match its consent; matching group chat is usable', () => {
+        const store = storage();
+        recordLabConsent(store, telegramConsent());
+        expect(() => appendLabRecord(store, 'documents', telegramDoc('d-mismatch', { chatType: 'channel' })))
+            .toThrow(/does not match its consent chatType/);
+        appendLabRecord(store, 'documents', telegramDoc('d-ok'));
+        const records = readLabRecords(store);
+        expect(records.documents[0].chatType).toBe('supergroup');
+        expect(records.documents[0].publishedAt).toBe('2026-12-19T00:00:00.000Z');
+        expect(records.documents[0].publishedAt).not.toBe(records.documents[0].ingestedAt);
+        expect(usableLabDocuments(records, NOW)).toHaveLength(1);
+        expect(JSON.parse(serializeLabRecords(records))).toEqual(records);
+    });
+
+    it('legacy Telegram records without proven chat type parse but stay quarantined', () => {
+        const legacy = {
+            version: 1, runs: [], ideas: [],
+            registry: [{ ticker: 'ACME', company: 'Acme Industries', aliases: ['Acme'], synthetic: false }],
+            consents: [{
+                id: 'consent-telegram', sourceKind: 'telegram-consent', scopeId: '-100123',
+                consentedBy: 'chat owner', recordedAt: '2026-12-01T00:00:00.000Z',
+                expiresAt: '2027-12-01T00:00:00.000Z',
+                permittedUses: ['ingestion', 'research-analysis'],
+                evidence: 'bot added with owner consent',
+                status: 'active', revokedAt: null, revocationReason: null,
+            }],
+            documents: [{
+                id: 'legacy-tg', sourceKind: 'telegram-consent', sourceLabel: 'chat',
+                publishedAt: '2026-12-19T00:00:00.000Z', title: 'Chat message',
+                body: 'ACME profit growth of 12%.',
+                permissionEvidence: 'bot added with owner consent', synthetic: false,
+                consentId: 'consent-telegram', scopeId: '-100123',
+                ingestedAt: '2026-12-20T00:00:00.000Z',
+            }],
+        };
+        const store = storage();
+        store.setItem(NS, JSON.stringify(legacy));
+        const records = readLabRecords(store);
+        expect(records.documents).toHaveLength(1);
+        expect(labDocumentConsentState(records, records.documents[0], NOW).state).toBe('quarantined');
+        expect(usableLabDocuments(records, NOW)).toHaveLength(0);
+        const research = buildLabResearchDoc({
+            id: 'r-legacy-tg', createdAt: '2026-12-20T00:00:00.000Z', ticker: 'ACME',
+            documents: [telegramDoc('legacy-tg')], registry: effectiveLabRegistry(records),
+        });
+        expect(() => appendLabRecord(store, 'researchDocs', research)).toThrow(/quarantined/);
+        // New Telegram appends against the legacy consent are refused too.
+        expect(() => appendLabRecord(store, 'documents', telegramDoc('d-new')))
+            .toThrow(/does not match its consent chatType|does not prove/);
+    });
+
+    it('backdated appends cannot bypass revocation/expiry quarantine', () => {
+        const store = storage();
+        recordLabConsent(store, filingConsent());
+        upsertLabRegistryEntry(store, { ticker: 'ACME', company: 'Acme Industries', aliases: ['Acme'], synthetic: false });
+        appendLabRecord(store, 'documents', filingDoc('d1'));
+        revokeLabConsent(store, {
+            consentId: 'consent-filing', revokedAt: '2026-12-21T00:00:00.000Z', reason: 'withdrawn',
+        });
+        // ingestedAt/createdAt backdated into the active window: refused at append time.
+        expect(() => appendLabRecord(store, 'documents', filingDoc('d-backdated'))).toThrow(/revoked/);
+        const backdatedResearch = buildLabResearchDoc({
+            id: 'r-backdated', createdAt: '2026-12-20T00:00:00.000Z', ticker: 'ACME',
+            documents: [filingDoc('d1')], registry: effectiveLabRegistry(readLabRecords(store)),
+        });
+        expect(() => appendLabRecord(store, 'researchDocs', backdatedResearch)).toThrow(/revoked/);
+        expect(readLabRecords(store).documents).toHaveLength(1);
+        expect(readLabRecords(store).researchDocs ?? []).toHaveLength(0);
+
+        const expiring = storage();
+        recordLabConsent(expiring, filingConsent({ expiresAt: '2026-12-21T00:00:00.000Z' }),
+            '2026-12-20T00:00:00.000Z');
+        expect(() => appendLabRecord(expiring, 'documents', filingDoc('d-backdated-expiry')))
+            .toThrow(/expired/);
+    });
+
+    it('future-dated consent, ingestion, research and revocation are refused', () => {
+        const store = storage();
+        expect(() => recordLabConsent(store, filingConsent({ recordedAt: '2026-12-24T00:00:00.000Z' })))
+            .toThrow(/recordedAt is in the future/);
+        recordLabConsent(store, filingConsent());
+        expect(() => appendLabRecord(store, 'documents',
+            filingDoc('d-future', { ingestedAt: '2026-12-24T00:00:00.000Z' })))
+            .toThrow(/ingestedAt is in the future/);
+        expect(() => appendLabRecord(store, 'documents', ingestLabDocument({
+            id: 'd-future-pub', sourceKind: 'owner-provided', sourceLabel: 'owner',
+            publishedAt: '2026-12-24T00:00:00.000Z', title: 't', body: 'ACME growth',
+        }))).toThrow(/publishedAt is in the future/);
+        expect(() => revokeLabConsent(store, {
+            consentId: 'consent-filing', revokedAt: '2026-12-24T00:00:00.000Z', reason: 'later',
+        })).toThrow(/revokedAt is in the future/);
+    });
+
+    it('publishedAt after ingestedAt is refused, never falsified to ingest time', () => {
+        expect(() => filingDoc('d-pub', { publishedAt: '2026-12-21T00:00:00.000Z' }))
+            .toThrow(/publishedAt is after ingestedAt/);
+        const doc = filingDoc('d-pub-ok', { publishedAt: '2026-12-01T00:00:00.000Z' });
+        expect(doc.publishedAt).toBe('2026-12-01T00:00:00.000Z');
+        expect(doc.ingestedAt).toBe('2026-12-20T00:00:00.000Z');
     });
 });

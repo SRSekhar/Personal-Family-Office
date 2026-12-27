@@ -105,7 +105,7 @@ describe('X and Telegram consent adapters', () => {
         await expect(fetchXDocuments(null, { consent, accountScope: 'acct-1', at: AT })).rejects.toThrow(/paid tier/);
     });
     it('Telegram: consented chat only, other chats refused unread', () => {
-        const updates = [{ message: { message_id: 1, date: 1764547200, chat: { id: -100 }, text: 'ACME dividend' } }];
+        const updates = [{ message: { message_id: 1, date: 1764547200, chat: { id: -100, type: 'supergroup' }, text: 'ACME dividend' } }];
         const consents = [consentFor('telegram-consent', '-100', { consentedBy: 'chat owner', evidence: 'bot added with consent' })];
         expect(mapTelegramBotDocuments(updates, { consents, at: AT })[0].sourceKind).toBe('telegram-consent');
         expect(() => mapTelegramBotDocuments(updates, { consents: [], at: AT })).toThrow(/refused unread/);
@@ -174,6 +174,9 @@ describe('source consent expiry, revocation and permitted uses (wave D3)', () =>
         const privateUpdates = [{ message: { message_id: 1, date: 1764547200, chat: { id: 42, type: 'private' }, text: 'secret' } }];
         const consents = [consentFor('telegram-consent', '42')];
         expect(() => mapTelegramBotDocuments(privateUpdates, { consents, at: AT })).toThrow(/Private Telegram/);
+        // Missing/unknown chat type is unproven, never assumed group.
+        const untyped = [{ message: { message_id: 1, date: 1764547200, chat: { id: 42 }, text: 'secret' } }];
+        expect(() => mapTelegramBotDocuments(untyped, { consents, at: AT })).toThrow(/chat type is missing/);
         const groupUpdates = [{ message: { message_id: 1, date: 1764547200, chat: { id: -100, type: 'supergroup' }, text: 'ACME' } }];
         const expired = [consentFor('telegram-consent', '-100', { expiresAt: '2026-12-10T00:00:00.000Z' })];
         expect(() => mapTelegramBotDocuments(groupUpdates, { consents: expired, at: AT })).toThrow(/expired/);

@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+    createLedgerImportCorrectionBinding,
     detectLedgerImportFormat,
+    ledgerImportCorrectionBindingForSession,
+    ledgerImportDisplayRowNumber,
     ledgerImportCandidateDetail,
     ledgerImportCountsLine,
     ledgerImportHistoryRow,
@@ -254,5 +257,38 @@ describe('import-status report (Mission 9, sequence 6/7)', () => {
         const report = ledgerImportStatusReport([]);
         expect(report.hasSessions).toBe(false);
         expect(ledgerImportStatusReportLines(report)[0]).toMatch(/unavailable, not zero/);
+    });
+});
+
+describe('ledger import display row numbers (Wave F)', () => {
+    it('counts the header as row 1 for csv/statement and starts json at row 1', () => {
+        expect(ledgerImportDisplayRowNumber('csv', 0)).toBe(2);
+        expect(ledgerImportDisplayRowNumber('statement-csv', 2)).toBe(4);
+        expect(ledgerImportDisplayRowNumber('json', 0)).toBe(1);
+    });
+});
+
+describe('ledger import correction binding (Wave F)', () => {
+    const sessionA = { sessionId: 'a', sourceName: 'a.csv', format: 'csv' };
+    const sessionB = { sessionId: 'b', sourceName: 'b.csv', format: 'csv' };
+
+    it('binds content to its own session only', () => {
+        const binding = createLedgerImportCorrectionBinding(sessionA, 'content-a');
+        expect(ledgerImportCorrectionBindingForSession(binding, sessionA)).toBe(binding);
+        // Inspecting another session must never surface this content.
+        expect(ledgerImportCorrectionBindingForSession(binding, sessionB)).toBeNull();
+        expect(ledgerImportCorrectionBindingForSession(null, sessionA)).toBeNull();
+        expect(ledgerImportCorrectionBindingForSession(binding, null)).toBeNull();
+    });
+
+    it('refuses a same-id session whose source or format differs', () => {
+        const binding = createLedgerImportCorrectionBinding(sessionA, 'content-a', 'tpl-1');
+        expect(binding.templateId).toBe('tpl-1');
+        expect(ledgerImportCorrectionBindingForSession(
+            binding, { ...sessionA, sourceName: 'renamed.csv' },
+        )).toBeNull();
+        expect(ledgerImportCorrectionBindingForSession(
+            binding, { ...sessionA, format: 'json' },
+        )).toBeNull();
     });
 });

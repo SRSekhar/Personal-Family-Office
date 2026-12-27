@@ -69,6 +69,45 @@ function parseCsvRows(source) {
     return rows;
 }
 
+/**
+ * Preview of a parsed records CSV before anything is replaced
+ * (Wave F): counts by type and exact-duplicate groups with their
+ * file row numbers (header is row 1). Duplicates used to import
+ * silently and double-count; identical records can be legitimate
+ * (two deposits of the same amount), so they are surfaced for an
+ * explicit confirmation, never silently dropped or merged.
+ */
+export function recordsCsvImportPreview(records) {
+    const groups = new Map();
+    records.forEach((record, index) => {
+        const key = JSON.stringify([
+            record.name.trim().replace(/\s+/gu, ' ').toLowerCase(),
+            record.category.trim().replace(/\s+/gu, ' ').toLowerCase(),
+            record.type,
+            Math.round(record.value * 100),
+        ]);
+        const group = groups.get(key) ?? {
+            name: record.name,
+            category: record.category,
+            type: record.type,
+            value: record.value,
+            rowNumbers: [],
+        };
+        group.rowNumbers.push(index + 2);
+        groups.set(key, group);
+    });
+    const duplicateGroups = [...groups.values()]
+        .filter((group) => group.rowNumbers.length > 1);
+    return {
+        recordCount: records.length,
+        assetCount: records.filter((record) => record.type === 'asset').length,
+        liabilityCount: records.filter((record) => record.type === 'liability').length,
+        duplicateGroups,
+        duplicateRowCount: duplicateGroups
+            .reduce((total, group) => total + group.rowNumbers.length, 0),
+    };
+}
+
 export function parseRecordsCsv(source, expectedCurrency = 'INR') {
     if (typeof source !== 'string' || source.trim() === '') {
         throw new Error('The CSV file is empty.');

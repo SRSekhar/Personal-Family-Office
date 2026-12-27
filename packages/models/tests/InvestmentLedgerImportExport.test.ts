@@ -10,6 +10,7 @@ import {
 } from '../src/index.js';
 import {
     commitInvestmentLedgerImportPreview,
+    investmentLedgerImportDisplayRowNumber,
     exportInvestmentLedgerToCsv,
     exportInvestmentLedgerToJson,
     INVESTMENT_LEDGER_CSV_COLUMNS,
@@ -522,6 +523,12 @@ describe('CSV round-trip', () => {
         );
         expect(extraFieldPreview.errorCount).toBe(1);
         expect(extraFieldPreview.errors[0]?.reason).toMatch(/expected 18 fields, found 19/);
+        // CSV display rows count the header as row 1 (Wave F): the
+        // second data row is file row 3 in reason, UI and file alike.
+        expect(extraFieldPreview.errors[0]?.reason).toMatch(/^Row 3:/u);
+        expect(investmentLedgerImportDisplayRowNumber('csv', 0)).toBe(2);
+        expect(investmentLedgerImportDisplayRowNumber('statement-csv', 1)).toBe(3);
+        expect(investmentLedgerImportDisplayRowNumber('json', 0)).toBe(1);
         expect(() =>
             previewInvestmentLedgerCsvImport('"unterminated', { sourceName, parsedAt }),
         ).toThrow(/unterminated quoted field/);

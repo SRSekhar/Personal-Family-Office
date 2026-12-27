@@ -167,6 +167,10 @@ describe('intelligence provider mappers (workstream P)', () => {
             { severity: 'high', type: 'overdue', date: '2026-12-01', label: 'EMI overdue', sourceId: 'o1' },
         ])).toEqual([{ id: 'alert-o1-overdue', title: 'high · overdue · 2026-12-01', detail: 'EMI overdue' }]);
         expect(ownerDecisionsFromAlerts([])).toEqual([]);
+        // A failed read throws so the report discloses decisions
+        // unavailable instead of rendering a false "none".
+        expect(() => ownerDecisionsFromAlerts(null)).toThrow(/could not be read/);
+        expect(() => ownerDecisionsFromAlerts(undefined)).toThrow(/could not be read/);
         const savedRun = {
             id: 'fire-1',
             recordedAt: '2026-12-01T04:00:00.000Z',
@@ -260,9 +264,9 @@ describe('monthly report section mappers', () => {
             ],
         };
         expect(monthlyLiabilitiesDetail(analysis).rows).toEqual([
-            { label: 'Home loan — Asha', description: 'Home loan', memberName: 'Asha', accountId: 'acc-1', institutionId: 'bank-1', amountMinorUnits: 1000, basis: 'verified' },
-            { label: 'Car loan — Asha', description: 'Car loan', memberName: 'Asha', accountId: null, institutionId: null, amountMinorUnits: 500, basis: 'verified' },
-            { label: 'Personal loan — Ravi (estimated, labelled)', description: 'Personal loan', memberName: 'Ravi', accountId: null, institutionId: null, amountMinorUnits: 500, basis: 'estimated' },
+            { label: 'Home loan — Asha', description: 'Home loan', memberId: 'asha', memberName: 'Asha', accountId: 'acc-1', institutionId: 'bank-1', amountMinorUnits: 1000, basis: 'verified' },
+            { label: 'Car loan — Asha', description: 'Car loan', memberId: 'asha', memberName: 'Asha', accountId: null, institutionId: null, amountMinorUnits: 500, basis: 'verified' },
+            { label: 'Personal loan — Ravi (estimated, labelled)', description: 'Personal loan', memberId: 'ravi', memberName: 'Ravi', accountId: null, institutionId: null, amountMinorUnits: 500, basis: 'estimated' },
         ]);
         // Rows that do not reconcile, and a legacy analysis with
         // totals but no per-loan drill-down, are disclosed missing

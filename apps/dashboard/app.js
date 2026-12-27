@@ -30,7 +30,7 @@ import { initializeInvestmentDrawdownReportWorkspace } from './investment-drawdo
 import { initializeInvestmentPeriodComparisonWorkspace } from './investment-period-comparison-workspace.js';
 import { initializeInvestmentWorkspace } from './investment-workspace.js';
 import { recordsToCsv } from './csv-export.js';
-import { parseRecordsCsv } from './csv-import.js';
+import { parseRecordsCsv, recordsCsvImportPreview } from './csv-import.js';
 import { renderFinancialReportHtml } from './financial-report.js';
 import { calculateFinancialTotals } from './financial-totals.js';
 import { captureHistoricalSnapshot, removeHistoricalSnapshot, summarizeHistoricalSnapshots, validateHistoricalSnapshots } from './historical-snapshots.js';
@@ -2468,11 +2468,29 @@ function importCsvData(file) {
     const reader = new FileReader();
     reader.addEventListener('load', () => {
         try {
-            const parsedRecords = parseRecordsCsv(String(reader.result), CURRENCY)
+            const parsed = parseRecordsCsv(String(reader.result), CURRENCY);
+            const parsedRecords = parsed
                 .map((item) => ({ id: crypto.randomUUID(), ...item }));
-            const needsConfirmation = records.length > 0 || !privateStorageHealthy;
-            const replacementConfirmed = !needsConfirmation || window.confirm(
-                'Importing this CSV will replace all financial records in your private workspace. Saved goals, cash-flow transactions, budgets, and historical snapshots are preserved. Continue?'
+            // Always preview before replacing (Wave F): counts and
+            // exact-duplicate rows are named so duplicates cannot
+            // silently double-count, even into an empty workspace.
+            const preview = recordsCsvImportPreview(parsed);
+            const duplicateLines = preview.duplicateGroups.slice(0, 10).map((group) =>
+                '- Rows ' + group.rowNumbers.join(', ') + ': "' + group.name + '" ('
+                + group.category + ', ' + group.type + ', ' + money(group.value) + ') appears '
+                + group.rowNumbers.length + ' times.');
+            if (preview.duplicateGroups.length > 10) {
+                duplicateLines.push('- And ' + (preview.duplicateGroups.length - 10) + ' more duplicate group(s).');
+            }
+            const replacementConfirmed = window.confirm(
+                'Records CSV import preview: ' + preview.recordCount + ' record(s) ('
+                + preview.assetCount + ' asset(s), ' + preview.liabilityCount + ' liability(ies))'
+                + (preview.duplicateGroups.length === 0
+                    ? '; no exact duplicate rows found.'
+                    : '; ' + preview.duplicateRowCount + ' row(s) are exact duplicates:\n'
+                        + duplicateLines.join('\n')
+                        + '\nDuplicates are imported as separate records and counted each time — cancel and fix the file if that is not intended.')
+                + '\nImporting this CSV will replace all financial records in your private workspace. Saved goals, cash-flow transactions, budgets, and historical snapshots are preserved. Continue?'
             );
             if (!replacementConfirmed) {
                 showToast('CSV import cancelled. Existing records, goals, cash flow, budgets, and historical snapshots were not changed.');
@@ -2483,7 +2501,7 @@ function importCsvData(file) {
                 records = parsedRecords;
                 render();
                 showToast(`Imported ${records.length} financial records from CSV. Saved goals, cash flow, budgets, and historical snapshots were preserved.`);
-                recordDashboardImport('records-csv', file.name, true, `Imported ${records.length} financial records from CSV.`);
+                recordDashboardImport('records-csv', file.name, true, `Imported ${records.length} financial records from CSV after preview (${preview.duplicateRowCount} exact-duplicate row(s) confirmed by the operator).`);
             }
         } catch (error) {
             showToast(error instanceof Error ? error.message : 'Could not import this CSV.');

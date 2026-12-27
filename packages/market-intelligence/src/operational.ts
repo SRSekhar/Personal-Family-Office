@@ -454,6 +454,9 @@ export function mapTelegramBotDocuments(updates: unknown, input: {
         if (chat['type'] === 'private') {
             fail('consent-mismatch', 'Private Telegram chats are refused; only consented group/channel chats are accepted.');
         }
+        if (!['group', 'supergroup', 'channel'].includes(chat['type'] as string)) {
+            fail('consent-mismatch', 'Telegram chat type is missing or unknown; only proven group/supergroup/channel chats are accepted.');
+        }
         const consent = input.consents.find((c) => c.scopeId === chatId
             && c.sourceKind === 'telegram-consent');
         if (!consent) {

@@ -99,7 +99,7 @@ function render() {
     }
     for (const consent of consents) {
         const state = labConsentState(consent, now);
-        line(output, `Consent [${consent.sourceKind}] scope ${consent.scopeId} — ${state}; consented by ${consent.consentedBy}, `
+        line(output, `Consent [${consent.sourceKind}] scope ${consent.scopeId}${consent.chatType ? ` · chat type ${consent.chatType}` : ''} — ${state}; consented by ${consent.consentedBy}, `
             + `recorded ${consent.recordedAt}, expires ${consent.expiresAt}; permitted uses: `
             + `${consent.permittedUses.map((use) => LAB_PERMITTED_USE_LABELS[use]).join(', ')}; evidence: ${consent.evidence}`
             + (consent.status === 'revoked' ? `; revoked ${consent.revokedAt}: ${consent.revocationReason}` : ''));
@@ -110,7 +110,7 @@ function render() {
         line(output, `${quarantined} document(s) quarantined from new research/AI (consent missing, expired, revoked, or research use not permitted); retained for provenance only, never silently deleted.`);
     }
     for (const doc of records.documents ?? []) {
-        line(output, `Document [${doc.sourceKind}] ${doc.title} — ${doc.sourceLabel}`
+        line(output, `Document [${doc.sourceKind}] ${doc.title} — ${doc.sourceLabel} · published ${doc.publishedAt}${doc.ingestedAt ? ` · ingested ${doc.ingestedAt}` : ''}${doc.chatType ? ` · chat type ${doc.chatType}` : ''}`
             + `${doc.permissionEvidence ? ` · evidence: ${doc.permissionEvidence}` : ''}`
             + `${doc.synthetic ? ' · synthetic demo' : ''}`
             + ` · ${labDocumentConsentState(records, doc, now).detail}`);
@@ -200,8 +200,11 @@ if (typeof document !== 'undefined') {
             if (!expiryDate) throw new RangeError('Consent expiry date is required; indefinite consent is refused.');
             const permittedUses = ['ingestion', 'research-analysis', 'ai-commentary']
                 .filter((use) => document.querySelector(`#market-lab-use-${use}`)?.checked === true);
+            const consentKind = value('#market-lab-consent-kind');
             recordLabConsent(window.localStorage, {
-                id: stamp('lab-consent'), sourceKind: value('#market-lab-consent-kind'),
+                id: stamp('lab-consent'), sourceKind: consentKind,
+                chatType: consentKind === 'telegram-consent'
+                    ? value('#market-lab-consent-chat-type') || undefined : undefined,
                 scopeId: value('#market-lab-consent-scope'),
                 consentedBy: value('#market-lab-consent-by'),
                 recordedAt: new Date().toISOString(),
@@ -231,10 +234,18 @@ if (typeof document !== 'undefined') {
                 ? (records.consents ?? []).find((c) => c.id === consentId) : null;
             if (consentId && !consent) throw new RangeError('Selected consent is no longer recorded; capture consent before ingesting.');
             const now = new Date().toISOString();
+            // publishedAt is the source publication time supplied
+            // by the owner; it is never defaulted to ingest time.
+            const publishedRaw = value('#market-lab-doc-published');
+            if (!publishedRaw) throw new RangeError('Document published time is required; it is never assumed to be the ingest time.');
+            const publishedAt = new Date(publishedRaw).toISOString();
+            const sourceKind = value('#market-lab-source-kind');
             appendLabRecord(window.localStorage, 'documents', ingestLabDocument({
-                id: stamp('lab-doc'), sourceKind: value('#market-lab-source-kind'),
+                id: stamp('lab-doc'), sourceKind,
+                chatType: sourceKind === 'telegram-consent'
+                    ? value('#market-lab-doc-chat-type') || undefined : undefined,
                 sourceLabel: value('#market-lab-source-label'),
-                publishedAt: now, ingestedAt: now,
+                publishedAt, ingestedAt: now,
                 title: value('#market-lab-doc-title'), body: value('#market-lab-doc-body'),
                 permissionEvidence: consent ? consent.evidence
                     : value('#market-lab-evidence').trim() || undefined,

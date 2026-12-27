@@ -169,6 +169,22 @@ export interface InvestmentLedgerImportRowError {
     readonly reason: string;
 }
 
+/**
+ * The one row-numbering scheme every import surface shares (Wave F):
+ * reason text, the dashboard "Source row" column and the file itself
+ * all name the same row. CSV and statement files count the header as
+ * row 1, so the first data row is row 2 — the spreadsheet row the
+ * operator sees. JSON has no header, so the first transaction is
+ * row 1. Zero-based indexes stay internal (session rows, preview
+ * errors, approved-row selection); only display converts.
+ */
+export function investmentLedgerImportDisplayRowNumber(
+    format: 'json' | 'csv' | 'statement-csv',
+    sourceRowIndex: number,
+): number {
+    return format === 'json' ? sourceRowIndex + 1 : sourceRowIndex + 2;
+}
+
 export interface InvestmentLedgerImportDuplicateGroup {
     readonly scope: 'within-batch' | 'against-existing';
     readonly classification: DuplicateInvestmentTransactionGroup['classification'];
@@ -706,7 +722,13 @@ function buildPreview(
             validTransactions.push(transaction);
             identities.push([index, transactionToRecord(transaction), null]);
         } catch (error) {
-            const reason = error instanceof Error ? error.message : String(error);
+            const message = error instanceof Error ? error.message : String(error);
+            // Every row error names its display row (header counts as
+            // row 1 in CSV), including constructor validation errors
+            // that carry no row prefix of their own.
+            const reason = /^Row \d+:/u.test(message)
+                ? message
+                : `Row ${String(investmentLedgerImportDisplayRowNumber(format, index))}: ${message}`;
             errors.push({
                 index,
                 reason,
@@ -921,7 +943,7 @@ function collectPreviewDuplicates(
 
 function parseJsonRow(row: unknown, index: number): InvestmentTransactionInput {
     if (!isRecord(row)) {
-        throw new RangeError(`Row ${String(index)}: transaction must be an object.`);
+        throw new RangeError(`Row ${String(index + 1)}: transaction must be an object.`);
     }
     const allowed = [
         'id',
@@ -946,7 +968,7 @@ function parseJsonRow(row: unknown, index: number): InvestmentTransactionInput {
     const unknownKeys = Object.keys(row).filter((key) => !allowed.includes(key));
     if (unknownKeys.length > 0) {
         throw new RangeError(
-            `Row ${String(index)}: unknown field(s): ${unknownKeys.sort().join(', ')}.`,
+            `Row ${String(index + 1)}: unknown field(s): ${unknownKeys.sort().join(', ')}.`,
         );
     }
     return recordFieldsToInput(
@@ -970,7 +992,7 @@ function parseJsonRow(row: unknown, index: number): InvestmentTransactionInput {
             provenanceSourceId: row['provenanceSourceId'],
             correctionOfTransactionId: row['correctionOfTransactionId'],
         },
-        index,
+        index + 1,
     );
 }
 
@@ -980,7 +1002,7 @@ function isStringArray(value: unknown): value is readonly string[] {
 
 function parseCsvRow(row: unknown, index: number, csvVersion: number): InvestmentTransactionInput {
     if (!isStringArray(row)) {
-        throw new RangeError(`Row ${String(index)}: CSV row must be an array of text fields.`);
+        throw new RangeError(`Row ${String(index + 2)}: CSV row must be an array of text fields.`);
     }
     const expectedColumns = csvVersion === 3
         ? INVESTMENT_LEDGER_CSV_COLUMNS.length
@@ -989,7 +1011,7 @@ function parseCsvRow(row: unknown, index: number, csvVersion: number): Investmen
           : INVESTMENT_LEDGER_CSV_COLUMNS_V1.length;
     if (row.length !== expectedColumns) {
         throw new RangeError(
-            `Row ${String(index)}: expected ${String(expectedColumns)} fields, found ${String(row.length)}.`,
+            `Row ${String(index + 2)}: expected ${String(expectedColumns)} fields, found ${String(row.length)}.`,
         );
     }
     // The length check above guarantees every column exists; `field`
@@ -1001,7 +1023,7 @@ function parseCsvRow(row: unknown, index: number, csvVersion: number): Investmen
     const field = (column: number): string => {
         const value = row[column];
         if (value === undefined) {
-            throw new RangeError(`Row ${String(index)}: missing CSV field ${String(column)}.`);
+            throw new RangeError(`Row ${String(index + 2)}: missing CSV field ${String(column)}.`);
         }
         return column === 8 || column === 9 || column === 10
             ? value
@@ -1032,13 +1054,13 @@ function parseCsvRow(row: unknown, index: number, csvVersion: number): Investmen
         }
         if (!/^-?\d+$/.test(value)) {
             throw new RangeError(
-                `Row ${String(index)}: ${label} must be an integer number of paise.`,
+                `Row ${String(index + 2)}: ${label} must be an integer number of paise.`,
             );
         }
         const parsed = Number(value);
         if (!Number.isSafeInteger(parsed)) {
             throw new RangeError(
-                `Row ${String(index)}: ${label} is too large to represent in integer paise.`,
+                `Row ${String(index + 2)}: ${label} is too large to represent in integer paise.`,
             );
         }
         return parsed;
@@ -1046,11 +1068,11 @@ function parseCsvRow(row: unknown, index: number, csvVersion: number): Investmen
     let parsedQuantity: number | undefined;
     if (quantity !== '') {
         if (!/^-?\d+(\.\d+)?$/.test(quantity)) {
-            throw new RangeError(`Row ${String(index)}: quantity must be a finite number.`);
+            throw new RangeError(`Row ${String(index + 2)}: quantity must be a finite number.`);
         }
         parsedQuantity = Number(quantity);
         if (!Number.isFinite(parsedQuantity)) {
-            throw new RangeError(`Row ${String(index)}: quantity must be a finite number.`);
+            throw new RangeError(`Row ${String(index + 2)}: quantity must be a finite number.`);
         }
     }
     return recordFieldsToInput(
@@ -1074,7 +1096,7 @@ function parseCsvRow(row: unknown, index: number, csvVersion: number): Investmen
             provenanceSourceId: optionalText(provenanceSourceId),
             correctionOfTransactionId: optionalText(correctionOfTransactionId),
         },
-        index,
+        index + 2,
     );
 }
 
@@ -1112,8 +1134,8 @@ function isCurrency(value: unknown): value is Currency {
     );
 }
 
-function recordFieldsToInput(fields: RawRecordFields, index: number): InvestmentTransactionInput {
-    const prefix = `Row ${String(index)}: `;
+function recordFieldsToInput(fields: RawRecordFields, displayRowNumber: number): InvestmentTransactionInput {
+    const prefix = `Row ${String(displayRowNumber)}: `;
     const id = requireNonEmptyString(fields.id, `${prefix}id`);
     const accountId = requireNonEmptyString(fields.accountId, `${prefix}accountId`);
     const type = fields.type;

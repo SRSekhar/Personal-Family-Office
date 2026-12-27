@@ -64,6 +64,45 @@ const ELIGIBLE_STATES = new Set([
     'skipped-not-approved',
 ]);
 
+/**
+ * Display row number shared by the UI column, reason text and the
+ * file (mirrors models investmentLedgerImportDisplayRowNumber):
+ * CSV/statement count the header as row 1, so the first data row is
+ * row 2; JSON's first transaction is row 1.
+ */
+export function ledgerImportDisplayRowNumber(format, sourceRowIndex) {
+    return format === 'json' ? sourceRowIndex + 1 : sourceRowIndex + 2;
+}
+
+/**
+ * Correction-editor binding (Wave F): file content held for editing
+ * is bound to the exact session it was previewed/loaded for, so
+ * inspecting another session can never present one file's content
+ * under another session's source name and format. A binding matches
+ * only its own session; anything else must load the original file
+ * for that session first (the restart path).
+ */
+export function createLedgerImportCorrectionBinding(session, content, templateId) {
+    return Object.freeze({
+        sessionId: session.sessionId,
+        sourceName: session.sourceName,
+        format: session.format,
+        content,
+        ...(templateId === undefined ? {} : { templateId }),
+    });
+}
+
+export function ledgerImportCorrectionBindingForSession(binding, session) {
+    if (binding === null || binding === undefined || session === null || session === undefined) {
+        return null;
+    }
+    return binding.sessionId === session.sessionId
+        && binding.sourceName === session.sourceName
+        && binding.format === session.format
+        ? binding
+        : null;
+}
+
 export function ledgerImportRowEligible(row) {
     return ELIGIBLE_STATES.has(row.state);
 }

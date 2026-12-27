@@ -134,18 +134,26 @@ export function ingestDocument(input: {
             fail('credential-refused', `${field} contains a credential-shaped value; refused, never persisted or transmitted.`);
         }
     }
+    const publishedAt = requireIsoDate(input.publishedAt, 'publishedAt');
+    const ingestedAt = input.ingestedAt === null || input.ingestedAt === undefined
+        ? null : requireIsoDate(input.ingestedAt, 'ingestedAt');
+    // publishedAt is the source publication time, never ingest
+    // time: a document cannot be published after ingestion.
+    if (ingestedAt !== null && Date.parse(publishedAt) > Date.parse(ingestedAt)) {
+        fail('invalid-input', 'publishedAt is after ingestedAt; publication time must be the source time, never falsified to ingest time.');
+    }
     return Object.freeze({
         id: requireText(input.id, 'id'),
         sourceKind: input.sourceKind as IngestionSourceKind,
         sourceLabel: requireText(input.sourceLabel, 'sourceLabel'),
-        publishedAt: requireIsoDate(input.publishedAt, 'publishedAt'),
+        publishedAt,
         title: requireText(input.title, 'title'),
         body: requireText(input.body, 'body'),
         permissionEvidence: evidence,
         synthetic: input.sourceKind === 'synthetic-fixture',
         consentId: input.consentId === null || input.consentId === undefined ? null : requireText(input.consentId, 'consentId'),
         scopeId: input.scopeId === null || input.scopeId === undefined ? null : requireText(input.scopeId, 'scopeId'),
-        ingestedAt: input.ingestedAt === null || input.ingestedAt === undefined ? null : requireIsoDate(input.ingestedAt, 'ingestedAt'),
+        ingestedAt,
     });
 }
 
