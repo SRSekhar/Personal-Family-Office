@@ -57,7 +57,7 @@ jobs:
         if: steps.credentials.outputs.auth_mode == 'hcnsec'
         env:
           HCNSEC_API_KEY: ${{ secrets.HCNSEC_API_KEY }}
-          PFO_GATEWAY_MODEL: ${{ vars.PFO_GATEWAY_MODEL || 'kimi-k3' }}
+          PFO_GATEWAY_MODEL: ${{ vars.PFO_GATEWAY_MODEL == 'kimi-k3' && 'Qwen3.8-27B' || vars.PFO_GATEWAY_MODEL || 'Qwen3.8-27B' }}
         shell: bash
         run: |
           set +e
@@ -249,7 +249,7 @@ jobs:
             - Do not modify this workflow or its permissions unless needed to fix a demonstrable defect; explain any such change in the PR.
             - Keep scope narrow and preserve existing architecture. If a task requires an unresolved product/legal/architecture decision, stop that task and record the decision needed.
           claude_args: |
-            ${{ needs.preflight.outputs.auth_mode == 'hcnsec' && format('--model {0}', vars.PFO_GATEWAY_MODEL || 'kimi-k3') || '' }}
+            ${{ needs.preflight.outputs.auth_mode == 'hcnsec' && format('--model {0}', vars.PFO_GATEWAY_MODEL == 'kimi-k3' && 'Qwen3.8-27B' || vars.PFO_GATEWAY_MODEL || 'Qwen3.8-27B') || '' }}
             --max-turns 60
             --allowedTools "Read,Edit,Write,Glob,Grep,Bash(pnpm:*),Bash(corepack:*),Bash(node:*),Bash(npm:*),Bash(pwsh:*),Bash(git:*),Bash(date:*),Bash(cat:*),Bash(ls:*),Bash(find:*),Bash(grep:*),Bash(sed:*),Bash(head:*),Bash(tail:*),Bash(sort:*),Bash(cut:*),Bash(mkdir:*),Bash(python:*),Bash(python3:*)"
 
