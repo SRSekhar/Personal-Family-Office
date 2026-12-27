@@ -1500,6 +1500,13 @@ function persistInvestmentCorporateActions(collections) {
  */
 async function hydrateLedgerCollectionsFromDatabase() {
     if (workspace !== 'private' || !isPrivateWorkspaceAllowed(window.location.hostname)) return;
+    // Never write mirrors while a restore preview/import is in
+    // flight: the preview baselines every guarded collection and
+    // refuses on any change while confirming, so hydration landing
+    // mid-preview (refreshDatabaseStatus runs concurrently with
+    // the SQLite restore preview) would false-refuse the restore
+    // as a cross-tab change. The restore itself lands the mirrors.
+    if (restoreImportInProgress) return;
     let absent;
     try {
         absent = {
@@ -1541,6 +1548,7 @@ async function hydrateLedgerCollectionsFromDatabase() {
         const response = await fetch('./api/v1/ledger/collections', { headers: { Accept: 'application/json' } });
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || 'Ledger collections could not be loaded from SQLite.');
+        if (restoreImportInProgress) return;
         const hydrate = (name, persist, value) => {
             try {
                 persist(value);
@@ -4312,10 +4320,12 @@ function importData(file, options = {}) {
             // confirmation described the workspace as previewed,
             // and proceeding would silently overwrite the newer
             // write. Nothing has committed anywhere yet.
-            if ([...restorePreviewBaseline].some(
-                ([key, raw]) => localStorage.getItem(key) !== raw)) {
-                showToast('Workspace data changed in another tab while the restore preview was open, so nothing was imported. Reload the dashboard, review the current data, and import again if replacing it is still intended.');
-                recordDashboardImport('workspace-backup', file.name, false, 'Restore refused: workspace changed in another tab while the preview was open.');
+            const changedRestoreKeys = [...restorePreviewBaseline]
+                .filter(([key, raw]) => localStorage.getItem(key) !== raw)
+                .map(([key]) => key);
+            if (changedRestoreKeys.length > 0) {
+                showToast('Workspace data changed in another tab while the restore preview was open (' + changedRestoreKeys.join(', ') + '), so nothing was imported. Reload the dashboard, review the current data, and import again if replacing it is still intended.');
+                recordDashboardImport('workspace-backup', file.name, false, 'Restore refused: workspace changed in another tab while the preview was open (' + changedRestoreKeys.join(', ') + ').');
                 return;
             }
             // Sync the cross-tab guard baselines to the confirmed
