@@ -184,6 +184,43 @@ export function clearToast(page) {
     return clearElementText(page, '#toast');
 }
 
+
+/**
+ * Best-effort page-state detail for timeout annotations: toast,
+ * dialog states, workspace message/error texts, invalid controls
+ * and disabled submits, capped so the annotation stays readable.
+ * A refused operation usually reports in one of those elements;
+ * without this the annotation is a generic locator/wait timeout
+ * and the cause stays uncaptured (PR #617).
+ */
+export async function pageStateDetail(page) {
+    try {
+        return await page.evaluate(() => {
+            const text = (selector) => globalThis.document.querySelector(selector)?.textContent?.trim().slice(0, 200) ?? '';
+            const open = (selector) => globalThis.document.querySelector(selector)?.open === true;
+            const messages = [...globalThis.document.querySelectorAll('[id$="-message"], [id$="-error"], [id$="-status"]')]
+                .filter((node) => !node.hidden && node.textContent.trim())
+                .slice(0, 5)
+                .map((node) => node.id + '="' + node.textContent.trim().slice(0, 160) + '"')
+                .join(' ');
+            const invalid = [...globalThis.document.querySelectorAll('form :invalid')]
+                .slice(0, 4)
+                .map((node) => node.id || node.name || node.className)
+                .join(',');
+            const disabledSubmits = globalThis.document
+                .querySelectorAll('form button[type="submit"]:disabled').length;
+            return 'toast="' + text('#toast') + '" confirmOpen=' + open('#confirm-dialog')
+                + ' confirmText="' + text('#confirm-dialog-text') + '"'
+                + ' restoreOpen=' + open('#restore-preview-dialog')
+                + ' restoreText="' + text('#restore-preview-text') + '"'
+                + ' messages=[' + messages + '] invalid=[' + invalid + ']'
+                + ' disabledSubmits=' + disabledSubmits;
+        });
+    } catch {
+        return 'page state unavailable';
+    }
+}
+
 export async function expectElementText(page, selector, text, trigger, options = {}) {
     // A modal dialog blocks page.evaluate, so when the trigger is
     // accepting/dismissing an already-open dialog the caller must
@@ -192,11 +229,20 @@ export async function expectElementText(page, selector, text, trigger, options =
     // That deadlock is exactly what hung PR #600 step 24 at startup.
     if (!options.preCleared) await clearElementText(page, selector);
     const result = await trigger();
-    await page.waitForFunction(
-        ({ target, expected }) => globalThis.document.querySelector(target)?.textContent.includes(expected),
-        { target: selector, expected: text },
-        options.timeout === undefined ? undefined : { timeout: options.timeout },
-    );
+    try {
+        await page.waitForFunction(
+            ({ target, expected }) => globalThis.document.querySelector(target)?.textContent.includes(expected),
+            { target: selector, expected: text },
+            options.timeout === undefined ? undefined : { timeout: options.timeout },
+        );
+    } catch (error) {
+        throw new Error(
+            'Element ' + selector + ' did not contain "' + text + '"; '
+            + await pageStateDetail(page) + ' (original: '
+            + (error instanceof Error ? error.message.split('\n')[0] : String(error)) + ')',
+            { cause: error },
+        );
+    }
     return result;
 }
 
@@ -261,35 +307,7 @@ async function armInPageDialog(page, action, options, selectors) {
         // dialog's open state and text — in the first line, so the
         // CI annotation carries the cause. Diagnostics only; the
         // failure itself is unchanged.
-        let detail = 'page state unavailable';
-        try {
-            detail = await page.evaluate(() => {
-                const text = (selector) => globalThis.document.querySelector(selector)?.textContent?.trim().slice(0, 200) ?? '';
-                const open = (selector) => globalThis.document.querySelector(selector)?.open === true;
-                // A submit refused before its confirm (validation,
-                // stale-form guard, render error disabling the
-                // button) reports in a workspace message/error
-                // element, not the toast — capture those, plus
-                // invalid controls and disabled submits, capped.
-                const messages = [...globalThis.document.querySelectorAll('[id$="-message"], [id$="-error"]')]
-                    .filter((node) => !node.hidden && node.textContent.trim())
-                    .slice(0, 4)
-                    .map((node) => node.id + '="' + node.textContent.trim().slice(0, 160) + '"')
-                    .join(' ');
-                const invalid = [...globalThis.document.querySelectorAll('form :invalid')]
-                    .slice(0, 4)
-                    .map((node) => node.id || node.name || node.className)
-                    .join(',');
-                const disabledSubmits = globalThis.document
-                    .querySelectorAll('form button[type="submit"]:disabled').length;
-                return 'toast="' + text('#toast') + '" confirmOpen=' + open('#confirm-dialog')
-                    + ' confirmText="' + text('#confirm-dialog-text') + '"'
-                    + ' restoreOpen=' + open('#restore-preview-dialog')
-                    + ' restoreText="' + text('#restore-preview-text') + '"'
-                    + ' messages=[' + messages + '] invalid=[' + invalid + ']'
-                    + ' disabledSubmits=' + disabledSubmits;
-            });
-        } catch { /* keep the original timeout as the failure */ }
+        const detail = await pageStateDetail(page);
         throw new Error(
             'In-page dialog ' + selectors.dialog + ' did not become visible within '
             + timeout + 'ms; ' + detail + ' (original: '
