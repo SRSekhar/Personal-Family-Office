@@ -20,6 +20,7 @@ jobs:
     outputs:
       ready: ${{ steps.credentials.outputs.ready }}
       auth_mode: ${{ steps.credentials.outputs.auth_mode }}
+      gateway_model_ready: ${{ steps.gateway_probe.outputs.model_ready }}
     steps:
       - name: Select available authentication without printing credentials
         id: credentials
@@ -70,32 +71,57 @@ jobs:
           # docs/operations/parallel-agents-run-failure-diagnosis.md.
           set +e
           body="$RUNNER_TEMP/pfo-gateway-models.json"
-          http_code="$(curl -s --max-time 20 -o "$body" -w '%{http_code}' \
+          http_code="$(curl -sS --connect-timeout 5 --max-time 20 -o "$body" -w '%{http_code}' \
             -H "Authorization: Bearer $HCNSEC_API_KEY" \
-            'https://api.hcnsec.cn/v1/models')"
+            'https://api.hcnsec.cn/v1/models' 2>"$RUNNER_TEMP/pfo-gateway-curl.err")"
+          curl_exit=$?
           model_listed="unknown"
-          if [[ "$http_code" == "200" ]]; then
-            if grep -F -q "\"$PFO_GATEWAY_MODEL\"" "$body"; then
+          available_models="unavailable"
+          model_ready="false"
+
+          if [[ "$http_code" == "200" ]] && command -v jq >/dev/null 2>&1 && jq -e . "$body" >/dev/null 2>&1; then
+            available_models="$(jq -r '[.data[]?.id, .models[]?.id, .data[]?.name, .models[]?.name] | map(select(type == "string")) | unique | .[:20] | join(", ")' "$body")"
+            if jq -e --arg model "$PFO_GATEWAY_MODEL" '[(.data[]?.id // empty), (.models[]?.id // empty), (.data[]?.name // empty), (.models[]?.name // empty)] | any(. == $model)' "$body" >/dev/null; then
               model_listed="yes"
+              model_ready="true"
             else
               model_listed="no"
             fi
+          elif [[ "$http_code" == "404" ]]; then
+            # Some Anthropic-compatible gateways intentionally omit /v1/models.
+            # Treat this as inconclusive and let the real Messages request decide.
+            model_ready="true"
           fi
-          rm -f "$body"
+
           {
-            echo "## Model-gateway probe (diagnostic only, does not gate the run)"
+            echo "## Model-gateway preflight"
             echo
-            echo "- HTTP status: `$http_code`"
-            echo "- Configured model `$PFO_GATEWAY_MODEL` listed: `$model_listed`"
-            echo
-            echo "401/403 points at the gateway credential; 000/timeout at gateway reachability; 404 is inconclusive (an Anthropic-shaped gateway has no `/v1/models`). A healthy probe (200 + listed) means the agent-step failure lies elsewhere — read the agent job log."
+            printf -- '- HTTP status: `%s` (curl exit: `%s`)\n' "$http_code" "$curl_exit"
+            printf -- '- Configured model `%s` listed: `%s`\n' "$PFO_GATEWAY_MODEL" "$model_listed"
+            if [[ "$http_code" == "200" && "$model_listed" == "no" ]]; then
+              printf -- '- Available model IDs (first 20): %s\n' "$available_models"
+              echo
+              echo "Worker dispatch is blocked: set the repository variable PFO_GATEWAY_MODEL to an exact listed model ID."
+            elif [[ "$http_code" == "401" || "$http_code" == "403" ]]; then
+              echo
+              echo "Worker dispatch is blocked: the gateway rejected authentication (HTTP $http_code). Check the HCNSEC_API_KEY secret."
+            elif [[ "$http_code" == "000" || "$curl_exit" != "0" ]]; then
+              echo
+              echo "Worker dispatch is blocked: gateway reachability failed. Check DNS/network availability and retry after recovery."
+            elif [[ "$http_code" == "404" ]]; then
+              echo
+              echo "The model-list endpoint is unsupported; this is inconclusive, so the Anthropic Messages request remains the compatibility test."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "model_ready=$model_ready" >> "$GITHUB_OUTPUT"
+          rm -f "$body" "$RUNNER_TEMP/pfo-gateway-curl.err"
           exit 0
 
   agent:
     name: "${{ matrix.label }}"
     needs: preflight
-    if: needs.preflight.outputs.ready == 'true'
+    if: needs.preflight.outputs.ready == 'true' && (needs.preflight.outputs.auth_mode == 'claude' || needs.preflight.outputs.gateway_model_ready == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
