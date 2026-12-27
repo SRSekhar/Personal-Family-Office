@@ -57,6 +57,7 @@
     <script type="module" src="./ai-explanation-workspace.js"></script>
     <script type="module" src="./market-intelligence-workspace.js"></script>
     <script type="module" src="./family-shared-ownership-workspace.js"></script>
+    <script type="module" src="./onboarding-workspace.js"></script>
 </head>
 <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -70,6 +71,8 @@
             <nav>
                 <span class="nav-group" aria-hidden="true">Overview</span>
                 <a class="nav-item active" href="#overview" aria-current="page"><span class="nav-icon">◫</span> Overview</a>
+                <a class="nav-item" href="#onboarding-checklist"><span class="nav-icon">✓</span> Getting started</a>
+                <a class="nav-item" href="#import-management"><span class="nav-icon">⇧</span> Choose an import</a>
                 <a class="nav-item" href="#family-setup"><span class="nav-icon">👥</span> Family setup</a>
                 <a class="nav-item" href="#financial-intelligence"><span class="nav-icon">◈</span> Financial intelligence</a>
                 <a class="nav-item" href="#net-worth-view"><span class="nav-icon">₹</span> Net worth</a>
@@ -172,6 +175,13 @@
             <section class="notice hosted-privacy-notice" id="hosted-privacy-notice" role="alert" hidden>
                 <span class="notice-icon">!</span>
                 <div><strong>Public hosted demo — do not enter real financial data</strong><p>GitHub Pages sites share a browser origin. This demo’s local storage is not a secure private vault. Use a trusted local-only copy for sensitive household records.</p></div>
+            </section>
+
+                        <section class="panel onboarding-panel" id="onboarding-checklist" aria-labelledby="onboarding-heading">
+                <div class="panel-header"><div><p class="eyebrow">GETTING STARTED</p><h2 id="onboarding-heading">Set up your household workspace</h2></div><span class="panel-tag" id="onboarding-status" aria-live="polite">Checking your setup…</span></div>
+                <p class="financial-health-intro" id="onboarding-intro">Checking what is already recorded…</p>
+                <ol class="onboarding-steps" id="onboarding-steps"></ol>
+                <p class="form-note">Bringing data in from a file instead? <a href="#import-management">Choose an import</a> — every supported file type routes to its importer, with replace-versus-append stated before you pick a file. A broker statement spreadsheet (.xlsx) is accepted directly through the statement-xlsx route in the chooser; for other spreadsheets, save the sheet as CSV first.</p>
             </section>
 
             <section class="metric-grid" aria-label="Financial summary">
@@ -286,6 +296,7 @@
                     <div class="panel-header"><div><p class="eyebrow">TAKE ACTION</p><h2 id="quick-heading">Quick actions</h2></div></div>
                     <button class="action-row" id="quick-add-asset" type="button"><span class="action-icon green">＋</span><span><strong>Add an asset</strong><small>Cash, investments, property and more</small></span><span class="action-arrow">→</span></button>
                     <button class="action-row" id="quick-add-liability" type="button"><span class="action-icon orange">−</span><span><strong>Add a liability</strong><small>Loans and other amounts you owe</small></span><span class="action-arrow">→</span></button>
+                    <a class="action-row action-row-link" href="#import-management"><span class="action-icon blue">⇧</span><span><strong>Choose an import</strong><small>Every supported file type, routed to its importer</small></span><span class="action-arrow">→</span></a>
                     <button class="action-row" id="import-button" type="button"><span class="action-icon blue">↥</span><span><strong>Import a backup</strong><small>Restore a PFO OS JSON export</small></span><span class="action-arrow">→</span></button>
                     <button class="action-row" id="import-csv-button" type="button"><span class="action-icon blue">⇧</span><span><strong>Import records from CSV</strong><small>Replace financial records from a CSV export</small></span><span class="action-arrow">→</span></button>
                     <button class="action-row" id="export-report-button" type="button"><span class="action-icon blue">↗</span><span><strong>Download financial report</strong><small>Save an offline HTML summary of all records</small></span><span class="action-arrow">→</span></button>
@@ -1663,11 +1674,11 @@
                     <p id="ledger-import-summary" class="form-note" aria-live="polite"></p>
                     <form id="ledger-import-preview-form" class="panel-card">
                         <h4>Preview an import file</h4>
-                        <label class="field-label" for="ledger-import-file">Select a ledger CSV, ledger JSON or statement CSV file<input id="ledger-import-file" type="file" accept=".csv,.json,.txt,text/csv,application/json"></label>
-                        <label class="field-label" for="ledger-import-format">Format<select id="ledger-import-format"><option value="csv">Ledger CSV (canonical)</option><option value="json">Ledger JSON</option><option value="statement-csv">Broker statement CSV (template mapping)</option></select></label>
+                        <label class="field-label" for="ledger-import-file">Select a ledger CSV, ledger JSON, statement CSV or statement spreadsheet (.xlsx) file<input id="ledger-import-file" type="file" accept=".csv,.json,.txt,.xlsx,text/csv,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></label>
+                        <label class="field-label" for="ledger-import-format">Format<select id="ledger-import-format"><option value="csv">Ledger CSV (canonical)</option><option value="json">Ledger JSON</option><option value="statement-csv">Broker statement CSV (template mapping)</option><option value="statement-xlsx">Broker statement spreadsheet (.xlsx, template mapping)</option></select></label>
                         <label class="field-label" id="ledger-import-template-row" for="ledger-import-template" hidden>Import template<select id="ledger-import-template"></select></label>
                         <label class="field-label" for="ledger-import-operator">Imported / reviewed by<input id="ledger-import-operator" type="text" placeholder="Your name, recorded on every commit"></label>
-                        <p class="form-note">The source filename is preserved as provenance. Previewing commits nothing; the session is stored so it can be resumed after a restart. Spreadsheet (.xlsx) files are not accepted here — export the statement as CSV first.</p>
+                        <p class="form-note">The source filename is preserved as provenance. Previewing commits nothing; the session is stored so it can be resumed after a restart. For a spreadsheet (.xlsx) statement, the first sheet is read with the header in row 1 (table starting at cell A1), up to 10 MiB; malformed or oversized workbooks are refused and nothing is imported. Excel date cells are read as the calendar date shown in the sheet (yyyy-mm-dd, never shifted by timezone), so the template date format must be yyyy-mm-dd for date cells; dates stored as text use the template date format. Row errors name the spreadsheet row to fix, and duplicates are classified in the preview exactly as for statement CSV — within-file copies keep only the first occurrence approvable.</p>
                         <div class="button-row"><button class="button button-primary" type="submit">Preview import</button></div>
                     </form>
                     <div id="ledger-import-detail" hidden>
@@ -1675,7 +1686,7 @@
                         <p id="ledger-import-detail-summary" class="form-note" aria-live="polite"></p>
                         <div class="table-wrap"><table><thead><tr><th>Approve</th><th>Source row</th><th>State</th><th>Transaction</th><th>Reason</th><th>Transaction id</th></tr></thead><tbody id="ledger-import-rows"></tbody></table></div>
                         <label class="field-label" id="ledger-import-allow-suspected-row" for="ledger-import-allow-suspected" hidden><input id="ledger-import-allow-suspected" type="checkbox"> Commit approved suspected duplicates after my review (recorded with my name)</label>
-                        <label class="field-label" for="ledger-import-reupload">Optional: re-upload the original file to verify it before resuming (checksum-bound; a changed file is refused)<input id="ledger-import-reupload" type="file" accept=".csv,.json,.txt,text/csv,application/json"></label>
+                        <label class="field-label" for="ledger-import-reupload">Optional: re-upload the original file to verify it before resuming (checksum-bound; a changed file is refused; statement files also need their import template selected above)<input id="ledger-import-reupload" type="file" accept=".csv,.json,.txt,.xlsx,text/csv,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></label>
                         <div class="button-row">
                             <button class="button button-secondary button-small" id="ledger-import-select-valid" type="button">Approve all valid rows</button>
                             <button class="button button-primary" id="ledger-import-commit" type="button">Commit approved rows</button>
@@ -1683,10 +1694,10 @@
                         </div>
                         <div id="ledger-import-correction" hidden>
                             <h4>Correct rejected rows</h4>
-                            <p class="form-note">Edit the file content below and re-preview. Correction creates a new session; the original session and its outcome history are retained unchanged. Validation runs on the server — corrected rows are never trusted without revalidation. The editor is bound to this session's file: after a restart, or when inspecting a session previewed earlier, load the original file here first — content from another file or session is never shown or re-previewed under this session.</p>
+                            <p class="form-note">Edit the file content below and re-preview. Correction creates a new session; the original session and its outcome history are retained unchanged. Validation runs on the server — corrected rows are never trusted without revalidation. The editor is bound to this session's file: after a restart, or when inspecting a session previewed earlier, load the original file here first — content from another file or session is never shown or re-previewed under this session. A spreadsheet (.xlsx) session is corrected in a spreadsheet instead: load the corrected workbook under the same filename here and re-preview; workbook bytes are never edited as text.</p>
                             <p class="form-note" id="ledger-import-correction-bound" aria-live="polite"></p>
-                            <label class="field-label" for="ledger-import-correction-file">Load the original file for this session<input id="ledger-import-correction-file" type="file" accept=".csv,.json,.txt,text/csv,application/json"></label>
-                            <label class="field-label" for="ledger-import-correction-text">File content<textarea id="ledger-import-correction-text" rows="12" spellcheck="false" disabled></textarea></label>
+                            <label class="field-label" for="ledger-import-correction-file">Load the original or corrected file for this session<input id="ledger-import-correction-file" type="file" accept=".csv,.json,.txt,.xlsx,text/csv,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></label>
+                            <label class="field-label" id="ledger-import-correction-text-row" for="ledger-import-correction-text">File content<textarea id="ledger-import-correction-text" rows="12" spellcheck="false" disabled></textarea></label>
                             <div class="button-row"><button class="button button-secondary" id="ledger-import-repreview" type="button" disabled>Re-preview corrected content</button></div>
                         </div>
                     </div>
@@ -2302,8 +2313,10 @@
 
             <section class="panel" id="import-management" aria-labelledby="import-management-heading">
                 <div class="panel-header"><div><p class="eyebrow">BRING DATA IN, SAFELY</p><h2 id="import-management-heading">Import management</h2></div><span class="panel-tag" id="import-history-status" aria-live="polite">No imports recorded yet</span></div>
-                <p class="financial-health-intro">Every import route in one place. Each importer validates before it changes anything; invalid rows are reported, not guessed, and a failed import leaves saved data untouched.</p>
-                <h3>Import routes</h3>
+                <p class="financial-health-intro">Every import route in one place. Start from what you have in hand; each choice routes to the existing importer, which validates before it changes anything. Invalid rows are reported, not guessed, and a failed import leaves saved data untouched. Most importers need the private workspace on this device — the importer itself says so when it is unavailable, rather than failing silently.</p>
+                <h3>What do you want to import?</h3>
+                <div id="import-chooser-groups"></div>
+                <h3>All import routes</h3>
                 <div class="table-wrap"><table><thead><tr><th scope="col">Import</th><th scope="col">Format</th><th scope="col">Destination</th><th scope="col">Importer</th><th scope="col">Notes</th></tr></thead><tbody id="import-routes-rows"></tbody></table></div>
                 <h3>Import history</h3>
                 <p class="form-note">Metadata only — file names, outcomes and short reasons. File contents are never stored here.</p>
@@ -2380,6 +2393,7 @@
                         <div class="button-row"><button class="button button-secondary button-small" type="submit">Ingest permitted document</button></div>
                     </form>
                     <form id="market-lab-research-form">
+                        <p class="form-note">Research uses only usable (non-quarantined) documents that actually mention the ticker, its company name or a registry alias. Irrelevant documents are excluded and named in the critic findings, never silently used as evidence; if no usable document mentions the ticker, research is refused. Quarantined documents are listed below with their reason and resolution path (record/renew consent, then re-ingest under it; originals are retained for provenance, never deleted).</p>
                         <label class="field-label" for="market-lab-research-ticker">Research ticker<input id="market-lab-research-ticker" type="text"></label>
                         <div class="button-row"><button class="button button-secondary button-small" type="submit">Build multi-perspective research + critic</button></div>
                     </form>

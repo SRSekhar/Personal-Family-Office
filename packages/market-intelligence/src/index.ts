@@ -209,6 +209,41 @@ export function extractMentions(
     return mentions.sort((a, b) => b.occurrences - a.occurrences || a.ticker.localeCompare(b.ticker));
 }
 
+/**
+ * Ticker relevance: a document is relevant to a ticker only when
+ * its title/body actually mentions the ticker, company name or a
+ * registry alias. An unregistered ticker can never prove
+ * relevance, so it fails closed. Irrelevant documents must never
+ * be silently included in ticker research or AI context.
+ */
+export function documentMentionsTicker(
+    document: IngestedDocument,
+    ticker: string,
+    registry: readonly CompanyRegistryEntry[],
+): boolean {
+    const symbol = requireText(ticker, 'ticker').toUpperCase();
+    if (!registry.some((entry) => entry.ticker.toUpperCase() === symbol)) {
+        fail('invalid-input', `Ticker "${symbol}" is not in the registry; document relevance cannot be proven, refused fail-closed.`);
+    }
+    return extractMentions(document, registry).some((mention) => mention.ticker === symbol);
+}
+
+/** Refuse any document that does not mention the ticker (AI context gate). */
+export function assertDocumentsMentionTicker(
+    documents: readonly IngestedDocument[],
+    ticker: string,
+    registry: readonly CompanyRegistryEntry[],
+): void {
+    const symbol = requireText(ticker, 'ticker').toUpperCase();
+    for (const document of documents) {
+        if (!documentMentionsTicker(document, symbol, registry)) {
+            fail('invalid-input',
+                `Document "${document.id}" ("${document.title}") does not mention ${symbol}, its company name `
+                + 'or any registry alias; irrelevant documents are refused, never silently included in research/AI context.');
+        }
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* Sentiment (deterministic lexicon; labelled heuristic, not advice)   */
 /* ------------------------------------------------------------------ */
@@ -642,7 +677,10 @@ export async function requestAdvisoryCommentary(
     config: LabProviderConfig,
     documents: readonly IngestedDocument[],
     transport: LabAnalysisTransport | null,
+    /** When commentary is about a ticker, every document must mention it. */
+    relevance?: { ticker: string; registry: readonly CompanyRegistryEntry[] },
 ): Promise<{ provider: LabProviderKind; commentary: string; advisoryOnly: true }> {
+    if (relevance) {assertDocumentsMentionTicker(documents, relevance.ticker, relevance.registry);}
     const gate = labProviderGateStatus(config);
     if (!gate.activationReady) {
         fail('provider-gated', gate.detail);

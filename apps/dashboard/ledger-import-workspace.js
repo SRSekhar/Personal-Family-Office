@@ -30,6 +30,8 @@ import {
     LEDGER_TRANSACTIONS_STORAGE_KEY,
     createLedgerImportCorrectionBinding,
     detectLedgerImportFormat,
+    encodeLedgerImportWorkbookBase64,
+    isStatementLedgerImportFormat,
     ledgerImportCandidateDetail,
     ledgerImportCorrectionBindingForSession,
     ledgerImportCountsLine,
@@ -185,7 +187,33 @@ function fillTemplateSelect() {
 
 function syncFormatControls() {
     const format = $('#ledger-import-format').value;
-    $('#ledger-import-template-row').hidden = format !== 'statement-csv';
+    $('#ledger-import-template-row').hidden = !isStatementLedgerImportFormat(format);
+}
+
+/**
+ * Read an import file in the transport its format needs: workbooks
+ * (.xlsx) as canonical base64 of the exact bytes (the server decodes
+ * strictly and the models SheetJS reader parses them — the browser
+ * never interprets spreadsheet cells), every other format as text.
+ * The 10 MiB cap is checked on the file itself before reading.
+ */
+async function readImportFileContent(file, format) {
+    if (file.size > MAX_IMPORT_BYTES) {
+        throw new Error(`"${file.name}" exceeds the 10 MiB ledger import limit. No data was changed.`);
+    }
+    if (format === 'statement-xlsx') {
+        return encodeLedgerImportWorkbookBase64(new Uint8Array(await file.arrayBuffer()));
+    }
+    return file.text();
+}
+
+function selectedTemplateMapping() {
+    const templateId = $('#ledger-import-template').value;
+    const template = readTemplates().find((item) => item.templateId === templateId);
+    if (template === undefined) {
+        throw new Error('Statement imports need an import template — create one in Import templates first, then select it here.');
+    }
+    return { templateId, mapping: template.mapping };
 }
 
 function renderHistory(summaries) {
@@ -218,6 +246,10 @@ function renderHistory(summaries) {
         inspect.type = 'button';
         inspect.className = 'button button-secondary button-small';
         inspect.textContent = 'Inspect';
+        inspect.setAttribute(
+            'aria-label',
+            `Inspect import session for ${history.sourceName} (${history.format})`,
+        );
         inspect.dataset.ledgerImportInspect = history.sessionId;
         inspect.addEventListener('click', () => {
             loadSession(history.sessionId).catch((error) => showError(
@@ -230,7 +262,7 @@ function renderHistory(summaries) {
     }
     const resumable = summaries.filter((summary) => summary.resumable).length;
     $('#ledger-import-summary').textContent = summaries.length === 0
-        ? 'No ledger import sessions yet. Upload a CSV, JSON or statement file above to preview it; nothing is committed until you approve rows.'
+        ? 'No ledger import sessions yet. Upload a CSV, JSON, statement CSV or statement spreadsheet (.xlsx) file above to preview it; nothing is committed until you approve rows.'
         : `${summaries.length} import session(s) recorded · ${resumable} resumable. Completed sessions are retained as history.`;
     const statusReport = $('#ledger-import-status-report-lines');
     statusReport.replaceChildren();
@@ -249,6 +281,13 @@ function renderSessionDetail() {
     }
     detail.hidden = false;
     const session = currentSession;
+    // Inspecting a session surfaces its format (and, for statement
+    // sessions, the template picker resume/correction re-preview
+    // need) instead of leaving a stale format selected above.
+    if ($('#ledger-import-format').value !== session.format) {
+        $('#ledger-import-format').value = session.format;
+        syncFormatControls();
+    }
     $('#ledger-import-detail-summary').textContent =
         `${session.sourceName} · ${session.format} · ${session.status} · `
         + `started ${session.createdAt.slice(0, 19).replace('T', ' ')} · `
@@ -303,12 +342,19 @@ function renderSessionDetail() {
     // into the bound editor above.
     const binding = ledgerImportCorrectionBindingForSession(correctionBinding, session);
     const correctionText = $('#ledger-import-correction-text');
-    correctionText.value = binding === null ? '' : binding.content;
-    correctionText.disabled = binding === null;
+    const isWorkbook = session.format === 'statement-xlsx';
+    // A workbook is binary: it is corrected in a spreadsheet and the
+    // corrected file (same filename) is loaded here — its bytes are
+    // never shown or edited as text in the browser.
+    $('#ledger-import-correction-text-row').hidden = isWorkbook;
+    correctionText.value = binding === null || isWorkbook ? '' : binding.content;
+    correctionText.disabled = binding === null || isWorkbook;
     $('#ledger-import-repreview').disabled = binding === null;
     $('#ledger-import-correction-bound').textContent = binding === null
-        ? `No file content is loaded for "${session.sourceName}" in this browser session. Load the original file above to correct its rejected rows; content from another session is never reused here.`
-        : `Editing content bound to "${binding.sourceName}" (${binding.format}) for this session only.`;
+        ? `No file content is loaded for "${session.sourceName}" in this browser session. Load the ${isWorkbook ? 'corrected workbook (same filename)' : 'original file'} above to correct its rejected rows; content from another session is never reused here.`
+        : isWorkbook
+            ? `Workbook bound to "${binding.sourceName}" (${binding.format}) for this session only. Re-preview reads its first sheet again on the server; the original session stays in history unchanged.`
+            : `Editing content bound to "${binding.sourceName}" (${binding.format}) for this session only.`;
 }
 
 function renderOutcome(report, session) {
@@ -522,14 +568,23 @@ function initialize() {
             if (file.size > MAX_IMPORT_BYTES) {
                 throw new Error(`"${file.name}" exceeds the 10 MiB ledger import limit. No data was changed.`);
             }
-            const content = await file.text();
+            // A workbook is binary: identify it by name only and
+            // never decode its bytes as text in the browser.
+            const content = file.name.toLowerCase().endsWith('.xlsx')
+                ? ''
+                : await file.text();
             const detected = detectLedgerImportFormat(file.name, content);
             if (detected !== null) {
                 $('#ledger-import-format').value = detected;
                 syncFormatControls();
                 setStatus(
                     `Selected "${file.name}" — identified as ${detected}. `
-                    + 'Check the format (and template for statement files), then preview.',
+                    + 'Check the format (and template for statement files), then preview.'
+                    + (detected === 'statement-xlsx'
+                        ? ' The first sheet is read, with the header in row 1; Excel date cells '
+                            + 'are read as their calendar date (yyyy-mm-dd), so the template date '
+                            + 'format must be yyyy-mm-dd for date cells.'
+                        : ''),
                 );
             } else {
                 setStatus(
@@ -549,18 +604,16 @@ function initialize() {
             }
             clearError();
             const file = $('#ledger-import-file').files?.[0];
-            if (!file) throw new Error('Select a CSV, JSON or statement file to preview.');
-            const content = await file.text();
+            if (!file) throw new Error('Select a CSV, JSON, statement CSV or statement spreadsheet (.xlsx) file to preview.');
             const format = $('#ledger-import-format').value;
+            if (file.name.toLowerCase().endsWith('.xlsx') && format !== 'statement-xlsx') {
+                throw new Error(`"${file.name}" is a spreadsheet workbook — choose format "Broker statement spreadsheet (.xlsx, template mapping)" so it is parsed as a workbook, not as text. Nothing was previewed.`);
+            }
+            const content = await readImportFileContent(file, format);
             let mapping;
             let templateId;
-            if (format === 'statement-csv') {
-                templateId = $('#ledger-import-template').value;
-                const template = readTemplates().find((item) => item.templateId === templateId);
-                if (template === undefined) {
-                    throw new Error('Statement imports need an import template — create one in Import templates first, then select it here.');
-                }
-                mapping = template.mapping;
+            if (isStatementLedgerImportFormat(format)) {
+                ({ templateId, mapping } = selectedTemplateMapping());
             }
             await previewContent({ sourceName: file.name, format, content, mapping, templateId });
         } catch (error) {
@@ -592,11 +645,15 @@ function initialize() {
             if (action === 'resume') {
                 const reupload = $('#ledger-import-reupload').files?.[0];
                 if (reupload) {
-                    if (reupload.size > MAX_IMPORT_BYTES) {
-                        throw new Error(`"${reupload.name}" exceeds the 10 MiB ledger import limit.`);
-                    }
-                    body.content = await reupload.text();
+                    body.content = await readImportFileContent(reupload, currentSession.format);
                     body.format = currentSession.format;
+                    if (isStatementLedgerImportFormat(currentSession.format)) {
+                        // Re-previewing the re-upload needs the same
+                        // template mapping the session was created
+                        // with; without it the checksum bind cannot
+                        // run and the resume fails closed.
+                        body.mapping = selectedTemplateMapping().mapping;
+                    }
                 }
             }
             const saved = await api(
@@ -639,16 +696,16 @@ function initialize() {
                     + 'Load the original file to correct this session, or preview a different file as a new import. Nothing was loaded.',
                 );
             }
-            if (file.size > MAX_IMPORT_BYTES) {
-                throw new Error(`"${file.name}" exceeds the 10 MiB ledger import limit. No data was changed.`);
-            }
-            const content = await file.text();
+            const content = await readImportFileContent(file, currentSession.format);
             correctionBinding = createLedgerImportCorrectionBinding(currentSession, content);
             clearError();
             renderSessionDetail();
             setStatus(
-                `Original file "${file.name}" loaded for this session. `
-                + 'Edit the rejected rows below, then re-preview; the original session stays in history unchanged.',
+                currentSession.format === 'statement-xlsx'
+                    ? `Workbook "${file.name}" loaded for this session. `
+                        + 'Re-preview it below; the original session stays in history unchanged.'
+                    : `Original file "${file.name}" loaded for this session. `
+                        + 'Edit the rejected rows below, then re-preview; the original session stays in history unchanged.',
             );
         } catch (error) {
             showError(error instanceof Error ? error.message : 'The original file could not be loaded.');
@@ -680,11 +737,15 @@ function initialize() {
                     + 'Load the original file in the correction editor first; content from another session is never re-previewed under this one.',
                 );
             }
-            const content = $('#ledger-import-correction-text').value;
+            // Workbook content is the bound base64 bytes; text
+            // formats use the edited editor content.
+            const content = binding.format === 'statement-xlsx'
+                ? binding.content
+                : $('#ledger-import-correction-text').value;
             if (content.trim() === '') throw new Error('The corrected file content is empty.');
             let mapping;
             let templateId;
-            if (binding.format === 'statement-csv') {
+            if (isStatementLedgerImportFormat(binding.format)) {
                 templateId = $('#ledger-import-template').value;
                 if (binding.templateId !== undefined && templateId !== binding.templateId) {
                     throw new Error(

@@ -168,4 +168,23 @@ describe('provider gates', () => {
         const result = await requestAdvisoryCommentary(open, [filing()], () => Promise.resolve('advisory text'));
         expect(result.advisoryOnly).toBe(true);
     });
+    it('ticker-scoped commentary refuses irrelevant documents before transport (wave G2)', async () => {
+        const open = { kind: 'ollama' as const, ownerApprovedActivation: false, monthlySpendLimitUsd: null, keyEnvVar: null };
+        const unrelated = ingestDocument({
+            id: 'f2', sourceKind: 'official-filing', sourceLabel: 'Exchange filing',
+            publishedAt: '2026-01-15', title: 'Zeta Example Limited results',
+            body: 'ZETA revenue growth of 99%.', permissionEvidence: 'exchange filing reference recorded',
+        });
+        let called = false;
+        const transport = (): Promise<string> => { called = true; return Promise.resolve('advisory text'); };
+        await expect(requestAdvisoryCommentary(open, [filing(), unrelated], transport, {
+            ticker: 'ACME', registry: SYNTHETIC_REGISTRY,
+        })).rejects.toThrow(/does not mention ACME/);
+        expect(called).toBe(false);
+        const result = await requestAdvisoryCommentary(open, [filing()], transport, {
+            ticker: 'ACME', registry: SYNTHETIC_REGISTRY,
+        });
+        expect(result.advisoryOnly).toBe(true);
+        expect(called).toBe(true);
+    });
 });

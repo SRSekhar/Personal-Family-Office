@@ -57,7 +57,11 @@ import { InvestmentTransaction } from './InvestmentTransaction.js';
  * and this module only records their reports against the session.
  */
 
-export type InvestmentLedgerImportSessionFormat = 'json' | 'csv' | 'statement-csv';
+export type InvestmentLedgerImportSessionFormat =
+    | 'json'
+    | 'csv'
+    | 'statement-csv'
+    | 'statement-xlsx';
 
 export type InvestmentLedgerImportSessionStatus =
     | 'previewed'
@@ -153,7 +157,13 @@ const SESSION_FORMATS: readonly InvestmentLedgerImportSessionFormat[] = [
     'json',
     'csv',
     'statement-csv',
+    'statement-xlsx',
 ];
+
+/** Statement sessions (CSV or .xlsx) preview through the canonical CSV gate. */
+function isStatementSessionFormat(format: InvestmentLedgerImportSessionFormat): boolean {
+    return format === 'statement-csv' || format === 'statement-xlsx';
+}
 
 const ROW_STATES: readonly InvestmentLedgerImportSessionRowState[] = [
     'valid',
@@ -191,18 +201,20 @@ export function createInvestmentLedgerImportSession(
     const sessionId = requireNonEmptyString(options.sessionId, 'Import session sessionId');
     const format = options.format ?? preview.format;
     if (!SESSION_FORMATS.includes(format)) {
-        throw new RangeError('Import session format must be json, csv or statement-csv.');
+        throw new RangeError(
+            'Import session format must be json, csv, statement-csv or statement-xlsx.',
+        );
     }
-    if (format !== 'statement-csv' && format !== preview.format) {
+    if (!isStatementSessionFormat(format) && format !== preview.format) {
         throw new RangeError('Import session format must match the preview format.');
     }
-    if (format === 'statement-csv' && preview.format !== 'csv') {
-        throw new RangeError('A statement-csv import session requires a canonical csv preview.');
+    if (isStatementSessionFormat(format) && preview.format !== 'csv') {
+        throw new RangeError('A statement import session requires a canonical csv preview.');
     }
     const createdAt = requireCanonicalTimestamp(options.createdAt, 'Import session createdAt');
     const mappingErrors = options.mappingErrors ?? [];
-    if (format !== 'statement-csv' && mappingErrors.length > 0) {
-        throw new RangeError('Only a statement-csv import session carries mapping errors.');
+    if (!isStatementSessionFormat(format) && mappingErrors.length > 0) {
+        throw new RangeError('Only a statement import session carries mapping errors.');
     }
     const sourceRowCount = options.sourceRowCount ?? preview.candidateCount + mappingErrors.length;
     if (sourceRowCount !== preview.candidateCount + mappingErrors.length) {
@@ -501,7 +513,9 @@ export function validateInvestmentLedgerImportSession(value: unknown): void {
     }
     requireNonEmptyString(value['sessionId'], 'Import session sessionId');
     if (!SESSION_FORMATS.includes(value['format'] as InvestmentLedgerImportSessionFormat)) {
-        throw new RangeError('Import session format must be json, csv or statement-csv.');
+        throw new RangeError(
+            'Import session format must be json, csv, statement-csv or statement-xlsx.',
+        );
     }
     requireNonEmptyString(value['sourceName'], 'Import session sourceName');
     requireCanonicalTimestampString(value['createdAt'], 'Import session createdAt');

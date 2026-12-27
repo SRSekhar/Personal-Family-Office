@@ -201,3 +201,56 @@ describe('source consent expiry, revocation and permitted uses (wave D3)', () =>
         expect(transport).not.toHaveBeenCalled();
     });
 });
+
+describe('ticker relevance: research and AI context (wave G2)', () => {
+    const zeta = ingestOfficialFiling({
+        id: 'filing-zeta', sourceLabel: 'Example exchange filing', publishedAt: '2026-12-01',
+        title: 'Zeta results', body: 'ZETA revenue growth of 99% with strong profit.',
+        consent: filingConsent, scopeId: 'exchange-filings', at: AT,
+    });
+
+    it('multi-perspective analysis excludes irrelevant documents and names them', () => {
+        const analysis = buildMultiPerspectiveAnalysis({
+            ticker: 'ACME', documents: [doc, zeta], registry,
+        });
+        expect(analysis.documentIds).toEqual(['filing-1']);
+        expect(analysis.excludedDocumentIds).toEqual(['filing-zeta']);
+        // The unrelated 99% claim is not evidence for ACME.
+        expect(analysis.evidence.map((e) => e.claimValue)).not.toContain('99%');
+        expect(criticReview(analysis).verdict).toBe('usable-with-caution');
+        expect(criticReview(analysis).findings.join(' '))
+            .toMatch(/1 document\(s\) excluded for not mentioning ACME \(filing-zeta\)/);
+    });
+
+    it('analysis with no relevant document, or unregistered ticker, is refused', () => {
+        expect(() => buildMultiPerspectiveAnalysis({
+            ticker: 'ACME', documents: [zeta], registry,
+        })).toThrow(/No permitted document mentions ACME[\s\S]*"Zeta results"/);
+        expect(() => buildMultiPerspectiveAnalysis({
+            ticker: 'NOPE', documents: [doc], registry,
+        })).toThrow(/not in the registry/);
+    });
+
+    it('hosted AI call refuses irrelevant documents before transport when ticker-scoped', async () => {
+        const transport = vi.fn(() => Promise.resolve({ text: 'Note.', promptTokens: 1, completionTokens: 1 }));
+        await expect(runCostCheckedLabCall({
+            id: 'c-irrelevant', at: AT, config: gate, model: 'm', pricing, ledger: [],
+            documents: [doc, zeta], maxOutputTokens: 10, transport,
+            consents: [filingConsent], ticker: 'ACME', registry,
+        })).rejects.toThrow(/does not mention ACME/);
+        // Ticker without registry cannot prove relevance: refused.
+        await expect(runCostCheckedLabCall({
+            id: 'c-half-scoped', at: AT, config: gate, model: 'm', pricing, ledger: [],
+            documents: [doc], maxOutputTokens: 10, transport,
+            consents: [filingConsent], ticker: 'ACME',
+        })).rejects.toThrow(/ticker and registry together/);
+        expect(transport).not.toHaveBeenCalled();
+        const out = await runCostCheckedLabCall({
+            id: 'c-relevant', at: AT, config: gate, model: 'm', pricing, ledger: [],
+            documents: [doc], maxOutputTokens: 10, transport,
+            consents: [filingConsent], ticker: 'ACME', registry,
+        });
+        expect(out.commentary).toBe('Note.');
+        expect(transport).toHaveBeenCalledTimes(1);
+    });
+});

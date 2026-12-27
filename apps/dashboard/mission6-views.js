@@ -15,6 +15,7 @@
 import {
     IMPORT_ROUTES,
     MISSION6_STORAGE_KEYS,
+    groupImportRoutes,
     buildNetWorthSummary,
     buildReportsAvailability,
     checkStorageHealth,
@@ -344,7 +345,47 @@ async function renderFamilyWealth() {
     }
 }
 
+function renderImportChooser() {
+    const chooser = $('#import-chooser-groups');
+    if (!chooser) return;
+    chooser.replaceChildren();
+    for (const group of groupImportRoutes()) {
+        const section = document.createElement('section');
+        section.className = 'import-chooser-group';
+        section.setAttribute('aria-labelledby', 'import-chooser-' + group.id + '-heading');
+        const heading = document.createElement('h4');
+        heading.id = 'import-chooser-' + group.id + '-heading';
+        heading.textContent = group.title;
+        const prompt = document.createElement('p');
+        prompt.className = 'import-chooser-prompt';
+        prompt.textContent = group.prompt;
+        const cards = document.createElement('div');
+        cards.className = 'import-chooser-cards';
+        for (const route of group.routes) {
+            const card = document.createElement('article');
+            card.className = 'import-chooser-card';
+            const name = document.createElement('strong');
+            name.textContent = route.name;
+            const format = document.createElement('p');
+            format.textContent = route.format + ' → ' + route.destination;
+            const note = document.createElement('p');
+            note.textContent = route.note;
+            const link = document.createElement('a');
+            link.href = route.anchor;
+            link.className = 'import-chooser-link';
+            // Distinct accessible name per route: a screen-reader
+            // link list must not be eighteen identical entries.
+            link.textContent = 'Open importer: ' + route.name + ' →';
+            card.append(name, format, note, link);
+            cards.append(card);
+        }
+        section.append(heading, prompt, cards);
+        chooser.append(section);
+    }
+}
+
 function renderImportManagement() {
+    renderImportChooser();
     const rows = $('#import-routes-rows');
     if (rows) {
         rows.replaceChildren();
@@ -361,7 +402,7 @@ function renderImportManagement() {
             const action = document.createElement('td');
             const link = document.createElement('a');
             link.href = route.anchor;
-            link.textContent = 'Open importer';
+            link.textContent = 'Open importer: ' + route.name;
             action.append(link);
             const note = document.createElement('td');
             note.textContent = route.note;

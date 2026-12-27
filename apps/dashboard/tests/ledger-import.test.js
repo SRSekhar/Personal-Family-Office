@@ -1,8 +1,12 @@
+import { Buffer } from 'node:buffer';
+import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 
 import {
     createLedgerImportCorrectionBinding,
     detectLedgerImportFormat,
+    encodeLedgerImportWorkbookBase64,
+    isStatementLedgerImportFormat,
     ledgerImportCorrectionBindingForSession,
     ledgerImportDisplayRowNumber,
     ledgerImportCandidateDetail,
@@ -84,8 +88,27 @@ describe('ledger import format detection', () => {
 
     it('treats other csv files as statement csv and refuses to guess the rest', () => {
         expect(detectLedgerImportFormat('statement.csv', 'Date,Symbol,Qty\n')).toBe('statement-csv');
-        expect(detectLedgerImportFormat('statement.xlsx', 'PK')).toBeNull();
         expect(detectLedgerImportFormat('', '')).toBeNull();
+    });
+});
+
+describe('statement workbook import helpers (Wave G)', () => {
+    it('identifies a statement workbook by its .xlsx name without decoding it as text', () => {
+        expect(detectLedgerImportFormat('statement.xlsx', '')).toBe('statement-xlsx');
+        expect(detectLedgerImportFormat('Statement.XLSX', 'not text')).toBe('statement-xlsx');
+        expect(isStatementLedgerImportFormat('statement-xlsx')).toBe(true);
+        expect(isStatementLedgerImportFormat('statement-csv')).toBe(true);
+        expect(isStatementLedgerImportFormat('csv')).toBe(false);
+    });
+
+    it('encodes workbook bytes as canonical base64 across chunk boundaries', () => {
+        const bytes = new Uint8Array(70_000);
+        for (let index = 0; index < bytes.length; index += 1) {
+            bytes[index] = index % 256;
+        }
+        const encoded = encodeLedgerImportWorkbookBase64(bytes);
+        expect(encoded).toBe(Buffer.from(bytes).toString('base64'));
+        expect(Buffer.from(encoded, 'base64')).toEqual(Buffer.from(bytes));
     });
 });
 
@@ -264,6 +287,9 @@ describe('ledger import display row numbers (Wave F)', () => {
     it('counts the header as row 1 for csv/statement and starts json at row 1', () => {
         expect(ledgerImportDisplayRowNumber('csv', 0)).toBe(2);
         expect(ledgerImportDisplayRowNumber('statement-csv', 2)).toBe(4);
+        // Spreadsheet header is row 1, so data index 0 is row 2.
+        expect(ledgerImportDisplayRowNumber('statement-xlsx', 0)).toBe(2);
+        expect(ledgerImportDisplayRowNumber('statement-xlsx', 2)).toBe(4);
         expect(ledgerImportDisplayRowNumber('json', 0)).toBe(1);
     });
 });
@@ -290,5 +316,40 @@ describe('ledger import correction binding (Wave F)', () => {
         expect(ledgerImportCorrectionBindingForSession(
             binding, { ...sessionA, format: 'json' },
         )).toBeNull();
+    });
+});
+
+describe('statement workbook UI reachability (Wave G)', () => {
+    it('accepts .xlsx on every import file input with a distinct format option', async () => {
+        const [html, workspace, styles] = await Promise.all([
+            readFile(new URL('../index.html', import.meta.url), 'utf8'),
+            readFile(new URL('../ledger-import-workspace.js', import.meta.url), 'utf8'),
+            readFile(new URL('../styles.css', import.meta.url), 'utf8'),
+        ]);
+        for (const id of [
+            'ledger-import-file',
+            'ledger-import-reupload',
+            'ledger-import-correction-file',
+        ]) {
+            const input = html.match(new RegExp(`<input id="${id}"[^>]*>`))?.[0] ?? '';
+            expect(input, id).toContain('.xlsx');
+            expect(input, id).toContain(
+                'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            );
+        }
+        expect(html).toContain(
+            '<option value="statement-xlsx">Broker statement spreadsheet (.xlsx, template mapping)</option>',
+        );
+        expect(html).not.toContain('Spreadsheet (.xlsx) files are not accepted');
+        // Preview/resume/correction read workbooks as base64 bytes,
+        // show the template picker for both statement formats, and
+        // give history Inspect buttons distinct accessible names.
+        expect(workspace).toContain('encodeLedgerImportWorkbookBase64');
+        expect(workspace).toContain('isStatementLedgerImportFormat(format)');
+        expect(workspace).toContain('Inspect import session for ${history.sourceName}');
+        expect(workspace).toContain("$('#ledger-import-format').value = session.format");
+        expect(workspace).toContain("$('#ledger-import-correction-text-row').hidden = isWorkbook");
+        // 320px containment for the import panel.
+        expect(styles).toContain('#ledger-import{min-width:0;overflow-wrap:anywhere}');
     });
 });

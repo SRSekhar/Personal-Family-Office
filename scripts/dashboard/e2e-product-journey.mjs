@@ -129,7 +129,7 @@ const { chromium } = require('playwright');
 
 const OPERATOR_TOKEN = 'e2e-product-journey-' + 'x'.repeat(32);
 const NAV_TARGETS = [
-    '#overview', '#financial-intelligence', '#family-setup', '#net-worth-view', '#records', '#historical-snapshots',
+    '#overview', '#onboarding-checklist', '#financial-intelligence', '#family-setup', '#net-worth-view', '#records', '#historical-snapshots',
     '#investment-portfolio-overview', '#consolidated-performance', '#asset-class-mutual-funds', '#asset-class-indian-equities',
     '#asset-class-fixed-income-retirement', '#asset-class-real-estate', '#family-wealth', '#shared-ownership',
     '#investment-ledger', '#investment-cash-ledger', '#investment-allocation-workspace',
@@ -1741,6 +1741,8 @@ try {
         ['database-storage', '#ops-monitoring', 'monitoring'],
         ['fire-planner', '#fire-planner', 'FIRE planner/compare'],
         ['fire-simulator', '#fire-simulator', 'FIRE simulator'],
+        ['onboarding-checklist', '#onboarding-checklist', 'onboarding checklist'],
+        ['import-management', '#import-management', 'import chooser'],
     ]) {
         await page.goto(baseUrl + '#' + fragment, { waitUntil: 'load' });
         const panel = page.locator(selector);

@@ -11,9 +11,10 @@
 import {
     appendLabIdea, appendLabRecord, appendLabRun, attributeLabVirtualPortfolio,
     buildLabResearchDoc, createLabIdea, effectiveLabRegistry, ingestLabDocument,
-    labConsentState, labCostStatus, labDocumentConsentState, LAB_PERMITTED_USE_LABELS,
-    readLabRecords, recordLabConsent, revokeLabConsent, runSyntheticLabAnalysis,
-    setLabProviderGate, usableLabDocuments,
+    labConsentState, labCostStatus, labDocumentConsentState, labDocumentQuarantine,
+    labDocumentTickerRelevance, LAB_PERMITTED_USE_LABELS, partitionLabDocumentsByTicker,
+    quarantinedLabDocuments, readLabRecords, recordLabConsent, revokeLabConsent,
+    runSyntheticLabAnalysis, setLabProviderGate, usableLabDocuments,
     MARKET_INTELLIGENCE_LAB_NAMESPACE, upsertLabRegistryEntry,
 } from './market-intelligence-lab.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated } from './workspace-snapshot.js';
@@ -27,6 +28,46 @@ function line(output, textContent) {
     p.className = 'form-note';
     p.textContent = textContent;
     output.append(p);
+    return p;
+}
+
+/** datetime-local value (local wall time) for an ISO timestamp. */
+function localInputValue(iso) {
+    const date = new Date(iso);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+        + `T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+/**
+ * Quarantine resolution path: prefill the ingest form from the
+ * quarantined document so it can be re-ingested as a new record
+ * under a recorded consent. Nothing is submitted, relinked or
+ * deleted automatically; the original stays quarantined for
+ * provenance and consent capture/renewal remains a separate,
+ * explicit owner action.
+ */
+function prefillReingest(doc, quarantine) {
+    const set = (selector, value) => {
+        const field = $(selector);
+        if (field) field.value = value;
+    };
+    set('#market-lab-source-kind', doc.sourceKind);
+    set('#market-lab-doc-chat-type',
+        ['group', 'supergroup', 'channel'].includes(doc.chatType) ? doc.chatType : '');
+    set('#market-lab-doc-published', localInputValue(doc.publishedAt));
+    set('#market-lab-source-label', doc.sourceLabel);
+    set('#market-lab-doc-title', doc.title);
+    set('#market-lab-doc-body', doc.body);
+    set('#market-lab-evidence', '');
+    const status = $('#market-lab-status');
+    if (status) {
+        status.textContent = `Re-ingest "${doc.title}" (quarantined: ${quarantine.state}): `
+            + 'the ingest form is prefilled from the quarantined original, which stays retained for provenance. '
+            + 'First record or renew a source consent permitting ingestion and research analysis if none is active, '
+            + 'then select that consent in the ingest form and submit. Private Telegram chats are always refused.';
+    }
+    $('#market-lab-consent')?.focus();
 }
 
 function render() {
@@ -104,29 +145,69 @@ function render() {
             + `${consent.permittedUses.map((use) => LAB_PERMITTED_USE_LABELS[use]).join(', ')}; evidence: ${consent.evidence}`
             + (consent.status === 'revoked' ? `; revoked ${consent.revokedAt}: ${consent.revocationReason}` : ''));
     }
-    const usable = usableLabDocuments(records, now, 'research-analysis');
-    const quarantined = (records.documents ?? []).length - usable.length;
-    if (quarantined > 0) {
-        line(output, `${quarantined} document(s) quarantined from new research/AI (consent missing, expired, revoked, or research use not permitted); retained for provenance only, never silently deleted.`);
+    const quarantined = quarantinedLabDocuments(records, now, 'research-analysis');
+    if (quarantined.length > 0) {
+        line(output, `${quarantined.length} document(s) quarantined from new research analysis; `
+            + 'each is listed below with its distinct reason and resolution path. '
+            + 'Quarantined documents are retained for provenance only, never silently deleted or relinked.');
     }
     for (const doc of records.documents ?? []) {
         line(output, `Document [${doc.sourceKind}] ${doc.title} — ${doc.sourceLabel} · published ${doc.publishedAt}${doc.ingestedAt ? ` · ingested ${doc.ingestedAt}` : ''}${doc.chatType ? ` · chat type ${doc.chatType}` : ''}`
             + `${doc.permissionEvidence ? ` · evidence: ${doc.permissionEvidence}` : ''}`
             + `${doc.synthetic ? ' · synthetic demo' : ''}`
             + ` · ${labDocumentConsentState(records, doc, now).detail}`);
+        const details = document.createElement('details');
+        details.className = 'market-lab-document';
+        const summary = document.createElement('summary');
+        summary.textContent = `Document text: ${doc.title} (${doc.id})`;
+        const body = document.createElement('p');
+        body.className = 'form-note market-lab-document-body';
+        body.textContent = doc.body;
+        details.append(summary, body);
+        output.append(details);
+        const quarantine = labDocumentQuarantine(records, doc, now, 'research-analysis');
+        if (quarantine) {
+            const note = line(output, `Quarantined (${quarantine.state}) from research analysis: ${quarantine.reason} `
+                + `Resolution: ${quarantine.resolution}`);
+            note.classList.add('market-lab-quarantine');
+            if (quarantine.actions.includes('re-ingest-document')) {
+                const row = document.createElement('div');
+                row.className = 'button-row';
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'button button-secondary button-small market-lab-reingest';
+                button.textContent = 'Re-ingest under recorded consent';
+                button.setAttribute('aria-label',
+                    `Re-ingest quarantined document "${doc.title}" (${doc.id}) under a recorded consent`);
+                button.addEventListener('click', () => prefillReingest(doc, quarantine));
+                row.append(button);
+                output.append(row);
+            }
+        }
     }
     for (const research of records.researchDocs ?? []) {
         const docById = new Map((records.documents ?? []).map((d) => [d.id, d]));
-        const quarantinedSources = research.documentIds
-            .map((id) => docById.get(id))
-            .filter((doc) => doc && !usable.some((u) => u.id === doc.id)
-                && labDocumentConsentState(records, doc, now).state !== 'not-required');
+        const sources = research.documentIds.map((id) => docById.get(id)).filter(Boolean);
+        const quarantinedSources = sources
+            .map((doc) => ({ doc, quarantine: labDocumentQuarantine(records, doc, now, 'research-analysis') }))
+            .filter((entry) => entry.quarantine !== null);
+        const irrelevantSources = sources
+            .filter((doc) => !labDocumentTickerRelevance(doc, research.ticker, registry).relevant);
         line(output, `Research ${research.ticker}: critic ${research.criticVerdict}`
             + `${research.syntheticOnly ? ' (synthetic demo)' : ''} · `
             + research.perspectives.map((p) => `${p.perspective}: ${p.observations.join(' ')}`).join(' | ')
             + (research.criticFindings.length ? ` Critic: ${research.criticFindings.join(' ')}` : '')
             + (quarantinedSources.length
-                ? ` Note: ${quarantinedSources.length} source document(s) are now quarantined (consent missing/expired/revoked); this research is retained for provenance and must not be cited as currently consented.`
+                ? ` Note: ${quarantinedSources.length} source document(s) are now quarantined `
+                    + `(${quarantinedSources.map(({ doc, quarantine }) => `"${doc.title}": ${quarantine.state}`).join(', ')}); `
+                    + 'this research is retained for provenance, must not be cited as currently consented, '
+                    + 'and should be removed from research use until rebuilt from usable documents.'
+                : '')
+            + (irrelevantSources.length
+                ? ` Warning: ${irrelevantSources.length} source document(s) do not mention ${research.ticker} `
+                    + `(${irrelevantSources.map((doc) => `"${doc.title}"`).join(', ')}); `
+                    + 'they are not evidence for this ticker — remove this research from use and rebuild it '
+                    + 'from documents that actually mention the ticker.'
                 : ''));
     }
     const latest = records.runs.at(-1);
@@ -263,12 +344,23 @@ if (typeof document !== 'undefined') {
             if (documents.length === 0) {
                 throw new RangeError((records.documents ?? []).length === 0
                     ? 'Ingest a permitted document before building research.'
-                    : 'All ingested documents are quarantined (consent missing, expired, revoked, or research use not permitted); research is refused until consent is recorded/renewed and documents re-ingested.');
+                    : 'All ingested documents are quarantined (see each document below for its reason and resolution); research is refused until consent is recorded/renewed and documents re-ingested.');
             }
+            const registry = effectiveLabRegistry(records);
+            const ticker = value('#market-lab-research-ticker').trim().toUpperCase();
+            const { relevant, excluded } = partitionLabDocumentsByTicker(documents, ticker, registry);
+            if (relevant.length === 0) {
+                throw new RangeError(`No usable document mentions ${ticker} (ticker, company name or registry alias); `
+                    + `research refused rather than built on irrelevant document(s): `
+                    + `${excluded.map(({ document }) => `"${document.title}"`).join(', ')}. `
+                    + `Ingest a document that actually mentions ${ticker}, or add the company/aliases to the registry.`);
+            }
+            // All usable documents are passed so excluded
+            // irrelevant documents are named in the critic
+            // findings; only relevant ones become evidence.
             appendLabRecord(window.localStorage, 'researchDocs', buildLabResearchDoc({
                 id: stamp('lab-research'), createdAt: now,
-                ticker: value('#market-lab-research-ticker'), documents,
-                registry: effectiveLabRegistry(records),
+                ticker, documents, registry,
             }));
         });
     });

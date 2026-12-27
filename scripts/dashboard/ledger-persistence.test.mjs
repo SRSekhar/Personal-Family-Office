@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -827,6 +828,145 @@ describe('ledger import sessions', () => {
         expect(committed.report.committedCount).toBe(1);
         expect(committed.session.status).toBe('completed');
         expect(committed.session.counts.invalidCount).toBe(1);
+    });
+
+    it('previews, deduplicates, commits and resumes a statement workbook (.xlsx)', async () => {
+        const { database, updatedAt } = await seededDatabase();
+        // The SheetJS writer the models reader is tested against;
+        // resolved through the models package that depends on it.
+        const { utils: xlsxUtils, write: writeWorkbook } = await import(
+            '../../packages/models/node_modules/@e965/xlsx/xlsx.mjs'
+        );
+        const header = ['TradeDate', 'Symbol', 'Side', 'Qty', 'Price', 'Amount', 'OrderId'];
+        const workbookBase64 = (rows) => {
+            const workbook = xlsxUtils.book_new();
+            xlsxUtils.book_append_sheet(
+                workbook,
+                xlsxUtils.aoa_to_sheet([header, ...rows]),
+                'Trades',
+            );
+            return Buffer.from(writeWorkbook(workbook, {
+                bookType: 'xlsx', type: 'buffer',
+            })).toString('base64');
+        };
+        const mapping = {
+            accountId: 'account-1',
+            currency: 'INR',
+            dateColumn: 'TradeDate',
+            dateFormat: 'yyyy-mm-dd',
+            instrumentColumn: 'Symbol',
+            externalReferenceColumn: 'OrderId',
+            sideColumn: 'Side',
+            quantityColumn: 'Qty',
+            unitPriceColumn: 'Price',
+            amountColumn: 'Amount',
+        };
+        // Local-midnight Excel date cell: under Asia/Calcutta the
+        // candidate date must stay 2026-01-05, never shift a day.
+        const content = workbookBase64([
+            [new Date(2026, 0, 5), 'instrument-1', 'BUY', 10, 100, -1000, 'ORD-1'],
+            [new Date(2026, 0, 5), 'instrument-1', 'BUY', 10, 100, -1000, 'ORD-1'],
+            ['not-a-date', 'instrument-1', 'BUY', 1, 100, -100, 'ORD-2'],
+            ['', '', '', '', '', '', ''],
+        ]);
+        const created = await createImportSession(database, {
+            sessionId: 'session-xlsx',
+            sourceName: 'synthetic-statement.xlsx',
+            format: 'statement-xlsx',
+            content,
+            mapping,
+        }, updatedAt);
+        expect(created.session.format).toBe('statement-xlsx');
+        // Trailing blank sheet row is not a submitted row.
+        expect(created.session.sourceRowCount).toBe(3);
+        expect(created.session.rows.map((row) => row.state)).toEqual([
+            'valid', 'duplicate-within-file', 'invalid',
+        ]);
+        expect(created.session.rows[0].reason).toContain('keeps this one copy');
+        expect(created.session.rows[1].reason).toContain('Row 2 is the first occurrence');
+        expect(created.session.rows[2].reason).toMatch(/^Row 4:/u);
+        expect(created.session.preview.candidates[0].date).toBe('2026-01-05T00:00:00.000Z');
+
+        const committed = await commitImportSession(database, 'session-xlsx', {
+            approvedRowIndexes: [0],
+        }, created.updatedAt);
+        expect(committed.report.committedCount).toBe(1);
+        expect(database.getWorkspace().payload.investmentTransactions.map((tx) => tx.id))
+            .toEqual(['stmt:account-1:ORD-1']);
+
+        // Resume re-uploading the identical workbook binds by
+        // checksum and commits nothing twice.
+        const resumed = await resumeImportSession(database, 'session-xlsx', {
+            content, format: 'statement-xlsx', mapping,
+        }, committed.updatedAt);
+        expect(resumed.report.committedCount).toBe(0);
+        expect(resumed.report.alreadyCommittedCount).toBe(1);
+        expect(database.getWorkspace().payload.investmentTransactions).toHaveLength(1);
+
+        // A changed workbook is refused on resume, session intact.
+        const changed = workbookBase64([
+            [new Date(2026, 0, 6), 'instrument-1', 'BUY', 1, 100, -100, 'ORD-9'],
+        ]);
+        await expect(resumeImportSession(database, 'session-xlsx', {
+            content: changed, format: 'statement-xlsx', mapping,
+        }, resumed.updatedAt)).rejects.toThrow('changed since');
+
+        // Re-importing the same workbook as a new session classifies
+        // the committed row as a duplicate already in the ledger.
+        const repeat = await createImportSession(database, {
+            sessionId: 'session-xlsx-repeat',
+            sourceName: 'synthetic-statement.xlsx',
+            format: 'statement-xlsx',
+            content,
+            mapping,
+        }, resumed.updatedAt);
+        expect(repeat.session.rows[0].state).toBe('duplicate-in-ledger');
+        expect(repeat.session.counts.duplicateCount).toBe(2);
+    });
+
+    it('fails closed on malformed, non-canonical and oversized workbook uploads', async () => {
+        const { database, updatedAt } = await seededDatabase();
+        const mapping = {
+            accountId: 'account-1',
+            currency: 'INR',
+            dateColumn: 'TradeDate',
+            dateFormat: 'yyyy-mm-dd',
+            instrumentColumn: 'Symbol',
+            externalReferenceColumn: 'OrderId',
+            sideColumn: 'Side',
+            amountColumn: 'Amount',
+        };
+        const attempt = (sessionId, content, extra = {}) => createImportSession(database, {
+            sessionId,
+            sourceName: 'synthetic-statement.xlsx',
+            format: 'statement-xlsx',
+            content,
+            mapping,
+            ...extra,
+        }, updatedAt);
+        // Canonical base64, but not a workbook.
+        await expect(attempt(
+            'xlsx-not-workbook',
+            Buffer.from('not a workbook').toString('base64'),
+        )).rejects.toThrow('not a readable .xlsx workbook');
+        // Non-canonical base64 (embedded whitespace) never decodes.
+        await expect(attempt('xlsx-non-canonical', 'UEsDB AAAAA=='))
+            .rejects.toThrow('canonical base64');
+        // Encoded length beyond a 10 MiB workbook is refused before
+        // decoding allocates anything.
+        await expect(attempt(
+            'xlsx-oversized',
+            'A'.repeat(Math.ceil(10 * 1024 * 1024 * 4 / 3) + 4),
+        )).rejects.toThrow('no larger than 10 MiB');
+        // A workbook without its template mapping is refused.
+        await expect(createImportSession(database, {
+            sessionId: 'xlsx-no-mapping',
+            sourceName: 'synthetic-statement.xlsx',
+            format: 'statement-xlsx',
+            content: Buffer.from('PK').toString('base64'),
+        }, updatedAt)).rejects.toThrow('requires a field mapping');
+        expect((await listImportSessions(database)).sessions).toEqual([]);
+        expect(database.getWorkspace().payload.investmentTransactions).toEqual([]);
     });
 
     it('fails closed on a corrupted stored session and unknown session ids', async () => {

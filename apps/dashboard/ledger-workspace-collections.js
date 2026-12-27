@@ -110,7 +110,7 @@ function validateImportSession(value) {
     }
     if (value.schemaVersion !== 1) throw new Error('Unsupported investment ledger import session schema version.');
     if (typeof value.sessionId !== 'string' || value.sessionId.trim() === '') throw new Error('Investment ledger import session requires a sessionId.');
-    if (!['json', 'csv', 'statement-csv'].includes(value.format)) throw new Error('Investment ledger import session format must be json, csv or statement-csv.');
+    if (!['json', 'csv', 'statement-csv', 'statement-xlsx'].includes(value.format)) throw new Error('Investment ledger import session format must be json, csv, statement-csv or statement-xlsx.');
     if (typeof value.sourceName !== 'string' || value.sourceName.trim() === '') throw new Error('Investment ledger import session requires a sourceName.');
     const canonicalTimestamp = (timestamp, label) => {
         if (!isCanonicalTimestamp(timestamp)) {

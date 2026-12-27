@@ -26,6 +26,26 @@
  * into a since-revoked/expired consent window cannot bypass
  * quarantine. publishedAt is the source publication time and is
  * never defaulted to ingest time.
+ *
+ * Research is ticker-relevant or it is refused: a document is
+ * used for a ticker only when its title/body actually mentions
+ * the ticker, company name or a registry alias. Irrelevant
+ * documents are excluded and named in the critic findings —
+ * never silently included as evidence — and research with no
+ * relevant document is refused outright. Stored legacy research
+ * that predates this rule still parses (never bricked, never
+ * deleted) but its irrelevant sources are flagged in the UI and
+ * new appends of such research are refused.
+ *
+ * Quarantine is a state with a resolution, not a dead end:
+ * labDocumentQuarantine distinguishes revoked, expired,
+ * not-yet-effective, legacy-unlinked, consent-not-recorded,
+ * Telegram chat-type-unproven, use-not-permitted and
+ * consent-mismatch, each with the exact next step (record or
+ * renew consent, then re-ingest the document under it as a new
+ * record; the quarantined original is retained for provenance
+ * and is never deleted or silently relinked). Private Telegram
+ * content has no resolution: it is refused permanently.
  */
 export const MARKET_INTELLIGENCE_LAB_NAMESPACE = 'pfo-os.market-intelligence-lab.v1';
 export const MARKET_INTELLIGENCE_LAB_VERSION = 1;
@@ -240,10 +260,24 @@ export function parseLabRecords(value) {
     return records;
 }
 
-function validateResearchProvenance(doc, effectiveRegistry, docById) {
+function validateResearchProvenance(doc, effectiveRegistry, docById, { enforceRelevance = false } = {}) {
     if (!effectiveRegistry.some((e) => e.ticker === doc.ticker)) fail(`Lab research ticker "${doc.ticker}" is not in the registry; provenance refused.`);
     const docs = doc.documentIds.map((id) => docById.get(id));
     if (docs.some((d) => !d)) fail('Lab research document references a document that is not persisted; provenance refused.');
+    if (enforceRelevance) {
+        // New research only: every cited source must actually
+        // mention the ticker. Stored legacy research parses
+        // without this check (flagged in the UI, never deleted),
+        // but re-appending it as new research is refused.
+        for (const source of docs) {
+            const relevance = labDocumentTickerRelevance(source, doc.ticker, effectiveRegistry);
+            if (!relevance.relevant) {
+                fail(`Lab research for ${doc.ticker} cites "${source.title}", which does not mention `
+                    + `${doc.ticker}, its company name or any registry alias; irrelevant sources are `
+                    + 'refused, never silently included as evidence.');
+            }
+        }
+    }
     if (doc.syntheticOnly !== docs.every((d) => d.synthetic)) fail('Lab research syntheticOnly does not match its documents; provenance refused.');
     for (const w of doc.warnings) if (!WARNING_PATTERNS.some(([k]) => k === w)) fail(`Lab research warning "${w}" is unknown.`);
     for (const ev of doc.evidence) {
@@ -371,7 +405,7 @@ function parseAppendCandidate(key, record, records, index, now) {
         case 'researchDocs': {
             const doc = parseLabResearchDoc(record);
             if (doc.createdAt > now) fail('Research createdAt is in the future; future-dated research is refused.');
-            validateResearchProvenance(doc, registry, index.docById);
+            validateResearchProvenance(doc, registry, index.docById, { enforceRelevance: true });
             validateResearchConsent(doc, index.docById, index.consentById, { allowLegacy: false, now });
             return doc;
         }
@@ -570,19 +604,71 @@ function parseLabDocument(value, { allowLegacyChatType = false } = {}) {
     if (doc.synthetic !== value.synthetic) fail('Lab document synthetic flag does not match its source kind; provenance refused.');
     return doc;
 }
+function escapeRegExp(value) {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+/**
+ * Names a document may mention a registry entry by: company,
+ * aliases, $TICKER and the bare ticker. Matching is
+ * boundary-aware (a ticker inside a longer word is not a
+ * mention) and case-insensitive; a mention at a sentence end
+ * ("ACME.") still counts.
+ */
+function matchedRegistryNames(haystack, entry) {
+    const names = [entry.company, ...(entry.aliases ?? []), `$${entry.ticker}`, entry.ticker]
+        .filter((name) => typeof name === 'string' && name.trim() !== '');
+    const matched = [];
+    for (const name of names) {
+        const pattern = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(name.trim())}(?![A-Za-z0-9])`, 'i');
+        if (pattern.test(haystack) && !matched.includes(name.trim())) matched.push(name.trim());
+    }
+    return matched;
+}
+/**
+ * Ticker relevance of one document: relevant only when the
+ * title/body actually mentions the ticker, its company name or
+ * a registry alias. An unregistered ticker can never prove
+ * relevance, so it fails closed as not relevant.
+ */
+export function labDocumentTickerRelevance(document, ticker, registry = REGISTRY) {
+    const doc = parseLabDocument(document, { allowLegacyChatType: true });
+    const symbol = text(ticker, 'relevance ticker').toUpperCase();
+    const entry = registry.find((e) => e.ticker === symbol);
+    if (!entry) {
+        return {
+            ticker: symbol, documentId: doc.id, relevant: false, matchedNames: [],
+            detail: `Ticker "${symbol}" is not in the Lab registry, so relevance of "${doc.title}" cannot be proven; treated as not relevant (fail closed).`,
+        };
+    }
+    const matchedNames = matchedRegistryNames(`${doc.title}\n${doc.body}`, entry);
+    return {
+        ticker: symbol, documentId: doc.id,
+        relevant: matchedNames.length > 0, matchedNames,
+        detail: matchedNames.length > 0
+            ? `"${doc.title}" mentions ${symbol} (${matchedNames.join(', ')}).`
+            : `"${doc.title}" does not mention ${symbol}, ${entry.company} or any registry alias; excluded from ${symbol} research/AI context.`,
+    };
+}
+/** Split documents into ticker-relevant and excluded-with-reason. */
+export function partitionLabDocumentsByTicker(documents, ticker, registry = REGISTRY) {
+    const symbol = text(ticker, 'research ticker').toUpperCase();
+    if (!registry.some((e) => e.ticker === symbol)) {
+        fail(`Ticker "${symbol}" is not in the Lab registry; add it to the registry first so document relevance can be proven.`);
+    }
+    const relevant = [];
+    const excluded = [];
+    for (const document of documents) {
+        const relevance = labDocumentTickerRelevance(document, symbol, registry);
+        if (relevance.relevant) relevant.push(document);
+        else excluded.push({ document, relevance });
+    }
+    return { ticker: symbol, relevant, excluded };
+}
 export function analyzeLabDocument(document, registry = REGISTRY) {
     const doc = parseLabDocument(document);
     const haystack = `${doc.title}\n${doc.body}`;
-    const lowerHaystack = haystack.toLowerCase();
-    const wordSet = new Set(lowerHaystack.match(/[a-z0-9][a-z0-9.&-]*/g) ?? []);
     const mentions = registry
-        .filter((entry) => [entry.company, ...(entry.aliases ?? []), entry.ticker]
-            .some((name) => {
-                const needle = name.toLowerCase();
-                return /^[a-z0-9][a-z0-9.&-]*$/.test(needle)
-                    ? wordSet.has(needle)
-                    : lowerHaystack.includes(needle);
-            }))
+        .filter((entry) => matchedRegistryNames(haystack, entry).length > 0)
         .map((entry) => ({ ticker: entry.ticker, company: entry.company }));
     const lower = haystack.toLowerCase();
     const score = POSITIVE.filter((w) => lower.includes(w)).length
@@ -605,7 +691,18 @@ export function analyzeLabDocument(document, registry = REGISTRY) {
 export function buildLabResearchDoc({ id, createdAt, ticker, documents, registry = REGISTRY }) {
     const symbol = text(ticker, 'research ticker').toUpperCase();
     if (!Array.isArray(documents) || documents.length === 0) fail('Research document requires permitted documents.');
-    const analyses = documents.map((d) => analyzeLabDocument(d, registry));
+    // Ticker relevance is fail-closed: documents that never
+    // mention the ticker/company/alias are excluded and named in
+    // the critic findings, never silently used as evidence; if
+    // none is relevant the research is refused outright.
+    const { relevant, excluded } = partitionLabDocumentsByTicker(documents, symbol, registry);
+    if (relevant.length === 0) {
+        fail(`No permitted document mentions ${symbol} (ticker, company name or registry alias); `
+            + `research refused rather than built on irrelevant document(s): `
+            + `${excluded.map(({ document }) => `"${document.title}"`).join(', ')}. `
+            + `Ingest a document that actually mentions ${symbol} first.`);
+    }
+    const analyses = relevant.map((d) => analyzeLabDocument(d, registry));
     const syntheticOnly = analyses.every((a) => a.synthetic);
     const warnings = [...new Set(analyses.flatMap((a) => a.warnings))];
     const claims = analyses.flatMap((a) => a.claims.map((claimValue) => ({
@@ -614,6 +711,11 @@ export function buildLabResearchDoc({ id, createdAt, ticker, documents, registry
         detail: a.evidenceStatus,
     })));
     const findings = [];
+    if (excluded.length > 0) {
+        findings.push(`Excluded ${excluded.length} document(s) with no mention of ${symbol} `
+            + `(${excluded.map(({ document }) => `"${document.title}"`).join(', ')}); `
+            + 'not used as evidence for this research.');
+    }
     if (syntheticOnly) findings.push('All documents are synthetic fixtures; never support a real decision.');
     if (warnings.includes('guaranteed-return') || warnings.includes('manipulation')) {
         findings.push('Manipulation/guaranteed-return warnings present; source claims are suspect.');
@@ -626,7 +728,7 @@ export function buildLabResearchDoc({ id, createdAt, ticker, documents, registry
     return parseLabResearchDoc({
         id: text(id, 'research id'), createdAt: canonicalTime(createdAt, 'research createdAt'),
         ticker: symbol, syntheticOnly, advisoryOnly: true,
-        documentIds: documents.map((d) => d.id),
+        documentIds: relevant.map((d) => d.id),
         perspectives: [
             { perspective: 'fundamental', observations: [
                 `${analyses.flatMap((a) => a.mentions).filter((m) => m.ticker === symbol).length} registry mention(s) of ${symbol}.`,
@@ -964,19 +1066,114 @@ export function labDocumentConsentState(records, document, atIso) {
                 : `Consent not effective until ${consent.recordedAt}; quarantined.`;
     return { state, consentId: consent.id, detail };
 }
+/**
+ * Quarantine state of one document for one use at an instant:
+ * null when usable, otherwise the distinct reason and the exact
+ * resolution path. Resolution is always record/renew consent
+ * first, then re-ingest the document under it as a new record —
+ * the quarantined original is retained for provenance, never
+ * deleted and never silently relinked to a consent it was not
+ * ingested under. Private Telegram content has no resolution.
+ */
+export function labDocumentQuarantine(records, document, atIso, use = 'research-analysis') {
+    const doc = parseLabDocument(document, { allowLegacyChatType: true });
+    const at = canonicalTime(atIso, 'document quarantine at');
+    if (!LAB_PERMITTED_USES.includes(use)) fail(`Lab permitted use "${String(use)}" is unknown; refused rather than guessed.`);
+    const useLabel = LAB_PERMITTED_USE_LABELS[use];
+    if (!CONSENT_KINDS.includes(doc.sourceKind)) return null;
+    const reingest = 'then re-ingest this document under the new consent as a new record '
+        + '(the quarantined original stays retained for provenance and is never deleted or relinked). '
+        + 'Until then, remove it from research: do not cite it, and build new research only from usable documents.';
+    if (doc.consentId === null) {
+        return {
+            documentId: doc.id, state: 'legacy-unlinked', use,
+            reason: `"${doc.title}" was ingested before consent records existed (free-text evidence note only), so no active linked consent authorizes ${useLabel}.`,
+            resolution: `Record a source consent for ${doc.sourceKind} permitting ingestion and ${useLabel}, ${reingest}`,
+            actions: ['record-consent', 're-ingest-document', 'remove-from-research'],
+        };
+    }
+    const consent = (records.consents ?? []).find((c) => c.id === doc.consentId);
+    if (!consent) {
+        return {
+            documentId: doc.id, state: 'consent-not-recorded', use,
+            reason: `"${doc.title}" links consent "${doc.consentId}", which is not recorded, so ${useLabel} cannot be authorized.`,
+            resolution: `Record a source consent for ${doc.sourceKind} permitting ingestion and ${useLabel}, ${reingest}`,
+            actions: ['record-consent', 're-ingest-document', 'remove-from-research'],
+        };
+    }
+    if (consent.sourceKind !== doc.sourceKind || doc.scopeId !== consent.scopeId) {
+        return {
+            documentId: doc.id, state: 'consent-mismatch', use,
+            reason: `"${doc.title}" scope/kind (${doc.sourceKind}, "${String(doc.scopeId)}") does not match its linked consent (${consent.sourceKind}, "${consent.scopeId}"); fail closed.`,
+            resolution: `Record a source consent that actually covers this document's source and scope, permitting ingestion and ${useLabel}, ${reingest}`,
+            actions: ['record-consent', 're-ingest-document', 'remove-from-research'],
+        };
+    }
+    if (doc.sourceKind === 'telegram-consent'
+        && (!telegramChatTypeProven(doc) || !telegramChatTypeProven(consent)
+            || doc.chatType !== consent.chatType)) {
+        const privateChat = doc.chatType === 'private' || consent.chatType === 'private';
+        return {
+            documentId: doc.id, state: 'telegram-chat-type-unproven', use,
+            reason: privateChat
+                ? `"${doc.title}" is from a private Telegram chat; private chats are refused with or without consent.`
+                : `"${doc.title}" does not prove a consented Telegram group/supergroup/channel chat type matching its consent, so ${useLabel} is refused.`,
+            resolution: privateChat
+                ? 'No resolution: private Telegram content can never be used. It is retained for provenance only; remove it from research and do not cite it.'
+                : 'Only if this is truly a group, supergroup or channel chat: record consent declaring that chat type, '
+                    + `then re-ingest this document under it declaring the same chat type. ${reingest}`,
+            actions: privateChat
+                ? ['remove-from-research']
+                : ['record-consent', 're-ingest-document', 'remove-from-research'],
+        };
+    }
+    const state = labConsentState(consent, at);
+    if (state === 'revoked') {
+        return {
+            documentId: doc.id, state: 'revoked', use,
+            reason: `Consent for ${consent.sourceKind} scope "${consent.scopeId}" was revoked at ${consent.revokedAt} (${consent.revocationReason}); "${doc.title}" is quarantined from ${useLabel}.`,
+            resolution: `If consent is genuinely re-granted, record a new source consent for this scope permitting ingestion and ${useLabel}, ${reingest}`,
+            actions: ['record-consent', 're-ingest-document', 'remove-from-research'],
+        };
+    }
+    if (state === 'expired') {
+        return {
+            documentId: doc.id, state: 'expired', use,
+            reason: `Consent for ${consent.sourceKind} scope "${consent.scopeId}" expired at ${consent.expiresAt}; "${doc.title}" is quarantined from ${useLabel}.`,
+            resolution: `Record renewed consent for this scope permitting ingestion and ${useLabel}, ${reingest}`,
+            actions: ['record-consent', 're-ingest-document', 'remove-from-research'],
+        };
+    }
+    if (state === 'not-yet-effective') {
+        return {
+            documentId: doc.id, state: 'not-yet-effective', use,
+            reason: `Consent for ${consent.sourceKind} scope "${consent.scopeId}" is not effective until ${consent.recordedAt}; "${doc.title}" is quarantined from ${useLabel} until then.`,
+            resolution: `Wait until the consent is effective, ${reingest}`,
+            actions: ['re-ingest-document', 'remove-from-research'],
+        };
+    }
+    if (!consent.permittedUses.includes(use)) {
+        return {
+            documentId: doc.id, state: 'use-not-permitted', use,
+            reason: `Active consent for ${consent.sourceKind} scope "${consent.scopeId}" permits ${consent.permittedUses.map((u) => LAB_PERMITTED_USE_LABELS[u]).join(', ')}, not ${useLabel}; "${doc.title}" is quarantined from that use.`,
+            resolution: `Revoke the current consent (or wait for it to expire at ${consent.expiresAt}), record a replacement consent permitting ingestion and ${useLabel}, ${reingest}`,
+            actions: ['record-consent', 're-ingest-document', 'remove-from-research'],
+        };
+    }
+    return null;
+}
+/** Quarantined documents with reason + resolution, for display. */
+export function quarantinedLabDocuments(records, atIso, use = 'research-analysis') {
+    const at = canonicalTime(atIso, 'quarantined documents at');
+    return (records.documents ?? [])
+        .map((document) => ({ document, quarantine: labDocumentQuarantine(records, document, at, use) }))
+        .filter((entry) => entry.quarantine !== null);
+}
 /** Documents usable for a new use at an instant (quarantine filter). */
 export function usableLabDocuments(records, atIso, use = 'research-analysis') {
     const at = canonicalTime(atIso, 'usable documents at');
-    return (records.documents ?? []).filter((doc) => {
-        if (!CONSENT_KINDS.includes(doc.sourceKind)) return true;
-        if (doc.consentId === null) return false;
-        const consent = (records.consents ?? []).find((c) => c.id === doc.consentId);
-        if (!consent || labConsentState(consent, at) !== 'active') return false;
-        if (doc.sourceKind === 'telegram-consent'
-            && (!telegramChatTypeProven(doc) || !telegramChatTypeProven(consent)
-                || doc.chatType !== consent.chatType)) return false;
-        return consent.permittedUses.includes(use);
-    });
+    return (records.documents ?? [])
+        .filter((doc) => labDocumentQuarantine(records, doc, at, use) === null);
 }
 export function recordLabConsent(storage, consent, nowIso = new Date().toISOString()) {
     return append(storage, 'consents', createLabConsent(consent), nowIso);

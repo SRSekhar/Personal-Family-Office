@@ -399,7 +399,7 @@ describe('Mission 6 dashboard wiring', () => {
     it('lists every import route with a real anchor in the page', async () => {
         const html = await readDashboardFile('index.html');
         const ids = new Set(IMPORT_ROUTES.map((route) => route.id));
-        expect(ids.size).toBe(7);
+        expect(ids.size).toBe(19);
         for (const route of IMPORT_ROUTES) {
             expect(html).toContain(`id="${route.anchor.slice(1)}"`);
         }

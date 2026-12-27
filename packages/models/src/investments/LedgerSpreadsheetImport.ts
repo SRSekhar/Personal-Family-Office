@@ -54,6 +54,10 @@ export type { StatementFieldMapping } from './InvestmentStatementImport.js';
  * - Booleans become `TRUE` / `FALSE`; empty cells become empty text.
  * - Formula cells use their cached value, never evaluated here; a
  *   formula with no cached value is refused, as is any error cell.
+ * - The table must start at A1 (header in row 1) so every row
+ *   number in a preview error is the spreadsheet row the operator
+ *   sees; trailing fully-blank rows are ignored like trailing blank
+ *   CSV lines, while a blank row between records fails mapping.
  * - Only the selected sheet is read. Hidden sheets are not skipped
  *   silently — selecting one by name reads it like any other sheet,
  *   and the operator names the sheet they mean.
@@ -181,6 +185,19 @@ export function readSpreadsheetGrid(
         throw new RangeError(`Spreadsheet sheet "${sheetName}" is empty.`);
     }
     const range = xlsxUtils.decode_range(ref);
+    // The header must be spreadsheet row 1 starting at column A:
+    // every preview/session reason names the spreadsheet row the
+    // operator sees (header = row 1, first data row = row 2), and a
+    // sheet whose table starts lower or further right would make
+    // those row numbers point at the wrong rows. Refuse it and let
+    // the operator move the table to A1 rather than guessing which
+    // leading rows/columns are titles to skip.
+    if (range.s.r !== 0 || range.s.c !== 0) {
+        throw new RangeError(
+            `Spreadsheet sheet "${sheetName}" table must start at cell A1 with the header in row 1; ` +
+                'move the statement table to A1 so row numbers in import errors match the sheet.',
+        );
+    }
     const columnCount = range.e.c - range.s.c + 1;
     if (columnCount > LEDGER_SPREADSHEET_MAX_COLUMNS) {
         throw new RangeError(
@@ -193,13 +210,7 @@ export function readSpreadsheetGrid(
             `Spreadsheet sheet "${sheetName}" has ${String(rowCount - 1)} data rows; at most ${String(LEDGER_SPREADSHEET_MAX_ROWS)} are supported.`,
         );
     }
-    if (
-        range.s.r < 0 ||
-        range.s.c < 0 ||
-        rowCount < 1 ||
-        columnCount < 1 ||
-        rowCount * columnCount > LEDGER_SPREADSHEET_MAX_CELLS
-    ) {
+    if (rowCount < 1 || columnCount < 1 || rowCount * columnCount > LEDGER_SPREADSHEET_MAX_CELLS) {
         throw new RangeError(
             `Spreadsheet sheet "${sheetName}" spans ${String(rowCount)} rows x ${String(columnCount)} columns; at most ${String(LEDGER_SPREADSHEET_MAX_CELLS)} total cells are supported.`,
         );
@@ -227,11 +238,20 @@ export function readSpreadsheetGrid(
         grid.push(row);
     }
     const header = grid[0] as readonly string[];
+    // Trailing fully-blank rows (a common formatted-but-empty tail
+    // in exported workbooks) are not statement rows, exactly like
+    // trailing blank lines in a statement CSV. A blank row between
+    // records stays and fails mapping with its spreadsheet row
+    // number, so no submitted row is silently dropped.
+    const rows = grid.slice(1);
+    while (rows.length > 0 && (rows[rows.length - 1] as readonly string[]).every((cell) => cell === '')) {
+        rows.pop();
+    }
     return {
         sheetName,
         sheetNames,
         header,
-        rows: grid.slice(1),
+        rows,
     };
 }
 

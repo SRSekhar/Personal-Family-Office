@@ -54,21 +54,57 @@ export const MISSION6_STORAGE_KEYS = [
 
 /**
  * Every import route the dashboard offers, in one place, so the
- * Import management view can list them with their format, their
- * destination and the section that owns the importer. Nothing here
- * imports anything — each row links to the existing importer.
+ * Import management chooser can group them by what the owner has in
+ * hand and route each choice to the existing importer. Nothing here
+ * imports anything — each entry links to the section that owns the
+ * flow, and its note states replace-vs-append before the owner
+ * commits to a file. A broker statement spreadsheet (.xlsx) is
+ * listed as its own statement-xlsx route: the ledger importer
+ * accepts it with a template mapping. Other spreadsheets (household
+ * records, cash flow) have no .xlsx importer — export those sheets
+ * as CSV first and use the matching CSV route.
  */
+export const IMPORT_ROUTE_GROUPS = [
+    {
+        id: 'restore',
+        title: 'Restore a PFO OS backup',
+        prompt: 'You have a backup file exported from PFO OS itself.',
+    },
+    {
+        id: 'household',
+        title: 'Household records and cash flow',
+        prompt: 'You have a spreadsheet or export of balances, income or expenses. Save these spreadsheets as CSV first — only a broker statement .xlsx is accepted directly, via its own route below.',
+    },
+    {
+        id: 'investments',
+        title: 'Investment statements and ledger data',
+        prompt: 'You have a broker statement or investment transactions to bring into the ledger.',
+    },
+    {
+        id: 'reconciliation',
+        title: 'Reconciliation and account data',
+        prompt: 'You have a log, queue or account file produced by PFO OS or its models package.',
+    },
+    {
+        id: 'research',
+        title: 'Research data',
+        prompt: 'You have historical market data for backtesting, with permission to use it.',
+    },
+];
+
 export const IMPORT_ROUTES = [
     {
         id: 'workspace-backup',
+        group: 'restore',
         name: 'Workspace backup (JSON)',
         format: 'PFO OS JSON backup (.json, at most 32 MiB)',
         destination: 'Financial records, saved goals, cash flow, budgets, snapshots',
         anchor: '#overview',
-        note: 'Replaces financial records; goals are preserved unless the backup includes them.',
+        note: 'Replaces financial records; goals are preserved unless the backup includes them. Previewed and confirmed before anything changes.',
     },
     {
         id: 'records-csv',
+        group: 'household',
         name: 'Financial records (CSV)',
         format: 'Records CSV (.csv, at most 10 MiB)',
         destination: 'Financial records',
@@ -77,14 +113,70 @@ export const IMPORT_ROUTES = [
     },
     {
         id: 'cash-flow-csv',
+        group: 'household',
         name: 'Cash-flow entries (CSV)',
         format: 'Cash-flow CSV (.csv)',
         destination: 'Cash-flow entries',
         anchor: '#cash-flow',
-        note: 'Appends validated entries; invalid rows are reported, not guessed.',
+        note: 'Import CSV replaces all entries; Append CSV adds to them. Both preview totals and duplicates first; invalid rows are reported, not guessed.',
+    },
+    {
+        id: 'cash-flow-backup',
+        group: 'household',
+        name: 'Cash-flow backup (JSON)',
+        format: 'Cash-flow backup JSON (schemaVersion 1, INR)',
+        destination: 'Cash-flow entries',
+        anchor: '#cash-flow',
+        note: 'Replaces all cash-flow transactions after a preview and confirmation; budgets are not changed.',
+    },
+    {
+        id: 'budget-backup',
+        group: 'household',
+        name: 'Budget backup (JSON)',
+        format: 'Budget backup JSON (schemaVersion 1, INR)',
+        destination: 'Category budgets',
+        anchor: '#cash-flow',
+        note: 'Replaces all saved category budgets after a preview and confirmation; cash-flow transactions are not changed.',
+    },
+    {
+        id: 'dated-cash-flows',
+        group: 'household',
+        name: 'Dated investment cash flows (CSV)',
+        format: 'CSV with date,amount columns (signed INR)',
+        destination: 'Investment-returns calculator inputs',
+        anchor: '#investment-performance',
+        note: 'Replaces the entered cash flows in the calculator after confirmation. Calculator only — nothing is saved to the ledger.',
+    },
+    {
+        id: 'ledger-import',
+        group: 'investments',
+        name: 'Ledger or broker-statement file (CSV / JSON)',
+        format: 'Canonical ledger CSV, ledger JSON, or broker statement CSV mapped by a template',
+        destination: 'Investment ledger transactions',
+        anchor: '#ledger-import',
+        note: 'Previewed row by row first; only rows you approve are committed, duplicates are flagged, and rejected rows can be corrected against the original file.',
+    },
+    {
+        id: 'statement-xlsx',
+        group: 'investments',
+        name: 'Broker statement spreadsheet (.xlsx)',
+        format: 'Broker statement spreadsheet (.xlsx, at most 10 MiB) mapped by a template — in the ledger importer choose the format \'Broker statement spreadsheet (.xlsx, template mapping)\' (statement-xlsx) and select the statement template',
+        destination: 'Investment ledger transactions',
+        anchor: '#ledger-import',
+        note: 'Previewed row by row first; only rows you approve are committed, duplicates are flagged exactly as for statement CSV, and rejected rows name the spreadsheet row to fix. The first sheet is read with the header in row 1 (table starting at cell A1); Excel date cells are read as the calendar date shown (yyyy-mm-dd), so the template date format must be yyyy-mm-dd for date cells. Malformed or oversized workbooks are refused and nothing is imported.',
+    },
+    {
+        id: 'ledger-import-templates',
+        group: 'investments',
+        name: 'Statement import templates (JSON)',
+        format: 'Template collection JSON (schemaVersion 1)',
+        destination: 'Import templates',
+        anchor: '#ledger-import-templates',
+        note: 'A template only maps a provider’s columns onto ledger fields; it holds no statement data. Create one here before importing that provider’s statement CSV or statement spreadsheet (.xlsx).',
     },
     {
         id: 'investment-csv',
+        group: 'investments',
         name: 'Investment collections (CSV)',
         format: 'PFO-native collection CSVs (.csv, at most 10 MiB each)',
         destination: 'Investment and cash collections',
@@ -93,6 +185,7 @@ export const IMPORT_ROUTES = [
     },
     {
         id: 'statement-evidence',
+        group: 'investments',
         name: 'Broker statement evidence (JSON)',
         format: 'Normalized statement evidence JSON',
         destination: 'Statement evidence (immutable)',
@@ -100,7 +193,17 @@ export const IMPORT_ROUTES = [
         note: 'Evidence only — reconciliation never creates, edits or deletes ledger transactions.',
     },
     {
+        id: 'corporate-actions',
+        group: 'investments',
+        name: 'Corporate-action evidence (JSON)',
+        format: 'Corporate-action evidence JSON',
+        destination: 'Corporate-action evidence (pending review)',
+        anchor: '#investment-corporate-actions',
+        note: 'Evidence starts pending and needs a named reviewer to confirm; applying it never rewrites the ledger.',
+    },
+    {
         id: 'findings-log',
+        group: 'reconciliation',
         name: 'Reconciliation findings log (JSON)',
         format: 'Findings log JSON (schemaVersion 1)',
         destination: 'Reconciliation findings log (append-only)',
@@ -108,14 +211,77 @@ export const IMPORT_ROUTES = [
         note: 'The pasted log must extend the stored log; a log that drops or rewrites a stored check is refused.',
     },
     {
+        id: 'correction-proposals',
+        group: 'reconciliation',
+        name: 'Correction proposals log (JSON)',
+        format: 'Correction proposals JSON',
+        destination: 'Correction proposals',
+        anchor: '#ledger-correction-proposals',
+        note: 'Proposals change the ledger only after explicit approval and apply; importing the log itself changes nothing.',
+    },
+    {
+        id: 'pending-review',
+        group: 'reconciliation',
+        name: 'Pending-review queue (JSON)',
+        format: 'Queue JSON',
+        destination: 'Pending-review queue',
+        anchor: '#ledger-pending-review',
+        note: 'Only new item ids are added and no ledger record changes; committing approved items still runs the duplicate checks.',
+    },
+    {
+        id: 'account-connections',
+        group: 'reconciliation',
+        name: 'Account connections (JSON)',
+        format: 'Connections JSON',
+        destination: 'Account connection descriptors',
+        anchor: '#account-connections',
+        note: 'Descriptors only — never balances, holdings or credential material, and no live sync runs from the import.',
+    },
+    {
+        id: 'account-sync-history',
+        group: 'reconciliation',
+        name: 'Account sync history (JSON)',
+        format: 'Sync history JSON',
+        destination: 'Sync-run outcomes (append-only)',
+        anchor: '#account-connections',
+        note: 'Append-only: importing can only add recorded runs, never drop or rewrite one.',
+    },
+    {
+        id: 'account-linking',
+        group: 'reconciliation',
+        name: 'Account links (JSON)',
+        format: 'Links JSON',
+        destination: 'Family-to-ledger account links',
+        anchor: '#account-linking',
+        note: 'Links are explicit, never matched by similar names; one ledger account links to at most one family account.',
+    },
+    {
         id: 'backtesting-dataset',
+        group: 'research',
         name: 'Backtesting dataset (CSV + metadata)',
         format: 'NSE daily OHLCV CSV (at most 64 MiB) with explicit metadata JSON',
         destination: 'Separate historical dataset catalog (SQLite)',
         anchor: '#backtesting-datasets',
-        note: 'Requires the server started with PFO_BACKTESTING_ENABLED=true. Importing alone never runs a strategy.',
+        note: 'Requires the server started with PFO_BACKTESTING_ENABLED=true and a dataset you are permitted to use. Importing alone never runs a strategy.',
     },
 ];
+
+/**
+ * Group import routes for the chooser, in IMPORT_ROUTE_GROUPS
+ * order. A route naming an unknown group is a programming error and
+ * throws rather than silently disappearing from the chooser.
+ */
+export function groupImportRoutes(routes = IMPORT_ROUTES) {
+    if (!Array.isArray(routes)) throw new TypeError('Import routes must be an array.');
+    const groups = IMPORT_ROUTE_GROUPS.map((group) => ({ ...group, routes: [] }));
+    const byId = new Map(groups.map((group) => [group.id, group]));
+    for (const route of routes) {
+        const group = byId.get(route.group);
+        if (!group) throw new TypeError(`Import route ${route.id} names unknown group ${route.group}.`);
+        group.routes.push(route);
+    }
+    return groups.filter((group) => group.routes.length > 0);
+}
 
 /**
  * Net-worth summary from validated records and validated historical

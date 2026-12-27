@@ -12,9 +12,9 @@
  * No scraping, no private-message access, no orders.
  */
 import {
-    analyzeSentiment, createInvestmentIdea, detectWarnings, extractClaims,
-    extractMentions, ingestDocument, labProviderGateStatus, MarketIntelligenceError,
-    verifyEvidence,
+    analyzeSentiment, assertDocumentsMentionTicker, createInvestmentIdea, detectWarnings,
+    documentMentionsTicker, extractClaims, extractMentions, ingestDocument,
+    labProviderGateStatus, MarketIntelligenceError, verifyEvidence,
 } from './index.js';
 import type {
     CompanyRegistryEntry, EvidenceAssessment, ExtractedClaim, IngestedDocument,
@@ -233,8 +233,22 @@ export async function runCostCheckedLabCall(input: {
     transport: LabCompletionTransport | null;
     /** Consent records for consent-linked documents (ai-commentary use). */
     consents?: readonly ConsentRecord[];
+    /**
+     * When the call is about a ticker, ticker + registry are
+     * required together and every document must actually mention
+     * the ticker/company/alias; irrelevant documents are refused
+     * before any network attempt, never silently sent as context.
+     */
+    ticker?: string;
+    registry?: readonly CompanyRegistryEntry[];
 }): Promise<{ commentary: string; advisoryOnly: true; entry: CostLedgerEntry }> {
     if (input.documents.length === 0) {fail('invalid-input', 'At least one permitted document is required.');}
+    if ((input.ticker === undefined) !== (input.registry === undefined)) {
+        fail('invalid-input', 'Ticker relevance requires ticker and registry together; one without the other cannot prove relevance, refused.');
+    }
+    if (input.ticker !== undefined && input.registry !== undefined) {
+        assertDocumentsMentionTicker(input.documents, input.ticker, input.registry);
+    }
     // External transmission is a distinct permitted use: a document
     // ingested under consent that does not permit AI commentary —
     // or whose consent is missing/expired/revoked at call time —
@@ -545,7 +559,10 @@ export interface PerspectiveView {
 }
 export interface MultiPerspectiveAnalysis {
     readonly ticker: string;
+    /** Ticker-relevant documents actually used as evidence. */
     readonly documentIds: readonly string[];
+    /** Documents excluded for not mentioning the ticker; never evidence. */
+    readonly excludedDocumentIds: readonly string[];
     readonly perspectives: readonly PerspectiveView[];
     readonly warnings: readonly IntelligenceWarning[];
     readonly evidence: readonly EvidenceRecord[];
@@ -557,22 +574,37 @@ export function buildMultiPerspectiveAnalysis(input: {
 }): MultiPerspectiveAnalysis {
     const ticker = text(input.ticker, 'ticker').toUpperCase();
     if (input.documents.length === 0) {fail('invalid-input', 'At least one permitted document is required.');}
-    const mentions = input.documents.flatMap((d) => extractMentions(d, input.registry));
+    // Ticker relevance is fail-closed: documents that never
+    // mention the ticker/company/alias are excluded and named,
+    // never silently used as evidence; none relevant = refused.
+    const relevant = input.documents.filter((d) => documentMentionsTicker(d, ticker, input.registry));
+    const excluded = input.documents.filter((d) => !relevant.includes(d));
+    if (relevant.length === 0) {
+        fail('invalid-input',
+            `No permitted document mentions ${ticker} (ticker, company name or registry alias); `
+            + `research refused rather than built on irrelevant document(s): `
+            + `${excluded.map((d) => `"${d.title}"`).join(', ')}.`);
+    }
+    const mentions = relevant.flatMap((d) => extractMentions(d, input.registry));
     const mine = mentions.filter((m) => m.ticker === ticker);
-    const sentiments = input.documents.map(analyzeSentiment);
-    const warnings = input.documents.flatMap((d, i) => detectWarnings(d, sentiments[i] as NonNullable<(typeof sentiments)[number]>));
-    const claims = input.documents.flatMap(extractClaims);
-    const evidence = claims.map((claim, i) => createEvidenceRecord(`evidence-${String(i + 1)}`, claim, input.documents));
+    const sentiments = relevant.map(analyzeSentiment);
+    const warnings = relevant.flatMap((d, i) => detectWarnings(d, sentiments[i] as NonNullable<(typeof sentiments)[number]>));
+    const claims = relevant.flatMap(extractClaims);
+    const evidence = claims.map((claim, i) => createEvidenceRecord(`evidence-${String(i + 1)}`, claim, relevant));
     const catalysts = warnings.filter((w) => w.kind === 'catalyst').map((w) => w.detail);
     const risks = warnings.filter((w) => w.severity !== 'info').map((w) => w.detail);
     return {
         ticker,
-        documentIds: input.documents.map((d) => d.id),
+        documentIds: relevant.map((d) => d.id),
+        excludedDocumentIds: excluded.map((d) => d.id),
         perspectives: [
             {
                 perspective: 'fundamental',
                 observations: [
-                    `${String(mine.reduce((s, m) => s + m.occurrences, 0))} registry mention(s) of ${ticker} across ${String(input.documents.length)} permitted document(s).`,
+                    `${String(mine.reduce((s, m) => s + m.occurrences, 0))} registry mention(s) of ${ticker} across ${String(relevant.length)} ticker-relevant permitted document(s)`
+                    + (excluded.length > 0
+                        ? `; ${String(excluded.length)} document(s) excluded for not mentioning ${ticker} (${excluded.map((d) => `"${d.title}"`).join(', ')}).`
+                        : '.'),
                     ...catalysts,
                     `${String(evidence.filter((e) => e.status === 'verified' || e.status === 'corroborated').length)} of ${String(evidence.length)} extracted claim(s) verified/corroborated; the rest remain unverified.`,
                 ],
@@ -593,7 +625,7 @@ export function buildMultiPerspectiveAnalysis(input: {
             },
         ],
         warnings, evidence,
-        syntheticOnly: input.documents.every((d) => d.synthetic),
+        syntheticOnly: relevant.every((d) => d.synthetic),
     };
 }
 export interface CriticReview {
@@ -602,6 +634,10 @@ export interface CriticReview {
 }
 export function criticReview(analysis: MultiPerspectiveAnalysis): CriticReview {
     const findings: string[] = [];
+    if (analysis.excludedDocumentIds.length > 0) {
+        findings.push(`${String(analysis.excludedDocumentIds.length)} document(s) excluded for not mentioning ${analysis.ticker} `
+            + `(${analysis.excludedDocumentIds.join(', ')}); not used as evidence.`);
+    }
     if (analysis.syntheticOnly) {findings.push('All documents are synthetic fixtures; this analysis can never support a real decision.');}
     const high = analysis.warnings.filter((w) => w.severity === 'high');
     if (high.length > 0) {findings.push(`${String(high.length)} high-severity manipulation/guaranteed-return warning(s); source claims are suspect.`);}
