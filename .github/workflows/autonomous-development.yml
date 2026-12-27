@@ -19,6 +19,7 @@ jobs:
     outputs:
       ready: ${{ steps.credentials.outputs.ready }}
       auth_mode: ${{ steps.credentials.outputs.auth_mode }}
+      gateway_model_ready: ${{ steps.gateway_probe.outputs.model_ready }}
     steps:
       - name: Check required secrets without exposing their values
         id: credentials
@@ -28,18 +29,14 @@ jobs:
           PFO_AUTOMATION_TOKEN: ${{ secrets.PFO_AUTOMATION_TOKEN }}
         shell: bash
         run: |
-          if [[ -n "$HCNSEC_API_KEY" && -n "$PFO_AUTOMATION_TOKEN" ]]; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-            echo "auth_mode=hcnsec" >> "$GITHUB_OUTPUT"
-            {
-              echo "## HCNSEC gateway mode selected"
-              echo
-              echo "The gateway will receive the code and prompts used by this engineering run. Do not store private financial records in the repository."
-            } >> "$GITHUB_STEP_SUMMARY"
-          elif [[ -n "$CLAUDE_CODE_OAUTH_TOKEN" && -n "$PFO_AUTOMATION_TOKEN" ]]; then
+          if [[ -n "$CLAUDE_CODE_OAUTH_TOKEN" && -n "$PFO_AUTOMATION_TOKEN" ]]; then
             echo "ready=true" >> "$GITHUB_OUTPUT"
             echo "auth_mode=claude" >> "$GITHUB_OUTPUT"
             echo "Claude Code OAuth mode selected."
+          elif [[ -n "$HCNSEC_API_KEY" && -n "$PFO_AUTOMATION_TOKEN" ]]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "auth_mode=hcnsec" >> "$GITHUB_OUTPUT"
+            echo "The configured model gateway will receive prompts and repository code."
           else
             echo "ready=false" >> "$GITHUB_OUTPUT"
             echo "auth_mode=none" >> "$GITHUB_OUTPUT"
@@ -55,10 +52,62 @@ jobs:
             echo "::warning::Autonomous agent skipped because required repository secrets are missing. See the job summary."
           fi
 
+      - name: Probe the model gateway without spending or printing credentials
+        id: gateway_probe
+        if: steps.credentials.outputs.auth_mode == 'hcnsec'
+        env:
+          HCNSEC_API_KEY: ${{ secrets.HCNSEC_API_KEY }}
+          PFO_GATEWAY_MODEL: ${{ vars.PFO_GATEWAY_MODEL || 'kimi-k3' }}
+        shell: bash
+        run: |
+          set +e
+          body="$RUNNER_TEMP/pfo-gateway-models.json"
+          http_code="$(curl -sS --connect-timeout 5 --max-time 20 -o "$body" -w '%{http_code}' \
+            -H "Authorization: Bearer $HCNSEC_API_KEY" \
+            'https://api.hcnsec.cn/v1/models?limit=1000' 2>"$RUNNER_TEMP/pfo-gateway-curl.err")"
+          curl_exit=$?
+          model_listed="unknown"
+          model_ready="false"
+          available_models="unavailable"
+          if [[ "$http_code" == "200" ]] && command -v jq >/dev/null 2>&1 && jq -e . "$body" >/dev/null 2>&1; then
+            available_models="$(jq -r '[(.data[]? | if type == "object" then (.id // .name) else . end), (.models[]? | if type == "object" then (.id // .name) else . end), (.items[]? | if type == "object" then (.id // .name) else . end)] | map(select(type == "string")) | unique | .[:50] | join(", ")' "$body")"
+            if jq -e --arg model "$PFO_GATEWAY_MODEL" '[(.data[]? | if type == "object" then (.id // .name) else . end), (.models[]? | if type == "object" then (.id // .name) else . end), (.items[]? | if type == "object" then (.id // .name) else . end)] | any(. == $model)' "$body" >/dev/null; then
+              model_listed="yes"
+              model_ready="true"
+            else
+              model_listed="no"
+            fi
+          elif [[ "$http_code" == "404" ]]; then
+            model_ready="true"
+          fi
+          {
+            echo "## Model-gateway preflight"
+            echo
+            printf -- '- HTTP status: %s (curl exit: %s)\n' "$http_code" "$curl_exit"
+            printf -- '- Configured model %s listed: %s\n' "$PFO_GATEWAY_MODEL" "$model_listed"
+            if [[ "$http_code" == "200" && "$model_listed" == "no" ]]; then
+              printf -- '- Available model IDs (first 50): %s\n' "$available_models"
+              echo
+              echo "Worker dispatch is blocked: set PFO_GATEWAY_MODEL to an exact ID shown above."
+            elif [[ "$http_code" == "401" || "$http_code" == "403" ]]; then
+              echo
+              echo "Worker dispatch is blocked: gateway authentication was rejected (HTTP $http_code)."
+            elif [[ "$http_code" == "000" || "$curl_exit" != "0" ]]; then
+              echo
+              echo "Worker dispatch is blocked: gateway reachability failed."
+            elif [[ "$http_code" == "404" ]]; then
+              echo
+              echo "Model-list endpoint is unsupported; the Messages request remains the compatibility check."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "model_ready=$model_ready" >> "$GITHUB_OUTPUT"
+          rm -f "$body" "$RUNNER_TEMP/pfo-gateway-curl.err"
+          exit 0
+
   develop:
     name: Autonomous engineering cycle
     needs: preflight
-    if: needs.preflight.outputs.ready == 'true'
+    if: needs.preflight.outputs.ready == 'true' && (needs.preflight.outputs.auth_mode == 'claude' || needs.preflight.outputs.gateway_model_ready == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 50
     permissions:
@@ -88,17 +137,45 @@ jobs:
           node-version: 22
           cache: pnpm
 
+      - name: Install gateway-compatible Claude Code launcher
+        if: needs.preflight.outputs.auth_mode == 'hcnsec'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Claude Code GitHub Action sets two action markers that some
+          # Anthropic-compatible gateways mishandle. Invoke the CLI through
+          # a wrapper that removes only those markers for the child process.
+          curl -fsSL https://claude.ai/install.sh | bash
+          claude_bin="$HOME/.local/bin/claude"
+          if [[ ! -x "$claude_bin" ]]; then
+            echo "::error::Claude Code installer did not create $claude_bin"
+            exit 1
+          fi
+          wrapper="$RUNNER_TEMP/claude-gateway-wrapper"
+          {
+            printf '#!/usr/bin/env sh\n'
+            printf 'unset CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_ACTION\n'
+            printf 'exec "%s" "$@"\n' "$claude_bin"
+          } > "$wrapper"
+          chmod 700 "$wrapper"
+          "$wrapper" --version
+
       - name: Run bounded autonomous development cycle
+        id: claude
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         env:
           PFO_PR_TITLE_FILE: ${{ runner.temp }}/pfo-pr-title.txt
           PFO_PR_BODY_FILE: ${{ runner.temp }}/pfo-pr-body.md
           ANTHROPIC_BASE_URL: ${{ needs.preflight.outputs.auth_mode == 'hcnsec' && 'https://api.hcnsec.cn' || '' }}
           ANTHROPIC_AUTH_TOKEN: ${{ needs.preflight.outputs.auth_mode == 'hcnsec' && secrets.HCNSEC_API_KEY || '' }}
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
         with:
           anthropic_api_key: ${{ needs.preflight.outputs.auth_mode == 'hcnsec' && secrets.HCNSEC_API_KEY || '' }}
           claude_code_oauth_token: ${{ needs.preflight.outputs.auth_mode == 'claude' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
           github_token: ${{ github.token }}
+          path_to_claude_code_executable: ${{ needs.preflight.outputs.auth_mode == 'hcnsec' && format('{0}/claude-gateway-wrapper', runner.temp) || '' }}
+          classify_inline_comments: "false"
+          show_full_output: false
           prompt: |
             You are the autonomous engineering agent for PFO OS in this repository. Perform exactly one focused, production-quality engineering cycle, not a broad rewrite.
 
@@ -145,6 +222,35 @@ jobs:
             ${{ needs.preflight.outputs.auth_mode == 'hcnsec' && format('--model {0}', vars.PFO_GATEWAY_MODEL || 'kimi-k3') || '' }}
             --max-turns 60
             --allowedTools "Read,Edit,Write,Glob,Grep,Bash(pnpm:*),Bash(corepack:*),Bash(node:*),Bash(npm:*),Bash(pwsh:*),Bash(git:*),Bash(date:*),Bash(cat:*),Bash(ls:*),Bash(find:*),Bash(grep:*),Bash(sed:*),Bash(head:*),Bash(tail:*),Bash(sort:*),Bash(cut:*),Bash(mkdir:*),Bash(python:*),Bash(python3:*)"
+
+      - name: Summarize sanitized Claude execution result
+        if: always()
+        env:
+          CLAUDE_ACTION_OUTCOME: ${{ steps.claude.outcome }}
+        shell: bash
+        run: |
+          set +e
+          output="$RUNNER_TEMP/claude-execution-output.json"
+          {
+            echo "## Claude execution diagnostics (sanitized)"
+            echo
+            printf -- '- Action outcome: %s\n' "$CLAUDE_ACTION_OUTCOME"
+            if [[ -s "$output" ]] && command -v jq >/dev/null 2>&1; then
+              summary="$(jq -s 'flatten | map(select(.type == "result") | {subtype, is_error, error_status, api_error_status, terminal_reason, duration_ms, num_turns, total_cost_usd, modelUsage}) | last // {}' "$output" 2>/dev/null)"
+              if [[ -n "$summary" ]]; then
+                echo
+                echo "Sanitized result metadata:"
+                printf '%s\n' "$summary"
+              else
+                echo
+                echo "No parseable result metadata was written. Conversation content and raw output were not displayed."
+              fi
+            else
+              echo
+              echo "No execution output file was available. Conversation content and raw output were not displayed."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
 
       - name: Publish committed change as a pull request
         if: success()
