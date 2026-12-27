@@ -48,7 +48,7 @@ jobs:
               [[ -n "$PFO_AUTOMATION_TOKEN" ]] || echo "- PFO_AUTOMATION_TOKEN — fine-grained GitHub token scoped to this repository with Contents, Pull requests, and Issues read/write; Actions read."
               echo
               echo "No credentials were printed or modified by this workflow."
-            } >> "$GITHUB_STEP_SUMMARY"
+            } | tee -a "$GITHUB_STEP_SUMMARY"
             echo "::warning::Autonomous agent skipped because required repository secrets are missing. See the job summary."
           fi
 
@@ -266,7 +266,13 @@ jobs:
             echo
             printf -- '- Action outcome: %s\n' "$CLAUDE_ACTION_OUTCOME"
             if [[ -s "$output" ]] && command -v jq >/dev/null 2>&1; then
-              summary="$(jq -s 'flatten | map(select(.type == "result") | {subtype, is_error, error_status, api_error_status, terminal_reason, duration_ms, num_turns, total_cost_usd, modelUsage}) | last // {}' "$output" 2>/dev/null)"
+              summary="$(jq -s '
+              {
+                result: (map(select(.type == "result") | {subtype, is_error, error_status, api_error_status, terminal_reason, duration_ms, num_turns, total_cost_usd, permission_denials_count, modelUsage}) | last // {}),
+                tool_use_counts: ([.[] | select(.type == "assistant") | .message.content[]? | select(.type == "tool_use") | .name] | group_by(.) | map({tool: .[0], count: length})),
+                denied_tools: ([.[] | select(.type == "result") | .permission_denials[]? | (.tool_name // .toolName // .name // "unknown")] | unique)
+              }
+              ' "$output" 2>/dev/null)"
               if [[ -n "$summary" ]]; then
                 echo
                 echo "Sanitized result metadata:"

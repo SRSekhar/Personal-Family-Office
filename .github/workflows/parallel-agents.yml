@@ -47,7 +47,7 @@ jobs:
               echo
               echo "Configure either CLAUDE_CODE_OAUTH_TOKEN or HCNSEC_API_KEY, plus PFO_AUTOMATION_TOKEN, in repository Actions secrets."
               echo "No credential values were displayed or modified."
-            } >> "$GITHUB_STEP_SUMMARY"
+            } | tee -a "$GITHUB_STEP_SUMMARY"
             echo "::warning::Parallel agents skipped because required credentials are missing."
           fi
 
@@ -149,14 +149,6 @@ jobs:
             label: Calculator Agent
             scope: "packages/calculators/** and their direct tests"
             mission: "Find and fix one concrete calculation correctness or edge-case gap supported by the active sprint, backlog, or reproducible defect. Preserve existing domain contracts and avoid duplicating formulas."
-          - role: dashboard
-            label: Dashboard Agent
-            scope: "apps/dashboard/**, scripts/dashboard/**, and direct dashboard/browser tests"
-            mission: "Find and complete one concrete local-first dashboard workflow gap or reproducible browser defect. Preserve sample/private separation and existing local-only privacy boundaries."
-          - role: reports-data
-            label: Reports & Data Integrity Agent
-            scope: "packages/models/**, packages/reports/**, apps/cli/**, and their direct tests"
-            mission: "Find and fix one concrete import/export, backup/restore, validation, or offline-report correctness gap. Use synthetic fixtures and preserve existing schemas unless a documented migration is required."
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -232,6 +224,7 @@ jobs:
             - Node.js 22 and pnpm 11.25.0 are preinstalled on the runner; run `pnpm install --frozen-lockfile` before running any tests.
             - Read .ai/AI_CONTEXT.md, .ai/AI_CONTRACT.md, .ai/PROJECT_STATE.md, .ai/CURRENT_SPRINT.md, and .ai/HANDOFF.md. Read START_HERE.md if present and one directly relevant ADR.
             - Check the working tree and inspect only the selected task's relevant files and direct tests.
+            - Use only the provided Read/Edit/Write/Glob/Grep and approved Bash command tools. Do not invoke Task/Agent, WebSearch/WebFetch, or unapproved tools. If an allowed operation is denied, stop rather than retrying alternate shell spellings.
             - Select exactly one actionable task in the owned scope. Prefer a reproducible defect, failing test, or explicitly unfinished sprint item. If no safe task exists, write a concise blocker to the job summary and stop without an empty commit.
             - Do not edit shared sprint/handoff files concurrently. Stay within the owned scope; document cross-scope dependencies instead of changing another agent's files.
 
@@ -269,7 +262,50 @@ jobs:
             echo
             printf -- '- Action outcome: %s\n' "$CLAUDE_ACTION_OUTCOME"
             if [[ -s "$output" ]] && command -v jq >/dev/null 2>&1; then
-              summary="$(jq -s 'flatten | map(select(.type == "result") | {subtype, is_error, error_status, api_error_status, terminal_reason, duration_ms, num_turns, total_cost_usd, modelUsage}) | last // {}' "$output" 2>/dev/null)"
+              summary="$(jq -s '
+              . as $events
+              | [
+                  $events[]
+                  | select(.type == "assistant")
+                  | .message.content[]?
+                  | select(.type == "tool_use")
+                  | {id, name}
+                ] as $tool_uses
+              | {
+                  result: (
+                    [$events[] | select(.type == "result") | {
+                      subtype, is_error, error_status, api_error_status, terminal_reason,
+                      duration_ms, num_turns, total_cost_usd, permission_denials_count, modelUsage
+                    }] | last // {}
+                  ),
+                  tool_use_counts: (
+                    [$tool_uses[].name]
+                    | group_by(.)
+                    | map({tool: .[0], count: length})
+                  ),
+                  denied_tools: (
+                    [
+                      $events[]
+                      | select(.type == "user")
+                      | .message.content[]?
+                      | select(.type == "tool_result" and .is_error == true)
+                      | select(
+                          ((.content // "") | if type == "string" then test("permission|denied|not allowed|approval"; "i") else
+                            (map(.text // "") | join(" ") | test("permission|denied|not allowed|approval"; "i")) end)
+                        )
+                      | .tool_use_id as $id
+                      | $tool_uses[] | select(.id == $id) | .name
+                    ]
+                    + [
+                      $events[]
+                      | select(.type == "result")
+                      | .permission_denials[]?
+                      | (.tool_name // .toolName // .name // "unknown")
+                    ]
+                    | unique
+                  )
+                }
+              ' "$output" 2>/dev/null)"
               if [[ -n "$summary" ]]; then
                 echo
                 echo "Sanitized result metadata:"
@@ -282,7 +318,7 @@ jobs:
               echo
               echo "No execution output file was available. Conversation content and raw output were not displayed."
             fi
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
           exit 0
 
       - name: Publish committed change as a pull request
