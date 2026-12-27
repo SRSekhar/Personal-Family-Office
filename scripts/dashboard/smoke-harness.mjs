@@ -252,7 +252,33 @@ export function armDialog(page, action = 'accept', options = {}) {
 async function armInPageDialog(page, action, options, selectors) {
     const timeout = options.timeout ?? SMOKE_DEFAULT_TIMEOUT_MS;
     const dialog = page.locator(selectors.dialog);
-    await dialog.waitFor({ state: 'visible', timeout });
+    try {
+        await dialog.waitFor({ state: 'visible', timeout });
+    } catch (error) {
+        // A dialog that never opens is otherwise an uncapturable
+        // locator timeout (PR #617): name what the page showed
+        // instead — toast (a refusal/failure message), either
+        // dialog's open state and text — in the first line, so the
+        // CI annotation carries the cause. Diagnostics only; the
+        // failure itself is unchanged.
+        let detail = 'page state unavailable';
+        try {
+            detail = await page.evaluate(() => {
+                const text = (selector) => globalThis.document.querySelector(selector)?.textContent?.trim().slice(0, 200) ?? '';
+                const open = (selector) => globalThis.document.querySelector(selector)?.open === true;
+                return 'toast="' + text('#toast') + '" confirmOpen=' + open('#confirm-dialog')
+                    + ' confirmText="' + text('#confirm-dialog-text') + '"'
+                    + ' restoreOpen=' + open('#restore-preview-dialog')
+                    + ' restoreText="' + text('#restore-preview-text') + '"';
+            });
+        } catch { /* keep the original timeout as the failure */ }
+        throw new Error(
+            'In-page dialog ' + selectors.dialog + ' did not become visible within '
+            + timeout + 'ms; ' + detail + ' (original: '
+            + (error instanceof Error ? error.message.split('\n')[0] : String(error)) + ')',
+            { cause: error },
+        );
+    }
     const message = await page.locator(selectors.text).textContent();
     if (action === 'dismiss') {
         await page.locator(selectors.cancel).click();

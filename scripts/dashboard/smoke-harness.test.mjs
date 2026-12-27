@@ -234,6 +234,22 @@ describe('armRestorePreview', () => {
             .resolves.toMatch(/Backup import preview/);
         expect(page.clicks).toEqual(['#restore-preview-cancel-button']);
     });
+
+    it('a preview that never opens fails naming the toast and dialog state', async () => {
+        const page = {
+            locator() {
+                return {
+                    async waitFor() { throw new Error('locator.waitFor: Timeout 30000ms exceeded.'); },
+                };
+            },
+            async evaluate() {
+                return 'toast="Import cancelled." confirmOpen=true confirmText="Delete?"'
+                    + ' restoreOpen=false restoreText=""';
+            },
+        };
+        await expect(armRestorePreview(page, 'accept'))
+            .rejects.toThrow(/did not become visible.*toast="Import cancelled\." confirmOpen=true/);
+    });
 });
 
 describe('armConfirmDialog', () => {

@@ -8,7 +8,7 @@ import {
 } from './instrument-classification.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 import { confirmInPage } from './confirm-dialog.js';
-import { assertRecordFormUnchanged, captureRecordFormBaseline, createCollectionGuard } from './storage.js';
+import { CrossTabDivergenceError, assertRecordFormUnchanged, captureRecordFormBaseline, createCollectionGuard } from './storage.js';
 const collectionGuard = createCollectionGuard(() => localStorage);
 // Wave P2 stale-latest guard: this form is populated from the
 // latest immutable policy version, and saving appends the next
@@ -442,8 +442,12 @@ export function initializeInvestmentAllocationWorkspace() {
                 collectionGuard.note(POLICY_KEY, policyStorageBaseline);
                 try {
                     collectionGuard.write(POLICY_KEY, JSON.stringify(validated), 'Allocation policies');
-                } catch {
-                    throw new Error('Allocation policies changed in another tab while this version was being prepared. Reload the policy history and retry; no changes were written.');
+                } catch (error) {
+                    // Only divergence gets the cross-tab message; a
+                    // storage failure (quota etc.) must surface as
+                    // itself, not masquerade as a conflict.
+                    if (!(error instanceof CrossTabDivergenceError)) throw error;
+                    throw new Error('Allocation policies changed in another tab while this version was being prepared. Reload the policy history and retry; no changes were written.', { cause: error });
                 }
             };
             if (navigator.locks?.request) await navigator.locks.request('pfo-os-investment-allocation-policy-write', commitPolicyVersion);
