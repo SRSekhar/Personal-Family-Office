@@ -1,4 +1,4 @@
-# Handoff — 2026-12-19 (Mission 10 A–J + next wave P–R/F-persistence merged, PR #542–#562)
+# Handoff — 2026-12-27 (PFO agent recovery and current execution gates)
 
 ## Current verified state — 2026-12-27
 
