@@ -1,21 +1,19 @@
-# Handoff — 2026-12-27 (PFO agent recovery and current execution gates)
+# Handoff — 2026-12-27 (Muse GitHub App write-access gate)
 
-## Current verified state — 2026-12-27
+## Current verified state — 2026-12-27 (Muse write-access gate)
 
-**Read this section first. The 2026-12-19 snapshot below is historical and superseded.**
+**This section supersedes older agent-recovery notes below.**
 
-- Main base before this recovery PR: `7d027fbf`.
-- Merged recovery PRs:
-  - **#602** — gateway model-catalogue preflight and fail-closed worker dispatch.
-  - **#603** — standalone Claude CLI wrapper to remove incompatible GitHub Action marker variables; one-at-a-time agent execution.
-  - **#604** — safe gateway catalogue diagnostics in job logs and step summaries.
-  - **#605** — migrate the retired `kimi-k3` value to the exact catalogue ID `Qwen3.8-27B` (free-tier), while preserving any other explicit model override.
-- **Worker run #229:** the gateway and CLI initialized `Qwen3.8-27B` successfully. The agent then ended with `error_max_turns` after 36 reported turns and 11 permission denials; no agent PR was published. The CLI reported `total_cost_usd=0.6259488`; this is an estimate field, not proof of HCNSEC billing or free-credit deduction.
-- **PR #606** adds sanitized tool-use/permission diagnostics, removes automatic push-triggered model runs for workflow-only changes, and pauses hourly agent invocations until the permission issue is diagnosed. Manual `workflow_dispatch` remains available. Do not use `bypassPermissions` or widen shell access without identifying the denied tools first.
-- **Bootstrap status:** `scripts/build/Initialize-PFO.ps1` already exists. CI exercises repository bootstrap safety and `-WhatIf` behavior; no duplicate initializer should be created.
-- Next execution gate: merge #606 only after CI and Secret Scan pass; inspect denied tool names from the sanitized result; add only the minimum safe tool permissions; run one manual canary; restore the hourly schedule only after an agent produces a tested commit/PR.
+- Main: `70f1b2e4` (PR #606 merged); zero open PRs at the latest live check.
+- The F–P execution manifests have zero overlap with the workflow changes. Exact-tip pushes for those workstreams are safe; keep their existing scope boundaries and do not rebase them onto an unverified tip.
+- Model/gateway initialization is working. The remaining Muse blocker is **GitHub App installation authorization**: the write probe returns HTTP 403. This is not a YAML, model-catalogue, runner, or Claude tool-permission defect.
+- Maintainer action required on the Muse GitHub App installation for `SRSekhar/Personal-Family-Office`: grant **Contents: Read and write** and **Pull requests: Read and write**; confirm this repository is selected in the installation; approve/reinstall if GitHub prompts for updated permissions. Do not grant broader permissions.
+- After the permission change, repeat the write probe, then verify branch creation and PR creation on a disposable canary branch. Only after both succeed should Muse resume publishing real work.
+- Canary worker run #237 / Actions run `52107087063` must be inspected in the GitHub Actions UI. The connected GitHub interface cannot retrieve its job diagnostics; do not infer its result.
+- `parallel-agent-scheduler.yml` still contains an hourly cron declaration, but its job condition intentionally excludes `schedule` events. It dispatches only on the controlled workflow-file push or intentional manual dispatch. Do not mistake the inert cron event for an active hourly worker.
+- Keep agent execution serial and canary-only until the write probe, branch creation, PR creation, and one tested agent PR all succeed. Do not use `bypassPermissions`, widen workflow permissions, rotate secrets, or change model settings to address this 403.
 
-## Historical snapshot — Mission 10 + maximum-execution next wave (2026-12-19)
+## Historical snapshot — Mission 10## Historical snapshot — Mission 10 + maximum-execution next wave (2026-12-19)
 
 **Historical snapshot; superseded by the 2026-12-27 current state above.**
 

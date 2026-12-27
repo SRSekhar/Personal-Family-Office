@@ -1,3 +1,18 @@
+## Sprint continuation — Muse access recovery (2026-12-27)
+
+## Current verified state — 2026-12-27 (Muse write-access gate)
+
+**This section supersedes older agent-recovery notes below.**
+
+- Main: `70f1b2e4` (PR #606 merged); zero open PRs at the latest live check.
+- The F–P execution manifests have zero overlap with the workflow changes. Exact-tip pushes for those workstreams are safe; keep their existing scope boundaries and do not rebase them onto an unverified tip.
+- Model/gateway initialization is working. The remaining Muse blocker is **GitHub App installation authorization**: the write probe returns HTTP 403. This is not a YAML, model-catalogue, runner, or Claude tool-permission defect.
+- Maintainer action required on the Muse GitHub App installation for `SRSekhar/Personal-Family-Office`: grant **Contents: Read and write** and **Pull requests: Read and write**; confirm this repository is selected in the installation; approve/reinstall if GitHub prompts for updated permissions. Do not grant broader permissions.
+- After the permission change, repeat the write probe, then verify branch creation and PR creation on a disposable canary branch. Only after both succeed should Muse resume publishing real work.
+- Canary worker run #237 / Actions run `52107087063` must be inspected in the GitHub Actions UI. The connected GitHub interface cannot retrieve its job diagnostics; do not infer its result.
+- `parallel-agent-scheduler.yml` still contains an hourly cron declaration, but its job condition intentionally excludes `schedule` events. It dispatches only on the controlled workflow-file push or intentional manual dispatch. Do not mistake the inert cron event for an active hourly worker.
+- Keep agent execution serial and canary-only until the write probe, branch creation, PR creation, and one tested agent PR all succeed. Do not use `bypassPermissions`, widen workflow permissions, rotate secrets, or change model settings to address this 403.
+
 ## Mission 10 + maximum-execution next wave — current state (2026-12-19)
 
 **Read this section first. Everything below it is dated history.**
