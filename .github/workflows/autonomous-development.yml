@@ -70,7 +70,7 @@ jobs:
           model_ready="false"
           catalogue_state="unavailable"
           available_models="unavailable"
-          model_query='[(if type == "array" then .[] else empty end), (.data? // []), (.models? // []), (.items? // []), (.data.models? // []), (.result.data? // []), (.result.models? // [])] | flatten | map(if type == "object" then (.id // .name // .model) else . end)'
+          model_query='[(if type == "array" then .[] else empty end), (if type == "object" then (.data? // []) else [] end), (if type == "object" then (.models? // []) else [] end), (if type == "object" then (.items? // []) else [] end), (if type == "object" and (.data | type) == "object" then (.data.models? // []) else [] end), (if type == "object" and (.result | type) == "object" then (.result.data? // []) else [] end), (if type == "object" and (.result | type) == "object" then (.result.models? // []) else [] end)] | flatten | map(if type == "object" then (.id // .name // .model) else . end)'
 
           if [[ "$http_code" == "200" ]]; then
             if command -v jq >/dev/null 2>&1 && jq -e . "$body" >/dev/null 2>&1; then
@@ -79,7 +79,7 @@ jobs:
               if [[ -z "$available_models" ]]; then
                 catalogue_state="no-model-ids-parsed"
                 model_listed="unavailable"
-              elif jq -e --arg model "$PFO_GATEWAY_MODEL" "$model_query | any(. == \\$model)" "$body" >/dev/null 2>&1; then
+              elif jq -e --arg model "$PFO_GATEWAY_MODEL" "$model_query | any(. == \$model)" "$body" >/dev/null 2>&1; then
                 model_listed="yes"
                 model_ready="true"
               else
