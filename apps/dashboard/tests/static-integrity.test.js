@@ -974,6 +974,42 @@ describe('account linking workspace integrity', () => {
         expect(offenders, 'dispatch-then-direct-render sites').toEqual([]);
     });
 
+    it('never renders directly within three lines of an announcement (Wave P2 sweep)', async () => {
+        // The adjacency pin above missed the remaining doubles:
+        // render() separated from the announcement by a form reset
+        // or selection lines, render() before the announcement,
+        // and cross-function announce-then-render. Wave P2 removed
+        // those in ai-explanation, allocation, concentration
+        // (triple render), exposure-policy, instrument
+        // classification and the drawdown calendar/snapshot
+        // workspaces, and scoped app.js's own listener (goals +
+        // drawdown dependencies, autosave unconditional) instead
+        // of re-rendering four drawdown workspaces per announce.
+        // app.js is allowlisted: its restore render() is the main
+        // dashboard render, which no listener performs.
+        const names = (await readdir(dashboardRoot)).filter(
+            (name) => name.endsWith('.js') && name !== 'app.js');
+        const offenders = [];
+        for (const name of names) {
+            const lines = (await readDashboardFile(name)).split('\n');
+            lines.forEach((line, index) => {
+                if (!line.includes('announceWorkspaceUpdated(window')
+                    && !line.includes("dispatchEvent(new Event('pfo:workspace-updated'))")) return;
+                for (let offset = -3; offset <= 3; offset += 1) {
+                    if (offset === 0) continue;
+                    if (/^\s*(await\s+)?render\(\);\s*$/.test(lines[index + offset] ?? '')) {
+                        offenders.push(name + ':' + (index + 1));
+                    }
+                }
+            });
+        }
+        expect(offenders, 'announce-adjacent direct render sites').toEqual([]);
+        const app = await readDashboardFile('app.js');
+        expect(app).toContain('shouldRefreshForEvent(event, [GOALS_STORAGE_KEY])');
+        expect(app).toContain('INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY');
+        expect(app).toContain("if (workspace === 'private') drawdownReportWorkspace?.render();");
+    });
+
     it('wires the snapshot to resolve links from the server record merged with localStorage', async () => {
         const workspace = await readDashboardFile('investment-portfolio-snapshot-workspace.js');
         expect(workspace).toContain("from './account-linking.js'");

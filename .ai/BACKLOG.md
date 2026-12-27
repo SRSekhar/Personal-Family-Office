@@ -104,18 +104,28 @@ this documentation refresh is increment 10. Suite on main: 255 files /
 - [ ] **Broker read-only credentials (owner):** Kite implemented read-only,
   never called; activation needs owner-supplied credentials and explicit
   approval. No live trading under any current decision.
-- [ ] **Older double-render sweep:** dispatch+direct-render sites remain in
-  account-connections (5), pending-review (3), import-templates (2),
-  reconciliation-history (2), drawdown-snapshot (1), findings-log (1)
-  workspaces. Newer workspaces are guarded; sweep is a focused follow-up.
+- [ ] **Double-render sweep (queued Wave P2):** the older sites listed
+  here previously (account-connections 5, pending-review 3,
+  import-templates 2, reconciliation-history 2, drawdown-snapshot 1,
+  findings-log 1) were removed by merged #537; Wave P2 removed the
+  remaining self-doubles the adjacency pin missed (ai-explanation,
+  allocation, concentration triple-render, exposure-policy,
+  instrument-classification, drawdown calendar/snapshot) and scoped
+  app.js's listener. Residual: unscoped workspace-updated listeners
+  in financial-intelligence, investment-csv, portfolio-snapshot,
+  mission6-views and onboarding still render on every announcement
+  (perf-only; scoping needs per-workspace dependency audit).
 - [ ] **Known limitations carried forward:** statement evidence enters as
   hand-authored JSON (deriving it from an import session is future
-  integration); historical import outcome-report bodies have no
-  by-session read endpoint. (Resolved since: `.xlsx` statement import
-  landed in queued Wave G; workspace-mode persistence landed on main in
-  Wave E; correction-proposal CSV destination/provenance columns and
-  asset-class/drawdown unapplied-CA warnings landed in queued Wave N
-  slice 3.)
+  integration; queued Wave P2 made the JSON boundary strict —
+  unknown fields refused by name, transfer destination must be a
+  known same-currency account, empty import refused); historical
+  import outcome-report bodies have no by-session read endpoint.
+  (Resolved since: `.xlsx` statement import landed in queued Wave
+  G; workspace-mode persistence landed on main in Wave E;
+  correction-proposal CSV destination/provenance columns and
+  asset-class/drawdown unapplied-CA warnings landed in queued Wave
+  N slice 3.)
 
 ---
 

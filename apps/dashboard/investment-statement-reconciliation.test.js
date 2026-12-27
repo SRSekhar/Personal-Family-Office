@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
     reconcileInvestmentStatement, reconcileInvestmentStatementEvidence, validateInvestmentStatementEvidence
@@ -307,5 +308,73 @@ describe('statement reconciliation at 100k scale (Wave H3)', () => {
         });
         expect(result.summary).toMatchObject({ statementCount: 4, reconciled: 4, incomplete: 0 });
         expect(isinReads).toBe(1);
+    });
+});
+
+describe('Wave P2 statement-evidence JSON completeness', () => {
+    const validate = (evidence, overrides = {}) => () => validateInvestmentStatementEvidence({
+        ...base, ...overrides, investmentStatementEvidence: evidence,
+    });
+    it('refuses unknown fields by name instead of silently dropping hand-authored JSON', () => {
+        // A misspelled provenance/matching field must refuse, not
+        // normalize away: the evidence would otherwise lose its
+        // external reference with no signal.
+        expect(validate([statement({ statementRefernce: 'STMT-1' })]))
+            .toThrow(/Statement evidence has unknown field\(s\): statementRefernce/);
+        const row = { ...statement().rows[0], externalRefrence: 'BROKER-001' };
+        delete row.externalReference;
+        expect(validate([statement({ rows: [row] })]))
+            .toThrow(/Transaction statement row 1 has unknown field\(s\): externalRefrence/);
+        expect(validate([statement({
+            rows: [{ ...statement().rows[0], cashAmount: { amount: -1000, currency: 'INR', paise: -100000 } }],
+        })])).toThrow(/cashAmount has unknown field\(s\): paise/);
+        expect(validate([statement({
+            kind: 'holdings',
+            rows: [{ sourceRowId: 'h-1', instrumentId: 'instrument-1', quantity: 10, externalReference: 'X' }],
+        })])).toThrow(/Holdings statement row 1 has unknown field\(s\): externalReference/);
+        expect(validate([null])).toThrow(/Statement evidence must be an object/);
+        expect(validate([statement({ rows: ['line-1'] })]))
+            .toThrow(/Transaction statement row 1 must be an object/);
+    });
+    it('still accepts exactly the normalized stored shape (round-trip)', () => {
+        const once = validateInvestmentStatementEvidence({
+            ...base, investmentStatementEvidence: [statement()],
+        }).investmentStatementEvidence;
+        const twice = validateInvestmentStatementEvidence({
+            ...base, investmentStatementEvidence: once,
+        }).investmentStatementEvidence;
+        expect(twice).toEqual(once);
+    });
+    it('refuses a transfer destination that is unknown or in another currency', () => {
+        const account2 = { id: 'account-2', name: 'Second', institution: 'Broker Ltd', type: 'Brokerage', currency: 'INR' };
+        const usdAccount = { ...account2, id: 'account-usd', currency: 'USD' };
+        const transferRow = {
+            sourceRowId: 'line-trf', effectiveAt: '2026-10-05T00:00:00.000Z',
+            instrumentId: 'instrument-1', type: 'Transfer',
+            cashAmount: { amount: 0, currency: 'INR' }, quantity: 4,
+            destinationAccountId: 'missing-account',
+        };
+        expect(validate([statement({ rows: [transferRow] })],
+            { investmentAccounts: [account, account2] }))
+            .toThrow(/destinationAccountId references an unknown investment account/);
+        expect(validate([statement({ rows: [{ ...transferRow, destinationAccountId: 'account-usd' }] })],
+            { investmentAccounts: [account, usdAccount] }))
+            .toThrow(/destination account currency must match the statement currency/);
+        // Known same-currency destination still validates.
+        expect(validateInvestmentStatementEvidence({
+            ...base, investmentAccounts: [account, account2],
+            investmentStatementEvidence: [statement({
+                rows: [{ ...transferRow, destinationAccountId: 'account-2' }],
+            })],
+        }).investmentStatementEvidence[0].rows[0].destinationAccountId).toBe('account-2');
+    });
+});
+
+describe('Wave P2 statement-evidence import guard', () => {
+    it('refuses an empty JSON array instead of reporting zero documents saved', () => {
+        const workspace = readFileSync(
+            new URL('./investment-statement-reconciliation-workspace.js', import.meta.url), 'utf8');
+        expect(workspace).toContain('incoming.length === 0');
+        expect(workspace).toContain('contains no documents; nothing was imported');
     });
 });

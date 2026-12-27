@@ -35,7 +35,16 @@
  *    segment); on failure `tracker.fail` prints the step, the error
  *    and, under GitHub Actions, a `::error` annotation naming the
  *    script and step, so the failing segment is visible in the CI
- *    summary without downloading logs or artifacts.
+ *    summary without downloading logs or artifacts. Wave P2: the
+ *    annotation also carries elapsed time, a bounded excerpt of
+ *    the error beyond its first line (Playwright timeouts put the
+ *    locator/call-log there — the first line alone was generic,
+ *    which is why intermittent smoke root causes stayed
+ *    uncaptured when CI logs were inaccessible), and any
+ *    diagnostics a script registers via `tracker.diagnostics`
+ *    (accumulated page errors, console errors, failed requests,
+ *    current URL). Diagnostics are bounded and best-effort: a
+ *    throwing provider is reported, never masks the failure.
  *  - Cleanup masking. `tracker.cleanup` runs finally-block teardown
  *    so a close/remove failure is reported but never replaces the
  *    original failure; on an otherwise passing run a cleanup failure
@@ -90,6 +99,9 @@ export function createSmokeTracker(name, streams = {}) {
     let currentStep = 'startup';
     let lastPass = null;
     let failed = false;
+    let diagnosticsProvider = null;
+    const startedAt = Date.now();
+    let lastPassAt = null;
 
     const watchdogMs = streams.watchdogMs ?? SMOKE_WATCHDOG_MS;
     const onWatchdogExpire = streams.onWatchdogExpire
@@ -116,8 +128,14 @@ export function createSmokeTracker(name, streams = {}) {
             currentStep = label;
         },
 
+        /** Register a best-effort failure-evidence provider: () => string[]. */
+        diagnostics(provider) {
+            diagnosticsProvider = provider;
+        },
+
         pass(message) {
             lastPass = message;
+            lastPassAt = Date.now();
             currentStep = 'segment after: ' + message;
             stdout.write('PASS: ' + message + '\n');
         },
@@ -125,20 +143,46 @@ export function createSmokeTracker(name, streams = {}) {
         fail(error) {
             failed = true;
             const detail = error instanceof Error ? error.stack ?? error.message : String(error);
-            const firstLine = detail.split('\n')[0];
             const context = lastPass
                 ? 'last completed segment: ' + lastPass
                 : 'no segment completed';
+            const elapsedMs = Date.now() - startedAt;
+            const sincePass = lastPassAt === null
+                ? 'no PASS yet'
+                : (Date.now() - lastPassAt) + 'ms since last PASS';
+            // Bounded error excerpt: first line plus the following
+            // lines (Playwright call log / locator), capped so the
+            // annotation stays readable.
+            const excerpt = detail.split('\n').slice(0, 8).join(' | ').slice(0, 900);
+            let diagnostics = [];
+            if (diagnosticsProvider) {
+                try {
+                    const provided = diagnosticsProvider();
+                    diagnostics = (Array.isArray(provided) ? provided : [provided])
+                        .filter((entry) => entry !== null && entry !== undefined && String(entry) !== '')
+                        .slice(0, 10)
+                        .map((entry) => String(entry).slice(0, 300));
+                } catch (providerError) {
+                    diagnostics = ['diagnostics provider failed: '
+                        + (providerError instanceof Error ? providerError.message : String(providerError))];
+                }
+            }
             stderr.write(
-                'FAIL: ' + name + ' — failed during [' + currentStep + '] (' + context + ')\n'
-                + detail + '\n',
+                'FAIL: ' + name + ' — failed during [' + currentStep + '] (' + context
+                + '; elapsed ' + elapsedMs + 'ms, ' + sincePass + ')\n'
+                + detail + '\n'
+                + (diagnostics.length > 0
+                    ? 'Diagnostics:\n' + diagnostics.map((entry) => '  - ' + entry).join('\n') + '\n'
+                    : ''),
             );
             if (env.GITHUB_ACTIONS === 'true') {
+                const annotation = ('Failed during [' + currentStep + '] (' + context
+                    + '; elapsed ' + elapsedMs + 'ms, ' + sincePass + '): ' + excerpt
+                    + (diagnostics.length > 0 ? ' || Diagnostics: ' + diagnostics.join(' | ') : ''))
+                    .slice(0, 1800);
                 stderr.write(
                     '::error title=' + escapeAnnotationProperty(name + ' smoke failure')
-                    + '::' + escapeAnnotationData(
-                        'Failed during [' + currentStep + '] (' + context + '): ' + firstLine,
-                    ) + '\n',
+                    + '::' + escapeAnnotationData(annotation) + '\n',
                 );
             }
         },

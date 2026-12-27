@@ -208,7 +208,7 @@ function initialize() {
                 { instruments: ledger.investmentInstruments });
             persist(records, ledger);
             showMessage('Classification recorded for ' + instrumentId + ' effective ' + assignment.effectiveFrom + '.');
-            render();
+            // persist() announced; the listener rendered (P2).
         } catch (error) {
             showMessage(error instanceof Error ? error.message : 'Classification could not be recorded.', true);
         }
@@ -228,7 +228,7 @@ function initialize() {
                 { instruments: ledger.investmentInstruments });
             persist(records, ledger);
             showMessage('Classification recorded for ' + records.length + ' instrument(s) effective ' + assignment.effectiveFrom + '.');
-            render();
+            // persist() announced; the listener rendered (P2).
         } catch (error) {
             showMessage(error instanceof Error ? error.message : 'Bulk classification could not be recorded.', true);
         }

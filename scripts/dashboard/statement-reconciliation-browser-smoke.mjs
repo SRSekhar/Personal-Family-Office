@@ -33,6 +33,10 @@ try {
         if (error.message.includes("document is sandboxed and lacks the 'allow-same-origin' flag")) return;
         pageErrors.push(error.message);
     });
+    tracker.diagnostics(() => [
+        'url: ' + page.url(),
+        ...pageErrors.map((entry) => 'pageerror: ' + entry),
+    ]);
     await context.addInitScript(() => {
         const collections = {
             'pfo-os.investment-accounts.v1': [{

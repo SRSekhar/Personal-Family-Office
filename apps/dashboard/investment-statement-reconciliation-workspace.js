@@ -531,6 +531,9 @@ function initialize() {
             const current = readEvidence(ledger).investmentStatementEvidence;
             const parsed = JSON.parse($('#investment-statement-json').value);
             const incoming = Array.isArray(parsed) ? parsed : [parsed];
+            if (incoming.length === 0) {
+                throw new Error('Statement evidence JSON contains no documents; nothing was imported.');
+            }
             const validated = validateInvestmentStatementEvidence({
                 ...ledger,
                 investmentStatementEvidence: [...current, ...incoming],

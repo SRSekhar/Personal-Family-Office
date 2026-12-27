@@ -66,7 +66,43 @@ describe('smoke tracker', () => {
         const annotation = stderr.split('\n').find((line) => line.startsWith('::error'));
         expect(annotation).toContain('title=FIRE planner browser smoke smoke failure');
         expect(annotation).toContain('boom: 100%25 broken');
-        expect(annotation).not.toContain('second line');
+        // Wave P2: the bounded excerpt includes following lines
+        // (Playwright call log), newline-escaped, plus elapsed.
+        expect(annotation).toContain('second line');
+        expect(annotation).toContain('elapsed');
+        expect(annotation).not.toContain('\nsecond');
+        expect(tracker.failed).toBe(true);
+    });
+
+    it('includes registered diagnostics and a bounded call-log excerpt in the annotation', () => {
+        const { err, streams } = fakeStreams({ GITHUB_ACTIONS: 'true' });
+        const tracker = createSmokeTracker('FIRE planner browser smoke', streams);
+        tracker.pass('restore segment done.');
+        tracker.diagnostics(() => [
+            'url: http://127.0.0.1:1234/#fire',
+            'pageerror: TypeError: boom',
+            '',
+            ...Array.from({ length: 20 }, (_, i) => 'extra-' + i + 'x'.repeat(400)),
+        ]);
+        const timeout = new Error('locator.click: Timeout 30000ms exceeded.\nCall log:\n  - waiting for locator("#restore")');
+        tracker.fail(timeout);
+        const stderr = err.join('');
+        expect(stderr).toContain('Diagnostics:');
+        expect(stderr).toContain('pageerror: TypeError: boom');
+        const annotation = stderr.split('\n').find((line) => line.startsWith('::error'));
+        expect(annotation).toContain('waiting for locator');
+        expect(annotation).toContain('pageerror: TypeError: boom');
+        expect(annotation.length).toBeLessThan(2000);
+    });
+
+    it('a throwing diagnostics provider never masks the original failure', () => {
+        const { err, streams } = fakeStreams({ GITHUB_ACTIONS: 'true' });
+        const tracker = createSmokeTracker('statement smoke', streams);
+        tracker.diagnostics(() => { throw new Error('page already closed'); });
+        tracker.fail(new Error('root cause timeout'));
+        const stderr = err.join('');
+        expect(stderr).toContain('root cause timeout');
+        expect(stderr).toContain('diagnostics provider failed: page already closed');
         expect(tracker.failed).toBe(true);
     });
 

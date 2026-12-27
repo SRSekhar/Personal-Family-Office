@@ -102,6 +102,10 @@ try {
     const page = await context.newPage();
     const pageErrors = [];
     page.on('pageerror', (error) => pageErrors.push(error.message));
+    tracker.diagnostics(() => [
+        'url: ' + page.url(),
+        ...pageErrors.map((entry) => 'pageerror: ' + entry),
+    ]);
 
     // Wait for the load event and then for rendered content, not networkidle: the
     // dashboard loads 19 module scripts plus several load-time API calls, and

@@ -457,6 +457,12 @@ try {
     page = await context.newPage();
     pageErrors = trackPageErrors(page);
     pageDiagnostics = trackPageDiagnostics(page);
+    tracker.diagnostics(() => [
+        'url: ' + page.url(),
+        ...pageErrors.map((entry) => 'pageerror: ' + entry),
+        ...pageDiagnostics.consoleErrors.map((entry) => 'console: ' + entry),
+        ...pageDiagnostics.failedRequests.map((entry) => 'requestfailed: ' + entry),
+    ]);
 
     tracker.step('1. navigation');
     // 1. Navigation: every product area renders.
