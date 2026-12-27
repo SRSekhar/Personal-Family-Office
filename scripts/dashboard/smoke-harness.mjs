@@ -12,6 +12,8 @@
  *    `expectElementText` clear the element BEFORE running the
  *    trigger, so the waited-for text can only be produced by this
  *    trigger. The assertions are unchanged; only freshness is added.
+ *  - The restore preview is an in-page dialog (Wave J3):
+ *    armRestorePreview is its armDialog equivalent.
  *  - Dialog handlers that assert before accept/dismiss. A failed
  *    assert inside a `page.once('dialog')` handler leaves the dialog
  *    open, blocks the page, and the next locator timeout masks the
@@ -227,4 +229,29 @@ export function armDialog(page, action = 'accept', options = {}) {
         timer.unref?.();
         page.once('dialog', handler);
     });
+}
+
+/**
+ * Wave J3: the workspace-restore preview is an in-page dialog, not a
+ * native confirm, so armDialog cannot handle it. Arm this BEFORE the
+ * trigger (file selection / restore click), exactly like armDialog:
+ * it waits for the preview dialog, captures the exact preview text
+ * for assertions afterwards, then cancels ('dismiss') or arms and
+ * confirms ('accept' — two clicks, the product's two-step guard).
+ * A preview that never arrives rejects after the Playwright default
+ * timeout instead of hanging the script.
+ */
+export async function armRestorePreview(page, action = 'accept', options = {}) {
+    const timeout = options.timeout ?? SMOKE_DEFAULT_TIMEOUT_MS;
+    const dialog = page.locator('#restore-preview-dialog');
+    await dialog.waitFor({ state: 'visible', timeout });
+    const message = await page.locator('#restore-preview-text').textContent();
+    if (action === 'dismiss') {
+        await page.locator('#restore-preview-cancel-button').click();
+    } else {
+        const confirm = page.locator('#restore-preview-confirm-button');
+        await confirm.click();
+        await confirm.click();
+    }
+    return message ?? '';
 }

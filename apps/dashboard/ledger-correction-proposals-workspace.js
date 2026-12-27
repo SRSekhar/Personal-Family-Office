@@ -25,6 +25,10 @@ import {
     serializeLedgerCorrectionProposalLogData,
 } from './ledger-correction-proposals.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated } from './workspace-snapshot.js';
+import {
+    RENDER_WINDOW_LIMITS, appendRenderDisclosureRow, prioritizedRenderWindow,
+    renderWindowDisclosure,
+} from './render-window.js';
 
 const PROPOSALS_NAMESPACE = 'pfo-ledger-correction-proposals-v1';
 const RUNS_NAMESPACE = 'pfo-os.ledger-reconciliation-runs.v1';
@@ -231,7 +235,15 @@ function renderProposals() {
             ' withdrawn · ' +
             unresolved +
             ' unresolved';
-        for (const proposal of log.proposals) {
+        // Display window only (Wave J1): unresolved proposals
+        // render first in log order so a cap can never hide work
+        // still to decide behind settled proposals; resolving the
+        // visible ones reveals the next. Counts above and exports
+        // always cover every proposal.
+        const proposalWindow = prioritizedRenderWindow(
+            log.proposals, RENDER_WINDOW_LIMITS.rows,
+            (proposal) => proposal.status === 'proposed' || proposal.status === 'approved');
+        for (const proposal of proposalWindow.visible) {
             const row = document.createElement('tr');
             for (const value of [
                 proposal.proposalId,
@@ -289,6 +301,12 @@ function renderProposals() {
             row.append(actions);
             body.append(row);
         }
+        appendRenderDisclosureRow(document, body, 9, renderWindowDisclosure(
+            proposalWindow, 'proposals', 'further',
+            proposalWindow.omittedPriority + ' of the omitted proposal(s) are still '
+            + 'unresolved; unresolved proposals render first and resolving them '
+            + 'reveals the next ones. Counts above and exports include every '
+            + 'proposal; no proposal was changed.'));
     }
     const hasStored = readStoredRaw() !== null;
     const enabled = privateWorkspace();

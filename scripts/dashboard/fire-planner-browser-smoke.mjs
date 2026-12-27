@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { once } from 'node:events';
 import { createDashboardServer } from './serve.mjs';
-import { armDialog, clearToast, createSmokeTracker, expectElementText, expectToast } from './smoke-harness.mjs';
+import { armDialog, armRestorePreview, clearToast, createSmokeTracker, expectElementText, expectToast } from './smoke-harness.mjs';
 
 const tracker = createSmokeTracker('FIRE planner browser smoke');
 
@@ -121,7 +121,7 @@ try {
     assert.ok(!(await page.locator('#historical-net-worth-chart').innerText()).includes('2023'),
         'sample history must not invent a missing year');
     await clearToast(page);
-    const cancelledDemoImport = page.waitForEvent('dialog');
+    const cancelledDemoImport = armRestorePreview(page, 'dismiss');
     await page.locator('#import-file').setInputFiles({
         name: 'cancelled-demo-import.json',
         mimeType: 'application/json',
@@ -131,10 +131,8 @@ try {
             records: [{ name: 'Must not import', category: 'Investments', type: 'asset', value: 100 }]
         }))
     });
-    const cancelledDemoImportDialog = await cancelledDemoImport;
-    assert.match(cancelledDemoImportDialog.message(), /Backup import preview/);
     await expectToast(page, 'Import cancelled.', async () => {
-        await cancelledDemoImportDialog.dismiss();
+        assert.match(await cancelledDemoImport, /Backup import preview/);
     }, { preCleared: true });
     assert.equal(await page.locator('#workspace-label').innerText(), 'SAMPLE WORKSPACE',
         'cancelling a backup import must not switch away from the sample workspace');
@@ -169,7 +167,7 @@ try {
         };
     });
     await clearToast(page);
-    const failedDemoImport = page.waitForEvent('dialog');
+    const failedDemoImport = armRestorePreview(page, 'accept');
     await page.locator('#import-file').setInputFiles({
         name: 'failed-demo-import.json',
         mimeType: 'application/json',
@@ -179,10 +177,8 @@ try {
             records: [{ name: 'Must not replace workspace', category: 'Investments', type: 'asset', value: 100 }]
         }))
     });
-    const failedDemoImportDialog = await failedDemoImport;
-    assert.match(failedDemoImportDialog.message(), /Backup import preview/);
     await expectToast(page, 'Could not save locally.', async () => {
-        await failedDemoImportDialog.accept();
+        assert.match(await failedDemoImport, /Backup import preview/);
     }, { preCleared: true });
     assert.equal(await page.locator('#workspace-label').innerText(), 'SAMPLE WORKSPACE',
         'a failed backup write must not switch the sample workspace to private');
@@ -2041,17 +2037,16 @@ try {
 
 
     await clearToast(page);
-    const investmentRestoreDialogPromise = page.waitForEvent('dialog');
+    const investmentRestoreDialogPromise = armRestorePreview(page, 'accept');
     await page.locator('#import-file').setInputFiles({
         name: 'investment-ledger-v12-roundtrip.json',
         mimeType: 'application/json',
         buffer: Buffer.from(JSON.stringify(backup))
     });
-    const investmentRestoreDialog = await investmentRestoreDialogPromise;
-    assert.match(investmentRestoreDialog.message(), /Backup import preview/);
-    assert.match(investmentRestoreDialog.message(), /Investment accounts: 1/);
     await expectToast(page, 'Restored full workspace', async () => {
-        await investmentRestoreDialog.accept();
+        const investmentRestoreMessage = await investmentRestoreDialogPromise;
+        assert.match(investmentRestoreMessage, /Backup import preview/);
+        assert.match(investmentRestoreMessage, /Investment accounts: 1/);
     }, { preCleared: true });
     const restoredInvestmentStorage = await page.evaluate(() => ({
         accounts: JSON.parse(globalThis.localStorage.getItem('pfo-os.investment-accounts.v1') || '[]'),
@@ -2076,7 +2071,7 @@ try {
         records: [{ name: 'Legacy full backup asset', category: 'Investments', type: 'asset', value: 321000 }],
         goals: [], cashFlowEntries: [], budgets: []
     };
-    const legacyV3Confirmation = armDialog(page, 'accept');
+    const legacyV3Confirmation = armRestorePreview(page, 'accept');
     await page.locator('#import-file').setInputFiles({
         name: 'legacy-v3-backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(legacyV3Backup))
     });
@@ -2092,23 +2087,23 @@ try {
         exportedAt: new Date().toISOString(),
         records: [{ name: 'Imported browser asset', category: 'Investments', type: 'asset', value: 123456 }]
     };
-    const importPreviewDialogPromise = page.waitForEvent('dialog');
+    const importPreviewDialogPromise = armRestorePreview(page, 'accept');
     await page.locator('#import-file').setInputFiles({
         name: 'valid-backup.json',
         mimeType: 'application/json',
         buffer: Buffer.from(JSON.stringify(validBackup))
     });
-    const importPreviewDialog = await importPreviewDialogPromise;
-    assert.equal(importPreviewDialog.type(), 'confirm');
-    assert.match(importPreviewDialog.message(), /Backup import preview/);
-    assert.match(importPreviewDialog.message(), /\nFinancial records: 1/);
-    assert.doesNotMatch(importPreviewDialog.message(), /\\\\nFinancial records: 1/);
-    assert.match(importPreviewDialog.message(), /Financial records: 1/);
-    assert.match(importPreviewDialog.message(), /Assets:/);
-    assert.match(importPreviewDialog.message(), /Net worth:/);
-    assert.match(importPreviewDialog.message(), /Saved goals: not included/);
-    assert.match(importPreviewDialog.message(), /cash flow and budgets: not included/i);
-    await importPreviewDialog.accept();
+    const importPreviewMessage = await importPreviewDialogPromise;
+    assert.equal(await page.locator('#restore-preview-dialog[open]').count(), 0,
+        'confirming the in-page restore preview must close it');
+    assert.match(importPreviewMessage, /Backup import preview/);
+    assert.match(importPreviewMessage, /\nFinancial records: 1/);
+    assert.doesNotMatch(importPreviewMessage, /\\\\nFinancial records: 1/);
+    assert.match(importPreviewMessage, /Financial records: 1/);
+    assert.match(importPreviewMessage, /Assets:/);
+    assert.match(importPreviewMessage, /Net worth:/);
+    assert.match(importPreviewMessage, /Saved goals: not included/);
+    assert.match(importPreviewMessage, /cash flow and budgets: not included/i);
     await page.waitForFunction(() =>
         globalThis.document.querySelector('#records-body')?.innerText.includes('Imported browser asset')
     );
@@ -2174,7 +2169,7 @@ try {
         exportedAt: new Date().toISOString(),
         records: [{ name: 'Replacement browser asset', category: 'Investments', type: 'asset', value: 654321 }]
     };
-    const dismissedConfirmation = armDialog(page, 'dismiss');
+    const dismissedConfirmation = armRestorePreview(page, 'dismiss');
     await expectToast(page, 'Import cancelled.', async () => {
         await page.locator('#import-file').setInputFiles({
             name: 'replacement-cancelled.json',
@@ -2189,7 +2184,7 @@ try {
         'cancelling replacement must not import the replacement records');
     tracker.pass('cancelling backup replacement preserves existing records.');
 
-    const acceptedConfirmation = armDialog(page, 'accept');
+    const acceptedConfirmation = armRestorePreview(page, 'accept');
     await page.locator('#import-file').setInputFiles({
         name: 'replacement-confirmed.json',
         mimeType: 'application/json',
@@ -2367,7 +2362,7 @@ try {
                 return originalSetItem.call(this, key, value);
             };
         }, failureCase.key);
-        const failedRestoreConfirmation = armDialog(page, 'accept');
+        const failedRestoreConfirmation = armRestorePreview(page, 'accept');
         await expectToast(page, failureCase.message, async () => {
             await page.locator('#import-file').setInputFiles({
                 name: 'restore-write-failure.json',
@@ -2439,7 +2434,7 @@ try {
     assert.match(await page.locator('#saved-goals-count').innerText(), /0 goals/);
     tracker.pass('saved goal can be deleted after confirmation.');
 
-    const restoreGoalConfirmation = armDialog(page, 'accept');
+    const restoreGoalConfirmation = armRestorePreview(page, 'accept');
     await page.locator('#import-file').setInputFiles({
         name: 'goal-aware-backup.json',
         mimeType: 'application/json',
@@ -3276,13 +3271,12 @@ try {
     assert.equal(await page.evaluate(() => globalThis.globalThis.localStorage.getItem('pfo-os.historical-snapshots.v1')), '{invalid',
         'reading malformed history must not overwrite or silently clear the original storage value');
     await clearToast(page);
-    const historyRecoveryDialogPromise = page.waitForEvent('dialog');
+    const historyRecoveryDialogPromise = armRestorePreview(page, 'accept');
     await page.locator('#import-file').setInputFiles(backupPath);
-    const historyRecoveryDialog = await historyRecoveryDialogPromise;
-    assert.match(historyRecoveryDialog.message(), /Backup import preview/);
-    assert.match(historyRecoveryDialog.message(), /Historical snapshots: 1/);
     await expectToast(page, 'Restored full workspace:', async () => {
-        await historyRecoveryDialog.accept();
+        const historyRecoveryMessage = await historyRecoveryDialogPromise;
+        assert.match(historyRecoveryMessage, /Backup import preview/);
+        assert.match(historyRecoveryMessage, /Historical snapshots: 1/);
     }, { preCleared: true });
     assert.equal(await page.evaluate(() => JSON.parse(globalThis.globalThis.localStorage.getItem('pfo-os.historical-snapshots.v1') || '[]').length), 1,
         'restoring a valid full-workspace backup should recover history after malformed storage');
@@ -3609,12 +3603,10 @@ try {
     tracker.pass('legacy imports that orphan exposure-policy group references are rejected before workspace writes.');
 
     await clearToast(page);
-    const legacyImportDialogPromise = page.waitForEvent('dialog');
+    const legacyImportDialogPromise = armRestorePreview(page, 'accept');
     const legacyImport = page.locator('#import-file').setInputFiles(legacyV6BackupPath);
-    const legacyImportDialog = await legacyImportDialogPromise;
-    assert.match(legacyImportDialog.message(), /Backup import preview/);
     await expectToast(page, 'Restored full workspace', async () => {
-        await legacyImportDialog.accept();
+        assert.match(await legacyImportDialogPromise, /Backup import preview/);
         await legacyImport;
     }, { preCleared: true });
     assert.equal(await page.evaluate(() => JSON.parse(globalThis.localStorage.getItem('pfo-os.investment-allocation-policies.v1') || '[]').length), 3,
@@ -3731,14 +3723,18 @@ try {
     assert.equal(await page.locator('#database-restore-button').isDisabled(), false,
         'a successful SQLite save should enable database restore');
     await clearToast(page);
-    const databaseRestoreDialogPromise = page.waitForEvent('dialog');
+    const databaseRestoreDialogPromise = armRestorePreview(page, 'accept');
     await page.locator('#database-restore-button').click();
-    const databaseRestoreDialog = await databaseRestoreDialogPromise;
-    assert.match(databaseRestoreDialog.message(), /Backup import preview/);
-    assert.match(databaseRestoreDialog.message(), /Historical snapshots:/);
     await expectToast(page, 'Restored full workspace from the local SQLite database', async () => {
-        await databaseRestoreDialog.accept();
+        const databaseRestoreMessage = await databaseRestoreDialogPromise;
+        assert.match(databaseRestoreMessage, /Backup import preview/);
+        assert.match(databaseRestoreMessage, /Historical snapshots:/);
     }, { preCleared: true });
+    // Wave J3: the landed restore is recorded and shown, never assumed.
+    assert.match(await page.locator('#database-last-restore-drill').innerText(),
+        /Last successful restore: \d{4}-\d{2}-\d{2}.*from the local SQLite database/);
+    assert.equal(await page.evaluate(() => JSON.parse(
+        globalThis.localStorage.getItem('pfo-os.restore-drill-record.v1') || '{}').outcome), 'success');
     const restoredDatabaseState = await page.evaluate(() => ({
         records: JSON.parse(globalThis.globalThis.localStorage.getItem('pfo-os.dashboard.private.v1') || '[]'),
         goals: JSON.parse(globalThis.globalThis.localStorage.getItem('pfo-os.dashboard.goals.v1') || '[]'),

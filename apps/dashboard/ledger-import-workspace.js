@@ -47,6 +47,10 @@ import {
     ledgerImportStatusReportLines,
 } from './ledger-import.js';
 import { validateLedgerImportTemplates } from './ledger-import-templates.js';
+import {
+    RENDER_WINDOW_LIMITS, appendRenderDisclosureRow, prioritizedRenderWindow,
+    renderWindow, renderWindowDisclosure,
+} from './render-window.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 const TEMPLATES_STORAGE_KEY = 'pfo-os.ledger-import-templates.v1';
@@ -220,7 +224,12 @@ function renderHistory(summaries) {
     const body = $('#ledger-import-history-rows');
     body.replaceChildren();
     $('#ledger-import-history-empty').hidden = summaries.length > 0;
-    for (const summary of summaries) {
+    // Display window only (Wave J1): resumable sessions render
+    // first so a cap can never hide work still to commit; the
+    // summary/status counts below always cover every session.
+    const historyWindow = prioritizedRenderWindow(
+        summaries, RENDER_WINDOW_LIMITS.rows, (summary) => summary.resumable);
+    for (const summary of historyWindow.visible) {
         const history = ledgerImportHistoryRow(summary);
         const row = document.createElement('tr');
         for (const value of [
@@ -260,6 +269,11 @@ function renderHistory(summaries) {
         row.append(actions);
         body.append(row);
     }
+    appendRenderDisclosureRow(document, body, 11, renderWindowDisclosure(
+        historyWindow, 'import sessions', 'further',
+        historyWindow.omittedPriority + ' of the omitted session(s) are resumable; '
+        + 'resumable sessions render first, and the counts below include every session. '
+        + 'No session was deleted.'));
     const resumable = summaries.filter((summary) => summary.resumable).length;
     $('#ledger-import-summary').textContent = summaries.length === 0
         ? 'No ledger import sessions yet. Upload a CSV, JSON, statement CSV or statement spreadsheet (.xlsx) file above to preview it; nothing is committed until you approve rows.'
@@ -294,7 +308,17 @@ function renderSessionDetail() {
         + ledgerImportCountsLine(session.counts);
     const body = $('#ledger-import-rows');
     body.replaceChildren();
-    for (const row of session.rows) {
+    // Display window only (Wave J1): rows still needing a decision
+    // (eligible, suspected-duplicate review, invalid) render first
+    // in source order. Approval is collected from rendered
+    // checkboxes, so unrendered rows are never approved by a
+    // commit click — they stay eligible and the next batch renders
+    // after this one commits. Counts above cover every row.
+    const rowWindow = prioritizedRenderWindow(
+        session.rows, RENDER_WINDOW_LIMITS.rows,
+        (row) => ledgerImportRowEligible(row) || ledgerImportRowNeedsReview(row)
+            || row.state === 'invalid' || row.state === 'skipped-invalid');
+    for (const row of rowWindow.visible) {
         const tr = document.createElement('tr');
         const approveCell = document.createElement('td');
         if (ledgerImportRowEligible(row)) {
@@ -326,6 +350,13 @@ function renderSessionDetail() {
         }
         body.append(tr);
     }
+    appendRenderDisclosureRow(document, body, 6, renderWindowDisclosure(
+        rowWindow, 'import rows', 'further',
+        rowWindow.omittedPriority + ' of the omitted row(s) still need a decision '
+        + '(eligible, suspected-duplicate or invalid). Commit approves only the '
+        + 'rendered checked rows; unrendered eligible rows are not approved, stay '
+        + 'eligible, and render as the next batch after committing. Session counts '
+        + 'above include every row.'));
     const hasEligible = session.rows.some(ledgerImportRowEligible);
     const hasReview = session.rows.some(ledgerImportRowNeedsReview);
     $('#ledger-import-commit').disabled = !hasEligible;
@@ -369,11 +400,17 @@ function renderOutcome(report, session) {
     }
     const rows = $('#ledger-import-outcome-rows');
     rows.replaceChildren();
-    for (const row of report.rows) {
+    // Display window only (Wave J1); outcome lines above cover
+    // every row. The preview-index lookup is a Map built once —
+    // a per-row find made a 100k-row outcome quadratic.
+    const outcomeWindow = renderWindow(report.rows, RENDER_WINDOW_LIMITS.rows, 'earliest');
+    const sourceRowByPreviewIndex = new Map(
+        (session?.rows ?? []).map((item) => [item.previewIndex, item]));
+    for (const row of outcomeWindow.visible) {
         const tr = document.createElement('tr');
         // Outcome rows are preview-indexed; show the source file row
         // (statement mapping-error rows shift the two apart).
-        const sourceRow = session?.rows.find((item) => item.previewIndex === row.index);
+        const sourceRow = sourceRowByPreviewIndex.get(row.index);
         const displayRow = ledgerImportDisplayRowNumber(
             session?.format ?? report.format,
             sourceRow === undefined ? row.index : sourceRow.index,
@@ -390,6 +427,9 @@ function renderOutcome(report, session) {
         }
         rows.append(tr);
     }
+    appendRenderDisclosureRow(document, rows, 4, renderWindowDisclosure(
+        outcomeWindow, 'outcome rows', 'further',
+        'The outcome summary above includes every row; no outcome was changed.'));
 }
 
 async function loadSession(sessionId) {
@@ -621,10 +661,10 @@ function initialize() {
         }
     });
     $('#ledger-import-select-valid').addEventListener('click', () => {
+        const rowByIndex = new Map(
+            (currentSession?.rows ?? []).map((item) => [item.index, item]));
         document.querySelectorAll('.ledger-import-approve').forEach((checkbox) => {
-            const row = currentSession?.rows.find(
-                (item) => item.index === Number(checkbox.dataset.rowIndex),
-            );
+            const row = rowByIndex.get(Number(checkbox.dataset.rowIndex));
             checkbox.checked = row !== undefined
                 && (row.state === 'valid' || row.state === 'skipped-not-approved');
         });

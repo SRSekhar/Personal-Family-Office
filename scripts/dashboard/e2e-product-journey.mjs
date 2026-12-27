@@ -118,7 +118,7 @@ import process from 'node:process';
 import { createRequire } from 'node:module';
 import { once } from 'node:events';
 import { createDashboardServer } from './serve.mjs';
-import { armDialog, createSmokeTracker, expectElementText, expectToast } from './smoke-harness.mjs';
+import { armDialog, armRestorePreview, createSmokeTracker, expectElementText, expectToast } from './smoke-harness.mjs';
 
 import { BacktestDatasetWorkspace } from '../../packages/backtesting/dist/index.js';
 
@@ -1868,7 +1868,7 @@ try {
     assert.ok(workspaceBackup.excludedCollections.some((entry) => entry.collection === 'serverAuditLog'),
         'the backup must name the server audit log as excluded');
     assert.ok(Array.isArray(workspaceBackup.dashboardImportHistory), 'the backup must include dashboardImportHistory');
-    const restoreDialog = armDialog(page, 'accept');
+    const restoreDialog = armRestorePreview(page, 'accept');
     // Fresh toast carrying the atomic-restore wording: this both
     // proves this restore finished and that the canonical server
     // records were written (a stale toast from an earlier restore
@@ -1877,6 +1877,8 @@ try {
         await page.locator('#import-file').setInputFiles(workspaceBackupPath);
         await restoreDialog;
     });
+    assert.match(await page.locator('#audit-backup-last-drill').innerText(),
+        /Last successful restore: \d{4}-\d{2}-\d{2}.*from a workspace backup file/);
     const restored = await page.evaluate(() => ({
         templates: JSON.parse(globalThis.localStorage.getItem('pfo-os.ledger-import-templates.v1') ?? '[]'),
         queue: JSON.parse(globalThis.localStorage.getItem('pfo-os.ledger-pending-review.v1') ?? '[]'),

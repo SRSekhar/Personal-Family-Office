@@ -8,19 +8,19 @@
  * into the DOM on every render — a 100k-entry ledger froze the
  * panel even though the arithmetic was fast.
  *
- * These helpers window each list to a bounded slice for display
- * only. They never drop records from any computation: balances,
- * counts and reconciliation always cover every record, and every
- * capped list carries an explicit disclosure of how many records
- * are not rendered, so a capped view can never be mistaken for
- * the complete history. Checkpoint windowing additionally reports
- * how many omitted checkpoints carry a difference, so hiding an
- * old discrepancy behind the cap is impossible without saying so.
- *
- * Invalid input fails closed (throws) rather than guessing a cap:
- * a silently uncapped render is the freeze this module exists to
- * prevent, and a silently over-capped render would hide records.
+ * The windowing itself is the shared dashboard pattern in
+ * render-window.js (Wave J1 generalized it to the other
+ * transaction-scale workspaces); this module keeps the cash
+ * limits, the cash-named aliases the workspace and its tests use,
+ * and checkpoint windowing, which additionally reports how many
+ * omitted checkpoints carry a difference, so hiding an old
+ * discrepancy behind the cap is impossible without saying so.
+ * Display only, fail-closed, omitted counts always disclosed —
+ * see render-window.js for the full contract.
+ * The correction-target cap bounds rendered options while
+ * the Wave J2 picker searches every correctable movement.
  */
+import { renderWindow, renderWindowDisclosure } from './render-window.js';
 
 export const CASH_RENDER_LIMITS = Object.freeze({
     traceEntries: 200,
@@ -31,45 +31,8 @@ export const CASH_RENDER_LIMITS = Object.freeze({
     correctionOptions: 500,
 });
 
-/**
- * Window `items` (already in display order) to at most `limit`
- * entries. `keep: 'latest'` keeps the tail of an ascending list
- * (trace entries, checkpoints); `keep: 'earliest'` keeps the head
- * (actionable unlinked rows, oldest first). Lists already sorted
- * newest-first keep their head with `keep: 'earliest'`.
- * Returns { visible, total, omitted }.
- */
-export function cashRenderWindow(items, limit, keep = 'latest') {
-    if (!Array.isArray(items)) throw new Error('A list is required to window cash-ledger rendering.');
-    if (!Number.isSafeInteger(limit) || limit <= 0) {
-        throw new Error('A positive whole-number render limit is required; refusing to render uncapped.');
-    }
-    if (keep !== 'latest' && keep !== 'earliest') {
-        throw new Error('Render window must keep the latest or the earliest entries.');
-    }
-    const total = items.length;
-    if (total <= limit) return { visible: items, total, omitted: 0 };
-    const visible = keep === 'latest' ? items.slice(total - limit) : items.slice(0, limit);
-    return { visible, total, omitted: total - limit };
-}
-
-/**
- * Honest disclosure for a capped list, or '' when nothing was
- * omitted. `omittedPosition` names where the unrendered records
- * sit ('earlier' / 'later' / 'older' / 'newer'); `suffix` states
- * what the cap does not affect for that list.
- */
-export function cashWindowDisclosure(window, noun, omittedPosition, suffix) {
-    if (!window || !Number.isSafeInteger(window.omitted) || window.omitted < 0
-        || !Number.isSafeInteger(window.total) || window.total < window.omitted
-        || !Array.isArray(window.visible)) {
-        throw new Error('A valid render window is required for its disclosure.');
-    }
-    if (window.omitted === 0) return '';
-    return 'Showing ' + window.visible.length + ' of ' + window.total + ' ' + noun
-        + ' (render cap): ' + window.omitted + ' ' + omittedPosition + ' ' + noun
-        + ' not rendered. ' + suffix;
-}
+export const cashRenderWindow = renderWindow;
+export const cashWindowDisclosure = renderWindowDisclosure;
 
 /**
  * Window statement checkpoints (ascending by statement date),
@@ -78,7 +41,7 @@ export function cashWindowDisclosure(window, noun, omittedPosition, suffix) {
  * disclosed even when its row is not rendered.
  */
 export function cashCheckpointWindow(checkpoints, limit) {
-    const window = cashRenderWindow(checkpoints, limit, 'latest');
+    const window = renderWindow(checkpoints, limit, 'latest');
     const omittedCheckpoints = checkpoints.slice(0, window.omitted);
     return {
         ...window,

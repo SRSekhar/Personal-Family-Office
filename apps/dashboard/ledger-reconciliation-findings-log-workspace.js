@@ -5,6 +5,10 @@ import {
     serializeLedgerReconciliationFindingsLogData,
 } from './ledger-reconciliation-findings-log.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated } from './workspace-snapshot.js';
+import {
+    RENDER_WINDOW_LIMITS, appendRenderDisclosureRow, renderWindow,
+    renderWindowDisclosure,
+} from './render-window.js';
 
 const FINDINGS_LOG_KEY = 'pfo-os.ledger-reconciliation-findings-log.v1';
 const $ = (selector) => document.querySelector(selector);
@@ -42,7 +46,10 @@ function renderEntries(log) {
         body.append(row);
         return;
     }
-    for (const entry of log.entries) {
+    // Display window only (Wave J1), latest checks in log order;
+    // summary counts and CSV export cover every check.
+    const entryWindow = renderWindow(log.entries, RENDER_WINDOW_LIMITS.rows, 'latest');
+    for (const entry of entryWindow.visible) {
         const row = document.createElement('tr');
         for (const value of [
             entry.checkId,
@@ -61,6 +68,10 @@ function renderEntries(log) {
         }
         body.append(row);
     }
+    appendRenderDisclosureRow(document, body, 9, renderWindowDisclosure(
+        entryWindow, 'checks', 'earlier',
+        'Summary counts above and the CSV export include every check; '
+        + 'no check was deleted.'));
 }
 function renderFindings(log) {
     const body = $('#ledger-reconciliation-findings-log-findings-rows');
@@ -80,7 +91,10 @@ function renderFindings(log) {
         body.append(row);
         return;
     }
-    for (const { checkId, finding } of findings) {
+    // Display window only (Wave J1), latest findings in log order;
+    // summary counts and CSV export cover every finding.
+    const findingWindow = renderWindow(findings, RENDER_WINDOW_LIMITS.rows, 'latest');
+    for (const { checkId, finding } of findingWindow.visible) {
         const row = document.createElement('tr');
         for (const value of [
             checkId,
@@ -95,6 +109,10 @@ function renderFindings(log) {
         }
         body.append(row);
     }
+    appendRenderDisclosureRow(document, body, 5, renderWindowDisclosure(
+        findingWindow, 'findings', 'earlier',
+        'Summary counts above and the CSV export include every finding; '
+        + 'no finding was deleted.'));
 }
 function render() {
     const panel = $('#ledger-reconciliation-findings-log');

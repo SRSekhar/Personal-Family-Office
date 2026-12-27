@@ -1047,6 +1047,20 @@ describe('v16 ledger workspace collections restore wiring', () => {
         expect(app).toContain('persistLedgerWorkspaceCollections(localStorage, backup)');
     });
 
+    it('shows the restore preview in an in-page dialog with last-drill state (Wave J3)', async () => {
+        const app = await readDashboardFile('app.js');
+        const html = await readDashboardFile('index.html');
+        expect(html).toContain('id="restore-preview-dialog"');
+        expect(html).toContain('id="restore-preview-text"');
+        expect(html).toContain('id="restore-preview-confirm-button"');
+        expect(html).toContain('id="restore-preview-cancel-button"');
+        expect(html).toContain('id="audit-backup-last-drill"');
+        expect(html).toContain('id="database-last-restore-drill"');
+        expect(app).toContain('createRestorePreviewConfirmer');
+        expect(app).toContain('preview.restoreDrillRestoredAt');
+        expect(app).not.toContain('window.confirm(previewLines');
+    });
+
     it('shows the v16 collection counts in the restore preview', async () => {
         const app = await readDashboardFile('app.js');
         expect(app).toContain('preview.investmentCorporateActionCount');

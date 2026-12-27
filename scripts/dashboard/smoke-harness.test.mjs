@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
     armDialog,
+    armRestorePreview,
     clearToast,
     createSmokeTracker,
     expectElementText,
@@ -196,5 +197,40 @@ describe('armDialog', () => {
         const armed = armDialog(page, 'accept', { timeout: 10 });
         await expect(armed).rejects.toThrow('No dialog arrived within 10ms');
         expect(page.handlers.has('dialog')).toBe(false);
+    });
+});
+
+describe('armRestorePreview', () => {
+    function fakePreviewPage() {
+        const clicks = [];
+        const waits = [];
+        return {
+            clicks,
+            waits,
+            locator(selector) {
+                return {
+                    async waitFor(options) { waits.push([selector, options]); },
+                    async textContent() { return 'Backup import preview\nFinancial records: 1'; },
+                    async click() { clicks.push(selector); },
+                };
+            },
+        };
+    }
+
+    it('accept arms then confirms (two clicks) and resolves the preview text', async () => {
+        const page = fakePreviewPage();
+        await expect(armRestorePreview(page, 'accept'))
+            .resolves.toBe('Backup import preview\nFinancial records: 1');
+        expect(page.waits[0][0]).toBe('#restore-preview-dialog');
+        expect(page.clicks).toEqual([
+            '#restore-preview-confirm-button', '#restore-preview-confirm-button',
+        ]);
+    });
+
+    it('dismiss cancels with a single click', async () => {
+        const page = fakePreviewPage();
+        await expect(armRestorePreview(page, 'dismiss'))
+            .resolves.toMatch(/Backup import preview/);
+        expect(page.clicks).toEqual(['#restore-preview-cancel-button']);
     });
 });

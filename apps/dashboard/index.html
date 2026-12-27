@@ -259,6 +259,7 @@
                     <button class="button button-secondary button-small" id="database-integrity-button" type="button">Check database integrity</button>
                 </div>
                 <p class="financial-health-note" id="database-storage-detail">Checking the local database service.</p>
+                <p class="financial-health-note" id="database-last-restore-drill" aria-live="polite">Last successful restore: checking…</p>
                 <p class="financial-health-note" id="operator-auth-status" role="status" aria-live="polite">Checking operator authentication…</p>
                 <form id="operator-auth-login" hidden>
                     <label class="field-label" for="operator-auth-token">Operator token<input id="operator-auth-token" name="operatorToken" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required></label>
@@ -1140,7 +1141,13 @@
                             </div>
                             <div id="investment-cash-correction-fields" hidden>
                                 <label class="field-label">Correction reason<input id="investment-cash-correction-reason" name="reason" maxlength="240"></label>
+                                <label class="field-label">Search all correctable movements in this account<input id="investment-cash-correction-search" type="search" autocomplete="off" placeholder="Date, amount, reference or movement ID"></label>
+                                <label class="field-label">Movement type filter<select id="investment-cash-correction-type-filter"><option value="">All correctable types</option><option value="OpeningBalance">OpeningBalance</option><option value="ExternalContribution">ExternalContribution</option><option value="ExternalWithdrawal">ExternalWithdrawal</option></select></label>
+                                <label class="field-label">Effective date from<input id="investment-cash-correction-from" type="date"></label>
+                                <label class="field-label">Effective date to<input id="investment-cash-correction-to" type="date"></label>
+                                <div class="button-row"><button class="button button-secondary button-small" id="investment-cash-correction-clear-filters" type="button">Clear search filters</button></div>
                                 <label class="field-label">Movement being corrected<select id="investment-cash-correction-target" name="reversesMovementId"></select></label>
+                                <p class="form-note" id="investment-cash-correction-selected" hidden></p>
                                 <p class="form-note" id="investment-cash-correction-cap-note" hidden></p>
                             </div>
                             <p class="form-note">Events are append-only. A correction references the original movement; it never edits history.</p>
@@ -2505,7 +2512,8 @@
                 </div>
                 <p class="form-note">Review the trails in the <a href="#ledger-reconciliation-findings-log">Reconciliation findings log</a> and <a href="#ledger-correction-proposals">Correction proposals</a> sections. Managed backtesting backups (format v1–v3) restore only as staged candidates; the workspace backup above is a verified whole-file SQLite copy, and the portable workspace backup is the schema-v16 JSON export.</p>
                 <h3>Restore drill</h3>
-                <p class="form-note">A backup is only proven when a restore has been rehearsed. Drill: (1) create a verified workspace backup above and export the portable JSON backup; (2) copy both to separate protected storage — neither is encrypted automatically; (3) encrypt the JSON export and verify the encrypted copy (<code>node scripts/ops/encrypted-export.mjs encrypt</code>, then <code>verify</code> — writes nothing); (4) schedule non-destructive verification of existing backups (<code>scripts/ops/scheduled-backup-verification.mjs</code>); (5) periodically import a retained export and read the preview — source, export date, and current-vs-backup divergence — cancelling before confirm, or restore it on a spare profile. Last verification and rollback-drill status appear under Local monitoring &amp; alerts on the overview; unknown means not recorded, never assume healthy. Nothing in the drill deletes or rotates backups.</p>
+                <p class="financial-health-note" id="audit-backup-last-drill" aria-live="polite">Last successful restore: checking…</p>
+                <p class="form-note">A backup is only proven when a restore has been rehearsed. Drill: (1) create a verified workspace backup above and export the portable JSON backup; (2) copy both to separate protected storage — neither is encrypted automatically; (3) encrypt the JSON export and verify the encrypted copy (<code>node scripts/ops/encrypted-export.mjs encrypt</code>, then <code>verify</code> — writes nothing); (4) schedule non-destructive verification of existing backups (<code>scripts/ops/scheduled-backup-verification.mjs</code>); (5) periodically import a retained export and read the in-page preview — source, export date, and current-vs-backup divergence — cancelling before confirm, or restore it on a spare profile. A restore that lands is recorded above with its date and source; no record, or an unreadable one, means restore readiness is unproven, never assumed. Last verification and rollback-drill status appear under Local monitoring &amp; alerts on the overview; unknown means not recorded, never assume healthy. Nothing in the drill deletes or rotates backups.</p>
             </section>
 
             <section class="panel" id="settings" aria-labelledby="settings-heading">
@@ -2542,6 +2550,12 @@
             <p class="form-note">This value is stored locally in this browser. Enter only information you are comfortable keeping on this device.</p>
             <div class="dialog-actions"><button class="button button-secondary" id="cancel-dialog-button" type="button">Cancel</button><button class="button button-primary" type="submit">Save record</button></div>
         </form>
+    </dialog>
+    <dialog id="restore-preview-dialog" class="record-dialog restore-preview-dialog" aria-labelledby="restore-preview-title" aria-describedby="restore-preview-text">
+        <div class="dialog-header"><div><p class="eyebrow">WORKSPACE RESTORE</p><h2 id="restore-preview-title">Backup import preview</h2></div></div>
+        <p class="form-note">Review the full preview before restoring. Nothing changes until you arm and confirm: the first click on “Import this backup” only arms it, a second click within 15 seconds restores, and cancelling (or pressing Escape) leaves your existing data unchanged.</p>
+        <div id="restore-preview-text" class="restore-preview-text" tabindex="0"></div>
+        <div class="dialog-actions"><button class="button button-secondary" id="restore-preview-cancel-button" type="button">Cancel</button><button class="button button-primary" id="restore-preview-confirm-button" type="button" aria-pressed="false">Import this backup</button></div>
     </dialog>
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
 </body>

@@ -573,3 +573,68 @@ describe('fireSimulationRecords threading (Wave C slice 2)', () => {
         expect(backup.collectionCounts.fireSimulationRecords).toBeUndefined();
     });
 });
+
+describe('restoreDrillRecord threading (Wave J3)', () => {
+    const drillRecord = {
+        schemaVersion: 1, outcome: 'success',
+        restoredAt: '2026-12-25T04:30:00.000Z', source: 'workspace-backup',
+        backupSchemaVersion: 16, recordCount: 2,
+    };
+
+    it('validates, stores, counts, backs up, previews and preserve-restores the record', async () => {
+        const { database } = await createDatabase();
+        const payload = richPayload({ restoreDrillRecord: drillRecord });
+        const validated = validateBackupPayload(payload, 'INR');
+        expect(validated.includesRestoreDrillRecord).toBe(true);
+        expect(validated.restoreDrillRecord).toEqual(drillRecord);
+        const summary = summarizeValidatedBackup(validated);
+        expect(summary.includesRestoreDrillRecord).toBe(true);
+        expect(summary.restoreDrillRestoredAt).toBe('2026-12-25T04:30:00.000Z');
+        expect(summary.restoreDrillSource).toBe('workspace-backup');
+
+        const saved = database.saveWorkspace(payload, null);
+        expect(saved.lastSuccessfulRestoreAt).toBe('2026-12-25T04:30:00.000Z');
+        expect(saved.lastSuccessfulRestoreSource).toBe('workspace-backup');
+        expect(database.getWorkspace().payload.restoreDrillRecord).toEqual(drillRecord);
+        expect(workspaceCollectionCounts(database.getWorkspace().payload).restoreDrillRecord).toBe(1);
+        const candidate = validateRestoreCandidate(payload);
+        expect(candidate.ok).toBe(true);
+        expect(candidate.collectionCounts.restoreDrillRecord).toBe(1);
+
+        const backup = await database.createOnlineBackup();
+        expect(backup.collectionCounts.restoreDrillRecord).toBe(1);
+
+        // Older backup without the record preserves the stored proof.
+        const older = richPayload();
+        const before = database.getWorkspace();
+        const restored = database.restoreWorkspace(
+            older, familyRecordFor(database, older), before.updatedAt);
+        expect(restored.collectionCounts.restoreDrillRecord).toBe(1);
+        expect(database.getWorkspace().payload.restoreDrillRecord).toEqual(drillRecord);
+    });
+
+    it('fails closed on present-but-invalid records and preserves the stored one', async () => {
+        const { database } = await createDatabase();
+        database.saveWorkspace(richPayload({ restoreDrillRecord: drillRecord }), null);
+        const current = database.getWorkspace();
+        for (const bad of [null, { ...drillRecord, outcome: 'failed' },
+            { ...drillRecord, restoredAt: 'not-a-date' },
+            { ...drillRecord, extra: true }]) {
+            expect(() => database.saveWorkspace(
+                richPayload({ restoreDrillRecord: bad }), current.updatedAt))
+                .toThrow(/restore drill record/);
+        }
+        expect(database.getWorkspace().payload.restoreDrillRecord).toEqual(drillRecord);
+    });
+
+    it('absent record stays absent (older payloads round-trip unchanged)', async () => {
+        const { database } = await createDatabase();
+        const payload = richPayload();
+        expect(validateBackupPayload(payload, 'INR').includesRestoreDrillRecord).toBeUndefined();
+        database.saveWorkspace(payload, null);
+        expect(database.getWorkspace().payload.restoreDrillRecord).toBeUndefined();
+        expect(workspaceCollectionCounts(database.getWorkspace().payload).restoreDrillRecord).toBeNull();
+        const backup = await database.createOnlineBackup();
+        expect(backup.collectionCounts.restoreDrillRecord).toBeUndefined();
+    });
+});
