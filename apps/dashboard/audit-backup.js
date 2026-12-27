@@ -12,6 +12,8 @@
  * stray click cannot start a restore.
  */
 
+import { describeRestoreDrillRecord, readRestoreDrillRecord } from './restore-drill-record.js';
+
 const $ = (selector) => document.querySelector(selector);
 
 function showError(message) {
@@ -183,6 +185,10 @@ async function refreshStatus() {
         }
     }
 
+    // Wave J3: last landed restore, fail-closed — absent is "not
+    // recorded" and corrupt is "unknown", never a proven restore.
+    setText('#audit-backup-last-drill',
+        describeRestoreDrillRecord(readRestoreDrillRecord(localStorage)));
     setText('#audit-backup-findings', describeCount(countStoredArray('pfo-os.ledger-reconciliation-findings-log.v1'), 'findings logged'));
     setText('#audit-backup-proposals', describeCount(countStoredArray('pfo-ledger-correction-proposals-v1'), 'correction proposals'));
 }

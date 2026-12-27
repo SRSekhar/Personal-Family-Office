@@ -1,6 +1,7 @@
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { buildInvestmentCashAccountTrace, reconcileInvestmentCashAccount, validateInvestmentCashCollections } from './investment-cash-ledger.js';
 import { CASH_RENDER_LIMITS, cashCheckpointWindow, cashRenderWindow, cashWindowDisclosure } from './investment-cash-render-window.js';
+import { correctionCandidates, correctionMovementLabel, correctionPickerDisclosure, filterCorrectionCandidates, resolveCorrectionTarget } from './investment-cash-correction-picker.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 const ledgerKeys = {
@@ -107,6 +108,81 @@ function appendDisclosureRow(tbody, colspan, disclosure) {
     row.append(cell);
     tbody.append(row);
 }
+// Correction-picker candidates for the currently rendered cash
+// account, cached so each search keystroke filters in memory
+// instead of re-reading and re-validating the whole ledger. The
+// cache is refreshed by every full render (including workspace
+// updates), cleared outside the private workspace and on read
+// errors, and never trusted at submit: the movement form
+// re-resolves the selected ID against freshly read data.
+let correctionPickerCandidateList = [];
+function correctionPickerPlaceholder() {
+    const placeholder = document.createElement('option');
+    placeholder.value = '';
+    placeholder.textContent = 'Select exact movement…';
+    return placeholder;
+}
+function clearCorrectionPicker() {
+    correctionPickerCandidateList = [];
+    $('#investment-cash-correction-search').value = '';
+    $('#investment-cash-correction-type-filter').value = '';
+    $('#investment-cash-correction-from').value = '';
+    $('#investment-cash-correction-to').value = '';
+    $('#investment-cash-correction-target').replaceChildren();
+    const summary = $('#investment-cash-correction-selected');
+    summary.textContent = '';
+    summary.hidden = true;
+    const capNote = $('#investment-cash-correction-cap-note');
+    capNote.textContent = '';
+    capNote.hidden = true;
+}
+function renderCorrectionPicker() {
+    const target = $('#investment-cash-correction-target');
+    const previous = target.value;
+    const summary = $('#investment-cash-correction-selected');
+    const capNote = $('#investment-cash-correction-cap-note');
+    let result;
+    try {
+        result = filterCorrectionCandidates(correctionPickerCandidateList, {
+            query: $('#investment-cash-correction-search').value,
+            type: $('#investment-cash-correction-type-filter').value,
+            from: $('#investment-cash-correction-from').value,
+            to: $('#investment-cash-correction-to').value,
+            limit: CASH_RENDER_LIMITS.correctionOptions,
+            selectedId: previous,
+        });
+    } catch (error) {
+        // Invalid filters fail closed: no options, no selection.
+        target.replaceChildren(correctionPickerPlaceholder());
+        target.value = '';
+        summary.textContent = '';
+        summary.hidden = true;
+        capNote.textContent = (error instanceof Error ? error.message : 'Correction search filters are invalid.')
+            + ' No movement is selected.';
+        capNote.hidden = false;
+        return;
+    }
+    target.replaceChildren(correctionPickerPlaceholder());
+    for (const item of result.options) {
+        const option = document.createElement('option');
+        option.value = item.id;
+        option.title = item.id;
+        option.textContent = (result.selectedPinned && item.id === result.selected.id ? 'Selected: ' : '')
+            + correctionMovementLabel(item, money(item.amount.amount, item.amount.currency));
+        target.append(option);
+    }
+    // Exact selection only: preserved when still correctable in
+    // this account (pinned if filtered/capped out), otherwise
+    // cleared; a lone match is never auto-selected.
+    target.value = result.selected?.id ?? '';
+    summary.textContent = result.selected
+        ? 'Exact movement selected: '
+            + correctionMovementLabel(result.selected, money(result.selected.amount.amount, result.selected.amount.currency))
+        : '';
+    summary.hidden = result.selected === null;
+    capNote.textContent = correctionPickerDisclosure(result);
+    capNote.hidden = false;
+}
 function privateWorkspace() {
     return $('#workspace-label')?.textContent.includes('PRIVATE') === true;
 }
@@ -129,9 +205,9 @@ function render() {
         for (const id of ['investment-cash-account-rows', 'investment-cash-trace', 'investment-cash-unlinked-transaction-rows', 'investment-cash-movement-rows', 'investment-cash-transfer-rows', 'investment-cash-statement-rows']) {
             $('#' + id).replaceChildren();
         }
-        const capNote = $('#investment-cash-correction-cap-note');
-        capNote.textContent = '';
-        capNote.hidden = true;
+        // Search text, filters, options and the exact-selection
+        // summary are private-workspace data: clear them all.
+        clearCorrectionPicker();
         return;
     }
     let data;
@@ -140,9 +216,14 @@ function render() {
         $('#investment-cash-error').textContent = error instanceof Error ? error.message : 'Cash-ledger data could not be read.';
         $('#investment-cash-error').hidden = false;
         $('#investment-cash-unlinked-transaction-rows').replaceChildren();
-        const capNote = $('#investment-cash-correction-cap-note');
-        capNote.textContent = '';
-        capNote.hidden = true;
+        // Fail closed on unreadable data: no stale correction
+        // options or selection survive a failed read.
+        clearCorrectionPicker();
+        for (const selector of ['#investment-cash-correction-search', '#investment-cash-correction-type-filter',
+            '#investment-cash-correction-from', '#investment-cash-correction-to',
+            '#investment-cash-correction-clear-filters', '#investment-cash-correction-target']) {
+            $(selector).disabled = true;
+        }
         panel.querySelectorAll('form button, button[data-link-transaction]').forEach((button) => { button.disabled = true; });
         return;
     }
@@ -162,21 +243,14 @@ function render() {
     setOptions('#investment-cash-transfer-source', cash.investmentCashAccounts, cashAccountLabel);
     setOptions('#investment-cash-transfer-destination', cash.investmentCashAccounts, cashAccountLabel);
     const correctionCashAccountId = $('#investment-cash-movement-account').value;
-    // Newest movements first, capped: 100k <option> nodes freeze the
-    // panel just as surely as 100k rows. Older movements beyond the
-    // cap cannot be picked here, and the note says so explicitly
-    // rather than letting the list look complete.
-    const correctionCandidates = cash.investmentCashMovements.filter((item) =>
-        item.cashAccountId === correctionCashAccountId && item.type !== 'Correction')
-        .sort((a, b) => b.effectiveAt.localeCompare(a.effectiveAt)
-            || b.recordedAt.localeCompare(a.recordedAt) || b.id.localeCompare(a.id));
-    const correctionWindow = cashRenderWindow(correctionCandidates, CASH_RENDER_LIMITS.correctionOptions, 'earliest');
-    setOptions('#investment-cash-correction-target', correctionWindow.visible,
-        (item) => item.type + ' · ' + item.effectiveAt.slice(0, 10) + ' · ' + money(item.amount.amount, item.amount.currency));
-    const correctionCapNote = $('#investment-cash-correction-cap-note');
-    correctionCapNote.textContent = cashWindowDisclosure(correctionWindow, 'correctable movements', 'older',
-        'Only the newest movements can be selected for correction in this view; no movement was changed or removed.');
-    correctionCapNote.hidden = correctionWindow.omitted === 0;
+    // Searchable picker (Wave J2): every correctable movement in
+    // this account is searched/filtered, including movements
+    // older than the newest 500; only the rendered <option> count
+    // stays capped, with searched/matching/omitted counts always
+    // disclosed. A selection from another account is cleared by
+    // the picker, never substituted.
+    correctionPickerCandidateList = correctionCandidates(cash.investmentCashMovements, correctionCashAccountId);
+    renderCorrectionPicker();
 
     const hasOwners = ledger.investmentAccounts.length > 0;
     const hasCashAccounts = cash.investmentCashAccounts.length > 0;
@@ -400,6 +474,26 @@ export function initializeInvestmentCashWorkspace() {
     $('#investment-cash-movement-type').innerHTML = movementTypes.map((type) => '<option value="' + type + '">' + type + '</option>').join('');
     $('#investment-cash-movement-type').addEventListener('change', updateMovementFields);
     $('#investment-cash-movement-account').addEventListener('change', render);
+    // Picker-only re-renders: filtering must not rebuild the whole
+    // panel (focus loss, 100k trace) on every keystroke.
+    for (const selector of ['#investment-cash-correction-search', '#investment-cash-correction-from',
+        '#investment-cash-correction-to']) {
+        $(selector).addEventListener('input', renderCorrectionPicker);
+        // Enter in a filter must search, never submit the movement.
+        $(selector).addEventListener('keydown', (event) => {
+            if (event.key === 'Enter') event.preventDefault();
+        });
+    }
+    $('#investment-cash-correction-type-filter').addEventListener('change', renderCorrectionPicker);
+    $('#investment-cash-correction-target').addEventListener('change', renderCorrectionPicker);
+    $('#investment-cash-correction-clear-filters').addEventListener('click', () => {
+        $('#investment-cash-correction-search').value = '';
+        $('#investment-cash-correction-type-filter').value = '';
+        $('#investment-cash-correction-from').value = '';
+        $('#investment-cash-correction-to').value = '';
+        renderCorrectionPicker();
+        $('#investment-cash-correction-search').focus();
+    });
     $('#investment-cash-unlinked-transaction-rows').addEventListener('click', (event) => {
         const button = event.target instanceof Element ? event.target.closest('button[data-link-transaction]') : null;
         if (!button) return;
@@ -436,7 +530,12 @@ export function initializeInvestmentCashWorkspace() {
         if (type === 'OpeningBalance') item.openingBalanceSource = String(form.get('openingBalanceSource'));
         if (type === 'Correction') {
             item.reason = String(form.get('reason')).trim();
-            item.reversesMovementId = String(form.get('reversesMovementId'));
+            // Fail-closed exact selection: re-resolve against the
+            // freshly read movements, never the picker cache, so a
+            // stale, foreign-account or correction target is
+            // refused instead of persisted.
+            item.reversesMovementId = resolveCorrectionTarget(
+                cash.investmentCashMovements, account.id, String(form.get('reversesMovementId') ?? '')).id;
         }
         persistCash({ ...cash, investmentCashMovements: [...cash.investmentCashMovements, item] });
     });

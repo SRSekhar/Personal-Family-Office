@@ -194,6 +194,12 @@ export function validateWorkspacePayload(payload, options = {}) {
             ...(validated.fireSimulationRecords === undefined
                 ? {}
                 : { fireSimulationRecords: validated.fireSimulationRecords }),
+            // Optional v16 document (Wave J3): last successful
+            // restore record; absence preserved, presence was
+            // strict-validated by validateBackupPayload.
+            ...(validated.restoreDrillRecord === undefined
+                ? {}
+                : { restoreDrillRecord: validated.restoreDrillRecord }),
             ...(validated.excludedCollections === undefined
                 ? {}
                 : { excludedCollections: validated.excludedCollections }),
@@ -919,7 +925,8 @@ export const WORKSPACE_OPTIONAL_COLLECTION_KEYS = ['investmentLedgerImportSessio
     'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'ledgerFindingEvidence',
     'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets',
     'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords',
-    'aiProviderSelection', 'marketIntelligenceRecords', 'fireSimulationRecords', 'excludedCollections'];
+    'aiProviderSelection', 'marketIntelligenceRecords', 'fireSimulationRecords', 'restoreDrillRecord',
+    'excludedCollections'];
 
 /** Per-collection record counts; null when a collection is absent. */
 export function workspaceCollectionCounts(payload) {
@@ -944,7 +951,11 @@ export function workspaceCollectionCounts(payload) {
                             // document, counted as 1 when present.
                             : typeof value?.selectedProvider === 'string'
                                 ? 1
-                                : null;
+                                // restoreDrillRecord is one record
+                                // document, counted as 1 when present.
+                                : value?.outcome === 'success'
+                                    ? 1
+                                    : null;
     }
     return counts;
 }
@@ -1293,7 +1304,9 @@ export class WorkspaceDatabase {
             marketIntelligenceRecordCount: validated.marketIntelligenceRecords
                 ? workspaceCollectionCounts(validated).marketIntelligenceRecords : null,
             fireSimulationRunCount: validated.fireSimulationRecords?.runs.length ?? null,
-            latestFireSimulationAsOfDate: validated.fireSimulationRecords?.runs.at(-1)?.input.asOfDate ?? null };
+            latestFireSimulationAsOfDate: validated.fireSimulationRecords?.runs.at(-1)?.input.asOfDate ?? null,
+            lastSuccessfulRestoreAt: validated.restoreDrillRecord?.restoredAt ?? null,
+            lastSuccessfulRestoreSource: validated.restoreDrillRecord?.source ?? null };
     }
     getFamilyWealth() {
         const row = this.#database.prepare('SELECT payload_json, updated_at FROM family_wealth_record WHERE singleton = 1').get();
@@ -1654,7 +1667,13 @@ export class WorkspaceDatabase {
                     // present, so the tripwire stays 37 otherwise.
                     ...(payload.fireSimulationRecords === undefined
                         ? {}
-                        : { fireSimulationRecords: payload.fireSimulationRecords.runs.length })
+                        : { fireSimulationRecords: payload.fireSimulationRecords.runs.length }),
+                    // Optional, absent-preserved: only counted (as
+                    // the one record document) when present, so the
+                    // tripwire stays 37 otherwise.
+                    ...(payload.restoreDrillRecord === undefined
+                        ? {}
+                        : { restoreDrillRecord: 1 })
                 }
             };
         } catch (error) {

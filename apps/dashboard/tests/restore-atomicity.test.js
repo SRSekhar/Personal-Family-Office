@@ -115,7 +115,7 @@ describe('restore atomicity wiring', () => {
     it('writes the durable restore marker after confirmation and before the server restore', async () => {
         const app = await readApp();
         const importData = app.slice(app.indexOf('function importData'));
-        const confirm = importData.indexOf('const replacementConfirmed = window.confirm');
+        const confirm = importData.indexOf('const replacementConfirmed = await restorePreviewConfirmer.confirm');
         const marker = importData.indexOf("markRestorePhase('prepared')");
         const serverRestore = importData.indexOf('await attemptServerRestore(serverPayload,');
         const mirrorWrite = importData.indexOf('persistJson(localStorage, STORAGE_KEY, validatedRecords)');
@@ -228,5 +228,37 @@ describe('restore atomicity wiring', () => {
         const reconcile = functionBody(app, 'async function reconcileAmbiguousServerRestore');
         expect(reconcile).toContain("return { state: 'unknown' }");
         expect(reconcile).not.toContain('databaseLastKnownUpdatedAt =');
+    });
+});
+
+describe('restore preview dialog + last-drill record (Wave J3)', () => {
+    it('confirms the restore preview in-page, never via window.confirm', async () => {
+        const app = await readApp();
+        const importData = app.slice(app.indexOf('function importData'));
+        expect(importData).toContain('await restorePreviewConfirmer.confirm(previewLines.join');
+        expect(importData).not.toContain('window.confirm(previewLines');
+        // Divergence/provenance warnings still feed the same preview.
+        expect(importData).toContain('compareBackupWithCurrent(backup, records)');
+        expect(importData).toContain('assessBackupProvenance(backup)');
+        expect(importData).toContain('preview.includesRestoreDrillRecord');
+    });
+
+    it('records the last successful restore only after the restore lands', async () => {
+        const app = await readApp();
+        const importData = app.slice(app.indexOf('function importData'));
+        const mirrorsLanded = importData.indexOf('restoreBrowserCommitted = true');
+        const record = importData.indexOf('recordSuccessfulRestoreDrill(backup, options)');
+        const announce = importData.indexOf("new CustomEvent('pfo:database-updated'");
+        expect(mirrorsLanded).toBeGreaterThan(-1);
+        expect(record).toBeGreaterThan(mirrorsLanded);
+        expect(announce).toBeGreaterThan(record);
+        // The drill record rides every optional-collection path:
+        // export/save read, restore persist, server payload, adoption,
+        // pre-validation and the rollback snapshot.
+        expect(app).toContain('collections.restoreDrillRecord = parseRestoreDrillRecord(');
+        expect(app).toContain('backup.includesRestoreDrillRecord');
+        expect(app).toContain("restoreDrillRecord: 'includesRestoreDrillRecord'");
+        expect(app).toContain('serializeRestoreDrillRecord(backup.restoreDrillRecord)');
+        expect(app).toContain('RESTORE_DRILL_RECORD_STORAGE_NAMESPACE');
     });
 });

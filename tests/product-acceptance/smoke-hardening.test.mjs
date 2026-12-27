@@ -133,6 +133,24 @@ describe('dialog handling', () => {
         }
     });
 
+    it('restore previews go through armRestorePreview, not a native dialog', () => {
+        const harness = readRepo(HARNESS);
+        expect(harness).toContain('export async function armRestorePreview');
+        expect(harness).toContain('#restore-preview-confirm-button');
+        for (const script of BROWSER_SCRIPTS) {
+            const source = readRepo(script);
+            // No restore site may wait on a native confirm for the
+            // preview; allocation/concentration confirms still do.
+            expect(source, script).not.toMatch(/restore\w* = page\.waitForEvent\('dialog'\)/i);
+        }
+        const fire = readRepo('scripts/dashboard/fire-planner-browser-smoke.mjs');
+        expect(fire).toContain('armRestorePreview(page');
+        expect(fire).toContain('#database-last-restore-drill');
+        const journey = readRepo('scripts/dashboard/e2e-product-journey.mjs');
+        expect(journey).toContain('armRestorePreview(page');
+        expect(journey).toContain('#audit-backup-last-drill');
+    });
+
     it('armDialog always handles the dialog and cannot leak', () => {
         const harness = readRepo(HARNESS);
         expect(harness).toContain("page.off('dialog', handler)");

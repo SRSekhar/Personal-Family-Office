@@ -5,6 +5,12 @@ import { AI_RESEARCH_RECORDS_STORAGE_NAMESPACE, parseAiResearchRecords, serializ
 import { AI_PROVIDER_SELECTION_KEY, parseAiProviderSelection } from './ai-provider-selection.js';
 import { MARKET_INTELLIGENCE_LAB_NAMESPACE, labRecordCount, parseLabRecords, serializeLabRecords } from './market-intelligence-lab.js';
 import { FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE, parseFireSimulationRecords, serializeFireSimulationRecords } from './fire-simulation-records.js';
+import { createRestorePreviewConfirmer } from './restore-preview-dialog.js';
+import {
+    RESTORE_DRILL_RECORD_STORAGE_NAMESPACE, createRestoreDrillRecord,
+    describeRestoreDrillRecord, parseRestoreDrillRecord,
+    readRestoreDrillRecord, serializeRestoreDrillRecord,
+} from './restore-drill-record.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { validateInvestmentCashCollections } from './investment-cash-ledger.js';
 import { validateInvestmentAllocationCollections } from './investment-allocation.js';
@@ -230,6 +236,54 @@ function clearRestorePhase() {
 try { databaseAutoSaveEnabled = localStorage.getItem(DATABASE_AUTO_SAVE_KEY) === 'true'; } catch { /* automatic persistence remains off if the preference cannot be read */ }
 
 const $ = (selector) => document.querySelector(selector);
+// Wave J3: the restore preview is confirmed in-page (exact preview
+// text, two-step 15s arming, fail-closed) instead of window.confirm.
+// Scope is restore-only: the CSV-import, save-over and import-button
+// confirms keep window.confirm — they are short single-question
+// guards, not the long restore preview this dialog exists to show.
+const restorePreviewConfirmer = createRestorePreviewConfirmer({
+    dialog: $('#restore-preview-dialog'),
+    previewText: $('#restore-preview-text'),
+    confirmButton: $('#restore-preview-confirm-button'),
+    cancelButton: $('#restore-preview-cancel-button'),
+});
+
+/** Show the last-landed-restore record (or unknown) in backup/restore UI. */
+function renderRestoreDrillRecord() {
+    const text = describeRestoreDrillRecord(readRestoreDrillRecord(localStorage));
+    for (const selector of ['#audit-backup-last-drill', '#database-last-restore-drill']) {
+        const node = $(selector);
+        if (node) node.textContent = text;
+    }
+}
+
+/**
+ * Record a restore that has just landed (Wave J3). Best-effort
+ * metadata like import history: a failure to record must never turn
+ * a landed restore into a reported failure, so it returns a note
+ * for the success toast instead of throwing. The record rides the
+ * next export/SQLite save as the optional restoreDrillRecord
+ * collection; absent/corrupt prior state is replaced only now that
+ * a restore has actually succeeded.
+ */
+function recordSuccessfulRestoreDrill(backup, options) {
+    try {
+        const record = createRestoreDrillRecord({
+            restoredAt: new Date(),
+            source: options.sourceLabel && options.sourceLabel.includes('SQLite')
+                ? 'sqlite' : 'workspace-backup',
+            backupSchemaVersion: backup.schemaVersion,
+            recordCount: backup.records.length,
+        });
+        localStorage.setItem(
+            RESTORE_DRILL_RECORD_STORAGE_NAMESPACE, serializeRestoreDrillRecord(record));
+        renderRestoreDrillRecord();
+        return '';
+    } catch {
+        renderRestoreDrillRecord();
+        return ' The restore landed, but the last-restore record could not be saved in this browser, so restore readiness still shows as unproven.';
+    }
+}
 const money = (value) => new Intl.NumberFormat('en-IN', {
     style: 'currency', currency: CURRENCY, maximumFractionDigits: 0
 }).format(value);
@@ -2280,6 +2334,15 @@ function readOptionalBackupCollections() {
     if (localStorage.getItem(FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE) !== null) {
         collections.fireSimulationRecords = parseFireSimulationRecords(sharedWorkspaceSnapshot().read(FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE));
     }
+    // Wave J3: the last-landed-restore record joins the payload as
+    // the optional restoreDrillRecord collection. Present-but-corrupt
+    // storage throws, pausing save/export instead of silently
+    // dropping the proof (or exporting a fabricated one).
+    // Optional/absent-preserved, so the tripwire stays 37.
+    if (localStorage.getItem(RESTORE_DRILL_RECORD_STORAGE_NAMESPACE) !== null) {
+        collections.restoreDrillRecord = parseRestoreDrillRecord(
+            sharedWorkspaceSnapshot().read(RESTORE_DRILL_RECORD_STORAGE_NAMESPACE));
+    }
     return collections;
 }
 
@@ -2326,6 +2389,10 @@ function persistOptionalBackupCollections(backup) {
     if (backup.includesFireSimulationRecords) {
         localStorage.setItem(FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE,
             serializeFireSimulationRecords(backup.fireSimulationRecords));
+    }
+    if (backup.includesRestoreDrillRecord) {
+        localStorage.setItem(RESTORE_DRILL_RECORD_STORAGE_NAMESPACE,
+            serializeRestoreDrillRecord(backup.restoreDrillRecord));
     }
 }
 
@@ -2883,7 +2950,7 @@ function updateDatabaseAutoSaveButton() {
 
 // Unreadable browser values count as existing data: recovery must never assume they are disposable.
 function hasBrowserWorkspaceData() {
-    const keys = [STORAGE_KEY, GOALS_STORAGE_KEY, CASH_FLOW_STORAGE_KEY, CASH_FLOW_BUDGETS_STORAGE_KEY, HISTORICAL_STORAGE_KEY, ...Object.values(INVESTMENT_STORAGE_KEYS), ...Object.values(INVESTMENT_CASH_STORAGE_KEYS), INVESTMENT_ALLOCATION_STORAGE_KEY, INVESTMENT_CONCENTRATION_STORAGE_KEY, INVESTMENT_EXPOSURE_STORAGE_KEY, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, FAMILY_REGISTRY_STORAGE_KEY, LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, LEDGER_PENDING_REVIEW_STORAGE_KEY, LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY, ACCOUNT_LINKS_STORAGE_KEY, LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE, LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE, INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY, INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY, LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE, ACCOUNT_CONNECTIONS_STORAGE_NAMESPACE, ACCOUNT_SYNC_HISTORY_STORAGE_NAMESPACE, IMPORT_HISTORY_KEY, LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE, INSURANCE_POLICIES_STORAGE_NAMESPACE, ESTATE_NOMINATIONS_STORAGE_NAMESPACE, FAMILY_OBLIGATIONS_STORAGE_NAMESPACE, ILLIQUID_ASSETS_STORAGE_NAMESPACE, INSTRUMENT_CLASSIFICATIONS_STORAGE_NAMESPACE, CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE, AI_RESEARCH_RECORDS_STORAGE_NAMESPACE, AI_PROVIDER_SELECTION_KEY, MARKET_INTELLIGENCE_LAB_NAMESPACE, FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE];
+    const keys = [STORAGE_KEY, GOALS_STORAGE_KEY, CASH_FLOW_STORAGE_KEY, CASH_FLOW_BUDGETS_STORAGE_KEY, HISTORICAL_STORAGE_KEY, ...Object.values(INVESTMENT_STORAGE_KEYS), ...Object.values(INVESTMENT_CASH_STORAGE_KEYS), INVESTMENT_ALLOCATION_STORAGE_KEY, INVESTMENT_CONCENTRATION_STORAGE_KEY, INVESTMENT_EXPOSURE_STORAGE_KEY, INVESTMENT_EXPOSURE_POLICY_STORAGE_KEY, INVESTMENT_DRAWDOWN_SNAPSHOT_STORAGE_KEY, INVESTMENT_DRAWDOWN_CALENDAR_STORAGE_KEY, INVESTMENT_STATEMENT_EVIDENCE_STORAGE_KEY, FAMILY_REGISTRY_STORAGE_KEY, LEDGER_IMPORT_TEMPLATES_STORAGE_KEY, LEDGER_PENDING_REVIEW_STORAGE_KEY, LEDGER_RECONCILIATION_HISTORY_STORAGE_KEY, INVESTMENT_CORPORATE_ACTIONS_STORAGE_KEY, ACCOUNT_LINKS_STORAGE_KEY, LEDGER_CORRECTION_PROPOSALS_STORAGE_NAMESPACE, LEDGER_RECONCILIATION_FINDINGS_STORAGE_NAMESPACE, INVESTMENT_LEDGER_IMPORT_OUTCOMES_STORAGE_KEY, INVESTMENT_LEDGER_IMPORT_SESSIONS_STORAGE_KEY, LEDGER_RECONCILIATION_RUNS_STORAGE_NAMESPACE, ACCOUNT_CONNECTIONS_STORAGE_NAMESPACE, ACCOUNT_SYNC_HISTORY_STORAGE_NAMESPACE, IMPORT_HISTORY_KEY, LEDGER_FINDING_EVIDENCE_STORAGE_NAMESPACE, INSURANCE_POLICIES_STORAGE_NAMESPACE, ESTATE_NOMINATIONS_STORAGE_NAMESPACE, FAMILY_OBLIGATIONS_STORAGE_NAMESPACE, ILLIQUID_ASSETS_STORAGE_NAMESPACE, INSTRUMENT_CLASSIFICATIONS_STORAGE_NAMESPACE, CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE, AI_RESEARCH_RECORDS_STORAGE_NAMESPACE, AI_PROVIDER_SELECTION_KEY, MARKET_INTELLIGENCE_LAB_NAMESPACE, FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE, RESTORE_DRILL_RECORD_STORAGE_NAMESPACE];
     const absent = Symbol('absent-storage-value');
     try {
         return keys.some((key) => {
@@ -3338,7 +3405,7 @@ function buildServerRestorePayload(backup, validatedRecords, parsed) {
         ledgerReconciliationFindings: backup.ledgerReconciliationFindings,
         investmentLedgerImportOutcomes: backup.investmentLedgerImportOutcomes,
     };
-    for (const key of ['investmentLedgerImportSessions', 'ledgerReconciliationRuns', 'ledgerFindingEvidence', 'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'aiProviderSelection', 'marketIntelligenceRecords', 'fireSimulationRecords', 'excludedCollections']) {
+    for (const key of ['investmentLedgerImportSessions', 'ledgerReconciliationRuns', 'ledgerFindingEvidence', 'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets', 'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'aiProviderSelection', 'marketIntelligenceRecords', 'fireSimulationRecords', 'restoreDrillRecord', 'excludedCollections']) {
         if (backup[key] !== undefined) payload[key] = backup[key];
     }
     return payload;
@@ -3423,6 +3490,7 @@ function prevalidateBrowserRestoreWrites(backup, validatedRecords) {
     if (backup.includesAiResearchRecords) serializeAiResearchRecords(backup.aiResearchRecords);
     if (backup.includesMarketIntelligenceRecords) serializeLabRecords(backup.marketIntelligenceRecords);
     if (backup.includesFireSimulationRecords) serializeFireSimulationRecords(backup.fireSimulationRecords);
+    if (backup.includesRestoreDrillRecord) serializeRestoreDrillRecord(backup.restoreDrillRecord);
     for (const key of ['dashboardImportHistory', 'insurancePolicies', 'estateNominations', 'familyObligations',
         'illiquidAssets', 'instrumentClassifications', 'aiProviderSelection']) {
         if (backup[key] !== undefined) JSON.stringify(backup[key]);
@@ -3680,6 +3748,7 @@ async function adoptServerPreservedCollections(backup, serverRestoreUpdatedAt) {
         aiProviderSelection: 'includesAiProviderSelection',
         marketIntelligenceRecords: 'includesMarketIntelligenceRecords',
         fireSimulationRecords: 'includesFireSimulationRecords',
+        restoreDrillRecord: 'includesRestoreDrillRecord',
     };
     for (const [key, flag] of Object.entries(flagByKey)) {
         if (!backup[flag] && serverPayload[key] !== undefined) {
@@ -4028,6 +4097,8 @@ function importData(file, options = {}) {
             else previewLines.push('Market Intelligence Lab records: not included in this backup; existing Lab records are preserved.');
             if (preview.includesFireSimulationRecords) previewLines.push('Saved FIRE simulation runs: ' + preview.fireSimulationRunCount + (preview.latestFireSimulationAsOfDate ? ' (latest valued ' + preview.latestFireSimulationAsOfDate + ')' : ''));
             else previewLines.push('Saved FIRE simulation runs: not included in this backup; existing runs are preserved.');
+            if (preview.includesRestoreDrillRecord) previewLines.push('Last successful restore recorded in this backup: ' + preview.restoreDrillRestoredAt.slice(0, 10) + ' (' + (preview.restoreDrillSource === 'sqlite' ? 'from the local SQLite database' : 'from a workspace backup file') + '); a successful restore now replaces it with this restore.');
+            else previewLines.push('Last successful restore record: not included in this backup; the existing record is preserved until this restore succeeds.');
             if (preview.excludedCollections) previewLines.push('Not carried by this backup: ' + preview.excludedCollections.map((entry) => entry.collection).join(', ') + '.');
             if (preview.includesHistoricalSnapshots) previewLines.push('Historical snapshots: ' + preview.historicalSnapshotCount);
             else previewLines.push('Historical snapshots: not included (existing history will be preserved)');
@@ -4083,7 +4154,7 @@ function importData(file, options = {}) {
                 '',
                 'Import this backup now?'
             );
-            const replacementConfirmed = window.confirm(previewLines.join('\n'));
+            const replacementConfirmed = await restorePreviewConfirmer.confirm(previewLines.join('\n'));
             if (!replacementConfirmed) {
                 showToast('Import cancelled. Your existing data was not changed.');
                 return;
@@ -4150,7 +4221,8 @@ function importData(file, options = {}) {
                     ...(backup.includesAiResearchRecords ? [AI_RESEARCH_RECORDS_STORAGE_NAMESPACE] : []),
                     ...(backup.includesAiProviderSelection ? [AI_PROVIDER_SELECTION_KEY] : []),
                     ...(backup.includesMarketIntelligenceRecords ? [MARKET_INTELLIGENCE_LAB_NAMESPACE] : []),
-                    ...(backup.includesFireSimulationRecords ? [FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE] : [])];
+                    ...(backup.includesFireSimulationRecords ? [FIRE_SIMULATION_RECORDS_STORAGE_NAMESPACE] : []),
+                    ...(backup.includesRestoreDrillRecord ? [RESTORE_DRILL_RECORD_STORAGE_NAMESPACE] : [])];
                 try {
                     previousValues = storageKeys.map((key) => [key, localStorage.getItem(key)]);
                     prevalidateBrowserRestoreWrites(backup, validatedRecords);
@@ -4367,6 +4439,11 @@ function importData(file, options = {}) {
                     databaseRecoveryRequired = false;
                     databaseWriteConflict = false;
                 }
+                // The restore has landed on both sides (adoption
+                // verified or explicitly paused): record it as the
+                // last proven restore before any event that could
+                // schedule a save, so that save carries the record.
+                serverRestoreNote += recordSuccessfulRestoreDrill(backup, options);
                 // Announce the new concurrency token before renders
                 // and update events: listeners (and the automatic
                 // save the cashflow event schedules) must already
@@ -4438,6 +4515,9 @@ function importData(file, options = {}) {
             } else {
                 databaseWriteConflict = true;
             }
+            // Legacy restore landed: record it before the autosave
+            // below so the reconciling save carries the record.
+            const restoreDrillNote = recordSuccessfulRestoreDrill(backup, options);
             if (workspace === 'demo') switchWorkspace('private');
             // savePrivateRecords dispatched pfo:workspace-updated
             // while the marker still paused autosave scheduling;
@@ -4453,9 +4533,9 @@ function importData(file, options = {}) {
             }
             render();
             const sourceSuffix = options.sourceLabel ? ` from ${options.sourceLabel}` : '';
-            showToast(backup.includesGoals
+            showToast((backup.includesGoals
                 ? `Imported ${records.length} records and ${savedGoals.length} saved goals into your private workspace${sourceSuffix}.`
-                : `Imported ${records.length} records${sourceSuffix}. This legacy backup did not contain goals; saved goals were preserved.`);
+                : `Imported ${records.length} records${sourceSuffix}. This legacy backup did not contain goals; saved goals were preserved.`) + restoreDrillNote);
             recordDashboardImport('workspace-backup', file.name, true, 'Imported ' + records.length + ' records' + (backup.includesGoals ? ' and ' + savedGoals.length + ' saved goals.' : '.'));
         } catch (error) {
             const message = error instanceof Error ? error.message : 'Could not import this backup.';
@@ -4758,6 +4838,7 @@ window.addEventListener('pfo:database-updated', (event) => {
 // restore generation so a save assembled across the restore is
 // refused instead of overwriting the restored workspace.
 window.addEventListener('storage', (event) => {
+    if (event.key === RESTORE_DRILL_RECORD_STORAGE_NAMESPACE) renderRestoreDrillRecord();
     if (event.key === RESTORE_IN_PROGRESS_STORAGE_KEY) {
         restoreGeneration += 1;
         clearTimeout(databaseAutoSaveTimer);
@@ -4790,6 +4871,7 @@ window.addEventListener('pfo:workspace-updated', () => {
     scheduleDatabaseAutoSave();
 });
 syncActiveNavigation();
+renderRestoreDrillRecord();
 
 refreshDatabaseStatus();
 resetGoal();

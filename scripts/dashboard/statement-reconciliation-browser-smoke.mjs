@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { once } from 'node:events';
 import { createDashboardServer } from './serve.mjs';
-import { armDialog, createSmokeTracker, expectToast } from './smoke-harness.mjs';
+import { armRestorePreview, createSmokeTracker, expectToast } from './smoke-harness.mjs';
 
 const tracker = createSmokeTracker('Investment statement reconciliation browser smoke');
 
@@ -148,7 +148,7 @@ try {
     assert.equal(saved.schemaVersion, 16);
     assert.deepEqual(saved.investmentStatementEvidence, [statement],
         'SQLite schema v16 should persist the exact immutable statement evidence');
-    const restoreDialogMessage = armDialog(page, 'accept');
+    const restoreDialogMessage = armRestorePreview(page, 'accept');
     await expectToast(page, 'Restored full workspace from the local SQLite database', async () => {
         await page.locator('#database-restore-button').click();
         assert.match(await restoreDialogMessage, /Backup import preview/);

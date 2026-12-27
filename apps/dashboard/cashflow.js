@@ -4,6 +4,9 @@ import {
     summarizeCashFlowByMonth, summarizeCashFlowByYear, validateCashFlowEntries
 } from './cashflow-ledger.js';
 import { amountTextExceedsPaisePrecision } from './exact-paise.js';
+import {
+    RENDER_WINDOW_LIMITS, appendRenderDisclosureRow, renderWindow, renderWindowDisclosure,
+} from './render-window.js';
 
 const STORAGE_KEY = 'pfo-os.cash-flow.v1';
 const BUDGET_STORAGE_KEY = 'pfo-os.cash-flow-budgets.v1';
@@ -260,6 +263,11 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
             : invalidAmountRange ? 'Amount range must use non-negative finite amounts, with minimum no greater than maximum. Correct the range to view or export transactions.' : '';
         dateRangeError.hidden = !invalidFilterRange;
         const shown = invalidFilterRange ? [] : visibleEntries();
+        // Display window only (Wave J1): totals, filtered summary
+        // and CSV exports always cover every matching entry; the
+        // cap bounds DOM rows (three buttons + listeners each) and
+        // the count/disclosure below state exactly what is omitted.
+        const entryWindow = renderWindow(shown, RENDER_WINDOW_LIMITS.rows, 'earliest');
         $('#cash-flow-export-filtered-csv').disabled = invalidFilterRange;
         $('#cash-flow-export-filtered-summary-csv').disabled = invalidFilterRange;
         $('#cash-flow-export-filtered-category-csv').disabled = invalidFilterRange;
@@ -282,9 +290,12 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
             || $('#cash-flow-search').value.trim() !== '';
         $('#cash-flow-count').textContent = invalidDateRange
             ? 'Invalid date range'
-            : filtersActive
+            : (filtersActive
                 ? shown.length + ' shown of ' + summary.transactionCount + ' transaction' + (summary.transactionCount === 1 ? '' : 's')
-                : summary.transactionCount + ' transaction' + (summary.transactionCount === 1 ? '' : 's');
+                : summary.transactionCount + ' transaction' + (summary.transactionCount === 1 ? '' : 's'))
+                + (entryWindow.omitted > 0
+                    ? ' · rendering first ' + entryWindow.visible.length + ' (render cap)'
+                    : '');
         $('#cash-flow-empty').textContent = invalidDateRange
             ? 'Correct the date range to see matching transactions.'
             : filtersActive
@@ -602,7 +613,7 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
         const body = $('#cash-flow-rows');
         body.replaceChildren();
         $('#cash-flow-empty').hidden = shown.length !== 0;
-        for (const entry of shown) {
+        for (const entry of entryWindow.visible) {
             const row = documentRef.createElement('tr');
             for (const value of [entry.date, entry.type === 'income' ? 'Income' : 'Expense', entry.category, entry.description, money(entry.amount), entry.recurring ? 'Recurring' : 'One-time']) {
                 const cell = documentRef.createElement('td');
@@ -639,6 +650,11 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
             row.append(actions);
             body.append(row);
         }
+        appendRenderDisclosureRow(documentRef, body, 7, renderWindowDisclosure(
+            entryWindow, 'matching transactions', 'further',
+            'Totals, summaries and CSV exports include every matching transaction; '
+            + 'narrow the period or filters, or change the sort order, to reach the rest. '
+            + 'Only rendered rows can be edited, duplicated or deleted in this view.'));
         renderBudgets();
     }
 

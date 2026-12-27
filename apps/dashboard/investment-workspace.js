@@ -12,6 +12,9 @@ import { initializeInvestmentPortfolioOverviewView } from './investment-portfoli
 import { initializeInvestmentCashWorkspace } from './investment-cash-workspace.js';
 import { initializeInvestmentAllocationWorkspace } from './investment-allocation-workspace.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
+import {
+    RENDER_WINDOW_LIMITS, appendRenderDisclosureRow, renderWindow, renderWindowDisclosure,
+} from './render-window.js';
 
 const keys = {
     investmentAccounts: 'pfo-os.investment-accounts.v1',
@@ -40,7 +43,7 @@ const money = (value, currency) => {
     if (!moneyFormatters.has(currency)) moneyFormatters.set(currency, new Intl.NumberFormat('en-IN', { style: 'currency', currency, maximumFractionDigits: 2 }));
     return moneyFormatters.get(currency).format(value);
 };
-const RENDER_CAP = 500;
+const RENDER_CAP = RENDER_WINDOW_LIMITS.tableRows;
 const dateAtUtcStart = (date) => new Date(date + 'T00:00:00.000Z').toISOString();
 
 function readLedger() {
@@ -88,14 +91,14 @@ function readLinkedFamilyAccountIds() {
     }
 }
 
-function readFamilyAccountName(familyAccountId) {
+function readFamilyAccountNames() {
     try {
-        if (localStorage.getItem(FAMILY_REGISTRY_STORAGE_KEY) === null) return null;
+        if (localStorage.getItem(FAMILY_REGISTRY_STORAGE_KEY) === null) return new Map();
         const registry = validateFamilyRegistryCollections(
             sharedWorkspaceSnapshot().read(FAMILY_REGISTRY_STORAGE_KEY));
-        return registry.familyAccounts.find((account) => account.id === familyAccountId)?.name ?? null;
+        return new Map(registry.familyAccounts.map((account) => [account.id, account.name]));
     } catch {
-        return null;
+        return new Map();
     }
 }
 
@@ -162,14 +165,25 @@ function render() {
     }
     $('#investment-valuation-instrument').innerHTML = options(ledger.investmentInstruments, 'id', (item) => item.name + ' · ' + item.currency);
     const linkedFamilyAccountIdByLedgerAccountId = readLinkedFamilyAccountIds();
-    $('#investment-account-rows').innerHTML = ledger.investmentAccounts.map((item) => {
+    const familyAccountNames = readFamilyAccountNames();
+    // Display windows only (Wave J1): counts above and every
+    // select option still cover all accounts/instruments.
+    const accountWindow = renderWindow(ledger.investmentAccounts, RENDER_CAP, 'earliest');
+    $('#investment-account-rows').innerHTML = accountWindow.visible.map((item) => {
         const linkedFamilyAccountId = linkedFamilyAccountIdByLedgerAccountId.get(item.id);
         const linkedFamilyAccount = linkedFamilyAccountId === undefined
             ? 'Not linked'
-            : readFamilyAccountName(linkedFamilyAccountId) ?? linkedFamilyAccountId;
+            : familyAccountNames.get(linkedFamilyAccountId) ?? linkedFamilyAccountId;
         return '<tr><td>' + escape(item.name) + '</td><td>' + escape(item.institution) + '</td><td>' + escape(item.type) + '</td><td>' + escape(item.currency) + '</td><td>' + escape(linkedFamilyAccount) + '</td></tr>';
     }).join('');
-    $('#investment-instrument-rows').innerHTML = ledger.investmentInstruments.map((item) => '<tr><td>' + escape(item.name) + '</td><td>' + escape(item.type) + '</td><td>' + escape(item.symbol ?? '—') + '</td><td>' + escape(item.currency) + '</td></tr>').join('');
+    appendRenderDisclosureRow(document, $('#investment-account-rows'), 5, renderWindowDisclosure(
+        accountWindow, 'investment accounts', 'further',
+        'The account count above and every account select include all accounts.'));
+    const instrumentWindow = renderWindow(ledger.investmentInstruments, RENDER_CAP, 'earliest');
+    $('#investment-instrument-rows').innerHTML = instrumentWindow.visible.map((item) => '<tr><td>' + escape(item.name) + '</td><td>' + escape(item.type) + '</td><td>' + escape(item.symbol ?? '—') + '</td><td>' + escape(item.currency) + '</td></tr>').join('');
+    appendRenderDisclosureRow(document, $('#investment-instrument-rows'), 4, renderWindowDisclosure(
+        instrumentWindow, 'instruments', 'further',
+        'The instrument count above and every instrument select include all instruments.'));
     const instrumentById = new Map(ledger.investmentInstruments.map((item) => [item.id, item]));
     const accountById = new Map(ledger.investmentAccounts.map((item) => [item.id, item]));
     const visibleTransactions = drillDownFilter === null
@@ -184,11 +198,18 @@ function render() {
     const filterClear = $('#investment-transaction-filter-clear');
     if (filterClear) filterClear.hidden = drillDownFilter === null;
     const sortedTransactions = [...visibleTransactions].sort((a, b) => b.date.localeCompare(a.date));
-    if (filterNote && sortedTransactions.length > RENDER_CAP) {
+    const transactionWindow = renderWindow(sortedTransactions, RENDER_CAP, 'earliest');
+    if (filterNote && transactionWindow.omitted > 0) {
+        // Keep the drill-down disclosure and add the cap disclosure;
+        // neither may silently replace the other.
+        const capNote = renderWindowDisclosure(transactionWindow, 'transactions', 'older',
+            'The transaction count above includes every transaction; use drill-down filters to reach older ones.');
         filterNote.hidden = false;
-        filterNote.textContent = `Showing latest ${RENDER_CAP} of ${sortedTransactions.length} transactions (render cap for large ledgers; use drill-down filters).`;
+        filterNote.textContent = drillDownFilter === null
+            ? capNote
+            : filterNote.textContent + ' ' + capNote;
     }
-    $('#investment-transaction-rows').innerHTML = sortedTransactions.slice(0, RENDER_CAP).map((item) => {
+    $('#investment-transaction-rows').innerHTML = transactionWindow.visible.map((item) => {
         const instrument = instrumentById.get(item.instrumentId);
         const account = accountById.get(item.accountId);
         const destination = item.destinationAccountId === undefined ? null : accountById.get(item.destinationAccountId);
@@ -199,10 +220,16 @@ function render() {
             : item.provenance.source + (item.provenance.sourceId ? ' · ' + item.provenance.sourceId : '');
         return '<tr><td>' + escape(item.date.slice(0, 10)) + '</td><td>' + escape(instrumentLabel) + '</td><td>' + escape(accountLabel) + '</td><td>' + escape(item.type) + '</td><td class="align-right">' + money(item.cashAmount.amount, item.cashAmount.currency) + '</td><td>' + escape(source) + '</td></tr>';
     }).join('');
-    $('#investment-valuation-rows').innerHTML = [...ledger.investmentValuations].sort((a, b) => b.asOf.localeCompare(a.asOf)).slice(0, RENDER_CAP).map((item) => {
+    const valuationWindow = renderWindow(
+        [...ledger.investmentValuations].sort((a, b) => b.asOf.localeCompare(a.asOf)),
+        RENDER_CAP, 'earliest');
+    $('#investment-valuation-rows').innerHTML = valuationWindow.visible.map((item) => {
         const instrument = instrumentById.get(item.instrumentId);
         return '<tr><td>' + escape(item.asOf.slice(0, 10)) + '</td><td>' + escape(instrument?.name ?? 'Unknown') + '</td><td class="align-right">' + money(item.price.amount, item.price.currency) + '</td><td>' + escape(item.sourceName) + '</td></tr>';
     }).join('');
+    appendRenderDisclosureRow(document, $('#investment-valuation-rows'), 4, renderWindowDisclosure(
+        valuationWindow, 'valuations', 'older',
+        'The valuation count above and every portfolio computation include all valuations.'));
     const hasAccounts = ledger.investmentAccounts.length > 0;
     const hasInstruments = ledger.investmentInstruments.length > 0;
     $('#investment-transaction-form').querySelector('button[type="submit"]').disabled = !privateWorkspace || !hasAccounts;

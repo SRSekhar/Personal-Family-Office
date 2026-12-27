@@ -21,6 +21,10 @@ import {
     validateInvestmentStatementEvidence,
 } from './investment-statement-reconciliation.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
+import {
+    RENDER_WINDOW_LIMITS, appendRenderDisclosureRow, prioritizedRenderWindow,
+    renderWindow, renderWindowDisclosure,
+} from './render-window.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 const EVIDENCE_KEY = 'pfo-os.investment-statement-evidence.v1';
@@ -179,7 +183,12 @@ function downloadCsv(selectedRuns) {
 function renderEvidence(evidence) {
     const body = $('#investment-statement-evidence-rows');
     body.replaceChildren();
-    for (const item of evidence.slice().sort((a, b) => b.recordedAt.localeCompare(a.recordedAt))) {
+    // Display window only (Wave J1), newest first; reconciliation
+    // always runs over every imported statement.
+    const evidenceWindow = renderWindow(
+        evidence.slice().sort((a, b) => b.recordedAt.localeCompare(a.recordedAt)),
+        RENDER_WINDOW_LIMITS.rows, 'earliest');
+    for (const item of evidenceWindow.visible) {
         const row = document.createElement('tr');
         for (const value of [
             item.kind,
@@ -196,6 +205,9 @@ function renderEvidence(evidence) {
         }
         body.append(row);
     }
+    appendRenderDisclosureRow(document, body, 7, renderWindowDisclosure(
+        evidenceWindow, 'statements', 'older',
+        'Reconciliation includes every imported statement; no evidence was deleted.'));
     if (!evidence.length) {
         const row = document.createElement('tr');
         const cell = document.createElement('td');
@@ -239,14 +251,13 @@ function actualLabel(row) {
     return '—';
 }
 
-function proposalForRow(run, row) {
+function proposalSourceReference(run, row) {
     const identity = row.sourceRowId
         ? `row:${row.sourceRowId}`
         : row.transactionId
           ? `transaction:${row.transactionId}`
           : `instrument:${row.instrumentId}`;
-    const sourceReference = `run:${run.runId}:${identity}`;
-    return proposals.find((proposal) => proposal.sourceReference === sourceReference);
+    return `run:${run.runId}:${identity}`;
 }
 
 async function generateProposal(run, row) {
@@ -290,8 +301,25 @@ function renderRuns(selectedRuns) {
         ' with differences · ' +
         incomplete +
         ' incomplete';
-    for (const run of selectedRuns) {
-        for (const rowData of run.rows) {
+    // Display window only (Wave J1): rows needing attention render
+    // first (run order preserved) so a discrepancy can never hide
+    // behind matched rows; the summary above and the CSV export
+    // always cover every row. The proposal lookup is a Map built
+    // once (first proposal per source reference wins, as the
+    // previous per-row find behaved) — a find per row made a
+    // 100k-row run quadratic.
+    const proposalBySourceReference = new Map();
+    for (const proposal of proposals) {
+        if (!proposalBySourceReference.has(proposal.sourceReference)) {
+            proposalBySourceReference.set(proposal.sourceReference, proposal);
+        }
+    }
+    const resultWindow = prioritizedRenderWindow(
+        selectedRuns.flatMap((run) => run.rows.map((rowData) => ({ run, rowData }))),
+        RENDER_WINDOW_LIMITS.rows,
+        ({ rowData }) => rowData.status !== 'matched');
+    for (const { run, rowData } of resultWindow.visible) {
+        {
             const row = document.createElement('tr');
             const values = [
                 run.kind,
@@ -315,7 +343,7 @@ function renderRuns(selectedRuns) {
             if (rowData.status === 'matched') {
                 action.textContent = '—';
             } else {
-                const existing = proposalForRow(run, rowData);
+                const existing = proposalBySourceReference.get(proposalSourceReference(run, rowData));
                 if (existing) {
                     action.textContent = `${existing.proposalId} (${existing.status}) `;
                 }
@@ -340,6 +368,12 @@ function renderRuns(selectedRuns) {
             body.append(row);
         }
     }
+    appendRenderDisclosureRow(document, body, 9, renderWindowDisclosure(
+        resultWindow, 'reconciliation rows', 'further',
+        resultWindow.omittedPriority + ' of the omitted row(s) need attention '
+        + '(not matched); rows needing attention render first. The summary above '
+        + 'and the CSV export include every row, and proposals can be generated '
+        + 'for rendered rows — resolve or export to reach the rest.'));
     if (selectedRuns.length === 0) {
         const row = document.createElement('tr');
         const cell = document.createElement('td');
@@ -357,7 +391,12 @@ function renderRunHistory() {
     const body = $('#investment-statement-run-rows');
     body.replaceChildren();
     const sorted = [...runs].sort((a, b) => b.generatedAt.localeCompare(a.generatedAt));
-    for (const run of sorted) {
+    // Display window only (Wave J1): runs with unresolved findings
+    // render first (newest first within each group); the summary
+    // below always counts every persisted run.
+    const historyWindow = prioritizedRenderWindow(
+        sorted, RENDER_WINDOW_LIMITS.rows, (run) => run.status !== 'reconciled');
+    for (const run of historyWindow.visible) {
         const row = document.createElement('tr');
         const attention = run.rows.length - run.counts.matched;
         for (const value of [
@@ -391,6 +430,11 @@ function renderRunHistory() {
         row.append(action);
         body.append(row);
     }
+    appendRenderDisclosureRow(document, body, 9, renderWindowDisclosure(
+        historyWindow, 'persisted runs', 'further',
+        historyWindow.omittedPriority + ' of the omitted run(s) have unresolved '
+        + 'findings; unresolved runs render first and the summary below counts '
+        + 'every run. No run was deleted.'));
     if (sorted.length === 0) {
         const row = document.createElement('tr');
         const cell = document.createElement('td');

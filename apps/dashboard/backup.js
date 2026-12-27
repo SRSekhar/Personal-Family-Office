@@ -29,6 +29,7 @@ import { parseAiResearchRecords } from './ai-research-records.js';
 import { parseAiProviderSelection, parseAiProviderSelectionForRestore } from './ai-provider-selection.js';
 import { labRecordCount, parseLabRecords, parseLabRecordsForRestore } from './market-intelligence-lab.js';
 import { parseFireSimulationRecords } from './fire-simulation-records.js';
+import { parseRestoreDrillRecord } from './restore-drill-record.js';
 
 /**
  * Collections a workspace backup deliberately does not carry, with the
@@ -75,7 +76,7 @@ const BACKUP_VERSION_KEYS = {
         'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'ledgerFindingEvidence',
         'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets',
         'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'aiProviderSelection',
-        'marketIntelligenceRecords', 'fireSimulationRecords']
+        'marketIntelligenceRecords', 'fireSimulationRecords', 'restoreDrillRecord']
 };
 
 function knownBackupKeys(schemaVersion) {
@@ -188,6 +189,20 @@ function validateOptionalFireSimulationRecords(value) {
         return parseFireSimulationRecords(value);
     } catch (error) {
         throw new Error(`The backup FIRE simulation records are invalid: ${error instanceof Error ? error.message : String(error)} No records were imported.`, { cause: error });
+    }
+}
+
+function validateOptionalRestoreDrillRecord(value) {
+    // Present-but-null/partial must not silently erase the proof of
+    // the last landed restore; absent preserves it. Present is
+    // strict-validated (exact fields, success outcome only).
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw new Error('The backup restore drill record is invalid: a present record must be an object. No records were imported.');
+    }
+    try {
+        return parseRestoreDrillRecord(value);
+    } catch (error) {
+        throw new Error(`The backup restore drill record is invalid: ${error instanceof Error ? error.message : String(error)} No records were imported.`, { cause: error });
     }
 }
 
@@ -357,6 +372,12 @@ export function validateBackupPayload(payload, expectedCurrency, options = {}) {
     const fireSimulationRecords = payload.schemaVersion === 16 && payload.fireSimulationRecords !== undefined
         ? validateOptionalFireSimulationRecords(payload.fireSimulationRecords)
         : undefined;
+    // Wave J3: last successful restore record is an optional v16
+    // collection. Absent preserves the existing record; present is
+    // strict-validated so a backup cannot fabricate restore proof.
+    const restoreDrillRecord = payload.schemaVersion === 16 && payload.restoreDrillRecord !== undefined
+        ? validateOptionalRestoreDrillRecord(payload.restoreDrillRecord)
+        : undefined;
     return {
         // Provenance for the restore preview/drill: which schema and
         // currency this file carries and when it was exported. A
@@ -381,6 +402,7 @@ export function validateBackupPayload(payload, expectedCurrency, options = {}) {
         ...(aiProviderSelection === undefined ? {} : { aiProviderSelection }),
         ...(marketIntelligenceRecords === undefined ? {} : { marketIntelligenceRecords }),
         ...(fireSimulationRecords === undefined ? {} : { fireSimulationRecords }),
+        ...(restoreDrillRecord === undefined ? {} : { restoreDrillRecord }),
         records, goals, cashFlowEntries, budgets, historicalSnapshots, ...(investmentLedger ?? {}), ...(cashLedger ?? {}), ...(allocationPolicies ?? {}), ...(concentrationPolicies ?? {}), ...(exposureClassifications ?? {}), ...(exposurePolicies ?? {}), ...(drawdownSnapshots ?? {}), ...(drawdownCalendars ?? {}), ...(statementEvidence ?? {}), ...(familyRegistry ?? {}), ...(ledgerTemplates ?? {}), ...(ledgerPendingReview ?? {}), ...(ledgerReconciliationHistory ?? {}), ...(v16Collections ?? {}),
         includesGoals: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].includes(payload.schemaVersion), includesCashFlow, includesHistoricalSnapshots,
         ...(investmentLedger ? { includesInvestmentLedger: true } : {}),
@@ -415,7 +437,8 @@ export function validateBackupPayload(payload, expectedCurrency, options = {}) {
         ...(aiResearchRecords !== undefined ? { includesAiResearchRecords: true } : {}),
         ...(aiProviderSelection !== undefined ? { includesAiProviderSelection: true } : {}),
         ...(marketIntelligenceRecords !== undefined ? { includesMarketIntelligenceRecords: true } : {}),
-        ...(fireSimulationRecords !== undefined ? { includesFireSimulationRecords: true } : {})
+        ...(fireSimulationRecords !== undefined ? { includesFireSimulationRecords: true } : {}),
+        ...(restoreDrillRecord !== undefined ? { includesRestoreDrillRecord: true } : {})
     };
 }
 
@@ -563,6 +586,10 @@ export function summarizeValidatedBackup(backup) {
         ...(backup.includesFireSimulationRecords === true ? { includesFireSimulationRecords: true,
             fireSimulationRunCount: backup.fireSimulationRecords.runs.length,
             latestFireSimulationAsOfDate: backup.fireSimulationRecords.runs.at(-1)?.input.asOfDate ?? null
+        } : {}),
+        ...(backup.includesRestoreDrillRecord === true ? { includesRestoreDrillRecord: true,
+            restoreDrillRestoredAt: backup.restoreDrillRecord.restoredAt,
+            restoreDrillSource: backup.restoreDrillRecord.source
         } : {}),
         ...(Array.isArray(backup.excludedCollections) ? { excludedCollections: backup.excludedCollections } : {}),
         ...(backup.includesInvestmentLedger === true ? {

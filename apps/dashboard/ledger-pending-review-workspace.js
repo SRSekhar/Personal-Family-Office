@@ -29,6 +29,10 @@
 import { validateLedgerPendingReviewQueue } from './ledger-pending-review.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { commitApprovedItems } from './ledger-review-operations.js';
+import {
+    RENDER_WINDOW_LIMITS, appendRenderDisclosureRow, prioritizedRenderWindow,
+    renderWindowDisclosure,
+} from './render-window.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
 
 const QUEUE_KEY = 'pfo-os.ledger-pending-review.v1';
@@ -159,7 +163,13 @@ function renderQueue(items) {
     }
     const reviewer = () => $('#ledger-pending-review-reviewer')?.value.trim() ?? '';
     const reason = () => $('#ledger-pending-review-reason')?.value.trim() ?? '';
-    for (const item of items) {
+    // Display window only (Wave J1): pending items render first in
+    // queue order so a cap can never hide undecided work behind
+    // settled items; deciding the visible items reveals the next
+    // ones. Status counts and commit always cover the full queue.
+    const queueWindow = prioritizedRenderWindow(
+        items, RENDER_WINDOW_LIMITS.rows, (item) => item.status === 'pending');
+    for (const item of queueWindow.visible) {
         const candidate = item.candidate;
         const row = document.createElement('tr');
         for (const value of [
@@ -229,6 +239,11 @@ function renderQueue(items) {
         row.append(actions);
         body.append(row);
     }
+    appendRenderDisclosureRow(document, body, 9, renderWindowDisclosure(
+        queueWindow, 'queue items', 'further',
+        queueWindow.omittedPriority + ' of the omitted item(s) are still pending; '
+        + 'pending items render first and deciding them reveals the next ones. '
+        + 'Status counts above include every item; no item was changed.'));
 }
 
 function render() {

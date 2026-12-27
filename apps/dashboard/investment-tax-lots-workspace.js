@@ -2,6 +2,9 @@ import { partitionedCorporateActions, CORPORATE_ACTIONS_STORAGE_NAMESPACE } from
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { buildTaxLotReport, formatMinorUnits, sessionTaxRuleSet } from './investment-tax-lots.js';
 import { onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
+import {
+    RENDER_WINDOW_LIMITS, renderWindow, renderWindowDisclosure,
+} from './render-window.js';
 
 /**
  * Mission 10 B: tax lots & capital gains workspace. Read-only
@@ -54,6 +57,21 @@ function table(headers, rows) {
     tbl.append(thead, tbody);
     wrap.append(tbl);
     return wrap;
+}
+
+/**
+ * Append a render-capped table (Wave J1): only the visible rows
+ * are mapped and rendered, and any omitted rows are disclosed
+ * with their exact count. Summary figures always cover every
+ * record; previously only the lot/disposal tables disclosed
+ * their 500-row slice and the drilldowns capped silently.
+ */
+function appendCappedTable(output, headers, items, noun, toRow) {
+    const window = renderWindow(items, RENDER_WINDOW_LIMITS.tableRows, 'earliest');
+    const disclosure = renderWindowDisclosure(window, noun, 'further',
+        'Summary figures above include every record; no record was changed.');
+    if (disclosure) output.append(element('p', disclosure, 'form-note'));
+    output.append(table(headers, window.visible.map(toRow)));
 }
 
 function render() {
@@ -122,15 +140,13 @@ function render() {
         }
         output.append(stats);
 
-        if (report.unrealized.length > 500 || report.disposals.length > 500) {
-            output.append(element('p', 'Large ledger: lot/disposal tables show the first 500 rows; summary figures cover all records.', 'form-note'));
-        }
         output.append(element('h4', 'Open tax lots'));
-        output.append(report.unrealized.length === 0
-            ? element('p', 'No open lots as of this date.', 'form-note')
-            : table(
+        if (report.unrealized.length === 0) {
+            output.append(element('p', 'No open lots as of this date.', 'form-note'));
+        } else {
+            appendCappedTable(output,
                 ['Instrument', 'Lot', 'Account', 'Acquired', 'Qty', 'Unit cost', 'Cost basis', 'Market value', 'Unrealised gain', 'Valuation', 'Holding', 'Class if sold'],
-                report.unrealized.slice(0, 500).map((lot) => [
+                report.unrealized, 'open tax lots', (lot) => [
                     lot.instrumentName, lot.lotId, lot.accountId, lot.acquisitionDate.slice(0, 10), String(lot.quantity),
                     formatMinorUnits(lot.unitCostPaise, lot.currency),
                     formatMinorUnits(lot.costBasisPaise, lot.currency), formatMinorUnits(lot.marketValuePaise, lot.currency),
@@ -140,23 +156,24 @@ function render() {
                         : formatMinorUnits(lot.valuationUnitPricePaise, lot.currency) + ' @ ' + lot.valuationAsOf.slice(0, 10)
                             + ' (' + lot.valuationSourceType + ': ' + lot.valuationSourceName + ')',
                     String(lot.holdingDays) + ' days (long-term after ' + String(lot.longTermAfterDays) + ')', lot.classification,
-                ]),
-            ));
+                ]);
+        }
 
         output.append(element('h4', 'Realised disposals (FIFO)'));
-        output.append(report.disposals.length === 0
-            ? element('p', 'No disposals recorded as of this date.', 'form-note')
-            : table(
+        if (report.disposals.length === 0) {
+            output.append(element('p', 'No disposals recorded as of this date.', 'form-note'));
+        } else {
+            appendCappedTable(output,
                 ['Instrument', 'Lot', 'Sale transaction', 'Acquired', 'Disposed', 'Qty', 'Unit proceeds', 'Unit cost', 'Proceeds', 'Cost basis', 'Gain', 'Holding', 'Class'],
-                report.disposals.slice(0, 500).map((d) => [
+                report.disposals, 'realised disposals', (d) => [
                     d.instrumentName, d.lotId, d.saleTransactionId, d.acquisitionDate.slice(0, 10), d.disposalDate.slice(0, 10),
                     String(d.quantity),
                     formatMinorUnits(d.unitProceedsPaise, d.currency), formatMinorUnits(d.unitCostPaise, d.currency),
                     formatMinorUnits(d.proceedsPaise, d.currency), formatMinorUnits(d.costBasisPaise, d.currency),
                     formatMinorUnits(d.gainPaise, d.currency),
                     String(d.holdingDays) + ' days (long-term after ' + String(d.longTermAfterDays) + ')', d.classification,
-                ]),
-            ));
+                ]);
+        }
 
         // Every summary figure drills to its events/evidence below:
         // dividend income to ledger/corporate-action sources, rights
@@ -164,40 +181,50 @@ function render() {
         // corporate-action-adjusted cost basis to its history.
         const dividendEvents = Array.isArray(report.dividendEvents) ? report.dividendEvents : [];
         output.append(element('h4', 'Dividend income drilldown'));
-        output.append(dividendEvents.length === 0
-            ? element('p', 'No dividend income recorded as of this date.', 'form-note')
-            : table(
+        if (dividendEvents.length === 0) {
+            output.append(element('p', 'No dividend income recorded as of this date.', 'form-note'));
+        } else {
+            appendCappedTable(output,
                 ['Instrument', 'Account', 'Date', 'Source', 'Evidence', 'Shares held', 'Per share', 'Amount'],
-                dividendEvents.slice(0, 500).map((event) => [
+                dividendEvents, 'dividend events', (event) => [
                     event.instrumentName, event.accountId, event.date.slice(0, 10),
                     event.sourceKind + ' ' + event.sourceId, event.evidenceId ?? '—',
                     event.quantity === null ? '—' : String(event.quantity),
                     event.amountPerSharePaise === null ? '—' : formatMinorUnits(event.amountPerSharePaise, event.currency),
                     formatMinorUnits(event.amountPaise, event.currency),
-                ]),
-            ));
+                ]);
+        }
 
         const rightsEvents = Array.isArray(report.rightsEvents) ? report.rightsEvents : [];
         output.append(element('h4', 'Rights issues drilldown'));
-        output.append(rightsEvents.length === 0
-            ? element('p', 'No rights issues applied as of this date.', 'form-note')
-            : table(
+        if (rightsEvents.length === 0) {
+            output.append(element('p', 'No rights issues applied as of this date.', 'form-note'));
+        } else {
+            appendCappedTable(output,
                 ['Instrument', 'Account', 'Record date', 'Allotment', 'Record holdings', 'Ratio', 'Entitled', 'Exercised', 'Renounced', 'Lapsed', 'Subscription cost', 'Renunciation proceeds', 'Lot', 'Evidence'],
-                rightsEvents.slice(0, 500).map((event) => [
+                rightsEvents, 'rights events', (event) => [
                     event.instrumentName, event.accountId, event.recordDate.slice(0, 10), event.allotmentDate.slice(0, 10),
                     String(event.recordQuantity), String(event.ratio), String(event.entitlementQuantity),
                     String(event.exercisedQuantity), String(event.renouncedQuantity), String(event.lapsedQuantity),
                     formatMinorUnits(event.subscriptionCostPaise, event.currency),
                     formatMinorUnits(event.renouncedProceedsPaise, event.currency),
                     event.lotId ?? '— (nothing exercised)', event.evidenceId ?? event.eventId,
-                ]),
-            ));
+                ]);
+        }
 
         output.append(element('h4', 'Lot history (corporate-action-adjusted cost basis)'));
-        const historyRows = [];
+        // Count every history event for the disclosure, but only
+        // materialize the rendered rows (Wave J1).
+        const historyItems = [];
         for (const lot of report.lots) {
-            for (const event of lot.history) {
-                historyRows.push([
+            for (const event of lot.history) historyItems.push({ lot, event });
+        }
+        if (historyItems.length === 0) {
+            output.append(element('p', 'No lots as of this date.', 'form-note'));
+        } else {
+            appendCappedTable(output,
+                ['Instrument', 'Lot', 'Lot source', 'Event', 'Date', 'Qty delta', 'Unit cost after', 'Event source', 'Detail'],
+                historyItems, 'lot history events', ({ lot, event }) => [
                     lot.instrumentName, lot.lotId,
                     lot.sourceKind + ' ' + lot.sourceTransactionId
                         + (lot.evidenceId ? ' · evidence ' + lot.evidenceId : '')
@@ -207,14 +234,7 @@ function render() {
                     event.sourceId + (event.evidenceId ? ' · evidence ' + event.evidenceId : ''),
                     event.note,
                 ]);
-            }
         }
-        output.append(historyRows.length === 0
-            ? element('p', 'No lots as of this date.', 'form-note')
-            : table(
-                ['Instrument', 'Lot', 'Lot source', 'Event', 'Date', 'Qty delta', 'Unit cost after', 'Event source', 'Detail'],
-                historyRows.slice(0, 500),
-            ));
         const disclosures = Array.isArray(report.disclosures) ? report.disclosures : [];
         if (disclosures.length > 0) {
             output.append(element('h4', 'Disclosures (owner-confirmed rules)'));
