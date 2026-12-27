@@ -164,7 +164,30 @@ jobs:
           node-version: 22
           cache: pnpm
 
-${wrapperStep}      - name: Run isolated engineering agent
+      - name: Install gateway-compatible Claude Code launcher
+        if: needs.preflight.outputs.auth_mode == 'hcnsec'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Claude Code GitHub Action sets two action markers that some
+          # Anthropic-compatible gateways mishandle. Invoke the CLI through
+          # a wrapper that removes only those markers for the child process.
+          curl -fsSL https://claude.ai/install.sh | bash
+          claude_bin="$HOME/.local/bin/claude"
+          if [[ ! -x "$claude_bin" ]]; then
+            echo "::error::Claude Code installer did not create $claude_bin"
+            exit 1
+          fi
+          wrapper="$RUNNER_TEMP/claude-gateway-wrapper"
+          {
+            printf '#!/usr/bin/env sh\n'
+            printf 'unset CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_ACTION\n'
+            printf 'exec "%s" "$@"\n' "$claude_bin"
+          } > "$wrapper"
+          chmod 700 "$wrapper"
+          "$wrapper" --version
+
+      - name: Run isolated engineering agent
         id: claude
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         env:
@@ -218,7 +241,36 @@ ${wrapperStep}      - name: Run isolated engineering agent
             --max-turns 35
             --allowedTools "Read,Edit,Write,Glob,Grep,Bash(pnpm:*),Bash(corepack:*),Bash(node:*),Bash(npm:*),Bash(pwsh:*),Bash(git:*),Bash(date:*),Bash(cat:*),Bash(ls:*),Bash(find:*),Bash(grep:*),Bash(sed:*),Bash(head:*),Bash(tail:*),Bash(sort:*),Bash(cut:*),Bash(mkdir:*),Bash(python:*),Bash(python3:*)"
 
-${diagnosticsStep}      - name: Publish committed change as a pull request
+      - name: Summarize sanitized Claude execution result
+        if: always()
+        env:
+          CLAUDE_ACTION_OUTCOME: ${{ steps.claude.outcome }}
+        shell: bash
+        run: |
+          set +e
+          output="$RUNNER_TEMP/claude-execution-output.json"
+          {
+            echo "## Claude execution diagnostics (sanitized)"
+            echo
+            printf -- '- Action outcome: %s\n' "$CLAUDE_ACTION_OUTCOME"
+            if [[ -s "$output" ]] && command -v jq >/dev/null 2>&1; then
+              summary="$(jq -s 'flatten | map(select(.type == "result") | {subtype, is_error, error_status, api_error_status, terminal_reason, duration_ms, num_turns, total_cost_usd, modelUsage}) | last // {}' "$output" 2>/dev/null)"
+              if [[ -n "$summary" ]]; then
+                echo
+                echo "Sanitized result metadata:"
+                printf '%s\n' "$summary"
+              else
+                echo
+                echo "No parseable result metadata was written. Conversation content and raw output were not displayed."
+              fi
+            else
+              echo
+              echo "No execution output file was available. Conversation content and raw output were not displayed."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+
+      - name: Publish committed change as a pull request
         if: success()
         env:
           PFO_AUTOMATION_TOKEN: ${{ secrets.PFO_AUTOMATION_TOKEN }}
