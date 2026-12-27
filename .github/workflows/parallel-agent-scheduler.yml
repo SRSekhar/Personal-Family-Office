@@ -5,12 +5,8 @@ on:
   # Dispatch the worker workflow so its event type is workflow_dispatch.
   schedule:
     - cron: "7 * * * *"
-  push:
-    branches:
-      - main
-    paths:
-      - .github/workflows/parallel-agents.yml
-      - .github/workflows/parallel-agent-scheduler.yml
+  # Configuration-only commits do not trigger an extra model run.
+  # The hourly schedule and manual dispatch remain available.
   workflow_dispatch:
 
 permissions:
