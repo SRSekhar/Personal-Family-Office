@@ -211,6 +211,58 @@ describe('createInvestmentLedgerImportSession', () => {
         expect(session.counts.remainingEligibleCount).toBe(2);
     });
 
+    it('carries a statement-xlsx session with keep-one duplicates and spreadsheet rows', () => {
+        // The workbook preview is a canonical csv preview plus
+        // mapping errors, exactly like statement-csv; the session
+        // format records that the source was a spreadsheet so the
+        // UI/history never relabel it, and row numbers are the
+        // spreadsheet rows (header = row 1).
+        const mapping: StatementFieldMapping = {
+            accountId: 'account-1',
+            currency: Currency.INR,
+            dateColumn: 'TradeDate',
+            dateFormat: 'yyyy-mm-dd',
+            instrumentColumn: 'Symbol',
+            externalReferenceColumn: 'OrderId',
+            sideColumn: 'Side',
+            quantityColumn: 'Qty',
+            unitPriceColumn: 'Price',
+            amountColumn: 'Amount',
+        };
+        const csv = [
+            'TradeDate,Symbol,Side,Qty,Price,Amount,OrderId',
+            '2026-01-05,INFY,BUY,10,100.00,-1000.00,ORD-1',
+            '2026-01-05,INFY,BUY,10,100.00,-1000.00,ORD-1',
+            'not-a-date,INFY,BUY,1,100.00,-100.00,ORD-2',
+            '',
+        ].join('\r\n');
+        const result = previewStatementImport(csv, mapping, {
+            sourceName: 'synthetic-statement.xlsx',
+            parsedAt,
+            recordedAt: parsedAt,
+        });
+        const session = createInvestmentLedgerImportSession(result.preview, {
+            sessionId: 'session-xlsx',
+            format: 'statement-xlsx',
+            createdAt,
+            mappingErrors: result.mappingErrors,
+            sourceRowCount: result.sourceRowCount,
+        });
+        expect(session.format).toBe('statement-xlsx');
+        expect(session.rows.map((row) => row.state)).toEqual([
+            'valid',
+            'duplicate-within-file',
+            'invalid',
+        ]);
+        expect(session.rows[0]?.reason).toContain('keeps this one copy');
+        expect(session.rows[1]?.reason).toContain('Row 2 is the first occurrence');
+        expect(session.rows[2]?.reason).toMatch(/^Row 4:/u);
+        const restored = JSON.parse(JSON.stringify(session)) as unknown;
+        expect(() => {
+            validateInvestmentLedgerImportSession(restored);
+        }).not.toThrow();
+    });
+
     it('rejects a tampered preview checksum and inconsistent source counts', () => {
         const preview = previewInvestmentLedgerJsonImport(jsonText([purchase('tx-1')]), {
             sourceName,

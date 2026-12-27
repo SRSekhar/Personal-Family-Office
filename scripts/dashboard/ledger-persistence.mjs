@@ -41,6 +41,7 @@
 // ERR_MODULE_NOT_FOUND (CI run 46648928300). The dist is built before
 // tests run (`pnpm test` builds first), so this is never stale here.
 import { createHash } from 'node:crypto';
+import { Buffer } from 'node:buffer';
 import { Identifier } from '../../packages/core/dist/index.js';
 import { reconcileInvestmentStatement } from '../../apps/dashboard/investment-statement-reconciliation.js';
 import { partitionStoredCorporateActionsForPortfolio } from '../../apps/dashboard/investment-corporate-actions.js';
@@ -991,16 +992,54 @@ function payloadLedger(models, payload) {
     );
 }
 
+const LEDGER_IMPORT_MAX_FILE_BYTES = 10 * 1024 * 1024;
+
+/**
+ * Decode a statement workbook uploaded as canonical base64 (the JSON
+ * transport for binary .xlsx content). Canonicality is proven by a
+ * decode/re-encode round-trip, mirroring serve.mjs: Buffer's decoder
+ * is lenient, so whitespace, a URL-safe alphabet, wrong padding or
+ * non-zero trailing bits all fail closed. The encoded-length cap
+ * runs before decoding, so the allocation is bounded by the same
+ * 10 MiB file limit every other import format has.
+ */
+function decodeSpreadsheetWorkbook(content) {
+    if (content.length % 4 !== 0
+        || content.length > Math.ceil(LEDGER_IMPORT_MAX_FILE_BYTES * 4 / 3)) {
+        throw new RangeError(
+            'Spreadsheet (.xlsx) import content must be canonical base64 of a workbook '
+            + 'no larger than 10 MiB. Nothing was imported.',
+        );
+    }
+    const bytes = Buffer.from(content, 'base64');
+    if (bytes.byteLength === 0 || bytes.byteLength > LEDGER_IMPORT_MAX_FILE_BYTES
+        || bytes.toString('base64') !== content) {
+        throw new RangeError(
+            'Spreadsheet (.xlsx) import content is empty, oversized, or not canonical '
+            + 'base64. Nothing was imported.',
+        );
+    }
+    return bytes;
+}
+
 function previewImportContent(models, payload, body) {
     const sourceName = requireNonEmptyString(body.sourceName, 'Ledger import session sourceName');
     if (typeof body.content !== 'string' || body.content.length === 0) {
-        throw new RangeError('Ledger import session content must be the non-empty file text.');
+        throw new RangeError(
+            body.format === 'statement-xlsx'
+                ? 'Spreadsheet (.xlsx) import session content must be the non-empty '
+                    + 'base64-encoded workbook.'
+                : 'Ledger import session content must be the non-empty file text.',
+        );
     }
     const existingLedger = payloadLedger(models, payload);
     const parsedAt = new Date();
     if (body.format === 'json' || body.format === 'csv') {
         if (body.mapping !== undefined) {
-            throw new RangeError('Ledger import session mapping applies only to statement-csv imports.');
+            throw new RangeError(
+                'Ledger import session mapping applies only to statement-csv and '
+                + 'statement-xlsx imports.',
+            );
         }
         return {
             preview: models.previewInvestmentLedgerImport(body.content, body.format, {
@@ -1012,27 +1051,43 @@ function previewImportContent(models, payload, body) {
             sourceRowCount: undefined,
         };
     }
-    if (body.format === 'statement-csv') {
+    if (body.format === 'statement-csv' || body.format === 'statement-xlsx') {
         if (!body.mapping || typeof body.mapping !== 'object' || Array.isArray(body.mapping)) {
-            throw new RangeError('Statement import session requires a field mapping.');
+            throw new RangeError(
+                'Statement import session requires a field mapping (select the import '
+                + 'template used for this file).',
+            );
         }
         const recordedAt = body.recordedAt === undefined ? parsedAt : new Date(body.recordedAt);
         if (!Number.isFinite(recordedAt.getTime())) {
             throw new RangeError('Statement import session recordedAt must be a valid timestamp.');
         }
-        const result = models.previewStatementImport(body.content, body.mapping, {
-            sourceName,
-            parsedAt,
-            recordedAt,
-            existingLedger,
-        });
+        // The workbook path is the models SheetJS reader: first sheet,
+        // header in row 1, Excel date cells as their calendar date,
+        // then the identical mapping/preview/duplicate gate a
+        // statement CSV takes. Malformed or oversized workbooks are
+        // refused by that reader before any row is previewed.
+        const result = body.format === 'statement-xlsx'
+            ? models.previewSpreadsheetStatementImport(
+                decodeSpreadsheetWorkbook(body.content),
+                body.mapping,
+                { sourceName, parsedAt, recordedAt, existingLedger },
+            )
+            : models.previewStatementImport(body.content, body.mapping, {
+                sourceName,
+                parsedAt,
+                recordedAt,
+                existingLedger,
+            });
         return {
             preview: result.preview,
             mappingErrors: result.mappingErrors,
             sourceRowCount: result.sourceRowCount,
         };
     }
-    throw new RangeError('Ledger import session format must be json, csv or statement-csv.');
+    throw new RangeError(
+        'Ledger import session format must be json, csv, statement-csv or statement-xlsx.',
+    );
 }
 
 /** Preview a file and persist the import session. Nothing is committed. */

@@ -179,7 +179,7 @@ export interface InvestmentLedgerImportRowError {
  * errors, approved-row selection); only display converts.
  */
 export function investmentLedgerImportDisplayRowNumber(
-    format: 'json' | 'csv' | 'statement-csv',
+    format: 'json' | 'csv' | 'statement-csv' | 'statement-xlsx',
     sourceRowIndex: number,
 ): number {
     return format === 'json' ? sourceRowIndex + 1 : sourceRowIndex + 2;

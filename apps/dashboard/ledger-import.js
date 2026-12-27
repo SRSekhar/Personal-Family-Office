@@ -22,11 +22,18 @@ const CANONICAL_CSV_HEADER_PREFIX = 'id,accountId,instrumentId,type,date,recorde
 
 /**
  * Identify an import file's format from its name and first content.
- * Returns 'json' | 'csv' | 'statement-csv' | null (unrecognised —
- * the user picks explicitly; nothing is guessed silently).
+ * Returns 'json' | 'csv' | 'statement-csv' | 'statement-xlsx' | null
+ * (unrecognised — the user picks explicitly; nothing is guessed
+ * silently). A workbook is identified by its .xlsx name: its binary
+ * content is never decoded as text here, and the server reader
+ * refuses anything that is not a readable .xlsx workbook, so a
+ * renamed text file fails closed at preview instead of importing.
  */
 export function detectLedgerImportFormat(fileName, content) {
     const name = String(fileName ?? '').toLowerCase();
+    if (name.endsWith('.xlsx')) {
+        return 'statement-xlsx';
+    }
     const text = String(content ?? '').replace(/^\uFEFF/u, '');
     const firstLine = text.split(/\r?\n/u, 1)[0] ?? '';
     if (name.endsWith('.json') || firstLine.trimStart().startsWith('{')) {
@@ -39,6 +46,25 @@ export function detectLedgerImportFormat(fileName, content) {
         return 'statement-csv';
     }
     return null;
+}
+
+/** Statement formats preview through an import template mapping. */
+export function isStatementLedgerImportFormat(format) {
+    return format === 'statement-csv' || format === 'statement-xlsx';
+}
+
+/**
+ * Canonical base64 for a workbook's bytes — the JSON transport the
+ * server decodes strictly before the models SheetJS reader sees it.
+ * Chunked so a 10 MiB workbook never builds one giant argument list.
+ */
+export function encodeLedgerImportWorkbookBase64(bytes) {
+    let binary = '';
+    const chunkSize = 0x8000;
+    for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+        binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+    }
+    return btoa(binary);
 }
 
 export const LEDGER_IMPORT_ROW_STATE_LABELS = {
@@ -67,7 +93,8 @@ const ELIGIBLE_STATES = new Set([
 /**
  * Display row number shared by the UI column, reason text and the
  * file (mirrors models investmentLedgerImportDisplayRowNumber):
- * CSV/statement count the header as row 1, so the first data row is
+ * CSV/statement (including .xlsx, whose header is spreadsheet
+ * row 1) count the header as row 1, so the first data row is
  * row 2; JSON's first transaction is row 1.
  */
 export function ledgerImportDisplayRowNumber(format, sourceRowIndex) {

@@ -528,6 +528,83 @@ describe('local dashboard preview server', () => {
         expect(collections.reconciliationEntries).toHaveLength(1);
     });
 
+    it('previews a statement workbook (.xlsx) through the ledger import API (Wave G)', async () => {
+        const root = await createRoot();
+        const origin = await startServer(root, { databasePath: join(root, '..', 'ledger-xlsx.sqlite') });
+        const payload = {
+            schemaVersion: 16, currency: 'INR', exportedAt: '2026-12-01T00:00:00.000Z',
+            records: [], goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [],
+            investmentAccounts: [{ id: 'account-1', name: 'Brokerage', institution: 'Example', type: 'Brokerage', currency: 'INR' }],
+            investmentInstruments: [{ id: 'instrument-1', name: 'Example Fund', type: 'MutualFund', currency: 'INR' }],
+            investmentTransactions: [], investmentValuations: [],
+            investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [],
+            investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [], investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [], investmentStatementEvidence: [],
+            familyMembers: [], familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [], ledgerImportTemplates: [], ledgerPendingReviewQueue: [], ledgerReconciliationHistory: [], investmentCorporateActions: [], accountLinks: [], ledgerCorrectionProposals: [], ledgerReconciliationFindings: [], investmentLedgerImportOutcomes: []
+        };
+        const save = await fetch(`${origin}/api/v1/workspace`, {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ payload, expectedUpdatedAt: null })
+        });
+        expect(save.status).toBe(200);
+        const { updatedAt } = await save.json();
+
+        const { utils: xlsxUtils, write: writeWorkbook } = await import(
+            '../../packages/models/node_modules/@e965/xlsx/xlsx.mjs'
+        );
+        const workbook = xlsxUtils.book_new();
+        xlsxUtils.book_append_sheet(workbook, xlsxUtils.aoa_to_sheet([
+            ['TradeDate', 'Symbol', 'Side', 'Qty', 'Price', 'Amount', 'OrderId'],
+            [new Date(2026, 0, 5), 'instrument-1', 'BUY', 10, 100, -1000, 'ORD-1'],
+            ['not-a-date', 'instrument-1', 'BUY', 1, 100, -100, 'ORD-2'],
+        ]), 'Trades');
+        const mapping = {
+            accountId: 'account-1', currency: 'INR', dateColumn: 'TradeDate',
+            dateFormat: 'yyyy-mm-dd', instrumentColumn: 'Symbol',
+            externalReferenceColumn: 'OrderId', sideColumn: 'Side',
+            quantityColumn: 'Qty', unitPriceColumn: 'Price', amountColumn: 'Amount',
+        };
+        const preview = await fetch(`${origin}/api/v1/ledger/import-sessions/preview`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                sessionId: 'xlsx-http-1', sourceName: 'synthetic-statement.xlsx',
+                format: 'statement-xlsx',
+                content: Buffer.from(writeWorkbook(workbook, {
+                    bookType: 'xlsx', type: 'buffer',
+                })).toString('base64'),
+                mapping, expectedUpdatedAt: updatedAt,
+            })
+        });
+        expect(preview.status).toBe(200);
+        const previewBody = await preview.json();
+        expect(previewBody.session.format).toBe('statement-xlsx');
+        expect(previewBody.session.rows.map((row) => row.state)).toEqual(['valid', 'invalid']);
+        expect(previewBody.session.rows[1].reason).toMatch(/^Row 3:/u);
+        expect(previewBody.session.preview.candidates[0].date).toBe('2026-01-05T00:00:00.000Z');
+
+        // A malformed workbook fails closed with nothing persisted.
+        const malformed = await fetch(`${origin}/api/v1/ledger/import-sessions/preview`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                sessionId: 'xlsx-http-2', sourceName: 'synthetic-statement.xlsx',
+                format: 'statement-xlsx',
+                content: Buffer.from('not a workbook').toString('base64'),
+                mapping, expectedUpdatedAt: previewBody.updatedAt,
+            })
+        });
+        expect(malformed.status).toBe(400);
+        expect((await malformed.json()).error).toContain('not a readable .xlsx workbook');
+
+        // The import endpoints accept the base64 envelope of a
+        // 10 MiB workbook, but a body beyond it is still refused.
+        const oversized = await fetch(`${origin}/api/v1/ledger/import-sessions/preview`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: new Uint8Array(Math.ceil(10 * 1024 * 1024 * 4 / 3) + 1024 * 1024 + 1).fill(0x20)
+        });
+        expect(oversized.status).toBe(413);
+        const sessions = await (await fetch(`${origin}/api/v1/ledger/import-sessions`)).json();
+        expect(sessions.sessions.map((session) => session.sessionId)).toEqual(['xlsx-http-1']);
+    });
+
     it('persists corporate-action evidence and previews its before/after reconciliation through the ledger API (Mission 9, C1)', async () => {
         const root = await createRoot();
         const origin = await startServer(root, { databasePath: join(root, '..', 'corporate-actions-api.sqlite') });

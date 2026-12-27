@@ -15,7 +15,11 @@ import {
     labConsentState,
     labCostStatus,
     labDocumentConsentState,
+    labDocumentQuarantine,
+    labDocumentTickerRelevance,
     parseLabProviderGate,
+    partitionLabDocumentsByTicker,
+    quarantinedLabDocuments,
     parseLabRecords,
     parseLabRecordsForRestore,
     readLabRecords,
@@ -776,5 +780,227 @@ describe('Lab consent bypasses closed (wave F1)', () => {
         const doc = filingDoc('d-pub-ok', { publishedAt: '2026-12-01T00:00:00.000Z' });
         expect(doc.publishedAt).toBe('2026-12-01T00:00:00.000Z');
         expect(doc.ingestedAt).toBe('2026-12-20T00:00:00.000Z');
+    });
+});
+
+describe('Lab ticker relevance + quarantine UX (wave G2)', () => {
+    const NS = 'pfo-os.market-intelligence-lab.v1';
+    const registry = [
+        { ticker: 'SYNALPHA', company: 'Synthetic Alpha Ltd', aliases: [], synthetic: true },
+        { ticker: 'SYNBETA', company: 'Synthetic Beta Ltd', aliases: [], synthetic: true },
+        { ticker: 'ACME', company: 'Acme Industries', aliases: ['Acme'], synthetic: false },
+        { ticker: 'ZETA', company: 'Zeta Example Limited', aliases: ['Zeta Example'], synthetic: false },
+    ];
+    const ownerDoc = (id, title, body) => ingestLabDocument({
+        id, sourceKind: 'owner-provided', sourceLabel: 'owner note',
+        publishedAt: '2026-12-20T00:00:00.000Z', title, body,
+    });
+
+    it('relevance requires an actual ticker/company/alias mention, boundary-aware', () => {
+        const byTicker = ownerDoc('d1', 'Quarterly note', 'ACME profit growth of 12%.');
+        const byCompany = ownerDoc('d2', 'Filing', 'Acme Industries reported profit growth of 12%.');
+        const byAlias = ownerDoc('d3', 'Note', 'Acme reported profit growth of 12%.');
+        const unrelated = ownerDoc('d4', 'Zeta filing', 'ZETA profit growth of 99% and strong expansion.');
+        const substring = ownerDoc('d5', 'Note', 'The ACMEXYZ division reported growth of 12%.');
+        for (const doc of [byTicker, byCompany, byAlias]) {
+            expect(labDocumentTickerRelevance(doc, 'ACME', registry).relevant).toBe(true);
+        }
+        expect(labDocumentTickerRelevance(unrelated, 'ACME', registry).relevant).toBe(false);
+        expect(labDocumentTickerRelevance(unrelated, 'ACME', registry).detail).toMatch(/does not mention ACME/);
+        expect(labDocumentTickerRelevance(substring, 'ACME', registry).relevant).toBe(false);
+        // Unregistered ticker fails closed, never assumed relevant.
+        expect(labDocumentTickerRelevance(byTicker, 'NOPE', registry).relevant).toBe(false);
+        const { relevant, excluded } = partitionLabDocumentsByTicker(
+            [byTicker, unrelated], 'ACME', registry);
+        expect(relevant.map((d) => d.id)).toEqual(['d1']);
+        expect(excluded.map((e) => e.document.id)).toEqual(['d4']);
+        expect(() => partitionLabDocumentsByTicker([byTicker], 'NOPE', registry)).toThrow(/not in the Lab registry/);
+    });
+
+    it('research excludes irrelevant documents and names them; claims come only from relevant ones', () => {
+        const relevant = filingDoc('d-acme');
+        const unrelated = filingDoc('d-zeta', {
+            title: 'Zeta results', body: 'ZETA profit growth of 99% and strong expansion.',
+        });
+        const research = buildLabResearchDoc({
+            id: 'r-mixed', createdAt: '2026-12-20T00:00:00.000Z', ticker: 'ACME',
+            documents: [relevant, unrelated], registry,
+        });
+        expect(research.documentIds).toEqual(['d-acme']);
+        expect(research.evidence.map((e) => e.claimValue)).toEqual(['12%']);
+        expect(research.criticVerdict).toBe('usable-with-caution');
+        expect(research.criticFindings.join(' ')).toMatch(/Excluded 1 document\(s\) with no mention of ACME \("Zeta results"\)/);
+    });
+
+    it('research with no relevant document is refused, never usable-with-caution', () => {
+        const unrelated = filingDoc('d-zeta', {
+            title: 'Zeta results', body: 'ZETA profit growth of 99% and strong expansion.',
+        });
+        expect(() => buildLabResearchDoc({
+            id: 'r-irrelevant', createdAt: '2026-12-20T00:00:00.000Z', ticker: 'ACME',
+            documents: [unrelated], registry,
+        })).toThrow(/No permitted document mentions ACME[\s\S]*"Zeta results"/);
+        expect(() => buildLabResearchDoc({
+            id: 'r-unknown', createdAt: '2026-12-20T00:00:00.000Z', ticker: 'NOPE',
+            documents: [filingDoc('d-acme')], registry,
+        })).toThrow(/not in the Lab registry/);
+    });
+
+    it('new research append citing an irrelevant source is refused; legacy stored research still parses', () => {
+        const store = storage();
+        recordLabConsent(store, filingConsent());
+        upsertLabRegistryEntry(store, { ticker: 'ACME', company: 'Acme Industries', aliases: ['Acme'], synthetic: false });
+        upsertLabRegistryEntry(store, { ticker: 'ZETA', company: 'Zeta Example Limited', aliases: ['Zeta Example'], synthetic: false });
+        appendLabRecord(store, 'documents', filingDoc('d-acme'));
+        appendLabRecord(store, 'documents', filingDoc('d-zeta', {
+            title: 'Zeta results', body: 'ZETA profit growth of 99%.',
+        }));
+        // Hand-built research citing the irrelevant filing (the
+        // pre-G2 shape) is refused at append time.
+        const forged = {
+            id: 'r-forged', createdAt: '2026-12-20T00:00:00.000Z', ticker: 'ACME',
+            syntheticOnly: false, advisoryOnly: true, documentIds: ['d-zeta'],
+            perspectives: [{ perspective: 'fundamental', observations: ['x'], basis: 'b' }],
+            warnings: [], evidence: [{ claimValue: '99%', status: 'verified', detail: 'x' }],
+            criticVerdict: 'usable-with-caution', criticFindings: [],
+        };
+        const before = store.getItem(NS);
+        expect(() => appendLabRecord(store, 'researchDocs', forged)).toThrow(/does not mention ACME/);
+        expect(store.getItem(NS)).toBe(before);
+        // The same shape already stored (legacy) parses for
+        // provenance — flagged in the UI, never bricked/deleted.
+        const legacy = JSON.parse(before);
+        legacy.researchDocs = [forged];
+        expect(parseLabRecords(legacy).researchDocs).toHaveLength(1);
+        expect(labDocumentTickerRelevance(
+            parseLabRecords(legacy).documents.find((d) => d.id === 'd-zeta'),
+            'ACME', effectiveLabRegistry(parseLabRecords(legacy)),
+        ).relevant).toBe(false);
+    });
+
+    it('quarantine states are distinct with reason, resolution and actions; usable is null', () => {
+        const store = storage();
+        recordLabConsent(store, filingConsent());
+        appendLabRecord(store, 'documents', filingDoc('d1'));
+        const active = readLabRecords(store);
+        expect(labDocumentQuarantine(active, active.documents[0], NOW)).toBeNull();
+        expect(quarantinedLabDocuments(active, NOW)).toHaveLength(0);
+
+        revokeLabConsent(store, {
+            consentId: 'consent-filing', revokedAt: '2026-12-21T00:00:00.000Z', reason: 'withdrawn',
+        });
+        const revoked = readLabRecords(store);
+        const qRevoked = labDocumentQuarantine(revoked, revoked.documents[0], NOW);
+        expect(qRevoked.state).toBe('revoked');
+        expect(qRevoked.reason).toMatch(/revoked at 2026-12-21/);
+        expect(qRevoked.resolution).toMatch(/record a new source consent[\s\S]*re-ingest[\s\S]*never deleted/);
+        expect(qRevoked.actions).toEqual(['record-consent', 're-ingest-document', 'remove-from-research']);
+        // Still retained, never deleted.
+        expect(revoked.documents).toHaveLength(1);
+        expect(usableLabDocuments(revoked, NOW)).toHaveLength(0);
+        expect(quarantinedLabDocuments(revoked, NOW)).toHaveLength(1);
+
+        const expiring = storage();
+        recordLabConsent(expiring, filingConsent({ expiresAt: '2026-12-21T00:00:00.000Z' }),
+            '2026-12-20T00:00:00.000Z');
+        appendLabRecord(expiring, 'documents', filingDoc('d1'), '2026-12-20T12:00:00.000Z');
+        const expired = readLabRecords(expiring);
+        const qExpired = labDocumentQuarantine(expired, expired.documents[0], NOW);
+        expect(qExpired.state).toBe('expired');
+        expect(qExpired.resolution).toMatch(/Record renewed consent/);
+
+        const noUse = storage();
+        recordLabConsent(noUse, filingConsent({ permittedUses: ['ingestion'] }));
+        appendLabRecord(noUse, 'documents', filingDoc('d1'));
+        const noUseRecords = readLabRecords(noUse);
+        const qUse = labDocumentQuarantine(noUseRecords, noUseRecords.documents[0], NOW);
+        expect(qUse.state).toBe('use-not-permitted');
+        expect(qUse.reason).toMatch(/not research analysis/);
+        expect(qUse.resolution).toMatch(/Revoke the current consent[\s\S]*replacement consent/);
+        // Ingestion use itself is not quarantined.
+        expect(labDocumentQuarantine(noUseRecords, noUseRecords.documents[0], NOW, 'ingestion')).toBeNull();
+    });
+
+    it('legacy-unlinked, consent-not-recorded and Telegram chat-type quarantine resolutions', () => {
+        const legacy = parseLabRecords({
+            version: 1, runs: [], ideas: [],
+            documents: [{
+                id: 'legacy-1', sourceKind: 'official-filing', sourceLabel: 'exchange filing',
+                publishedAt: '2026-12-20T00:00:00.000Z', title: 'Acme results',
+                body: 'ACME profit growth of 12%.', permissionEvidence: 'old note', synthetic: false,
+            }],
+        });
+        const qLegacy = labDocumentQuarantine(legacy, legacy.documents[0], NOW);
+        expect(qLegacy.state).toBe('legacy-unlinked');
+        expect(qLegacy.resolution).toMatch(/Record a source consent[\s\S]*re-ingest/);
+
+        const ghost = labDocumentQuarantine(
+            { consents: [] }, filingDoc('d-ghost'), NOW);
+        expect(ghost.state).toBe('consent-not-recorded');
+
+        const telegramLegacy = parseLabRecords({
+            version: 1, runs: [], ideas: [],
+            consents: [{
+                id: 'consent-telegram', sourceKind: 'telegram-consent', scopeId: '-100123',
+                consentedBy: 'chat owner', recordedAt: '2026-12-01T00:00:00.000Z',
+                expiresAt: '2027-12-01T00:00:00.000Z',
+                permittedUses: ['ingestion', 'research-analysis'],
+                evidence: 'bot added with owner consent',
+                status: 'active', revokedAt: null, revocationReason: null,
+            }],
+            documents: [{
+                id: 'legacy-tg', sourceKind: 'telegram-consent', sourceLabel: 'chat',
+                publishedAt: '2026-12-19T00:00:00.000Z', title: 'Chat message',
+                body: 'ACME profit growth of 12%.',
+                permissionEvidence: 'bot added with owner consent', synthetic: false,
+                consentId: 'consent-telegram', scopeId: '-100123',
+                ingestedAt: '2026-12-20T00:00:00.000Z',
+            }, {
+                id: 'private-tg', sourceKind: 'telegram-consent', sourceLabel: 'chat',
+                chatType: 'private',
+                publishedAt: '2026-12-19T00:00:00.000Z', title: 'Private message',
+                body: 'ACME profit growth of 12%.',
+                permissionEvidence: 'old note', synthetic: false,
+                consentId: 'consent-telegram', scopeId: '-100123',
+                ingestedAt: '2026-12-20T00:00:00.000Z',
+            }],
+        });
+        const qUnproven = labDocumentQuarantine(telegramLegacy, telegramLegacy.documents[0], NOW);
+        expect(qUnproven.state).toBe('telegram-chat-type-unproven');
+        expect(qUnproven.resolution).toMatch(/Only if this is truly a group, supergroup or channel/);
+        const qPrivate = labDocumentQuarantine(telegramLegacy, telegramLegacy.documents[1], NOW);
+        expect(qPrivate.state).toBe('telegram-chat-type-unproven');
+        expect(qPrivate.reason).toMatch(/private Telegram chat/);
+        expect(qPrivate.resolution).toMatch(/No resolution: private Telegram content can never be used/);
+        expect(qPrivate.actions).toEqual(['remove-from-research']);
+        expect(usableLabDocuments(telegramLegacy, NOW)).toHaveLength(0);
+    });
+
+    it('re-consent + re-ingest resolution actually restores usability; original stays quarantined', () => {
+        const store = storage();
+        recordLabConsent(store, filingConsent());
+        upsertLabRegistryEntry(store, { ticker: 'ACME', company: 'Acme Industries', aliases: ['Acme'], synthetic: false });
+        appendLabRecord(store, 'documents', filingDoc('d1'));
+        revokeLabConsent(store, {
+            consentId: 'consent-filing', revokedAt: '2026-12-21T00:00:00.000Z', reason: 'withdrawn',
+        });
+        expect(usableLabDocuments(readLabRecords(store), NOW)).toHaveLength(0);
+        // Resolution path: new consent, then re-ingest as a new record.
+        recordLabConsent(store, filingConsent({
+            id: 'consent-filing-2', recordedAt: '2026-12-22T00:00:00.000Z',
+        }));
+        appendLabRecord(store, 'documents', filingDoc('d1-reingested', {
+            consentId: 'consent-filing-2', ingestedAt: '2026-12-22T12:00:00.000Z',
+        }));
+        const records = readLabRecords(store);
+        expect(records.documents.map((d) => d.id)).toEqual(['d1', 'd1-reingested']);
+        expect(usableLabDocuments(records, NOW).map((d) => d.id)).toEqual(['d1-reingested']);
+        expect(labDocumentQuarantine(records, records.documents[0], NOW).state).toBe('revoked');
+        const research = buildLabResearchDoc({
+            id: 'r-after', createdAt: NOW, ticker: 'ACME',
+            documents: usableLabDocuments(records, NOW), registry: effectiveLabRegistry(records),
+        });
+        appendLabRecord(store, 'researchDocs', research);
+        expect(readLabRecords(store).researchDocs[0].documentIds).toEqual(['d1-reingested']);
     });
 });

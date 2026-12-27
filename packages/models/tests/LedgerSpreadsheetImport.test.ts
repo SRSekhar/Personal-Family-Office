@@ -202,6 +202,100 @@ describe('readSpreadsheetGrid', () => {
         ]);
     });
 
+    it('keeps Excel serial dates on their calendar day in Asia/Calcutta (IST)', () => {
+        // Regression for the Excel-serial date lesson: serial
+        // arithmetic can land 1 ms before local midnight in
+        // half-hour-offset zones (IST), and reading local calendar
+        // components then shifts the date back a day. The grid must
+        // return the calendar date the sheet shows for year/leap
+        // boundaries, whether the cell is a raw serial with a date
+        // format (what Excel writes) or a local-midnight Date.
+        // Run under TZ=Asia/Calcutta; CI in UTC cannot catch this.
+        const serialFor = (year: number, month: number, day: number): number =>
+            Math.round((Date.UTC(year, month, day) - Date.UTC(1899, 11, 30)) / 86_400_000);
+        const workbook = xlsxUtils.book_new();
+        const sheet = xlsxUtils.aoa_to_sheet([
+            header,
+            [serialFor(2026, 0, 1), 'INFY', 'BUY', 1, 100, -100, 'IST-1'],
+            [serialFor(2026, 11, 31), 'INFY', 'BUY', 1, 100, -100, 'IST-2'],
+            [serialFor(2028, 1, 29), 'INFY', 'BUY', 1, 100, -100, 'IST-3'],
+            [new Date(2026, 0, 5), 'INFY', 'BUY', 1, 100, -100, 'IST-4'],
+        ]);
+        for (const cell of ['A2', 'A3', 'A4']) {
+            (sheet[cell] as { z?: string }).z = 'yyyy-mm-dd';
+        }
+        xlsxUtils.book_append_sheet(workbook, sheet, 'Trades');
+        const buffer = writeWorkbook(workbook, {
+            bookType: 'xlsx',
+            type: 'buffer',
+        }) as Uint8Array;
+        expect(readSpreadsheetGrid(buffer).rows.map((row) => row[0])).toEqual([
+            '2026-01-01',
+            '2026-12-31',
+            '2028-02-29',
+            '2026-01-05',
+        ]);
+        const result = previewSpreadsheetStatementImport(buffer, mapping, {
+            sourceName: 'Synthetic IST workbook',
+            parsedAt,
+            recordedAt,
+        });
+        expect(result.mappingErrors).toEqual([]);
+        expect(
+            result.preview.candidates.map((candidate) => candidate.date.toISOString()),
+        ).toEqual([
+            '2026-01-01T00:00:00.000Z',
+            '2026-12-31T00:00:00.000Z',
+            '2028-02-29T00:00:00.000Z',
+            '2026-01-05T00:00:00.000Z',
+        ]);
+    });
+
+    it('refuses a table that does not start at A1 so row numbers cannot lie', () => {
+        const workbook = xlsxUtils.book_new();
+        const sheet = xlsxUtils.aoa_to_sheet(
+            [header, ['2026-01-05', 'INFY', 'BUY', 10, 100, -1000, 'ORD-1']],
+            { origin: 'B2' },
+        );
+        // The writer normalises the dimension to A1; a real
+        // producer's offset table declares B2, which is what the
+        // reader must refuse.
+        sheet['!ref'] = 'B2:H3';
+        xlsxUtils.book_append_sheet(workbook, sheet, 'Trades');
+        const buffer = writeWorkbook(workbook, {
+            bookType: 'xlsx',
+            type: 'buffer',
+        }) as Uint8Array;
+        expect(() => readSpreadsheetGrid(buffer)).toThrow('must start at cell A1');
+    });
+
+    it('ignores trailing blank rows but fails an interior blank row by spreadsheet row', () => {
+        const buffer = workbookBuffer([
+            {
+                name: 'Trades',
+                rows: [
+                    header,
+                    ['2026-01-05', 'INFY', 'BUY', 10, 100, -1000, 'ORD-1'],
+                    ['', '', '', '', '', '', ''],
+                    ['2026-01-06', 'INFY', 'SELL', 1, 100, 100, 'ORD-2'],
+                    ['', '', '', '', '', '', ''],
+                    ['', '', '', '', '', '', ''],
+                ],
+            },
+        ]);
+        expect(readSpreadsheetGrid(buffer).rows).toHaveLength(3);
+        const result = previewSpreadsheetStatementImport(buffer, mapping, {
+            sourceName: 'Synthetic blank-row workbook',
+            parsedAt,
+            recordedAt,
+        });
+        expect(result.sourceRowCount).toBe(3);
+        expect(result.mappingErrors).toHaveLength(1);
+        expect(result.mappingErrors[0]?.index).toBe(1);
+        // Header is spreadsheet row 1, so the blank record is row 3.
+        expect(result.mappingErrors[0]?.reason).toMatch(/^Row 3:/u);
+    });
+
     it('reads a named sheet and refuses an unknown one', () => {
         const buffer = workbookBuffer([
             { name: 'First', rows: [header, ['2026-01-05', 'INFY', 'BUY', 10, 100, -1000, 'A']] },

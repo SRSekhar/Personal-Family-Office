@@ -35,6 +35,7 @@ import {
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { familyRegistryCollectionsFromServerRecord } from './family-registry.js';
 import { isPrivateWorkspaceAllowed } from './workspace-security.js';
+import { announceWorkspaceUpdated } from './workspace-snapshot.js';
 
 const INVESTMENT_ACCOUNTS_STORAGE_KEY = 'pfo-os.investment-accounts.v1';
 
@@ -464,6 +465,10 @@ if (saveButton) {
         }
         renderSummary();
         showMessage('Saved to the local database.');
+        // The registry mirror changed: let derived views (onboarding
+        // checklist, family wealth) refresh from the saved record
+        // instead of waiting for a reload or workspace switch.
+        if (globalThis.window) announceWorkspaceUpdated(globalThis.window, ['pfo-os.family-registry.v1']);
     });
 }
 

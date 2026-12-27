@@ -279,6 +279,12 @@ function hasJsonContentType(request) {
 // (payload cap + a small JSON envelope allowance); every other
 // endpoint keeps the 10 MiB default body bound.
 const WORKSPACE_BODY_LIMIT_BYTES = WORKSPACE_PAYLOAD_MAX_BYTES + 64 * 1024;
+// Ledger import preview/resume carry the file itself: text formats
+// are capped at 10 MiB by the import gate, and a statement workbook
+// (.xlsx) travels as canonical base64, which inflates a 10 MiB file
+// by 4/3. These two endpoints get exactly that envelope; every
+// other endpoint keeps the 10 MiB default.
+const LEDGER_IMPORT_BODY_LIMIT_BYTES = Math.ceil((10 * 1024 * 1024) * 4 / 3) + 1024 * 1024;
 async function readJsonRequest(request, limit = 10 * 1024 * 1024) {
     const chunks = [];
     let length = 0;
@@ -1762,7 +1768,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                         return;
                     }
                     try {
-                        const body = await readJsonRequest(request);
+                        const body = await readJsonRequest(request, LEDGER_IMPORT_BODY_LIMIT_BYTES);
                         if (!validExpectedUpdatedAt(body) || typeof body.sessionId !== 'string') {
                             sendJson(response, 400, { error: 'Request must include an import session id, source name, format, file content and the last-read database timestamp (or null when no snapshot exists).' });
                             return;
@@ -1805,7 +1811,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                         return;
                     }
                     try {
-                        const body = await readJsonRequest(request);
+                        const body = await readJsonRequest(request, LEDGER_IMPORT_BODY_LIMIT_BYTES);
                         if (!validExpectedUpdatedAt(body)) {
                             sendJson(response, 400, { error: 'Request must include the last-read database timestamp (or null when no snapshot exists).' });
                             return;
