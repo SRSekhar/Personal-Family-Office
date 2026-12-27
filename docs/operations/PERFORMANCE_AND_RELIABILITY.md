@@ -74,6 +74,50 @@ is the documented future scaling option.
    characters; the state machine and error messages are unchanged.
    Export builds lines directly instead of nested per-cell arrays.
 
+## Wave H3 audit (2026-12-25, synthetic, shared sandbox CPU)
+
+Hot paths beyond the scale benchmark were profiled with diverse
+synthetic data (many accounts/instruments, statement rows,
+checkpoints, drawdown observations). FIFO/tax analysis, payload
+parse/serialize, import duplicate detection and the render caps
+were already linear. The quadratic / repeated-full-payload paths
+found and fixed, with before → after on the same fixtures:
+
+| Operation | Before | After |
+| --- | ---: | ---: |
+| Statement reconcile, 1,000 rows × 100k ledger | ~9,900 ms | ~320 ms |
+| Statement evidence, 24 statements × 100 rows × 100k ledger | ~29,000 ms (est.) | ~1,260 ms |
+| Cash trace, 100k entries × 600 checkpoints | ~2,500 ms | ~50–90 ms |
+| Drawdown completeness, 12 observations × 100k ledger | ~8,700 ms | ~4,300 ms |
+
+1. **Statement candidate scan** re-filtered the whole ledger twice
+   per statement row: O(rows × ledger). Candidates are now indexed
+   once by external reference and by instrument/type/date (ledger
+   order preserved, so claim/ambiguity behaviour is unchanged), and
+   a batch of statements validates the ledger, builds the
+   correction-netted view and builds the index once. The remaining
+   evidence-batch cost is mostly the unmatched-ledger listing each
+   report carries.
+2. **Cash-trace checkpoints** re-filtered and re-summed every entry
+   per statement. Checkpoints now advance one pointer over the
+   date-sorted entries and read the running integer-paise balance.
+   Cash-collection validation's opening-baseline check likewise
+   groups earliest linked dates instead of rescanning the ledger
+   per cash account.
+3. **Drawdown series** re-validated snapshots + ledger + cash for
+   every observation (and again for external flows). A completeness
+   validator now validates each collection once for the series;
+   per-observation FIFO requirements still run per observation,
+   which is the remaining ~0.36 s per observation at 100k and is
+   inherent to the bitemporal replay. The cash roll-forward inside
+   requirements groups by cash account instead of rescanning.
+4. **Consolidated-performance snapshot dates** replay the full
+   ledger per distinct date; duplicate dates now share one replay.
+
+Scale regression tests assert exact counts/balances at 100k (with
+generous timeouts a quadratic regression cannot meet) and
+operation-count guards assert single validation across batches.
+
 ## Budgets (guardrails, not SLAs)
 
 At 100k transactions on comparable hardware, investigate if a

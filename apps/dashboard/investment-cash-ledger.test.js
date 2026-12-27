@@ -301,3 +301,66 @@ describe('investment cash sub-paise refusal (ruling 5B)', () => {
             .toThrow(/Cash transfer amount must be exact to paise/);
     });
 });
+
+describe('cash trace checkpoints at 100k scale (Wave H3)', () => {
+    it('derives 2,000 checkpoint balances over 100,000 entries in one pass', () => {
+        // Regression guard for the O(entries × statements) checkpoint
+        // re-sum. Derived balances are exact integer paise at the
+        // start, middle and end of the entry stream.
+        const transactions = Array.from({ length: 100_000 }, (_, i) => {
+            const at = new Date(Date.UTC(2020, 0, 1) + i * 60_000).toISOString();
+            return {
+                id: `tx-${i}`, accountId: 'broker-1', cashAccountId: 'cash-1',
+                type: 'Purchase', date: at, recordedAt: at,
+                cashAmount: { amount: -100, currency: 'INR' }
+            };
+        });
+        const statements = Array.from({ length: 2_000 }, (_, s) => {
+            const covered = Math.min(100_000, s * 50);
+            const asOf = covered === 0
+                ? '2019-12-31T00:00:00.000Z'
+                : new Date(Date.UTC(2020, 0, 1) + (covered - 1) * 60_000).toISOString();
+            return {
+                id: `statement-${s}`, cashAccountId: 'cash-1',
+                closingBalance: { amount: -100 * covered, currency: 'INR' },
+                periodStart: '2019-01-01T00:00:00.000Z', periodEnd: '2027-01-01T00:00:00.000Z',
+                statementAsOf: asOf, recordedAt: '2026-12-31T00:00:00.000Z', sourceName: 'Bank statement'
+            };
+        });
+        const trace = buildInvestmentCashAccountTrace({
+            cashAccountId: 'cash-1',
+            investmentCashAccounts: [{ id: 'cash-1', investmentAccountId: 'broker-1', name: 'Broker cash', currency: 'INR', createdAt: date }],
+            investmentCashMovements: [],
+            investmentCashTransfers: [],
+            investmentCashStatements: statements,
+            investmentTransactions: transactions,
+            recordedAt: '2027-01-01T00:00:00.000Z'
+        });
+        expect(trace.entries).toHaveLength(100_000);
+        expect(trace.derivedBalancePaise).toBe(-1_000_000_000);
+        expect(trace.checkpoints).toHaveLength(2_000);
+        expect(trace.checkpoints[0]).toMatchObject({ derivedBalancePaise: 0, status: 'reconciled' });
+        expect(trace.checkpoints[1_000]).toMatchObject({ derivedBalancePaise: -500_000_000, status: 'reconciled' });
+        expect(trace.checkpoints[1_999]).toMatchObject({ derivedBalancePaise: -999_500_000, status: 'reconciled' });
+        expect(trace.checkpoints.every((checkpoint) => checkpoint.differencePaise === 0)).toBe(true);
+    }, 20_000);
+
+    it('refuses predating linked transactions and transfers in account order', () => {
+        const value = fixture();
+        value.investmentCashAccounts.push({ id: 'cash-2', investmentAccountId: 'broker-1', name: 'Second', currency: 'INR', createdAt: date });
+        value.investmentCashMovements.push({ id: 'opening-2', cashAccountId: 'cash-2', type: 'OpeningBalance', amount: { amount: 0, currency: 'INR' }, effectiveAt: '2026-02-01T00:00:00.000Z', recordedAt: '2026-02-01T00:00:00.000Z', openingBalanceSource: 'manual' });
+        value.investmentTransactions = [{
+            id: 'early-buy', accountId: 'broker-1', cashAccountId: 'cash-2', type: 'Purchase',
+            date: '2026-01-15T00:00:00.000Z', recordedAt: '2026-01-15T00:00:00.000Z',
+            cashAmount: { amount: -100, currency: 'INR' }
+        }];
+        expect(() => validateInvestmentCashCollections(value)).toThrow(/Linked investment transactions cannot predate/);
+        value.investmentTransactions = [];
+        value.investmentCashTransfers = [{
+            id: 'early-transfer', sourceCashAccountId: 'cash-1', destinationCashAccountId: 'cash-2',
+            amount: { amount: 10, currency: 'INR' },
+            effectiveAt: '2026-01-15T00:00:00.000Z', recordedAt: '2026-01-15T00:00:00.000Z'
+        }];
+        expect(() => validateInvestmentCashCollections(value)).toThrow(/Cash transfers cannot predate/);
+    });
+});

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
     buildInvestmentDrawdownExternalFlows,
     buildInvestmentDrawdownSnapshotRequirements,
+    createInvestmentDrawdownCompletenessValidator,
     validateInvestmentDrawdownSnapshotCompleteness
 } from './investment-drawdown-acquisition.js';
 
@@ -276,4 +277,37 @@ describe('investment drawdown acquisition and event taxonomy', () => {
         expect(postCheck.complete).toBe(true);
     });
 
+});
+
+describe('drawdown completeness validator reuse (Wave H3)', () => {
+    it('validates the ledger once across a series of snapshots and flows', () => {
+        // Operation-count guard: ledger validation reads each
+        // instrument's ISIN exactly once and nothing else in this
+        // path reads it, so three completeness checks plus external
+        // flows must cost one validation, not one per snapshot.
+        let isinReads = 0;
+        const countedInstrument = { ...instrument };
+        Object.defineProperty(countedInstrument, 'isin', {
+            enumerable: true,
+            get() { isinReads += 1; return undefined; }
+        });
+        const snapshots = ['snapshot-1', 'snapshot-2', 'snapshot-3'].map((id) => snapshot({ id }));
+        const validator = createInvestmentDrawdownCompletenessValidator({
+            ...base(),
+            investmentInstruments: [countedInstrument],
+            investmentDrawdownSnapshots: snapshots
+        });
+        expect(validator.validatedSnapshots()).toHaveLength(3);
+        for (const id of ['snapshot-1', 'snapshot-2', 'snapshot-3']) {
+            expect(validator.validate(id).complete).toBe(true);
+        }
+        const flows = validator.buildExternalFlows({
+            scope: 'portfolio', currency: 'INR',
+            startAt: '2026-01-01T00:00:00.000Z', endAt: effectiveAt, recordedAtCutoff: recordedAt
+        });
+        expect(flows.status).toBe('available');
+        expect(isinReads).toBe(1);
+        expect(() => validator.validate('missing')).toThrow(/does not exist/);
+        expect(() => validator.validate('')).toThrow(/snapshot ID is required/);
+    });
 });

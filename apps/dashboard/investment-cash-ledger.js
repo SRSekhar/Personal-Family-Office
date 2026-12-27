@@ -160,14 +160,39 @@ export function validateInvestmentCashCollections(input) {
         if (cashAccountLinkedAt < item.recordedAt) throw new Error('Cash-account link cannot predate the investment transaction record.');
         return { ...item, cashAccountId: cashAccount.id, cashAccountLinkedAt };
     });
+    // Opening-baseline predating check in one pass per collection
+    // (previously every cash account rescanned every transaction and
+    // transfer: O(cashAccounts × ledger) inside a validation that runs
+    // on every save/read). Earliest linked date per cash account is
+    // enough to decide predating; accounts are still checked in
+    // collection order, transactions before transfers, so the first
+    // refusal is the same one the nested scan produced.
+    const earliestTransactionByCashAccount = new Map();
+    for (const transaction of transactions) {
+        if (transaction.cashAccountId === undefined) continue;
+        const earliest = earliestTransactionByCashAccount.get(transaction.cashAccountId);
+        if (earliest === undefined || transaction.date < earliest) {
+            earliestTransactionByCashAccount.set(transaction.cashAccountId, transaction.date);
+        }
+    }
+    const earliestTransferByCashAccount = new Map();
+    for (const transfer of transfers) {
+        for (const cashAccountId of [transfer.sourceCashAccountId, transfer.destinationCashAccountId]) {
+            const earliest = earliestTransferByCashAccount.get(cashAccountId);
+            if (earliest === undefined || transfer.effectiveAt < earliest) {
+                earliestTransferByCashAccount.set(cashAccountId, transfer.effectiveAt);
+            }
+        }
+    }
     for (const account of cashAccounts) {
         const opening = openingByAccount.get(account.id);
         if (!opening) continue;
-        for (const transaction of transactions) if (transaction.cashAccountId === account.id && transaction.date < opening.effectiveAt) {
+        const earliestTransaction = earliestTransactionByCashAccount.get(account.id);
+        if (earliestTransaction !== undefined && earliestTransaction < opening.effectiveAt) {
             throw new Error('Linked investment transactions cannot predate the explicit cash opening-balance baseline.');
         }
-        for (const transfer of transfers) if ((transfer.sourceCashAccountId === account.id || transfer.destinationCashAccountId === account.id)
-            && transfer.effectiveAt < opening.effectiveAt) {
+        const earliestTransfer = earliestTransferByCashAccount.get(account.id);
+        if (earliestTransfer !== undefined && earliestTransfer < opening.effectiveAt) {
             throw new Error('Cash transfers cannot predate the explicit cash opening-balance baseline.');
         }
     }
@@ -326,13 +351,23 @@ export function buildInvestmentCashAccountTrace({ cashAccountId, investmentCashA
         runningPaise += entry.amountPaise;
         return { ...entry, runningBalancePaise: runningPaise };
     });
+    // Checkpoints in statementAsOf order over date-sorted entries:
+    // a single advancing pointer reads each derived balance off the
+    // running total (integer paise, exact) instead of re-filtering
+    // and re-summing every entry per statement — O(entries ×
+    // statements) before, which is the monthly-statements ×
+    // 100k-entries case.
+    let checkpointEntryIndex = 0;
     const checkpoints = investmentCashStatements
         .filter((item) => item.cashAccountId === cashAccountId && item.recordedAt <= recordedAt)
         .sort((a, b) => a.statementAsOf.localeCompare(b.statementAsOf) || a.recordedAt.localeCompare(b.recordedAt))
         .map((statement) => {
-            const derivedPaise = traced
-                .filter((entry) => entry.date <= statement.statementAsOf)
-                .reduce((sum, entry) => sum + entry.amountPaise, 0);
+            while (checkpointEntryIndex < traced.length
+                && traced[checkpointEntryIndex].date <= statement.statementAsOf) {
+                checkpointEntryIndex += 1;
+            }
+            const derivedPaise = checkpointEntryIndex === 0
+                ? 0 : traced[checkpointEntryIndex - 1].runningBalancePaise;
             const statementPaise = toPaiseExact(statement.closingBalance.amount, 'Statement closing balance');
             return {
                 statementId: statement.id, statementAsOf: statement.statementAsOf,

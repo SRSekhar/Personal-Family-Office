@@ -1,9 +1,6 @@
-import { validateInvestmentDrawdownSnapshots, buildInvestmentDrawdownObservations } from './investment-drawdown-snapshots.js';
+import { buildInvestmentDrawdownObservations } from './investment-drawdown-snapshots.js';
 import { selectInvestmentDrawdownCalendar } from './investment-drawdown-calendars.js';
-import {
-    buildInvestmentDrawdownExternalFlows,
-    validateInvestmentDrawdownSnapshotCompleteness
-} from './investment-drawdown-acquisition.js';
+import { createInvestmentDrawdownCompletenessValidator } from './investment-drawdown-acquisition.js';
 
 /**
  * Assemble the only supported end-to-end drawdown input from validated,
@@ -40,12 +37,15 @@ export function analyzeInvestmentDrawdownSeries(input) {
         throw new TypeError('Validated investment drawdown snapshots are required.');
     }
 
-    const validated = validateInvestmentDrawdownSnapshots({
+    // One validator for the whole series: ledger/cash/snapshot
+    // validation runs once, not once per observation (plus once more
+    // for external flows) as the per-observation entry points did.
+    const validator = createInvestmentDrawdownCompletenessValidator({
         ...input,
         investmentDrawdownSnapshots
     });
     const observations = buildInvestmentDrawdownObservations({
-        investmentDrawdownSnapshots: validated.investmentDrawdownSnapshots,
+        investmentDrawdownSnapshots: validator.validatedSnapshots(),
         scope,
         accountId,
         currency,
@@ -56,11 +56,7 @@ export function analyzeInvestmentDrawdownSeries(input) {
 
     const completeness = [];
     for (const observation of observations) {
-        const result = validateInvestmentDrawdownSnapshotCompleteness({
-            ...input,
-            investmentDrawdownSnapshots: validated.investmentDrawdownSnapshots,
-            snapshotId: observation.id
-        });
+        const result = validator.validate(observation.id);
         completeness.push(result);
         if (!result.complete) {
             return {
@@ -90,7 +86,7 @@ export function analyzeInvestmentDrawdownSeries(input) {
         }
     }
 
-    const flowResult = buildInvestmentDrawdownExternalFlows({
+    const flowResult = validator.buildExternalFlows({
         ...input,
         scope,
         accountId,

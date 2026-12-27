@@ -258,3 +258,54 @@ describe('Mission 9 S7 statement rows', () => {
         expect(wrongType.rows[0].status).toBe('unmatched-statement');
     });
 });
+
+describe('statement reconciliation at 100k scale (Wave H3)', () => {
+    it('matches 10,000 statement rows against a 100,000-transaction ledger via the candidate index', () => {
+        // Regression guard for the O(rows × ledger) candidate scan:
+        // this fixture took minutes before the index (two full-ledger
+        // filters per row) and runs in well under the timeout now.
+        // Counts are exact, so a fast wrong answer still fails.
+        const transactions = Array.from({ length: 100_000 }, (_, i) => ({
+            id: `tx-${i}`, accountId: 'account-1', instrumentId: 'instrument-1', type: 'Purchase',
+            cashAmount: { amount: -100, currency: 'INR' }, quantity: 1,
+            unitPrice: { amount: 100, currency: 'INR' },
+            date: '2026-10-01T00:00:00.000Z', recordedAt: '2026-10-01T01:00:00.000Z',
+            externalReference: `REF-${i}`
+        }));
+        const rows = Array.from({ length: 10_000 }, (_, i) => ({
+            sourceRowId: `line-${i}`, effectiveAt: '2026-10-01T00:00:00.000Z',
+            instrumentId: 'instrument-1', type: 'Purchase',
+            cashAmount: { amount: -100, currency: 'INR' }, quantity: 1,
+            unitPrice: { amount: 100, currency: 'INR' }, externalReference: `REF-${i}`
+        }));
+        const result = reconcileInvestmentStatement({
+            ...base, investmentTransactions: transactions,
+            statement: statement({ rows })
+        });
+        expect(result.counts).toEqual({
+            matched: 10_000, unmatchedStatement: 0, unmatchedLedger: 90_000,
+            mismatched: 0, ambiguous: 0, duplicates: 0
+        });
+        expect(result.rows[9_999]).toMatchObject({ transactionId: 'tx-9999', status: 'matched' });
+    }, 20_000);
+
+    it('validates the ledger once when reconciling many statements', () => {
+        // Operation-count guard: ledger validation reads each
+        // instrument's ISIN exactly once, and nothing else in this
+        // path reads it. Four statements must cost one validation,
+        // not four.
+        let isinReads = 0;
+        const countedInstrument = { id: 'instrument-1', name: 'Example Equity', type: 'Equity', currency: 'INR', symbol: 'EXAMPLE' };
+        Object.defineProperty(countedInstrument, 'isin', {
+            enumerable: true,
+            get() { isinReads += 1; return undefined; }
+        });
+        const evidence = [1, 2, 3, 4].map((n) => statement({ id: `statement-${n}` }));
+        const result = reconcileInvestmentStatementEvidence({
+            ...base, investmentInstruments: [countedInstrument],
+            investmentStatementEvidence: evidence
+        });
+        expect(result.summary).toMatchObject({ statementCount: 4, reconciled: 4, incomplete: 0 });
+        expect(isinReads).toBe(1);
+    });
+});

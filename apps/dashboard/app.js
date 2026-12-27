@@ -1,4 +1,4 @@
-import { BACKUP_EXCLUDED_COLLECTIONS, summarizeValidatedBackup, validateBackupPayload } from './backup.js';
+import { BACKUP_EXCLUDED_COLLECTIONS, assessBackupProvenance, compareBackupWithCurrent, summarizeValidatedBackup, validateBackupPayload } from './backup.js';
 import { parseAccountConnectionCollection, parseAccountSyncHistory, serializeAccountConnectionCollection, serializeAccountSyncHistory } from './account-connections.js';
 import { CONSOLIDATED_FAMILY_WEALTH_STORAGE_NAMESPACE, readConsolidatedFamilyWealthRecords, serializeConsolidatedFamilyWealthRecords } from './family-shared-ownership.js';
 import { AI_RESEARCH_RECORDS_STORAGE_NAMESPACE, parseAiResearchRecords, serializeAiResearchRecords } from './ai-research-records.js';
@@ -2417,7 +2417,9 @@ async function exportData() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = 'pfo-os-full-workspace-backup.json';
+    const exportDate = new Date();
+    const localDate = exportDate.getFullYear() + '-' + String(exportDate.getMonth() + 1).padStart(2, '0') + '-' + String(exportDate.getDate()).padStart(2, '0');
+    link.download = 'pfo-os-full-workspace-backup-' + localDate + '.json';
     document.body.append(link);
     link.click();
     link.remove();
@@ -2425,6 +2427,7 @@ async function exportData() {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     showToast(isPrivateExport
         ? 'Full workspace backup exported to this device and self-validated, including records, goals, cash flow, budgets, and ' + payload.historicalSnapshots.length + ' historical snapshots. Not included: ' + BACKUP_EXCLUDED_COLLECTIONS.map((entry) => entry.collection).join(', ') + ' (reasons recorded in the file).'
+        + ' This file is not encrypted: copy it to separate protected storage, and run the restore drill (encrypt it with scripts/ops/encrypted-export.mjs and verify the encrypted copy) so a bad file or forgotten passphrase is found while other backups exist.'
         : 'Sample financial records exported to this device.');
 }
 
@@ -3136,7 +3139,7 @@ async function exportSavedDatabaseBackup() {
         link.click();
         link.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
-        showToast('Exported the saved SQLite workspace backup. Keep this file in a secure location.');
+        showToast('Exported the saved SQLite workspace backup. It is not encrypted: keep it in a secure location, copy it to separate protected storage, and verify it with the restore drill (scripts/ops/encrypted-export.mjs) before relying on it.');
     } catch (error) {
         showToast(error instanceof Error ? error.message : 'Could not export the saved SQLite workspace.');
     } finally {
@@ -3707,6 +3710,13 @@ function importData(file, options = {}) {
         return;
     }
     if (!file) return;
+    if (/\.pfoenc$/i.test(file.name)) {
+        // An encrypted export is not importable JSON; naming the
+        // decrypt step beats a raw JSON parse error.
+        showToast('This is an encrypted backup (.pfoenc), so it cannot be imported directly. Decrypt it first with: node scripts/ops/encrypted-export.mjs decrypt --in <file>.pfoenc --out <file>.json — then import the JSON and delete the plaintext afterwards. Nothing was imported.');
+        recordDashboardImport('workspace-backup', file.name, false, 'Encrypted export selected; decrypt before importing.');
+        return;
+    }
     if (restoreImportInProgress) {
         // Two interleaved restores could each commit the server and
         // then replace mirrors in the opposite order, diverging
@@ -3736,7 +3746,12 @@ function importData(file, options = {}) {
         let restoreServerCommitted = false;
         let restoreBrowserCommitted = false;
         try {
-            const parsed = JSON.parse(String(reader.result));
+            let parsed;
+            try {
+                parsed = JSON.parse(String(reader.result));
+            } catch {
+                throw new Error('This file is not readable as a PFO OS JSON backup: it may be truncated, an encrypted export that must be decrypted first (scripts/ops/encrypted-export.mjs decrypt), or a different file entirely. No records were imported; preserve the file for diagnosis and use another known-good export if available.');
+            }
             const backup = validateBackupPayload(parsed, CURRENCY);
             if (backup.includesInvestmentLedger && !backup.includesInvestmentConcentrationPolicies) {
                 const existingPolicies = sharedWorkspaceSnapshot().read(INVESTMENT_CONCENTRATION_STORAGE_KEY, []);
@@ -3930,14 +3945,37 @@ function importData(file, options = {}) {
             }));
 
             const preview = summarizeValidatedBackup(backup);
+            const provenance = assessBackupProvenance(backup);
             const previewLines = [
                 'Backup import preview',
+                '',
+                'Source: ' + (options.sourceLabel ?? file.name),
+                'Schema: ' + (provenance.schemaVersion === null ? 'unknown' : 'v' + provenance.schemaVersion)
+                    + ' · Currency: ' + (provenance.currency ?? 'unknown')
+                    + ' · Exported: ' + (provenance.exportedAt === null ? 'date unknown'
+                        : provenance.exportedAt.slice(0, 10)
+                            + (provenance.ageDays === null ? '' : ' (' + provenance.ageDays + ' day' + (provenance.ageDays === 1 ? '' : 's') + ' ago)')),
+            ];
+            if (provenance.warning) previewLines.push(provenance.warning);
+            if (workspace === 'private') {
+                // Divergence, not just contents: what this restore
+                // would change in the current private workspace.
+                // (In the sample workspace the current records are
+                // demo data, so a comparison would mislead.)
+                const divergence = compareBackupWithCurrent(backup, records);
+                previewLines.push('Current workspace: ' + divergence.currentRecordCount + ' financial records'
+                    + (divergence.currentNetWorth === null ? '' : ', net worth ' + money(divergence.currentNetWorth))
+                    + ' → backup: ' + divergence.backupRecordCount + ' records, net worth ' + money(divergence.backupNetWorth)
+                    + (divergence.netWorthDelta === null ? '' : ' (net worth change ' + (divergence.netWorthDelta >= 0 ? '+' : '') + money(divergence.netWorthDelta) + ')'));
+                if (divergence.warning) previewLines.push(divergence.warning);
+            }
+            previewLines.push(
                 '',
                 'Financial records: ' + preview.recordCount,
                 'Assets: ' + money(preview.assets),
                 'Liabilities: ' + money(preview.liabilities),
                 'Net worth: ' + money(preview.netWorth)
-            ];
+            );
             if (preview.includesGoals) previewLines.push('Saved goals: ' + preview.goalCount);
             else previewLines.push('Saved goals: not included (existing goals will be preserved)');
             if (preview.includesFamilyRegistry) previewLines.push('Family members: ' + preview.familyMemberCount + '; institutions: ' + preview.familyInstitutionCount + '; accounts: ' + preview.familyAccountCount + '; manual holdings: ' + preview.familyManualHoldingCount + '; liabilities: ' + preview.familyLiabilityCount);

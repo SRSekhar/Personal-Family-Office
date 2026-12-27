@@ -2502,7 +2502,9 @@
                     <div><strong id="audit-backup-findings">—</strong><span>Reconciliation findings</span></div>
                     <div><strong id="audit-backup-proposals">—</strong><span>Correction proposals</span></div>
                 </div>
-                <p class="form-note">Review the trails in the <a href="#ledger-reconciliation-findings-log">Reconciliation findings log</a> and <a href="#ledger-correction-proposals">Correction proposals</a> sections. Backups v1, v2 and v3 all restore; the workspace backup is a verified whole-file SQLite copy.</p>
+                <p class="form-note">Review the trails in the <a href="#ledger-reconciliation-findings-log">Reconciliation findings log</a> and <a href="#ledger-correction-proposals">Correction proposals</a> sections. Managed backtesting backups (format v1–v3) restore only as staged candidates; the workspace backup above is a verified whole-file SQLite copy, and the portable workspace backup is the schema-v16 JSON export.</p>
+                <h3>Restore drill</h3>
+                <p class="form-note">A backup is only proven when a restore has been rehearsed. Drill: (1) create a verified workspace backup above and export the portable JSON backup; (2) copy both to separate protected storage — neither is encrypted automatically; (3) encrypt the JSON export and verify the encrypted copy (<code>node scripts/ops/encrypted-export.mjs encrypt</code>, then <code>verify</code> — writes nothing); (4) schedule non-destructive verification of existing backups (<code>scripts/ops/scheduled-backup-verification.mjs</code>); (5) periodically import a retained export and read the preview — source, export date, and current-vs-backup divergence — cancelling before confirm, or restore it on a spare profile. Last verification and rollback-drill status appear under Local monitoring &amp; alerts on the overview; unknown means not recorded, never assume healthy. Nothing in the drill deletes or rotates backups.</p>
             </section>
 
             <section class="panel" id="settings" aria-labelledby="settings-heading">

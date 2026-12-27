@@ -20,6 +20,7 @@ const validBackup = { schemaVersion: 1, currency: 'INR', records: validRecords }
 describe('validateBackupPayload', () => {
     it('accepts a legacy version 1 backup and indicates goals are absent', () => {
         expect(validateBackupPayload(validBackup, 'INR')).toEqual({
+            schemaVersion: 1, currency: 'INR', exportedAt: null,
             records: validRecords,
             goals: [],
             cashFlowEntries: [],
@@ -35,6 +36,7 @@ describe('validateBackupPayload', () => {
         expect(validateBackupPayload({
             schemaVersion: 2, currency: 'INR', records: validRecords, goals: [validGoal]
         }, 'INR')).toEqual({
+            schemaVersion: 2, currency: 'INR', exportedAt: null,
             records: validRecords,
             goals: [validGoal],
             cashFlowEntries: [],
@@ -129,6 +131,7 @@ describe('version 3 full workspace backup validation', () => {
 
     it('validates all persisted data collections in schema version 3 and preserves compatibility', () => {
         expect(validateBackupPayload(version3, 'INR')).toEqual({
+            schemaVersion: 3, currency: 'INR', exportedAt: null,
             records: validRecords,
             goals: [validGoal],
             cashFlowEntries: [validCashFlowEntry],
@@ -168,6 +171,9 @@ describe('validated backup import preview', () => {
         }, 'INR');
 
         expect(summarizeValidatedBackup(validated)).toEqual({
+            schemaVersion: 3,
+            currency: 'INR',
+            exportedAt: null,
             recordCount: 2,
             assets: 1250,
             liabilities: 500,
@@ -188,6 +194,9 @@ describe('validated backup import preview', () => {
     it('marks collections absent from legacy backups as not included rather than implying they will be replaced', () => {
         const validated = validateBackupPayload(validBackup, 'INR');
         expect(summarizeValidatedBackup(validated)).toEqual({
+            schemaVersion: 1,
+            currency: 'INR',
+            exportedAt: null,
             recordCount: 2,
             assets: 1250,
             liabilities: 500,

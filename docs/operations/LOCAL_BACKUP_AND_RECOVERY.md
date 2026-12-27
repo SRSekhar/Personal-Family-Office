@@ -99,7 +99,7 @@ never deletes a backup.
 3. Switch to **Use my data** and confirm the expected private workspace is visible.
 4. If using SQLite, wait for the save status to confirm the latest changes are committed, or use the explicit **Save private workspace to SQLite** action.
 5. Use **Create verified SQLite file backup** and wait for the verified filename and location. Copy the resulting `.sqlite` file to independent protected storage.
-6. Also use the portable SQLite JSON export action; save the downloaded JSON to a separate private backup folder and copy it to independent protected storage.
+6. Also use the portable JSON export actions (full-workspace and saved-SQLite exports carry the local export date in the filename); save the downloaded JSON to a separate private backup folder and copy it to independent protected storage. The export confirmation names the next drill steps: the file is not encrypted, so encrypt and verify it before relying on it.
 7. Record the export date and, if useful, a non-sensitive milestone note.
 
 If automatic SQLite save is paused after retry exhaustion, do not assume the latest browser edits are included in the export. Resolve the save issue or explicitly save successfully before exporting.
@@ -120,7 +120,7 @@ If automatic SQLite save is paused after retry exhaustion, do not assume the lat
 1. Start the local dashboard on the destination device and switch to **Use my data**.
 2. Preserve a separate copy of the current workspace/database if it may need recovery.
 3. Use the dashboard's JSON backup import action and select the intended dated export.
-4. Review schema version, currency, validation result, and collection counts before confirming.
+4. Review the preview before confirming: source file, schema version, currency, export date and age (unknown, future-dated and over-30-days-old backups are flagged), current-vs-backup record/net-worth divergence (an empty backup replacing a non-empty workspace is hard-warned), and collection counts. Cancel if any of it is not the intended recovery point — cancelling changes nothing. An encrypted `.pfoenc` file cannot be imported directly; decrypt it first (above).
 5. After import, inspect important financial values and selected historical records.
 6. Save the restored workspace to SQLite and wait for a successful save.
 7. Export a fresh backup from the destination device and retain it as the new recovery point.

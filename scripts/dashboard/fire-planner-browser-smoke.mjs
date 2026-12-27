@@ -1832,7 +1832,7 @@ try {
         page.waitForEvent('download'),
         page.locator('#export-button').click()
     ]);
-    assert.equal(backupDownload.suggestedFilename(), 'pfo-os-full-workspace-backup.json');
+    assert.match(backupDownload.suggestedFilename(), /^pfo-os-full-workspace-backup-\d{4}-\d{2}-\d{2}\.json$/u, 'workspace backup filename should carry the local export date');
     const backupPath = join(temporaryDirectory, 'pfo-os-full-workspace-backup.json');
     await backupDownload.saveAs(backupPath);
     const backup = JSON.parse(await readFile(backupPath, 'utf8'));

@@ -123,9 +123,25 @@ describe('operator token gate configuration', () => {
         expect(
             resolveOperatorAuthConfig({
                 enabled: true,
-                token: 'x'.repeat(MIN_OPERATOR_TOKEN_LENGTH),
+                token: 'aB3dEf7h'.repeat(MIN_OPERATOR_TOKEN_LENGTH / 8),
             }).enabled,
         ).toBe(true);
+    });
+
+    it('refuses a long but trivially repetitive token at startup', () => {
+        for (const token of ['x'.repeat(32), 'ab'.repeat(20), 'password'.repeat(5)]) {
+            expect(() => resolveOperatorAuthConfig({ enabled: true, token }))
+                .toThrow(/distinct characters/);
+            expect(() => parseOperatorAuthConfig({
+                PFO_DASHBOARD_OPERATOR_AUTH_ENABLED: 'true',
+                PFO_DASHBOARD_OPERATOR_TOKEN: token,
+            })).toThrow(/distinct characters/);
+        }
+        // The documented generation shape (random, many distinct
+        // characters) and an 8-distinct-character token both pass.
+        expect(resolveOperatorAuthConfig({
+            enabled: true, token: 'aB3dEf7h'.repeat(4),
+        }).enabled).toBe(true);
     });
 
     it('never includes the token in a thrown configuration error', () => {

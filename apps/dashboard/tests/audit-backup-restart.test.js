@@ -63,6 +63,6 @@ describe('audit & backup refresh survives the server going away mid-refresh', ()
         expect(fetchCalls).toBe(3);
         expect(unhandled).toEqual([]);
         expect(elements.get('#audit-backup-status')?.textContent).toBe('No workspace yet');
-        expect(elements.get('#audit-backup-integrity')?.textContent).toMatch(/Check failed/);
+        expect(elements.get('#audit-backup-integrity')?.textContent).toMatch(/Integrity unknown/);
     });
 });

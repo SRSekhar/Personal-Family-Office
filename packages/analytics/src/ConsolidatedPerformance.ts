@@ -841,6 +841,12 @@ export function analyzeConsolidatedPerformance(
     );
     const contributionCount = flows.filter((f) => f.kind === 'contribution').length;
 
+    // Each distinct snapshot date replays the full ledger
+    // (O(dates × transactions) at 100k scale); duplicate dates share
+    // one replay instead of repeating it. Distinct dates remain a
+    // full bitemporal replay each — no incremental projection is
+    // invented here.
+    const positionsBySnapshotTime = new Map<number, ReturnType<typeof analyzeInvestmentLedger>>();
     const snapshots = [...(input.snapshotDates ?? [])]
         .sort((a, b) => a.getTime() - b.getTime())
         .map((date) => {
@@ -850,11 +856,16 @@ export function analyzeConsolidatedPerformance(
             if (date.getTime() > asOfMs) {
                 throw new RangeError('Snapshot dates must not be after the as-of date.');
             }
-            return snapshotOf(
-                analyzeInvestmentLedger({ ...input, asOfDate: date, recordedAtCutoff: date }),
-                date,
-                staleAfterDays,
-            );
+            let snapshotPositions = positionsBySnapshotTime.get(date.getTime());
+            if (snapshotPositions === undefined) {
+                snapshotPositions = analyzeInvestmentLedger({
+                    ...input,
+                    asOfDate: date,
+                    recordedAtCutoff: date,
+                });
+                positionsBySnapshotTime.set(date.getTime(), snapshotPositions);
+            }
+            return snapshotOf(snapshotPositions, date, staleAfterDays);
         });
 
     const assetClass = input.assetClassByInstrumentId ?? {};

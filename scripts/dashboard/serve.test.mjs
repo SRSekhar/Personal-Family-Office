@@ -2535,13 +2535,17 @@ describe('operator integration status API (Mission 8)', () => {
         expect(second.ai.detail).toBe('Checked 2 time(s).');
     });
 
-    it('rejects non-GET methods and cross-origin requests, and stays ungated by the operator token', async () => {
+    it('rejects non-GET methods and cross-origin requests, and sits behind the operator gate', async () => {
         const token = 'operator-token-that-is-long-enough-0123456789';
         const origin = await startServer(await createRoot(), { operatorAuth: { enabled: true, token } });
-        expect((await fetch(`${origin}/api/v1/integrations/status`, { method: 'POST' })).status).toBe(405);
-        expect((await fetch(`${origin}/api/v1/integrations/status`, { headers: { Origin: 'https://attacker.example' } })).status).toBe(403);
-        // Ungated like health: the operator can probe before any credential exists.
-        expect((await fetch(`${origin}/api/v1/integrations/status`)).status).toBe(200);
+        const bearer = { Authorization: `Bearer ${token}` };
+        expect((await fetch(`${origin}/api/v1/integrations/status`, { method: 'POST', headers: bearer })).status).toBe(405);
+        expect((await fetch(`${origin}/api/v1/integrations/status`, { headers: { ...bearer, Origin: 'https://attacker.example' } })).status).toBe(403);
+        // Wave H auth audit: which providers are configured is
+        // operator detail, so the gate applies when enabled (unlike
+        // the health/readiness probes).
+        expect((await fetch(`${origin}/api/v1/integrations/status`)).status).toBe(401);
+        expect((await fetch(`${origin}/api/v1/integrations/status`, { headers: bearer })).status).toBe(200);
     });
 
     it('fails closed at startup on an invalid injected status', async () => {
