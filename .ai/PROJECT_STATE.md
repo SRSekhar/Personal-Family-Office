@@ -1,7 +1,5 @@
 # Project State
 
-# Project State
-
 ## Current verified state — 2026-12-27 (Muse write-access gate)
 
 **This section supersedes older agent-recovery notes below.**
