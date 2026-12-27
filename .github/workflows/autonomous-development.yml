@@ -68,38 +68,68 @@ jobs:
           curl_exit=$?
           model_listed="unknown"
           model_ready="false"
+          catalogue_state="unavailable"
           available_models="unavailable"
-          if [[ "$http_code" == "200" ]] && command -v jq >/dev/null 2>&1 && jq -e . "$body" >/dev/null 2>&1; then
-            available_models="$(jq -r '[(.data[]? | if type == "object" then (.id // .name) else . end), (.models[]? | if type == "object" then (.id // .name) else . end), (.items[]? | if type == "object" then (.id // .name) else . end)] | map(select(type == "string")) | unique | .[:50] | join(", ")' "$body")"
-            if jq -e --arg model "$PFO_GATEWAY_MODEL" '[(.data[]? | if type == "object" then (.id // .name) else . end), (.models[]? | if type == "object" then (.id // .name) else . end), (.items[]? | if type == "object" then (.id // .name) else . end)] | any(. == $model)' "$body" >/dev/null; then
-              model_listed="yes"
-              model_ready="true"
+          model_query='[(if type == "array" then .[] else empty end), (.data? // []), (.models? // []), (.items? // []), (.data.models? // []), (.result.data? // []), (.result.models? // [])] | flatten | map(if type == "object" then (.id // .name // .model) else . end)'
+
+          if [[ "$http_code" == "200" ]]; then
+            if command -v jq >/dev/null 2>&1 && jq -e . "$body" >/dev/null 2>&1; then
+              catalogue_state="parsed"
+              available_models="$(jq -r "$model_query | map(select(type == \"string\")) | unique | .[:50] | join(\", \")" "$body" 2>/dev/null)"
+              if [[ -z "$available_models" ]]; then
+                catalogue_state="no-model-ids-parsed"
+                model_listed="unavailable"
+              elif jq -e --arg model "$PFO_GATEWAY_MODEL" "$model_query | any(. == \\$model)" "$body" >/dev/null 2>&1; then
+                model_listed="yes"
+                model_ready="true"
+              else
+                model_listed="no"
+              fi
             else
-              model_listed="no"
+              catalogue_state="invalid-json-or-jq-unavailable"
+              model_listed="unavailable"
             fi
           elif [[ "$http_code" == "404" ]]; then
+            # Some Anthropic-compatible gateways intentionally omit /v1/models.
+            # Treat this as inconclusive and let the real Messages request decide.
+            catalogue_state="endpoint-unsupported"
             model_ready="true"
+          elif [[ "$http_code" == "401" || "$http_code" == "403" ]]; then
+            catalogue_state="authentication-rejected"
+          elif [[ "$http_code" == "000" || "$curl_exit" != "0" ]]; then
+            catalogue_state="network-or-timeout"
+          else
+            catalogue_state="unexpected-http-status"
           fi
+
           {
             echo "## Model-gateway preflight"
             echo
             printf -- '- HTTP status: %s (curl exit: %s)\n' "$http_code" "$curl_exit"
+            printf -- '- Catalogue state: %s\n' "$catalogue_state"
             printf -- '- Configured model %s listed: %s\n' "$PFO_GATEWAY_MODEL" "$model_listed"
             if [[ "$http_code" == "200" && "$model_listed" == "no" ]]; then
               printf -- '- Available model IDs (first 50): %s\n' "$available_models"
               echo
               echo "Worker dispatch is blocked: set PFO_GATEWAY_MODEL to an exact ID shown above."
-            elif [[ "$http_code" == "401" || "$http_code" == "403" ]]; then
+            elif [[ "$catalogue_state" == "no-model-ids-parsed" || "$catalogue_state" == "invalid-json-or-jq-unavailable" ]]; then
               echo
-              echo "Worker dispatch is blocked: gateway authentication was rejected (HTTP $http_code)."
-            elif [[ "$http_code" == "000" || "$curl_exit" != "0" ]]; then
+              echo "Worker dispatch is blocked: the catalogue response could not be parsed into model IDs. No response body or credential was printed."
+            elif [[ "$catalogue_state" == "authentication-rejected" ]]; then
+              echo
+              echo "Worker dispatch is blocked: gateway authentication was rejected. Check the HCNSEC_API_KEY secret."
+            elif [[ "$catalogue_state" == "network-or-timeout" ]]; then
               echo
               echo "Worker dispatch is blocked: gateway reachability failed."
-            elif [[ "$http_code" == "404" ]]; then
+            elif [[ "$catalogue_state" == "unexpected-http-status" ]]; then
+              echo
+              echo "Worker dispatch is blocked: gateway returned unexpected HTTP status $http_code."
+            elif [[ "$catalogue_state" == "endpoint-unsupported" ]]; then
               echo
               echo "Model-list endpoint is unsupported; the Messages request remains the compatibility check."
             fi
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
           echo "model_ready=$model_ready" >> "$GITHUB_OUTPUT"
           rm -f "$body" "$RUNNER_TEMP/pfo-gateway-curl.err"
           exit 0
