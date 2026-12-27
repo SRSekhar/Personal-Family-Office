@@ -118,7 +118,7 @@ import process from 'node:process';
 import { createRequire } from 'node:module';
 import { once } from 'node:events';
 import { createDashboardServer } from './serve.mjs';
-import { armDialog, armRestorePreview, createSmokeTracker, expectElementText, expectToast } from './smoke-harness.mjs';
+import { armConfirmDialog, armRestorePreview, createSmokeTracker, expectElementText, expectToast } from './smoke-harness.mjs';
 
 import { BacktestDatasetWorkspace } from '../../packages/backtesting/dist/index.js';
 
@@ -784,11 +784,12 @@ try {
 
     tracker.step('4. records CSV import');
     // 4. Import a records CSV through the file input. The CSV import
-    // replaces the private records, so it asks for confirmation first;
-    // accept that dialog, then check the replacement landed.
+    // replaces the private records, so it asks for confirmation first
+    // (in-page confirm dialog, Wave K1); accept it, then check the
+    // replacement landed.
     const csvPath = join(temporaryDirectory, 'records.csv');
     await writeFile(csvPath, 'Name,Category,Type,Value,Currency\nE2E Imported deposit,Deposits,asset,100000,INR\n', 'utf8');
-    const csvImportDialog = armDialog(page, 'accept');
+    const csvImportDialog = armConfirmDialog(page, 'accept');
     await expectToast(page, 'Imported 1 financial records', async () => {
         await page.locator('#import-csv-file').setInputFiles(csvPath);
         await csvImportDialog;

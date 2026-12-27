@@ -2557,6 +2557,12 @@
         <div id="restore-preview-text" class="restore-preview-text" tabindex="0"></div>
         <div class="dialog-actions"><button class="button button-secondary" id="restore-preview-cancel-button" type="button">Cancel</button><button class="button button-primary" id="restore-preview-confirm-button" type="button" aria-pressed="false">Import this backup</button></div>
     </dialog>
+    <dialog id="confirm-dialog" class="record-dialog confirm-dialog" aria-labelledby="confirm-dialog-title" aria-describedby="confirm-dialog-text">
+        <div class="dialog-header"><div><p class="eyebrow">CONFIRM</p><h2 id="confirm-dialog-title">Are you sure?</h2></div></div>
+        <p class="form-note">Nothing changes until you arm and confirm: the first click on the confirm button only arms it, a second click within 15 seconds proceeds, and cancelling (or pressing Escape) leaves your existing data unchanged.</p>
+        <div id="confirm-dialog-text" class="confirm-dialog-text" tabindex="0"></div>
+        <div class="dialog-actions"><button class="button button-secondary" id="confirm-dialog-cancel-button" type="button">Cancel</button><button class="button button-primary" id="confirm-dialog-confirm-button" type="button" aria-pressed="false">Confirm</button></div>
+    </dialog>
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
 </body>
 </html>

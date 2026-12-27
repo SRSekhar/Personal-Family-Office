@@ -412,6 +412,16 @@ interface MutablePosition {
     lotCursor: number;
     /** Maintained open quantity; avoids an O(lots) reduce per sale. */
     openQuantity: number;
+    /**
+     * Maintained cost basis (major units), updated per lot event
+     * in timeline order; avoids an O(lots) reduce per snapshot
+     * date in a series replay. Splits/bonuses leave it unchanged
+     * (split restates quantity and unit cost inversely; bonus
+     * sub-lots are zero-cost).
+     */
+    costBasisAmount: number;
+    /** Maintained count of lots holding more than the quantity tolerance. */
+    openLotCount: number;
     realizedGain: number;
     dividendIncome: number;
     interestIncome: number;
@@ -440,6 +450,16 @@ interface MutablePosition {
         readonly dateMs: number;
         readonly amountPaise: number | null;
     }>;
+    /**
+     * Whole-paise ledger dividends bucketed by amount, maintained
+     * on append so the double-count guard is O(credits + matches)
+     * per snapshot instead of rebuilding buckets per date.
+     */
+    readonly ledgerDividendsByAmount: Map<number, Array<{
+        readonly transactionId: string;
+        readonly dateMs: number;
+        readonly amountPaise: number | null;
+    }>>;
 }
 
 const QUANTITY_TOLERANCE = 1e-10;
@@ -816,158 +836,261 @@ export function assertNoInterveningQuantityAction(
     }
 }
 
+type LedgerEvent =
+    | { readonly kind: 'transaction'; readonly date: Date; readonly recordedAt: Date; readonly order: number; readonly index: number; readonly transaction: InvestmentTransaction }
+    | { readonly kind: 'action'; readonly date: Date; readonly recordedAt: Date; readonly order: number; readonly index: number; readonly action: InvestmentCorporateAction }
+    | { readonly kind: 'rights-record'; readonly date: Date; readonly recordedAt: Date; readonly order: number; readonly index: number; readonly action: InvestmentCorporateAction };
+
+function newMutablePosition(
+    account: InvestmentLedgerAccountRef,
+    instrument: InvestmentLedgerInstrumentRef,
+): MutablePosition {
+    return {
+        account,
+        instrument,
+        lots: [],
+        lotCursor: 0,
+        openQuantity: 0,
+        costBasisAmount: 0,
+        openLotCount: 0,
+        realizedGain: 0,
+        dividendIncome: 0,
+        interestIncome: 0,
+        fees: 0,
+        taxes: 0,
+        dividendCredits: [],
+        rightsRenunciationProceedsPaise: 0,
+        rightsExercisedQuantity: 0,
+        rightsEvents: [],
+        rightsCashFlows: [],
+        ledgerDividends: [],
+        ledgerDividendsByAmount: new Map(),
+    };
+}
+
 /**
- * Builds deterministic account/instrument positions from immutable ledger
- * events using FIFO cost basis. Prices are selected only from observations
- * dated on or before asOfDate. No market-data lookup, FX conversion, tax
- * calculation, or investment recommendation is performed.
+ * One FIFO ledger replay over a fixed event timeline (Wave K3).
  *
- * Money amounts are major units (rupees); the returned positions carry
- * the same unit. Consumers that report integer paise must convert with
- * `amount * 100` and reject values that are not whole paise.
+ * The event list is built and sorted once; `advanceTo` applies the
+ * prefix of events dated on or before a frontier date, so a series
+ * of ascending as-of dates costs one pass over the ledger instead
+ * of one full replay per date. Lot identity is preserved across
+ * frontiers: the same lot objects are mutated in timeline order,
+ * exactly as a from-scratch replay to that date would mutate its
+ * own copies. Scalar accumulators (realised gain, income, fees,
+ * taxes) and the maintained aggregates (`openQuantity`,
+ * `costBasisAmount`, `openLotCount`) are updated per event in the
+ * same order a replay accumulates them, so paise results are
+ * identical; only float associativity of the cost-basis aggregate
+ * can differ from a lot-by-lot reduce in the last ulp, far inside
+ * the 1e-6-paise tolerance every paise consumer already applies.
+ *
+ * `analyzeInvestmentLedger` is one replay run to completion;
+ * `analyzeInvestmentLedgerSeries` advances one replay across
+ * dates when that is provably equivalent to per-date replay and
+ * falls back to per-date replay otherwise.
  */
-export function analyzeInvestmentLedger({
-    accounts,
-    instruments,
-    transactions,
-    valuations,
-    asOfDate,
-    recordedAtCutoff = asOfDate,
-    corporateActions = [],
-    unappliedCorporateActions = []
-}: InvestmentLedgerAnalysisInput): InvestmentLedgerPosition[] {
-    if (!(asOfDate instanceof Date) || !Number.isFinite(asOfDate.getTime())) {
-        throw new RangeError('Investment ledger analysis requires a valid as-of date.');
-    }
-    if (!(recordedAtCutoff instanceof Date) || !Number.isFinite(recordedAtCutoff.getTime())) {
-        throw new RangeError('Investment ledger analysis requires a valid recorded-at cutoff.');
-    }
-    assertUnique(accounts.map((item) => item.id.toString()), 'account');
-    assertUnique(instruments.map((item) => item.id.toString()), 'instrument');
-    assertUnique(transactions.map((item) => item.id.toString()), 'transaction');
+class LedgerReplay {
+    private readonly accountById: ReadonlyMap<string, InvestmentLedgerAccountRef>;
+    private readonly instrumentById: ReadonlyMap<string, InvestmentLedgerInstrumentRef>;
+    private readonly positions = new Map<string, MutablePosition>();
+    private readonly effectiveCorporateActions: InvestmentCorporateAction[];
+    private readonly tradeCorrections: ReturnType<typeof resolveTradeCorrections>;
+    /** Record-date open quantity per rights action (by index into effectiveCorporateActions). */
+    private readonly rightsRecordQuantity = new Map<number, number>();
+    private readonly unappliedByInstrumentId = new Map<string, UnappliedCorporateAction[]>();
+    private readonly events: LedgerEvent[];
+    private eventIndex = 0;
+    private asOfDate: Date;
+    private recordedAtCutoff: Date;
 
-    const accountById = new Map(accounts.map((item) => [item.id.toString(), item] as const));
-    const instrumentById = new Map(instruments.map((item) => [item.id.toString(), item] as const));
-    const positions = new Map<string, MutablePosition>();
-
-    const effectiveCorporateActions = validateAndResolveCorporateActions(
-        corporateActions, accountById, instrumentById, recordedAtCutoff,
-    );
-    const tradeCorrections = resolveTradeCorrections(
-        transactions, asOfDate, recordedAtCutoff,
-    );
-    // Record-date open quantity per rights action (by index into
-    // effectiveCorporateActions), captured in timeline order.
-    const rightsRecordQuantity = new Map<number, number>();
-
-    for (const [index, unapplied] of unappliedCorporateActions.entries()) {
-        // Runtime guard for untrusted (plain-JS) callers: the static
-        // type promises these fields, the projection must not trust it.
-        if (typeof unapplied.eventId !== 'string' || unapplied.eventId.trim().length === 0
-            || typeof unapplied.evidenceId !== 'string' || unapplied.evidenceId.trim().length === 0
-            || typeof unapplied.instrumentId !== 'string' || unapplied.instrumentId.trim().length === 0
-            || typeof unapplied.type !== 'string' || unapplied.type.trim().length === 0
-            || typeof unapplied.reason !== 'string' || unapplied.reason.trim().length === 0
-            || typeof unapplied.effectiveAt !== 'string'
-            || !Number.isFinite(Date.parse(unapplied.effectiveAt))) {
-            throw new RangeError(
-                `Unapplied corporate action ${String(index)} must carry eventId, evidenceId, instrumentId, type, a valid effectiveAt and a reason.`,
-            );
+    public constructor(input: InvestmentLedgerAnalysisInput) {
+        const {
+            accounts,
+            instruments,
+            transactions,
+            asOfDate,
+            recordedAtCutoff = asOfDate,
+            corporateActions = [],
+            unappliedCorporateActions = [],
+        } = input;
+        if (!(asOfDate instanceof Date) || !Number.isFinite(asOfDate.getTime())) {
+            throw new RangeError('Investment ledger analysis requires a valid as-of date.');
         }
-        if (APPLICABLE_CORPORATE_ACTION_TYPES.has(unapplied.type)) {
-            throw new RangeError(
-                `Unapplied corporate action ${String(index)} has applicable type "${unapplied.type}": an applicable action must be applied or refused, never parked as unapplied.`,
-            );
+        if (!(recordedAtCutoff instanceof Date) || !Number.isFinite(recordedAtCutoff.getTime())) {
+            throw new RangeError('Investment ledger analysis requires a valid recorded-at cutoff.');
         }
-        if (unapplied.type === 'symbol-change') {
-            throw new RangeError(
-                `Unapplied corporate action ${String(index)} has identity-continuity type "symbol-change": holdings stay keyed by instrumentId, so a symbol change is never parked as unapplied.`,
-            );
-        }
-    }
+        this.asOfDate = asOfDate;
+        this.recordedAtCutoff = recordedAtCutoff;
+        assertUnique(accounts.map((item) => item.id.toString()), 'account');
+        assertUnique(instruments.map((item) => item.id.toString()), 'instrument');
+        assertUnique(transactions.map((item) => item.id.toString()), 'transaction');
 
-    type LedgerEvent =
-        | { readonly kind: 'transaction'; readonly date: Date; readonly recordedAt: Date; readonly order: number; readonly index: number; readonly transaction: InvestmentTransaction }
-        | { readonly kind: 'action'; readonly date: Date; readonly recordedAt: Date; readonly order: number; readonly index: number; readonly action: InvestmentCorporateAction }
-        | { readonly kind: 'rights-record'; readonly date: Date; readonly recordedAt: Date; readonly order: number; readonly index: number; readonly action: InvestmentCorporateAction };
+        this.accountById = new Map(accounts.map((item) => [item.id.toString(), item] as const));
+        this.instrumentById = new Map(instruments.map((item) => [item.id.toString(), item] as const));
 
-    const events: LedgerEvent[] = [
-        ...transactions.map((transaction, index) => ({
-            kind: 'transaction' as const,
-            date: transaction.date,
-            recordedAt: transaction.recordedAt,
-            order: 0,
-            index,
-            transaction
-        })),
-        ...effectiveCorporateActions.map((action, index) => ({
-            kind: 'action' as const,
-            date: action.date,
-            recordedAt: action.recordedAt,
-            order: 1,
-            index,
-            action
-        })),
-        // Entitlement snapshot at the record date, after same-day
-        // transactions and actions (order 2). Sorting uses the
-        // record date itself, not the later evidence recorded-at.
-        ...effectiveCorporateActions.flatMap((action, index) =>
-            action.kind === 'rights'
-                ? [{
-                    kind: 'rights-record' as const,
-                    date: action.recordDate as Date,
-                    recordedAt: action.recordDate as Date,
-                    order: 2,
-                    index,
-                    action
-                }]
-                : [])
-    ];
-    // Same-day ordering: transactions, then corporate actions,
-    // then the rights record-date snapshot, so entitlement sees
-    // every same-day event regardless of recorded-at times.
-    events.sort((left, right) =>
-        left.date.getTime() - right.date.getTime()
-        || left.order - right.order
-        || left.recordedAt.getTime() - right.recordedAt.getTime()
-        || left.index - right.index
-    );
+        this.effectiveCorporateActions = validateAndResolveCorporateActions(
+            corporateActions, this.accountById, this.instrumentById, recordedAtCutoff,
+        );
+        this.tradeCorrections = resolveTradeCorrections(
+            transactions, asOfDate, recordedAtCutoff,
+        );
 
-    for (const event of events) {
-        if (event.kind === 'rights-record') {
-            if (event.action.recordedAt.getTime() <= recordedAtCutoff.getTime()
-                && event.date.getTime() <= asOfDate.getTime()) {
-                const position = [...positions.values()].find(
-                    (candidate) => candidate.instrument.id.toString() === event.action.instrumentId
-                        && candidate.account.id.toString() === event.action.accountId,
-                );
-                rightsRecordQuantity.set(
-                    event.index,
-                    position === undefined ? 0 : position.openQuantity,
+        for (const [index, unapplied] of unappliedCorporateActions.entries()) {
+            // Runtime guard for untrusted (plain-JS) callers: the static
+            // type promises these fields, the projection must not trust it.
+            if (typeof unapplied.eventId !== 'string' || unapplied.eventId.trim().length === 0
+                || typeof unapplied.evidenceId !== 'string' || unapplied.evidenceId.trim().length === 0
+                || typeof unapplied.instrumentId !== 'string' || unapplied.instrumentId.trim().length === 0
+                || typeof unapplied.type !== 'string' || unapplied.type.trim().length === 0
+                || typeof unapplied.reason !== 'string' || unapplied.reason.trim().length === 0
+                || typeof unapplied.effectiveAt !== 'string'
+                || !Number.isFinite(Date.parse(unapplied.effectiveAt))) {
+                throw new RangeError(
+                    `Unapplied corporate action ${String(index)} must carry eventId, evidenceId, instrumentId, type, a valid effectiveAt and a reason.`,
                 );
             }
-            continue;
-        }
-        if (event.kind === 'action') {
-            if (event.action.kind === 'rights'
-                && event.action.date.getTime() <= asOfDate.getTime()
-                && event.action.recordedAt.getTime() <= recordedAtCutoff.getTime()) {
-                assertNoInterveningQuantityAction(
-                    event.action, effectiveCorporateActions, asOfDate, recordedAtCutoff,
+            if (APPLICABLE_CORPORATE_ACTION_TYPES.has(unapplied.type)) {
+                throw new RangeError(
+                    `Unapplied corporate action ${String(index)} has applicable type "${unapplied.type}": an applicable action must be applied or refused, never parked as unapplied.`,
                 );
             }
-            applyCorporateAction(
-                event.action, positions, asOfDate, recordedAtCutoff,
-                rightsRecordQuantity.get(event.index),
-            );
-            continue;
+            if (unapplied.type === 'symbol-change') {
+                throw new RangeError(
+                    `Unapplied corporate action ${String(index)} has identity-continuity type "symbol-change": holdings stay keyed by instrumentId, so a symbol change is never parked as unapplied.`,
+                );
+            }
+            const bucket = this.unappliedByInstrumentId.get(unapplied.instrumentId) ?? [];
+            bucket.push(unapplied);
+            this.unappliedByInstrumentId.set(unapplied.instrumentId, bucket);
         }
-        const { transaction } = event;
+
+        const effectiveCorporateActions = this.effectiveCorporateActions;
+        this.events = [
+            ...transactions.map((transaction, index) => ({
+                kind: 'transaction' as const,
+                date: transaction.date,
+                recordedAt: transaction.recordedAt,
+                order: 0,
+                index,
+                transaction,
+            })),
+            ...effectiveCorporateActions.map((action, index) => ({
+                kind: 'action' as const,
+                date: action.date,
+                recordedAt: action.recordedAt,
+                order: 1,
+                index,
+                action,
+            })),
+            // Entitlement snapshot at the record date, after same-day
+            // transactions and actions (order 2). Sorting uses the
+            // record date itself, not the later evidence recorded-at.
+            ...effectiveCorporateActions.flatMap((action, index) =>
+                action.kind === 'rights'
+                    ? [{
+                        kind: 'rights-record' as const,
+                        date: action.recordDate as Date,
+                        recordedAt: action.recordDate as Date,
+                        order: 2,
+                        index,
+                        action,
+                    }]
+                    : []),
+        ];
+        // Same-day ordering: transactions, then corporate actions,
+        // then the rights record-date snapshot, so entitlement sees
+        // every same-day event regardless of recorded-at times.
+        this.events.sort((left, right) =>
+            left.date.getTime() - right.date.getTime()
+            || left.order - right.order
+            || left.recordedAt.getTime() - right.recordedAt.getTime()
+            || left.index - right.index,
+        );
+    }
+
+    /** Apply every remaining event (single-date replay). */
+    public runAll(): void {
+        while (this.eventIndex < this.events.length) {
+            this.processEvent(this.events[this.eventIndex] as LedgerEvent);
+            this.eventIndex += 1;
+        }
+    }
+
+    /**
+     * Advance the frontier to `date` (as-of and recorded-at cutoff
+     * both move to it, the bitemporal snapshot semantics): apply
+     * every not-yet-applied event dated on or before it. Events are
+     * sorted by date first, so the applied set is always a prefix
+     * and each event is applied exactly once across a series.
+     * Only valid under the series eligibility conditions (every
+     * event recorded on or before its date), which guarantee no
+     * event in the prefix is cutoff-invisible.
+     */
+    public advanceTo(date: Date): void {
+        this.asOfDate = date;
+        this.recordedAtCutoff = date;
+        while (this.eventIndex < this.events.length) {
+            const event = this.events[this.eventIndex] as LedgerEvent;
+            if (event.date.getTime() > date.getTime()) {
+                break;
+            }
+            this.processEvent(event);
+            this.eventIndex += 1;
+        }
+    }
+
+    /**
+     * Shape-validate every not-yet-applied transaction without
+     * applying it. A from-scratch replay to the first series date
+     * validates future-dated transactions too (known account and
+     * instrument, matching currencies) even though it skips their
+     * economics, so the incremental path performs the same checks
+     * once, after advancing to the first date — applied events sort
+     * before future ones, preserving which error is thrown first.
+     */
+    public validateRemainingTransactions(): void {
+        for (let index = this.eventIndex; index < this.events.length; index += 1) {
+            const event = this.events[index] as LedgerEvent;
+            if (event.kind === 'transaction') {
+                this.validateTransaction(event.transaction);
+            }
+        }
+    }
+
+    public results(
+        latestValuation: ReadonlyMap<string, InvestmentValuationObservation>,
+        materialize: 'lots' | 'aggregates',
+    ): InvestmentLedgerPosition[] {
+        return [...this.positions.values()]
+            .map((position) => toPositionResult(
+                position,
+                latestValuation.get(position.instrument.id.toString()),
+                [...(this.unappliedByInstrumentId.get(position.instrument.id.toString()) ?? [])],
+                materialize,
+            ))
+            .sort((left, right) =>
+                left.instrumentName.localeCompare(right.instrumentName)
+                || left.accountId.localeCompare(right.accountId),
+            );
+    }
+
+    /**
+     * The checks a replay performs for every transaction, applied
+     * or cutoff-skipped: valid dates, known account, and (for
+     * funding events) matching currency, otherwise known
+     * instrument and matching account/instrument/transaction
+     * currencies. Returns the resolved references for application.
+     */
+    private validateTransaction(transaction: InvestmentTransaction): {
+        readonly account: InvestmentLedgerAccountRef;
+        readonly instrument: InvestmentLedgerInstrumentRef | null;
+    } {
         if (!(transaction.date instanceof Date) || !Number.isFinite(transaction.date.getTime())
             || !(transaction.recordedAt instanceof Date) || !Number.isFinite(transaction.recordedAt.getTime())) {
             throw new RangeError('Investment transaction dates must be valid.');
         }
-        const account = accountById.get(transaction.accountId);
+        const account = this.accountById.get(transaction.accountId);
         if (account === undefined) {
             throw new RangeError(`Investment transaction references unknown account "${transaction.accountId}".`);
         }
@@ -978,61 +1101,83 @@ export function analyzeInvestmentLedger({
         // cash effect is visible through the cash reconciliation,
         // not through a position.
         if (
-            transaction.type === InvestmentTransactionType.Deposit ||
-            transaction.type === InvestmentTransactionType.Withdrawal
+            transaction.type === InvestmentTransactionType.Deposit
+            || transaction.type === InvestmentTransactionType.Withdrawal
         ) {
             if (transaction.currency !== account.currency) {
                 throw new RangeError('Investment account and transaction currencies must match; FX conversion is not performed.');
             }
-            if (transaction.date.getTime() > asOfDate.getTime()
-                || transaction.recordedAt.getTime() > recordedAtCutoff.getTime()) {
-                continue;
-            }
-            continue;
+            return { account, instrument: null };
         }
-        const instrument = instrumentById.get(transaction.instrumentId);
+        const instrument = this.instrumentById.get(transaction.instrumentId);
         if (instrument === undefined) {
             throw new RangeError(`Investment transaction references unknown instrument "${transaction.instrumentId}".`);
         }
         if (account.currency !== instrument.currency || transaction.currency !== instrument.currency) {
             throw new RangeError('Investment account, instrument and transaction currencies must match; FX conversion is not performed.');
         }
+        return { account, instrument };
+    }
+
+    private processEvent(event: LedgerEvent): void {
+        const { asOfDate, recordedAtCutoff, positions } = this;
+        if (event.kind === 'rights-record') {
+            if (event.action.recordedAt.getTime() <= recordedAtCutoff.getTime()
+                && event.date.getTime() <= asOfDate.getTime()) {
+                const position = [...positions.values()].find(
+                    (candidate) => candidate.instrument.id.toString() === event.action.instrumentId
+                        && candidate.account.id.toString() === event.action.accountId,
+                );
+                this.rightsRecordQuantity.set(
+                    event.index,
+                    position === undefined ? 0 : position.openQuantity,
+                );
+            }
+            return;
+        }
+        if (event.kind === 'action') {
+            if (event.action.kind === 'rights'
+                && event.action.date.getTime() <= asOfDate.getTime()
+                && event.action.recordedAt.getTime() <= recordedAtCutoff.getTime()) {
+                assertNoInterveningQuantityAction(
+                    event.action, this.effectiveCorporateActions, asOfDate, recordedAtCutoff,
+                );
+            }
+            applyCorporateAction(
+                event.action, positions, asOfDate, recordedAtCutoff,
+                this.rightsRecordQuantity.get(event.index),
+            );
+            return;
+        }
+        const { transaction } = event;
+        const { account, instrument } = this.validateTransaction(transaction);
+        if (instrument === null
+            || transaction.type === InvestmentTransactionType.Deposit
+            || transaction.type === InvestmentTransactionType.Withdrawal) {
+            // Funding event: validated, no position (see
+            // validateTransaction). The type checks also narrow
+            // the switch below to position-bearing types.
+            return;
+        }
         if (transaction.date.getTime() > asOfDate.getTime()
             || transaction.recordedAt.getTime() > recordedAtCutoff.getTime()) {
-            continue;
+            return;
         }
         // Folded trade corrections are not lot events: the basis
         // event below is processed at its corrected quantity.
-        if (tradeCorrections.correctionTransactionIds.has(transaction.id.toString())) {
-            continue;
+        if (this.tradeCorrections.correctionTransactionIds.has(transaction.id.toString())) {
+            return;
         }
-        const corrected = tradeCorrections.byBasisId.get(transaction.id.toString());
+        const corrected = this.tradeCorrections.byBasisId.get(transaction.id.toString());
         if (corrected !== undefined && corrected.correctedQuantity === 0
             && !positions.has(positionKey(transaction.accountId, transaction.instrumentId))) {
-            continue;
+            return;
         }
 
         const key = positionKey(transaction.accountId, transaction.instrumentId);
         let position = positions.get(key);
         if (position === undefined) {
-            position = {
-                account,
-                instrument,
-                lots: [],
-                lotCursor: 0,
-                openQuantity: 0,
-                realizedGain: 0,
-                dividendIncome: 0,
-                interestIncome: 0,
-                fees: 0,
-                taxes: 0,
-                dividendCredits: [],
-                rightsRenunciationProceedsPaise: 0,
-                rightsExercisedQuantity: 0,
-                rightsEvents: [],
-                rightsCashFlows: [],
-                ledgerDividends: []
-            };
+            position = newMutablePosition(account, instrument);
             positions.set(key, position);
         }
 
@@ -1043,6 +1188,8 @@ export function analyzeInvestmentLedger({
                 if (quantity > QUANTITY_TOLERANCE) {
                     position.lots.push({ remainingQuantity: quantity, unitCost: unitPrice });
                     position.openQuantity += quantity;
+                    position.costBasisAmount += quantity * unitPrice;
+                    position.openLotCount += 1;
                 }
                 break;
             }
@@ -1050,19 +1197,26 @@ export function analyzeInvestmentLedger({
                 const quantity = corrected?.correctedQuantity ?? requiredQuantity(transaction);
                 const salePrice = requiredUnitPrice(transaction).amount;
                 const cost = consumeFifoLots(position, quantity);
+                position.costBasisAmount -= cost;
                 position.realizedGain += (salePrice * quantity) - cost;
                 break;
             }
             case InvestmentTransactionType.Dividend: {
                 position.dividendIncome += transaction.cashAmount.amount;
                 const amountPaise = transaction.cashAmount.amount * 100;
-                position.ledgerDividends.push({
+                const entry = {
                     transactionId: transaction.id.toString(),
                     dateMs: transaction.date.getTime(),
                     amountPaise: Math.abs(amountPaise - Math.round(amountPaise)) <= MINOR_UNIT_TOLERANCE_PAISE
                         ? Math.round(amountPaise)
                         : null,
-                });
+                };
+                position.ledgerDividends.push(entry);
+                if (entry.amountPaise !== null) {
+                    const bucket = position.ledgerDividendsByAmount.get(entry.amountPaise) ?? [];
+                    bucket.push(entry);
+                    position.ledgerDividendsByAmount.set(entry.amountPaise, bucket);
+                }
                 break;
             }
             case InvestmentTransactionType.Interest:
@@ -1091,7 +1245,7 @@ export function analyzeInvestmentLedger({
                 if (destinationAccountId === transaction.accountId) {
                     throw new RangeError('Investment transfer destination account must differ from the source account.');
                 }
-                const destinationAccount = accountById.get(destinationAccountId);
+                const destinationAccount = this.accountById.get(destinationAccountId);
                 if (destinationAccount === undefined) {
                     throw new RangeError(`Investment transfer references unknown destination account "${destinationAccountId}".`);
                 }
@@ -1101,29 +1255,21 @@ export function analyzeInvestmentLedger({
                 const destinationKey = positionKey(destinationAccountId, transaction.instrumentId);
                 let destination = positions.get(destinationKey);
                 if (destination === undefined) {
-                    destination = {
-                        account: destinationAccount,
-                        instrument,
-                        lots: [],
-                        lotCursor: 0,
-                        openQuantity: 0,
-                        realizedGain: 0,
-                        dividendIncome: 0,
-                        interestIncome: 0,
-                        fees: 0,
-                        taxes: 0,
-                        dividendCredits: [],
-                        rightsRenunciationProceedsPaise: 0,
-                        rightsExercisedQuantity: 0,
-                        rightsEvents: [],
-                        rightsCashFlows: [],
-                        ledgerDividends: []
-                    };
+                    destination = newMutablePosition(destinationAccount, instrument);
                     positions.set(destinationKey, destination);
                 }
                 const moved = moveFifoLots(position, quantity);
+                const movedCost = moved.reduce(
+                    (total, lot) => total + (lot.remainingQuantity * lot.unitCost),
+                    0,
+                );
+                position.costBasisAmount -= movedCost;
                 destination.lots.push(...moved);
                 destination.openQuantity += quantity;
+                destination.costBasisAmount += movedCost;
+                destination.openLotCount += moved.filter(
+                    (lot) => lot.remainingQuantity > QUANTITY_TOLERANCE,
+                ).length;
                 break;
             }
             default: {
@@ -1132,20 +1278,167 @@ export function analyzeInvestmentLedger({
             }
         }
     }
+}
 
-    const latestValuation = selectLatestValuations(valuations, instrumentById, asOfDate, recordedAtCutoff);
-    return [...positions.values()]
-        .map((position) => toPositionResult(
-            position,
-            latestValuation.get(position.instrument.id.toString()),
-            unappliedCorporateActions.filter(
-                (unapplied) => unapplied.instrumentId === position.instrument.id.toString(),
-            ),
-        ))
-        .sort((left, right) =>
-            left.instrumentName.localeCompare(right.instrumentName)
-            || left.accountId.localeCompare(right.accountId)
+/**
+ * Builds deterministic account/instrument positions from immutable ledger
+ * events using FIFO cost basis. Prices are selected only from observations
+ * dated on or before asOfDate. No market-data lookup, FX conversion, tax
+ * calculation, or investment recommendation is performed.
+ *
+ * Money amounts are major units (rupees); the returned positions carry
+ * the same unit. Consumers that report integer paise must convert with
+ * `amount * 100` and reject values that are not whole paise.
+ */
+export function analyzeInvestmentLedger(
+    input: InvestmentLedgerAnalysisInput,
+): InvestmentLedgerPosition[] {
+    const replay = new LedgerReplay(input);
+    replay.runAll();
+    const latestValuation = selectLatestValuations(
+        input.valuations,
+        new Map(input.instruments.map((item) => [item.id.toString(), item] as const)),
+        input.asOfDate,
+        input.recordedAtCutoff ?? input.asOfDate,
+    );
+    return replay.results(latestValuation, 'lots');
+}
+
+/** Ledger input for a dated series; each date is its own as-of/recorded-at cutoff. */
+export type InvestmentLedgerSeriesInput = Omit<
+    InvestmentLedgerAnalysisInput,
+    'asOfDate' | 'recordedAtCutoff'
+>;
+
+/**
+ * Whether advancing one replay across ascending snapshot dates is
+ * provably identical to replaying from scratch at each date
+ * (as-of = recorded-at cutoff = snapshot date). Incremental
+ * replay is exact only when visibility is monotone in event date:
+ *
+ * - Every transaction and corporate action is recorded on or
+ *   before its effective date (rights: on or before the record
+ *   date, when entitlement is captured), so an event is visible
+ *   at a snapshot exactly when its date is on or before it, and
+ *   events apply in timeline order as the frontier advances. A
+ *   late-recorded early event would have to be inserted before
+ *   already-applied later events (restating FIFO relief), which a
+ *   forward frontier cannot do.
+ * - No trade corrections: correction folding is resolved against
+ *   the cutoff, so a correction becoming visible restates its
+ *   basis trade's quantity retroactively.
+ * - No corporate-action eventId repeats: supersession resolves
+ *   the latest version recorded at or before the cutoff, so the
+ *   applied version can change as the frontier advances.
+ *
+ * Anything else — including malformed dates, which the per-date
+ * replay refuses with its own errors — falls back to exact
+ * per-date replay. The check only reads; it never throws and
+ * never relaxes a refusal.
+ */
+function canReplayIncrementally(input: InvestmentLedgerSeriesInput): boolean {
+    for (const transaction of input.transactions) {
+        if (transaction.correctionOfTransactionId !== undefined) {
+            return false;
+        }
+        if (!(transaction.date instanceof Date) || !Number.isFinite(transaction.date.getTime())
+            || !(transaction.recordedAt instanceof Date) || !Number.isFinite(transaction.recordedAt.getTime())
+            || transaction.recordedAt.getTime() > transaction.date.getTime()) {
+            return false;
+        }
+    }
+    const seenEventIds = new Set<string>();
+    for (const action of input.corporateActions ?? []) {
+        if (!(action.date instanceof Date) || !Number.isFinite(action.date.getTime())
+            || !(action.recordedAt instanceof Date) || !Number.isFinite(action.recordedAt.getTime())
+            || action.recordedAt.getTime() > action.date.getTime()) {
+            return false;
+        }
+        if (action.kind === 'rights'
+            && (!(action.recordDate instanceof Date) || !Number.isFinite(action.recordDate.getTime())
+                || action.recordedAt.getTime() > action.recordDate.getTime())) {
+            return false;
+        }
+        if (action.eventId !== undefined) {
+            if (seenEventIds.has(action.eventId)) {
+                return false;
+            }
+            seenEventIds.add(action.eventId);
+        }
+    }
+    return true;
+}
+
+/**
+ * Positions at each of `dates`, with bitemporal snapshot
+ * semantics: at date D only events effective and recorded on or
+ * before D are visible — exactly
+ * `analyzeInvestmentLedger({...input, asOfDate: D, recordedAtCutoff: D})`
+ * per date, including paise results, lot identity/order,
+ * corporate actions (split/bonus pro-rata inheritance of relief
+ * order, dividend credits, rights entitlement) and fail-closed
+ * refusals.
+ *
+ * When `canReplayIncrementally` holds, one replay advances across
+ * the ascending distinct dates: O(transactions + actions +
+ * valuations + dates × positions) instead of
+ * O(dates × ledger). Per-date materialisation copies each
+ * position's credit/event lists, so output size still bounds the
+ * per-date cost. Otherwise each distinct date is replayed from
+ * scratch, preserving the retroactive semantics (late-recorded
+ * events, correction folding, action supersession) exactly.
+ * Duplicate dates share one result; results align with `dates`
+ * order. No dates means no replay and no validation, matching
+ * per-date replay over an empty date list.
+ */
+export function analyzeInvestmentLedgerSeries(
+    input: InvestmentLedgerSeriesInput,
+    dates: readonly Date[],
+): InvestmentLedgerPosition[][] {
+    for (const date of dates) {
+        if (!(date instanceof Date) || !Number.isFinite(date.getTime())) {
+            throw new RangeError('Investment ledger analysis requires a valid as-of date.');
+        }
+    }
+    if (dates.length === 0) {
+        return [];
+    }
+    const distinctDates = [...new Map(dates.map((date) => [date.getTime(), date] as const)).values()]
+        .sort((left, right) => left.getTime() - right.getTime());
+    const byTime = new Map<number, InvestmentLedgerPosition[]>();
+    if (!canReplayIncrementally(input)) {
+        for (const date of distinctDates) {
+            byTime.set(date.getTime(), analyzeInvestmentLedger({
+                ...input,
+                asOfDate: date,
+                recordedAtCutoff: date,
+            }));
+        }
+    } else {
+        const maxDate = distinctDates[distinctDates.length - 1] as Date;
+        const replay = new LedgerReplay({
+            ...input,
+            asOfDate: maxDate,
+            recordedAtCutoff: maxDate,
+        });
+        const instrumentById = new Map(
+            input.instruments.map((item) => [item.id.toString(), item] as const),
         );
+        const valuations = new ValuationCursor(input.valuations);
+        for (const [index, date] of distinctDates.entries()) {
+            replay.advanceTo(date);
+            if (index === 0) {
+                // Match first-date replay error precedence: future
+                // transactions are shape-validated, then valuations,
+                // before any snapshot is emitted.
+                replay.validateRemainingTransactions();
+                validateValuations(input.valuations, instrumentById);
+            }
+            valuations.advanceTo(date.getTime());
+            byTime.set(date.getTime(), replay.results(valuations.selection, 'aggregates'));
+        }
+    }
+    return dates.map((date) => byTime.get(date.getTime()) as InvestmentLedgerPosition[]);
 }
 
 /**
@@ -1229,6 +1522,13 @@ function applyCorporateAction(
                 lot.unitCost /= ratio;
             }
             position.openQuantity *= ratio;
+            // Restatement can move a residual lot across the
+            // quantity tolerance; recount exactly (this loop is
+            // already O(lots) for the split itself). Cost basis is
+            // unchanged: quantity and unit cost scale inversely.
+            position.openLotCount = position.lots.filter(
+                (lot) => lot.remainingQuantity > QUANTITY_TOLERANCE,
+            ).length;
         }
         return;
     }
@@ -1317,6 +1617,9 @@ function applyCorporateAction(
                 unitCost: (action.subscriptionPriceMinorUnits as number) / 100,
             });
             position.openQuantity += exercised;
+            position.costBasisAmount += exercised
+                * ((action.subscriptionPriceMinorUnits as number) / 100);
+            position.openLotCount += 1;
             position.rightsExercisedQuantity += exercised;
         }
         position.rightsRenunciationProceedsPaise += action.renouncedProceedsMinorUnits ?? 0;
@@ -1398,6 +1701,7 @@ function applyCorporateAction(
             if (quantity <= 0) {continue;}
             position.lots.push({ remainingQuantity: quantity, unitCost: 0 });
             position.openQuantity += quantity;
+            position.openLotCount += 1;
         }
     }
 }
@@ -1406,13 +1710,16 @@ function formatRupees(amount: number): string {
     return `₹${amount.toFixed(2)}`;
 }
 
-function selectLatestValuations(
+/**
+ * Shape-validate every valuation, visible or not: a replay
+ * refuses malformed evidence even when its dates fall after the
+ * cutoff. Iterates in input order so the first refusal matches
+ * the interleaved validate-and-select this was split from.
+ */
+function validateValuations(
     valuations: readonly InvestmentValuationObservation[],
     instruments: ReadonlyMap<string, InvestmentLedgerInstrumentRef>,
-    asOfDate: Date,
-    recordedAtCutoff: Date
-): Map<string, InvestmentValuationObservation> {
-    const selected = new Map<string, InvestmentValuationObservation>();
+): void {
     for (const valuation of valuations) {
         const instrument = instruments.get(valuation.instrumentId);
         if (instrument === undefined) {
@@ -1443,6 +1750,18 @@ function selectLatestValuations(
         if (typeof valuation.sourceName !== 'string' || valuation.sourceName.trim().length === 0) {
             throw new RangeError('Investment valuation source name cannot be empty.');
         }
+    }
+}
+
+function selectLatestValuations(
+    valuations: readonly InvestmentValuationObservation[],
+    instruments: ReadonlyMap<string, InvestmentLedgerInstrumentRef>,
+    asOfDate: Date,
+    recordedAtCutoff: Date
+): Map<string, InvestmentValuationObservation> {
+    validateValuations(valuations, instruments);
+    const selected = new Map<string, InvestmentValuationObservation>();
+    for (const valuation of valuations) {
         // Both the valuation's effective date and the date it entered the
         // system must be visible at the requested point in time.
         if (valuation.asOf.getTime() > asOfDate.getTime()
@@ -1461,16 +1780,72 @@ function selectLatestValuations(
     return selected;
 }
 
+/**
+ * Incremental latest-valuation selection for a snapshot series
+ * (as-of = recorded-at cutoff = snapshot date): a valuation
+ * becomes visible at max(asOf, recordedAt) and then competes on
+ * (asOf, recordedAt) with input order breaking exact ties —
+ * the same winner `selectLatestValuations` picks from the
+ * visible set at each date, without rescanning every valuation
+ * per date. Construction only reads dates defensively (malformed
+ * evidence gets NaN visibility and is never inserted);
+ * `validateValuations` remains the fail-closed check and runs
+ * before the first selection is read.
+ */
+class ValuationCursor {
+    public readonly selection = new Map<string, InvestmentValuationObservation>();
+    private readonly entries: Array<{
+        readonly valuation: InvestmentValuationObservation;
+        readonly index: number;
+        readonly visibleMs: number;
+    }>;
+    private readonly bestIndexByInstrumentId = new Map<string, number>();
+    private entryIndex = 0;
+
+    public constructor(valuations: readonly InvestmentValuationObservation[]) {
+        const timeMs = (value: unknown): number =>
+            value instanceof Date && Number.isFinite(value.getTime()) ? value.getTime() : Number.NaN;
+        this.entries = valuations
+            .map((valuation, index) => ({
+                valuation,
+                index,
+                visibleMs: Math.max(timeMs(valuation.asOf), timeMs(valuation.recordedAt)),
+            }))
+            .sort((left, right) => left.visibleMs - right.visibleMs || left.index - right.index);
+    }
+
+    public advanceTo(dateMs: number): void {
+        while (this.entryIndex < this.entries.length) {
+            const entry = this.entries[this.entryIndex] as {
+                readonly valuation: InvestmentValuationObservation;
+                readonly index: number;
+                readonly visibleMs: number;
+            };
+            if (!(entry.visibleMs <= dateMs)) {
+                break;
+            }
+            this.entryIndex += 1;
+            const { valuation } = entry;
+            const current = this.selection.get(valuation.instrumentId);
+            if (current === undefined
+                || valuation.asOf.getTime() > current.asOf.getTime()
+                || (valuation.asOf.getTime() === current.asOf.getTime()
+                    && (valuation.recordedAt.getTime() > current.recordedAt.getTime()
+                        || (valuation.recordedAt.getTime() === current.recordedAt.getTime()
+                            && entry.index
+                                < (this.bestIndexByInstrumentId.get(valuation.instrumentId) as number))))) {
+                this.selection.set(valuation.instrumentId, valuation);
+                this.bestIndexByInstrumentId.set(valuation.instrumentId, entry.index);
+            }
+        }
+    }
+}
+
 function possibleDividendDoubleCounts(
     position: MutablePosition,
 ): PossibleDividendDoubleCount[] {
     const warnings: PossibleDividendDoubleCount[] = [];
-    const byAmount = new Map<number, typeof position.ledgerDividends>();
-    for (const d of position.ledgerDividends) {
-        if (d.amountPaise === null) {continue;}
-        const bucket = byAmount.get(d.amountPaise) ?? [];
-        bucket.push(d); byAmount.set(d.amountPaise, bucket);
-    }
+    const byAmount = position.ledgerDividendsByAmount;
     for (const credit of position.dividendCredits) {
         if (credit.eventId === '') {
             continue;
@@ -1497,13 +1872,23 @@ function possibleDividendDoubleCounts(
 function toPositionResult(
     position: MutablePosition,
     valuation: InvestmentValuationObservation | undefined,
-    unappliedCorporateActions: readonly UnappliedCorporateAction[]
+    unappliedCorporateActions: readonly UnappliedCorporateAction[],
+    materialize: 'lots' | 'aggregates'
 ): InvestmentLedgerPosition {
-    const quantity = position.lots.reduce((total, lot) => total + lot.remainingQuantity, 0);
-    const costBasisAmount = position.lots.reduce(
-        (total, lot) => total + (lot.remainingQuantity * lot.unitCost),
-        0
-    );
+    // 'lots' (single-date replay) reduces the lot list exactly as
+    // before; 'aggregates' (series replay) reads the maintained
+    // per-event aggregates so materialising a snapshot date is
+    // O(positions), not O(lots). Both describe the same lots; see
+    // LedgerReplay for the float-associativity note.
+    const quantity = materialize === 'lots'
+        ? position.lots.reduce((total, lot) => total + lot.remainingQuantity, 0)
+        : position.openQuantity;
+    const costBasisAmount = materialize === 'lots'
+        ? position.lots.reduce(
+            (total, lot) => total + (lot.remainingQuantity * lot.unitCost),
+            0
+        )
+        : position.costBasisAmount;
     const currency = position.instrument.currency;
     const marketValueAmount = valuation === undefined
         ? null
@@ -1516,7 +1901,9 @@ function toPositionResult(
         instrumentName: position.instrument.name,
         currency,
         quantity: normalizeQuantity(quantity),
-        openLotCount: position.lots.filter((lot) => lot.remainingQuantity > QUANTITY_TOLERANCE).length,
+        openLotCount: materialize === 'lots'
+            ? position.lots.filter((lot) => lot.remainingQuantity > QUANTITY_TOLERANCE).length
+            : position.openLotCount,
         costBasis,
         realizedGain: new Money(position.realizedGain, currency),
         dividendIncome: new Money(position.dividendIncome, currency),
@@ -1535,7 +1922,9 @@ function toPositionResult(
         possibleDividendDoubleCounts: possibleDividendDoubleCounts(position),
         rightsRenunciationProceedsPaise: position.rightsRenunciationProceedsPaise,
         rightsExercisedQuantity: position.rightsExercisedQuantity,
-        rightsEvents: position.rightsEvents,
+        // Copied, not aliased: a series replay keeps appending to
+        // the position's list after earlier snapshots are emitted.
+        rightsEvents: [...position.rightsEvents],
         corporateActionRightsCashFlows: position.rightsCashFlows.map((flow) => ({
             ...(flow.eventId === '' ? {} : { eventId: flow.eventId }),
             ...(flow.evidenceId === undefined ? {} : { evidenceId: flow.evidenceId }),
@@ -1569,7 +1958,12 @@ function consumeFifoLots(position: MutablePosition, quantity: number): number {
         }
         const consumed = Math.min(lot.remainingQuantity, remaining);
         costBasis += consumed * lot.unitCost;
+        const beforeQuantity = lot.remainingQuantity;
         lot.remainingQuantity -= consumed;
+        if (beforeQuantity > QUANTITY_TOLERANCE
+            && lot.remainingQuantity <= QUANTITY_TOLERANCE) {
+            position.openLotCount -= 1;
+        }
         remaining -= consumed;
         if (lot.remainingQuantity === 0) {
             index += 1;
@@ -1605,7 +1999,12 @@ function moveFifoLots(position: MutablePosition, quantity: number): CostLot[] {
         }
         const taken = Math.min(lot.remainingQuantity, remaining);
         moved.push({ remainingQuantity: taken, unitCost: lot.unitCost });
+        const beforeQuantity = lot.remainingQuantity;
         lot.remainingQuantity -= taken;
+        if (beforeQuantity > QUANTITY_TOLERANCE
+            && lot.remainingQuantity <= QUANTITY_TOLERANCE) {
+            position.openLotCount -= 1;
+        }
         remaining -= taken;
         if (lot.remainingQuantity === 0) {
             index += 1;

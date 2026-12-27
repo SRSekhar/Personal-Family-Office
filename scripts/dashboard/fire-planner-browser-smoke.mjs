@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { once } from 'node:events';
 import { createDashboardServer } from './serve.mjs';
-import { armDialog, armRestorePreview, clearToast, createSmokeTracker, expectElementText, expectToast } from './smoke-harness.mjs';
+import { armConfirmDialog, armDialog, armRestorePreview, clearToast, createSmokeTracker, expectElementText, expectToast } from './smoke-harness.mjs';
 
 const tracker = createSmokeTracker('FIRE planner browser smoke');
 
@@ -139,7 +139,7 @@ try {
     assert.ok(!(await page.locator('#records-body').innerText()).includes('Must not import'),
         'cancelling a backup import must not import any records');
 
-    const cancelledCsvImport = armDialog(page, 'dismiss');
+    const cancelledCsvImport = armConfirmDialog(page, 'dismiss');
     await expectToast(page, 'CSV import cancelled.', async () => {
         await page.locator('#import-csv-file').setInputFiles({
             name: 'cancelled-records.csv',
@@ -1301,7 +1301,7 @@ try {
     });
     assert.equal(await page.evaluate(() => JSON.parse(globalThis.globalThis.localStorage.getItem('pfo-os.historical-snapshots.v1') || '[]').length), 1,
         'a duplicate capture must leave the original saved snapshot unchanged');
-    const cancelledRemovalDialog = armDialog(page, 'dismiss');
+    const cancelledRemovalDialog = armConfirmDialog(page, 'dismiss');
     await page.locator('[data-history-remove="2023-12-31"]').focus();
     await page.keyboard.press('Enter');
     assert.match(await cancelledRemovalDialog, /export a full workspace backup first/i);
@@ -1321,7 +1321,7 @@ try {
             return originalSetItem.call(this, key, value);
         };
     });
-    const removalFailureDialog = armDialog(page, 'accept');
+    const removalFailureDialog = armConfirmDialog(page, 'accept');
     await expectToast(page, 'previous saved history was left unchanged', async () => {
         await page.locator('[data-history-remove="2023-12-31"]').focus();
         await page.keyboard.press('Enter');
@@ -1337,7 +1337,7 @@ try {
         globalThis.Storage.prototype.setItem = globalThis.__pfoHistoryOriginalSetItem;
         delete globalThis.__pfoHistoryOriginalSetItem;
     });
-    const confirmedRemovalDialog = armDialog(page, 'accept');
+    const confirmedRemovalDialog = armConfirmDialog(page, 'accept');
     await page.locator('[data-history-remove="2023-12-31"]').focus();
     await page.keyboard.press('Enter');
     assert.match(await confirmedRemovalDialog, /does not change current financial records/i);
@@ -2237,7 +2237,7 @@ try {
     tracker.pass('saved goal progress can be exported as a local CSV.');
     tracker.pass('a financial goal can be saved with calculated progress and monthly pace in the private workspace.');
 
-    const csvImportConfirmation = armDialog(page, 'accept');
+    const csvImportConfirmation = armConfirmDialog(page, 'accept');
     await page.locator('#import-csv-file').setInputFiles(fullCsvPath);
     assert.match(await csvImportConfirmation, /replace all financial records in your private workspace/i);
     await page.waitForFunction(() =>
@@ -2417,7 +2417,7 @@ try {
     await page.waitForFunction(() => globalThis.document.querySelector('#saved-goals-list')?.innerText.includes('2,50,000 saved'));
     tracker.pass('saved goal can be edited and progress updates persist.');
 
-    const cancelledDeleteConfirmation = armDialog(page, 'dismiss');
+    const cancelledDeleteConfirmation = armConfirmDialog(page, 'dismiss');
     await page.locator('[data-goal-delete]').click();
     assert.match(await cancelledDeleteConfirmation, /Delete saved goal "Browser test emergency fund"/);
     await page.waitForFunction(() =>
@@ -2436,7 +2436,7 @@ try {
         'a cancelled deletion must preserve the persisted goal across reload');
     tracker.pass('cancelling saved-goal deletion preserves the goal and persisted progress.');
 
-    const deleteGoalConfirmation = armDialog(page, 'accept');
+    const deleteGoalConfirmation = armConfirmDialog(page, 'accept');
     await page.locator('[data-goal-delete]').click();
     assert.match(await deleteGoalConfirmation, /Delete saved goal "Browser test emergency fund"/);
     await page.waitForFunction(() => globalThis.document.querySelector('#saved-goals-empty')?.hidden === false);
@@ -2457,7 +2457,7 @@ try {
         'restoring a backup should recover saved-goal progress');
     tracker.pass('importing a goal-aware backup restores saved goals and progress.');
 
-    const finalDeleteConfirmation = armDialog(page, 'accept');
+    const finalDeleteConfirmation = armConfirmDialog(page, 'accept');
     await page.locator('[data-goal-delete]').click();
     await finalDeleteConfirmation;
     await page.waitForFunction(() => globalThis.document.querySelector('#saved-goals-empty')?.hidden === false);
@@ -2466,7 +2466,7 @@ try {
     if (await page.locator('#switch-private-button').isVisible()) await page.locator('#switch-private-button').click();
     await page.waitForFunction(() => globalThis.document.querySelector('#saved-goals-count')?.textContent === '0 goals');
 
-    const customCategoryConfirmation = armDialog(page, 'accept');
+    const customCategoryConfirmation = armConfirmDialog(page, 'accept');
     await page.locator('#import-csv-file').setInputFiles({
         name: 'custom-category.csv',
         mimeType: 'text/csv',

@@ -2181,9 +2181,14 @@ describe('health, readiness, request logging and audit (Mission 7)', () => {
         const response = await fetch(`${origin}/api/v1/health`, { headers: { 'X-Request-Id': 'probe-1' } });
         expect(response.status).toBe(200);
         expect(response.headers.get('x-request-id')).toBe('probe-1');
+        // Wave K2 pin: the ungated probe is exactly { status: 'ok' }.
+        // Uptime and request-metric aggregates moved behind the
+        // operator gate on /api/v1/monitoring; they must not return
+        // here. Probe responses are never cacheable.
+        expect(response.headers.get('cache-control')).toBe('no-store');
+        expect(response.headers.get('x-content-type-options')).toBe('nosniff');
         const body = await response.json();
-        expect(body.status).toBe('ok');
-        expect(body.uptimeMs).toBeGreaterThanOrEqual(0);
+        expect(body).toEqual({ status: 'ok' });
 
         const generated = await fetch(`${origin}/api/v1/health`);
         expect(generated.headers.get('x-request-id')).toMatch(/^[0-9a-f-]{36}$/u);
@@ -2198,28 +2203,66 @@ describe('health, readiness, request logging and audit (Mission 7)', () => {
         const origin = await startServer(root, { databasePath: join(root, '..', 'readiness-workspace.sqlite') });
         const notReady = await fetch(`${origin}/api/v1/ready`);
         expect(notReady.status).toBe(503);
+        expect(notReady.headers.get('cache-control')).toBe('no-store');
+        expect(notReady.headers.get('x-content-type-options')).toBe('nosniff');
+        // Wave K2 pin: the ungated probe is exactly { ready } — no
+        // workspace existence, schema version, missing module paths,
+        // backtesting state or component reasons, even on failure.
         const notReadyBody = await notReady.json();
-        expect(notReadyBody.ready).toBe(false);
-        expect(notReadyBody.checks.database.ok).toBe(true);
-        expect(notReadyBody.checks.database.schemaVersion).toBe(16);
-        expect(notReadyBody.checks.runtimeModules.ok).toBe(false);
-        expect(notReadyBody.checks.runtimeModules.missing).toContain('calculators-runtime/Cagr.js');
-        expect(notReadyBody.checks.backtesting).toEqual({ ok: true, enabled: false });
+        expect(notReadyBody).toEqual({ ready: false });
+        for (const leaked of ['hasWorkspace', 'schemaVersion', 'Cagr.js', 'checks', 'reason']) {
+            expect(JSON.stringify(notReadyBody)).not.toContain(leaked);
+        }
+        // The detail is relocated, not lost: the monitoring
+        // aggregate (operator-gated when the gate is on) still
+        // carries the full per-component readiness.
+        const monitoring = await (await fetch(`${origin}/api/v1/monitoring`)).json();
+        expect(monitoring.ready).toBe(false);
+        expect(monitoring.checks.database.ok).toBe(true);
+        expect(monitoring.checks.database.schemaVersion).toBe(16);
+        expect(monitoring.checks.runtimeModules.ok).toBe(false);
+        expect(monitoring.checks.runtimeModules.missing).toContain('calculators-runtime/Cagr.js');
+        expect(monitoring.checks.backtesting).toEqual({ ok: true, enabled: false });
+        expect(monitoring.uptimeMs).toBeGreaterThanOrEqual(0);
+        expect(monitoring.metrics.requestsTotal).toBeGreaterThanOrEqual(0);
 
         await createRuntimeModules(root);
         const ready = await fetch(`${origin}/api/v1/ready`);
         expect(ready.status).toBe(200);
-        expect(await ready.json()).toMatchObject({ ready: true });
+        expect(await ready.json()).toEqual({ ready: true });
     });
 
     it('leaves health and readiness ungated while the operator token gate is on', async () => {
         const root = await createRoot();
         const origin = await startServer(root, { operatorAuth: { enabled: true, token: TOKEN } });
-        expect((await fetch(`${origin}/api/v1/health`)).status).toBe(200);
+        const health = await fetch(`${origin}/api/v1/health`);
+        expect(health.status).toBe(200);
+        expect(await health.json()).toEqual({ status: 'ok' });
         // Readiness is 503 here only because the test root has no
-        // runtime modules; the point is it is not a 401.
-        expect((await fetch(`${origin}/api/v1/ready`)).status).toBe(503);
+        // runtime modules; the point is it is not a 401, and the
+        // body still reveals nothing beyond the verdict (Wave K2).
+        const ready = await fetch(`${origin}/api/v1/ready`);
+        expect(ready.status).toBe(503);
+        expect(await ready.json()).toEqual({ ready: false });
         expect((await fetch(`${origin}/api/v1/database/status`)).status).toBe(401);
+        // Detail requires the gate: monitoring is 401 unauthenticated
+        // and carries uptime/metrics/checks only with the bearer.
+        expect((await fetch(`${origin}/api/v1/monitoring`)).status).toBe(401);
+        const monitoring = await fetch(`${origin}/api/v1/monitoring`, {
+            headers: { Authorization: `Bearer ${TOKEN}` },
+        });
+        expect(monitoring.status).toBe(200);
+        const monitoringBody = await monitoring.json();
+        expect(monitoringBody.uptimeMs).toBeGreaterThanOrEqual(0);
+        expect(monitoringBody.metrics.requestsTotal).toBeGreaterThanOrEqual(0);
+        expect(monitoringBody.checks.runtimeModules.missing)
+            .toContain('calculators-runtime/Cagr.js');
+        // Authenticated probe callers get the same minimal shape:
+        // one probe contract, detail only via monitoring.
+        const authedHealth = await fetch(`${origin}/api/v1/health`, {
+            headers: { Authorization: `Bearer ${TOKEN}` },
+        });
+        expect(await authedHealth.json()).toEqual({ status: 'ok' });
     });
 
     it('serves aggregated local monitoring with backup/drill status and alerts', async () => {
@@ -2251,6 +2294,7 @@ describe('health, readiness, request logging and audit (Mission 7)', () => {
             rollbackDrill: { state: 'ok', stepsPassed: 1 },
         });
         expect(body.metrics.requestsTotal).toBeGreaterThanOrEqual(0);
+        expect(body.uptimeMs).toBeGreaterThanOrEqual(0);
         // No status-file paths or household data in the payload.
         expect(JSON.stringify(body)).not.toContain(backupStatusPath);
     });

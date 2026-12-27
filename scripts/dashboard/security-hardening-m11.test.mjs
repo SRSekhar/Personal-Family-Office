@@ -549,9 +549,19 @@ describe('Wave H auth audit: gated operator-detail endpoints', () => {
             });
             expect(bearer.status).toBe(200);
         }
-        // Liveness/readiness remain credential-free probes.
-        expect((await fetch(`${origin}/api/v1/health`)).status).toBe(200);
-        expect((await fetch(`${origin}/api/v1/ready`)).status).not.toBe(401);
+        // Liveness/readiness remain credential-free probes, and
+        // (Wave K2) minimal ones: exactly one field each, no uptime,
+        // metric aggregates, workspace/schema metadata or paths.
+        const health = await fetch(`${origin}/api/v1/health`);
+        expect(health.status).toBe(200);
+        expect(health.headers.get('cache-control')).toBe('no-store');
+        expect(await health.json()).toEqual({ status: 'ok' });
+        const ready = await fetch(`${origin}/api/v1/ready`);
+        expect(ready.status).not.toBe(401);
+        expect(ready.headers.get('cache-control')).toBe('no-store');
+        const readyBody = await ready.json();
+        expect(Object.keys(readyBody)).toEqual(['ready']);
+        expect(typeof readyBody.ready).toBe('boolean');
         // A signed-in browser session authorizes them like any route.
         const signedIn = await login(origin, TOKEN);
         const cookie = signedIn.headers.getSetCookie()[0].split(';')[0];

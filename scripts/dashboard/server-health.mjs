@@ -5,27 +5,55 @@
  *   process is up and never touches the database, so an orchestrator
  *   (or the operator) can distinguish "process alive" from "ready to
  *   serve data".
- * - `GET /api/v1/ready` is readiness: it reports per-component state
- *   (workspace database, generated runtime modules, backtesting
- *   storage) and answers 200 only when every component is usable.
- *   A backtesting store that is disabled by configuration is a
- *   configured state, not a failure: it reports `enabled: false`
- *   and stays ready.
+ * - `GET /api/v1/ready` is readiness: it answers 200 only when every
+ *   component (workspace database, generated runtime modules,
+ *   backtesting storage) is usable, 503 otherwise. A backtesting
+ *   store that is disabled by configuration is a configured state,
+ *   not a failure, and stays ready.
  *
  * Both endpoints are loopback-only like every other API route and are
  * intentionally ungated by the operator token (like the auth-status
- * endpoint): they reveal component state, never household data, and a
- * readiness probe must work before any credential exists. They never
- * return error detail beyond a short component reason.
+ * endpoint): a probe must work before any credential exists. Because
+ * they are ungated, their wire payloads are minimal by construction
+ * (Wave K2): health is exactly `{ status: 'ok' }` and readiness is
+ * exactly `{ ready: true | false }` — no uptime, no request-metric
+ * aggregates, no workspace existence, no schema version, no missing
+ * module paths, no per-component reasons. The detailed builders below
+ * (`buildHealthStatus`, `buildReadinessStatus`) are internal: their
+ * output reaches callers only through `GET /api/v1/monitoring`,
+ * which sits behind the operator gate when it is enabled (Wave H).
+ * Probe responses are built by the allowlist projections
+ * (`buildHealthProbeStatus`, `buildReadinessProbeStatus`), never by
+ * deleting fields from the detailed payload, so a field added to a
+ * detailed builder cannot leak onto the probe by accident.
  */
 
 export const HEALTH_PATH = '/api/v1/health';
 export const READINESS_PATH = '/api/v1/ready';
 
-/** Liveness payload. `startedAt`/`now` are ms since epoch; injectable for tests. */
+/**
+ * Detailed liveness payload for the operator-gated monitoring
+ * aggregate. `startedAt`/`now` are ms since epoch; injectable for
+ * tests. Never serve this on the ungated probe — use
+ * `buildHealthProbeStatus` there.
+ */
 export function buildHealthStatus({ startedAt, now = () => Date.now() } = {}) {
     const start = Number.isFinite(startedAt) ? startedAt : now();
     return { status: 'ok', uptimeMs: Math.max(0, now() - start) };
+}
+
+/** Ungated liveness probe payload: liveness and nothing else. */
+export function buildHealthProbeStatus() {
+    return { status: 'ok' };
+}
+
+/**
+ * Ungated readiness probe payload: the ready boolean and nothing
+ * else. Fails closed — anything other than an explicit
+ * `ready: true` from the detailed builder reads as not ready.
+ */
+export function buildReadinessProbeStatus(readiness) {
+    return { ready: readiness?.ready === true };
 }
 
 function checkDatabase(database) {
@@ -78,9 +106,13 @@ function checkBacktesting(backtestWorkspace) {
 }
 
 /**
- * Readiness payload. `database` is a `WorkspaceDatabase` (or null),
- * `backtestWorkspace` the backtesting store (or null when disabled),
- * `missingRuntimeModules` the list from `findMissingRuntimeModules`.
+ * Detailed readiness payload for the operator-gated monitoring
+ * aggregate (per-component state, workspace existence, schema
+ * version, missing module paths, reasons). `database` is a
+ * `WorkspaceDatabase` (or null), `backtestWorkspace` the backtesting
+ * store (or null when disabled), `missingRuntimeModules` the list
+ * from `findMissingRuntimeModules`. Never serve this on the ungated
+ * probe — project it through `buildReadinessProbeStatus` there.
  */
 export function buildReadinessStatus({
     database = null,

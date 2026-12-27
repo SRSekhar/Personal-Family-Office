@@ -189,7 +189,7 @@ describe('restore atomicity wiring', () => {
     it('clears the marker for a save-over only after explicit operator confirmation', async () => {
         const app = await readApp();
         const handler = app.slice(app.indexOf("$('#database-save-button').addEventListener"));
-        const confirm = handler.indexOf('window.confirm');
+        const confirm = handler.indexOf('await confirmDestructive(');
         const clear = handler.indexOf('clearRestorePhase()');
         const enqueue = handler.indexOf('enqueueDatabaseSave()');
         expect(confirm).toBeGreaterThan(-1);

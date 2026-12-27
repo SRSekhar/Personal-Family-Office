@@ -456,4 +456,4 @@ preview is taller than the period-comparison preview. */
 #ledger-import input,#ledger-import select,#ledger-import textarea,#ledger-import button{max-width:100%;min-width:0}
 #ledger-import .field-label{min-width:0}
 #ledger-import .table-wrap{overflow-x:auto}
-.restore-preview-dialog{width:min(720px,calc(100% - 30px))}.restore-preview-text{white-space:pre-wrap;overflow-wrap:anywhere;max-height:50vh;overflow-y:auto;border:1px solid #e3e9e3;border-radius:8px;background:#f8faf8;padding:14px 16px;font-size:12px;line-height:1.65;color:#304337}#restore-preview-confirm-button[aria-pressed="true"]{background:#8a5a12;box-shadow:0 2px 4px #8a5a1233}
+.restore-preview-dialog,.confirm-dialog{width:min(720px,calc(100% - 30px))}.restore-preview-text,.confirm-dialog-text{white-space:pre-wrap;overflow-wrap:anywhere;max-height:50vh;overflow-y:auto;border:1px solid #e3e9e3;border-radius:8px;background:#f8faf8;padding:14px 16px;font-size:12px;line-height:1.65;color:#304337}#restore-preview-confirm-button[aria-pressed="true"],#confirm-dialog-confirm-button[aria-pressed="true"]{background:#8a5a12;box-shadow:0 2px 4px #8a5a1233}

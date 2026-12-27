@@ -142,6 +142,17 @@ describe('buildMonitoringStatus alerts', () => {
         expect(status.ready).toBe(true);
     });
 
+    it('carries process uptime for the operator, null when unknown (Wave K2)', () => {
+        // Uptime moved here from the ungated health probe; malformed
+        // values read as unknown, never as a fabricated number.
+        expect(buildMonitoringStatus({ ...healthy, uptimeMs: 1234 }).uptimeMs).toBe(1234);
+        expect(buildMonitoringStatus({ ...healthy, uptimeMs: 0 }).uptimeMs).toBe(0);
+        expect(buildMonitoringStatus(healthy).uptimeMs).toBeNull();
+        for (const malformed of [-1, Number.NaN, '1234', {}]) {
+            expect(buildMonitoringStatus({ ...healthy, uptimeMs: malformed }).uptimeMs).toBeNull();
+        }
+    });
+
     it('unknown backup/drill status degrades instead of reading healthy', () => {
         const status = buildMonitoringStatus({ readiness: readyReadiness, now });
         expect(status.status).toBe('degraded');

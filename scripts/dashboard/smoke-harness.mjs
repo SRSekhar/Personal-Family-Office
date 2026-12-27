@@ -13,7 +13,10 @@
  *    trigger, so the waited-for text can only be produced by this
  *    trigger. The assertions are unchanged; only freshness is added.
  *  - The restore preview is an in-page dialog (Wave J3):
- *    armRestorePreview is its armDialog equivalent.
+ *    armRestorePreview is its armDialog equivalent. Wave K1 moved
+ *    the riskiest destructive confirms (save-over, records-CSV
+ *    replacement, record/goal deletion, snapshot removal) to a
+ *    generic in-page confirm dialog: armConfirmDialog is theirs.
  *  - Dialog handlers that assert before accept/dismiss. A failed
  *    assert inside a `page.once('dialog')` handler leaves the dialog
  *    open, blocks the page, and the next locator timeout masks the
@@ -241,17 +244,44 @@ export function armDialog(page, action = 'accept', options = {}) {
  * A preview that never arrives rejects after the Playwright default
  * timeout instead of hanging the script.
  */
-export async function armRestorePreview(page, action = 'accept', options = {}) {
+async function armInPageDialog(page, action, options, selectors) {
     const timeout = options.timeout ?? SMOKE_DEFAULT_TIMEOUT_MS;
-    const dialog = page.locator('#restore-preview-dialog');
+    const dialog = page.locator(selectors.dialog);
     await dialog.waitFor({ state: 'visible', timeout });
-    const message = await page.locator('#restore-preview-text').textContent();
+    const message = await page.locator(selectors.text).textContent();
     if (action === 'dismiss') {
-        await page.locator('#restore-preview-cancel-button').click();
+        await page.locator(selectors.cancel).click();
     } else {
-        const confirm = page.locator('#restore-preview-confirm-button');
+        const confirm = page.locator(selectors.confirm);
         await confirm.click();
         await confirm.click();
     }
     return message ?? '';
+}
+
+export function armRestorePreview(page, action = 'accept', options = {}) {
+    return armInPageDialog(page, action, options, {
+        dialog: '#restore-preview-dialog',
+        text: '#restore-preview-text',
+        cancel: '#restore-preview-cancel-button',
+        confirm: '#restore-preview-confirm-button',
+    });
+}
+
+/**
+ * Wave K1: destructive-action confirmations (SQLite save-over,
+ * records-CSV replacement preview, record/goal deletion, historical
+ * snapshot removal) are an in-page dialog, not a native confirm.
+ * Same contract as armRestorePreview: arm BEFORE the trigger, the
+ * exact message text resolves for assertions afterwards, 'accept'
+ * arms then confirms (two clicks), 'dismiss' cancels, and a dialog
+ * that never arrives rejects after the Playwright default timeout.
+ */
+export function armConfirmDialog(page, action = 'accept', options = {}) {
+    return armInPageDialog(page, action, options, {
+        dialog: '#confirm-dialog',
+        text: '#confirm-dialog-text',
+        cancel: '#confirm-dialog-cancel-button',
+        confirm: '#confirm-dialog-confirm-button',
+    });
 }

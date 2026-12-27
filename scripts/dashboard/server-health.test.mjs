@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
     HEALTH_PATH,
     READINESS_PATH,
+    buildHealthProbeStatus,
     buildHealthStatus,
+    buildReadinessProbeStatus,
     buildReadinessStatus,
     verifyDatabaseStartup,
 } from './server-health.mjs';
@@ -13,9 +15,41 @@ describe('dashboard health and readiness probes', () => {
         expect(READINESS_PATH).toBe('/api/v1/ready');
     });
 
-    it('reports liveness without touching the database', () => {
+    it('reports detailed liveness for the gated monitoring aggregate', () => {
         const status = buildHealthStatus({ startedAt: 1000, now: () => 1500 });
         expect(status).toEqual({ status: 'ok', uptimeMs: 500 });
+    });
+
+    // Wave K2: the probes are ungated, so their wire payloads are
+    // allowlist projections with exactly one field each. These pins
+    // are deliberate: adding a field to a detailed builder must not
+    // widen what an unauthenticated caller learns.
+    it('projects the ungated health probe to status only', () => {
+        expect(buildHealthProbeStatus()).toEqual({ status: 'ok' });
+        expect(Object.keys(buildHealthProbeStatus())).toEqual(['status']);
+    });
+
+    it('projects the ungated readiness probe to the ready boolean only', () => {
+        const detailed = buildReadinessStatus({
+            database: { getStatus: () => ({ hasWorkspace: true, schemaVersion: 16 }) },
+            backtestWorkspace: { listDatasets: () => [] },
+            missingRuntimeModules: ['calculators-runtime/Cagr.js'],
+        });
+        expect(detailed.ready).toBe(false);
+        const probe = buildReadinessProbeStatus(detailed);
+        expect(probe).toEqual({ ready: false });
+        const serialized = JSON.stringify(probe);
+        for (const leaked of ['hasWorkspace', 'schemaVersion', 'Cagr.js', 'checks', 'reason', 'enabled']) {
+            expect(serialized).not.toContain(leaked);
+        }
+        expect(buildReadinessProbeStatus({ ready: true, checks: { database: { ok: true } } }))
+            .toEqual({ ready: true });
+    });
+
+    it('readiness probe fails closed on malformed detailed status', () => {
+        for (const malformed of [null, undefined, {}, { ready: 'yes' }, { ready: 1 }]) {
+            expect(buildReadinessProbeStatus(malformed)).toEqual({ ready: false });
+        }
     });
 
     it('is not ready without a database', () => {

@@ -129,16 +129,19 @@ loaded CI does not flake while a quadratic regression (which is
 
 ## Monitoring and health
 
-- `GET /api/v1/health` — liveness plus aggregate request metrics
-  (counts by status class, duration mean/max and histogram).
-  Aggregate only: no paths, request ids or household data are
-  retained, so the payload is safe to paste into a bug report.
-  Metrics are per-process and reset on restart.
-- `GET /api/v1/ready` — per-component readiness (database
-  integrity, runtime modules, backtesting store); 503 while any
-  component is unusable. Both probes are loopback-only and
-  ungated by the operator token by design; they reveal component
-  state, never household data.
+- `GET /api/v1/health` — liveness only, body exactly
+  `{ "status": "ok" }`. Aggregate request metrics (counts by status
+  class, duration mean/max and histogram) and process uptime are
+  operator detail on gated `GET /api/v1/monitoring` (Wave K2):
+  aggregate only, no paths, request ids or household data retained,
+  safe to paste into a bug report. Metrics are per-process and
+  reset on restart.
+- `GET /api/v1/ready` — readiness verdict only, body exactly
+  `{ "ready": true | false }`; internally per-component (database
+  integrity, runtime modules, backtesting store), 503 while any
+  component is unusable, detail on gated monitoring. Both probes
+  are loopback-only and ungated by the operator token by design,
+  and reveal nothing beyond the verdict itself.
 - Structured logs are one JSON object per line
   (`scripts/dashboard/server-log.mjs`). Request logs carry only
   method, path, status, duration and correlation id. As a second
