@@ -219,7 +219,7 @@ describe('Ollama proxy route (ruling 6A)', () => {
     it('operator-auth gate applies when enabled', async () => {
         const fetchImpl = vi.fn();
         await withServer({
-            operatorAuth: { enabled: true, token: 'x'.repeat(40) },
+            operatorAuth: { enabled: true, token: 'ollama-gate-test-token-0123456789abcdef' },
             ollamaProxy: { enabled: true, fetchImpl },
         }, async (base) => {
             const response = await fetch(`${base}${OLLAMA_PROXY_PATH}`, {

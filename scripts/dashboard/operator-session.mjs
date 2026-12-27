@@ -30,6 +30,14 @@
  * - Sessions are short-lived: 30 minutes absolute from login, no
  *   sliding renewal and no refresh endpoint. An expired session is
  *   rejected exactly like no session.
+ * - Signing in again rotates the session: a session cookie
+ *   presented at login is revoked before the fresh one is issued,
+ *   so the pre-login session id never survives authentication.
+ * - The store is bounded (`OPERATOR_SESSION_MAX_SESSIONS`): creating
+ *   a session past the cap evicts the oldest live session, so
+ *   repeated logins cannot grow server memory without bound. This
+ *   is a single-operator server; the cap is far above any real
+ *   browser count and eviction only ever ends the oldest sign-in.
  * - The cookie is `HttpOnly`, `Path=/`, `SameSite=Strict` with a
  *   `Max-Age` matching the session TTL. It is readable by no script
  *   (`HttpOnly`) and sent only to this same-site origin
@@ -69,6 +77,8 @@ import { randomBytes } from 'node:crypto';
 export const OPERATOR_SESSION_COOKIE_NAME = 'pfo-operator-session';
 /** Absolute session lifetime: 30 minutes from login, no renewal. */
 export const OPERATOR_SESSION_TTL_MS = 30 * 60 * 1000;
+/** Hard bound on live sessions; the oldest is evicted past this. */
+export const OPERATOR_SESSION_MAX_SESSIONS = 32;
 export const OPERATOR_SESSION_LOGIN_PATH = '/api/v1/auth/login';
 export const OPERATOR_SESSION_LOGOUT_PATH = '/api/v1/auth/logout';
 export const OPERATOR_SESSION_PATH = '/api/v1/auth/session';
@@ -82,8 +92,12 @@ const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
  */
 export function createOperatorSessionStore({
     ttlMs = OPERATOR_SESSION_TTL_MS,
+    maxSessions = OPERATOR_SESSION_MAX_SESSIONS,
     now = () => Date.now(),
 } = {}) {
+    if (!Number.isInteger(maxSessions) || maxSessions < 1) {
+        throw new Error('Operator session store requires a positive integer maxSessions.');
+    }
     const sessions = new Map();
 
     function pruneExpired() {
@@ -97,6 +111,11 @@ export function createOperatorSessionStore({
         /** Create a session; returns `{ id, expiresAt }` (ms since epoch). */
         create() {
             pruneExpired();
+            // Bounded store: evict oldest-first (Map insertion order)
+            // so the cap holds even under repeated logins.
+            while (sessions.size >= maxSessions) {
+                sessions.delete(sessions.keys().next().value);
+            }
             const id = randomBytes(32).toString('base64url');
             const expiresAt = now() + ttlMs;
             sessions.set(id, { expiresAt });

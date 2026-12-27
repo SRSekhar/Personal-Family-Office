@@ -358,6 +358,15 @@ export function validateBackupPayload(payload, expectedCurrency, options = {}) {
         ? validateOptionalFireSimulationRecords(payload.fireSimulationRecords)
         : undefined;
     return {
+        // Provenance for the restore preview/drill: which schema and
+        // currency this file carries and when it was exported. A
+        // missing or unparseable exportedAt is reported as null
+        // (age unknown) rather than fabricated or silently dropped;
+        // the financial collections above were still fully validated.
+        schemaVersion: payload.schemaVersion,
+        currency: payload.currency,
+        exportedAt: typeof payload.exportedAt === 'string' && Number.isFinite(Date.parse(payload.exportedAt))
+            ? payload.exportedAt : null,
         ...(excludedCollections === undefined ? {} : { excludedCollections }),
         ...(accountConnections === undefined ? {} : { accountConnections }),
         ...(accountSyncHistory === undefined ? {} : { accountSyncHistory }),
@@ -419,6 +428,10 @@ export function summarizeValidatedBackup(backup) {
     const totals = calculateFinancialTotals(backup.records);
     const cashFlow = summarizeCashFlow(backup.cashFlowEntries);
     return {
+        schemaVersion: Number.isInteger(backup.schemaVersion) ? backup.schemaVersion : null,
+        currency: typeof backup.currency === 'string' ? backup.currency : null,
+        exportedAt: typeof backup.exportedAt === 'string' && Number.isFinite(Date.parse(backup.exportedAt))
+            ? backup.exportedAt : null,
         recordCount: backup.records.length, ...totals, includesGoals: backup.includesGoals, goalCount: backup.includesGoals ? backup.goals.length : null,
         includesCashFlow: backup.includesCashFlow, cashFlowTransactionCount: backup.includesCashFlow ? cashFlow.transactionCount : null,
         cashFlowIncome: backup.includesCashFlow ? cashFlow.income : null, cashFlowExpenses: backup.includesCashFlow ? cashFlow.expenses : null,
@@ -557,5 +570,88 @@ export function summarizeValidatedBackup(backup) {
             investmentInstrumentCount: backup.investmentInstruments.length, investmentTransactionCount: backup.investmentTransactions.length,
             investmentValuationCount: backup.investmentValuations.length
         } : {})
+    };
+}
+
+/**
+ * A backup older than this is flagged in the restore preview. The
+ * operations guide recommends at least a weekly portable export, so
+ * a month-old file is well past cadence and restoring it would roll
+ * the workspace back over newer work unless that is the intent.
+ */
+export const BACKUP_STALE_AFTER_DAYS = 30;
+
+/**
+ * Provenance assessment for the restore preview / drill: how old the
+ * backup claims to be, and whether that claim can be trusted. A
+ * missing or unparseable export timestamp is "unknown", never
+ * assumed fresh; a future timestamp means the exporting clock (or
+ * the file) cannot be trusted for age. Pure and clock-injected so
+ * the preview and tests share one rule.
+ */
+export function assessBackupProvenance(backup, now = new Date()) {
+    const exportedAt = typeof backup?.exportedAt === 'string' && Number.isFinite(Date.parse(backup.exportedAt))
+        ? backup.exportedAt : null;
+    const base = {
+        schemaVersion: Number.isInteger(backup?.schemaVersion) ? backup.schemaVersion : null,
+        currency: typeof backup?.currency === 'string' ? backup.currency : null,
+        exportedAt,
+        ageDays: null,
+    };
+    if (exportedAt === null) {
+        return { ...base, state: 'unknown',
+            warning: 'This backup carries no usable export date, so its age is unknown. Confirm it is the intended recovery point before importing.' };
+    }
+    const ageMs = now.getTime() - Date.parse(exportedAt);
+    if (ageMs < 0) {
+        return { ...base, state: 'future',
+            warning: 'This backup is dated in the future (' + exportedAt + '), so its age cannot be trusted. Check the exporting device clock and confirm this is the intended file.' };
+    }
+    const ageDays = Math.floor(ageMs / 86400000);
+    if (ageDays > BACKUP_STALE_AFTER_DAYS) {
+        return { ...base, ageDays, state: 'stale',
+            warning: 'This backup was exported ' + ageDays + ' days ago. Importing it rolls the workspace back to that date; anything recorded since then will be replaced unless preserved in another backup.' };
+    }
+    return { ...base, ageDays, state: 'current', warning: null };
+}
+
+/**
+ * Divergence between a validated backup and the current workspace
+ * records, for the restore preview: the operator sees what the
+ * restore would change, not only what the backup contains. The one
+ * hard warning is an empty backup replacing a non-empty workspace —
+ * the classic wrong-file / truncated-export accident. Current
+ * records that cannot be totalled are reported as unknown rather
+ * than guessed.
+ */
+export function compareBackupWithCurrent(backup, currentRecords) {
+    if (!backup || !Array.isArray(backup.records)) {
+        throw new TypeError('A validated backup payload is required for comparison.');
+    }
+    const backupTotals = calculateFinancialTotals(backup.records);
+    let currentTotals = null;
+    if (Array.isArray(currentRecords)) {
+        try {
+            currentTotals = calculateFinancialTotals(currentRecords);
+        } catch {
+            currentTotals = null;
+        }
+    }
+    const currentRecordCount = Array.isArray(currentRecords) ? currentRecords.length : null;
+    const replacesNonEmptyWithEmpty = backup.records.length === 0
+        && currentRecordCount !== null && currentRecordCount > 0;
+    return {
+        backupRecordCount: backup.records.length,
+        backupNetWorth: backupTotals.netWorth,
+        currentRecordCount,
+        currentNetWorth: currentTotals ? currentTotals.netWorth : null,
+        recordCountDelta: currentRecordCount === null ? null : backup.records.length - currentRecordCount,
+        netWorthDelta: currentTotals ? backupTotals.netWorth - currentTotals.netWorth : null,
+        replacesNonEmptyWithEmpty,
+        warning: replacesNonEmptyWithEmpty
+            ? 'WARNING: this backup contains no financial records, but the current workspace has '
+                + currentRecordCount + '. Importing would replace them with an empty workspace. '
+                + 'Cancel unless emptying the workspace is exactly what you intend, and export the current workspace first.'
+            : null,
     };
 }

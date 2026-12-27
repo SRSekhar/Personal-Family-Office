@@ -50,6 +50,24 @@ export function validateInvestmentDrawdownSnapshots(input) {
     }
     const ledger = validateInvestmentLedgerCollections(input);
     const cash = validateInvestmentCashCollections({ ...input, ...ledger });
+    return validateDrawdownSnapshotsWithLedgers(input, ledger, cash);
+}
+
+/**
+ * Snapshot validation over ledger/cash collections the caller has
+ * already validated from this same input (the drawdown-series
+ * completeness loop validates once for all observations instead of
+ * re-validating the full ledger per snapshot). Callers must pass the
+ * validated form of `input`'s own collections; anything else would
+ * check components against the wrong account/instrument universe.
+ */
+export function validateInvestmentDrawdownSnapshotsWithValidatedLedgers(input, { ledger, cash }) {
+    if (!input || typeof input !== 'object' || !Array.isArray(input.investmentDrawdownSnapshots)) {
+        throw new Error('Investment drawdown snapshots must be an array.');
+    }
+    return validateDrawdownSnapshotsWithLedgers(input, ledger, cash);
+}
+function validateDrawdownSnapshotsWithLedgers(input, ledger, cash) {
     const accounts = new Map(ledger.investmentAccounts.map((item) => [item.id, item]));
     const instruments = new Map(ledger.investmentInstruments.map((item) => [item.id, item]));
     const cashAccounts = new Map(cash.investmentCashAccounts.map((item) => [item.id, item]));

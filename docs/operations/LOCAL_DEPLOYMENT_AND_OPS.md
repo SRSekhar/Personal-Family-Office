@@ -56,7 +56,9 @@ curl -fsS http://127.0.0.1:4173/api/v1/ready >/dev/null || echo "PFO OS not read
 
 ## Local monitoring and alerts
 
-`GET /api/v1/monitoring` aggregates readiness, aggregate request
+`GET /api/v1/monitoring` (behind the operator-token gate when it
+is enabled; health/readiness probes stay ungated) aggregates
+readiness, aggregate request
 metrics (status classes + duration; no paths or household data),
 the last scheduled backup-verification result and the last
 rollback-drill result, plus deterministic local alerts

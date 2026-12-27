@@ -26,9 +26,14 @@
  *   who set it plainly intended something, and guessing "off" would
  *   fail open. While disabled the token (if present) is ignored.
  * - When enabled, `PFO_DASHBOARD_OPERATOR_TOKEN` must be present, at
- *   least 32 characters, and contain no whitespace. A missing, short
- *   or whitespace-containing token throws at startup instead of
- *   starting an unprotected server.
+ *   least 32 characters, contain no whitespace, and use at least 8
+ *   distinct characters. A missing, short, whitespace-containing or
+ *   trivially repetitive token (e.g. one character repeated 32
+ *   times, which length alone would accept) throws at startup
+ *   instead of starting a server whose only credential is guessable.
+ *   The distinct-character floor is a tripwire against degenerate
+ *   tokens, not an entropy estimate: the documented generation
+ *   command (32 random bytes, base64url) clears it by a wide margin.
  * - The token is never logged, never echoed in a response, and never
  *   stored anywhere (no file, no cookie, no browser storage). The
  *   operator supplies it per request as `Authorization: Bearer <token>`.
@@ -49,6 +54,7 @@ export const OPERATOR_AUTH_ENV_ENABLED = 'PFO_DASHBOARD_OPERATOR_AUTH_ENABLED';
 export const OPERATOR_AUTH_ENV_TOKEN = 'PFO_DASHBOARD_OPERATOR_TOKEN';
 export const OPERATOR_AUTH_STATUS_PATH = '/api/v1/auth/status';
 export const MIN_OPERATOR_TOKEN_LENGTH = 32;
+export const MIN_OPERATOR_TOKEN_DISTINCT_CHARACTERS = 8;
 
 /**
  * Validate a resolved `{ enabled, token }` pair. Returns the
@@ -78,6 +84,11 @@ export function resolveOperatorAuthConfig(value = {}) {
     if (/\s/u.test(token)) {
         throw new Error(
             `Operator authentication is enabled but ${OPERATOR_AUTH_ENV_TOKEN} contains whitespace.`,
+        );
+    }
+    if (new Set(token).size < MIN_OPERATOR_TOKEN_DISTINCT_CHARACTERS) {
+        throw new Error(
+            `Operator authentication is enabled but ${OPERATOR_AUTH_ENV_TOKEN} uses fewer than ${MIN_OPERATOR_TOKEN_DISTINCT_CHARACTERS} distinct characters; generate a random token instead of a repetitive one.`,
         );
     }
     return { enabled: true, token };

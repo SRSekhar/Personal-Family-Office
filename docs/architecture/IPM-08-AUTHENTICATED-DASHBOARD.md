@@ -125,6 +125,8 @@ operator's own explicit export actions.
 | `GET /api/v1/auth/status`                                                                                              | No — loopback-only only                                | It returns only `{ operatorAuthEnabled: true/false }`, so the UI can display the state. It reveals no data and no token.                                                                                                                                                                                                      |
 | `POST /api/v1/auth/login`, `POST /api/v1/auth/logout`, `GET /api/v1/auth/session`                                      | No — loopback-only only, and 404 while the gate is off | The login endpoint is how the operator obtains a session, so it cannot require a bearer token first; it verifies the token itself and issues a session cookie. All three are loopback-only with the same origin/`sec-fetch-site` checks as every other API route, and they do not exist (404) while the gate is off. See §6A. |
 | Every other `/api/v1/` route (workspace SQLite API, backtesting datasets/import/runs/paper-portfolios/backups/restore) | **Yes, when enabled**                                  | These read or mutate household data. The check runs before any data route, so an unauthenticated caller learns nothing about the workspace (401, not 404/503). A live session cookie authorizes exactly like the bearer token.                                                                                                |
+| `GET /api/v1/health`, `GET /api/v1/ready` | No — loopback-only only | Liveness/readiness probes must work before any credential exists; they reveal component state, never household data. |
+| `GET /api/v1/monitoring`, `GET /api/v1/integrations/status` | **Yes, when enabled** | Monitoring carries backup counts/ages, payload capacity and request metrics, and integrations status says which providers are configured — operator detail, not probe material (Wave H auth audit). Behind the same gate (session cookie or bearer) as every other data route. |
 | Static files (`/`, `index.html`, `*.js`, `*.css`)                                                                      | **No**                                                 | The dashboard HTML/JS/CSS contain no household data. Gating static files without a browser session (option B) would break the UI without adding data protection: the API is the data boundary. This is a deliberate, documented limitation, not an oversight.                                                                 |
 | Browser local storage                                                                                                  | No (cannot be)                                         | The workspace in `localStorage` is readable by any script running in the dashboard origin; the token gate protects the _server_ API, not the browser store. A malicious page in another origin cannot read it (same-origin policy); a script injected into the dashboard origin already owns the page.                        |
 
@@ -157,7 +159,9 @@ Implementation (`scripts/dashboard/operator-auth.mjs`, wired in
 - `parseOperatorAuthConfig(env)` / `resolveOperatorAuthConfig(config)`:
   the gate is off unless the enabled flag is exactly `true`
   (case-insensitive, whitespace-tolerant); when on, the token must be
-  at least 32 characters with no whitespace, otherwise the server
+  at least 32 characters with no whitespace and at least 8 distinct
+  characters (a repetitive token is guessable however long it is),
+  otherwise the server
   **throws at startup** and never listens. When off, any supplied
   token is dropped, not stored.
 - `isOperatorAuthorized(request, config)`: requires the exact

@@ -26,6 +26,17 @@ function setText(id, text) {
     if (node) node.textContent = text;
 }
 
+// Success outcomes must be visible: the message element starts
+// hidden in the markup, and writing textContent alone left every
+// "backup created / restored" confirmation invisible to the
+// operator (only the text node changed).
+function showMessage(message) {
+    const node = $('#audit-backup-message');
+    if (!node) return;
+    node.textContent = message;
+    node.hidden = !message;
+}
+
 async function fetchJson(path, options) {
     const response = await fetch(path, options);
     const body = await response.json().catch(() => ({}));
@@ -47,6 +58,9 @@ async function fetchJsonWithNetworkFallback(path, options) {
     }
 }
 
+// Returns the stored count, 0 when nothing is stored, or null when
+// something is stored but unreadable — corrupt data must never be
+// reported as an empty (healthy-looking) trail.
 function countStoredArray(key) {
     try {
         const raw = localStorage.getItem(key);
@@ -55,10 +69,16 @@ function countStoredArray(key) {
         if (Array.isArray(parsed)) return parsed.length;
         if (parsed && Array.isArray(parsed.entries)) return parsed.entries.length;
         if (parsed && Array.isArray(parsed.proposals)) return parsed.proposals.length;
-        return 0;
+        return null;
     } catch {
-        return 0;
+        return null;
     }
+}
+
+function describeCount(count, label) {
+    return count === null
+        ? label + ' unreadable — stored data could not be parsed; it was left untouched. Import a valid backup to recover.'
+        : count + ' ' + label;
 }
 
 async function refreshStatus() {
@@ -75,6 +95,7 @@ async function refreshStatus() {
     }
     if (!database.ok) {
         if (status) status.textContent = 'Unavailable';
+        showMessage('');
         showError('The local database status could not be read.');
         return;
     }
@@ -85,8 +106,10 @@ async function refreshStatus() {
         : 'No workspace saved to the local database yet.');
     const integrity = await fetchJsonWithNetworkFallback('/api/v1/database/integrity');
     setText('#audit-backup-integrity', integrity.ok && integrity.body.ok
-        ? 'OK — SQLite quick check passed.'
-        : 'Check failed — do not restore from an unverified copy; export a workspace backup first.');
+        ? 'OK — SQLite quick check passed. (Integrity alone does not prove a backup can be restored; run the restore drill.)'
+        : integrity.status === 0
+            ? 'Integrity unknown — the local server could not be reached, so no check ran. Start the dashboard server and refresh; do not assume the database is healthy.'
+            : 'Check failed — do not restore from an unverified copy; export a workspace backup first.');
     if (status) status.textContent = info.hasWorkspace ? 'Workspace saved' : 'No workspace yet';
 
     const backups = await fetchJsonWithNetworkFallback('/api/v1/backtesting/backups');
@@ -114,11 +137,27 @@ async function refreshStatus() {
                 restore.type = 'button';
                 restore.className = 'button button-secondary button-small';
                 restore.textContent = 'Restore';
+                let disarmTimer = null;
+                const disarm = () => {
+                    if (disarmTimer !== null) clearTimeout(disarmTimer);
+                    disarmTimer = null;
+                    if (restore.textContent === 'Confirm restore') restore.textContent = 'Restore';
+                };
                 restore.addEventListener('click', async () => {
                     if (restore.textContent !== 'Confirm restore') {
+                        // Only one restore stays armed at a time, and
+                        // an armed button disarms itself: a confirm
+                        // left armed indefinitely turns a later stray
+                        // click into a restore.
+                        for (const other of list.querySelectorAll('button')) {
+                            if (other !== restore && other.textContent === 'Confirm restore') other.textContent = 'Restore';
+                        }
                         restore.textContent = 'Confirm restore';
+                        if (disarmTimer !== null) clearTimeout(disarmTimer);
+                        disarmTimer = setTimeout(disarm, 15000);
                         return;
                     }
+                    disarm();
                     restore.disabled = true;
                     restore.textContent = 'Restoring…';
                     const result = await fetchJsonWithNetworkFallback('/api/v1/backtesting/restore', {
@@ -133,7 +172,7 @@ async function refreshStatus() {
                         return;
                     }
                     showError('');
-                    setText('#audit-backup-message', 'Backup ' + backup.id + ' restored and verified. The active store was not switched.');
+                    showMessage('Backup ' + backup.id + ' restored and verified as a staged candidate. The active store was not switched.');
                     restore.disabled = false;
                     restore.textContent = 'Restore';
                     refreshStatus();
@@ -144,8 +183,8 @@ async function refreshStatus() {
         }
     }
 
-    setText('#audit-backup-findings', String(countStoredArray('pfo-os.ledger-reconciliation-findings-log.v1')) + ' findings logged');
-    setText('#audit-backup-proposals', String(countStoredArray('pfo-ledger-correction-proposals-v1')) + ' correction proposals');
+    setText('#audit-backup-findings', describeCount(countStoredArray('pfo-os.ledger-reconciliation-findings-log.v1'), 'findings logged'));
+    setText('#audit-backup-proposals', describeCount(countStoredArray('pfo-ledger-correction-proposals-v1'), 'correction proposals'));
 }
 
 const workspaceBackupButton = $('#audit-backup-workspace-button');
@@ -159,7 +198,7 @@ if (workspaceBackupButton) {
             return;
         }
         showError('');
-        setText('#audit-backup-message', 'Verified SQLite backup created: ' + (result.body.filename ?? 'see the backups folder') + '.');
+        showMessage('Verified SQLite backup created: ' + (result.body.filename ?? 'see the backups folder') + '. Copy it to separate protected storage — it is not encrypted or rotated automatically — and keep a portable JSON export as an independent format.');
     });
 }
 
@@ -174,7 +213,7 @@ if (backtestingBackupButton) {
             return;
         }
         showError('');
-        setText('#audit-backup-message', 'Backtesting backup created: ' + (result.body.backup?.id ?? 'listed below') + '.');
+        showMessage('Backtesting backup created: ' + (result.body.backup?.id ?? 'listed below') + '.');
         refreshStatus();
     });
 }

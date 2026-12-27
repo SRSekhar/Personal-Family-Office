@@ -12,11 +12,11 @@
  * `packages/market-data/src/diagnostics.ts` and
  * `packages/ai/src/operations.ts`).
  *
- * The endpoint is loopback-only and ungated by the operator token,
- * like `/api/v1/health`: it reveals component state, never
- * household data, and a probe must work before any credential
- * exists. It never includes credentials, keys, tokens or licence
- * documents.
+ * The endpoint is loopback-only and, when the operator-token gate
+ * is enabled, sits behind it like every other data route (Wave H
+ * auth audit): which providers are configured is operator detail,
+ * not probe material. It never includes credentials, keys, tokens
+ * or licence documents.
  */
 
 export const INTEGRATIONS_STATUS_PATH = '/api/v1/integrations/status';

@@ -191,14 +191,41 @@ function transactionDetailsMatch(row, transaction) {
     return { instrumentMatches, typeMatches, dateMatches, amountMatches, quantityMatches, unitPriceMatches, destinationMatches,
         matches: instrumentMatches && typeMatches && dateMatches && amountMatches && quantityMatches && unitPriceMatches && destinationMatches };
 }
-function transactionCandidates(row, statement, transactions, recordedAtCutoff) {
-    const eligible = transactions.filter((item) => item.accountId === statement.accountId
-        && item.recordedAt <= recordedAtCutoff && item.date >= statement.periodStart && item.date <= statement.periodEnd);
-    if (row.externalReference) {
-        const byReference = eligible.filter((item) => item.externalReference === row.externalReference);
-        return byReference;
+/**
+ * Candidate index for one statement, built in a single pass over the
+ * effective ledger. The previous per-row scan re-filtered the whole
+ * ledger twice for every statement row — O(rows × ledger), ~10 s for
+ * 1,000 rows against a 100k-transaction ledger — while a statement
+ * import is exactly the large-rows × large-ledger case. Lists keep
+ * ledger order, so candidate order (and therefore the deterministic
+ * claim/ambiguity behaviour) is unchanged.
+ */
+function buildTransactionCandidateIndex(transactions) {
+    const byReference = new Map();
+    const byInstrumentTypeDate = new Map();
+    for (const item of transactions) {
+        if (item.externalReference !== undefined) {
+            const list = byReference.get(item.externalReference) ?? [];
+            list.push(item);
+            byReference.set(item.externalReference, list);
+        }
+        const key = JSON.stringify([item.instrumentId, item.type, item.date]);
+        const list = byInstrumentTypeDate.get(key) ?? [];
+        list.push(item);
+        byInstrumentTypeDate.set(key, list);
     }
-    return eligible.filter((item) => item.instrumentId === row.instrumentId && item.type === row.type && item.date === row.effectiveAt);
+    return { byReference, byInstrumentTypeDate };
+}
+function transactionCandidates(row, index, statement, recordedAtCutoff) {
+    const indexed = row.externalReference
+        ? index.byReference.get(row.externalReference) ?? []
+        : index.byInstrumentTypeDate.get(JSON.stringify([row.instrumentId, row.type, row.effectiveAt])) ?? [];
+    // The index spans the whole ledger so a batch of statements can
+    // share it; eligibility (account, period, recorded-at cutoff) is
+    // applied to the usually-tiny candidate list, in ledger order.
+    return indexed.filter((item) => item.accountId === statement.accountId
+        && item.recordedAt <= recordedAtCutoff
+        && item.date >= statement.periodStart && item.date <= statement.periodEnd);
 }
 
 /**
@@ -246,12 +273,24 @@ export function reconcileInvestmentStatement({ statement, investmentAccounts, in
     const validated = validateInvestmentStatementEvidence({
         ...ledger, investmentStatementEvidence: [statement]
     }).investmentStatementEvidence[0];
+    return reconcileValidatedStatement({ ledger, validated, corporateActions, unappliedCorporateActions, recordedAtCutoff });
+}
+
+/**
+ * Core reconciliation over an already-validated ledger and statement,
+ * so reconciling many statements validates the (potentially
+ * 100k-transaction) ledger once instead of once per statement.
+ */
+function reconcileValidatedStatement({ ledger, validated, corporateActions, unappliedCorporateActions, recordedAtCutoff, sharedTransactions = null }) {
     if (validated.recordedAt > recordedAtCutoff) {
         return { statementId: validated.id, kind: validated.kind, status: 'unavailable',
             reason: 'The selected recorded-at cutoff predates this statement evidence.', recordedAtCutoff, rows: [] };
     }
     if (validated.kind === 'transactions') {
-        const effectiveTransactions = effectiveLedgerTransactions(ledger.investmentTransactions, recordedAtCutoff);
+        const effectiveTransactions = sharedTransactions?.effectiveTransactions
+            ?? effectiveLedgerTransactions(ledger.investmentTransactions, recordedAtCutoff);
+        const candidateIndex = sharedTransactions?.candidateIndex
+            ?? buildTransactionCandidateIndex(effectiveTransactions);
         const matchedLedgerIds = new Set();
         const ambiguousLedgerIds = new Set();
         const seenReferences = new Set();
@@ -267,7 +306,7 @@ export function reconcileInvestmentStatement({ statement, investmentAccounts, in
             // One ledger transaction reconciles at most one statement
             // row: rows are processed in statement order and a claimed
             // transaction is never a candidate again (deterministic).
-            const allCandidates = transactionCandidates(row, validated, effectiveTransactions, recordedAtCutoff);
+            const allCandidates = transactionCandidates(row, candidateIndex, validated, recordedAtCutoff);
             const candidates = allCandidates.filter((item) => !matchedLedgerIds.has(item.id) && !ambiguousLedgerIds.has(item.id));
             if (candidates.length === 0) return { sourceRowId: row.sourceRowId, status: 'unmatched-statement', ...expected,
                 ...(allCandidates.length === 0 ? {} : { candidateTransactionIds: allCandidates.map((item) => item.id) }),
@@ -363,8 +402,34 @@ export function reconcileInvestmentStatement({ statement, investmentAccounts, in
 export function reconcileInvestmentStatementEvidence(input) {
     const validated = validateInvestmentStatementEvidence(input).investmentStatementEvidence;
     const cutoff = timestamp(input.recordedAtCutoff, 'Reconciliation recorded-at cutoff');
-    const reports = validated.filter((item) => item.recordedAt <= cutoff).map((statement) => reconcileInvestmentStatement({
-        ...input, statement, recordedAtCutoff: cutoff
+    const eligible = validated.filter((item) => item.recordedAt <= cutoff);
+    // Validate the ledger once for the whole batch (previously once
+    // per statement — O(statements × ledger)). With no eligible
+    // statement the ledger is not validated, as before.
+    const ledger = eligible.length === 0 ? null : validateInvestmentLedgerCollections({
+        investmentAccounts: input.investmentAccounts,
+        investmentInstruments: input.investmentInstruments,
+        investmentTransactions: input.investmentTransactions,
+        investmentValuations: input.investmentValuations
+    });
+    // The correction-netted ledger view and candidate index are also
+    // built once and shared by every transaction statement in the
+    // batch; per statement only its rows and its unmatched-ledger
+    // listing remain.
+    let sharedTransactions = null;
+    if (eligible.some((statement) => statement.kind === 'transactions')) {
+        const effectiveTransactions = effectiveLedgerTransactions(ledger.investmentTransactions, cutoff);
+        sharedTransactions = {
+            effectiveTransactions,
+            candidateIndex: buildTransactionCandidateIndex(effectiveTransactions)
+        };
+    }
+    const reports = eligible.map((statement) => reconcileValidatedStatement({
+        ledger, validated: statement,
+        corporateActions: input.corporateActions,
+        unappliedCorporateActions: input.unappliedCorporateActions,
+        recordedAtCutoff: cutoff,
+        sharedTransactions
     }));
     return { recordedAtCutoff: cutoff, reports,
         summary: { statementCount: reports.length,

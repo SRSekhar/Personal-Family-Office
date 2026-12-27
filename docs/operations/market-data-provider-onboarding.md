@@ -134,8 +134,8 @@ The dashboard exposes `GET /api/v1/integrations/status`
 (`scripts/dashboard/server-integrations.mjs`): accounts, market
 data and AI, each `healthy` / `degraded` / `unavailable` /
 `not-configured` / `not-supported` with a plain-language detail.
-It is loopback-only and ungated by the operator token, like
-`/api/v1/health`, and it never calls a provider itself. Every
+It is loopback-only, sits behind the operator-token gate when
+that gate is enabled, and it never calls a provider itself. Every
 integration defaults to `not-configured` until a status is
 injected via the `integrationsStatus` option of
 `createDashboardServer` (an object, validated at startup, or a
@@ -165,6 +165,7 @@ function called per request).
   `requireEligibleForUse` 6 states × 3 uses matrix.
 - `scripts/dashboard/serve.test.mjs` — the integrations status
   endpoint (default, injected, per-request function, 405/403,
-  ungated, invalid status fails closed at startup) and the HTTP
+  gated when the operator token is enabled, invalid status fails
+  closed at startup) and the HTTP
   refusal of a run on a `restricted` dataset (400, eligibility
   named).

@@ -2,7 +2,7 @@ import { validateInvestmentLedgerCollections } from './investment-ledger.js';
 import { validateInvestmentCashCollections } from './investment-cash-ledger.js';
 import { analyzeInvestmentPortfolio } from './investment-portfolio.js';
 import { partitionedCorporateActions } from './investment-corporate-actions.js';
-import { validateInvestmentDrawdownSnapshots } from './investment-drawdown-snapshots.js';
+import { validateInvestmentDrawdownSnapshotsWithValidatedLedgers } from './investment-drawdown-snapshots.js';
 
 const EPSILON = 1e-10;
 
@@ -40,22 +40,52 @@ function uniqueReasons(reasons) {
 }
 
 /**
+ * Validate the ledger + cash collections once. Drawdown series
+ * validation runs completeness per observation; re-validating the
+ * full (potentially 100k-transaction) collections for every
+ * observation made that O(observations × ledger) before any FIFO
+ * work. Cores below take the validated pair; public entry points
+ * validate then delegate, preserving their error order.
+ */
+function validateLedgers(input) {
+    const ledger = validateInvestmentLedgerCollections(input);
+    const cash = validateInvestmentCashCollections({ ...input, ...ledger });
+    return { ledger, cash };
+}
+function groupBy(items, keyOf) {
+    const groups = new Map();
+    for (const item of items) {
+        const key = keyOf(item);
+        if (key === undefined) continue;
+        const list = groups.get(key) ?? [];
+        list.push(item);
+        groups.set(key, list);
+    }
+    return groups;
+}
+
+/**
  * Derive the exact position/cash component universe from the immutable ledgers.
  * Values/prices for positions are deliberately not fabricated; callers supply
  * contemporaneous valuation evidence for each required position.
  */
 export function buildInvestmentDrawdownSnapshotRequirements(input) {
+    checkRequirementsInput(input);
+    return buildRequirements(input, validateLedgers(input));
+}
+function checkRequirementsInput(input) {
     const effectiveAt = requireTimestamp(input?.effectiveAt, 'Snapshot effectiveAt');
     const recordedAtCutoff = requireTimestamp(input?.recordedAtCutoff, 'Snapshot recorded-at cutoff');
     const kind = input.kind ?? 'DailyClose';
-    const flowId = input.flowId;
     if (!['DailyClose', 'ExternalFlowPre', 'ExternalFlowPost'].includes(kind)) throw new Error('Snapshot observation kind is unsupported.');
-    if ((kind === 'DailyClose') === (flowId !== undefined)) throw new Error('Only flow-boundary snapshots may specify a flow ID.');
+    if ((kind === 'DailyClose') === (input.flowId !== undefined)) throw new Error('Only flow-boundary snapshots may specify a flow ID.');
     if (recordedAtCutoff < effectiveAt) {
         throw new Error('Snapshot recorded-at cutoff cannot precede its effective timestamp.');
     }
-    const ledger = validateInvestmentLedgerCollections(input);
-    const cash = validateInvestmentCashCollections({ ...input, ...ledger });
+    return { effectiveAt, recordedAtCutoff, kind, flowId: input.flowId };
+}
+function buildRequirements(input, { ledger, cash }) {
+    const { effectiveAt, recordedAtCutoff, kind, flowId } = checkRequirementsInput(input);
     const accounts = requireScope({ ...input, investmentAccounts: ledger.investmentAccounts });
     const accountIds = new Set(accounts.map((item) => item.id));
     const instruments = ledger.investmentInstruments.filter((item) => item.currency === input.currency);
@@ -63,9 +93,9 @@ export function buildInvestmentDrawdownSnapshotRequirements(input) {
     const transactions = ledger.investmentTransactions.filter((item) => accountIds.has(item.accountId)
         && instrumentIds.has(item.instrumentId));
     const valuations = ledger.investmentValuations.filter((item) => instrumentIds.has(item.instrumentId));
-    const boundaryFlows = kind === 'DailyClose' ? null : buildInvestmentDrawdownExternalFlows({
+    const boundaryFlows = kind === 'DailyClose' ? null : buildExternalFlows({
         ...input, startAt: effectiveAt, endAt: effectiveAt, recordedAtCutoff
-    });
+    }, { ledger, cash });
     const boundaryFlow = boundaryFlows?.flows.find((item) => item.id === flowId);
     const boundarySourceIds = new Set(boundaryFlow?.sourceIds ?? []);
     const positions = analyzeInvestmentPortfolio({
@@ -85,16 +115,17 @@ export function buildInvestmentDrawdownSnapshotRequirements(input) {
     }));
 
     const reasons = [];
+    const allCashAccountById = new Map(cash.investmentCashAccounts.map((item) => [item.id, item]));
     if (kind !== 'DailyClose') {
         if (boundaryFlows.status === 'unavailable') reasons.push(boundaryFlows.reason);
         if (!boundaryFlow) reasons.push('The flow boundary ID is not present in the authoritative external-flow ledger.');
         const sameTimeTransactions = transactions.filter((item) => item.date === effectiveAt && item.recordedAt <= recordedAtCutoff);
         const sameTimeMovements = cash.investmentCashMovements.filter((item) => item.effectiveAt === effectiveAt
-            && item.recordedAt <= recordedAtCutoff && accountIds.has(cash.investmentCashAccounts.find((account) => account.id === item.cashAccountId)?.investmentAccountId));
+            && item.recordedAt <= recordedAtCutoff && accountIds.has(allCashAccountById.get(item.cashAccountId)?.investmentAccountId));
         const sameTimeTransfers = cash.investmentCashTransfers.filter((item) => item.effectiveAt === effectiveAt
             && item.recordedAt <= recordedAtCutoff
             && [item.sourceCashAccountId, item.destinationCashAccountId].some((id) => {
-                const linkedAccount = cash.investmentCashAccounts.find((cashAccount) => cashAccount.id === id);
+                const linkedAccount = allCashAccountById.get(id);
                 return linkedAccount && accountIds.has(linkedAccount.investmentAccountId) && linkedAccount.currency === input.currency;
             }));
         if (sameTimeTransactions.length) reasons.push('Investment transactions share the external-flow timestamp and cannot be sequenced by the current ledger schema.');
@@ -113,37 +144,54 @@ export function buildInvestmentDrawdownSnapshotRequirements(input) {
     }
 
     const cashAccountById = new Map(cashAccounts.map((item) => [item.id, item]));
-    for (const cashAccount of cashAccounts) {
-        const movements = cash.investmentCashMovements.filter((item) => item.cashAccountId === cashAccount.id
-            && item.effectiveAt <= effectiveAt && item.recordedAt <= recordedAtCutoff
+    // Group the roll-forward inputs by cash account in single passes
+    // (previously every cash account rescanned all movements,
+    // transfers and visible transactions). Group lists keep the
+    // original collection order and the balance still sums movements,
+    // then transfers, then transactions, so balances and reason order
+    // are unchanged.
+    const movementsByCashAccount = groupBy(
+        cash.investmentCashMovements.filter((item) => item.effectiveAt <= effectiveAt
+            && item.recordedAt <= recordedAtCutoff
             && !(kind === 'ExternalFlowPre' && (boundarySourceIds.has('cash-movement:' + item.id)
-                || boundarySourceIds.has('cash-correction:' + item.id))));
+                || boundarySourceIds.has('cash-correction:' + item.id)))),
+        (item) => item.cashAccountId,
+    );
+    const transfersByCashAccount = new Map();
+    for (const transfer of cash.investmentCashTransfers) {
+        if (transfer.effectiveAt > effectiveAt || transfer.recordedAt > recordedAtCutoff
+            || (kind === 'ExternalFlowPre' && boundarySourceIds.has('cash-transfer:' + transfer.id))) continue;
+        for (const cashAccountId of [transfer.sourceCashAccountId, transfer.destinationCashAccountId]) {
+            const list = transfersByCashAccount.get(cashAccountId) ?? [];
+            list.push(transfer);
+            transfersByCashAccount.set(cashAccountId, list);
+        }
+    }
+    const visibleByCashAccount = groupBy(
+        visibleTransactions.filter((item) => (item.cashAccountLinkedAt ?? item.recordedAt) <= recordedAtCutoff),
+        (item) => item.cashAccountId,
+    );
+    for (const cashAccount of cashAccounts) {
+        const movements = movementsByCashAccount.get(cashAccount.id) ?? [];
         const opening = movements.filter((item) => item.type === 'OpeningBalance');
         if (opening.length !== 1) {
             reasons.push('Cash account ' + cashAccount.id + ' has no eligible opening-balance baseline at the snapshot time.');
             continue;
         }
         let balance = movements.reduce((sum, item) => sum + item.amount.amount, 0);
-        for (const transfer of cash.investmentCashTransfers) {
-            if (transfer.effectiveAt > effectiveAt || transfer.recordedAt > recordedAtCutoff
-                || (kind === 'ExternalFlowPre' && boundarySourceIds.has('cash-transfer:' + transfer.id))) continue;
+        for (const transfer of transfersByCashAccount.get(cashAccount.id) ?? []) {
             const isSource = transfer.sourceCashAccountId === cashAccount.id;
             const isDestination = transfer.destinationCashAccountId === cashAccount.id;
             if (isSource) balance -= transfer.amount.amount;
             if (isDestination) balance += transfer.amount.amount;
-            if (isSource || isDestination) {
-                const otherId = isSource ? transfer.destinationCashAccountId : transfer.sourceCashAccountId;
-                const other = cash.investmentCashAccounts.find((item) => item.id === otherId);
-                if (!other || other.createdAt > transfer.effectiveAt) {
-                    reasons.push('Cash transfer ' + transfer.id + ' references an account that did not yet exist at the transfer effective time.');
-                }
+            const otherId = isSource ? transfer.destinationCashAccountId : transfer.sourceCashAccountId;
+            const other = allCashAccountById.get(otherId);
+            if (!other || other.createdAt > transfer.effectiveAt) {
+                reasons.push('Cash transfer ' + transfer.id + ' references an account that did not yet exist at the transfer effective time.');
             }
         }
-        for (const transaction of visibleTransactions) {
-            if (transaction.cashAccountId === cashAccount.id
-                && (transaction.cashAccountLinkedAt ?? transaction.recordedAt) <= recordedAtCutoff) {
-                balance += transaction.cashAmount.amount;
-            }
+        for (const transaction of visibleByCashAccount.get(cashAccount.id) ?? []) {
+            balance += transaction.cashAmount.amount;
         }
         if (!Number.isFinite(balance)) {
             reasons.push('Cash account ' + cashAccount.id + ' roll-forward exceeds the supported numeric range.');
@@ -178,11 +226,58 @@ export function buildInvestmentDrawdownSnapshotRequirements(input) {
  * universe and cash roll-forward. This does not invent missing position prices.
  */
 export function validateInvestmentDrawdownSnapshotCompleteness({ snapshotId, ...input }) {
-    if (typeof snapshotId !== 'string' || !snapshotId.trim()) throw new Error('A drawdown snapshot ID is required.');
-    const validated = validateInvestmentDrawdownSnapshots(input).investmentDrawdownSnapshots;
-    const snapshot = validated.find((item) => item.id === snapshotId);
-    if (!snapshot) throw new Error('The requested drawdown snapshot does not exist.');
-    const requirements = buildInvestmentDrawdownSnapshotRequirements({
+    return createInvestmentDrawdownCompletenessValidator(input).validate(snapshotId);
+}
+
+/**
+ * Completeness validator for a series of snapshots over one input:
+ * the snapshot collection and the ledger/cash collections are each
+ * validated once, lazily on first use, instead of once per snapshot
+ * (the drawdown-series loop). Per-snapshot FIFO requirements still
+ * run per snapshot — that is the bitemporal substance — but the
+ * repeated full-payload validation around them does not. Error order
+ * matches the single-snapshot entry point: snapshot ID, snapshot
+ * array shape, ledger/cash validation, snapshot records, existence.
+ */
+export function createInvestmentDrawdownCompletenessValidator(input) {
+    let validatedSnapshots = null;
+    let ledgers = null;
+    const ensureValidated = () => {
+        if (validatedSnapshots !== null) return;
+        // Same order as the single-snapshot path: snapshot array
+        // shape, ledger/cash validation, snapshot records — but each
+        // validation runs once for the whole series.
+        if (!input || typeof input !== 'object' || !Array.isArray(input.investmentDrawdownSnapshots)) {
+            throw new Error('Investment drawdown snapshots must be an array.');
+        }
+        ledgers = validateLedgers(input);
+        validatedSnapshots = validateInvestmentDrawdownSnapshotsWithValidatedLedgers(input, ledgers)
+            .investmentDrawdownSnapshots;
+    };
+    return {
+        /** Validated snapshot collection, validating ledgers once. */
+        validatedSnapshots() {
+            ensureValidated();
+            return validatedSnapshots;
+        },
+        validate(snapshotId) {
+            if (typeof snapshotId !== 'string' || !snapshotId.trim()) throw new Error('A drawdown snapshot ID is required.');
+            ensureValidated();
+            const snapshot = validatedSnapshots.find((item) => item.id === snapshotId);
+            if (!snapshot) throw new Error('The requested drawdown snapshot does not exist.');
+            return checkCompleteness(input, snapshot, ledgers);
+        },
+        /** External flows over the same validated ledgers. */
+        buildExternalFlows(flowInput) {
+            checkExternalFlowsInput(flowInput);
+            ensureValidated();
+            return buildExternalFlows(flowInput, ledgers);
+        }
+    };
+}
+function checkCompleteness(input, snapshot, ledgers) {
+    const snapshotId = snapshot.id;
+    const requirements = buildRequirements({
         ...input,
         scope: snapshot.scope,
         accountId: snapshot.accountId,
@@ -191,7 +286,7 @@ export function validateInvestmentDrawdownSnapshotCompleteness({ snapshotId, ...
         recordedAtCutoff: snapshot.recordedAt,
         kind: snapshot.kind,
         flowId: snapshot.flowId
-    });
+    }, ledgers);
     const expected = new Map(requirements.expectedComponents.map((item) => [componentKey(item), item]));
     const actual = new Map(snapshot.components.map((item) => [componentKey(item), item]));
     const missingComponents = [...expected.keys()].filter((key) => !actual.has(key));
@@ -239,12 +334,18 @@ export function validateInvestmentDrawdownSnapshotCompleteness({ snapshotId, ...
  * when they share its effective timestamp; ambiguous corrections fail closed.
  */
 export function buildInvestmentDrawdownExternalFlows(input) {
+    checkExternalFlowsInput(input);
+    return buildExternalFlows(input, validateLedgers(input));
+}
+function checkExternalFlowsInput(input) {
     const startAt = requireTimestamp(input?.startAt, 'Analysis start');
     const endAt = requireTimestamp(input?.endAt, 'Analysis end');
     const recordedAtCutoff = requireTimestamp(input?.recordedAtCutoff, 'Recorded-at cutoff');
     if (startAt > endAt) throw new Error('Analysis start must not be after analysis end.');
-    const ledger = validateInvestmentLedgerCollections(input);
-    const cash = validateInvestmentCashCollections({ ...input, ...ledger });
+    return { startAt, endAt, recordedAtCutoff };
+}
+function buildExternalFlows(input, { ledger, cash }) {
+    const { startAt, endAt, recordedAtCutoff } = checkExternalFlowsInput(input);
     const accounts = requireScope({ ...input, investmentAccounts: ledger.investmentAccounts });
     const accountIds = new Set(accounts.map((item) => item.id));
     const cashAccounts = new Map(cash.investmentCashAccounts.map((item) => [item.id, item]));

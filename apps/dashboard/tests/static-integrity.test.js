@@ -513,7 +513,7 @@ describe('dashboard export reliability', () => {
         const app = await readDashboardFile('app.js');
         const exportData = app.slice(app.indexOf('function exportData()'), app.indexOf('function exportCsv()'));
 
-        expect(exportData).toContain("link.download = 'pfo-os-full-workspace-backup.json';");
+        expect(exportData).toContain("link.download = 'pfo-os-full-workspace-backup-' + localDate + '.json';");
         // Compact JSON: pretty-printing can push a near-cap workspace
         // past the 32 MiB import limit, so the export would not
         // re-import. Both backup exports stay compact.
@@ -793,7 +793,7 @@ describe('full workspace backup contract', () => {
         expect(app).toContain('INVESTMENT_ALLOCATION_STORAGE_KEY');
         expect(app).toContain('persistInvestmentAllocationPolicies(backup.investmentAllocationPolicies)');
         expect(app).toContain('backup.includesHistoricalSnapshots && !persistJson(localStorage, HISTORICAL_STORAGE_KEY, backup.historicalSnapshots)');
-        expect(app).toContain("'pfo-os-full-workspace-backup.json'");
+        expect(app).toContain("'pfo-os-full-workspace-backup-' + localDate + '.json'");
         expect(app).toContain("window.dispatchEvent(new Event('pfo:cashflow-restored'))");
         expect(backup).toContain('includesCashFlow');
         expect(backup).toContain('includesHistoricalSnapshots');

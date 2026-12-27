@@ -561,8 +561,12 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
         // reveal component state, never household data, and a probe
         // must work before any credential exists. Health never touches
         // the database; readiness reports per-component state and
-        // answers 503 while any component is unusable.
-        if (pathname === HEALTH_PATH || pathname === READINESS_PATH || pathname === MONITORING_PATH) {
+        // answers 503 while any component is unusable. The richer
+        // monitoring aggregate (backup counts/ages, payload capacity,
+        // request metrics) and the integrations status are NOT
+        // probes: they sit behind the operator gate below (Wave H
+        // auth audit), so enabling the gate actually closes them.
+        if (pathname === HEALTH_PATH || pathname === READINESS_PATH) {
             if (request.method !== 'GET') {
                 sendJson(response, 405, { error: 'Method not allowed.' });
                 return;
@@ -580,47 +584,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 backtestWorkspace,
                 missingRuntimeModules: findMissingRuntimeModules(root),
             });
-            if (pathname === MONITORING_PATH) {
-                // Aggregated local monitoring: readiness + aggregate
-                // metrics + backup-verification / rollback-drill
-                // status summaries + deterministic alerts. Status
-                // files are size-capped and summarized; missing or
-                // malformed reads as unknown, never healthy. Always
-                // 200: the payload status field carries severity so
-                // the dashboard can render degraded state.
-                sendJson(response, 200, buildMonitoringStatus({
-                    readiness,
-                    metrics: requestMetrics.snapshot(),
-                    backupVerification: summarizeBackupVerificationStatus(
-                        readStatusFile(backupVerificationStatusFile)),
-                    rollbackDrill: summarizeRollbackDrillStatus(
-                        readStatusFile(rollbackDrillStatusFile)),
-                    capacity: typeof database?.getStatus === 'function' ? database.getStatus().capacity ?? null : null,
-                    thresholds: monitoringThresholds,
-                }));
-                return;
-            }
             sendJson(response, readiness.ready ? 200 : 503, readiness);
-            return;
-        }
-        // Operator integration status (Mission 8, Agent F). Read-only
-        // and ungated like the health probes: it reveals component
-        // state, never household data, and never activates or calls
-        // any provider. Defaults to not-configured for every
-        // integration when nothing is injected.
-        if (pathname === INTEGRATIONS_STATUS_PATH) {
-            if (request.method !== 'GET') {
-                sendJson(response, 405, { error: 'Method not allowed.' });
-                return;
-            }
-            if (!isSafeLocalApiRequest(request)) {
-                sendJson(response, 403, { error: 'Integration status accepts requests only from this local dashboard origin.' });
-                return;
-            }
-            const status = typeof integrationsStatusOption === 'function'
-                ? buildIntegrationsStatus(integrationsStatusOption())
-                : buildIntegrationsStatus(integrationsStatusOption ?? {});
-            sendJson(response, 200, status);
             return;
         }
         // Browser session endpoints (D-2). They exist only while the
@@ -693,7 +657,14 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 // cookie was tossed: revoke every existing session
                 // (the real one cannot be told from the planted one),
                 // then issue fresh and clear the narrower paths.
-                if (hasDuplicateOperatorSessionCookie(request)) operatorSessions.revokeAll();
+                if (hasDuplicateOperatorSessionCookie(request)) {
+                    operatorSessions.revokeAll();
+                } else {
+                    // Session rotation: a session presented at login
+                    // is revoked before the fresh one is issued, so a
+                    // pre-login session id never survives sign-in.
+                    operatorSessions.revoke(parseOperatorSessionCookie(request));
+                }
                 const session = operatorSessions.create();
                 audit.record(AUDIT_EVENTS.LOGIN_SUCCESS, { method: 'session' }, requestId);
                 sendJson(response, 200,
@@ -811,6 +782,63 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
             }
         }
 
+        // Aggregated local monitoring (behind the operator gate
+        // above when enabled; see the probe comment). Backup
+        // counts/ages and payload capacity are operator detail.
+        if (pathname === MONITORING_PATH) {
+            if (request.method !== 'GET') {
+                sendJson(response, 405, { error: 'Method not allowed.' });
+                return;
+            }
+            if (!isSafeLocalApiRequest(request)) {
+                sendJson(response, 403, { error: 'Health probes accept requests only from this local dashboard origin.' });
+                return;
+            }
+            const readiness = buildReadinessStatus({
+                database,
+                backtestWorkspace,
+                missingRuntimeModules: findMissingRuntimeModules(root),
+            });
+            // Aggregated local monitoring: readiness + aggregate
+            // metrics + backup-verification / rollback-drill
+            // status summaries + deterministic alerts. Status
+            // files are size-capped and summarized; missing or
+            // malformed reads as unknown, never healthy. Always
+            // 200: the payload status field carries severity so
+            // the dashboard can render degraded state.
+            sendJson(response, 200, buildMonitoringStatus({
+                readiness,
+                metrics: requestMetrics.snapshot(),
+                backupVerification: summarizeBackupVerificationStatus(
+                    readStatusFile(backupVerificationStatusFile)),
+                rollbackDrill: summarizeRollbackDrillStatus(
+                    readStatusFile(rollbackDrillStatusFile)),
+                capacity: typeof database?.getStatus === 'function' ? database.getStatus().capacity ?? null : null,
+                thresholds: monitoringThresholds,
+            }));
+            return;
+        }
+        // Operator integration status (Mission 8, Agent F). Read-only,
+        // never activates or calls any provider, and defaults to
+        // not-configured for every integration when nothing is
+        // injected. Behind the operator gate above when the gate is
+        // enabled (Wave H auth audit): which providers are configured
+        // is operator detail, not probe material.
+        if (pathname === INTEGRATIONS_STATUS_PATH) {
+            if (request.method !== 'GET') {
+                sendJson(response, 405, { error: 'Method not allowed.' });
+                return;
+            }
+            if (!isSafeLocalApiRequest(request)) {
+                sendJson(response, 403, { error: 'Integration status accepts requests only from this local dashboard origin.' });
+                return;
+            }
+            const status = typeof integrationsStatusOption === 'function'
+                ? buildIntegrationsStatus(integrationsStatusOption())
+                : buildIntegrationsStatus(integrationsStatusOption ?? {});
+            sendJson(response, 200, status);
+            return;
+        }
         // Server-side Ollama proxy (ruling 6A). The browser posts
         // same-origin (CSP connect-src 'self' unchanged); this
         // loopback server forwards only to its configured loopback

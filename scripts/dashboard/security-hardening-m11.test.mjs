@@ -22,6 +22,11 @@
  * - shared backup-creation quota (database + backtest), over-quota
  *   and stale-restore attempts create no file;
  * - aiProviderSelection preserve-merge on workspace save.
+ *
+ * Wave H auth-audit additions:
+ * - monitoring + integrations status sit behind the operator gate
+ *   when it is enabled (health/readiness probes stay ungated);
+ * - signing in again rotates (revokes) the presented session.
  */
 /* global fetch */
 import { Buffer } from 'node:buffer';
@@ -529,4 +534,61 @@ describe('backup-creation quota and restore pre-backup (audit fix B)', () => {
         expect(after.updatedAt).toBe(updatedAt);
         expect(after.payload.records[0].name).toBe('Savings');
     }, 120_000);
+});
+
+describe('Wave H auth audit: gated operator-detail endpoints', () => {
+    it('requires auth for monitoring and integrations when the gate is on, probes stay open', async () => {
+        const { origin } = await start();
+        for (const path of ['/api/v1/monitoring', '/api/v1/integrations/status']) {
+            const unauthenticated = await fetch(`${origin}${path}`);
+            expect(unauthenticated.status).toBe(401);
+            expect((await unauthenticated.json()).error)
+                .toBe('Operator authentication is required for this local API.');
+            const bearer = await fetch(`${origin}${path}`, {
+                headers: { Authorization: `Bearer ${TOKEN}` },
+            });
+            expect(bearer.status).toBe(200);
+        }
+        // Liveness/readiness remain credential-free probes.
+        expect((await fetch(`${origin}/api/v1/health`)).status).toBe(200);
+        expect((await fetch(`${origin}/api/v1/ready`)).status).not.toBe(401);
+        // A signed-in browser session authorizes them like any route.
+        const signedIn = await login(origin, TOKEN);
+        const cookie = signedIn.headers.getSetCookie()[0].split(';')[0];
+        for (const path of ['/api/v1/monitoring', '/api/v1/integrations/status']) {
+            expect((await fetch(`${origin}${path}`, { headers: { Cookie: cookie } })).status)
+                .toBe(200);
+        }
+    });
+
+    it('keeps monitoring and integrations open while the gate is off', async () => {
+        const { origin } = await start({ operatorAuth: { enabled: false } });
+        expect((await fetch(`${origin}/api/v1/monitoring`)).status).toBe(200);
+        expect((await fetch(`${origin}/api/v1/integrations/status`)).status).toBe(200);
+        expect((await fetch(`${origin}/api/v1/monitoring`, { method: 'POST' })).status).toBe(405);
+    });
+
+    it('rotates the session on re-login: the presented session is revoked', async () => {
+        const { origin } = await start();
+        const first = await login(origin, TOKEN);
+        const firstCookie = first.headers.getSetCookie()[0].split(';')[0];
+        expect((await fetch(`${origin}/api/v1/auth/session`, {
+            headers: { Cookie: firstCookie },
+        })).status).toBe(200);
+        const second = await login(origin, TOKEN, { Cookie: firstCookie });
+        expect(second.status).toBe(200);
+        const secondCookie = second.headers.getSetCookie()[0].split(';')[0];
+        expect(secondCookie).not.toBe(firstCookie);
+        const oldSession = await (await fetch(`${origin}/api/v1/auth/session`, {
+            headers: { Cookie: firstCookie },
+        })).json();
+        expect(oldSession.authenticated).toBe(false);
+        expect((await fetch(`${origin}/api/v1/monitoring`, {
+            headers: { Cookie: firstCookie },
+        })).status).toBe(401);
+        const newSession = await (await fetch(`${origin}/api/v1/auth/session`, {
+            headers: { Cookie: secondCookie },
+        })).json();
+        expect(newSession.authenticated).toBe(true);
+    });
 });

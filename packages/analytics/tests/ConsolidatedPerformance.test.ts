@@ -649,3 +649,25 @@ describe('rights cash + TWR look-ahead (QA calc audit)', () => {
         expect(result.timeWeightedReturn.unavailableReason).toContain('after the as-of date');
     });
 });
+
+describe('snapshot dates at scale (Wave H3)', () => {
+    it('returns one snapshot per requested date, duplicates included and equal', () => {
+        const f = fixture();
+        const duplicate = new Date('2024-06-01T00:00:00Z');
+        const result = analyzeConsolidatedPerformance({
+            accounts: [f.account],
+            instruments: [f.instrument],
+            transactions: [
+                f.txn(InvestmentTransactionType.Purchase, '2024-01-01T00:00:00Z', -1000, 10, 100),
+            ],
+            valuations: [f.valuation(120, '2025-01-01T00:00:00Z')],
+            asOfDate: new Date('2025-01-01T00:00:00Z'),
+            snapshotDates: [duplicate, new Date('2024-06-01T00:00:00Z'), new Date('2024-03-01T00:00:00Z')],
+        });
+        expect(result.snapshots).toHaveLength(3);
+        expect(result.snapshots[0]?.asOfDate).toBe('2024-03-01T00:00:00.000Z');
+        expect(result.snapshots[1]).toEqual(result.snapshots[2]);
+        expect(result.snapshots[1]).not.toBe(result.snapshots[2]);
+        expect(result.snapshots[1]?.costBasisPaise).toBe(100_000);
+    });
+});

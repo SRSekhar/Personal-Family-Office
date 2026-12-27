@@ -66,6 +66,18 @@ describe('operator session store', () => {
         expect(store.count()).toBe(0);
     });
 
+    it('bounds live sessions, evicting the oldest past the cap', () => {
+        const store = createOperatorSessionStore({ ttlMs: 60_000, maxSessions: 3 });
+        const created = [store.create(), store.create(), store.create(), store.create()];
+        expect(store.count()).toBe(3);
+        expect(store.validate(created[0].id)).toBe(null);
+        for (const session of created.slice(1)) {
+            expect(store.validate(session.id)).not.toBe(null);
+        }
+        expect(() => createOperatorSessionStore({ maxSessions: 0 })).toThrow(/maxSessions/);
+        expect(() => createOperatorSessionStore({ maxSessions: 1.5 })).toThrow(/maxSessions/);
+    });
+
     it('uses the 30-minute production TTL by default', () => {
         expect(OPERATOR_SESSION_TTL_MS).toBe(30 * 60 * 1000);
         const store = createOperatorSessionStore();
