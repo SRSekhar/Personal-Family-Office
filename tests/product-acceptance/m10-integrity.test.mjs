@@ -99,7 +99,7 @@ describe('backup/restore collection coverage (tripwires)', () => {
 
     it('keeps the FIRE online-backup tripwire at 38 with its rationale', () => {
         const smoke = readRepo('scripts/dashboard/fire-planner-browser-smoke.mjs');
-        expect(smoke).toContain('expectedBackupCollectionCount, 38');
+        expect(smoke).toContain('expectedBackupCollectionCount, 39');
         // 33 required + sessions + runs + dashboardImportHistory populated by
         // that smoke; connections/sync/illiquidAssets absent (never populated there). If a workstream adds an
         // that smoke; connections/sync/instrumentClassifications absent (optional, unpopulated there). If a workstream adds an
