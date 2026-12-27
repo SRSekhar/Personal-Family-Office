@@ -10,6 +10,14 @@
  * module is the restore-specific wrapper preserving the J3 labels
  * and API. Guards (fail-closed, two-step 15s arming, single,
  * Cancel focused first) live in the generic confirmer.
+ *
+ * Wave M1 audit: stacking was refused only one way (a confirm
+ * over the restore preview). The reverse was open — an async
+ * backup read could finish while a destructive confirmation was
+ * pending and stack the restore preview over it; after the
+ * restore landed, the stale confirmation underneath could still
+ * act on the restored workspace. `isBlocked` closes that
+ * direction: the preview refuses to open over a pending confirm.
  */
 
 import { CONFIRM_ARM_TIMEOUT_MS, createConfirmDialogConfirmer } from './confirm-dialog.js';
@@ -26,6 +34,7 @@ export function createRestorePreviewConfirmer({
     armTimeoutMs = RESTORE_PREVIEW_ARM_TIMEOUT_MS,
     setTimeoutFn = setTimeout,
     clearTimeoutFn = clearTimeout,
+    isBlocked = null,
 }) {
     const confirmer = createConfirmDialogConfirmer({
         dialog,
@@ -41,6 +50,14 @@ export function createRestorePreviewConfirmer({
             return confirmer.isOpen;
         },
         confirm(text) {
+            // Fail closed rather than stack over a pending
+            // destructive confirmation (see header). A throwing
+            // probe also fails closed.
+            try {
+                if (isBlocked && isBlocked()) return Promise.resolve(false);
+            } catch {
+                return Promise.resolve(false);
+            }
             return confirmer.confirm(text, {
                 confirmLabel: RESTORE_PREVIEW_CONFIRM_LABEL,
                 armedLabel: RESTORE_PREVIEW_ARMED_LABEL,

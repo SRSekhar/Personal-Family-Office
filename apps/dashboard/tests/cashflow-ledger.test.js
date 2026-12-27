@@ -375,3 +375,78 @@ describe('cash flow validation memoization (Wave L3)', () => {
         expect(second[1].amount).toBe(21000);
     });
 });
+
+describe('cash flow subset validation (Wave M2)', () => {
+    it('filter/sort subsets keep validated element identity and feed summaries/exports directly', () => {
+        const frozen = deepFreeze(structuredClone(entries));
+        const validated = validateCashFlowEntries(frozen);
+        const filtered = filterCashFlowEntries(frozen, { period: '2026-10' });
+        expect(Object.isFrozen(filtered)).toBe(true);
+        // Same objects, not re-validated copies: provenance, not shape.
+        for (const entry of filtered) expect(validated).toContain(entry);
+        const shown = sortCashFlowEntries(filtered, 'amount-high');
+        expect(Object.isFrozen(shown)).toBe(true);
+        for (const entry of shown) expect(validated).toContain(entry);
+        expect(validateCashFlowEntries(filtered)).toBe(filtered);
+        expect(validateCashFlowEntries(shown)).toBe(shown);
+        expect(summarizeCashFlow(shown)).toEqual({
+            period: 'all', income: 100000, expenses: 20000, net: 80000, transactionCount: 2
+        });
+        expect(cashFlowFilteredSummaryToCsv(shown)).toContain('"100000"');
+        expect(() => filtered.push(validated[0])).toThrow(TypeError);
+        expect(() => shown.sort()).toThrow(TypeError);
+    });
+
+    it('ad-hoc subsets of validated entries validate by provenance, duplicates still fail closed', () => {
+        const validated = validateCashFlowEntries(structuredClone(entries));
+        const recurring = validated.filter((entry) => entry.recurring);
+        expect(validateCashFlowEntries(recurring)).toBe(recurring);
+        expect(summarizeCashFlowByCategory(recurring, 'all').map((row) => row.category))
+            .toEqual(['Salary', 'Housing']);
+        expect(() => validateCashFlowEntries([validated[0], validated[0]]))
+            .toThrow(/invalid or duplicate/);
+        // A mutable validated result is not a registered subset:
+        // pushing an unvalidated entry must be caught on re-check.
+        const mutableResult = validateCashFlowEntries(structuredClone(entries));
+        mutableResult.push({ ...entries[0], id: 'raw-1', amount: -1 });
+        expect(() => validateCashFlowEntries(mutableResult)).toThrow(/invalid or duplicate/);
+    });
+
+    it('spread, cloned, or never-validated entries always take full validation', () => {
+        const validated = validateCashFlowEntries(structuredClone(entries));
+        expect(Object.isFrozen(validated[0])).toBe(true);
+        expect(() => { validated[0].amount = -1; }).toThrow(TypeError);
+        expect(() => validateCashFlowEntries([{ ...validated[0], amount: -1 }]))
+            .toThrow(/invalid or duplicate/);
+        expect(() => validateCashFlowEntries([structuredClone(validated[0])].map(
+            (entry) => ({ ...entry, amount: 100.123 })))).toThrow(/invalid or duplicate/);
+        const frozenRawInvalid = deepFreeze([{ ...entries[0], amount: -1 }]);
+        expect(() => validateCashFlowEntries(frozenRawInvalid)).toThrow(/invalid or duplicate/);
+        // Mixed validated + raw-valid still normalizes through full validation.
+        const mixed = validateCashFlowEntries([validated[0],
+            { ...entries[1], category: '  Housing  ' }]);
+        expect(mixed[1].category).toBe('Housing');
+        expect(mixed[0]).not.toBe(validated[0]);
+    });
+
+    it('validated copies are frozen but caller input stays mutable and re-validates after edit', () => {
+        const mutable = structuredClone(entries);
+        const first = validateCashFlowEntries(mutable);
+        expect(Object.isFrozen(first[0])).toBe(true);
+        expect(Object.isFrozen(mutable[0])).toBe(false);
+        mutable[1].amount = 21000;
+        const second = validateCashFlowEntries(mutable);
+        expect(second).not.toBe(first);
+        expect(second[1].amount).toBe(21000);
+        expect(first[1].amount).toBe(20000);
+    });
+
+    it('empty subsets and empty ledgers behave as before', () => {
+        const frozen = deepFreeze(structuredClone(entries));
+        const none = filterCashFlowEntries(frozen, { search: 'no match' });
+        expect(none).toEqual([]);
+        expect(sortCashFlowEntries(none)).toEqual([]);
+        expect(summarizeCashFlow(sortCashFlowEntries(none)).transactionCount).toBe(0);
+        expect(validateCashFlowEntries([])).toEqual([]);
+    });
+});

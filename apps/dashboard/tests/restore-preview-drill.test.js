@@ -171,6 +171,37 @@ describe('restore preview dialog (Wave J3)', () => {
         cancelButton.click();
         await expect(second).resolves.toBe(false);
     });
+
+    it('refuses to stack over a pending destructive confirmation (Wave M1)', async () => {
+        const dialog = new StubDialog();
+        const cancelButton = new StubElement();
+        let confirmDialogOpen = true;
+        const confirmer = createRestorePreviewConfirmer({
+            dialog,
+            previewText: new StubElement(),
+            confirmButton: new StubElement(),
+            cancelButton,
+            isBlocked: () => confirmDialogOpen,
+        });
+        await expect(confirmer.confirm('preview')).resolves.toBe(false);
+        expect(dialog.open).toBe(false);
+        expect(confirmer.isOpen).toBe(false);
+        // Once the other confirmation settles, the preview opens.
+        confirmDialogOpen = false;
+        const pending = confirmer.confirm('preview');
+        expect(dialog.open).toBe(true);
+        cancelButton.click();
+        await expect(pending).resolves.toBe(false);
+        // A throwing probe fails closed too.
+        const broken = createRestorePreviewConfirmer({
+            dialog: new StubDialog(),
+            previewText: new StubElement(),
+            confirmButton: new StubElement(),
+            cancelButton: new StubElement(),
+            isBlocked: () => { throw new Error('probe failed'); },
+        });
+        await expect(broken.confirm('preview')).resolves.toBe(false);
+    });
 });
 
 const VALID_RECORD = {

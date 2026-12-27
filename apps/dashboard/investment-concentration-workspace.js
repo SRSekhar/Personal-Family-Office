@@ -373,6 +373,14 @@ export function initializeInvestmentConcentrationWorkspace() {
             if (!confirmed) return;
             // Post-confirm re-validation: commit below refuses if
             // the policy baseline changed while the dialog was open.
+            // Wave M1: also re-check the workspace gate and
+            // re-validate against the current ledger (see the
+            // allocation workspace).
+            if (!privateWorkspace()) throw new Error('Switch to the private workspace before saving concentration limits.');
+            const ledgerNow = readLedger();
+            validateInvestmentConcentrationPolicies(validated, {
+                accounts: ledgerNow.investmentAccounts, instruments: ledgerNow.investmentInstruments
+            });
             const commit = () => {
                 if (localStorage.getItem(POLICY_KEY) !== baseline) throw new Error('Concentration policies changed in another tab. Reload policy history and retry; no changes were written.');
                 localStorage.setItem(POLICY_KEY, JSON.stringify(validated));

@@ -53,6 +53,17 @@ class StubDialog extends StubElement {
     backdropClick() {
         this.listeners.get('click')?.({ target: this });
     }
+    // Programmatic close(): the element closes and a close event
+    // fires (queued as a task in a real browser).
+    externalClose() {
+        this.open = false;
+        this.listeners.get('close')?.({});
+    }
+    // A queued close event delivered late, after a new request
+    // has already re-opened the dialog.
+    staleCloseEvent() {
+        this.listeners.get('close')?.({});
+    }
 }
 
 function makeConfirmer() {
@@ -306,5 +317,91 @@ describe('Wave L2 ranked-remainder wiring', () => {
         expect(css).toContain(
             '.confirm-dialog .dialog-actions .button{max-width:100%;min-width:0;white-space:normal');
         expect(css).toContain('.restore-preview-dialog,.confirm-dialog{width:min(720px,calc(100% - 30px))}');
+    });
+});
+
+describe('Wave M1 confirm-conversion audit fixes', () => {
+    it('settles false on an external close instead of hanging forever', async () => {
+        const { dialog, cancelButton, confirmer } = makeConfirmer();
+        const pending = confirmer.confirm('Delete?', DELETE_OPTIONS);
+        dialog.externalClose();
+        await expect(pending).resolves.toBe(false);
+        expect(confirmer.isOpen).toBe(false);
+        // A later request is served normally, not refused forever
+        // by the dead pending state.
+        const second = confirmer.confirm('Delete?', DELETE_OPTIONS);
+        expect(dialog.open).toBe(true);
+        cancelButton.click();
+        await expect(second).resolves.toBe(false);
+    });
+
+    it('ignores a stale close event delivered after a new request opened', async () => {
+        const { dialog, confirmButton, confirmer } = makeConfirmer();
+        const first = confirmer.confirm('Delete?', DELETE_OPTIONS);
+        confirmButton.click();
+        confirmButton.click();
+        await expect(first).resolves.toBe(true);
+        const second = confirmer.confirm('Replace?', DELETE_OPTIONS);
+        // The queued close event from the first settle arrives now,
+        // while the second dialog is open: it must not cancel it.
+        dialog.staleCloseEvent();
+        expect(confirmer.isOpen).toBe(true);
+        confirmButton.click();
+        confirmButton.click();
+        await expect(second).resolves.toBe(true);
+    });
+
+    it('resets the title instead of inheriting the previous action', async () => {
+        const { titleText, cancelButton, confirmer } = makeConfirmer();
+        const first = confirmer.confirm('Delete?', DELETE_OPTIONS);
+        expect(titleText.textContent).toBe('Delete record');
+        cancelButton.click();
+        await expect(first).resolves.toBe(false);
+        const second = confirmer.confirm('Proceed?', {
+            confirmLabel: 'Proceed',
+            armedLabel: 'Confirm — click again within 15 seconds',
+        });
+        expect(titleText.textContent).toBe('Are you sure?');
+        cancelButton.click();
+        await expect(second).resolves.toBe(false);
+    });
+
+    it('fails closed and clears pending state when focus throws after opening', async () => {
+        const { dialog, cancelButton, confirmer } = makeConfirmer();
+        cancelButton.focus = () => { throw new Error('focus failed'); };
+        await expect(confirmer.confirm('Delete?', DELETE_OPTIONS)).resolves.toBe(false);
+        expect(confirmer.isOpen).toBe(false);
+        expect(dialog.open).toBe(false);
+        cancelButton.focus = () => { cancelButton.focused = true; };
+        const second = confirmer.confirm('Delete?', DELETE_OPTIONS);
+        expect(dialog.open).toBe(true);
+        cancelButton.click();
+        await expect(second).resolves.toBe(false);
+    });
+
+    it('confirmInPage fails closed when querySelector throws', async () => {
+        const documentRef = {
+            querySelector() { throw new Error('broken document'); },
+        };
+        await expect(confirmInPage('Delete?', {}, documentRef)).resolves.toBe(false);
+    });
+
+    it('pins the Wave M1 post-confirm baselines and guards in wiring', async () => {
+        const cashflow = await readFile(new URL('../cashflow.js', import.meta.url), 'utf8');
+        // Transaction delete, budget delete, budget copy and
+        // duplicate-save baseline storage around the async confirm,
+        // like the import previews already did.
+        expect(cashflow.match(/changed in another tab while confirming/g)).toHaveLength(4);
+        const family = await readFile(new URL('../family-setup.js', import.meta.url), 'utf8');
+        expect(family).toContain('let saveInFlight = false;');
+        expect(family).toContain('if (record === recordAtSave) dirty = false;');
+        const mission6 = await readFile(new URL('../mission6-views.js', import.meta.url), 'utf8');
+        expect(mission6).toContain('const historyBaseline = localStorage.getItem(IMPORT_HISTORY_KEY);');
+        const app = await readFile(new URL('../app.js', import.meta.url), 'utf8');
+        expect(app).toContain("isBlocked: () => $('#confirm-dialog')?.open === true,");
+        for (const name of ['investment-allocation-workspace.js', 'investment-concentration-workspace.js']) {
+            const source = await readFile(new URL('../' + name, import.meta.url), 'utf8');
+            expect(source, name).toContain('const ledgerNow = readLedger();');
+        }
     });
 });

@@ -253,6 +253,10 @@ const restorePreviewConfirmer = createRestorePreviewConfirmer({
     previewText: $('#restore-preview-text'),
     confirmButton: $('#restore-preview-confirm-button'),
     cancelButton: $('#restore-preview-cancel-button'),
+    // Wave M1: never stack the restore preview over a pending
+    // destructive confirmation (the reverse guard lives in
+    // confirmDestructive/confirmInPage below).
+    isBlocked: () => $('#confirm-dialog')?.open === true,
 });
 
 /**
