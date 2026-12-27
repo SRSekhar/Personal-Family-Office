@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
+import { deepFreeze } from './workspace-snapshot.js';
 
 const base = () => ({
     investmentAccounts: [{ id: 'account-1', name: 'Brokerage', institution: 'Example', type: 'Brokerage', currency: 'INR' }],
@@ -105,5 +106,64 @@ describe('investment ledger sub-paise refusal (ruling 5B)', () => {
         const validated = validateInvestmentLedgerCollections(value);
         expect(validated.investmentTransactions[0].unitPrice.amount).toBe(33.335);
         expect(validated.investmentValuations[0].price.amount).toBe(110.1234);
+    });
+});
+
+describe('investment ledger validation memoization (Wave L3)', () => {
+    const frozenBase = () => {
+        const value = base();
+        for (const key of Object.keys(value)) deepFreeze(value[key]);
+        return value;
+    };
+
+    it('reuses the validated result for the same frozen snapshot collections', () => {
+        const value = frozenBase();
+        const first = validateInvestmentLedgerCollections(value);
+        // Fresh wrapper, same constituent identities (every render).
+        expect(validateInvestmentLedgerCollections({ ...value })).toBe(first);
+        expect(first).toEqual(base());
+        expect(Object.isFrozen(first.investmentTransactions)).toBe(true);
+        expect(Object.isFrozen(first.investmentTransactions[0].cashAmount)).toBe(true);
+    });
+
+    it('recomputes after an edit and never serves the stale figure', () => {
+        const value = frozenBase();
+        const before = validateInvestmentLedgerCollections(value);
+        const edited = {
+            ...value,
+            investmentTransactions: deepFreeze([{
+                ...value.investmentTransactions[0],
+                cashAmount: { amount: -250.75, currency: 'INR' },
+                quantity: 2.5,
+                unitPrice: { amount: 100.30, currency: 'INR' },
+            }]),
+        };
+        const after = validateInvestmentLedgerCollections(edited);
+        expect(after).not.toBe(before);
+        expect(after.investmentTransactions[0].cashAmount.amount).toBe(-250.75);
+        expect(before.investmentTransactions[0].cashAmount.amount).toBe(-200);
+    });
+
+    it('malformed frozen collections fail closed on every call', () => {
+        const value = frozenBase();
+        const malformed = {
+            ...value,
+            investmentTransactions: deepFreeze([{
+                ...value.investmentTransactions[0], accountId: 'missing',
+            }]),
+        };
+        expect(() => validateInvestmentLedgerCollections(malformed)).toThrow(/unknown account/i);
+        expect(() => validateInvestmentLedgerCollections(malformed)).toThrow(/unknown account/i);
+    });
+
+    it('mutable inputs always re-validate (persist/backup paths unchanged)', () => {
+        const value = base();
+        const first = validateInvestmentLedgerCollections(value);
+        value.investmentTransactions[0].cashAmount.amount = -300;
+        value.investmentTransactions[0].quantity = 3;
+        const second = validateInvestmentLedgerCollections(value);
+        expect(second).not.toBe(first);
+        expect(second.investmentTransactions[0].cashAmount.amount).toBe(-300);
+        expect(Object.isFrozen(second)).toBe(false);
     });
 });

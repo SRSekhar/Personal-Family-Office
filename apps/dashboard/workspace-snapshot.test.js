@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
     announceWorkspaceUpdated,
+    createValidationMemo,
     createWorkspaceSnapshot,
+    deepFreeze,
     onWorkspaceUpdated,
     readStoredJson,
     shouldRefreshForEvent,
@@ -104,5 +106,56 @@ describe('shared workspace snapshot (ruling 4A)', () => {
             if (previous === undefined) delete globalThis.localStorage;
             else globalThis.localStorage = previous;
         }
+    });
+});
+
+describe('validation memoization (Wave L3)', () => {
+    it('computes once for the same deep-frozen parts and shares the frozen result', () => {
+        const memo = createValidationMemo();
+        const parts = [deepFreeze([{ id: 1 }]), deepFreeze([{ id: 2 }])];
+        let calls = 0;
+        const compute = () => { calls += 1; return { total: 3, rows: [{ amount: 3 }] }; };
+        const first = memo.run(parts, compute);
+        expect(memo.run([...parts], compute)).toBe(first);
+        expect(calls).toBe(1);
+        expect(Object.isFrozen(first)).toBe(true);
+        expect(Object.isFrozen(first.rows[0])).toBe(true);
+    });
+
+    it('recomputes when any constituent identity changes (no stale figure after edit)', () => {
+        const memo = createValidationMemo();
+        const accounts = deepFreeze([{ id: 'a' }]);
+        let calls = 0;
+        const computeFor = (amount) => () => { calls += 1; return { amount }; };
+        const before = memo.run([accounts, deepFreeze([{ amount: 100 }])], computeFor(100));
+        const after = memo.run([accounts, deepFreeze([{ amount: 250 }])], computeFor(250));
+        expect(calls).toBe(2);
+        expect(before.amount).toBe(100);
+        expect(after.amount).toBe(250);
+    });
+
+    it('never caches mutable or shallow-frozen inputs', () => {
+        const memo = createValidationMemo();
+        let calls = 0;
+        const mutable = [{ amount: 100 }];
+        const compute = () => { calls += 1; return { amount: mutable[0].amount }; };
+        expect(memo.run([mutable], compute).amount).toBe(100);
+        mutable[0].amount = 999;
+        // Same identity, mutated content: must recompute, never stale.
+        expect(memo.run([mutable], compute).amount).toBe(999);
+        const shallow = Object.freeze([{ amount: 1 }]);
+        memo.run([shallow], compute);
+        memo.run([shallow], compute);
+        expect(calls).toBe(4);
+    });
+
+    it('does not cache failures: malformed input throws on every call', () => {
+        const memo = createValidationMemo();
+        const bad = deepFreeze([{ amount: 'x' }]);
+        let calls = 0;
+        const compute = () => { calls += 1; throw new Error('malformed'); };
+        expect(() => memo.run([bad], compute)).toThrow('malformed');
+        expect(() => memo.run([bad], compute)).toThrow('malformed');
+        expect(calls).toBe(2);
     });
 });
