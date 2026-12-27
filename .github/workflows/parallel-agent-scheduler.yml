@@ -24,7 +24,7 @@ jobs:
   dispatch-workers:
     # Pause hourly agent invocations until the remaining tool-permission issue is diagnosed.
     # Manual workflow_dispatch remains available for an intentional canary.
-    if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && !contains(github.event.head_commit.message || '', '[skip-agent-dispatch]') }}
+    if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !contains(github.event.head_commit.message || '', '[skip-agent-dispatch]')) }}
     name: Dispatch parallel engineering workers
     runs-on: ubuntu-latest
     timeout-minutes: 3
