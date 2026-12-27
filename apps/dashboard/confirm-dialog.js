@@ -10,8 +10,11 @@
  *
  * Guards match the restore preview, never weakened:
  *  - Fail-closed: cancel, Escape, backdrop click, a dialog that
- *    cannot open, or a second concurrent request all resolve
- *    `false` (nothing happens).
+ *    cannot open, a dialog closed externally while pending, or a
+ *    second concurrent request all resolve `false` (nothing
+ *    happens). Wave M1 audit: an external close previously left
+ *    the pending promise unsettled forever, hanging the caller
+ *    and refusing every later confirmation until reload.
  *  - Two-step arming: the first confirm click only arms the button,
  *    a second click within 15 seconds confirms, and an armed button
  *    auto-disarms itself so a later stray click cannot proceed.
@@ -65,7 +68,9 @@ export function createConfirmDialogConfirmer({
         if (pendingResolve === null) return;
         const resolve = pendingResolve;
         pendingResolve = null;
-        disarm();
+        // A label/attribute failure must never strand the verdict:
+        // the promise always settles with what the user chose.
+        try { disarm(); } catch { /* the verdict stands */ }
         try {
             if (dialog.open) dialog.close();
         } catch { /* already closed; the verdict stands */ }
@@ -97,6 +102,15 @@ export function createConfirmDialogConfirmer({
     dialog.addEventListener('click', (event) => {
         if (event.target === dialog) settle(false);
     });
+    // External close (programmatic close(), a form method=dialog
+    // submit, browser UI): settle false instead of hanging the
+    // caller and blocking every later confirmation. The open
+    // check ignores the queued close event from settle()'s own
+    // close() when a new confirmation has already opened, so a
+    // stale event can never cancel a fresh request.
+    dialog.addEventListener('close', () => {
+        if (!dialog.open) settle(false);
+    });
 
     return {
         get isOpen() {
@@ -110,29 +124,43 @@ export function createConfirmDialogConfirmer({
             if (pendingResolve !== null || dialog.open) {
                 return Promise.resolve(false);
             }
-            confirmLabel = options.confirmLabel ?? CONFIRM_DEFAULT_LABEL;
-            armedLabel = options.armedLabel ?? CONFIRM_DEFAULT_ARMED_LABEL;
-            if (titleText && options.title !== undefined) {
-                // Inert text: a record or goal name in the title can
-                // never become markup.
-                titleText.textContent = String(options.title);
+            try {
+                confirmLabel = options.confirmLabel ?? CONFIRM_DEFAULT_LABEL;
+                armedLabel = options.armedLabel ?? CONFIRM_DEFAULT_ARMED_LABEL;
+                if (titleText) {
+                    // Inert text: a record or goal name in the title
+                    // can never become markup. A request without a
+                    // title resets to the generic heading instead of
+                    // inheriting the previous action's title, which
+                    // could misname what is being confirmed.
+                    titleText.textContent = options.title !== undefined
+                        ? String(options.title) : 'Are you sure?';
+                }
+                // Inert text: a file, record or goal name in the
+                // message can never become markup.
+                messageText.textContent = String(text);
+                disarm();
+            } catch {
+                // A broken dialog element fails closed, never throws
+                // into a caller that may not catch (unhandled
+                // rejection / page error) and never proceeds.
+                return Promise.resolve(false);
             }
-            // Inert text: a file, record or goal name in the message
-            // can never become markup.
-            messageText.textContent = String(text);
-            disarm();
             return new Promise((resolve) => {
                 pendingResolve = resolve;
                 try {
                     dialog.showModal();
+                    cancelButton.focus();
                 } catch {
-                    // No modal support or the dialog is already open:
-                    // fail closed rather than proceeding unconfirmed.
+                    // No modal support, the dialog is already open,
+                    // or focus failed after opening: fail closed
+                    // rather than proceeding unconfirmed, and clear
+                    // the pending state so later requests are not
+                    // refused forever by a dead one.
                     pendingResolve = null;
+                    try { if (dialog.open) dialog.close(); } catch { /* verdict stands */ }
                     resolve(false);
-                    return;
                 }
-                cancelButton.focus();
             });
         },
     };
@@ -155,29 +183,34 @@ const sharedConfirmers = new WeakMap();
  * the armed second confirm click resolves `false`.
  */
 export function confirmInPage(text, options = {}, documentRef = globalThis.document) {
-    if (!documentRef || typeof documentRef.querySelector !== 'function') {
-        return Promise.resolve(false);
-    }
-    if (documentRef.querySelector('#restore-preview-dialog')?.open) {
-        return Promise.resolve(false);
-    }
-    let confirmer = sharedConfirmers.get(documentRef);
-    if (!confirmer) {
-        const dialog = documentRef.querySelector('#confirm-dialog');
-        const messageText = documentRef.querySelector('#confirm-dialog-text');
-        const confirmButton = documentRef.querySelector('#confirm-dialog-confirm-button');
-        const cancelButton = documentRef.querySelector('#confirm-dialog-cancel-button');
-        if (!dialog || !messageText || !confirmButton || !cancelButton) {
+    try {
+        if (!documentRef || typeof documentRef.querySelector !== 'function') {
             return Promise.resolve(false);
         }
-        confirmer = createConfirmDialogConfirmer({
-            dialog,
-            titleText: documentRef.querySelector('#confirm-dialog-title'),
-            messageText,
-            confirmButton,
-            cancelButton,
-        });
-        sharedConfirmers.set(documentRef, confirmer);
+        if (documentRef.querySelector('#restore-preview-dialog')?.open) {
+            return Promise.resolve(false);
+        }
+        let confirmer = sharedConfirmers.get(documentRef);
+        if (!confirmer) {
+            const dialog = documentRef.querySelector('#confirm-dialog');
+            const messageText = documentRef.querySelector('#confirm-dialog-text');
+            const confirmButton = documentRef.querySelector('#confirm-dialog-confirm-button');
+            const cancelButton = documentRef.querySelector('#confirm-dialog-cancel-button');
+            if (!dialog || !messageText || !confirmButton || !cancelButton) {
+                return Promise.resolve(false);
+            }
+            confirmer = createConfirmDialogConfirmer({
+                dialog,
+                titleText: documentRef.querySelector('#confirm-dialog-title'),
+                messageText,
+                confirmButton,
+                cancelButton,
+            });
+            sharedConfirmers.set(documentRef, confirmer);
+        }
+        return confirmer.confirm(text, options);
+    } catch {
+        // A throwing querySelector or element binding fails closed.
+        return Promise.resolve(false);
     }
-    return confirmer.confirm(text, options);
 }

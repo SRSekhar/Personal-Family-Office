@@ -648,6 +648,12 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
                     'Category: ' + entry.category,
                     'Amount: ' + money(entry.amount)
                 ].join('\n');
+                // Wave M1: save() rewrites the whole ledger from
+                // memory, so baseline the stored ledger (as the
+                // import previews already do) — a write from
+                // another tab while the dialog is open must not be
+                // silently overwritten by this delete.
+                const ledgerBaseline = windowRef.localStorage.getItem(STORAGE_KEY);
                 const confirmed = await confirmInPage(confirmation, {
                     title: 'Delete cash-flow transaction',
                     confirmLabel: 'Delete transaction',
@@ -659,6 +665,10 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
                 // dialog was open.
                 if (!entries.some((item) => item.id === entry.id)) {
                     message('The transaction was already removed; nothing was deleted.');
+                    return;
+                }
+                if (windowRef.localStorage.getItem(STORAGE_KEY) !== ledgerBaseline) {
+                    message('Cash-flow transactions changed in another tab while confirming, so nothing was deleted. Reload the dashboard and delete again if still intended.', true);
                     return;
                 }
                 if (save(entries.filter((item) => item.id !== entry.id))) message('Transaction deleted.');
@@ -801,6 +811,10 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
                 remove.setAttribute('aria-label', 'Delete ' + item.category + ' budget');
                 remove.disabled = !budgetStorageHealthy;
                 remove.addEventListener('click', async () => {
+                    // Wave M1: baseline stored budgets so another
+                    // tab's write while confirming is not clobbered
+                    // by the whole-collection saveBudgets below.
+                    const budgetBaseline = windowRef.localStorage.getItem(BUDGET_STORAGE_KEY);
                     const confirmed = await confirmInPage(
                         'Delete the ' + item.category + ' budget for ' + month + '?', {
                             title: 'Delete budget',
@@ -812,6 +826,10 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
                     if (!budgets.some((budget) => budget.month === month
                         && budget.category.toLocaleLowerCase('en-US') === item.category.toLocaleLowerCase('en-US'))) {
                         budgetMessage('The budget was already removed; nothing was deleted.');
+                        return;
+                    }
+                    if (windowRef.localStorage.getItem(BUDGET_STORAGE_KEY) !== budgetBaseline) {
+                        budgetMessage('Saved budgets changed in another tab while confirming, so nothing was deleted. Reload the dashboard and delete again if still intended.', true);
                         return;
                     }
                     const nextBudgets = budgets.filter((budget) => budget.month !== month
@@ -875,6 +893,8 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
             '',
             'Existing budgets for ' + month + ' will not be overwritten. Transactions will not be changed.'
         ].join('\n');
+        // Wave M1: baseline stored budgets (see budget delete).
+        const budgetBaseline = windowRef.localStorage.getItem(BUDGET_STORAGE_KEY);
         const confirmed = await confirmInPage(preview, {
             title: 'Copy previous-month budgets',
             confirmLabel: 'Copy budgets',
@@ -882,6 +902,10 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
         }, documentRef);
         if (!confirmed) {
             budgetMessage('Budget copy cancelled. Existing budgets and transactions were not changed.');
+            return;
+        }
+        if (windowRef.localStorage.getItem(BUDGET_STORAGE_KEY) !== budgetBaseline) {
+            budgetMessage('Saved budgets changed in another tab while confirming, so nothing was copied. Reload the dashboard and copy again if still intended.', true);
             return;
         }
         // Re-validate after the async confirmation: only copy
@@ -1320,6 +1344,10 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
             return;
         }
         const duplicate = findPotentialDuplicateCashFlowEntry(entries, entry, editingId);
+        // Wave M1: baseline the stored ledger around the async
+        // duplicate confirmation (see transaction delete); the
+        // no-duplicate path has no async gap and needs none.
+        const ledgerBaseline = duplicate ? windowRef.localStorage.getItem(STORAGE_KEY) : null;
         if (duplicate && !await confirmInPage([
             'A transaction with the same date, type, category, description, amount, and frequency already exists.',
             'Existing transaction: ' + duplicate.date + ' · ' + duplicate.description + ' · ' + money(duplicate.amount),
@@ -1338,6 +1366,10 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
         if (editingId !== null && !entries.some((item) => item.id === editingId)) {
             message('The transaction being edited no longer exists; nothing was saved.', true);
             resetForm();
+            return;
+        }
+        if (duplicate && windowRef.localStorage.getItem(STORAGE_KEY) !== ledgerBaseline) {
+            message('Cash-flow transactions changed in another tab while confirming, so nothing was saved. Reload the dashboard and save again if still intended.', true);
             return;
         }
         const wasEditing = Boolean(editingId);

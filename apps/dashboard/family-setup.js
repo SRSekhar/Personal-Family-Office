@@ -45,6 +45,12 @@ const $ = (selector) => document.querySelector(selector);
 let record = null;
 let expectedUpdatedAt = null;
 let dirty = false;
+// Wave M1: a save PUT in flight must exclude the discard-reload
+// path (and a second save). Reloading mid-save could fetch the
+// pre-save record, after which the save handler would stamp the
+// new expectedUpdatedAt/dirty=false onto that stale record — the
+// next save would then overwrite the just-saved record.
+let saveInFlight = false;
 
 // Private-workspace only, like sibling workspaces: the family record
 // is real household data, so it is neither fetched nor shown while
@@ -409,15 +415,29 @@ if (asOfInput) {
 const saveButton = $('#family-setup-save');
 if (saveButton) {
     saveButton.addEventListener('click', async () => {
+        if (saveInFlight) return;
+        saveInFlight = true;
+        try { await saveFamilyRecord(); } finally { saveInFlight = false; }
+    });
+}
+
+async function saveFamilyRecord() {
+    if (saveButton) {
         if (!privateWorkspace()) return;
         showError('');
         saveButton.disabled = true;
+        // Wave M1: edits replace `record` immutably, so identity
+        // tells whether edits landed while this save was in
+        // flight; those edits were not in the PUT body and must
+        // stay dirty (otherwise a later reload would discard
+        // them without the discard confirmation).
+        const recordAtSave = record;
         let response;
         try {
             response = await fetch('/api/v1/family-wealth', {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ record, expectedUpdatedAt }),
+                body: JSON.stringify({ record: recordAtSave, expectedUpdatedAt }),
             });
         } catch {
             showError('The local server could not be reached. Nothing was saved.');
@@ -449,7 +469,7 @@ if (saveButton) {
             return;
         }
         expectedUpdatedAt = saved.updatedAt;
-        dirty = false;
+        if (record === recordAtSave) dirty = false;
         // Mirror the registry collections into browser storage: the
         // workspace backup payload is assembled from localStorage mirrors
         // and validates account-link references against the mirrored
@@ -459,27 +479,40 @@ if (saveButton) {
         // falls back to preserving mirrored liabilities.
         try {
             const existing = JSON.parse(localStorage.getItem('pfo-os.family-registry.v1') ?? 'null');
-            const registry = familyRegistryCollectionsFromServerRecord(record, existing);
+            const registry = familyRegistryCollectionsFromServerRecord(recordAtSave, existing);
             localStorage.setItem('pfo-os.family-registry.v1', JSON.stringify(registry));
         } catch {
             showError('The family record was saved to the local database, but the browser registry mirror could not be updated. Saving the workspace to SQLite may fail until Family setup is saved again.');
         }
         renderSummary();
-        showMessage('Saved to the local database.');
+        showMessage(dirty
+            ? 'Saved to the local database. Edits made while saving are still unsaved — press Save again.'
+            : 'Saved to the local database.');
         // The registry mirror changed: let derived views (onboarding
         // checklist, family wealth) refresh from the saved record
         // instead of waiting for a reload or workspace switch.
         if (globalThis.window) announceWorkspaceUpdated(globalThis.window, ['pfo-os.family-registry.v1']);
-    });
+    }
 }
 
 const refreshButton = $('#family-setup-refresh');
 if (refreshButton) refreshButton.addEventListener('click', async () => {
+    // Wave M1: never discard-reload while a save is in flight
+    // (see saveInFlight above) — before the confirmation and
+    // again after it, in case a save started meanwhile.
+    if (saveInFlight) {
+        showError('A save is in progress. Wait for its outcome before reloading; nothing was discarded.');
+        return;
+    }
     if (dirty && !await confirmInPage('Reloading discards unsaved family changes. Continue?', {
         title: 'Discard unsaved family changes',
         confirmLabel: 'Discard and reload',
         armedLabel: 'Confirm discard — click again within 15 seconds',
     })) return;
+    if (saveInFlight) {
+        showError('A save started while confirming. Wait for its outcome before reloading; nothing was discarded.');
+        return;
+    }
     // loadRecord re-checks the private-workspace gate, and if the
     // record stopped being dirty while confirming (a save landed)
     // reloading the saved record discards nothing.

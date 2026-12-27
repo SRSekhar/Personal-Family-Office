@@ -40,6 +40,39 @@ export function findPotentialDuplicateCashFlowEntry(entries, candidate, excludeI
 const entriesValidationMemo = createValidationMemo();
 const budgetsValidationMemo = createValidationMemo();
 
+// Provenance for subset validation (Wave M2, closing the Wave L3
+// residual): filterCashFlowEntries returns a fresh array every
+// render, so sortCashFlowEntries(filtered) and
+// summarizeCashFlow(shown) bypassed the identity memo above and
+// re-validated the whole subset (date/paise/trim checks plus a
+// fresh copy of every entry) once per render at 100k scale. The
+// same applied to ad-hoc subsets built with entries.filter(...)
+// for the recurring/month/year category summaries.
+//
+// Every entry object validateCashFlowEntriesFresh produces is
+// frozen at creation and recorded here, so an array composed
+// solely of those exact objects is already normalized and valid:
+// it can be accepted after only the checks a subset can still
+// break (duplicate ids, non-finite totals) instead of full
+// per-entry re-validation. Provenance is by object identity in a
+// WeakSet, never by shape: a spread/cloned/modified entry, a raw
+// parsed entry, or a frozen-but-never-validated entry is not in
+// the set and always takes the full fail-closed validation path.
+// Because validated copies are frozen before anyone can mutate
+// them, membership can never go stale.
+const validatedEntryObjects = new WeakSet();
+// Frozen arrays this module itself built from validated entries
+// (filter/sort results, memoized validation results): membership
+// is an O(1) proof the whole array is a valid subset, since the
+// frozen array cannot gain or lose entries after registration.
+const validatedEntrySubsets = new WeakSet();
+
+function registerValidatedSubset(subset) {
+    Object.freeze(subset);
+    validatedEntrySubsets.add(subset);
+    return subset;
+}
+
 /**
  * Memoized on the exact identity of the entries array when it is
  * deep-frozen (Wave L3): the snapshot parse behind app.js renders
@@ -47,10 +80,44 @@ const budgetsValidationMemo = createValidationMemo();
  * instead of once per summary per render; any edit replaces the
  * array and recomputes, and mutable inputs always validate fresh.
  * Memoized results are deep-frozen; treat them as read-only.
+ *
+ * A subset of already-validated entries (Wave M2) is accepted by
+ * provenance instead of re-validation; see validatedEntryObjects.
+ * Validated entry objects are frozen; the returned array is
+ * read-only when it is a memoized or filter/sort result.
  */
 export function validateCashFlowEntries(entries) {
-    return entriesValidationMemo.run([entries],
-        () => validateCashFlowEntriesFresh(entries));
+    if (validatedEntrySubsets.has(entries)) return entries;
+    const validated = entriesValidationMemo.run([entries],
+        () => validateCashFlowSubsetOrFresh(entries));
+    // A frozen result cannot change under its identity, so it is
+    // itself a proven subset for later calls. A mutable fresh
+    // result is not registered: its caller could still push an
+    // unvalidated entry, which the element check must then catch.
+    if (Object.isFrozen(validated)) validatedEntrySubsets.add(validated);
+    return validated;
+}
+
+function validateCashFlowSubsetOrFresh(entries) {
+    if (!Array.isArray(entries) || entries.length === 0
+        || !entries.every((entry) => validatedEntryObjects.has(entry))) {
+        return validateCashFlowEntriesFresh(entries);
+    }
+    const seen = new Set();
+    let income = 0;
+    let expenses = 0;
+    for (const entry of entries) {
+        if (seen.has(entry.id)) {
+            throw new Error('The cash flow ledger contains an invalid or duplicate transaction.');
+        }
+        seen.add(entry.id);
+        if (entry.type === 'income') income += entry.amount;
+        else expenses += entry.amount;
+        if (!Number.isFinite(income) || !Number.isFinite(expenses)) {
+            throw new Error('Cash flow totals exceed the supported numeric range.');
+        }
+    }
+    return entries;
 }
 
 function validateCashFlowEntriesFresh(entries) {
@@ -68,11 +135,18 @@ function validateCashFlowEntriesFresh(entries) {
         if (!Number.isFinite(income) || !Number.isFinite(expenses)) {
             throw new Error('Cash flow totals exceed the supported numeric range.');
         }
-        return {
+        // Frozen at creation and recorded by identity (Wave M2):
+        // subsets of these exact objects need no re-validation,
+        // and freezing first means membership can never go stale
+        // through a later mutation. The caller's input entries
+        // are untouched and stay mutable.
+        const validatedEntry = Object.freeze({
             id: entry.id, date: entry.date, type: entry.type,
             category: entry.category.trim(), description: entry.description.trim(),
             amount: entry.amount, recurring: entry.recurring
-        };
+        });
+        validatedEntryObjects.add(validatedEntry);
+        return validatedEntry;
     });
     return validated;
 }
@@ -249,10 +323,13 @@ export function sortCashFlowEntries(entries, order = 'date-newest') {
     }
     // Copy before sorting: a memoized validated result is frozen
     // and shared between renders, so it must never be sorted in place.
-    return [...validateCashFlowEntries(entries)].sort((a, b) => comparators[order](a, b)
+    // The sorted copy is frozen and registered as a validated
+    // subset (Wave M2), so summarizeCashFlow(shown) and the CSV
+    // exports accept it by identity instead of re-validating it.
+    return registerValidatedSubset([...validateCashFlowEntries(entries)].sort((a, b) => comparators[order](a, b)
         || b.date.localeCompare(a.date)
         || a.description.localeCompare(b.description)
-        || a.id.localeCompare(b.id));
+        || a.id.localeCompare(b.id)));
 }
 
 export function filterCashFlowEntries(entries, {
@@ -291,7 +368,12 @@ export function filterCashFlowEntries(entries, {
     }
     if (typeof search !== 'string') throw new TypeError('Search must be a string.');
     const query = search.trim().toLowerCase();
-    return validateCashFlowEntries(entries)
+    // Frozen and registered as a validated subset (Wave M2): the
+    // fresh array identity defeated the Wave L3 memo, so the
+    // sort/summarize/export calls downstream re-validated the
+    // whole subset per render. Elements are the validated entry
+    // objects themselves, already normalized.
+    return registerValidatedSubset(validateCashFlowEntries(entries)
         .filter((entry) => (period === 'all' || entry.date.startsWith(period))
             && (type === 'all' || entry.type === type)
             && (recurring === 'all' || entry.recurring === (recurring === 'recurring'))
@@ -304,7 +386,7 @@ export function filterCashFlowEntries(entries, {
                 .some((value) => value.toLowerCase().includes(query))))
         .sort((a, b) => b.date.localeCompare(a.date)
             || a.description.localeCompare(b.description)
-            || a.id.localeCompare(b.id));
+            || a.id.localeCompare(b.id)));
 }
 
 export function cashFlowFilteredSummaryToCsv(entries) {

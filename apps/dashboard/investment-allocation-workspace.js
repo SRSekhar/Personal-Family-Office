@@ -407,7 +407,16 @@ export function initializeInvestmentAllocationWorkspace() {
             if (!confirmed) return;
             // Post-confirm re-validation: commitPolicyVersion below
             // refuses if the policy baseline changed while the
-            // dialog was open.
+            // dialog was open. Wave M1: also re-check the workspace
+            // gate and re-validate against the current ledger — a
+            // ledger change while confirming (another tab) could
+            // otherwise leave an immutable policy referencing an
+            // account/instrument that no longer exists.
+            if (!privateWorkspace()) throw new Error('Switch to the private workspace before saving an allocation policy.');
+            const ledgerNow = readLedger();
+            validateInvestmentAllocationPolicies(validated, {
+                accounts: ledgerNow.investmentAccounts, instruments: ledgerNow.investmentInstruments
+            });
             const commitPolicyVersion = () => {
                 if (localStorage.getItem(POLICY_KEY) !== policyStorageBaseline) {
                     throw new Error('Allocation policies changed in another tab while this version was being prepared. Reload the policy history and retry; no changes were written.');

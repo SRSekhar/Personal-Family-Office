@@ -22,7 +22,7 @@ import {
     summarizeDatasets,
     summarizePaperPortfolios,
 } from './mission6-view-data.js';
-import { clearImportHistory, readImportHistory } from './import-history.js';
+import { IMPORT_HISTORY_KEY, clearImportHistory, readImportHistory } from './import-history.js';
 import { readJsonArray } from './storage.js';
 import { readSavedGoals } from './goals-storage.js';
 import { validateHistoricalSnapshots } from './historical-snapshots.js';
@@ -764,6 +764,11 @@ export function initializeMission6Views() {
     const clearHistory = $('#import-history-clear');
     if (clearHistory) {
         clearHistory.addEventListener('click', async () => {
+            // Wave M1: baseline the log so entries recorded while
+            // the dialog is open (an import completing, another
+            // tab) are not cleared unseen; re-render instead so
+            // the operator confirms against the current log.
+            const historyBaseline = localStorage.getItem(IMPORT_HISTORY_KEY);
             const confirmed = await confirmInPage(
                 'Clear the import history log? This removes only the log of past imports, never any financial data.',
                 {
@@ -773,8 +778,10 @@ export function initializeMission6Views() {
                 },
             );
             if (!confirmed) return;
-            // Clearing is idempotent: a log already cleared while
-            // the dialog was open simply re-renders empty.
+            if (localStorage.getItem(IMPORT_HISTORY_KEY) !== historyBaseline) {
+                renderImportHistory();
+                return;
+            }
             if (clearImportHistory(localStorage)) renderImportHistory();
         });
     }
