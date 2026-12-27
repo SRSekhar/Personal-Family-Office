@@ -28,9 +28,12 @@ import {
     LEDGER_IMPORT_ROW_STATE_LABELS,
     LEDGER_IMPORT_SESSIONS_STORAGE_KEY,
     LEDGER_TRANSACTIONS_STORAGE_KEY,
+    createLedgerImportCorrectionBinding,
     detectLedgerImportFormat,
     ledgerImportCandidateDetail,
+    ledgerImportCorrectionBindingForSession,
     ledgerImportCountsLine,
+    ledgerImportDisplayRowNumber,
     ledgerImportHistoryRow,
     ledgerImportMirrorAheadCount,
     ledgerImportMirrorAheadOfServer,
@@ -55,7 +58,7 @@ const $ = (selector) => document.querySelector(selector);
 
 let lastKnownUpdatedAt = null;
 let currentSession = null;
-let uploadedContent = null;
+let correctionBinding = null;
 let rendering = false;
 
 function privateWorkspace() {
@@ -263,7 +266,7 @@ function renderSessionDetail() {
             checkbox.checked = row.state === 'valid' || row.state === 'skipped-not-approved';
             checkbox.setAttribute(
                 'aria-label',
-                `Approve source row ${row.index + 1} for commit`,
+                `Approve source row ${ledgerImportDisplayRowNumber(session.format, row.index)} for commit`,
             );
             approveCell.append(checkbox);
         } else {
@@ -272,7 +275,7 @@ function renderSessionDetail() {
         tr.append(approveCell);
         const candidate = ledgerImportRowCandidate(session, row);
         for (const value of [
-            String(row.index + 1),
+            String(ledgerImportDisplayRowNumber(session.format, row.index)),
             LEDGER_IMPORT_ROW_STATE_LABELS[row.state] ?? row.state,
             ledgerImportCandidateDetail(candidate),
             row.reason,
@@ -289,11 +292,26 @@ function renderSessionDetail() {
     $('#ledger-import-commit').disabled = !hasEligible;
     $('#ledger-import-resume').disabled = !hasEligible;
     $('#ledger-import-allow-suspected-row').hidden = !hasReview;
-    $('#ledger-import-correction').hidden = uploadedContent === null
-        || !session.rows.some((row) => row.state === 'invalid' || row.state === 'skipped-invalid');
+    const hasInvalid = session.rows.some(
+        (row) => row.state === 'invalid' || row.state === 'skipped-invalid',
+    );
+    $('#ledger-import-correction').hidden = !hasInvalid;
+    // Session-bound editor: content is shown only for the session it
+    // was previewed/loaded for. Inspecting another session clears
+    // the editor instead of presenting a stale file under this
+    // session's name; the restart path is loading the original file
+    // into the bound editor above.
+    const binding = ledgerImportCorrectionBindingForSession(correctionBinding, session);
+    const correctionText = $('#ledger-import-correction-text');
+    correctionText.value = binding === null ? '' : binding.content;
+    correctionText.disabled = binding === null;
+    $('#ledger-import-repreview').disabled = binding === null;
+    $('#ledger-import-correction-bound').textContent = binding === null
+        ? `No file content is loaded for "${session.sourceName}" in this browser session. Load the original file above to correct its rejected rows; content from another session is never reused here.`
+        : `Editing content bound to "${binding.sourceName}" (${binding.format}) for this session only.`;
 }
 
-function renderOutcome(report) {
+function renderOutcome(report, session) {
     const section = $('#ledger-import-outcome');
     section.hidden = false;
     const list = $('#ledger-import-outcome-lines');
@@ -307,8 +325,15 @@ function renderOutcome(report) {
     rows.replaceChildren();
     for (const row of report.rows) {
         const tr = document.createElement('tr');
+        // Outcome rows are preview-indexed; show the source file row
+        // (statement mapping-error rows shift the two apart).
+        const sourceRow = session?.rows.find((item) => item.previewIndex === row.index);
+        const displayRow = ledgerImportDisplayRowNumber(
+            session?.format ?? report.format,
+            sourceRow === undefined ? row.index : sourceRow.index,
+        );
         for (const value of [
-            String(row.index + 1),
+            String(displayRow),
             LEDGER_IMPORT_ROW_STATE_LABELS[row.outcome] ?? row.outcome,
             row.reason,
             row.transactionId ?? '—',
@@ -459,7 +484,7 @@ async function assertMirrorSavedToServer() {
     }
 }
 
-async function previewContent({ sourceName, format, content, mapping }) {
+async function previewContent({ sourceName, format, content, mapping, templateId }) {
     await assertMirrorSavedToServer();
     const body = {
         sessionId: crypto.randomUUID(),
@@ -474,8 +499,7 @@ async function previewContent({ sourceName, format, content, mapping }) {
         body: JSON.stringify(body),
     });
     currentSession = saved.session;
-    uploadedContent = content;
-    $('#ledger-import-correction-text').value = content;
+    correctionBinding = createLedgerImportCorrectionBinding(saved.session, content, templateId);
     renderSessionDetail();
     await refresh();
     renderSessionDetail();
@@ -513,7 +537,6 @@ function initialize() {
                     + 'Choose the format explicitly, then preview. Nothing is guessed.',
                 );
             }
-            uploadedContent = content;
         } catch (error) {
             showError(error instanceof Error ? error.message : 'The selected file could not be read.');
         }
@@ -527,18 +550,19 @@ function initialize() {
             clearError();
             const file = $('#ledger-import-file').files?.[0];
             if (!file) throw new Error('Select a CSV, JSON or statement file to preview.');
-            const content = uploadedContent ?? await file.text();
+            const content = await file.text();
             const format = $('#ledger-import-format').value;
             let mapping;
+            let templateId;
             if (format === 'statement-csv') {
-                const templateId = $('#ledger-import-template').value;
+                templateId = $('#ledger-import-template').value;
                 const template = readTemplates().find((item) => item.templateId === templateId);
                 if (template === undefined) {
                     throw new Error('Statement imports need an import template — create one in Import templates first, then select it here.');
                 }
                 mapping = template.mapping;
             }
-            await previewContent({ sourceName: file.name, format, content, mapping });
+            await previewContent({ sourceName: file.name, format, content, mapping, templateId });
         } catch (error) {
             showError(error instanceof Error ? error.message : 'The import preview failed.');
         }
@@ -580,7 +604,7 @@ function initialize() {
                 { method: 'POST', body: JSON.stringify(body) },
             );
             currentSession = saved.session;
-            renderOutcome(saved.report);
+            renderOutcome(saved.report, saved.session);
             await refreshMirrorsFromServer();
             await refresh();
             renderSessionDetail();
@@ -597,6 +621,51 @@ function initialize() {
     };
     $('#ledger-import-commit').addEventListener('click', () => commit('commit'));
     $('#ledger-import-resume').addEventListener('click', () => commit('resume'));
+    // Restart correction path: a session inspected from history (or
+    // after a browser restart) has no in-memory file content. Loading
+    // the original file binds it to exactly this session; a file with
+    // a different name is refused so provenance is never relabelled.
+    $('#ledger-import-correction-file').addEventListener('change', async (event) => {
+        const file = event.currentTarget.files?.[0];
+        try {
+            if (!privateWorkspace()) {
+                throw new Error('Ledger import is available only in the local private workspace.');
+            }
+            if (currentSession === null) throw new Error('Inspect an import session first.');
+            if (!file) return;
+            if (file.name !== currentSession.sourceName) {
+                throw new Error(
+                    `"${file.name}" is not this session's source file ("${currentSession.sourceName}"). `
+                    + 'Load the original file to correct this session, or preview a different file as a new import. Nothing was loaded.',
+                );
+            }
+            if (file.size > MAX_IMPORT_BYTES) {
+                throw new Error(`"${file.name}" exceeds the 10 MiB ledger import limit. No data was changed.`);
+            }
+            const content = await file.text();
+            correctionBinding = createLedgerImportCorrectionBinding(currentSession, content);
+            clearError();
+            renderSessionDetail();
+            setStatus(
+                `Original file "${file.name}" loaded for this session. `
+                + 'Edit the rejected rows below, then re-preview; the original session stays in history unchanged.',
+            );
+        } catch (error) {
+            showError(error instanceof Error ? error.message : 'The original file could not be loaded.');
+        } finally {
+            event.currentTarget.value = '';
+        }
+    });
+    $('#ledger-import-correction-text').addEventListener('input', (event) => {
+        const binding = ledgerImportCorrectionBindingForSession(correctionBinding, currentSession);
+        if (binding !== null) {
+            correctionBinding = createLedgerImportCorrectionBinding(
+                currentSession,
+                event.currentTarget.value,
+                binding.templateId,
+            );
+        }
+    });
     $('#ledger-import-repreview').addEventListener('click', async () => {
         try {
             if (!privateWorkspace()) {
@@ -604,23 +673,38 @@ function initialize() {
             }
             if (currentSession === null) throw new Error('Preview or inspect an import session first.');
             clearError();
+            const binding = ledgerImportCorrectionBindingForSession(correctionBinding, currentSession);
+            if (binding === null) {
+                throw new Error(
+                    `No file content is bound to this session ("${currentSession.sourceName}"). `
+                    + 'Load the original file in the correction editor first; content from another session is never re-previewed under this one.',
+                );
+            }
             const content = $('#ledger-import-correction-text').value;
             if (content.trim() === '') throw new Error('The corrected file content is empty.');
             let mapping;
-            if (currentSession.format === 'statement-csv') {
-                const templateId = $('#ledger-import-template').value;
+            let templateId;
+            if (binding.format === 'statement-csv') {
+                templateId = $('#ledger-import-template').value;
+                if (binding.templateId !== undefined && templateId !== binding.templateId) {
+                    throw new Error(
+                        'The selected import template differs from the template this session was previewed with. '
+                        + 'Select the original template before re-previewing, so corrected rows are mapped the same way.',
+                    );
+                }
                 const template = readTemplates().find((item) => item.templateId === templateId);
                 if (template === undefined) {
                     throw new Error('Re-previewing a statement import needs its import template selected above.');
                 }
                 mapping = template.mapping;
             }
-            const previousSource = currentSession.sourceName;
+            const previousSource = binding.sourceName;
             await previewContent({
                 sourceName: previousSource,
-                format: currentSession.format,
+                format: binding.format,
                 content,
                 mapping,
+                templateId,
             });
             setStatus(
                 `Corrected content re-previewed as a new session for "${previousSource}". `

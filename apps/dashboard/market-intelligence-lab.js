@@ -16,6 +16,16 @@
  * silently deletes them. Legacy documents ingested before consent
  * records existed still parse, but are quarantined from new
  * research until re-ingested under a recorded consent.
+ *
+ * Telegram consent/documents must declare a chat type (group,
+ * supergroup or channel); private, missing or unknown chat types
+ * are refused at capture/ingestion, and legacy Telegram records
+ * without a proven chat type are quarantined, never usable.
+ * Appends are judged at append time as well as at the record's
+ * claimed timestamp, so backdating a document/research append
+ * into a since-revoked/expired consent window cannot bypass
+ * quarantine. publishedAt is the source publication time and is
+ * never defaulted to ingest time.
  */
 export const MARKET_INTELLIGENCE_LAB_NAMESPACE = 'pfo-os.market-intelligence-lab.v1';
 export const MARKET_INTELLIGENCE_LAB_VERSION = 1;
@@ -198,12 +208,12 @@ export function parseLabRecords(value) {
     const effectiveRegistry = [...REGISTRY, ...registry];
     const runs = value.runs.map(parseLabRun);
     const ideas = value.ideas.map((idea) => parseLabIdea(idea, effectiveRegistry));
-    const documents = value.documents === undefined ? [] : listOf(value.documents, parseLabDocument, 'documents');
+    const documents = value.documents === undefined ? [] : listOf(value.documents, (d) => parseLabDocument(d, { allowLegacyChatType: true }), 'documents');
     const researchDocs = value.researchDocs === undefined ? [] : listOf(value.researchDocs, parseLabResearchDoc, 'researchDocs');
     const virtualPositions = value.virtualPositions === undefined ? [] : listOf(value.virtualPositions, parseLabVirtualPosition, 'virtualPositions');
     const costLedger = value.costLedger === undefined ? [] : listOf(value.costLedger, parseLabCostEntry, 'costLedger');
     const providerGate = value.providerGate === undefined ? null : parseLabProviderGate(value.providerGate);
-    const consents = value.consents === undefined ? [] : listOf(value.consents, parseLabConsent, 'consents');
+    const consents = value.consents === undefined ? [] : listOf(value.consents, (c) => parseLabConsent(c, { allowLegacyChatType: true }), 'consents');
     const consentById = new Map(consents.map((c) => [c.id, c]));
     for (const doc of documents) validateDocumentConsentHistory(doc, consentById);
     const docById = new Map(documents.map((d) => [d.id, d]));
@@ -328,13 +338,18 @@ function cachedLabEntry(storage) {
 export function readLabRecords(storage) {
     return cachedLabEntry(storage).records;
 }
-function parseAppendCandidate(key, record, records, index) {
+function parseAppendCandidate(key, record, records, index, now) {
     const registry = effectiveLabRegistry(records);
     switch (key) {
         case 'runs': return parseLabRun(record);
         case 'ideas': return parseLabIdea(record, registry);
         case 'consents': {
             const consent = parseLabConsent(record);
+            // Consent capture is judged at append time: a future-
+            // dated or already-expired consent authorizes nothing
+            // and is refused rather than recorded as history.
+            if (consent.recordedAt > now) fail('Consent recordedAt is in the future; future-dated consent is refused.');
+            if (consent.expiresAt <= now) fail(`Consent for ${consent.sourceKind} scope "${consent.scopeId}" already expired at ${consent.expiresAt}; record a live consent instead.`);
             // One live consent per source scope: renewal is recorded
             // after revocation/expiry, never as a silent overlap.
             for (const other of records.consents ?? []) {
@@ -348,13 +363,16 @@ function parseAppendCandidate(key, record, records, index) {
         }
         case 'documents': {
             const doc = parseLabDocument(record);
-            validateDocumentConsentForAppend(doc, index.consentById);
+            if (doc.publishedAt > now) fail('Document publishedAt is in the future; future-dated publication is refused.');
+            if (doc.ingestedAt !== null && doc.ingestedAt > now) fail('Document ingestedAt is in the future; future-dated ingestion is refused.');
+            validateDocumentConsentForAppend(doc, index.consentById, now);
             return doc;
         }
         case 'researchDocs': {
             const doc = parseLabResearchDoc(record);
+            if (doc.createdAt > now) fail('Research createdAt is in the future; future-dated research is refused.');
             validateResearchProvenance(doc, registry, index.docById);
-            validateResearchConsent(doc, index.docById, index.consentById, { allowLegacy: false });
+            validateResearchConsent(doc, index.docById, index.consentById, { allowLegacy: false, now });
             return doc;
         }
         case 'virtualPositions': {
@@ -404,13 +422,14 @@ function commitLabRecords(storage, entry, next) {
  *   different contents — or already used by another collection —
  *   is refused: nothing is double-counted or silently replaced.
  */
-function append(storage, key, record) {
+function append(storage, key, record, nowIso = new Date().toISOString()) {
+    const now = canonicalTime(nowIso, 'append at');
     for (let attempt = 0; attempt < 5; attempt += 1) {
         const entry = cachedLabEntry(storage);
         // Canonical clone: parseLabRun returns its input, and the
         // stored form must not alias (or freeze) the caller's object.
         const parsed = JSON.parse(JSON.stringify(
-            parseAppendCandidate(key, record, entry.records, entry.index)));
+            parseAppendCandidate(key, record, entry.records, entry.index, now)));
         const existing = entry.index.byId.get(parsed.id);
         if (existing) {
             if (existing.key === key
@@ -443,6 +462,28 @@ export function appendLabIdea(storage, idea) { return append(storage, 'ideas', i
 const SOURCE_KINDS = ['owner-provided', 'official-filing', 'licensed-feed', 'rss-permitted',
     'x-api-permitted', 'telegram-consent', 'synthetic-fixture'];
 const CONSENT_KINDS = ['licensed-feed', 'x-api-permitted', 'telegram-consent', 'official-filing', 'rss-permitted'];
+export const LAB_TELEGRAM_CHAT_TYPES = ['group', 'supergroup', 'channel'];
+/**
+ * Telegram chat-type schema: only group/supergroup/channel chats
+ * may ever be consented or ingested; private chats are refused
+ * with or without consent. New records must declare the type.
+ * Legacy stored records may lack it (allowLegacyChatType) — they
+ * parse for provenance but are quarantined from every use.
+ */
+function parseChatType(value, sourceKind, label, { allowLegacyChatType = false } = {}) {
+    if (sourceKind !== 'telegram-consent') {
+        if (value != null) fail(`${label} chatType applies to telegram-consent only; refused for ${sourceKind}.`);
+        return null;
+    }
+    if (LAB_TELEGRAM_CHAT_TYPES.includes(value)) return value;
+    if (allowLegacyChatType && (value == null || typeof value === 'string')) return value ?? null;
+    if (value === 'private') fail(`Private Telegram chats are refused; ${label} chatType "private" is never accepted, with or without a consent record.`);
+    fail(`${label} chatType must declare the Telegram chat type (group, supergroup or channel); missing or unknown chat type is refused.`);
+}
+function telegramChatTypeProven(record) {
+    return record.sourceKind !== 'telegram-consent'
+        || LAB_TELEGRAM_CHAT_TYPES.includes(record.chatType);
+}
 function listOf(value, parse, label) {
     if (!Array.isArray(value)) fail(`Lab ${label} must be a list.`);
     return value.map(parse);
@@ -474,8 +515,11 @@ export function parseLabRegistry(value) {
     return entries;
 }
 export function ingestLabDocument(input) {
+    return buildLabDocument(input, { allowLegacyChatType: false });
+}
+function buildLabDocument(input, { allowLegacyChatType }) {
     if (!isRecord(input)) fail('Lab document must be an object.');
-    rejectUnknown(input, ['id', 'sourceKind', 'sourceLabel', 'publishedAt', 'title', 'body', 'permissionEvidence', 'consentId', 'scopeId', 'ingestedAt'], 'Lab document');
+    rejectUnknown(input, ['id', 'sourceKind', 'sourceLabel', 'publishedAt', 'title', 'body', 'permissionEvidence', 'consentId', 'scopeId', 'ingestedAt', 'chatType'], 'Lab document');
     if (!SOURCE_KINDS.includes(input.sourceKind)) {
         fail(`Source kind "${String(input.sourceKind)}" is not permitted. Scraped content, private messages and unknown provenance are refused.`);
     }
@@ -491,29 +535,38 @@ export function ingestLabDocument(input) {
     if (consentId !== null && !CONSENT_KINDS.includes(input.sourceKind)) {
         fail(`Source kind "${input.sourceKind}" does not take a consent link; consent records cover licensed/RSS/official-filing/X/Telegram sources only.`);
     }
+    const publishedAt = canonicalTime(input.publishedAt, 'document publishedAt');
+    const ingestedAt = input.ingestedAt == null ? null : canonicalTime(input.ingestedAt, 'document ingestedAt');
+    // publishedAt is the source publication time, never ingest
+    // time: a document cannot be published after it was ingested.
+    if (ingestedAt !== null && publishedAt > ingestedAt) {
+        fail('Document publishedAt is after ingestedAt; publication time must be the source time, never falsified to ingest time.');
+    }
     return {
         id: text(input.id, 'document id'), sourceKind: input.sourceKind,
         sourceLabel: text(input.sourceLabel, 'document sourceLabel'),
-        publishedAt: canonicalTime(input.publishedAt, 'document publishedAt'),
+        publishedAt,
         title: refuseCredentialValue(text(input.title, 'document title'), 'document title'),
         body: refuseCredentialValue(text(input.body, 'document body'), 'document body'),
         permissionEvidence: evidence, synthetic: input.sourceKind === 'synthetic-fixture',
         consentId: consentId === null ? null : text(consentId, 'document consentId'),
         scopeId: scopeId === null ? null : refuseCredentialValue(text(scopeId, 'document scopeId'), 'document scopeId'),
-        ingestedAt: input.ingestedAt == null ? null : canonicalTime(input.ingestedAt, 'document ingestedAt'),
+        ingestedAt,
+        chatType: parseChatType(input.chatType, input.sourceKind, 'Lab document', { allowLegacyChatType }),
     };
 }
-function parseLabDocument(value) {
+function parseLabDocument(value, { allowLegacyChatType = false } = {}) {
     if (!isRecord(value)) fail('Lab document must be an object.');
-    rejectUnknown(value, ['id', 'sourceKind', 'sourceLabel', 'publishedAt', 'title', 'body', 'permissionEvidence', 'synthetic', 'consentId', 'scopeId', 'ingestedAt'], 'Lab document');
-    const doc = ingestLabDocument({
+    rejectUnknown(value, ['id', 'sourceKind', 'sourceLabel', 'publishedAt', 'title', 'body', 'permissionEvidence', 'synthetic', 'consentId', 'scopeId', 'ingestedAt', 'chatType'], 'Lab document');
+    const doc = buildLabDocument({
         id: value.id, sourceKind: value.sourceKind, sourceLabel: value.sourceLabel,
         publishedAt: value.publishedAt, title: value.title, body: value.body,
         permissionEvidence: value.permissionEvidence ?? undefined,
         consentId: value.consentId ?? undefined,
         scopeId: value.scopeId ?? undefined,
         ingestedAt: value.ingestedAt ?? undefined,
-    });
+        chatType: value.chatType ?? undefined,
+    }, { allowLegacyChatType });
     if (doc.synthetic !== value.synthetic) fail('Lab document synthetic flag does not match its source kind; provenance refused.');
     return doc;
 }
@@ -734,9 +787,9 @@ export const LAB_PERMITTED_USE_LABELS = {
     'research-analysis': 'research analysis',
     'ai-commentary': 'AI commentary (external transmission)',
 };
-export function parseLabConsent(value) {
+export function parseLabConsent(value, { allowLegacyChatType = false } = {}) {
     if (!isRecord(value)) fail('Lab consent must be an object.');
-    rejectUnknown(value, ['id', 'sourceKind', 'scopeId', 'consentedBy', 'recordedAt', 'expiresAt', 'permittedUses', 'evidence', 'status', 'revokedAt', 'revocationReason'], 'Lab consent');
+    rejectUnknown(value, ['id', 'sourceKind', 'scopeId', 'consentedBy', 'recordedAt', 'expiresAt', 'permittedUses', 'evidence', 'status', 'revokedAt', 'revocationReason', 'chatType'], 'Lab consent');
     if (!CONSENT_KINDS.includes(value.sourceKind)) {
         fail(`Consent source kind "${String(value.sourceKind)}" is invalid; consent covers licensed-feed, rss-permitted, official-filing, x-api-permitted and telegram-consent only.`);
     }
@@ -769,16 +822,17 @@ export function parseLabConsent(value) {
         recordedAt, expiresAt, permittedUses,
         evidence: refuseCredentialValue(text(value.evidence, 'consent evidence'), 'consent evidence'),
         status: value.status, revokedAt, revocationReason,
+        chatType: parseChatType(value.chatType, value.sourceKind, 'Lab consent', { allowLegacyChatType }),
     };
 }
 export function createLabConsent(input) {
     if (!isRecord(input)) fail('Lab consent must be an object.');
-    rejectUnknown(input, ['id', 'sourceKind', 'scopeId', 'consentedBy', 'recordedAt', 'expiresAt', 'permittedUses', 'evidence'], 'Lab consent');
+    rejectUnknown(input, ['id', 'sourceKind', 'scopeId', 'consentedBy', 'recordedAt', 'expiresAt', 'permittedUses', 'evidence', 'chatType'], 'Lab consent');
     return parseLabConsent({ ...input, status: 'active', revokedAt: null, revocationReason: null });
 }
 /** Derived state at an instant; expiry is never a stored mutation. */
 export function labConsentState(consent, atIso) {
-    const parsed = parseLabConsent(consent);
+    const parsed = parseLabConsent(consent, { allowLegacyChatType: true });
     const at = canonicalTime(atIso, 'consent state at');
     if (parsed.status === 'revoked' && at >= parsed.revokedAt) return 'revoked';
     if (at < parsed.recordedAt) return 'not-yet-effective';
@@ -787,7 +841,10 @@ export function labConsentState(consent, atIso) {
 }
 export function assertLabConsentUsable(consent, { sourceKind, scopeId, use, at }) {
     if (!consent) fail('No linked source consent record; ingestion is refused until consent is captured.');
-    const parsed = parseLabConsent(consent);
+    const parsed = parseLabConsent(consent, { allowLegacyChatType: true });
+    if (!telegramChatTypeProven(parsed)) {
+        fail('Telegram consent does not prove a group/supergroup/channel chat type (private or undeclared); refused and quarantined.');
+    }
     if (sourceKind !== undefined && parsed.sourceKind !== sourceKind) {
         fail(`Consent covers ${parsed.sourceKind}, not ${sourceKind}; refused.`);
     }
@@ -810,6 +867,11 @@ function validateDocumentConsentHistory(doc, consentById) {
     if (!consent) fail(`Lab document "${doc.id}" links consent "${doc.consentId}" that is not persisted; provenance refused.`);
     if (consent.sourceKind !== doc.sourceKind) fail(`Lab document "${doc.id}" consent covers ${consent.sourceKind}, not ${doc.sourceKind}; provenance refused.`);
     if (doc.scopeId !== consent.scopeId) fail(`Lab document "${doc.id}" scope does not match its consent scope; provenance refused.`);
+    if (doc.sourceKind === 'telegram-consent'
+        && (!telegramChatTypeProven(doc) || !telegramChatTypeProven(consent)
+            || doc.chatType !== consent.chatType)) {
+        return; // legacy/unproven chat type: parses, quarantined from every use
+    }
     if (doc.ingestedAt !== null) {
         // Ingestion must have happened while consent was live and
         // permitted ingestion; later revocation/expiry quarantines
@@ -819,7 +881,7 @@ function validateDocumentConsentHistory(doc, consentById) {
         });
     }
 }
-function validateDocumentConsentForAppend(doc, consentById) {
+function validateDocumentConsentForAppend(doc, consentById, now) {
     if (!CONSENT_KINDS.includes(doc.sourceKind)) return;
     if (doc.consentId === null) {
         fail(`Source kind "${doc.sourceKind}" requires a linked source consent record; capture consent first — a free-text evidence note alone no longer authorizes ingestion.`);
@@ -827,11 +889,19 @@ function validateDocumentConsentForAppend(doc, consentById) {
     if (doc.ingestedAt === null) fail('Consent-linked Lab documents must record ingestedAt so consent validity at ingestion can be verified.');
     const consent = consentById.get(doc.consentId);
     if (!consent) fail(`Linked consent "${doc.consentId}" is not recorded; capture consent before ingesting.`);
+    if (doc.sourceKind === 'telegram-consent' && doc.chatType !== consent.chatType) {
+        fail(`Telegram document chatType "${String(doc.chatType)}" does not match its consent chatType "${String(consent.chatType)}"; refused.`);
+    }
     assertLabConsentUsable(consent, {
         sourceKind: doc.sourceKind, scopeId: doc.scopeId, use: 'ingestion', at: doc.ingestedAt,
     });
+    // Append time is judged too: backdating ingestedAt into a
+    // window before revocation/expiry cannot bypass quarantine.
+    assertLabConsentUsable(consent, {
+        sourceKind: doc.sourceKind, scopeId: doc.scopeId, use: 'ingestion', at: now,
+    });
 }
-function validateResearchConsent(research, docById, consentById, { allowLegacy }) {
+function validateResearchConsent(research, docById, consentById, { allowLegacy, now = null }) {
     for (const documentId of research.documentIds) {
         const doc = docById.get(documentId);
         if (!doc || !CONSENT_KINDS.includes(doc.sourceKind)) continue;
@@ -841,10 +911,24 @@ function validateResearchConsent(research, docById, consentById, { allowLegacy }
         }
         const consent = consentById.get(doc.consentId);
         if (!consent) fail(`Document "${doc.id}" links consent "${doc.consentId}" that is not persisted; provenance refused.`);
+        if (doc.sourceKind === 'telegram-consent'
+            && (!telegramChatTypeProven(doc) || !telegramChatTypeProven(consent)
+                || doc.chatType !== consent.chatType)) {
+            if (allowLegacy) continue; // historical: parses, quarantined
+            fail(`Document "${doc.id}" does not prove a consented Telegram group/supergroup/channel chat type; it is quarantined from new research.`);
+        }
         assertLabConsentUsable(consent, {
             sourceKind: doc.sourceKind, scopeId: doc.scopeId,
             use: 'research-analysis', at: research.createdAt,
         });
+        if (now !== null) {
+            // Backdating createdAt before revocation/expiry cannot
+            // bypass quarantine at append time.
+            assertLabConsentUsable(consent, {
+                sourceKind: doc.sourceKind, scopeId: doc.scopeId,
+                use: 'research-analysis', at: now,
+            });
+        }
     }
 }
 /**
@@ -853,7 +937,7 @@ function validateResearchConsent(research, docById, consentById, { allowLegacy }
  * document for provenance but excludes it from new research/AI.
  */
 export function labDocumentConsentState(records, document, atIso) {
-    const doc = parseLabDocument(document);
+    const doc = parseLabDocument(document, { allowLegacyChatType: true });
     const at = canonicalTime(atIso, 'document consent state at');
     if (!CONSENT_KINDS.includes(doc.sourceKind)) {
         return { state: 'not-required', consentId: null, detail: 'Owner-provided/synthetic document; no source consent required.' };
@@ -864,6 +948,11 @@ export function labDocumentConsentState(records, document, atIso) {
     const consent = (records.consents ?? []).find((c) => c.id === doc.consentId);
     if (!consent) {
         return { state: 'missing', consentId: doc.consentId, detail: `Linked consent "${doc.consentId}" is not recorded; quarantined.` };
+    }
+    if (doc.sourceKind === 'telegram-consent'
+        && (!telegramChatTypeProven(doc) || !telegramChatTypeProven(consent)
+            || doc.chatType !== consent.chatType)) {
+        return { state: 'quarantined', consentId: consent.id, detail: 'Telegram chat type is private, undeclared or mismatched with consent; quarantined from new research/AI, retained for provenance only.' };
     }
     const state = labConsentState(consent, at);
     const detail = state === 'active'
@@ -883,11 +972,14 @@ export function usableLabDocuments(records, atIso, use = 'research-analysis') {
         if (doc.consentId === null) return false;
         const consent = (records.consents ?? []).find((c) => c.id === doc.consentId);
         if (!consent || labConsentState(consent, at) !== 'active') return false;
+        if (doc.sourceKind === 'telegram-consent'
+            && (!telegramChatTypeProven(doc) || !telegramChatTypeProven(consent)
+                || doc.chatType !== consent.chatType)) return false;
         return consent.permittedUses.includes(use);
     });
 }
-export function recordLabConsent(storage, consent) {
-    return append(storage, 'consents', createLabConsent(consent));
+export function recordLabConsent(storage, consent, nowIso = new Date().toISOString()) {
+    return append(storage, 'consents', createLabConsent(consent), nowIso);
 }
 /**
  * Revoke a consent atomically (compare-and-swap like append).
@@ -895,10 +987,11 @@ export function recordLabConsent(storage, consent) {
  * deleted. Re-revoking with identical details is an idempotent
  * no-op; a different revocation of the same consent is refused.
  */
-export function revokeLabConsent(storage, { consentId, revokedAt, reason }) {
+export function revokeLabConsent(storage, { consentId, revokedAt, reason }, nowIso = new Date().toISOString()) {
     const id = text(consentId, 'consent id');
     const at = canonicalTime(revokedAt, 'consent revokedAt');
     const why = text(reason, 'consent revocationReason');
+    if (at > canonicalTime(nowIso, 'revocation at')) fail('Consent revokedAt is in the future; future-dated revocation is refused.');
     for (let attempt = 0; attempt < 5; attempt += 1) {
         const cached = cachedLabEntry(storage);
         const current = cached.records.consents ?? [];
@@ -908,7 +1001,7 @@ export function revokeLabConsent(storage, { consentId, revokedAt, reason }) {
             if (existing.revokedAt === at && existing.revocationReason === why) return cached.records;
             fail(`Consent "${id}" was already revoked at ${existing.revokedAt} (${existing.revocationReason}).`);
         }
-        const revoked = parseLabConsent({ ...existing, status: 'revoked', revokedAt: at, revocationReason: why });
+        const revoked = parseLabConsent({ ...existing, status: 'revoked', revokedAt: at, revocationReason: why }, { allowLegacyChatType: true });
         const consents = current.map((c) => (c.id === id ? revoked : c));
         const next = freezeRecords({ ...cached.records, consents });
         if (commitLabRecords(storage, cached, next) !== null) {
@@ -919,9 +1012,9 @@ export function revokeLabConsent(storage, { consentId, revokedAt, reason }) {
     }
     return fail('Lab records changed concurrently on every consent revocation attempt; retry the revocation.');
 }
-export function appendLabRecord(storage, key, record) {
+export function appendLabRecord(storage, key, record, nowIso = new Date().toISOString()) {
     if (!['documents', 'researchDocs', 'virtualPositions', 'costLedger'].includes(key)) fail(`Lab collection "${key}" is not appendable.`);
-    return append(storage, key, record);
+    return append(storage, key, record, nowIso);
 }
 /**
  * Registry upsert, incremental and atomic like append: only the

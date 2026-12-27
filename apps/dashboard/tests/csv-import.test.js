@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseRecordsCsv } from '../csv-import.js';
+import { parseRecordsCsv, recordsCsvImportPreview } from '../csv-import.js';
 
 const header = 'Name,Category,Type,Value,Currency\r\n';
 
@@ -89,5 +89,30 @@ describe('parseRecordsCsv sub-paise refusal (ruling 5B)', () => {
 
     it('still accepts exact-paise values', () => {
         expect(parseRecordsCsv(header + '"Cash","Other","asset",100.12,"INR"')[0].value).toBe(100.12);
+    });
+});
+
+describe('recordsCsvImportPreview (Wave F duplicates preview)', () => {
+    it('names exact duplicate rows by file row number before anything is replaced', () => {
+        const records = parseRecordsCsv(header
+            + '"Cash","Other","asset",100,"INR"\n'
+            + '"Loan","Other","liability",50,"INR"\n'
+            + '" cash ","other","asset",100.00,"INR"\n');
+        const preview = recordsCsvImportPreview(records);
+        expect(preview.recordCount).toBe(3);
+        expect(preview.assetCount).toBe(2);
+        expect(preview.liabilityCount).toBe(1);
+        expect(preview.duplicateRowCount).toBe(2);
+        expect(preview.duplicateGroups).toHaveLength(1);
+        expect(preview.duplicateGroups[0].rowNumbers).toEqual([2, 4]);
+    });
+
+    it('reports no duplicates for distinct records, including same name different value', () => {
+        const records = parseRecordsCsv(header
+            + '"Cash","Other","asset",100,"INR"\n'
+            + '"Cash","Other","asset",200,"INR"\n');
+        const preview = recordsCsvImportPreview(records);
+        expect(preview.duplicateGroups).toEqual([]);
+        expect(preview.duplicateRowCount).toBe(0);
     });
 });

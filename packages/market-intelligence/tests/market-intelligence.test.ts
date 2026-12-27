@@ -31,6 +31,19 @@ describe('ingestion contracts', () => {
             })).toThrow(/not permitted/);
         }
     });
+    it('refuses publishedAt after ingestedAt (never falsified to ingest time)', () => {
+        expect(() => ingestDocument({
+            id: 'x', sourceKind: 'owner-provided', sourceLabel: 's',
+            publishedAt: '2026-01-02T00:00:00.000Z', ingestedAt: '2026-01-01T00:00:00.000Z',
+            title: 't', body: 'b',
+        })).toThrow(/publishedAt is after ingestedAt/);
+        const doc = ingestDocument({
+            id: 'y', sourceKind: 'owner-provided', sourceLabel: 's',
+            publishedAt: '2025-12-31T00:00:00.000Z', ingestedAt: '2026-01-01T00:00:00.000Z',
+            title: 't', body: 'b',
+        });
+        expect(doc.publishedAt).not.toBe(doc.ingestedAt);
+    });
     it('requires consent evidence for X, Telegram and licensed feeds', () => {
         for (const sourceKind of ['x-api-permitted', 'telegram-consent', 'licensed-feed']) {
             expect(() => ingestDocument({

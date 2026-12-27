@@ -135,14 +135,23 @@ describe('createInvestmentLedgerImportSession', () => {
         });
 
         expect(session.status).toBe('previewed');
+        // Keep-one (Wave F): the first within-file hard duplicate is
+        // the eligible keeper; only the later copy stays blocked.
         expect(session.rows.map((row) => row.state)).toEqual([
             'valid',
             'duplicate-in-ledger',
-            'duplicate-within-file',
+            // Keeper, but its fields also match the existing ledger
+            // entry, so it still needs suspected-duplicate review.
+            'suspected-duplicate',
             'duplicate-within-file',
             'invalid',
         ]);
-        expect(session.counts.remainingEligibleCount).toBe(1);
+        expect(session.rows[2]?.reason).toContain('keeps this one copy');
+        expect(session.rows[3]?.reason).toContain('Row 3 is the first occurrence');
+        // JSON row numbering: first transaction is row 1 in the UI,
+        // the reason text and the file alike.
+        expect(session.rows[4]?.reason).toMatch(/^Row 5:/u);
+        expect(session.counts.remainingEligibleCount).toBe(2);
         expect(() => {
             validateInvestmentLedgerImportSession(session);
         }).not.toThrow();
@@ -195,6 +204,8 @@ describe('createInvestmentLedgerImportSession', () => {
             [2, 'valid'],
         ]);
         expect(session.rows[1]?.previewIndex).toBeUndefined();
+        // Header counts as row 1: source index 1 is file row 3.
+        expect(session.rows[1]?.reason).toMatch(/^Row 3:/u);
         expect(session.mappingErrors[0]?.index).toBe(1);
         expect(session.counts.invalidCount).toBe(1);
         expect(session.counts.remainingEligibleCount).toBe(2);

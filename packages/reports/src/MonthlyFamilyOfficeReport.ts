@@ -19,8 +19,10 @@
  *
  * Renderers: self-contained script-free HTML (on-screen and
  * print/PDF via the browser print path, `@media print` rules included)
- * and spreadsheet-safe CSV (quoted cells, formula-like values prefixed,
- * mirroring the ledger CSV exporter). Money is integer minor units
+ * and spreadsheet-safe CSV (text cells quoted, formula-like text
+ * prefixed, numeric cells emitted unquoted so negative amounts stay
+ * numbers; identity in its own columns and every key figure in its
+ * own row, never packed into the note). Money is integer minor units
  * (paise) throughout the model; HTML converts to major units.
  */
 
@@ -158,6 +160,7 @@ export interface MonthlyReportLiabilityRow {
     readonly basis: 'verified' | 'estimated';
     /** Per-loan identity when the row is one recorded loan. */
     readonly description?: string;
+    readonly memberId?: string | null;
     readonly memberName?: string;
     readonly accountId?: string | null;
     readonly institutionId?: string | null;
@@ -227,6 +230,13 @@ export interface MonthlyFamilyOfficeReportInput {
     readonly cashMovements?: MonthlyReportCashMovements | null;
     readonly fireProgress?: MonthlyReportFireProgress | null;
     readonly ownerDecisions?: readonly MonthlyReportOwnerDecision[];
+    /**
+     * Set when the owner-decision source could not be read. The
+     * report then discloses decisions unavailable instead of
+     * rendering a false "none recorded"; mutually exclusive with a
+     * non-empty ownerDecisions list.
+     */
+    readonly ownerDecisionsUnavailableReason?: string | null;
     readonly riskPolicy?: MonthlyReportRiskPolicy;
     readonly performanceDetail?: MonthlyReportPerformanceDetail | null;
     readonly capitalGains?: MonthlyReportCapitalGains | null;
@@ -254,6 +264,8 @@ export interface MonthlyFamilyOfficeReportData {
     readonly cashMovements: MonthlyReportCashMovements | null;
     readonly fireProgress: MonthlyReportFireProgress | null;
     readonly ownerDecisions: readonly MonthlyReportOwnerDecision[];
+    /** Non-null when owner decisions could not be read (never a false "none"). */
+    readonly ownerDecisionsUnavailableReason: string | null;
     readonly riskPolicy: MonthlyReportRiskPolicy;
     readonly riskAlerts: readonly MonthlyReportRiskAlert[];
     readonly performanceDetail: MonthlyReportPerformanceDetail | null;
@@ -299,12 +311,15 @@ export function createMonthlyFamilyOfficeReport(
         validateFireProgress(fireProgress, input.valuationDate);
     }
     const ownerDecisions = [...(input.ownerDecisions ?? [])];
-    validateOwnerDecisions(ownerDecisions);
+    const ownerDecisionsUnavailableReason = input.ownerDecisionsUnavailableReason ?? null;
+    validateOwnerDecisions(ownerDecisions, ownerDecisionsUnavailableReason);
     const sections = normalizeSections(input);
     validateSections(sections, input.analysis);
 
     const analysis = input.analysis;
-    const missingData = buildMissingData(analysis, cashMovements, fireProgress, sections);
+    const missingData = buildMissingData(
+        analysis, cashMovements, fireProgress, sections, ownerDecisionsUnavailableReason,
+    );
 
     const report: MonthlyFamilyOfficeReportData = {
         schemaVersion: 1,
@@ -316,6 +331,7 @@ export function createMonthlyFamilyOfficeReport(
         cashMovements,
         fireProgress,
         ownerDecisions,
+        ownerDecisionsUnavailableReason,
         riskPolicy,
         riskAlerts: deriveRiskAlerts(analysis, riskPolicy),
         ...sections,
@@ -328,6 +344,7 @@ export function createMonthlyFamilyOfficeReport(
             sections,
             ownerDecisions,
             deriveRiskAlerts(analysis, riskPolicy),
+            ownerDecisionsUnavailableReason,
         ),
     };
     validateMonthlyFamilyOfficeReport(report);
@@ -388,7 +405,10 @@ export function validateMonthlyFamilyOfficeReport(value: unknown): void {
     if (report.fireProgress !== null) {
         validateFireProgress(report.fireProgress, new Date(report.valuationDate));
     }
-    validateOwnerDecisions(report.ownerDecisions);
+    // Legacy reports predate the unavailable-reason field; absent
+    // means decisions were read (possibly none), never unavailable.
+    const ownerDecisionsUnavailableReason = report.ownerDecisionsUnavailableReason ?? null;
+    validateOwnerDecisions(report.ownerDecisions, ownerDecisionsUnavailableReason);
     // Additive sections: a legacy report carrying none of them stays
     // valid; once any is present, all are normalized and checked.
     const legacy = isLegacySections(report);
@@ -411,6 +431,7 @@ export function validateMonthlyFamilyOfficeReport(value: unknown): void {
         report.cashMovements,
         report.fireProgress,
         sections,
+        ownerDecisionsUnavailableReason,
     );
     if (JSON.stringify(expectedMissingData) !== JSON.stringify(report.missingData)) {
         throw new RangeError(
@@ -425,6 +446,7 @@ export function validateMonthlyFamilyOfficeReport(value: unknown): void {
         sections,
         report.ownerDecisions,
         report.riskAlerts,
+        ownerDecisionsUnavailableReason,
     );
     if (JSON.stringify(expectedSummary) !== JSON.stringify(report.executiveSummary)) {
         throw new RangeError(
@@ -476,6 +498,7 @@ function buildMissingData(
     cashMovements: MonthlyReportCashMovements | null,
     fireProgress: MonthlyReportFireProgress | null,
     sections: MonthlyReportSections | null,
+    ownerDecisionsUnavailableReason: string | null = null,
 ): string[] {
     const missingData: string[] = [];
     if (cashMovements === null) {
@@ -483,6 +506,11 @@ function buildMissingData(
     }
     if (fireProgress === null) {
         missingData.push('FIRE progress was not supplied.');
+    }
+    if (ownerDecisionsUnavailableReason !== null) {
+        missingData.push(
+            `Owner decisions could not be read: ${ownerDecisionsUnavailableReason}`,
+        );
     }
     if (sections !== null) {
         if (sections.performanceDetail === null) {
@@ -568,6 +596,7 @@ function buildExecutiveSummary(
     sections: MonthlyReportSections | null,
     ownerDecisions: readonly MonthlyReportOwnerDecision[] = [],
     riskAlerts: readonly MonthlyReportRiskAlert[] = [],
+    ownerDecisionsUnavailableReason: string | null = null,
 ): string[] {
     const currency = analysis.currency;
     const lines: string[] = [
@@ -623,7 +652,12 @@ function buildExecutiveSummary(
             `${String(riskAlerts.length)} concentration risk alert(s) against the report policy; see the risk section.`,
         );
     }
-    if (ownerDecisions.length > 0) {
+    if (ownerDecisionsUnavailableReason !== null) {
+        lines.push(
+            `Owner decisions could not be read (${ownerDecisionsUnavailableReason}); `
+                + 'the absence of listed decisions is not asserted.',
+        );
+    } else if (ownerDecisions.length > 0) {
         lines.push(
             `${String(ownerDecisions.length)} decision(s) require owner attention; see the decisions section.`,
         );
@@ -687,15 +721,28 @@ export function renderMonthlyFamilyOfficeReportHtml(report: MonthlyFamilyOfficeR
                   ],
               ]) + `<p>${escapeHtml(analysis.changeSincePrior.note)}</p>`;
 
-    const allocation =
-        analysis.allocationVerified === null
-            ? `<p class="empty-state">${escapeHtml(analysis.allocationVerifiedUnavailableReason ?? 'Verified allocation is unavailable.')}</p>`
-            : `<table><caption>Verified asset allocation</caption><thead><tr><th scope="col">Asset class</th><th scope="col" class="numeric">Value</th><th scope="col" class="numeric">Allocation</th></tr></thead><tbody>${analysis.allocationVerified.rows
+    const allocationTable = (
+        caption: string,
+        allocation: NonNullable<typeof analysis.allocationVerified>,
+    ): string =>
+        `<table><caption>${escapeHtml(caption)}</caption><thead><tr><th scope="col">Asset class</th><th scope="col" class="numeric">Value</th><th scope="col" class="numeric">Allocation</th></tr></thead><tbody>${allocation.rows
                   .map(
                       (row) =>
                           `<tr><th scope="row">${escapeHtml(row.assetClass)}</th><td class="numeric">${escapeHtml(formatMoney(row.valueMinorUnits, currency))}</td><td class="numeric">${escapeHtml(formatPercentage(row.weight))}</td></tr>`,
                   )
-                  .join('')}</tbody></table>`;
+            .join(
+                '',
+            )}</tbody><tfoot><tr><th scope="row">Total</th><td class="numeric">${escapeHtml(formatMoney(allocation.totalValueMinorUnits, currency))}</td><td class="numeric">${escapeHtml(formatPercentage(allocation.reconciliation.weightsSum))}</td></tr></tfoot></table>`;
+    const allocation =
+        (analysis.allocationVerified === null
+            ? `<p class="empty-state">${escapeHtml(analysis.allocationVerifiedUnavailableReason ?? 'Verified allocation is unavailable.')}</p>`
+            : allocationTable('Verified asset allocation', analysis.allocationVerified)) +
+        (analysis.allocationIncludingEstimates === null
+            ? `<p class="empty-state">${escapeHtml(analysis.allocationIncludingEstimatesUnavailableReason ?? 'Asset allocation including estimates is unavailable.')}</p>`
+            : allocationTable(
+                  'Asset allocation including estimates (labelled)',
+                  analysis.allocationIncludingEstimates,
+              ));
 
     const movements =
         report.cashMovements === null
@@ -759,7 +806,9 @@ export function renderMonthlyFamilyOfficeReportHtml(report: MonthlyFamilyOfficeR
             : `<ul>${report.riskAlerts.map((alert) => `<li>${escapeHtml(alert.message)}</li>`).join('')}</ul>`;
 
     const decisions =
-        report.ownerDecisions.length === 0
+        (report.ownerDecisionsUnavailableReason ?? null) !== null
+            ? `<p class="empty-state">Owner decisions could not be read for this report: ${escapeHtml(report.ownerDecisionsUnavailableReason ?? '')}. This is not a statement that no decisions exist; open the obligations register directly.</p>`
+            : report.ownerDecisions.length === 0
             ? '<p>No owner decisions were recorded for this report.</p>'
             : `<ul>${report.ownerDecisions
                   .map(
@@ -783,26 +832,45 @@ export function renderMonthlyFamilyOfficeReportHtml(report: MonthlyFamilyOfficeR
         return `<section aria-labelledby="${id}"><h2 id="${id}">${escapeHtml(title)}</h2>${body}${link}</section>`;
     };
 
-    const memberRows = analysis.members
+    // Component tables so each headline ties: verified holdings +
+    // manual verified + cash - verified liabilities = verified net
+    // worth, and the estimates bridge adds estimated holdings +
+    // manual estimated - estimated liabilities. Member/account IDs
+    // travel with names so same-named rows stay distinguishable.
+    const memberVerifiedRows = analysis.members
         .map(
             (member) =>
-                `<tr><th scope="row">${escapeHtml(member.memberName)}</th><td class="numeric">${escapeHtml(formatMetric(member.netWorthVerified, currency))}</td><td class="numeric">${escapeHtml(formatMetric(member.netWorthIncludingEstimates, currency))}</td><td class="numeric">${escapeHtml(formatMoney(member.liabilitiesVerifiedMinorUnits + member.liabilitiesEstimatedMinorUnits, currency))}</td></tr>`,
+                `<tr><th scope="row">${escapeHtml(member.memberName)}</th><td>${escapeHtml(member.memberId)}</td><td class="numeric">${escapeHtml(formatMetric(member.holdingsVerifiedValue, currency))}</td><td class="numeric">${escapeHtml(formatMoney(member.manualAssetsVerifiedValueMinorUnits, currency))}</td><td class="numeric">${escapeHtml(formatMetric(member.cash, currency))}</td><td class="numeric">${escapeHtml(formatMoney(-member.liabilitiesVerifiedMinorUnits, currency))}</td><td class="numeric">${escapeHtml(formatMetric(member.netWorthVerified, currency))}</td></tr>`,
+        )
+        .join('');
+    const memberEstimatedRows = analysis.members
+        .map(
+            (member) =>
+                `<tr><th scope="row">${escapeHtml(member.memberName)}</th><td>${escapeHtml(member.memberId)}</td><td class="numeric">${escapeHtml(formatMoney(member.holdingsEstimatedValueMinorUnits, currency))}${member.holdingsEstimatedComplete ? '' : ' (incomplete)'}</td><td class="numeric">${escapeHtml(formatMoney(member.manualAssetsEstimatedValueMinorUnits, currency))}</td><td class="numeric">${escapeHtml(formatMoney(-member.liabilitiesEstimatedMinorUnits, currency))}</td><td class="numeric">${escapeHtml(formatMetric(member.netWorthIncludingEstimates, currency))}</td></tr>`,
         )
         .join('');
     const membersTable =
         analysis.members.length === 0
             ? ''
-            : `<table><caption>Net worth by member</caption><thead><tr><th scope="col">Member</th><th scope="col" class="numeric">Verified</th><th scope="col" class="numeric">Including estimates</th><th scope="col" class="numeric">Liabilities</th></tr></thead><tbody>${memberRows}</tbody></table>`;
-    const accountRows = analysis.accounts
+            : `<table><caption>Net worth by member (verified components: holdings + manual assets + cash − liabilities)</caption><thead><tr><th scope="col">Member</th><th scope="col">Member ID</th><th scope="col" class="numeric">Verified holdings</th><th scope="col" class="numeric">Manual assets (verified)</th><th scope="col" class="numeric">Cash</th><th scope="col" class="numeric">Verified liabilities</th><th scope="col" class="numeric">Verified net worth</th></tr></thead><tbody>${memberVerifiedRows}</tbody></table>` +
+              `<table><caption>Net worth by member (estimates bridge, labelled: verified net worth + estimated holdings + manual estimated − estimated liabilities)</caption><thead><tr><th scope="col">Member</th><th scope="col">Member ID</th><th scope="col" class="numeric">Estimated holdings</th><th scope="col" class="numeric">Manual assets (estimated)</th><th scope="col" class="numeric">Estimated liabilities</th><th scope="col" class="numeric">Net worth including estimates</th></tr></thead><tbody>${memberEstimatedRows}</tbody></table>`;
+    const accountValueRows = analysis.accounts
         .map(
             (account) =>
-                `<tr><th scope="row">${escapeHtml(account.accountName)} (${escapeHtml(account.memberName)})</th><td class="numeric">${escapeHtml(formatMetric(account.holdingsVerifiedValue, currency))}</td><td class="numeric">${escapeHtml(formatMetric(account.cash, currency))}</td><td class="numeric">${escapeHtml(formatMoney(account.realizedPnlMinorUnits, currency))}</td><td class="numeric">${escapeHtml(formatMetric(account.xirr, currency, true))}</td></tr>`,
+                `<tr><th scope="row">${escapeHtml(account.accountName)}</th><td>${escapeHtml(account.accountId)}</td><td>${escapeHtml(account.memberName)}</td><td>${escapeHtml(account.memberId)}</td><td>${escapeHtml(account.institutionId)}</td><td class="numeric">${escapeHtml(formatMetric(account.holdingsVerifiedValue, currency))}</td><td class="numeric">${escapeHtml(formatMoney(account.holdingsEstimatedValueMinorUnits, currency))}</td><td class="numeric">${escapeHtml(formatMetric(account.cash, currency))}</td></tr>`,
+        )
+        .join('');
+    const accountGainRows = analysis.accounts
+        .map(
+            (account) =>
+                `<tr><th scope="row">${escapeHtml(account.accountName)}</th><td>${escapeHtml(account.accountId)}</td><td class="numeric">${escapeHtml(formatMoney(account.costBasisMinorUnits, currency))}</td><td class="numeric">${escapeHtml(formatMoney(account.realizedPnlMinorUnits, currency))}</td><td class="numeric">${escapeHtml(formatMetric(account.unrealizedPnlVerified, currency))}</td><td class="numeric">${escapeHtml(formatMoney(account.dividendsMinorUnits, currency))}</td><td class="numeric">${escapeHtml(formatMoney(account.interestMinorUnits, currency))}</td><td class="numeric">${escapeHtml(formatMoney(-account.feesMinorUnits, currency))}</td><td class="numeric">${escapeHtml(formatMoney(-account.taxesMinorUnits, currency))}</td><td class="numeric">${escapeHtml(formatMetric(account.xirr, currency, true))}</td></tr>`,
         )
         .join('');
     const accountsTable =
         analysis.accounts.length === 0
             ? ''
-            : `<table><caption>Accounts</caption><thead><tr><th scope="col">Account</th><th scope="col" class="numeric">Verified holdings</th><th scope="col" class="numeric">Cash</th><th scope="col" class="numeric">Realised gains</th><th scope="col" class="numeric">XIRR</th></tr></thead><tbody>${accountRows}</tbody></table>`;
+            : `<table><caption>Accounts (values)</caption><thead><tr><th scope="col">Account</th><th scope="col">Account ID</th><th scope="col">Member</th><th scope="col">Member ID</th><th scope="col">Institution ID</th><th scope="col" class="numeric">Verified holdings</th><th scope="col" class="numeric">Estimated holdings</th><th scope="col" class="numeric">Cash</th></tr></thead><tbody>${accountValueRows}</tbody></table>` +
+              `<table><caption>Accounts (gains: realised + unrealised + dividends + interest − fees − taxes)</caption><thead><tr><th scope="col">Account</th><th scope="col">Account ID</th><th scope="col" class="numeric">Cost basis</th><th scope="col" class="numeric">Realised gains</th><th scope="col" class="numeric">Unrealised gains (verified)</th><th scope="col" class="numeric">Dividends</th><th scope="col" class="numeric">Interest</th><th scope="col" class="numeric">Fees</th><th scope="col" class="numeric">Taxes</th><th scope="col" class="numeric">XIRR</th></tr></thead><tbody>${accountGainRows}</tbody></table>`;
 
     const performanceDetail =
         sections === null || sections.performanceDetail === null
@@ -888,10 +956,10 @@ export function renderMonthlyFamilyOfficeReportHtml(report: MonthlyFamilyOfficeR
             ? '<p class="empty-state">Liability drill-down rows were not supplied; totals above still apply.</p>'
             : sections.liabilitiesDetail.rows.length === 0
               ? '<p>No liabilities recorded.</p>'
-              : `<table><caption>Liabilities by loan (reconciles to the totals above)</caption><thead><tr><th scope="col">Liability</th><th scope="col">Member</th><th scope="col">Basis</th><th scope="col" class="numeric">Amount</th></tr></thead><tbody>${sections.liabilitiesDetail.rows
+              : `<table><caption>Liabilities by loan (reconciles to the totals above)</caption><thead><tr><th scope="col">Description</th><th scope="col">Label</th><th scope="col">Member</th><th scope="col">Member ID</th><th scope="col">Account ID</th><th scope="col">Institution ID</th><th scope="col">Basis</th><th scope="col" class="numeric">Amount</th></tr></thead><tbody>${sections.liabilitiesDetail.rows
                     .map(
                         (row) =>
-                            `<tr><th scope="row">${escapeHtml(row.description ?? row.label)}</th><td>${escapeHtml(row.memberName ?? '')}</td><td>${escapeHtml(row.basis)}</td><td class="numeric">${escapeHtml(formatMoney(row.amountMinorUnits, currency))}</td></tr>`,
+                            `<tr><th scope="row">${escapeHtml(row.description ?? '')}</th><td>${escapeHtml(row.label)}</td><td>${escapeHtml(row.memberName ?? '')}</td><td>${escapeHtml(row.memberId ?? '')}</td><td>${escapeHtml(row.accountId ?? '')}</td><td>${escapeHtml(row.institutionId ?? '')}</td><td>${escapeHtml(row.basis)}</td><td class="numeric">${escapeHtml(formatMoney(row.amountMinorUnits, currency))}</td></tr>`,
                     )
                     .join('')}</tbody></table>`;
 
@@ -921,15 +989,15 @@ export function renderMonthlyFamilyOfficeReportHtml(report: MonthlyFamilyOfficeR
     const concentration =
         (analysis.instrumentConcentration === null
             ? `<p class="empty-state">${escapeHtml(analysis.instrumentConcentrationUnavailableReason ?? 'Instrument concentration is unavailable.')}</p>`
-            : `<table><caption>Top instruments</caption><thead><tr><th scope="col">Instrument</th><th scope="col" class="numeric">Value</th><th scope="col" class="numeric">Share</th></tr></thead><tbody>${analysis.instrumentConcentration.topInstruments
+            : `<table><caption>Top instruments (shares of ${escapeHtml(formatMoney(analysis.instrumentConcentration.totalValueMinorUnits, currency))} verified holdings across ${String(analysis.instrumentConcentration.instrumentCount)} instrument(s))</caption><thead><tr><th scope="col">Instrument</th><th scope="col">Instrument ID</th><th scope="col" class="numeric">Value</th><th scope="col" class="numeric">Share</th></tr></thead><tbody>${analysis.instrumentConcentration.topInstruments
                   .map(
                       (row) =>
-                          `<tr><th scope="row">${escapeHtml(row.instrumentName ?? row.instrumentId)}</th><td class="numeric">${escapeHtml(formatMoney(row.valueMinorUnits, currency))}</td><td class="numeric">${escapeHtml(formatPercentage(row.share))}</td></tr>`,
+                          `<tr><th scope="row">${escapeHtml(row.instrumentName ?? row.instrumentId)}</th><td>${escapeHtml(row.instrumentId)}</td><td class="numeric">${escapeHtml(formatMoney(row.valueMinorUnits, currency))}</td><td class="numeric">${escapeHtml(formatPercentage(row.share))}</td></tr>`,
                   )
                   .join('')}</tbody></table>`) +
         (analysis.sectorConcentration === null
             ? `<p class="empty-state">${escapeHtml(analysis.sectorConcentrationUnavailableReason ?? 'Sector concentration is unavailable.')}</p>`
-            : `<table><caption>Sectors</caption><thead><tr><th scope="col">Sector</th><th scope="col" class="numeric">Value</th><th scope="col" class="numeric">Share</th></tr></thead><tbody>${analysis.sectorConcentration.sectors
+            : `<table><caption>Sectors (shares of ${escapeHtml(formatMoney(analysis.sectorConcentration.reconciliation.sectorValueMinorUnits, currency))} verified holdings with a recorded sector)</caption><thead><tr><th scope="col">Sector</th><th scope="col" class="numeric">Value</th><th scope="col" class="numeric">Share</th></tr></thead><tbody>${analysis.sectorConcentration.sectors
                   .map(
                       (row) =>
                           `<tr><th scope="row">${escapeHtml(row.assetClass)}</th><td class="numeric">${escapeHtml(formatMoney(row.valueMinorUnits, currency))}</td><td class="numeric">${escapeHtml(formatPercentage(row.weight))}</td></tr>`,
@@ -989,13 +1057,38 @@ ${section(
     'net-worth',
     'Net worth and movement',
     metricRows([
+        ['Verified holdings value', formatMetric(family.holdingsVerifiedValue, currency)],
+        [
+            'Manual assets (verified)',
+            formatMoney(family.manualAssetsVerifiedValueMinorUnits, currency),
+        ],
+        ['Cash', formatMetric(family.cash, currency)],
+        [
+            'Verified liabilities (deducted)',
+            formatMoney(-family.liabilitiesVerifiedMinorUnits, currency),
+        ],
         ['Verified net worth', formatMetric(family.netWorthVerified, currency)],
+        [
+            family.holdingsEstimatedComplete
+                ? 'Estimated holdings value (labelled)'
+                : 'Estimated holdings value (labelled, incomplete)',
+            formatMoney(family.holdingsEstimatedValueMinorUnits, currency) +
+                (family.holdingsEstimatedComplete
+                    ? ''
+                    : ` — incomplete: ${family.holdingsEstimatedIncompleteReason ?? 'an estimated holding has no value'}`),
+        ],
+        [
+            'Manual assets (estimated, labelled)',
+            formatMoney(family.manualAssetsEstimatedValueMinorUnits, currency),
+        ],
+        [
+            'Estimated liabilities (deducted, labelled)',
+            formatMoney(-family.liabilitiesEstimatedMinorUnits, currency),
+        ],
         [
             'Net worth including estimates',
             formatMetric(family.netWorthIncludingEstimates, currency),
         ],
-        ['Verified holdings value', formatMetric(family.holdingsVerifiedValue, currency)],
-        ['Cash', formatMetric(family.cash, currency)],
     ]) +
         movement +
         membersTable +
@@ -1005,6 +1098,11 @@ ${section(
     'performance',
     'Performance and gains',
     metricRows([
+        ['Cost basis (open holdings)', formatMoney(performance.costBasisMinorUnits, currency)],
+        [
+            'Cost basis (verified holdings)',
+            formatMoney(performance.costBasisVerifiedMinorUnits, currency),
+        ],
         ['Realised gains', formatMoney(performance.realizedPnlMinorUnits, currency)],
         ['Unrealised gains (verified)', formatMetric(performance.unrealizedPnlVerified, currency)],
         [
@@ -1013,9 +1111,17 @@ ${section(
         ],
         ['Dividends', formatMoney(performance.dividendsMinorUnits, currency)],
         ['Interest', formatMoney(performance.interestMinorUnits, currency)],
+        ['Fees (deducted)', formatMoney(-performance.feesMinorUnits, currency)],
+        ['Taxes (deducted)', formatMoney(-performance.taxesMinorUnits, currency)],
         ['Net gain (verified)', formatMetric(performance.netGainVerified, currency)],
+        [
+            'Net gain (including estimates)',
+            formatMetric(performance.netGainIncludingEstimates, currency),
+        ],
         ['Family XIRR', formatMetric(performance.xirr, currency, true)],
-    ]) + performanceDetail,
+    ]) +
+        '<p>Net gain = realised + unrealised + dividends + interest − fees − taxes, on the labelled valuation basis.</p>' +
+        performanceDetail,
 )}
 ${section('capital-gains', 'Capital gains', capitalGains)}
 ${section('allocation', 'Asset allocation and concentration', allocation + concentration)}
@@ -1047,374 +1153,842 @@ ${section('decisions', 'Decisions requiring owner attention', decisions)}
 `;
 }
 
-/** Spreadsheet-safe CSV: quoted text cells, formula-like values prefixed. Amounts in integer paise. */
+/**
+ * Spreadsheet-safe CSV. Amounts are integer paise in
+ * `valueMinorUnitsOrFraction`, emitted unquoted so negative
+ * amounts import as numbers, never apostrophe-prefixed text.
+ * Text cells are quoted and formula-like text is prefixed.
+ * Identity (member/account/institution/instrument IDs, liability
+ * description, basis, currency, decision title/detail) lives in
+ * its own columns, and every key figure is its own row — weights,
+ * shares, thresholds and category income/expenses/counts are
+ * never packed into the note.
+ */
 export function renderMonthlyFamilyOfficeReportCsv(report: MonthlyFamilyOfficeReportData): string {
     validateMonthlyFamilyOfficeReport(report);
     const { analysis } = report;
-    const rows: Array<readonly [string, string, string, string]> = [
-        ['section', 'item', 'valueMinorUnitsOrFraction', 'note'],
-        ['report', 'period', report.period, ''],
-        ['report', 'valuationDate', report.valuationDate, ''],
-        ['report', 'generatedAt', report.generatedAt, ''],
-        ['report', 'currency', report.currency, ''],
-    ];
-    const metric = (sectionName: string, item: string, value: FamilyWealthMetric): void => {
-        rows.push([
-            sectionName,
+    interface CsvRow {
+        section: string;
+        item: string;
+        value?: number | string | null;
+        note?: string;
+        memberId?: string | null;
+        memberName?: string;
+        accountId?: string | null;
+        accountName?: string;
+        institutionId?: string | null;
+        instrumentId?: string;
+        description?: string;
+        basis?: string;
+        currency?: string;
+        title?: string;
+        detail?: string;
+        href?: string;
+        severity?: string;
+    }
+    const rows: CsvRow[] = [];
+    const push = (row: CsvRow): void => {
+        rows.push(row);
+    };
+    const metric = (
+        section: string,
+        item: string,
+        value: FamilyWealthMetric,
+        extra: Partial<CsvRow> = {},
+    ): void => {
+        push({
+            section,
             item,
-            value.value === null ? '' : String(value.value),
+            value: value.value,
+            note:
             value.value === null
                 ? `Unavailable — ${value.unavailableReason ?? 'no reason recorded'}`
-                : '',
-        ]);
+                    : (extra.note ?? ''),
+            ...extra,
+            ...(value.value === null
+                ? { note: `Unavailable — ${value.unavailableReason ?? 'no reason recorded'}` }
+                : {}),
+        });
     };
+    push({ section: 'report', item: 'period', value: report.period });
+    push({ section: 'report', item: 'valuationDate', value: report.valuationDate });
+    push({ section: 'report', item: 'generatedAt', value: report.generatedAt });
+    push({
+        section: 'report',
+        item: 'currency',
+        value: report.currency,
+        currency: report.currency,
+    });
     for (const line of report.executiveSummary) {
-        rows.push(['executive-summary', line, '', '']);
+        push({ section: 'executive-summary', item: line });
     }
-    metric('net-worth', 'verifiedNetWorth', analysis.family.netWorthVerified);
-    metric('net-worth', 'netWorthIncludingEstimates', analysis.family.netWorthIncludingEstimates);
+    // Net-worth reconciliation components: verified holdings +
+    // manual verified + cash - verified liabilities = verified net
+    // worth; the estimates bridge adds estimated holdings + manual
+    // estimated - estimated liabilities.
     metric('net-worth', 'holdingsVerifiedValue', analysis.family.holdingsVerifiedValue);
+    push({
+        section: 'net-worth',
+        item: 'manualAssetsVerifiedValue',
+        value: analysis.family.manualAssetsVerifiedValueMinorUnits,
+    });
     metric('net-worth', 'cash', analysis.family.cash);
+    push({
+        section: 'liabilities',
+        item: 'verified',
+        value: analysis.family.liabilitiesVerifiedMinorUnits,
+        note: 'deducted in verified net worth',
+        basis: 'verified',
+    });
+    metric('net-worth', 'verifiedNetWorth', analysis.family.netWorthVerified);
+    push({
+        section: 'net-worth',
+        item: 'holdingsEstimatedValue',
+        value: analysis.family.holdingsEstimatedValueMinorUnits,
+        note: analysis.family.holdingsEstimatedComplete
+            ? 'labelled estimate'
+            : `labelled estimate, incomplete — ${analysis.family.holdingsEstimatedIncompleteReason ?? 'an estimated holding has no value'}`,
+        basis: 'estimated',
+    });
+    push({
+        section: 'net-worth',
+        item: 'manualAssetsEstimatedValue',
+        value: analysis.family.manualAssetsEstimatedValueMinorUnits,
+        note: 'labelled estimate',
+        basis: 'estimated',
+    });
+    push({
+        section: 'liabilities',
+        item: 'estimated',
+        value: analysis.family.liabilitiesEstimatedMinorUnits,
+        note: 'labelled estimate; deducted in net worth including estimates',
+        basis: 'estimated',
+    });
+    metric('net-worth', 'netWorthIncludingEstimates', analysis.family.netWorthIncludingEstimates);
     if (analysis.changeSincePrior !== null) {
-        rows.push(['net-worth-movement', 'priorAsOf', analysis.changeSincePrior.priorAsOf, '']);
-        rows.push([
-            'net-worth-movement',
-            'verifiedNetWorthChange',
-            String(analysis.changeSincePrior.verifiedNetWorthChangeMinorUnits),
-            '',
-        ]);
-        rows.push([
-            'net-worth-movement',
-            'priorVerifiedNetWorth',
-            String(analysis.changeSincePrior.priorVerifiedNetWorthMinorUnits),
-            '',
-        ]);
-        rows.push([
-            'net-worth-movement',
-            'verifiedNetWorthChangePercent',
-            analysis.changeSincePrior.verifiedNetWorthChangePercent === null
-                ? ''
-                : String(analysis.changeSincePrior.verifiedNetWorthChangePercent),
+        push({
+            section: 'net-worth-movement',
+            item: 'priorAsOf',
+            value: analysis.changeSincePrior.priorAsOf,
+        });
+        push({
+            section: 'net-worth-movement',
+            item: 'priorVerifiedNetWorth',
+            value: analysis.changeSincePrior.priorVerifiedNetWorthMinorUnits,
+        });
+        push({
+            section: 'net-worth-movement',
+            item: 'verifiedNetWorthChange',
+            value: analysis.changeSincePrior.verifiedNetWorthChangeMinorUnits,
+        });
+        push({
+            section: 'net-worth-movement',
+            item: 'verifiedNetWorthChangePercent',
+            value: analysis.changeSincePrior.verifiedNetWorthChangePercent,
+            note:
             analysis.changeSincePrior.verifiedNetWorthChangePercent === null
                 ? `Unavailable — ${analysis.changeSincePrior.verifiedNetWorthChangePercentUnavailableReason ?? 'no reason recorded'}`
                 : 'fraction',
-        ]);
+        });
     }
-    rows.push(['gains', 'realizedPnl', String(analysis.performance.realizedPnlMinorUnits), '']);
-    rows.push(['gains', 'dividends', String(analysis.performance.dividendsMinorUnits), '']);
-    rows.push(['gains', 'interest', String(analysis.performance.interestMinorUnits), '']);
-    metric('gains', 'netGainVerified', analysis.performance.netGainVerified);
-    metric('gains', 'familyXirr', analysis.performance.xirr);
+    // Gains tie-out: realised + unrealised + dividends + interest
+    // - fees - taxes = net gain, on each labelled basis.
+    push({
+        section: 'gains',
+        item: 'costBasis',
+        value: analysis.performance.costBasisMinorUnits,
+    });
+    push({
+        section: 'gains',
+        item: 'costBasisVerified',
+        value: analysis.performance.costBasisVerifiedMinorUnits,
+    });
+    push({
+        section: 'gains',
+        item: 'realizedPnl',
+        value: analysis.performance.realizedPnlMinorUnits,
+    });
     metric('gains', 'unrealizedPnlVerified', analysis.performance.unrealizedPnlVerified);
     metric(
         'gains',
         'unrealizedPnlIncludingEstimates',
         analysis.performance.unrealizedPnlIncludingEstimates,
     );
+    push({ section: 'gains', item: 'dividends', value: analysis.performance.dividendsMinorUnits });
+    push({ section: 'gains', item: 'interest', value: analysis.performance.interestMinorUnits });
+    push({
+        section: 'gains',
+        item: 'fees',
+        value: analysis.performance.feesMinorUnits,
+        note: 'deducted in net gain',
+    });
+    push({
+        section: 'gains',
+        item: 'taxes',
+        value: analysis.performance.taxesMinorUnits,
+        note: 'deducted in net gain',
+    });
+    metric('gains', 'netGainVerified', analysis.performance.netGainVerified);
+    metric('gains', 'netGainIncludingEstimates', analysis.performance.netGainIncludingEstimates);
+    metric(
+        'gains',
+        'totalReturnOnOpenCostVerified',
+        analysis.performance.totalReturnOnOpenCostVerified,
+        { note: 'fraction' },
+    );
+    metric(
+        'gains',
+        'totalReturnOnOpenCostIncludingEstimates',
+        analysis.performance.totalReturnOnOpenCostIncludingEstimates,
+        { note: 'fraction' },
+    );
+    metric('gains', 'familyXirr', analysis.performance.xirr, { note: 'fraction' });
     if (analysis.allocationVerified !== null) {
         for (const row of analysis.allocationVerified.rows) {
-            rows.push([
-                'allocation-verified',
-                row.assetClass,
-                String(row.valueMinorUnits),
-                `weight ${String(row.weight)}`,
-            ]);
+            push({
+                section: 'allocation-verified',
+                item: row.assetClass,
+                value: row.valueMinorUnits,
+            });
+            push({
+                section: 'allocation-verified-weight',
+                item: row.assetClass,
+                value: row.weight,
+                note: 'fraction',
+            });
         }
+        push({
+            section: 'allocation-verified',
+            item: 'total',
+            value: analysis.allocationVerified.totalValueMinorUnits,
+        });
+        push({
+            section: 'allocation-verified-weight',
+            item: 'total',
+            value: analysis.allocationVerified.reconciliation.weightsSum,
+            note: 'fraction',
+        });
+    }
+    if (analysis.allocationIncludingEstimates !== null) {
+        for (const row of analysis.allocationIncludingEstimates.rows) {
+            push({
+                section: 'allocation-including-estimates',
+                item: row.assetClass,
+                value: row.valueMinorUnits,
+                note: 'labelled, includes estimates',
+                basis: 'including-estimates',
+            });
+            push({
+                section: 'allocation-including-estimates-weight',
+                item: row.assetClass,
+                value: row.weight,
+                note: 'fraction',
+                basis: 'including-estimates',
+            });
+        }
+        push({
+            section: 'allocation-including-estimates',
+            item: 'total',
+            value: analysis.allocationIncludingEstimates.totalValueMinorUnits,
+            basis: 'including-estimates',
+        });
+        push({
+            section: 'allocation-including-estimates-weight',
+            item: 'total',
+            value: analysis.allocationIncludingEstimates.reconciliation.weightsSum,
+            note: 'fraction',
+            basis: 'including-estimates',
+        });
+    } else {
+        push({
+            section: 'allocation-including-estimates',
+            item: 'unavailable',
+            note:
+                analysis.allocationIncludingEstimatesUnavailableReason ??
+                'Asset allocation including estimates is unavailable.',
+            basis: 'including-estimates',
+        });
     }
     if (analysis.instrumentConcentration !== null) {
         for (const row of analysis.instrumentConcentration.topInstruments) {
-            rows.push([
-                'concentration-instrument',
-                row.instrumentName ?? row.instrumentId,
-                String(row.valueMinorUnits),
-                `share ${String(row.share)}`,
-            ]);
+            const identity = {
+                item: row.instrumentName ?? row.instrumentId,
+                instrumentId: row.instrumentId,
+            };
+            push({ section: 'concentration-instrument', ...identity, value: row.valueMinorUnits });
+            push({
+                section: 'concentration-instrument-share',
+                ...identity,
+                value: row.share,
+                note: 'fraction of verified holdings',
+            });
         }
+        push({
+            section: 'concentration-instrument',
+            item: 'totalVerifiedHoldings',
+            value: analysis.instrumentConcentration.totalValueMinorUnits,
+            note: 'share denominator',
+        });
+        push({
+            section: 'concentration-instrument',
+            item: 'instrumentCount',
+            value: analysis.instrumentConcentration.instrumentCount,
+        });
+        push({
+            section: 'concentration-instrument-share',
+            item: 'largestInstrumentShare',
+            value: analysis.instrumentConcentration.largestInstrumentShare,
+            note: 'fraction of verified holdings',
+        });
     }
     if (analysis.sectorConcentration !== null) {
         for (const row of analysis.sectorConcentration.sectors) {
-            rows.push([
-                'concentration-sector',
-                row.assetClass,
-                String(row.valueMinorUnits),
-                `weight ${String(row.weight)}`,
-            ]);
+            push({
+                section: 'concentration-sector',
+                item: row.assetClass,
+                value: row.valueMinorUnits,
+            });
+            push({
+                section: 'concentration-sector-weight',
+                item: row.assetClass,
+                value: row.weight,
+                note: 'fraction',
+            });
         }
-        if (analysis.sectorConcentration.valueWithoutSectorMinorUnits > 0) {
-            rows.push([
-                'concentration-sector',
-                'withoutRecordedSector',
-                String(analysis.sectorConcentration.valueWithoutSectorMinorUnits),
-                'disclosed, never redistributed',
-            ]);
-        }
+        push({
+            section: 'concentration-sector',
+            item: 'totalWithRecordedSector',
+            value: analysis.sectorConcentration.reconciliation.sectorValueMinorUnits,
+        });
+        push({
+            section: 'concentration-sector',
+            item: 'withoutRecordedSector',
+            value: analysis.sectorConcentration.valueWithoutSectorMinorUnits,
+            note: 'disclosed, never redistributed',
+        });
+        push({
+            section: 'concentration-sector-weight',
+            item: 'largestSectorShare',
+            value: analysis.sectorConcentration.largestSectorShare,
+            note: 'fraction',
+            description: analysis.sectorConcentration.largestSector,
+        });
     }
-    rows.push([
-        'risk-policy',
-        'maxInstrumentShare',
-        String(report.riskPolicy.maxInstrumentShare),
-        'fraction',
-    ]);
-    rows.push(['risk-policy', 'maxSectorShare', String(report.riskPolicy.maxSectorShare), 'fraction']);
+    push({
+        section: 'risk-policy',
+        item: 'maxInstrumentShare',
+        value: report.riskPolicy.maxInstrumentShare,
+        note: 'fraction',
+    });
+    push({
+        section: 'risk-policy',
+        item: 'maxSectorShare',
+        value: report.riskPolicy.maxSectorShare,
+        note: 'fraction',
+    });
     if (report.cashMovements !== null) {
-        rows.push([
-            'movements',
-            'contributions',
-            String(report.cashMovements.contributionsMinorUnits),
-            report.cashMovements.scopeNote,
-        ]);
-        rows.push([
-            'movements',
-            'withdrawals',
-            String(report.cashMovements.withdrawalsMinorUnits),
-            '',
-        ]);
-        rows.push(['movements', 'net', String(report.cashMovements.netMinorUnits), '']);
+        push({
+            section: 'movements',
+            item: 'contributions',
+            value: report.cashMovements.contributionsMinorUnits,
+            note: report.cashMovements.scopeNote,
+        });
+        push({
+            section: 'movements',
+            item: 'withdrawals',
+            value: report.cashMovements.withdrawalsMinorUnits,
+        });
+        push({ section: 'movements', item: 'net', value: report.cashMovements.netMinorUnits });
     }
-    rows.push([
-        'liabilities',
-        'verified',
-        String(analysis.family.liabilitiesVerifiedMinorUnits),
-        '',
-    ]);
-    rows.push([
-        'liabilities',
-        'estimated',
-        String(analysis.family.liabilitiesEstimatedMinorUnits),
-        'labelled estimate',
-    ]);
     if (report.fireProgress !== null) {
-        rows.push([
-            'fire',
-            'currentCorpus',
-            String(report.fireProgress.currentCorpusMinorUnits),
-            report.fireProgress.assumptionsNote,
-        ]);
-        rows.push(['fire', 'targetCorpus', String(report.fireProgress.targetCorpusMinorUnits), '']);
-        rows.push([
-            'fire',
-            'progressFraction',
-            String(report.fireProgress.progressFraction),
-            'scenario, not a guarantee',
-        ]);
+        push({
+            section: 'fire',
+            item: 'currentCorpus',
+            value: report.fireProgress.currentCorpusMinorUnits,
+            note: report.fireProgress.assumptionsNote,
+        });
+        push({
+            section: 'fire',
+            item: 'targetCorpus',
+            value: report.fireProgress.targetCorpusMinorUnits,
+        });
+        push({
+            section: 'fire',
+            item: 'progressFraction',
+            value: report.fireProgress.progressFraction,
+            note: 'scenario, not a guarantee',
+        });
         if (report.fireProgress.valuationDate !== undefined) {
-            rows.push(['fire', 'valuationDate', report.fireProgress.valuationDate, 'saved FIRE run as-of date']);
+            push({
+                section: 'fire',
+                item: 'valuationDate',
+                value: report.fireProgress.valuationDate,
+                note: 'saved FIRE run as-of date',
+            });
         }
         if (report.fireProgress.recordedAt !== undefined) {
-            rows.push(['fire', 'recordedAt', report.fireProgress.recordedAt, '']);
+            push({ section: 'fire', item: 'recordedAt', value: report.fireProgress.recordedAt });
         }
         if (report.fireProgress.liabilitiesMinorUnits !== undefined) {
-            rows.push([
-                'fire',
-                'liabilitiesDeducted',
-                String(report.fireProgress.liabilitiesMinorUnits),
-                '',
-            ]);
+            push({
+                section: 'fire',
+                item: 'liabilitiesDeducted',
+                value: report.fireProgress.liabilitiesMinorUnits,
+            });
         }
         if (report.fireProgress.openingBalanceMinorUnits !== undefined) {
-            rows.push([
-                'fire',
-                'openingBalance',
-                String(report.fireProgress.openingBalanceMinorUnits),
-                'investable minus liabilities',
-            ]);
+            push({
+                section: 'fire',
+                item: 'openingBalance',
+                value: report.fireProgress.openingBalanceMinorUnits,
+                note: 'investable minus liabilities',
+            });
         }
         if (report.fireProgress.financialIndependenceDate !== undefined) {
-            rows.push([
-                'fire',
-                'financialIndependenceDate',
-                report.fireProgress.financialIndependenceDate ?? '',
+            push({
+                section: 'fire',
+                item: 'financialIndependenceDate',
+                value: report.fireProgress.financialIndependenceDate,
+                note:
                 report.fireProgress.financialIndependenceDate === null
                     ? 'not reached under the stated assumptions'
                     : 'scenario, not a guarantee',
-            ]);
+            });
         }
     }
     for (const alert of report.riskAlerts) {
-        rows.push(['risk-alert', alert.kind, String(alert.share), alert.message]);
+        push({
+            section: 'risk-alert',
+            item: alert.kind,
+            value: alert.share,
+            note: alert.message,
+        });
+        push({
+            section: 'risk-alert-threshold',
+            item: alert.kind,
+            value: alert.threshold,
+            note: 'fraction; report-policy threshold',
+        });
     }
     for (const item of report.missingData) {
-        rows.push(['missing-data', item, '', '']);
+        push({ section: 'missing-data', item });
+    }
+    if ((report.ownerDecisionsUnavailableReason ?? null) !== null) {
+        push({
+            section: 'owner-decisions',
+            item: 'unavailable',
+            note: 'not a statement that no decisions exist',
+            detail: report.ownerDecisionsUnavailableReason ?? '',
+        });
     }
     for (const decision of report.ownerDecisions) {
-        rows.push(['owner-decision', decision.id, '', `${decision.title}: ${decision.detail}`]);
+        push({
+            section: 'owner-decision',
+            item: decision.id,
+            title: decision.title,
+            detail: decision.detail,
+        });
     }
     for (const member of analysis.members) {
-        metric('net-worth-by-member', member.memberName, member.netWorthVerified);
+        const identity = {
+            item: member.memberName,
+            memberId: member.memberId,
+            memberName: member.memberName,
+        };
+        metric(
+            'holdings-verified-by-member',
+            member.memberName,
+            member.holdingsVerifiedValue,
+            identity,
+        );
+        push({
+            section: 'holdings-estimated-by-member',
+            ...identity,
+            value: member.holdingsEstimatedValueMinorUnits,
+            note: member.holdingsEstimatedComplete
+                ? 'labelled estimate'
+                : `labelled estimate, incomplete — ${member.holdingsEstimatedIncompleteReason ?? 'an estimated holding has no value'}`,
+            basis: 'estimated',
+        });
+        push({
+            section: 'manual-assets-verified-by-member',
+            ...identity,
+            value: member.manualAssetsVerifiedValueMinorUnits,
+        });
+        push({
+            section: 'manual-assets-estimated-by-member',
+            ...identity,
+            value: member.manualAssetsEstimatedValueMinorUnits,
+            note: 'labelled estimate',
+            basis: 'estimated',
+        });
+        metric('cash-by-member', member.memberName, member.cash, identity);
+        push({
+            section: 'liabilities-verified-by-member',
+            ...identity,
+            value: member.liabilitiesVerifiedMinorUnits,
+            note: 'deducted in verified net worth',
+            basis: 'verified',
+        });
+        push({
+            section: 'liabilities-estimated-by-member',
+            ...identity,
+            value: member.liabilitiesEstimatedMinorUnits,
+            note: 'labelled estimate; deducted in net worth including estimates',
+            basis: 'estimated',
+        });
+        metric('net-worth-by-member', member.memberName, member.netWorthVerified, identity);
         metric(
             'net-worth-including-estimates-by-member',
             member.memberName,
             member.netWorthIncludingEstimates,
+            identity,
         );
-        rows.push([
-            'liabilities-by-member',
-            member.memberName,
-            String(member.liabilitiesVerifiedMinorUnits + member.liabilitiesEstimatedMinorUnits),
-            `verified ${String(member.liabilitiesVerifiedMinorUnits)}, estimated ${String(member.liabilitiesEstimatedMinorUnits)}`,
-        ]);
+        push({
+            section: 'dividends-by-member',
+            ...identity,
+            value: member.dividendsMinorUnits,
+        });
+        push({ section: 'interest-by-member', ...identity, value: member.interestMinorUnits });
+        push({
+            section: 'cost-basis-by-member',
+            ...identity,
+            value: member.costBasisMinorUnits,
+        });
+        push({
+            section: 'realized-pnl-by-member',
+            ...identity,
+            value: member.realizedPnlMinorUnits,
+        });
     }
     for (const account of analysis.accounts) {
-        metric('account-holdings-verified', account.accountName, account.holdingsVerifiedValue);
-        metric('account-cash', account.accountName, account.cash);
-        rows.push([
-            'account-realized-pnl',
+        const identity = {
+            item: account.accountName,
+            memberId: account.memberId,
+            memberName: account.memberName,
+            accountId: account.accountId,
+            accountName: account.accountName,
+            institutionId: account.institutionId,
+        };
+        metric(
+            'account-holdings-verified',
             account.accountName,
-            String(account.realizedPnlMinorUnits),
-            account.memberName,
-        ]);
-        metric('account-xirr', account.accountName, account.xirr);
+            account.holdingsVerifiedValue,
+            identity,
+        );
+        push({
+            section: 'account-holdings-estimated',
+            ...identity,
+            value: account.holdingsEstimatedValueMinorUnits,
+            note: 'labelled estimate',
+            basis: 'estimated',
+        });
+        metric('account-cash', account.accountName, account.cash, identity);
+        push({ section: 'account-cost-basis', ...identity, value: account.costBasisMinorUnits });
+        push({
+            section: 'account-realized-pnl',
+            ...identity,
+            value: account.realizedPnlMinorUnits,
+        });
+        metric(
+            'account-unrealized-pnl-verified',
+            account.accountName,
+            account.unrealizedPnlVerified,
+            identity,
+        );
+        push({ section: 'account-dividends', ...identity, value: account.dividendsMinorUnits });
+        push({ section: 'account-interest', ...identity, value: account.interestMinorUnits });
+        push({
+            section: 'account-fees',
+            ...identity,
+            value: account.feesMinorUnits,
+            note: 'deducted in net gain',
+        });
+        push({
+            section: 'account-taxes',
+            ...identity,
+            value: account.taxesMinorUnits,
+            note: 'deducted in net gain',
+        });
+        metric('account-xirr', account.accountName, account.xirr, {
+            ...identity,
+            note: 'fraction',
+        });
     }
     const sections = isLegacySections(report) ? null : normalizeSections(report);
     if (sections !== null) {
         const figure = (item: string, value: MonthlyReportReturnFigure): void => {
-            rows.push([
-                'performance-detail',
+            push({
+                section: 'performance-detail',
                 item,
-                value.value === null ? '' : String(value.value),
+                value: value.value,
+                note:
                 value.value === null
                     ? `Unavailable — ${value.unavailableReason ?? 'no reason recorded'}`
                     : 'fraction',
-            ]);
+            });
         };
         if (sections.performanceDetail !== null) {
             const detail = sections.performanceDetail;
             figure('xirr', detail.xirr);
             figure('timeWeightedReturn', detail.timeWeightedReturn);
             figure('absoluteReturn', detail.absoluteReturn);
-            rows.push(['performance-detail', 'valuationQuality', detail.valuationQuality, '']);
-            rows.push(['performance-detail', 'cashFlowBasis', detail.cashFlowBasis, '']);
-            rows.push(['performance-detail', 'invested', String(detail.investedMinorUnits), '']);
-            rows.push(['performance-detail', 'withdrawn', String(detail.withdrawnMinorUnits), '']);
-            rows.push([
-                'performance-detail',
-                'netInvested',
-                String(detail.netInvestedMinorUnits),
-                '',
-            ]);
-            rows.push([
-                'performance-detail',
-                'currentValue',
-                detail.currentValueMinorUnits === null
-                    ? ''
-                    : String(detail.currentValueMinorUnits),
+            push({
+                section: 'performance-detail',
+                item: 'valuationQuality',
+                value: detail.valuationQuality,
+            });
+            push({
+                section: 'performance-detail',
+                item: 'cashFlowBasis',
+                value: detail.cashFlowBasis,
+            });
+            push({
+                section: 'performance-detail',
+                item: 'invested',
+                value: detail.investedMinorUnits,
+            });
+            push({
+                section: 'performance-detail',
+                item: 'withdrawn',
+                value: detail.withdrawnMinorUnits,
+            });
+            push({
+                section: 'performance-detail',
+                item: 'netInvested',
+                value: detail.netInvestedMinorUnits,
+            });
+            push({
+                section: 'performance-detail',
+                item: 'currentValue',
+                value: detail.currentValueMinorUnits,
+                note:
                 detail.currentValueMinorUnits === null
                     ? `Unavailable — ${String(detail.unvaluedOpenPositionCount)} open position(s) unvalued`
                     : '',
-            ]);
+            });
+            push({
+                section: 'performance-detail',
+                item: 'unvaluedOpenPositionCount',
+                value: detail.unvaluedOpenPositionCount,
+            });
             for (const warning of detail.warnings) {
-                rows.push(['performance-warning', warning, '', '']);
+                push({ section: 'performance-warning', item: warning });
             }
         }
         if (sections.capitalGains !== null) {
+            push({
+                section: 'capital-gains',
+                item: 'ruleStatusNote',
+                note: sections.capitalGains.ruleStatusNote,
+            });
             for (const row of sections.capitalGains.rows) {
-                rows.push([
-                    'capital-gains',
-                    `${row.currency} realizedShortTerm`,
-                    String(row.realizedShortTermMinorUnits),
-                    sections.capitalGains.ruleStatusNote,
-                ]);
-                rows.push([
-                    'capital-gains',
-                    `${row.currency} realizedLongTerm`,
-                    String(row.realizedLongTermMinorUnits),
-                    '',
-                ]);
-                rows.push([
-                    'capital-gains',
-                    `${row.currency} realizedTotal`,
-                    String(row.realizedTotalMinorUnits),
-                    '',
-                ]);
-                rows.push([
-                    'capital-gains',
-                    `${row.currency} unrealizedShortTerm`,
-                    String(row.unrealizedShortTermMinorUnits),
-                    '',
-                ]);
-                rows.push([
-                    'capital-gains',
-                    `${row.currency} unrealizedLongTerm`,
-                    String(row.unrealizedLongTermMinorUnits),
-                    '',
-                ]);
+                const identity = { item: row.currency, currency: row.currency };
+                push({
+                    section: 'capital-gains-realized-short-term',
+                    ...identity,
+                    value: row.realizedShortTermMinorUnits,
+                });
+                push({
+                    section: 'capital-gains-realized-long-term',
+                    ...identity,
+                    value: row.realizedLongTermMinorUnits,
+                });
+                push({
+                    section: 'capital-gains-realized-total',
+                    ...identity,
+                    value: row.realizedTotalMinorUnits,
+                });
+                push({
+                    section: 'capital-gains-unrealized-short-term',
+                    ...identity,
+                    value: row.unrealizedShortTermMinorUnits,
+                });
+                push({
+                    section: 'capital-gains-unrealized-long-term',
+                    ...identity,
+                    value: row.unrealizedLongTermMinorUnits,
+                });
             }
             for (const warning of sections.capitalGains.warnings) {
-                rows.push(['capital-gains-warning', warning, '', '']);
+                push({ section: 'capital-gains-warning', item: warning });
             }
         }
         if (sections.householdCashFlow !== null) {
             const flow = sections.householdCashFlow;
-            rows.push(['household-cash-flow', 'income', String(flow.incomeMinorUnits), flow.scopeNote]);
-            rows.push(['household-cash-flow', 'expenses', String(flow.expensesMinorUnits), '']);
-            rows.push(['household-cash-flow', 'net', String(flow.netMinorUnits), '']);
-            rows.push([
-                'household-cash-flow',
-                'savingsRateFraction',
-                flow.savingsRateFraction === null ? '' : String(flow.savingsRateFraction),
-                flow.savingsRateFraction === null ? 'Unavailable — no income recorded' : 'fraction',
-            ]);
+            push({
+                section: 'household-cash-flow',
+                item: 'income',
+                value: flow.incomeMinorUnits,
+                note: flow.scopeNote,
+            });
+            push({
+                section: 'household-cash-flow',
+                item: 'expenses',
+                value: flow.expensesMinorUnits,
+            });
+            push({ section: 'household-cash-flow', item: 'net', value: flow.netMinorUnits });
+            push({
+                section: 'household-cash-flow',
+                item: 'savingsRateFraction',
+                value: flow.savingsRateFraction,
+                note:
+                    flow.savingsRateFraction === null
+                        ? 'Unavailable — no income recorded'
+                        : 'fraction',
+            });
+            push({
+                section: 'household-cash-flow',
+                item: 'transactionCount',
+                value: flow.transactionCount,
+            });
             for (const category of flow.categories) {
-                rows.push([
-                    'household-cash-flow-category',
-                    category.category,
-                    String(category.netMinorUnits),
-                    `income ${String(category.incomeMinorUnits)}, expenses ${String(category.expensesMinorUnits)}, count ${String(category.transactionCount)}`,
-                ]);
+                push({
+                    section: 'household-cash-flow-category-income',
+                    item: category.category,
+                    value: category.incomeMinorUnits,
+                });
+                push({
+                    section: 'household-cash-flow-category-expenses',
+                    item: category.category,
+                    value: category.expensesMinorUnits,
+                });
+                push({
+                    section: 'household-cash-flow-category-net',
+                    item: category.category,
+                    value: category.netMinorUnits,
+                });
+                push({
+                    section: 'household-cash-flow-category-count',
+                    item: category.category,
+                    value: category.transactionCount,
+                });
             }
         }
         if (sections.liabilitiesDetail !== null) {
             for (const row of sections.liabilitiesDetail.rows) {
-                rows.push([
-                    'liability',
-                    row.label,
-                    String(row.amountMinorUnits),
-                    [row.basis, row.memberName, row.accountId, row.institutionId]
-                        .filter((part) => part)
-                        .join(' · '),
-                ]);
+                push({
+                    section: 'liability',
+                    item: row.label,
+                    value: row.amountMinorUnits,
+                    description: row.description ?? '',
+                    memberId: row.memberId ?? null,
+                    memberName: row.memberName ?? '',
+                    accountId: row.accountId ?? null,
+                    institutionId: row.institutionId ?? null,
+                    basis: row.basis,
+                });
             }
         }
         if (sections.riskDetail !== null) {
             const detail = sections.riskDetail;
-            rows.push(['risk-detail', 'staleShare', String(detail.staleShare), 'fraction']);
-            rows.push(['risk-detail', 'estimatedShare', String(detail.estimatedShare), 'fraction']);
-            rows.push([
-                'risk-detail',
-                'maximumDrawdown',
-                detail.maximumDrawdown === null ? '' : String(detail.maximumDrawdown),
+            push({
+                section: 'risk-detail',
+                item: 'staleShare',
+                value: detail.staleShare,
+                note: 'fraction',
+            });
+            push({
+                section: 'risk-detail',
+                item: 'estimatedShare',
+                value: detail.estimatedShare,
+                note: 'fraction',
+            });
+            push({
+                section: 'risk-detail',
+                item: 'maximumDrawdown',
+                value: detail.maximumDrawdown,
+                note:
                 detail.maximumDrawdown === null
                     ? `Unavailable — ${detail.historyUnavailableReason ?? 'no reason recorded'}`
                     : 'fraction',
-            ]);
-            rows.push([
-                'risk-detail',
-                'annualizedVolatility',
-                detail.annualizedVolatility === null ? '' : String(detail.annualizedVolatility),
+            });
+            push({
+                section: 'risk-detail',
+                item: 'annualizedVolatility',
+                value: detail.annualizedVolatility,
+                note:
                 detail.annualizedVolatility === null
                     ? `Unavailable — ${detail.historyUnavailableReason ?? 'no reason recorded'}`
                     : 'fraction',
-            ]);
+            });
             for (const warning of detail.warnings) {
-                rows.push(['risk-warning', warning, '', '']);
+                push({ section: 'risk-warning', item: warning });
             }
         }
         for (const exception of sections.dataQualityExceptions) {
-            rows.push([
-                'data-quality-exception',
-                exception.label,
-                exception.severity,
-                exception.href ? `${exception.detail} (${exception.href})` : exception.detail,
-            ]);
+            push({
+                section: 'data-quality-exception',
+                item: exception.label,
+                severity: exception.severity,
+                detail: exception.detail,
+                href: exception.href ?? '',
+            });
         }
         for (const [sectionName, href] of Object.entries(sections.drillDowns)) {
-            rows.push(['drill-down', sectionName, href, 'Open in PFO OS']);
+            push({ section: 'drill-down', item: sectionName, note: 'Open in PFO OS', href });
         }
     }
-    const quote = (value: string): string => {
-        const safe = /^[ \t]*[=+\-@']/.test(value) ? `'${value}` : value;
+    const columns = [
+        'section',
+        'item',
+        'valueMinorUnitsOrFraction',
+        'note',
+        'memberId',
+        'memberName',
+        'accountId',
+        'accountName',
+        'institutionId',
+        'instrumentId',
+        'description',
+        'basis',
+        'currency',
+        'title',
+        'detail',
+        'href',
+        'severity',
+    ] as const;
+    const cell = (value: number | string | null | undefined): string => {
+        if (typeof value === 'number') {
+            if (!Number.isFinite(value)) {
+                throw new RangeError('CSV numeric values must be finite.');
+            }
+            // Unquoted: spreadsheets import this as a number,
+            // including negatives (an apostrophe prefix or quoting
+            // convention must never turn an amount into text).
+            return String(value);
+        }
+        const text = value ?? '';
+        const safe = /^[ \t]*[=+\-@']/.test(text) ? `'${text}` : text;
         return `"${safe.replace(/"/g, '""')}"`;
     };
-    return `${rows.map((row) => row.map(quote).join(',')).join('\r\n')}\r\n`;
+    const lines = [
+        columns.map((column) => cell(column)).join(','),
+        ...rows.map((row) =>
+            [
+                row.section,
+                row.item,
+                row.value ?? null,
+                row.note ?? '',
+                row.memberId ?? '',
+                row.memberName ?? '',
+                row.accountId ?? '',
+                row.accountName ?? '',
+                row.institutionId ?? '',
+                row.instrumentId ?? '',
+                row.description ?? '',
+                row.basis ?? '',
+                row.currency ?? '',
+                row.title ?? '',
+                row.detail ?? '',
+                row.href ?? '',
+                row.severity ?? '',
+            ]
+                .map((value) => cell(value))
+                .join(','),
+        ),
+    ];
+    return `${lines.join('\r\n')}\r\n`;
 }
 
 const DRILL_DOWN_PATTERN = /^#[a-z0-9][a-z0-9-]*$/;
@@ -1626,6 +2200,9 @@ function validateLiabilitiesDetail(
         if (row.description !== undefined) {
             assertNonEmptyString('liability description', row.description);
         }
+        if (row.memberId !== undefined && row.memberId !== null) {
+            assertNonEmptyString('liability memberId', row.memberId);
+        }
         if (row.memberName !== undefined) {
             assertNonEmptyString('liability memberName', row.memberName);
         }
@@ -1799,7 +2376,20 @@ function validateFireProgress(
     }
 }
 
-function validateOwnerDecisions(decisions: readonly MonthlyReportOwnerDecision[]): void {
+function validateOwnerDecisions(
+    decisions: readonly MonthlyReportOwnerDecision[],
+    unavailableReason: string | null = null,
+): void {
+    if (unavailableReason !== null) {
+        assertNonEmptyString('ownerDecisionsUnavailableReason', unavailableReason);
+        const list: unknown = decisions;
+        if (!Array.isArray(list) || list.length > 0) {
+            throw new RangeError(
+                'ownerDecisions must be empty when ownerDecisionsUnavailableReason is set; '
+                + 'a failed read cannot also assert a decision list.',
+            );
+        }
+    }
     const list: unknown = decisions;
     if (!Array.isArray(list)) {
         throw new RangeError('ownerDecisions must be a list.');

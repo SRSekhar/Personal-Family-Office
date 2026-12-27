@@ -453,7 +453,7 @@ export function mapStatementCsvToCanonicalCsv(
         try {
             if (row.length !== header.length) {
                 throw new RangeError(
-                    `Row ${String(index)}: expected ${String(header.length)} fields, found ${String(row.length)}.`,
+                    `Row ${String(index + 2)}: expected ${String(header.length)} fields, found ${String(row.length)}.`,
                 );
             }
             const input = mapStatementRow(row, mapping, cell, recordedAt, index);
@@ -465,9 +465,14 @@ export function mapStatementCsvToCanonicalCsv(
             const transaction = new InvestmentTransaction(input);
             canonicalRows.push(canonicalRowCells(transaction));
         } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
             mappingErrors.push({
                 index,
-                reason: error instanceof Error ? error.message : String(error),
+                // Display row counts the header as row 1, matching
+                // the file, the session UI and every other reason.
+                reason: /^Row \d+:/u.test(message)
+                    ? message
+                    : `Row ${String(index + 2)}: ${message}`,
             });
         }
     });
@@ -522,7 +527,7 @@ function mapStatementRow(
     recordedAt: Date,
     index: number,
 ): InvestmentTransactionInput {
-    const prefix = `Row ${String(index)}: `;
+    const prefix = `Row ${String(index + 2)}: `;
     const requireCell = (column: string | undefined, label: string): string => {
         const value = cell(row, column);
         if (value === undefined || value.trim().length === 0) {

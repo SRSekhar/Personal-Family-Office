@@ -1229,6 +1229,28 @@ async function commitImportSessionInternal(database, sessionId, options, expecte
         result = models.resumeInvestmentLedgerImport(ledger, preview, priorReport, importOptions);
     }
 
+    // Outcome reasons are numbered by preview position; re-base them
+    // on source rows (statement mapping-error rows shift preview
+    // position away from the file) so the stored report, the session
+    // rows and the dashboard all name the same file row.
+    const sourceIndexByPreviewIndex = new Map(
+        session.rows
+            .filter((row) => row.previewIndex !== undefined)
+            .map((row) => [row.previewIndex, row.index]),
+    );
+    const report = {
+        ...result.report,
+        rows: result.report.rows.map((row) => ({
+            ...row,
+            reason: models.investmentLedgerImportSourceRowReason(
+                row.reason,
+                session.format,
+                sourceIndexByPreviewIndex.get(row.index) ?? row.index,
+            ),
+        })),
+    };
+    models.validateInvestmentLedgerImportOutcomeReport(report);
+    result = { ...result, report };
     let nextSession = models.applyImportOutcomeReportToSession(session, result.report, importedAt);
     if (unknownReferenceByPreviewIndex.size > 0) {
         nextSession = {

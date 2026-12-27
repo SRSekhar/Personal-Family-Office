@@ -11,7 +11,10 @@ import type {
     InvestmentLedgerImportRowError,
     InvestmentLedgerTransactionRecord,
 } from './InvestmentLedgerImportExport.js';
-import { verifyPreviewChecksum } from './InvestmentLedgerImportExport.js';
+import {
+    investmentLedgerImportDisplayRowNumber,
+    verifyPreviewChecksum,
+} from './InvestmentLedgerImportExport.js';
 import type {
     InvestmentLedgerImportOutcomeReport,
     InvestmentLedgerImportRowOutcome,
@@ -236,18 +239,26 @@ export function createInvestmentLedgerImportSession(
     }
 
     const rows: InvestmentLedgerImportSessionRow[] = [];
+    // Keep-one for within-file hard duplicates (Wave F): the first
+    // occurrence of each hard group is the keeper candidate the
+    // operator may approve; every later copy stays blocked. Without
+    // this both twins were duplicate-within-file and the only path
+    // was editing the source file. The keeper is explicit in the
+    // preview reason, never a silent choice: unapproving it leaves
+    // it eligible for resume, and no copy commits unapproved.
+    const keeperSourceIndexByGroup = new Map<number, number>();
     let nextPreviewIndex = 0;
     for (let index = 0; index < sourceRowCount; index += 1) {
         const mappingReason = mappingErrorByIndex.get(index);
         if (mappingReason !== undefined) {
-            rows.push({ index, state: 'invalid', reason: mappingReason });
+            rows.push({ index, state: 'invalid', reason: investmentLedgerImportSourceRowReason(mappingReason, format, index) });
             continue;
         }
         const previewIndex = nextPreviewIndex;
         nextPreviewIndex += 1;
         const errorReason = errorByPreviewIndex.get(previewIndex);
         if (errorReason !== undefined) {
-            rows.push({ index, previewIndex, state: 'invalid', reason: errorReason });
+            rows.push({ index, previewIndex, state: 'invalid', reason: investmentLedgerImportSourceRowReason(errorReason, format, index) });
             continue;
         }
         const transaction = transactionByPreviewIndex.get(previewIndex) as InvestmentTransaction;
@@ -260,16 +271,31 @@ export function createInvestmentLedgerImportSession(
                 (group.classification === 'duplicate-id' ||
                     group.classification === 'duplicate-external-reference'),
         );
-        const hardWithin = groups.find(
+        const hardWithinGroups = groups.filter(
             (group) =>
                 group.scope === 'within-batch' &&
                 (group.classification === 'duplicate-id' ||
                     group.classification === 'duplicate-external-reference'),
         );
+        let blockedHardWithin: (typeof hardWithinGroups)[number] | undefined;
+        for (const group of hardWithinGroups) {
+            const groupIndex = preview.duplicateGroups.indexOf(group);
+            const keeperIndex = keeperSourceIndexByGroup.get(groupIndex);
+            if (keeperIndex === undefined) {
+                keeperSourceIndexByGroup.set(groupIndex, index);
+            } else if (keeperIndex !== index) {
+                blockedHardWithin ??= group;
+            }
+        }
+        const isKeeper = hardWithinGroups.length > 0 && blockedHardWithin === undefined;
         const suspected = groups.find(
             (group) =>
-                group.classification === 'suspected-identical-fields' ||
-                group.classification === 'suspected-near-duplicate',
+                (group.classification === 'suspected-identical-fields' ||
+                    group.classification === 'suspected-near-duplicate') &&
+                // The keeper's within-file twin is the hard duplicate
+                // already accounted for; only a suspected match
+                // against the existing ledger still needs review.
+                !(isKeeper && group.scope === 'within-batch'),
         );
         if (hardExisting !== undefined) {
             rows.push({
@@ -280,12 +306,15 @@ export function createInvestmentLedgerImportSession(
                 transactionId,
                 fingerprint,
             });
-        } else if (hardWithin !== undefined) {
+        } else if (blockedHardWithin !== undefined) {
+            const keeperIndex = keeperSourceIndexByGroup.get(
+                preview.duplicateGroups.indexOf(blockedHardWithin),
+            ) as number;
             rows.push({
                 index,
                 previewIndex,
                 state: 'duplicate-within-file',
-                reason: hardWithin.reason,
+                reason: `${blockedHardWithin.reason} Row ${String(investmentLedgerImportDisplayRowNumber(format, keeperIndex))} is the first occurrence and the only copy that can be kept; this copy is never committed.`,
                 transactionId,
                 fingerprint,
             });
@@ -294,7 +323,9 @@ export function createInvestmentLedgerImportSession(
                 index,
                 previewIndex,
                 state: 'suspected-duplicate',
-                reason: suspected.reason,
+                reason: isKeeper
+                    ? `${suspected.reason} This row is also the first occurrence of a within-file hard duplicate: approving it (with suspected-duplicate review) keeps this one copy and the later duplicate row(s) stay blocked.`
+                    : suspected.reason,
                 transactionId,
                 fingerprint,
             });
@@ -303,7 +334,9 @@ export function createInvestmentLedgerImportSession(
                 index,
                 previewIndex,
                 state: 'valid',
-                reason: 'Row is valid and eligible to commit.',
+                reason: isKeeper
+                    ? 'First occurrence of a within-file hard duplicate: approving this row keeps this one copy and the later duplicate row(s) stay blocked. If a later copy is the real event, do not approve this row — correct the file and preview again.'
+                    : 'Row is valid and eligible to commit.',
                 transactionId,
                 fingerprint,
             });
@@ -414,7 +447,7 @@ export function applyImportOutcomeReportToSession(
             index: row.index,
             previewIndex: row.previewIndex,
             state: outcome.outcome,
-            reason: outcome.reason,
+            reason: investmentLedgerImportSourceRowReason(outcome.reason, session.format, row.index),
             ...(outcome.transactionId === undefined
                 ? {}
                 : { transactionId: outcome.transactionId }),
@@ -645,6 +678,25 @@ export function validateInvestmentLedgerImportSessionCollection(value: unknown):
         }
         seen.add(sessionId);
     }
+}
+
+/**
+ * Rewrite a reason's leading display-row number to this session's
+ * source row. Preview/outcome reasons are numbered by preview
+ * position; for statement imports mapping-error rows shift that
+ * position away from the source file, so the stored session reason
+ * is re-based on the source index (header counts as row 1 for CSV
+ * formats). Reasons without a leading row number pass through.
+ */
+export function investmentLedgerImportSourceRowReason(
+    reason: string,
+    format: InvestmentLedgerImportSessionFormat,
+    sourceRowIndex: number,
+): string {
+    return reason.replace(
+        /^Row \d+(?=:| was)/u,
+        `Row ${String(investmentLedgerImportDisplayRowNumber(format, sourceRowIndex))}`,
+    );
 }
 
 function countRows(

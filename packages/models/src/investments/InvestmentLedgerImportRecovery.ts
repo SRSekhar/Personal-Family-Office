@@ -6,7 +6,10 @@ import {
     investmentTransactionNormalizedFingerprint,
 } from './InvestmentLedger.js';
 import type { InvestmentLedgerImportPreview } from './InvestmentLedgerImportExport.js';
-import { verifyPreviewChecksum } from './InvestmentLedgerImportExport.js';
+import {
+    investmentLedgerImportDisplayRowNumber,
+    verifyPreviewChecksum,
+} from './InvestmentLedgerImportExport.js';
 import {
     InvestmentTransaction,
     validateInvestmentTransactionProvenance,
@@ -29,9 +32,13 @@ import {
  *   outcome for every submitted row — committed, committed-with-review,
  *   skipped-invalid, skipped-duplicate or skipped-suspected-duplicate —
  *   with the reason for every skip. Invalid rows are never committed
- *   (they are not candidates at all). Rows in a duplicate group are all
- *   skipped: no keeper is chosen between twins, because choosing one
- *   silently would decide which event is real. A suspected duplicate is
+ *   (they are not candidates at all). Within-file hard duplicates get
+ *   an explicit keep-one path (Wave F): the first occurrence is the
+ *   keeper candidate and commits only when approved (or when no
+ *   approval selection is supplied); every later copy is always
+ *   skipped-duplicate naming the keeper row. The keeper is labelled
+ *   in the preview, never chosen silently, and a hard duplicate
+ *   against the existing ledger is always skipped. A suspected duplicate is
  *   committed only under the same reviewed `allowSuspectedDuplicates` +
  *   `reviewedBy` override as the main import gate. Both commit paths
  *   verify the preview's `previewChecksum` first, so a preview edited
@@ -160,7 +167,7 @@ export function commitInvestmentLedgerImportPartial(
     preview: InvestmentLedgerImportPreview,
     options: InvestmentLedgerImportPartialOptions,
 ): InvestmentLedgerImportPartialResult {
-    return commitPartialInternal(existingLedger, preview, options, new Set<string>());
+    return commitPartialInternal(existingLedger, preview, options, new Set<number>());
 }
 
 export function resumeInvestmentLedgerImport(
@@ -216,7 +223,7 @@ export function resumeInvestmentLedgerImport(
         ? undefined
         : validateInvestmentTransactionProvenance(options.provenance);
     const candidateByIndex = candidateInputsByIndex(preview);
-    const alreadyCommittedIds = new Set<string>();
+    const alreadyCommittedIndexes = new Set<number>();
     const priorTransactions = new Map<string, InvestmentTransaction>();
     for (const transaction of existingLedger.transactions) {
         priorTransactions.set(transaction.id.toString(), transaction);
@@ -248,9 +255,12 @@ export function resumeInvestmentLedgerImport(
                 `Ledger import resume conflict: transaction "${transactionId}" is already in the ledger with different fields (business fields, notes, cash-account linkage, provenance or correction link) than this import committed; resolve it by hand instead of resuming.`,
             );
         }
-        alreadyCommittedIds.add(transactionId);
+        // Per row, not per transaction id: a within-file hard
+        // duplicate twin shares the keeper's id but was never
+        // committed, and must stay skipped-duplicate on resume.
+        alreadyCommittedIndexes.add(row.index);
     }
-    return commitPartialInternal(existingLedger, preview, options, alreadyCommittedIds);
+    return commitPartialInternal(existingLedger, preview, options, alreadyCommittedIndexes);
 }
 
 export function validateInvestmentLedgerImportOutcomeReport(value: unknown): void {
@@ -396,7 +406,7 @@ function commitPartialInternal(
     existingLedger: InvestmentLedger,
     preview: InvestmentLedgerImportPreview,
     options: InvestmentLedgerImportPartialOptions,
-    alreadyCommittedIds: ReadonlySet<string>,
+    alreadyCommittedIndexes: ReadonlySet<number>,
 ): InvestmentLedgerImportPartialResult {
     if (options.sourceName.trim() !== preview.sourceName) {
         throw new RangeError('Ledger import commit sourceName must match the preview sourceName.');
@@ -458,6 +468,7 @@ function commitPartialInternal(
     }
     const committable: Array<{ originalIndex: number; inputIndex: number }> = [];
     const decided = new Map<number, InvestmentLedgerImportOutcomeRow>();
+    const keeperIndexByGroup = new Map<number, number>();
     for (let index = 0; index < preview.candidateCount; index += 1) {
         const errorReason = errorByIndex.get(index);
         if (errorReason !== undefined) {
@@ -471,7 +482,33 @@ function commitPartialInternal(
         const transaction = transactionByIndex.get(index) as InvestmentTransaction;
         const transactionId = transaction.id.toString();
         const fingerprint = investmentTransactionFingerprint(transaction);
-        if (alreadyCommittedIds.has(transactionId)) {
+        const groups = matchingDuplicateGroups(preview, transaction);
+        const hardExisting = groups.find(
+            (group) =>
+                group.scope === 'against-existing' &&
+                (group.classification === 'duplicate-id' ||
+                    group.classification === 'duplicate-external-reference'),
+        );
+        const hardWithinGroups = groups.filter(
+            (group) =>
+                group.scope === 'within-batch' &&
+                (group.classification === 'duplicate-id' ||
+                    group.classification === 'duplicate-external-reference'),
+        );
+        let blockedHardWithin: (typeof hardWithinGroups)[number] | undefined;
+        for (const group of hardWithinGroups) {
+            const groupIndex = preview.duplicateGroups.indexOf(group);
+            const keeperIndex = keeperIndexByGroup.get(groupIndex);
+            if (keeperIndex === undefined) {
+                keeperIndexByGroup.set(groupIndex, index);
+            } else if (keeperIndex !== index) {
+                blockedHardWithin ??= group;
+            }
+        }
+        const isKeeper = hardWithinGroups.length > 0 && blockedHardWithin === undefined;
+        // Keeper registration above runs first so an already-committed
+        // keeper still blocks its later twins on resume.
+        if (alreadyCommittedIndexes.has(index)) {
             decided.set(index, {
                 index,
                 outcome: 'already-committed',
@@ -481,17 +518,17 @@ function commitPartialInternal(
             });
             continue;
         }
-        const groups = matchingDuplicateGroups(preview, transaction);
-        const hardGroup = groups.find(
-            (group) =>
-                group.classification === 'duplicate-id' ||
-                group.classification === 'duplicate-external-reference',
-        );
+        const hardGroup = hardExisting ?? blockedHardWithin;
         if (hardGroup !== undefined) {
+            const keeperIndex = blockedHardWithin === undefined
+                ? undefined
+                : keeperIndexByGroup.get(preview.duplicateGroups.indexOf(blockedHardWithin));
             decided.set(index, {
                 index,
                 outcome: 'skipped-duplicate',
-                reason: hardGroup.reason,
+                reason: keeperIndex === undefined
+                    ? hardGroup.reason
+                    : `${hardGroup.reason} Row ${String(investmentLedgerImportDisplayRowNumber(preview.format, keeperIndex))} is the first occurrence and the only copy that can be kept; this copy was not committed.`,
                 transactionId,
                 fingerprint,
             });
@@ -499,8 +536,9 @@ function commitPartialInternal(
         }
         const suspectedGroup = groups.find(
             (group) =>
-                group.classification === 'suspected-identical-fields' ||
-                group.classification === 'suspected-near-duplicate',
+                (group.classification === 'suspected-identical-fields' ||
+                    group.classification === 'suspected-near-duplicate') &&
+                !(isKeeper && group.scope === 'within-batch'),
         );
         if (suspectedGroup !== undefined && !allowSuspected) {
             decided.set(index, {
@@ -516,7 +554,7 @@ function commitPartialInternal(
             decided.set(index, {
                 index,
                 outcome: 'skipped-not-approved',
-                reason: `Row ${String(index)} was valid but not approved for this commit; it remains eligible for resume.`,
+                reason: `Row ${String(investmentLedgerImportDisplayRowNumber(preview.format, index))} was valid but not approved for this commit; it remains eligible for resume.`,
                 transactionId,
                 fingerprint,
             });

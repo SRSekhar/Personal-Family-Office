@@ -314,11 +314,15 @@ describe('renderers', () => {
         const csv = renderMonthlyFamilyOfficeReportCsv(
             createMonthlyFamilyOfficeReport(input({ cashMovements: null })),
         );
-        expect(csv).toContain('"net-worth","verifiedNetWorth","3450000"');
-        expect(csv).toContain('"gains","realizedPnl","150000"');
+        // Numeric cells are unquoted so amounts (including
+        // negatives) import as numbers, never apostrophe text.
+        expect(csv).toContain('"net-worth","verifiedNetWorth",3450000,');
+        expect(csv).toContain('"gains","realizedPnl",150000,');
         expect(csv).toContain('"missing-data"');
-        // Formula-like decision title is prefixed inside its quoted cell.
-        expect(csv).toContain(`"'=Approve rebalance:`);
+        // Formula-like decision title is prefixed inside its quoted
+        // title cell; title and detail are separate columns.
+        expect(csv).toContain(`"'=Approve rebalance"`);
+        expect(csv).toContain('"Review <script>alert(1)</script> concentration"');
         expect(csv.endsWith('\r\n')).toBe(true);
     });
 });
@@ -378,6 +382,7 @@ describe('connected sections (performance, gains, cash flow, liabilities, risk, 
                 rows: [{
                     label: 'Home loan — Asha',
                     description: 'Home loan',
+                    memberId: 'member-asha',
                     memberName: 'Asha',
                     accountId: 'acct-asha',
                     institutionId: null,
@@ -421,20 +426,41 @@ describe('connected sections (performance, gains, cash flow, liabilities, risk, 
         }
         const csv = renderMonthlyFamilyOfficeReportCsv(report);
         for (const text of [
-            '"performance-detail","xirr","0.1234"',
+            '"performance-detail","xirr",0.1234,',
             '"performance-detail","timeWeightedReturn","","Unavailable — No historical snapshots supplied."',
-            '"capital-gains","INR realizedTotal","150000"',
-            '"household-cash-flow","net","400000"',
-            "\"household-cash-flow-category\",\"Groceries\",\"'-600000\"",
-            '"liability","Home loan — Asha","1000000","verified · Asha · acct-asha"',
+            '"capital-gains-realized-total","INR",150000,',
+            '"household-cash-flow","net",400000,',
+            // Negative category net is a number, not apostrophe text.
+            '"household-cash-flow-category-net","Groceries",-600000,',
+            '"household-cash-flow-category-income","Groceries",0,',
+            '"household-cash-flow-category-expenses","Groceries",600000,',
+            '"household-cash-flow-category-count","Groceries",2,',
+            // Liability identity in its own columns, not packed in note.
+            '"liability","Home loan — Asha",1000000,"","member-asha","Asha","acct-asha"',
+            '"Home loan","verified"',
             '"fire","valuationDate","2026-11-28"',
             '"risk-detail","maximumDrawdown","","Unavailable — Historical return series was not supplied."',
-            '"data-quality-exception","Unapplied merger","high"',
-            '"drill-down","performance","#consolidated-performance"',
+            '"data-quality-exception","Unapplied merger"',
+            '"#investment-corporate-actions","high"',
+            '"drill-down","performance"',
+            '"#consolidated-performance"',
             '"net-worth-by-member","Asha"',
+            '"member-asha","Asha"',
+            '"account-fees","Asha brokerage",1000,',
+            '"account-taxes","Ravi mutual funds",1000,',
+            '"gains","fees",3000,',
+            '"gains","taxes",3000,',
+            '"net-worth","manualAssetsEstimatedValue",50000000,',
+            '"net-worth","holdingsEstimatedValue",0,',
+            '"allocation-verified-weight","equity",',
+            '"allocation-including-estimates","real-estate",50000000,',
+            '"concentration-instrument-share","Reliance Industries"',
+            '"RELIANCE"',
+            '"risk-alert-threshold","instrument-concentration",0.25,',
         ]) {
             expect(csv).toContain(text);
         }
+        expect(csv).not.toContain(`"'-600000"`);
         // CSV parity with HTML figures and complete drill-downs.
         for (const text of [
             '"executive-summary","Verified net worth',
@@ -445,13 +471,14 @@ describe('connected sections (performance, gains, cash flow, liabilities, risk, 
             '"gains","netGainVerified"',
             '"net-worth-movement","priorVerifiedNetWorth"',
             '"concentration-instrument"',
-            '"risk-policy","maxInstrumentShare","0.25"',
+            '"risk-policy","maxInstrumentShare",0.25,',
             '"net-worth-including-estimates-by-member","Asha"',
             '"account-cash"',
             '"account-realized-pnl"',
-            '"drill-down","decisions","#obligations-register"',
-            '"drill-down","allocation","#family-wealth"',
-            '"drill-down","movements","#investment-cash-ledger"',
+            '"drill-down","decisions"',
+            '"#obligations-register"',
+            '"drill-down","allocation"',
+            '"drill-down","movements"',
         ]) {
             expect(csv).toContain(text);
         }
@@ -507,6 +534,146 @@ describe('connected sections (performance, gains, cash flow, liabilities, risk, 
         expect(html).toContain('No data-quality exceptions were recorded');
     });
 
+    it('headlines tie to components in HTML and CSV, identity preserved', () => {
+        const report = createMonthlyFamilyOfficeReport(fullInput());
+        const html = renderMonthlyFamilyOfficeReportHtml(report);
+        for (const text of [
+            'Manual assets (verified)',
+            'Estimated holdings value (labelled)',
+            'Asset allocation including estimates (labelled)',
+            'real-estate',
+            'Manual assets (estimated, labelled)',
+            'Verified liabilities (deducted)',
+            'Fees (deducted)',
+            'Taxes (deducted)',
+            'Net gain (including estimates)',
+            'member-asha',
+            'acct-asha',
+            'inst-1',
+            'RELIANCE',
+            'Net worth by member (verified components',
+            'Net worth by member (estimates bridge',
+            'Accounts (gains: realised + unrealised + dividends + interest − fees − taxes)',
+            'INR -10.00', // Asha account fees 1_000 paise, deducted
+            'INR -30.00', // family fees/taxes 3_000 paise each, deducted
+        ]) {
+            expect(html).toContain(text);
+        }
+        // Parse the CSV and prove the arithmetic ties from the
+        // exported rows alone (fixture: verified NW 3_450_000 =
+        // 4_300_000 holdings + 0 manual + 150_000 cash - 1_000_000
+        // liabilities; including estimates adds 50_000_000 manual).
+        const rows = parseCsv(renderMonthlyFamilyOfficeReportCsv(report));
+        const header = rows[0];
+        const value = (section: string, item: string): number => {
+            const row = rows.find((r) => r[0] === section && r[1] === item);
+            expect(row, `${section}/${item}`).toBeDefined();
+            return Number(row?.[2]);
+        };
+        expect(header).toContain('memberId');
+        expect(header).toContain('accountId');
+        expect(header).toContain('description');
+        expect(
+            value('net-worth', 'holdingsVerifiedValue') +
+                value('net-worth', 'manualAssetsVerifiedValue') +
+                value('net-worth', 'cash') -
+                value('liabilities', 'verified'),
+        ).toBe(value('net-worth', 'verifiedNetWorth'));
+        expect(
+            value('net-worth', 'verifiedNetWorth') +
+                value('net-worth', 'holdingsEstimatedValue') +
+                value('net-worth', 'manualAssetsEstimatedValue') -
+                value('liabilities', 'estimated'),
+        ).toBe(value('net-worth', 'netWorthIncludingEstimates'));
+        expect(
+            value('gains', 'realizedPnl') +
+                value('gains', 'unrealizedPnlVerified') +
+                value('gains', 'dividends') +
+                value('gains', 'interest') -
+                value('gains', 'fees') -
+                value('gains', 'taxes'),
+        ).toBe(value('gains', 'netGainVerified'));
+        expect(value('gains', 'netGainVerified')).toBe(1_004_000);
+        // Member components tie per member, keyed by member ID.
+        const memberValue = (section: string, memberId: string): number => {
+            const row = rows.find(
+                (r) => r[0] === section && r[header.indexOf('memberId')] === memberId,
+            );
+            expect(row, `${section}/${memberId}`).toBeDefined();
+            return Number(row?.[2]);
+        };
+        expect(
+            memberValue('holdings-verified-by-member', 'member-asha') +
+                memberValue('manual-assets-verified-by-member', 'member-asha') +
+                memberValue('cash-by-member', 'member-asha') -
+                memberValue('liabilities-verified-by-member', 'member-asha'),
+        ).toBe(memberValue('net-worth-by-member', 'member-asha'));
+        expect(memberValue('manual-assets-estimated-by-member', 'member-asha')).toBe(50_000_000);
+        // Account fees/taxes tie to the family totals, keyed by ID.
+        const accountSum = (section: string): number =>
+            rows.filter((r) => r[0] === section).reduce((sum, r) => sum + Number(r[2]), 0);
+        expect(accountSum('account-fees')).toBe(value('gains', 'fees'));
+        expect(accountSum('account-taxes')).toBe(value('gains', 'taxes'));
+        const liability = rows.find((r) => r[0] === 'liability');
+        expect(liability?.[header.indexOf('description')]).toBe('Home loan');
+        expect(liability?.[header.indexOf('memberId')]).toBe('member-asha');
+        expect(liability?.[header.indexOf('accountId')]).toBe('acct-asha');
+        expect(liability?.[header.indexOf('basis')]).toBe('verified');
+        const decision = rows.find((r) => r[0] === 'owner-decision');
+        expect(decision?.[1]).toBe('D-1');
+        expect(decision?.[header.indexOf('title')]).toBe(`'=Approve rebalance`);
+        expect(decision?.[header.indexOf('detail')]).toBe(
+            'Review <script>alert(1)</script> concentration',
+        );
+        // Weights are their own numeric rows and sum to 1.
+        const weights = rows
+            .filter((r) => r[0] === 'allocation-verified-weight' && r[1] !== 'total')
+            .reduce((sum, r) => sum + Number(r[2]), 0);
+        expect(weights).toBeCloseTo(1, 9);
+    });
+
+    it('owner-decision read failure discloses unavailable, never a false none', () => {
+        const report = createMonthlyFamilyOfficeReport(
+            input({
+                ownerDecisions: [],
+                ownerDecisionsUnavailableReason: 'Obligations register could not be read: corrupt',
+            }),
+        );
+        expect(report.missingData.join(' ')).toContain('Owner decisions could not be read');
+        expect(report.executiveSummary.join(' ')).toContain(
+            'absence of listed decisions is not asserted',
+        );
+        const html = renderMonthlyFamilyOfficeReportHtml(report);
+        expect(html).toContain('Owner decisions could not be read for this report');
+        expect(html).not.toContain('No owner decisions were recorded');
+        const csv = renderMonthlyFamilyOfficeReportCsv(report);
+        expect(csv).toContain('"owner-decisions","unavailable"');
+        expect(csv).toContain('Obligations register could not be read: corrupt');
+        // A failed read cannot also assert a list, and a blank
+        // reason is refused; tampering the reason breaks validation.
+        expect(() =>
+            createMonthlyFamilyOfficeReport(
+                input({
+                    ownerDecisionsUnavailableReason: 'corrupt',
+                }),
+            ),
+        ).toThrow(/must be empty/);
+        expect(() =>
+            createMonthlyFamilyOfficeReport(
+                input({
+                    ownerDecisions: [],
+                    ownerDecisionsUnavailableReason: '  ',
+                }),
+            ),
+        ).toThrow(/ownerDecisionsUnavailableReason is required/);
+        expect(() => {
+            validateMonthlyFamilyOfficeReport({
+                ...report,
+                ownerDecisionsUnavailableReason: null,
+            });
+        }).toThrow(/missingData does not match|executiveSummary does not match/);
+    });
+
     it('legacy reports without the additive sections still validate and render', () => {
         const report = createMonthlyFamilyOfficeReport(input());
         const legacy = { ...report } as Record<string, unknown>;
@@ -528,3 +695,38 @@ describe('connected sections (performance, gains, cash flow, liabilities, risk, 
         )).toContain('Monthly Family Office Report');
     });
 });
+
+/** Minimal RFC-4180 parser for tie-out assertions (quoted cells, CRLF). */
+function parseCsv(csv: string): string[][] {
+    const rows: string[][] = [];
+    let row: string[] = [];
+    let cell = '';
+    let quoted = false;
+    for (let i = 0; i < csv.length; i += 1) {
+        const char = csv[i];
+        if (quoted) {
+            if (char === '"' && csv[i + 1] === '"') {
+                cell += '"';
+                i += 1;
+            } else if (char === '"') {
+                quoted = false;
+            } else {
+                cell += char ?? '';
+            }
+        } else if (char === '"') {
+            quoted = true;
+        } else if (char === ',') {
+            row.push(cell);
+            cell = '';
+        } else if (char === '\r' && csv[i + 1] === '\n') {
+            row.push(cell);
+            rows.push(row);
+            row = [];
+            cell = '';
+            i += 1;
+        } else {
+            cell += char ?? '';
+        }
+    }
+    return rows;
+}

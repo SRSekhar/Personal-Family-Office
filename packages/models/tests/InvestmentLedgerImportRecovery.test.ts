@@ -166,6 +166,79 @@ describe('commitInvestmentLedgerImportPartial', () => {
         ]);
     });
 
+    it('keeps one within-file hard duplicate: first occurrence commits, later copy never does', () => {
+        const data = exportInvestmentLedgerToJson(
+            new InvestmentLedger([purchase('tx-1'), dividend('tx-2')]),
+            { sourceName, exportedAt },
+        );
+        const mutated = {
+            ...data,
+            transactionCount: 3,
+            transactions: [...data.transactions, data.transactions[0]],
+        };
+        const preview = previewInvestmentLedgerJsonImport(JSON.stringify(mutated), {
+            sourceName,
+            parsedAt,
+        });
+
+        const { ledger, report } = commitInvestmentLedgerImportPartial(
+            InvestmentLedger.empty(),
+            preview,
+            { sourceName, importedAt, approvedRowIndexes: [0, 1, 2] },
+        );
+
+        expect(ledger.size).toBe(2);
+        expect(report.rows.map((row) => row.outcome)).toEqual([
+            'committed',
+            'committed',
+            'skipped-duplicate',
+        ]);
+        expect(report.rows[2]?.reason).toContain('Row 1 is the first occurrence');
+
+        // Resume: the keeper is already-committed, its twin stays
+        // skipped-duplicate (never flips to already-committed by id).
+        const resumed = resumeInvestmentLedgerImport(ledger, preview, report, {
+            sourceName,
+            importedAt,
+            approvedRowIndexes: [0, 1, 2],
+        });
+        expect(resumed.ledger.size).toBe(2);
+        expect(resumed.report.rows.map((row) => row.outcome)).toEqual([
+            'already-committed',
+            'already-committed',
+            'skipped-duplicate',
+        ]);
+    });
+
+    it('leaves an unapproved keeper eligible and still blocks its twin', () => {
+        const data = exportInvestmentLedgerToJson(
+            new InvestmentLedger([purchase('tx-1')]),
+            { sourceName, exportedAt },
+        );
+        const mutated = {
+            ...data,
+            transactionCount: 2,
+            transactions: [...data.transactions, data.transactions[0]],
+        };
+        const preview = previewInvestmentLedgerJsonImport(JSON.stringify(mutated), {
+            sourceName,
+            parsedAt,
+        });
+
+        const { ledger, report } = commitInvestmentLedgerImportPartial(
+            InvestmentLedger.empty(),
+            preview,
+            { sourceName, importedAt, approvedRowIndexes: [1] },
+        );
+
+        expect(ledger.size).toBe(0);
+        expect(report.rows.map((row) => row.outcome)).toEqual([
+            'skipped-not-approved',
+            'skipped-duplicate',
+        ]);
+        expect(report.rows[0]?.reason).toMatch(/^Row 1 was valid but not approved/u);
+    });
+
     it('skips all members of a within-batch suspected identical-fields group', () => {
         const preview = previewInvestmentLedgerJsonImport(
             jsonText(new InvestmentLedger([purchase('tx-1'), purchase('tx-2')])),
