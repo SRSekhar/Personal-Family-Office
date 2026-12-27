@@ -1141,6 +1141,7 @@
                             <div id="investment-cash-correction-fields" hidden>
                                 <label class="field-label">Correction reason<input id="investment-cash-correction-reason" name="reason" maxlength="240"></label>
                                 <label class="field-label">Movement being corrected<select id="investment-cash-correction-target" name="reversesMovementId"></select></label>
+                                <p class="form-note" id="investment-cash-correction-cap-note" hidden></p>
                             </div>
                             <p class="form-note">Events are append-only. A correction references the original movement; it never edits history.</p>
                             <button class="button button-primary" type="submit">Append movement</button>
