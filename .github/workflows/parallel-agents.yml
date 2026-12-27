@@ -289,7 +289,7 @@ jobs:
               echo
               echo "No execution output file was available. Conversation content and raw output were not displayed."
             fi
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
           exit 0
 
       - name: Publish committed change as a pull request
