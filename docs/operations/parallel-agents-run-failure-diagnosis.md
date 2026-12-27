@@ -200,3 +200,27 @@ no timeout loosening, no failure hiding.
   (manual runs get the same diagnosis from this document).
 - `docs/operations/fire-planner-smoke-flakiness.md` records the same
   logs-are-403 limitation for CI logs.
+
+
+## 2026-12-27 update — parallel agent recovery
+
+The 2026-12-27 live investigation supersedes the 2026-11-30 diagnosis above.
+
+### Verified current failure signature
+- Main commit `7889c953` includes PR #602, which added a read-only model-catalogue preflight and prevented blind matrix launches.
+- Worker run #222 (`52072133021`) proves scheduler dispatch, checkout, Node 22 and pnpm setup all succeeded. Each of the three Claude action invocations initialized Claude Code with model `kimi-k3`, then ended with `is_error: true`, one turn, empty `modelUsage`, and zero recorded cost. No agent branch or PR was published.
+- The new preflight run #223 completed without launching agents. Its model readiness gate reported false; the exact model catalogue result remains visible in the Actions run summary, not in the normal job log.
+
+### Most likely action/gateway incompatibility
+Upstream Claude Code Action reports document a gateway-specific failure when its SDK sets `CLAUDE_CODE_ENTRYPOINT=claude-code-github-action` and/or `CLAUDE_CODE_ACTION=1`. The documented workaround is to invoke the CLI through a wrapper that unsets both markers. This is a strong match for the observed zero-usage failure signature, but is not considered confirmed until a post-fix canary completes. References: https://github.com/anthropics/claude-code-action/issues/1901 and https://github.com/anthropics/claude-code-action/issues/2047.
+
+### Recovery changes proposed in PR #603
+- Install the standalone Claude Code CLI for HCNSEC runs and invoke it through a wrapper that removes only the two action markers. OAuth runs continue using the action's normal executable.
+- Disable the action's optional inline-comment classifier, which is not needed for these agent jobs and can use the direct Anthropic API path rather than the configured gateway.
+- Keep full action output disabled. Add a post-run summary that emits only result metadata (error category/status, turns, duration, cost and model usage), never conversation content or raw output.
+- Fetch up to 1,000 model-catalogue entries and parse common OpenAI/New-API catalogue shapes before allowing a gateway worker to start.
+- Run the matrix serially with fail-fast enabled: if the first canary fails, the remaining two agents are cancelled; if it succeeds, the rest continue sequentially.
+- Apply the same gateway preflight, wrapper and sanitized diagnostics to the manual autonomous-development workflow.
+
+### Safety
+The gateway probe is a read-only GET and does not submit inference. No secret, repository variable, billing setting, provider activation, financial data or live financial operation is changed. A successful canary is still required before claiming the agent system is restored.
