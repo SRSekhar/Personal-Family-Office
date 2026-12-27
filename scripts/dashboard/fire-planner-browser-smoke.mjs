@@ -203,6 +203,12 @@ try {
         'largest category share should reconcile to the sample allocation');
     assert.match(await page.locator('#allocation-concentration').innerText(), /does not measure holding-level diversification/);
 
+    // The in-page restore dialog correctly restores focus to the
+    // element focused before it opened, so reset focus to the body
+    // first: this segment asserts the skip link is first in tab
+    // order from a fresh focus position, not from wherever the
+    // previous segment left focus.
+    await page.evaluate(() => { globalThis.document.activeElement?.blur?.(); });
     await page.keyboard.press('Tab');
     assert.equal(
         await page.evaluate(() => globalThis.document.activeElement?.classList.contains('skip-link')),
