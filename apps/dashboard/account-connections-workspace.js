@@ -543,7 +543,15 @@ function initialize() {
                 saveStoredConnections(updatedCollection);
             } catch (error) {
                 try {
-                    saveStoredSyncHistory(history);
+                    // Wave O1: rolling back the first-ever sync run
+                    // means restoring absence; serializing a null
+                    // history throws, which left the run saved
+                    // while reporting rollback incomplete.
+                    if (history === null) {
+                        collectionGuard.remove(SYNC_HISTORY_KEY, 'Account sync history');
+                    } else {
+                        saveStoredSyncHistory(history);
+                    }
                 } catch {
                     throw new Error(
                         'Sync run saved the history but the connection update failed and its rollback was incomplete. Stop editing and recover the workspace.',

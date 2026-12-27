@@ -44,7 +44,7 @@ import { captureHistoricalSnapshot, removeHistoricalSnapshot, summarizeHistorica
 import { renderHistoricalSnapshotsReportHtml } from './historical-snapshots-report.js';
 import { filterFinancialRecords } from './record-filter.js';
 import { sortFinancialRecords } from './record-sort.js';
-import { CrossTabDivergenceError, RESTORE_IN_PROGRESS_STORAGE_KEY, assertCollectionUnchanged, clearRestoreMarker, noteCollectionBaseline, persistJson, readJsonArray, readRestoreMarker, restoreStorageSnapshot, writeCollectionGuarded, writeRestoreMarker } from './storage.js';
+import { CrossTabDivergenceError, RESTORE_IN_PROGRESS_STORAGE_KEY, assertCollectionUnchanged, assertRecordFormUnchanged, captureRecordFormBaseline, clearRestoreMarker, findStoredCollectionRecord, noteCollectionBaseline, persistJson, readJsonArray, readRestoreMarker, restoreStorageSnapshot, writeCollectionGuarded, writeRestoreMarker } from './storage.js';
 import { isExactPaiseAmount } from './exact-paise.js';
 import { GOALS_STORAGE_KEY, readSavedGoals, saveSavedGoals } from './goals-storage.js';
 import { goalProgressToCsv } from './goal-progress-export.js';
@@ -193,9 +193,16 @@ let drawdownSnapshotWorkspace;
 let drawdownReportWorkspace;
 let periodComparisonWorkspace;
 let editingId = null;
+// Wave O2 record-level stale-form baselines: the exact record the
+// edit form was populated from. The whole-collection guard alone
+// misses a save after a re-sync (workspace switch, restore
+// preview read, planning-workspace goal reload) re-baselined the
+// collection while the form stayed open with stale fields.
+let editingRecordBaseline = null;
 let savedGoals = [];
 let goalsStorageHealthy = true;
 let editingGoalId = null;
+let editingGoalBaseline = null;
 let toastTimer;
 let lastFireReportScenarios = [];
 let lastComparisonReportScenarios = [];
@@ -316,10 +323,17 @@ const escapeHtml = (value) => String(value)
     .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 
-function readPrivateRecords() {
+function readPrivateRecords({ syncBaseline = true } = {}) {
     // Wave N1: sync point for the cross-tab guard — records state
-    // is derived from exactly this stored raw string.
-    try { noteCollectionBaseline(localStorage, STORAGE_KEY); } catch { /* read below fails closed */ }
+    // is derived from exactly this stored raw string. Wave O1: a
+    // read that does not replace records state (the restore
+    // preview divergence lines) must not sync the baseline, or
+    // cancelling the preview would mask a divergence predating it
+    // and the next save from the stale state would clobber the
+    // other tab's records instead of refusing.
+    if (syncBaseline) {
+        try { noteCollectionBaseline(localStorage, STORAGE_KEY); } catch { /* read below fails closed */ }
+    }
     const seenIds = new Set();
     let assets = 0;
     let liabilities = 0;
@@ -712,6 +726,11 @@ function saveGoal() {
         rupeesToPaise(input.targetAmount, 'Target amount');
         rupeesToPaise(input.currentAmount, 'Amount accumulated');
         const now = new Date().toISOString();
+        if (editingGoalId) {
+            assertRecordFormUnchanged(editingGoalBaseline,
+                findStoredCollectionRecord(localStorage, GOALS_STORAGE_KEY, (goal) => goal?.id === editingGoalId),
+                'This saved goal');
+        }
         const existing = editingGoalId ? savedGoals.find((goal) => goal.id === editingGoalId) : null;
         const goal = {
             id: existing?.id ?? crypto.randomUUID(),
@@ -752,6 +771,7 @@ function editSavedGoal(id) {
     const goal = savedGoals.find((item) => item.id === id);
     if (!goal) return;
     editingGoalId = goal.id;
+    editingGoalBaseline = captureRecordFormBaseline(goal);
     const form = $('#goal-tracker-form');
     form.elements.goalName.value = goal.name;
     form.elements.targetAmount.value = String(goal.targetAmount);
@@ -774,6 +794,7 @@ async function deleteSavedGoal(id) {
     }
     const goal = savedGoals.find((item) => item.id === id);
     if (!goal) return;
+    const goalBaseline = captureRecordFormBaseline(goal);
     const confirmed = await confirmDestructive(
         'Delete saved goal "' + goal.name + '"? This cannot be undone.',
         { title: 'Delete saved goal', confirmLabel: 'Delete saved goal', armedLabel: 'Confirm delete — click again within 15 seconds' },
@@ -781,6 +802,14 @@ async function deleteSavedGoal(id) {
     // Re-validate after the async confirmation: the goal or the
     // workspace may have changed while the dialog was open.
     if (!confirmed || workspace !== 'private' || !savedGoals.some((item) => item.id === id)) return;
+    try {
+        assertRecordFormUnchanged(goalBaseline,
+            findStoredCollectionRecord(localStorage, GOALS_STORAGE_KEY, (item) => item?.id === id),
+            'This saved goal');
+    } catch (error) {
+        showGoalMessage(error instanceof Error ? error.message : 'The saved goal changed; nothing was deleted.');
+        return;
+    }
     if (persistGoals(savedGoals.filter((item) => item.id !== id))) {
         if (editingGoalId === id) resetGoal();
         showToast('Saved goal deleted.');
@@ -981,6 +1010,7 @@ function resetGoal() {
     form.elements.goalPriority.value = 'medium';
     form.elements.monthlyContribution.value = '0';
     editingGoalId = null;
+    editingGoalBaseline = null;
     $('#goal-save-button').textContent = 'Save goal';
     $('#goal-cancel-edit-button').hidden = true;
     $('#goal-validation').hidden = true;
@@ -1818,6 +1848,10 @@ async function removeHistoricalSnapshotFromHistory(date) {
         showToast('Snapshot removal is paused because saved history could not be validated. Existing data was left untouched.');
         return;
     }
+    // Wave O2: baseline the stored history before confirming; the
+    // fresh read after the dialog would otherwise re-baseline and
+    // remove a same-date snapshot another tab replaced meanwhile.
+    const historyBaseline = localStorage.getItem(HISTORICAL_STORAGE_KEY);
     const dateLabel = new Intl.DateTimeFormat('en-IN', { dateStyle: 'long', timeZone: 'UTC' })
         .format(new Date(date + 'T00:00:00Z'));
     const confirmed = await confirmDestructive(
@@ -1834,6 +1868,9 @@ async function removeHistoricalSnapshotFromHistory(date) {
         return;
     }
     try {
+        if (localStorage.getItem(HISTORICAL_STORAGE_KEY) !== historyBaseline) {
+            throw new Error('Saved history changed in another tab while confirming, so nothing was removed. Reload the dashboard and remove the snapshot again if still intended.');
+        }
         const existing = readHistoricalSnapshots();
         if (existing === null) throw new Error('Saved history could not be validated; nothing was changed.');
         const next = removeHistoricalSnapshot({ snapshots: existing, date, currency: CURRENCY });
@@ -1863,6 +1900,10 @@ function captureCurrentHistoricalSnapshot(event) {
         return;
     }
     try {
+        // Wave O2: the snapshot is captured from in-memory records;
+        // if they diverged from storage (another tab), capturing
+        // would silently record stale values as history.
+        assertCollectionUnchanged(localStorage, STORAGE_KEY, 'Financial records');
         const existing = readHistoricalSnapshots();
         if (existing === null) throw new Error('Saved history could not be validated; nothing was changed.');
         const date = $('#historical-snapshot-date').value;
@@ -2359,6 +2400,7 @@ function openRecordDialog(type = 'asset', record = null) {
         switchWorkspace('private');
     }
     editingId = record ? record.id : null;
+    editingRecordBaseline = captureRecordFormBaseline(record);
     $('#record-form').reset();
     $('#dialog-title').textContent = record ? 'Edit record' : 'Add a record';
     $('#record-type').value = record ? record.type : type;
@@ -2372,6 +2414,7 @@ function openRecordDialog(type = 'asset', record = null) {
 function closeRecordDialog() {
     $('#record-dialog').close();
     editingId = null;
+    editingRecordBaseline = null;
 }
 
 function showToast(message) {
@@ -4187,7 +4230,7 @@ function importData(file, options = {}) {
                 // would change in the current private workspace.
                 // (In the sample workspace the current records are
                 // demo data, so a comparison would mislead.)
-                const divergence = compareBackupWithCurrent(backup, readPrivateRecords());
+                const divergence = compareBackupWithCurrent(backup, readPrivateRecords({ syncBaseline: false }));
                 previewLines.push('Current workspace: ' + divergence.currentRecordCount + ' financial records'
                     + (divergence.currentNetWorth === null ? '' : ', net worth ' + money(divergence.currentNetWorth))
                     + ' → backup: ' + divergence.backupRecordCount + ' records, net worth ' + money(divergence.backupNetWorth)
@@ -4837,6 +4880,18 @@ $('#record-form').addEventListener('submit', (event) => {
         return;
     }
     const wasEditing = Boolean(editingId);
+    if (wasEditing) {
+        try {
+            assertRecordFormUnchanged(editingRecordBaseline,
+                findStoredCollectionRecord(localStorage, STORAGE_KEY, (item) => item?.id === editingId),
+                'This financial record');
+        } catch (error) {
+            // Keep the dialog open with the typed values so nothing
+            // the owner entered is lost; storage is untouched.
+            showToast(error instanceof Error ? error.message : 'The record changed; nothing was saved.');
+            return;
+        }
+    }
     const nextRecords = wasEditing
         ? records.map((item) => item.id === editingId ? { ...item, name, category, type, value } : item)
         : [...records, { id: crypto.randomUUID(), name, category, type, value }];
@@ -4863,12 +4918,21 @@ $('#records-body').addEventListener('click', async (event) => {
         }
         const record = records.find((item) => item.id === deleteId);
         if (!record) return;
+        const recordBaseline = captureRecordFormBaseline(record);
         const confirmed = await confirmDestructive(
             `Delete "${record.name}" from this workspace?`,
             { title: 'Delete record', confirmLabel: 'Delete record', armedLabel: 'Confirm delete — click again within 15 seconds' },
         );
         // Re-validate after the async confirmation before deleting.
         if (!confirmed || workspace !== 'private' || !records.some((item) => item.id === deleteId)) return;
+        try {
+            assertRecordFormUnchanged(recordBaseline,
+                findStoredCollectionRecord(localStorage, STORAGE_KEY, (item) => item?.id === deleteId),
+                'This financial record');
+        } catch (error) {
+            showToast(error instanceof Error ? error.message : 'The record changed; nothing was deleted.');
+            return;
+        }
         const nextRecords = records.filter((item) => item.id !== deleteId);
         if (savePrivateRecords(nextRecords)) {
             records = nextRecords;

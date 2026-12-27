@@ -9,7 +9,7 @@ import {
     RENDER_WINDOW_LIMITS, appendRenderDisclosureRow, renderWindow, renderWindowDisclosure,
 } from './render-window.js';
 import { confirmInPage } from './confirm-dialog.js';
-import { createCollectionGuard } from './storage.js';
+import { assertRecordFormUnchanged, captureRecordFormBaseline, createCollectionGuard } from './storage.js';
 
 const STORAGE_KEY = 'pfo-os.cash-flow.v1';
 const BUDGET_STORAGE_KEY = 'pfo-os.cash-flow-budgets.v1';
@@ -115,7 +115,14 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
     let budgets = [];
     let budgetStorageHealthy = true;
     let editingBudgetKey = null;
+    let editingBudgetBaseline = null;
     let editingId = null;
+    // Wave O2: exact record each edit form was populated from. A
+    // restore/planning reload (pfo:cashflow-restored) re-syncs the
+    // in-memory entries and collection baselines while a form
+    // stays open; without this, saving the stale form would
+    // overwrite the reloaded record.
+    let editingEntryBaseline = null;
     let duplicatingEntry = false;
     // Wave N1 cross-tab guard: entries/budgets are in-memory state
     // loaded once, and save()/saveBudgets() rewrite the whole
@@ -124,6 +131,26 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
     // another tab has written since — divergence predating any
     // confirmation included, not only during it (Wave M1 residual).
     const collectionGuard = createCollectionGuard(windowRef.localStorage);
+
+    // Fresh stored record through the same validator that produced
+    // the in-memory copy, WITHOUT noting a collection baseline
+    // (that would mask cross-tab divergence). Undefined when
+    // storage cannot be verified, so the form assert fails closed.
+    function freshStoredEntry(id) {
+        try {
+            const raw = windowRef.localStorage.getItem(STORAGE_KEY);
+            if (raw === null) return null;
+            return validateCashFlowEntries(JSON.parse(raw)).find((item) => item.id === id) ?? null;
+        } catch { return undefined; }
+    }
+    function freshStoredBudget(key) {
+        try {
+            const raw = windowRef.localStorage.getItem(BUDGET_STORAGE_KEY);
+            if (raw === null) return null;
+            return validateCashFlowBudgets(JSON.parse(raw))
+                .find((budget) => budget.month + '|' + budget.category.toLocaleLowerCase('en-US') === key) ?? null;
+        } catch { return undefined; }
+    }
 
     function message(text, isError = false) {
         $('#cash-flow-message').textContent = text;
@@ -739,6 +766,7 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
         $('#cash-flow-budget-category').value = '';
         $('#cash-flow-budget-amount').value = '';
         editingBudgetKey = null;
+        editingBudgetBaseline = null;
         $('#cash-flow-budget-save').textContent = 'Save budget';
         $('#cash-flow-budget-cancel').hidden = true;
     }
@@ -816,6 +844,8 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
                     $('#cash-flow-budget-category').value = item.category;
                     $('#cash-flow-budget-amount').value = String(item.budget);
                     editingBudgetKey = month + '|' + item.category.toLocaleLowerCase('en-US');
+                    editingBudgetBaseline = captureRecordFormBaseline(budgets.find(
+                        (budget) => budget.month + '|' + budget.category.toLocaleLowerCase('en-US') === editingBudgetKey));
                     $('#cash-flow-budget-save').textContent = 'Save changes';
                     $('#cash-flow-budget-cancel').hidden = false;
                     $('#cash-flow-budget-category').focus();
@@ -961,6 +991,15 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
             resetBudgetForm();
             return;
         }
+        if (editingBudgetKey !== null) {
+            try {
+                assertRecordFormUnchanged(editingBudgetBaseline,
+                    freshStoredBudget(editingBudgetKey), 'This monthly budget');
+            } catch (error) {
+                budgetMessage(error instanceof Error ? error.message : 'The budget changed; nothing was saved.', true);
+                return;
+            }
+        }
         // Renaming a budget onto another existing category must not
         // silently delete that category's limit.
         const clobbered = budgets.find((budget) => budget.month === month
@@ -992,6 +1031,7 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
         $('#cash-flow-type').value = 'expense';
         $('#cash-flow-recurring').checked = false;
         editingId = null;
+        editingEntryBaseline = null;
         duplicatingEntry = false;
         $('#cash-flow-save').textContent = 'Add transaction';
         $('#cash-flow-cancel').hidden = true;
@@ -999,6 +1039,7 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
 
     function beginEdit(entry) {
         editingId = entry.id;
+        editingEntryBaseline = captureRecordFormBaseline(entry);
         duplicatingEntry = false;
         $('#cash-flow-date').value = entry.date;
         $('#cash-flow-type').value = entry.type;
@@ -1013,6 +1054,7 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
 
     function beginDuplicate(entry) {
         editingId = null;
+        editingEntryBaseline = null;
         duplicatingEntry = true;
         $('#cash-flow-date').value = entry.date;
         $('#cash-flow-type').value = entry.type;
@@ -1356,6 +1398,15 @@ export function initializeCashFlowTracker(documentRef = document, windowRef = wi
             message('The transaction being edited no longer exists; nothing was saved.', true);
             resetForm();
             return;
+        }
+        if (editingId !== null) {
+            try {
+                assertRecordFormUnchanged(editingEntryBaseline,
+                    freshStoredEntry(editingId), 'This cash-flow transaction');
+            } catch (error) {
+                message(error instanceof Error ? error.message : 'The transaction changed; nothing was saved.', true);
+                return;
+            }
         }
         const duplicate = findPotentialDuplicateCashFlowEntry(entries, entry, editingId);
         // Wave M1: baseline the stored ledger around the async

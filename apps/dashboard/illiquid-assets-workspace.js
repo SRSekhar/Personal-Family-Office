@@ -20,11 +20,25 @@ import {
     upsertIlliquidAsset,
 } from './illiquid-assets.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated } from './workspace-snapshot.js';
-import { createCollectionGuard } from './storage.js';
+import { assertRecordFormUnchanged, captureRecordFormBaseline, createCollectionGuard } from './storage.js';
 // Wave N1 cross-tab guard (see storage.js): baseline at
 // load/render/fresh-read, refuse whole-collection saves
 // over a divergence since that sync point.
 const collectionGuard = createCollectionGuard(() => window.localStorage);
+
+// Wave O2 record-level stale-form baselines (see storage.js): the
+// asset the edit form was populated from, the asset the
+// subcollection form was armed for (asset/kind selection), and
+// subcollection items as last rendered for remove actions. Save
+// handlers fresh-read, so without these a stale form would
+// overwrite a record another tab changed since it was opened.
+// Append kinds (improvement/income/expense) incorporate the fresh
+// asset and need no assert; replace kinds do.
+let editingAssetBaseline = null;
+let subcollectionAssetId = null;
+let subcollectionAssetBaseline = null;
+const renderedItemBaselines = new Map();
+const SUBCOLLECTION_REPLACE_KINDS = ['linked-loans', 'disposal', 'clear-disposal', 'depreciation', 'clear-depreciation'];
 
 function formatPaise(minorUnits, currency = 'INR') {
     if (minorUnits === null || minorUnits === undefined) return 'Unavailable';
@@ -164,6 +178,9 @@ function onSubmit(event) {
         const existing = editId
             ? stored.assets.find((asset) => asset.id === editId) ?? null : null;
         if (editId && existing === null) throw new Error('That asset is no longer recorded.');
+        if (existing !== null) {
+            assertRecordFormUnchanged(editingAssetBaseline, existing, 'This illiquid asset');
+        }
         const valuationValue = paiseField('illiquid-asset-valuation-value', 'Valuation value', { optional: true });
         const record = buildIlliquidAssetRecord({
             id: `illiquid-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
@@ -192,6 +209,7 @@ function onSubmit(event) {
         }, existing);
         const next = upsertIlliquidAsset(stored.assets, record);
         collectionGuard.write(ILLIQUID_ASSETS_STORAGE_NAMESPACE, JSON.stringify(next), 'Illiquid assets');
+        editingAssetBaseline = null;
         event.target.reset();
         if (error) { error.hidden = true; error.textContent = ''; }
         const heading = document.querySelector('#illiquid-assets-form-heading');
@@ -217,10 +235,12 @@ function onEditSelect(event) {
         if (field) field.value = '';
     }
     if (!asset) {
+        editingAssetBaseline = null;
         document.querySelector('#illiquid-assets-form')?.reset();
         if (heading) heading.textContent = 'Add property / illiquid asset';
         return;
     }
+    editingAssetBaseline = captureRecordFormBaseline(asset);
     if (heading) heading.textContent = `Edit ${asset.name}`;
     const set = (id, value) => { document.querySelector(`#${id}`).value = value ?? ''; };
     set('illiquid-asset-name', asset.name);
@@ -270,9 +290,11 @@ function renderSubcollections(assets) {
         rows.append(row);
     };
     for (const item of asset.improvements) {
+        renderedItemBaselines.set(item.id, captureRecordFormBaseline(item));
         addRow(`Improvement ${item.date.slice(0, 10)} · ${money(item.amountMinorUnits)} · ${item.capitalised ? 'capitalised' : 'expensed'} · ${item.description} · ${item.evidence}`, 'improvement', item.id);
     }
     for (const item of asset.incomeExpenseEvents) {
+        renderedItemBaselines.set(item.id, captureRecordFormBaseline(item));
         addRow(`${item.kind} ${item.date.slice(0, 10)} · ${money(item.amountMinorUnits)} · ${item.description} · ${item.evidence}`, 'event', item.id);
     }
     addRow(`Linked loans: ${asset.linkedLoanIds.length ? asset.linkedLoanIds.join(', ') : 'none recorded'}`);
@@ -300,6 +322,17 @@ function onSubcollectionSubmit(event) {
         const assetId = textField('illiquid-sub-asset');
         if (!assetId) throw new Error('Record an asset first, then add subcollection records.');
         const kind = textField('illiquid-sub-kind');
+        if (SUBCOLLECTION_REPLACE_KINDS.includes(kind)) {
+            const current = stored.assets.find((asset) => asset.id === assetId) ?? null;
+            if (current === null) throw new Error('That asset is no longer recorded.');
+            // No baseline for this asset means the form was never
+            // armed by an asset/kind selection in this tab; refuse
+            // rather than replace a subfield sight unseen.
+            if (subcollectionAssetId !== assetId || subcollectionAssetBaseline === null) {
+                throw new Error('Select the asset and record kind again to review its current recorded values before replacing them; nothing was saved.');
+            }
+            assertRecordFormUnchanged(subcollectionAssetBaseline, current, 'This illiquid asset');
+        }
         const newItemId = `illiquid-item-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
         let next;
         if (kind === 'improvement') {
@@ -366,6 +399,8 @@ function prefillSubcollectionFields() {
     if (!stored.ok) return;
     const asset = stored.assets.find((item) => item.id === textField('illiquid-sub-asset'));
     if (!asset) return;
+    subcollectionAssetId = asset.id;
+    subcollectionAssetBaseline = captureRecordFormBaseline(asset);
     const kind = textField('illiquid-sub-kind');
     const set = (id, value) => {
         const field = document.querySelector(`#${id}`);
@@ -389,6 +424,12 @@ function onSubcollectionRowsClick(event) {
         const stored = readStoredIlliquid();
         if (!stored.ok) throw new Error('Stored registry is invalid and was left untouched.');
         const assetId = textField('illiquid-sub-asset');
+        const owner = stored.assets.find((asset) => asset.id === assetId);
+        const item = owner === undefined ? undefined
+            : [...owner.improvements, ...owner.incomeExpenseEvents]
+                .find((entry) => entry.id === button.dataset.itemId);
+        assertRecordFormUnchanged(renderedItemBaselines.get(button.dataset.itemId), item ?? null,
+            'This subcollection record');
         const next = button.dataset.subAction === 'improvement'
             ? removeIlliquidImprovement(stored.assets, assetId, button.dataset.itemId)
             : removeIlliquidIncomeExpenseEvent(stored.assets, assetId, button.dataset.itemId);

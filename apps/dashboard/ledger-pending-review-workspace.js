@@ -34,7 +34,7 @@ import {
     renderWindowDisclosure,
 } from './render-window.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
-import { createCollectionGuard } from './storage.js';
+import { assertRecordFormUnchanged, captureRecordFormBaseline, createCollectionGuard } from './storage.js';
 // Wave N1 cross-tab guard (see storage.js): baseline at
 // load/render/fresh-read, refuse whole-collection saves
 // over a divergence since that sync point.
@@ -220,12 +220,20 @@ function renderQueue(items) {
                             );
                             return;
                         }
-                        const updatedItem = transitionItem(item, action, {
+                        // Wave O2: decide from the fresh item, and
+                        // refuse if it changed since this row was
+                        // rendered — transitioning the stale render
+                        // copy and mapping it over the fresh queue
+                        // would overwrite another tab's decision.
+                        const stored = readStoredItems();
+                        const current = stored.find((entry) => entry.itemId === item.itemId) ?? null;
+                        assertRecordFormUnchanged(captureRecordFormBaseline(item), current,
+                            'This pending-review item');
+                        const updatedItem = transitionItem(current, action, {
                             by: reviewer(),
                             ...(needsReason ? { note: reason() } : {}),
                             at: new Date().toISOString(),
                         });
-                        const stored = readStoredItems();
                         saveStoredItems(
                             stored.map((entry) =>
                                 entry.itemId === item.itemId ? updatedItem : entry,

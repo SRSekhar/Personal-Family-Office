@@ -24,11 +24,15 @@
  */
 import { validateLedgerImportTemplates } from './ledger-import-templates.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
-import { createCollectionGuard } from './storage.js';
+import { assertRecordFormUnchanged, captureRecordFormBaseline, createCollectionGuard } from './storage.js';
 // Wave N1 cross-tab guard (see storage.js): baseline at
 // load/render/fresh-read, refuse whole-collection saves
 // over a divergence since that sync point.
 const collectionGuard = createCollectionGuard(() => localStorage);
+// Wave O2: exact template the edit form was populated from. The
+// submit handler fresh-reads before superseding, so without this
+// a stale form would overwrite a template another tab changed.
+let editingTemplateBaseline = null;
 
 const STORAGE_KEY = 'pfo-os.ledger-import-templates.v1';
 const $ = (selector) => document.querySelector(selector);
@@ -148,6 +152,7 @@ function typeValuesText(mapping) {
 }
 
 function fillForm(template) {
+    editingTemplateBaseline = captureRecordFormBaseline(template);
     const mapping = template.mapping;
     $('#ledger-import-templates-editing-id').value = template.templateId;
     $('#ledger-import-templates-template-id').value = template.templateId;
@@ -186,6 +191,7 @@ function fillForm(template) {
 }
 
 function clearForm() {
+    editingTemplateBaseline = null;
     $('#ledger-import-templates-create-form').reset();
     $('#ledger-import-templates-editing-id').value = '';
     syncAmountSourceVisibility();
@@ -356,6 +362,7 @@ function initialize() {
                 if (existing === undefined) {
                     throw new Error(`No stored template has id "${editingId}".`);
                 }
+                assertRecordFormUnchanged(editingTemplateBaseline, existing, 'This import template');
                 // Supersede: the template id and provider id cannot
                 // change; everything else is replaced, with a new
                 // updatedAt. Validation of the whole array refuses a
