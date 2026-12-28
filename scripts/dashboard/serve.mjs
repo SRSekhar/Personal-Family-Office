@@ -6,7 +6,7 @@ import { Buffer } from 'node:buffer';
 import { realpathSync, existsSync } from 'node:fs';
 import { readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { pathToFileURL, URL } from 'node:url';
+import { pathToFileURL, URL, URLSearchParams } from 'node:url';
 import process from 'node:process';
 import { WORKSPACE_PAYLOAD_MAX_BYTES, WorkspaceConflictError, WorkspaceDatabase, WorkspaceValidationError, deriveFamilyWealthRecord, resolveDatabasePath, validateRestoreCandidate, validatedRestorePayload } from './workspace-database.mjs';
 import {
@@ -70,10 +70,20 @@ import {
     createPaperPortfolioStore,
     validateConsolidatedExportFormat,
     validateConsolidatedFamilyRequest,
+    restorePaperPortfolios,
     validatePaperAdvanceInput,
     validatePaperCancelInput,
+    validatePaperControlInput,
     validatePaperOrderInput,
+    validatePaperStrategySignalsInput,
 } from './paper-portfolio.mjs';
+import { createPaperPortfolioStateFile } from './paper-portfolio-persistence.mjs';
+import {
+    RESEARCH_BODY_LIMIT_BYTES,
+    assessResearchProvenance,
+    createResearchWatchlistStore,
+    ingestResearchSourceDocuments,
+} from './research-provenance.mjs';
 import { REQUEST_ID_HEADER, createServerLogger, logRequest, newRequestId } from './server-log.mjs';
 import { HEALTH_PATH, READINESS_PATH, buildHealthProbeStatus, buildHealthStatus, buildReadinessProbeStatus, buildReadinessStatus, verifyDatabaseStartup } from './server-health.mjs';
 import { createRequestMetrics } from './server-metrics.mjs';
@@ -93,6 +103,20 @@ import {
     parseOllamaProxyConfig,
     runOllamaProxy,
 } from './ollama-proxy.mjs';
+import {
+    WORKFORCE_BODY_LIMIT_BYTES,
+    createWorkforceService,
+    parseAuditLimit,
+    parseMaxAgeDays,
+    parseTaskStateFilter,
+    resolveWorkforceStorePath,
+} from './workforce-service.mjs';
+import {
+    COMMITTEE_AUTOMATION_BODY_LIMIT_BYTES,
+    createCommitteeAutomationService,
+    resolveAutomationStorePath,
+    resolveCommitteeStorePath,
+} from './committee-automation-service.mjs';
 
 const dashboardRoot = realpathSync(new URL('../../apps/dashboard/', import.meta.url));
 
@@ -107,8 +131,8 @@ const dashboardRoot = realpathSync(new URL('../../apps/dashboard/', import.meta.
 // (ConsolidatedPerformance, via consolidated-performance.js) used
 // to take the whole app.js module graph down with it.
 export const EXPECTED_RUNTIME_MODULES = {
-    'calculators-runtime': ['CompoundGrowth.js', 'Cagr.js', 'FireReadiness.js', 'FireScenarioComparison.js', 'RequiredFireContribution.js', 'FireSimulator.js', 'GoalProgress.js', 'FinancialPlanning.js', 'ProgressiveTaxMath.js', 'LoanAmortizationMath.js', 'Xirr.js', 'InvestmentPerformanceMath.js', 'InvestmentDrawdownMath.js', 'FireWithdrawalSimulation.js'],
-    'analytics-runtime': ['RiskAnalysis.js', 'DiversificationAnalysis.js', 'FinancialRatios.js', 'PortfolioRiskSummary.js', 'PortfolioSnapshot.js', 'FamilyWealthAnalysis.js', 'InvestmentPerformanceAnalysis.js', 'InvestmentLedgerAnalysis.js', 'ConsolidatedPerformance.js', 'TaxLotAnalysis.js', 'PlanningAnalysis.js', 'PortfolioOverlapAnalysis.js'],
+    'calculators-runtime': ['CompoundGrowth.js', 'Cagr.js', 'FireReadiness.js', 'FireScenarioComparison.js', 'RequiredFireContribution.js', 'FireSimulator.js', 'FireWithdrawalSimulation.js', 'GoalProgress.js', 'FinancialPlanning.js', 'ProgressiveTaxMath.js', 'LoanAmortizationMath.js', 'Xirr.js', 'InvestmentPerformanceMath.js', 'InvestmentDrawdownMath.js'],
+    'analytics-runtime': ['RiskAnalysis.js', 'DiversificationAnalysis.js', 'FinancialRatios.js', 'PortfolioRiskSummary.js', 'PortfolioOverlapAnalysis.js', 'PortfolioSnapshot.js', 'FamilyWealthAnalysis.js', 'InvestmentPerformanceAnalysis.js', 'InvestmentLedgerAnalysis.js', 'ConsolidatedPerformance.js', 'TaxLotAnalysis.js', 'PlanningAnalysis.js'],
     'reports-runtime': ['FireScenarioReport.js', 'PortfolioSnapshotReport.js', 'FinancialPlanningReport.js', 'MonthlyFamilyOfficeReport.js', 'FamilyWealthReport.js'],
     'models-runtime': ['index.js', 'common/Currency.js', 'common/Money.js', 'common/NamedEntity.js', 'family-wealth/InvestmentTaxonomy.js', 'family-wealth/FamilyMember.js', 'family-wealth/FamilyInstitution.js', 'family-wealth/FamilyAccount.js', 'family-wealth/ManualAssetHolding.js', 'family-wealth/OwnershipBasis.js', 'investments/InvestmentType.js', 'investments/InvestmentTransactionType.js', 'investments/InvestmentAccountType.js', 'investments/InvestmentTransaction.js', 'investments/CorporateActionCollection.js'],
     'core-runtime': ['index.js', 'domain/ValueObject.js', 'domain/Entity.js', 'domain/Identifier.js', 'guard/Guard.js', 'result/Result.js', 'errors/DomainError.js']
@@ -518,11 +542,59 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
     const runWorkspace = options.runWorkspace ?? null;
     const paperPortfolioStore = options.paperPortfolioStore
         ?? (backtestWorkspace
-            ? createPaperPortfolioStore(async (configuration) =>
-                (await import('../../packages/backtesting/dist/index.js')).createPaperPortfolio(configuration))
+            ? createPaperPortfolioStore(
+                async (configuration) =>
+                    (await import('../../packages/backtesting/dist/index.js')).createPaperPortfolio(configuration),
+                options.paperPortfolioStateFile
+                    ? { persist: (state) => options.paperPortfolioStateFile.persist(state) }
+                    : {},
+            )
             : null);
+    // Research thesis/watchlist store (advisory only). Configured
+    // explicitly or by startDashboardServer with a state file;
+    // absent means the research routes answer 503, never a
+    // silently in-memory substitute presented as durable.
+    const researchWatchlistStore = options.researchWatchlistStore ?? null;
     const createBacktestBackup = options.createBacktestBackup ?? ((destination) => backtestWorkspace.createBackup(destination));
     const restoreBacktestBackup = options.restoreBacktestBackup ?? null;
+    // Persistent AI workforce runtime + financial context (closure
+    // slice A). Enabled only when a service or an explicit store path
+    // is injected (startDashboardServer always injects one, beside
+    // the workspace database); otherwise the workforce routes answer
+    // 503 like unconfigured backtesting storage. The context is
+    // rebuilt per request from the actual saved workspace payload;
+    // the payload provider is the SQLite workspace, never browser
+    // input. Deterministic local handlers only: no paid provider is
+    // called and paid/trade execution stays owner-gated off inside
+    // the service.
+    const workforceService = options.workforceService
+        ?? (options.workforceStorePath
+            ? createWorkforceService({
+                storePath: options.workforceStorePath,
+                payloadProvider: options.workforcePayloadProvider
+                    ?? (() => (database ? database.getWorkspace() : null)),
+                ...(options.workforceNow ? { now: options.workforceNow } : {}),
+            })
+            : null);
+    // Investment committee + durable automation (closure slice B).
+    // Enabled only when a service or explicit store paths are
+    // injected (startDashboardServer always injects both, beside
+    // the workspace database); otherwise those routes answer 503.
+    // Committee runs share the workforce runtime above; automation
+    // observations come from the saved workspace payload where a
+    // real source exists, else honest evidence-missing. Tick is an
+    // explicit endpoint; no uncontrolled timer is started.
+    const committeeAutomationService = options.committeeAutomationService
+        ?? ((options.committeeStorePath || options.automationStorePath)
+            ? createCommitteeAutomationService({
+                committeeStorePath: options.committeeStorePath ?? null,
+                automationStorePath: options.automationStorePath ?? null,
+                workforceService,
+                payloadProvider: options.workforcePayloadProvider
+                    ?? (() => (database ? database.getWorkspace() : null)),
+                ...(options.workforceNow ? { now: options.workforceNow } : {}),
+            })
+            : null);
     const handleRequest = async (request, response, requestId) => {
         for (const [name, value] of Object.entries(securityHeaders)) {
             response.setHeader(name, value);
@@ -889,6 +961,153 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
             return;
         }
 
+        // AI workforce runtime + financial context (closure slice A).
+        // Behind the operator gate above when enabled, loopback-only
+        // like every API route. State persists in the server-side
+        // store file (survives restart); the financial context is
+        // rebuilt from the actual saved workspace payload per request
+        // and is never persisted or fabricated.
+        if (pathname === '/api/v1/workforce' || pathname.startsWith('/api/v1/workforce/')) {
+            if (!workforceService) { sendJson(response, 503, { error: 'Workforce runtime storage is not configured for this server instance.' }); return; }
+            if (!isSafeLocalApiRequest(request)) { sendJson(response, 403, { error: 'Workforce API accepts requests only from this local dashboard origin.' }); return; }
+            const subPath = pathname.slice('/api/v1/workforce'.length);
+            let query;
+            try { query = new URL(request.url ?? '/', 'http://127.0.0.1').searchParams; }
+            catch { query = new URLSearchParams(); }
+            const readWorkforceBody = async (required) => {
+                if (!hasJsonContentType(request)) {
+                    const error = new Error('Content-Type must be application/json.');
+                    error.statusCode = 415;
+                    throw error;
+                }
+                if (!required && request.headers['content-length'] === '0') return undefined;
+                return readJsonRequest(request, WORKFORCE_BODY_LIMIT_BYTES);
+            };
+            const taskMatch = subPath.match(/^\/tasks\/([^/]+)$/u);
+            const taskActionMatch = subPath.match(/^\/tasks\/([^/]+)\/(run|cancel|approvals)$/u);
+            const workflowMatch = subPath.match(/^\/workflows\/([^/]+)$/u);
+            try {
+                if (request.method === 'GET' && (subPath === '' || subPath === '/status')) {
+                    sendJson(response, 200, await workforceService.status());
+                } else if (request.method === 'GET' && subPath === '/agents') {
+                    sendJson(response, 200, await workforceService.agents());
+                } else if (request.method === 'GET' && subPath === '/tasks') {
+                    sendJson(response, 200, await workforceService.listTasks(parseTaskStateFilter(query.get('state'))));
+                } else if (request.method === 'POST' && subPath === '/tasks') {
+                    const { task, replayed } = await workforceService.submitTask(await readWorkforceBody(true));
+                    audit.record(AUDIT_EVENTS.WORKFORCE, { action: 'task-submit', taskId: task.id, specialist: task.specialist, actionClass: task.actionClass, replayed }, requestId);
+                    sendJson(response, replayed ? 200 : 201, { task, replayed });
+                } else if (request.method === 'POST' && subPath === '/tasks/run-next') {
+                    const result = await workforceService.runNext(await readWorkforceBody(false), parseMaxAgeDays(query.get('maxAgeDays')));
+                    audit.record(AUDIT_EVENTS.WORKFORCE, { action: 'task-run-next', taskId: result.task?.id ?? null, state: result.task?.state ?? null }, requestId);
+                    sendJson(response, 200, result);
+                } else if (request.method === 'GET' && taskMatch) {
+                    sendJson(response, 200, await workforceService.getTask(decodeURIComponent(taskMatch[1])));
+                } else if (request.method === 'POST' && taskActionMatch) {
+                    const taskId = decodeURIComponent(taskActionMatch[1]);
+                    const action = taskActionMatch[2];
+                    if (action === 'run') {
+                        const result = await workforceService.runTask(taskId, parseMaxAgeDays(query.get('maxAgeDays')));
+                        audit.record(AUDIT_EVENTS.WORKFORCE, { action: 'task-run', taskId, state: result.task.state }, requestId);
+                        sendJson(response, 200, result);
+                    } else if (action === 'cancel') {
+                        const result = await workforceService.cancelTask(taskId, await readWorkforceBody(false));
+                        audit.record(AUDIT_EVENTS.WORKFORCE, { action: 'task-cancel', taskId, state: result.task.state }, requestId);
+                        sendJson(response, 200, result);
+                    } else {
+                        const result = await workforceService.recordApproval(taskId, await readWorkforceBody(true));
+                        audit.record(AUDIT_EVENTS.WORKFORCE, { action: 'approval-record', taskId, actionClass: result.approval.actionClass }, requestId);
+                        sendJson(response, 201, result);
+                    }
+                } else if (request.method === 'GET' && subPath === '/results') {
+                    sendJson(response, 200, await workforceService.listResults());
+                } else if (request.method === 'GET' && subPath === '/approvals') {
+                    sendJson(response, 200, await workforceService.listApprovals(query.get('taskId') ?? undefined));
+                } else if (request.method === 'GET' && subPath === '/audit') {
+                    sendJson(response, 200, await workforceService.audit(parseAuditLimit(query.get('limit'))));
+                } else if (request.method === 'GET' && subPath === '/context') {
+                    sendJson(response, 200, await workforceService.context(parseMaxAgeDays(query.get('maxAgeDays'))));
+                } else if (request.method === 'GET' && subPath === '/workflows') {
+                    sendJson(response, 200, await workforceService.workflows(parseMaxAgeDays(query.get('maxAgeDays'))));
+                } else if (request.method === 'GET' && workflowMatch) {
+                    sendJson(response, 200, await workforceService.workflow(decodeURIComponent(workflowMatch[1]), parseMaxAgeDays(query.get('maxAgeDays'))));
+                } else if (['', '/status', '/agents', '/tasks', '/tasks/run-next', '/results', '/approvals', '/audit', '/context', '/workflows'].includes(subPath)
+                    || taskMatch || taskActionMatch || workflowMatch) {
+                    sendJson(response, 405, { error: 'Method not allowed.' });
+                } else {
+                    sendJson(response, 404, { error: 'Unknown local workforce endpoint.' });
+                }
+            } catch (error) {
+                const status = Number.isInteger(error?.statusCode) ? error.statusCode : 500;
+                if (status >= 500) {
+                    audit.record(AUDIT_EVENTS.WORKFORCE, { action: 'request-failed', path: pathname, status }, requestId, { coalesceKey: 'workforce-failed' });
+                }
+                sendJson(response, status, {
+                    error: status >= 500 && !(error instanceof Error && error.statusCode)
+                        ? 'The workforce request could not be completed safely; persisted state was not reset.'
+                        : (error instanceof Error ? error.message : 'Workforce request failed validation.'),
+                });
+            }
+            return;
+        }
+
+        // Investment committee + durable automation (closure slice
+        // B). Behind the operator gate above when enabled,
+        // loopback-only like every API route. Stores persist beside
+        // the workspace database; tick is explicit (no timer).
+        if (pathname === '/api/v1/investment-committee' || pathname.startsWith('/api/v1/investment-committee/')
+            || pathname === '/api/v1/automation' || pathname.startsWith('/api/v1/automation/')) {
+            const isCommittee = pathname.startsWith('/api/v1/investment-committee');
+            const configured = committeeAutomationService
+                && (isCommittee ? committeeAutomationService.committeeConfigured
+                    : committeeAutomationService.automationConfigured);
+            if (!configured) {
+                sendJson(response, 503, { error: isCommittee
+                    ? 'Investment committee storage is not configured for this server instance.'
+                    : 'Durable automation storage is not configured for this server instance.' });
+                return;
+            }
+            if (!isSafeLocalApiRequest(request)) {
+                sendJson(response, 403, { error: 'Committee/automation API accepts requests only from this local dashboard origin.' });
+                return;
+            }
+            try {
+                let body;
+                if (request.method === 'POST') {
+                    if (!hasJsonContentType(request)) {
+                        sendJson(response, 415, { error: 'Content-Type must be application/json.' });
+                        return;
+                    }
+                    body = request.headers['content-length'] === '0'
+                        ? undefined
+                        : await readJsonRequest(request, COMMITTEE_AUTOMATION_BODY_LIMIT_BYTES);
+                }
+                const result = isCommittee
+                    ? await committeeAutomationService.handleCommittee({ method: request.method, path: pathname, body })
+                    : await committeeAutomationService.handleAutomation({ method: request.method, path: pathname, body });
+                if (result === null) {
+                    sendJson(response, 503, { error: 'Committee/automation storage is not configured for this server instance.' });
+                    return;
+                }
+                if (request.method === 'POST') {
+                    audit.record(isCommittee ? AUDIT_EVENTS.COMMITTEE : AUDIT_EVENTS.AUTOMATION,
+                        { action: pathname, status: result.status }, requestId);
+                }
+                sendJson(response, result.status, result.body);
+            } catch (error) {
+                const status = Number.isInteger(error?.statusCode) ? error.statusCode : 500;
+                audit.record(isCommittee ? AUDIT_EVENTS.COMMITTEE : AUDIT_EVENTS.AUTOMATION,
+                    { action: 'request-failed', path: pathname, status }, requestId,
+                    { coalesceKey: isCommittee ? 'committee-failed' : 'automation-failed' });
+                sendJson(response, status, {
+                    error: status >= 500
+                        ? 'The committee/automation request could not be completed safely; persisted state was not reset.'
+                        : (error instanceof Error ? error.message : 'Committee/automation request failed validation.'),
+                });
+            }
+            return;
+        }
+
         if (pathname.startsWith('/api/v1/backtesting/')) {
             if (!backtestWorkspace) { sendJson(response, 503, { error: 'Backtesting storage is not explicitly enabled.' }); return; }
             if (!isSafeLocalApiRequest(request)) { sendJson(response, 403, { error: 'Backtesting API accepts requests only from this local dashboard origin.' }); return; }
@@ -1016,7 +1235,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 try {
                     const body = await readJsonRequest(request, PAPER_PORTFOLIO_BODY_LIMIT_BYTES);
                     const configuration = await buildPaperPortfolioConfiguration(body, (id, version) => backtestWorkspace.loadDataset(id, version));
-                    const portfolio = await paperPortfolioStore.create(configuration);
+                    const portfolio = await paperPortfolioStore.create(configuration, body);
                     sendJson(response, 201, { paperPortfolio: portfolio.getReport() });
                 } catch (error) {
                     const status = Number.isInteger(error?.statusCode) ? error.statusCode : 400;
@@ -1109,6 +1328,46 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     }
                     return;
                 }
+                if (action === 'risk' && request.method === 'GET') {
+                    try { sendJson(response, 200, { paperRisk: paperPortfolioStore.risk(paperAccountId) }); }
+                    catch (error) {
+                        const status = Number.isInteger(error?.statusCode) ? error.statusCode : 400;
+                        sendJson(response, status, { error: error instanceof Error ? error.message : 'Paper risk assessment could not be read.' });
+                    }
+                    return;
+                }
+                if (['pause', 'resume', 'kill-switch', 'reset-kill-switch'].includes(action) && request.method === 'POST') {
+                    if (!hasJsonContentType(request)) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
+                    try {
+                        const body = await readJsonRequest(request, PAPER_PORTFOLIO_ACTION_BODY_LIMIT_BYTES);
+                        const { at, reason } = validatePaperControlInput(body);
+                        const control = action === 'pause'
+                            ? paperPortfolioStore.pause(paperAccountId, at, reason)
+                            : action === 'resume'
+                                ? paperPortfolioStore.resume(paperAccountId, at, reason)
+                                : action === 'kill-switch'
+                                    ? paperPortfolioStore.killSwitch(paperAccountId, at, reason)
+                                    : paperPortfolioStore.resetKillSwitch(paperAccountId, at, reason);
+                        sendJson(response, 200, { tradingControl: control, liveTradingEnabled: false });
+                    } catch (error) {
+                        const status = Number.isInteger(error?.statusCode) ? error.statusCode : 400;
+                        sendJson(response, status, { error: error instanceof Error ? error.message : 'Paper trading control could not be applied.' });
+                    }
+                    return;
+                }
+                if (action === 'strategy-signals' && request.method === 'POST') {
+                    if (!hasJsonContentType(request)) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
+                    try {
+                        const body = await readJsonRequest(request, PAPER_PORTFOLIO_BODY_LIMIT_BYTES);
+                        const { definition, decisionAt } = validatePaperStrategySignalsInput(body);
+                        const result = paperPortfolioStore.strategySignals(paperAccountId, definition, decisionAt);
+                        sendJson(response, 201, { strategySignals: result, liveTradingEnabled: false });
+                    } catch (error) {
+                        const status = Number.isInteger(error?.statusCode) ? error.statusCode : 400;
+                        sendJson(response, status, { error: error instanceof Error ? error.message : 'Strategy signals could not be evaluated.' });
+                    }
+                    return;
+                }
                 if (action === 'advance' && request.method === 'POST') {
                     if (!hasJsonContentType(request)) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
                     try {
@@ -1173,6 +1432,73 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 return;
             }
             sendJson(response, 404, { error: 'Unknown local backtesting endpoint.' }); return;
+        }
+
+        if (pathname.startsWith('/api/v1/research/')) {
+            if (!isSafeLocalApiRequest(request)) { sendJson(response, 403, { error: 'Research API accepts requests only from this local dashboard origin.' }); return; }
+            const sendResearchError = (error, fallback) => {
+                const status = Number.isInteger(error?.statusCode) ? error.statusCode : 400;
+                sendJson(response, status, { error: error instanceof Error ? error.message : fallback });
+            };
+            if (pathname === '/api/v1/research/source-documents' && request.method === 'POST') {
+                if (!hasJsonContentType(request)) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
+                try {
+                    const body = await readJsonRequest(request, RESEARCH_BODY_LIMIT_BYTES);
+                    sendJson(response, 201, await ingestResearchSourceDocuments(body));
+                } catch (error) { sendResearchError(error, 'Research source documents could not be ingested.'); }
+                return;
+            }
+            if (pathname === '/api/v1/research/provenance-assessment' && request.method === 'POST') {
+                if (!hasJsonContentType(request)) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
+                try {
+                    const body = await readJsonRequest(request, RESEARCH_BODY_LIMIT_BYTES);
+                    sendJson(response, 200, { provenanceAssessment: await assessResearchProvenance(body) });
+                } catch (error) { sendResearchError(error, 'Research provenance could not be assessed.'); }
+                return;
+            }
+            if (pathname === '/api/v1/research/watchlist' && request.method === 'GET') {
+                if (!researchWatchlistStore) { sendJson(response, 503, { error: 'Research watchlist storage is not configured for this server instance.' }); return; }
+                try { sendJson(response, 200, { watchlist: await researchWatchlistStore.get(), advisoryOnly: true }); }
+                catch (error) { sendResearchError(error, 'Research watchlist could not be read.'); }
+                return;
+            }
+            if (pathname === '/api/v1/research/watchlist/entries' && request.method === 'POST') {
+                if (!researchWatchlistStore) { sendJson(response, 503, { error: 'Research watchlist storage is not configured for this server instance.' }); return; }
+                if (!hasJsonContentType(request)) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
+                try {
+                    const body = await readJsonRequest(request, RESEARCH_BODY_LIMIT_BYTES);
+                    sendJson(response, 201, { watchlist: await researchWatchlistStore.addEntry(body), advisoryOnly: true });
+                } catch (error) { sendResearchError(error, 'Watchlist entry could not be added.'); }
+                return;
+            }
+            if (pathname === '/api/v1/research/watchlist/summary' && request.method === 'POST') {
+                if (!researchWatchlistStore) { sendJson(response, 503, { error: 'Research watchlist storage is not configured for this server instance.' }); return; }
+                if (!hasJsonContentType(request)) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
+                try {
+                    const body = await readJsonRequest(request, PAPER_PORTFOLIO_ACTION_BODY_LIMIT_BYTES);
+                    sendJson(response, 200, { watchlistSummary: await researchWatchlistStore.summary(body), advisoryOnly: true });
+                } catch (error) { sendResearchError(error, 'Watchlist summary could not be built.'); }
+                return;
+            }
+            if (pathname.startsWith('/api/v1/research/watchlist/entries/')) {
+                if (!researchWatchlistStore) { sendJson(response, 503, { error: 'Research watchlist storage is not configured for this server instance.' }); return; }
+                const segments = pathname.slice('/api/v1/research/watchlist/entries/'.length).split('/');
+                const [entryId, action] = segments;
+                if (!entryId || segments.length !== 2 || request.method !== 'POST'
+                    || !['thesis-revisions', 'archive'].includes(action)) {
+                    sendJson(response, 404, { error: 'Unknown local research endpoint.' }); return;
+                }
+                if (!hasJsonContentType(request)) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
+                try {
+                    const body = await readJsonRequest(request, RESEARCH_BODY_LIMIT_BYTES);
+                    const watchlist = action === 'thesis-revisions'
+                        ? await researchWatchlistStore.appendThesis(entryId, body)
+                        : await researchWatchlistStore.archive(entryId, body);
+                    sendJson(response, 201, { watchlist, advisoryOnly: true });
+                } catch (error) { sendResearchError(error, 'Watchlist update could not be applied.'); }
+                return;
+            }
+            sendJson(response, 404, { error: 'Unknown local research endpoint.' }); return;
         }
 
         if (pathname.startsWith('/api/v1/')) {
@@ -2173,6 +2499,10 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
     server.keepAliveTimeout = 5_000;
     server.maxConnections = 128;
     if (database || backtestWorkspace || runWorkspace) server.once('close', () => { database?.close(); backtestWorkspace?.close(); runWorkspace?.close(); });
+    // Exposed for startDashboardServer's eager fail-closed init and
+    // for tests; null when workforce storage is not configured.
+    server.workforceService = workforceService;
+    server.committeeAutomationService = committeeAutomationService;
     return server;
 }
 
@@ -2187,6 +2517,9 @@ export async function startDashboardServer(options = {}) {
     let restoreBacktestBackup = options.restoreBacktestBackup ?? null;
     let runBacktest = options.runBacktest ?? null;
     let runWorkspace = options.runWorkspace ?? null;
+    let paperPortfolioStore = options.paperPortfolioStore ?? null;
+    let paperPortfolioStateFile = options.paperPortfolioStateFile ?? null;
+    let researchWatchlistStore = options.researchWatchlistStore ?? null;
     if (!backtestWorkspace && process.env['PFO_BACKTESTING_ENABLED'] === 'true') {
         const { BacktestDatasetWorkspace, BacktestRunWorkspace, resolveBacktestStoragePaths, runSimulation } = await import('../../packages/backtesting/dist/index.js');
         runBacktest = runBacktest ?? ((input) => runSimulation(input));
@@ -2213,12 +2546,98 @@ export async function startDashboardServer(options = {}) {
                 bash: 'export PFO_BACKTEST_CATALOG_PATH=' + quoteBash(catalogPath) + ' PFO_BACKTEST_ARTIFACT_DIRECTORY=' + quoteBash(artifactDirectory) + (accountDocsRestored ? ' PFO_ACCOUNT_INTEGRATION_DIRECTORY=' + quoteBash(accountIntegrationDirectory) : '') + ' PFO_BACKTEST_BACKUP_DIRECTORY=' + quoteBash(backtestBackupDirectory) + ' PFO_BACKTESTING_ENABLED=true && pnpm dashboard:serve' };
         });
     }
+    // Paper persistence + research watchlist (Mission R closure).
+    // Paper accounts survive restart when backtesting is enabled:
+    // state defaults beside the backtest artifacts, overridable by
+    // PFO_PAPER_PORTFOLIO_STATE_PATH (absolute). Restore replays the
+    // checksummed action log and fails startup closed on any
+    // corruption or missing dataset. The research watchlist is
+    // durable beside the workspace database, overridable by
+    // PFO_RESEARCH_WATCHLIST_PATH (absolute).
+    if (backtestWorkspace && !paperPortfolioStore) {
+        const configuredPaperState = process.env['PFO_PAPER_PORTFOLIO_STATE_PATH'];
+        if (configuredPaperState !== undefined && !isAbsolute(configuredPaperState)) {
+            throw new Error('PFO_PAPER_PORTFOLIO_STATE_PATH must be an absolute path.');
+        }
+        if (!paperPortfolioStateFile) {
+            const { resolveBacktestStoragePaths } = await import('../../packages/backtesting/dist/index.js');
+            const storagePaths = resolveBacktestStoragePaths();
+            paperPortfolioStateFile = createPaperPortfolioStateFile(
+                configuredPaperState ?? join(dirname(storagePaths.artifactDirectory), 'paper-portfolios.json'),
+            );
+        }
+        paperPortfolioStore = createPaperPortfolioStore(
+            async (configuration) =>
+                (await import('../../packages/backtesting/dist/index.js')).createPaperPortfolio(configuration),
+            { persist: (state) => paperPortfolioStateFile.persist(state) },
+        );
+        const persistedPaperState = paperPortfolioStateFile.load();
+        if (persistedPaperState !== null) {
+            await restorePaperPortfolios(
+                paperPortfolioStore,
+                persistedPaperState,
+                (id, version) => backtestWorkspace.loadDataset(id, version),
+            );
+        }
+    }
+    if (!researchWatchlistStore) {
+        const configuredWatchlist = process.env['PFO_RESEARCH_WATCHLIST_PATH'];
+        if (configuredWatchlist !== undefined && !isAbsolute(configuredWatchlist)) {
+            throw new Error('PFO_RESEARCH_WATCHLIST_PATH must be an absolute path.');
+        }
+        researchWatchlistStore = createResearchWatchlistStore(
+            configuredWatchlist ?? join(dirname(databasePath), 'research-watchlist.json'),
+        );
+        // Load (and thereby verify) durable state before listening.
+        await researchWatchlistStore.get();
+    }
     // Fail-closed: throws before listening when the operator-token gate
     // is enabled without a usable token (see operator-auth.mjs).
     const operatorAuth = parseOperatorAuthConfig();
     const ollamaProxy = parseOllamaProxyConfig();
     const logger = createServerLogger({ output });
-    const server = createDashboardServer(rootDirectory, { databasePath, backtestWorkspace, backtestBackupDirectory, createBacktestBackup, restoreBacktestBackup, runBacktest, runWorkspace, operatorAuth, ollamaProxy, logger });
+    // Workforce store beside the workspace database unless
+    // PFO_WORKFORCE_STORE_PATH (absolute) or an explicit option says
+    // otherwise. Eagerly initialised below so a missing @pfo/ai build
+    // or a corrupt/tampered store fails startup loudly instead of
+    // silently resetting persisted workforce state.
+    const workforceStorePath = options.workforceStorePath
+        ?? resolveWorkforceStorePath(process.env, databasePath);
+    const committeeStorePath = options.committeeStorePath
+        ?? resolveCommitteeStorePath(process.env, databasePath);
+    const automationStorePath = options.automationStorePath
+        ?? resolveAutomationStorePath(process.env, databasePath);
+    const server = createDashboardServer(rootDirectory, { databasePath, backtestWorkspace, backtestBackupDirectory, createBacktestBackup, restoreBacktestBackup, runBacktest, runWorkspace, paperPortfolioStore, paperPortfolioStateFile, researchWatchlistStore, operatorAuth, ollamaProxy, logger, workforceStorePath, workforceService: options.workforceService ?? null, workforcePayloadProvider: options.workforcePayloadProvider ?? null, workforceNow: options.workforceNow ?? null, committeeStorePath, automationStorePath, committeeAutomationService: options.committeeAutomationService ?? null });
+
+    if (server.workforceService) {
+        try {
+            await server.workforceService.ready();
+        } catch (error) {
+            server.close();
+            throw new Error(
+                `Workforce runtime could not initialise from ${workforceStorePath}: `
+                + `${error instanceof Error ? error.message : String(error)} `
+                + 'Persisted workforce state was not reset; run `pnpm --filter @pfo/ai build` '
+                + 'if the build is missing, or inspect the store file.',
+                { cause: error },
+            );
+        }
+    }
+
+    if (server.committeeAutomationService) {
+        try {
+            await server.committeeAutomationService.ready();
+        } catch (error) {
+            server.close();
+            throw new Error(
+                `Investment committee / durable automation could not initialise from ${committeeStorePath} / ${automationStorePath}: `
+                + `${error instanceof Error ? error.message : String(error)} `
+                + 'Persisted state was not reset; run `pnpm --filter @pfo/ai build && pnpm --filter @pfo/automation build` '
+                + 'if a build is missing, or inspect the store files.',
+                { cause: error },
+            );
+        }
+    }
 
     const missingRuntimeModules = findMissingRuntimeModules(rootDirectory);
     if (missingRuntimeModules.length > 0) {
@@ -2230,7 +2649,7 @@ export async function startDashboardServer(options = {}) {
         process.exitCode = 1;
     });
     server.listen(port, '127.0.0.1', () => {
-        output.write(`PFO dashboard: http://127.0.0.1:${port}/\nBacktesting dataset storage: ${backtestWorkspace ? 'enabled' : 'disabled'}\nOperator authentication: ${operatorAuth.enabled ? 'enabled (local API requires the operator token; browser sign-in available, sessions last 30 minutes)' : 'disabled (loopback-only, no login)'}\nOllama proxy: ${ollamaProxy.enabled ? `enabled (loopback ${ollamaProxy.endpoint}${ollamaProxy.model ? `, model ${ollamaProxy.model}` : ''})` : 'disabled (set PFO_OLLAMA_PROXY_ENABLED=true to enable local Ollama commentary)'}\nPress Ctrl+C to stop.\n`);
+        output.write(`PFO dashboard: http://127.0.0.1:${port}/\nBacktesting dataset storage: ${backtestWorkspace ? 'enabled' : 'disabled'}\nAI workforce runtime: ${server.workforceService ? `enabled (persisted store ${workforceStorePath}; deterministic local handlers, paid AI gated off)` : 'disabled'}\nInvestment committee: ${server.committeeAutomationService?.committeeConfigured ? `enabled (persisted store ${committeeStorePath}; owner approval always required, no trades executed)` : 'disabled'}\nDurable automation: ${server.committeeAutomationService?.automationConfigured ? `enabled (persisted store ${automationStorePath}; explicit POST /api/v1/automation/tick, no timer)` : 'disabled'}\nOperator authentication: ${operatorAuth.enabled ? 'enabled (local API requires the operator token; browser sign-in available, sessions last 30 minutes)' : 'disabled (loopback-only, no login)'}\nOllama proxy: ${ollamaProxy.enabled ? `enabled (loopback ${ollamaProxy.endpoint}${ollamaProxy.model ? `, model ${ollamaProxy.model}` : ''})` : 'disabled (set PFO_OLLAMA_PROXY_ENABLED=true to enable local Ollama commentary)'}\nPress Ctrl+C to stop.\n`);
         logger.info('server.listening', { port, backtestingEnabled: Boolean(backtestWorkspace), operatorAuthEnabled: operatorAuth.enabled });
     });
 

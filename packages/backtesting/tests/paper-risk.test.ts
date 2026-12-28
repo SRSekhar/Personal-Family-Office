@@ -800,3 +800,93 @@ describe('paper portfolio risk integration', () => {
         }).toThrow(/Duplicate clientOrderId/i);
     });
 });
+
+describe('strategy signals to paper orders (closure P1)', () => {
+    const definition = {
+        id: 'synthetic-momentum',
+        version: '1',
+        interval: '1d' as const,
+        rules: [
+            {
+                instrumentId: 'instrument-1',
+                kind: 'close-above-previous-close' as const,
+            },
+        ],
+        sizing: { mode: 'fixed-quantity' as const, quantity: 5 },
+        exitOnRuleFalse: 'sell-all' as const,
+    };
+
+    it('books a buy signal as a paper order, idempotently, filling next-bar-open', () => {
+        const portfolio = createPaperPortfolio(paperConfig());
+        // DEC2: visible closes 100 (day1), 110 (day2) -> rule holds.
+        const result = portfolio.placeStrategyOrders(definition, DEC2);
+        expect(result.intents).toEqual([
+            { instrumentId: 'instrument-1', side: 'buy', quantity: 5 },
+        ]);
+        expect(result.orders).toHaveLength(1);
+        expect(result.orders[0]?.status).toBe('open');
+        expect(result.rejectedIntents).toEqual([]);
+        expect(result.strategy.id).toBe('synthetic-momentum');
+        // Re-evaluation is idempotent: same order, no duplicate.
+        const again = portfolio.placeStrategyOrders(definition, DEC2);
+        expect(again.orders[0]?.id).toBe(result.orders[0]?.id);
+        expect(portfolio.getOrders()).toHaveLength(1);
+        // Fill is next session open (day3 open 110), never signal bar.
+        portfolio.advanceTo(DEC3);
+        const order = portfolio.getOrders()[0];
+        expect(order?.status).toBe('filled');
+        expect(order?.executionAt).toBe('2026-01-03T00:00:00.000Z');
+        expect(order?.executedPriceMinorUnits).toBe(11_000);
+        expect(
+            portfolio.getEvents().some((event) => event.kind === 'strategy-signals-evaluated'),
+        ).toBe(true);
+        expect(() => {
+            validatePaperPortfolioReport(portfolio.getReport());
+        }).not.toThrow();
+    });
+
+    it('no look-ahead: a later price rise cannot create an earlier signal', () => {
+        const portfolio = createPaperPortfolio(paperConfig());
+        // DEC1 sees only day-1 close: rule cannot be established.
+        const early = portfolio.placeStrategyOrders(definition, DEC1);
+        expect(early.intents).toEqual([]);
+        expect(portfolio.getOrders()).toHaveLength(0);
+    });
+
+    it('risk limits and pause refuse strategy buys and report the rejection', () => {
+        const capped = createPaperPortfolio(paperConfig({ maxOrderValueMinorUnits: 1_000 }));
+        const refused = capped.placeStrategyOrders(definition, DEC2);
+        expect(refused.orders).toEqual([]);
+        expect(refused.rejectedIntents).toHaveLength(1);
+        expect(refused.rejectedIntents[0]?.detail).toMatch(/order-value-limit/);
+        expect(capped.getOrders()).toHaveLength(0);
+
+        const paused = createPaperPortfolio(paperConfig());
+        paused.pauseTrading(DEC1, 'Synthetic pause.');
+        const pausedResult = paused.placeStrategyOrders(definition, DEC2);
+        expect(pausedResult.orders).toEqual([]);
+        expect(pausedResult.rejectedIntents[0]?.detail).toMatch(/trading-paused/);
+    });
+
+    it('refuses unknown instruments and non-decision times before placing anything', () => {
+        const portfolio = createPaperPortfolio(paperConfig());
+        expect(() =>
+            portfolio.placeStrategyOrders(
+                {
+                    ...definition,
+                    rules: [
+                        {
+                            instrumentId: 'instrument-unknown',
+                            kind: 'close-above-previous-close' as const,
+                        },
+                    ],
+                },
+                DEC2,
+            ),
+        ).toThrow(/unknown instrument/i);
+        expect(() => portfolio.placeStrategyOrders(definition, '2026-01-02T12:00:00.000Z')).toThrow(
+            /not a configured decision time/i,
+        );
+        expect(portfolio.getOrders()).toHaveLength(0);
+    });
+});

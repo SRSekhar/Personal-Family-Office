@@ -64,6 +64,11 @@ export const AUDIT_EVENTS = Object.freeze({
     BACKTEST_RESTORE: 'backtest.restore',
     // Ruling 6A: Ollama proxy outcome/model only, never prompt text.
     OLLAMA_PROXY: 'ai.ollama-proxy',
+    // Closure slice A: workforce outcome/identifiers only, never payloads or results.
+    WORKFORCE: 'ai.workforce',
+    // Closure slice B: committee/automation outcome/identifiers only.
+    COMMITTEE: 'ai.investment-committee',
+    AUTOMATION: 'automation.durable',
 });
 
 /**

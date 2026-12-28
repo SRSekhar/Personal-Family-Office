@@ -44,6 +44,14 @@ import {
     validatePaperRiskLimits,
 } from './paper-risk.js';
 import { validateBacktestRunConfiguration } from './validation.js';
+import type { BacktestStrategyDescriptor } from './contracts.js';
+import type { StrategyDefinition } from './strategy-definition.js';
+import {
+    compileStrategyDefinition,
+    describeStrategyDefinition,
+    strategyDescriptorForDefinition,
+    validateStrategyDefinition,
+} from './strategy-definition.js';
 
 /**
  * Isolated paper portfolio (IPM-08.5) with paper reporting (IPM-08.6).
@@ -404,6 +412,22 @@ export interface PaperKillSwitchResult extends PaperTradingControlState {
     readonly uncancellableOrderIds: readonly string[];
 }
 
+export interface PaperStrategySignalResult {
+    readonly strategy: BacktestStrategyDescriptor;
+    readonly description: string;
+    readonly decisionAt: IsoTimestamp;
+    /** Intents the compiled definition emitted from the decision-time projection only. */
+    readonly intents: readonly SimulationOrderIntent[];
+    /** Paper orders booked (or idempotently returned) for those intents. */
+    readonly orders: readonly PaperOrder[];
+    /** Intents refused by pre-trade risk / trading controls, with the refusal detail. No order was booked for these. */
+    readonly rejectedIntents: ReadonlyArray<{
+        readonly intent: SimulationOrderIntent;
+        readonly detail: string;
+    }>;
+    readonly limitations: readonly string[];
+}
+
 export type PaperOrderStatus =
     'open' | 'filled' | 'partially-filled' | 'rejected' | 'expired' | 'cancelled';
 
@@ -559,7 +583,8 @@ export type PaperPortfolioEventKind =
     | 'trading-resumed'
     | 'kill-switch-activated'
     | 'kill-switch-reset'
-    | 'risk-breach';
+    | 'risk-breach'
+    | 'strategy-signals-evaluated';
 
 export interface PaperPortfolioEvent {
     readonly sequence: number;
@@ -1554,6 +1579,125 @@ export class PaperPortfolio {
             incomeEventId: null,
         });
         return this.publicOrder(order);
+    }
+
+    /**
+     * Evaluate a validated strategy definition at one configured
+     * decision time and book its signals as paper orders. The
+     * compiled definition sees ONLY the TIME-007/UNI-007
+     * decision-time projection at `decisionAt` plus the settled
+     * cash/holdings snapshot — never a future bar — so a signal
+     * cannot look ahead, and fills remain next-bar-open through the
+     * ordinary paper order path (pre-trade risk, pause/kill-switch
+     * and partial-fill rules all apply unchanged). Each intent is
+     * placed with a deterministic clientOrderId derived from the
+     * strategy descriptor digests, decision time, instrument and
+     * side, so re-evaluating the same definition at the same
+     * decision returns the existing orders instead of duplicating
+     * them. An intent refused by risk/controls is reported in
+     * `rejectedIntents` (and audit-evented by `placeOrder`) rather
+     * than silently dropped or resized. This never routes a live
+     * order: paper orders are simulated intents only.
+     */
+    public placeStrategyOrders(
+        definition: StrategyDefinition,
+        decisionAt: IsoTimestamp,
+    ): PaperStrategySignalResult {
+        const validated = validateStrategyDefinition(definition);
+        requireTimestamp(decisionAt, 'Strategy decision time');
+        if (!this.decisionTimes.includes(decisionAt)) {
+            throw new RangeError(
+                `Strategy decisionAt ${decisionAt} is not a configured decision time; strategy signals may only be evaluated at decision times.`,
+            );
+        }
+        for (const rule of validated.rules) {
+            if (!this.knownInstrumentIds.has(rule.instrumentId)) {
+                throw new RangeError(
+                    `Strategy rule references unknown instrument ${rule.instrumentId}; no dataset in this run covers it. Refused before any order was placed.`,
+                );
+            }
+        }
+        const descriptor = strategyDescriptorForDefinition(validated);
+        const view = projectDecisionView({
+            decisionAt,
+            recordedAtCutoff: this.runConfiguration.recordedAtCutoff,
+            bars: this.allBars,
+            memberships: this.context.universe.memberships,
+            corporateActions: this.context.corporateActions ?? [],
+            universePointInTimeComplete: this.context.universe.pointInTimeComplete,
+            universeSelection: this.runConfiguration.universeSelection,
+            survivorshipBiasAcknowledged: this.runConfiguration.survivorshipBiasAcknowledged,
+        });
+        const strategy = compileStrategyDefinition(validated);
+        const intents = strategy.evaluate(view, {
+            decisionAt,
+            cashMinorUnits: this.derived.cashMinorUnits,
+            holdings: this.derived.positions
+                .map((position) => ({
+                    instrumentId: position.instrumentId,
+                    quantity: position.quantity,
+                }))
+                .sort((a, b) => (a.instrumentId < b.instrumentId ? -1 : 1)),
+        });
+        const orders: PaperOrder[] = [];
+        const rejectedIntents: Array<{ intent: SimulationOrderIntent; detail: string }> = [];
+        for (const intent of intents) {
+            const clientOrderId =
+                `strategy:${descriptor.id}@${descriptor.version}:` +
+                `${descriptor.parametersDigest.slice(0, 16)}:${decisionAt}:` +
+                `${intent.instrumentId}:${intent.side}`;
+            try {
+                orders.push(
+                    this.placeOrder({
+                        instrumentId: intent.instrumentId,
+                        side: intent.side,
+                        quantity: intent.quantity,
+                        placedAt: decisionAt,
+                        clientOrderId,
+                    }),
+                );
+            } catch (error) {
+                rejectedIntents.push({
+                    intent,
+                    detail: error instanceof Error ? error.message : 'Paper order was refused.',
+                });
+            }
+        }
+        this.appendEvent({
+            kind: 'strategy-signals-evaluated',
+            at: decisionAt,
+            orderId: null,
+            instrumentId: null,
+            detail:
+                `Strategy ${descriptor.id} version ${descriptor.version} ` +
+                `(parametersDigest ${descriptor.parametersDigest}) evaluated at ${decisionAt} ` +
+                `from the decision-time projection only: ${String(intents.length)} signal intent(s), ` +
+                `${String(orders.length)} paper order(s) booked or returned idempotently, ` +
+                `${String(rejectedIntents.length)} refused by pre-trade risk or trading controls. ` +
+                'Paper only: no live order was routed.',
+            filledQuantity: null,
+            executedPriceMinorUnits: null,
+            grossMinorUnits: null,
+            feesMinorUnits: null,
+            taxMinorUnits: null,
+            cashMinorUnitsAfter: this.derived.cashMinorUnits,
+            incomeMinorUnits: null,
+            incomeQuantityShares: null,
+            incomeEventId: null,
+        });
+        return {
+            strategy: descriptor,
+            description: describeStrategyDefinition(validated),
+            decisionAt,
+            intents,
+            orders,
+            rejectedIntents,
+            limitations: [
+                'Strategy signals are evaluated only from bars visible in the decision-time projection at the decision time; no future bar, fill price or later-recorded version is used (no look-ahead).',
+                'Booked paper orders fill, partially fill, expire or reject under the ordinary next-bar-open simulator rules on advance; a signal is not a fill guarantee and never a live order.',
+                'Re-evaluating the same definition at the same decision time is idempotent via deterministic clientOrderIds; a changed definition has a different parameters digest and books new orders.',
+            ],
+        };
     }
 
     /**

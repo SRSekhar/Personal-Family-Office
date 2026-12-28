@@ -129,6 +129,9 @@ createNode.value = JSON.stringify(
             sellBasisPoints: 0,
             description: 'Explicit zero on buys and sells; no capital-gains tax modelled.',
         },
+        // Optional explicit pre-trade risk limits (paise / bps / counts).
+        // Absent means unconstrained; nothing is defaulted.
+        riskLimits: { maxOrderValueMinorUnits: 500000, maxOpenOrders: 10 },
     },
     null,
     2,
@@ -531,7 +534,7 @@ createButton.addEventListener('click', async () => {
                 body.paperPortfolio.paperAccountId +
                 ' · virtual capital ' +
                 formatInr(body.paperPortfolio.initialCapitalMinorUnits) +
-                ' · in-memory only; restarting the server discards it.',
+                ' · persisted locally; restored after a server restart. Live trading disabled.',
         );
     } catch (error) {
         status('Account creation failed', error.message);
@@ -654,6 +657,102 @@ exportCsvButton.addEventListener('click', () => {
         paperPortfolioReportToCsv(latestReport),
         'text/csv;charset=utf-8',
     );
+});
+
+// Risk controls + strategy signals (closure P1). All paper-only:
+// these routes never enable live trading or reach a broker.
+const controlAtNode = document.querySelector('#paper-portfolio-control-at');
+const controlReasonNode = document.querySelector('#paper-portfolio-control-reason');
+const riskOutputNode = document.querySelector('#paper-portfolio-risk-output');
+async function paperControl(action) {
+    const id = currentAccountId();
+    const body = await request('/' + encodeURIComponent(id) + '/' + action, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            at: controlAtNode.value.trim(),
+            reason: controlReasonNode.value.trim(),
+        }),
+    });
+    status(
+        'Trading control applied',
+        'Paper trading state: ' + body.tradingControl.tradingState + ' · live trading disabled.',
+    );
+    if (riskOutputNode) {
+        riskOutputNode.textContent =
+            'Trading state ' +
+            body.tradingControl.tradingState +
+            (body.tradingControl.cancelledOrderIds
+                ? ' · cancelled open orders: ' +
+                  (body.tradingControl.cancelledOrderIds.join(', ') || 'none')
+                : '');
+    }
+    await refreshReport();
+}
+for (const [selector, action] of [
+    ['#paper-portfolio-pause-button', 'pause'],
+    ['#paper-portfolio-resume-button', 'resume'],
+    ['#paper-portfolio-kill-button', 'kill-switch'],
+    ['#paper-portfolio-reset-kill-button', 'reset-kill-switch'],
+]) {
+    document.querySelector(selector)?.addEventListener('click', async () => {
+        try {
+            await paperControl(action);
+        } catch (error) {
+            status('Trading control failed', error.message);
+        }
+    });
+}
+document.querySelector('#paper-portfolio-risk-button')?.addEventListener('click', async () => {
+    try {
+        const id = currentAccountId();
+        const body = await request('/' + encodeURIComponent(id) + '/risk', { method: 'GET' });
+        const a = body.paperRisk.assessment;
+        if (riskOutputNode) {
+            riskOutputNode.textContent =
+                'State ' +
+                body.paperRisk.tradingControl.tradingState +
+                ' · exposure ' +
+                formatInr(a.holdingsValueMinorUnits) +
+                ' · open orders ' +
+                a.openOrderCount +
+                ' · breaches: ' +
+                (a.breaches.map((b) => b.code).join(', ') || 'none') +
+                ' · live trading disabled.';
+        }
+        status('Risk assessment loaded', 'Paper risk for ' + id + ' shown below the controls.');
+    } catch (error) {
+        status('Risk assessment failed', error.message);
+    }
+});
+document.querySelector('#paper-portfolio-strategy-button')?.addEventListener('click', async () => {
+    try {
+        const id = currentAccountId();
+        const definition = JSON.parse(
+            document.querySelector('#paper-portfolio-strategy-definition').value,
+        );
+        const decisionAt = document
+            .querySelector('#paper-portfolio-strategy-decision-at')
+            .value.trim();
+        const body = await request('/' + encodeURIComponent(id) + '/strategy-signals', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ definition, decisionAt }),
+        });
+        const result = body.strategySignals;
+        status(
+            'Strategy signals evaluated',
+            result.intents.length +
+                ' signal(s), ' +
+                result.orders.length +
+                ' paper order(s) booked, ' +
+                result.rejectedIntents.length +
+                ' refused by risk/controls · live trading disabled.',
+        );
+        await refreshReport();
+    } catch (error) {
+        status('Strategy signals failed', error.message);
+    }
 });
 
 refreshList();

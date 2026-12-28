@@ -13,3 +13,4 @@ export * from './financial-context-integration.js';
 export * from './anomaly-report.js';
 export * from './workforce.js';
 export * from './workforce-runtime.js';
+export * from './investment-committee.js';

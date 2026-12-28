@@ -24,10 +24,15 @@ import { canonicalJson, sha256Hex } from './backtesting-run.mjs';
  * provenance lives in the paper report's order/fill/event history,
  * not in these digests, because orders are placed after creation.
  *
- * In-memory only: paper portfolios are NOT persisted. Restarting the
- * dashboard server discards every paper account, its positions and
- * its event history; the report says so. Nothing here is a broker
- * connection, a live order, or a household-record mutation.
+ * Persistence (Mission R closure): when the server is configured
+ * with a paper state file, every mutation is persisted
+ * event-sourced (create request + ordered action log, checksummed,
+ * atomic write — see `paper-portfolio-persistence.mjs`) and
+ * accounts are rebuilt by replay on restart, so paper state
+ * survives a server restart. Without a state file the store is
+ * in-memory only and restarting discards every paper account.
+ * Nothing here is a broker connection, a live order, or a
+ * household-record mutation; live trading stays disabled.
  *
  * Loopback-only and no-auth: this module performs no authentication.
  * The dashboard server only accepts these requests from the local
@@ -81,7 +86,11 @@ const CREATE_REQUIRED_KEYS = [
     'executionAssumptions',
     'taxConfiguration',
 ];
-const CREATE_OPTIONAL_KEYS = ['quantityPolicies', 'metricsConfiguration'];
+const CREATE_OPTIONAL_KEYS = ['quantityPolicies', 'metricsConfiguration', 'riskLimits'];
+
+function cloneJson(value) {
+    return JSON.parse(JSON.stringify(value));
+}
 
 function fail(message, statusCode = 400) {
     const error = new Error(message);
@@ -378,6 +387,9 @@ export async function buildPaperPortfolioConfiguration(body, loadDataset) {
         ...(body.metricsConfiguration !== undefined
             ? { metricsConfiguration: body.metricsConfiguration }
             : {}),
+        ...(body.riskLimits !== undefined
+            ? { riskLimits: backtesting.validatePaperRiskLimits(body.riskLimits) }
+            : {}),
     };
 }
 
@@ -420,6 +432,31 @@ export function validatePaperAdvanceInput(body) {
     requireExactKeys(body, ['target'], 'Paper portfolio advance');
     requireCanonicalTimestamp(body.target, 'Advance target');
     return { target: body.target };
+}
+
+/** Validate a trading-control action body (pause/resume/kill-switch/reset). */
+export function validatePaperControlInput(body) {
+    requirePlainObject(body, 'Paper trading control');
+    requireExactKeys(body, ['at', 'reason'], 'Paper trading control');
+    requireCanonicalTimestamp(body.at, 'Control time');
+    if (typeof body.reason !== 'string' || body.reason.trim() === '') {
+        fail('Control reason must be a non-empty string for the audit history.');
+    }
+    return { at: body.at, reason: body.reason };
+}
+
+/**
+ * Validate a strategy-signals action body: one explicit strategy
+ * definition evaluated at one decision time. The definition itself
+ * is validated fail-closed by the backtesting package when the
+ * signals are evaluated; unknown top-level fields are refused here.
+ */
+export function validatePaperStrategySignalsInput(body) {
+    requirePlainObject(body, 'Paper strategy signals');
+    requireExactKeys(body, ['definition', 'decisionAt'], 'Paper strategy signals');
+    requirePlainObject(body.definition, 'Strategy definition');
+    requireCanonicalTimestamp(body.decisionAt, 'Strategy decisionAt');
+    return { definition: body.definition, decisionAt: body.decisionAt };
 }
 
 /**
@@ -466,7 +503,9 @@ export function validateConsolidatedFamilyRequest(body) {
     let realLedgerCurrencies = [];
     if (body.realLedgerCurrencies !== undefined) {
         if (!Array.isArray(body.realLedgerCurrencies)) {
-            fail('realLedgerCurrencies must be an array of per-currency real-ledger overview summaries when supplied.');
+            fail(
+                'realLedgerCurrencies must be an array of per-currency real-ledger overview summaries when supplied.',
+            );
         }
         realLedgerCurrencies = [...body.realLedgerCurrencies];
     }
@@ -502,43 +541,92 @@ function summarizePaperPortfolio(portfolio) {
 }
 
 /**
- * In-memory paper-portfolio store. One store per dashboard server
- * process; restarting the server discards every paper account. The
- * store holds `PaperPortfolio` objects only — it never reads or
- * writes the real household ledger, and it never persists anything.
+ * Paper-portfolio store. One store per dashboard server process.
+ * The store holds `PaperPortfolio` objects only — it never reads or
+ * writes the real household ledger.
+ *
+ * Persistence: pass `options.persist(state)` (see
+ * `paper-portfolio-persistence.mjs`) and supply each account's
+ * original create request to `create(configuration, createRequest)`;
+ * every mutation then appends to that account's action log and is
+ * persisted before the call returns. If persisting fails, the
+ * mutation is reported as failed and the store is poisoned:
+ * further mutations are refused rather than diverging silently
+ * from the last persisted state (restart restores that state).
+ * Without `persist`, the store is in-memory only.
  *
  * @param createPortfolio `(configuration) => Promise<PaperPortfolio>`; the
  *   server supplies the built-package `createPaperPortfolio`, tests may
  *   inject a stub. Required: construction must stay explicit so this
  *   module never imports package build output at load time.
+ * @param options `{ persist?: (state) => void }`.
  */
-export function createPaperPortfolioStore(createPortfolio) {
+export function createPaperPortfolioStore(createPortfolio, options = {}) {
     if (typeof createPortfolio !== 'function') {
         throw new TypeError('createPaperPortfolioStore requires a createPortfolio function.');
     }
+    const persist = options.persist ?? null;
+    if (persist !== null && typeof persist !== 'function') {
+        throw new TypeError('createPaperPortfolioStore persist option must be a function.');
+    }
     const portfolios = new Map();
-    // Ids reserved by in-flight creations. Creation is async, so
-    // checking only completed portfolios let two concurrent creates
-    // with the same id both pass and the second silently overwrite
-    // the first account (its orders/fills/history lost). The id is
-    // reserved synchronously before any await and released on
-    // failure, so a refused creation can be retried.
+    // Event-sourced records for persistence: id -> { createRequest, actions }.
+    const records = new Map();
+    let poisoned = null;
+    let persistSuspended = false;
     const pendingIds = new Set();
-    return {
-        async create(configuration) {
+    function persistedState() {
+        return {
+            accounts: [...records.values()].map((record) => ({
+                createRequest: record.createRequest,
+                actions: record.actions,
+            })),
+        };
+    }
+    function commit(paperAccountId, action) {
+        if (persist === null || persistSuspended) return;
+        const record = records.get(paperAccountId);
+        if (record === undefined) {
+            poisoned = `Paper portfolio ${paperAccountId} has no persisted create request; refusing to diverge from disk.`;
+            fail(poisoned, 500);
+        }
+        record.actions.push(action);
+        try {
+            persist(persistedState());
+        } catch (error) {
+            record.actions.pop();
+            poisoned =
+                'Paper portfolio state could not be persisted; further paper mutations are refused ' +
+                'so in-memory state cannot diverge silently from disk. Restart the server to restore ' +
+                `the last persisted state. Cause: ${error instanceof Error ? error.message : 'unknown'}`;
+            fail(poisoned, 500);
+        }
+    }
+    function requireMutable() {
+        if (poisoned !== null) fail(poisoned, 500);
+    }
+    const store = {
+        async create(configuration, createRequest = null) {
+            requireMutable();
             const paperAccountId = configuration?.paperAccountId;
             if (typeof paperAccountId !== 'string' || paperAccountId.trim() === '') {
                 fail('paperAccountId must be a non-empty string.');
             }
+            if (persist !== null && (createRequest === null || typeof createRequest !== 'object')) {
+                fail(
+                    'Paper persistence is configured but no create request was supplied; the account could not be restored after restart, so creation is refused.',
+                    500,
+                );
+            }
             if (portfolios.has(paperAccountId) || pendingIds.has(paperAccountId)) {
                 fail(
-                    `Paper portfolio ${paperAccountId} already exists in this server session; paper account ids must be unique until the server restarts.`,
+                    `Paper portfolio ${paperAccountId} already exists; paper account ids must be unique.`,
                     409,
                 );
             }
             if (portfolios.size + pendingIds.size >= MAX_PAPER_PORTFOLIOS) {
                 fail(
-                    `This server session already holds ${MAX_PAPER_PORTFOLIOS} paper portfolios; restart the dashboard server to discard them before creating more. Nothing was created.`,
+                    `This server already holds ${MAX_PAPER_PORTFOLIOS} paper portfolios. Nothing was created.`,
                     429,
                 );
             }
@@ -546,6 +634,22 @@ export function createPaperPortfolioStore(createPortfolio) {
             try {
                 const portfolio = await createPortfolio(configuration);
                 portfolios.set(paperAccountId, portfolio);
+                if (persist !== null) {
+                    records.set(paperAccountId, {
+                        createRequest: cloneJson(createRequest),
+                        actions: [],
+                    });
+                    try {
+                        if (!persistSuspended) persist(persistedState());
+                    } catch (error) {
+                        portfolios.delete(paperAccountId);
+                        records.delete(paperAccountId);
+                        poisoned =
+                            'Paper portfolio state could not be persisted at creation; further paper ' +
+                            `mutations are refused. Cause: ${error instanceof Error ? error.message : 'unknown'}`;
+                        fail(poisoned, 500);
+                    }
+                }
                 return portfolio;
             } finally {
                 pendingIds.delete(paperAccountId);
@@ -554,10 +658,7 @@ export function createPaperPortfolioStore(createPortfolio) {
         get(paperAccountId) {
             const portfolio = portfolios.get(paperAccountId);
             if (portfolio === undefined) {
-                fail(
-                    `Paper portfolio ${paperAccountId} was not found in this server session.`,
-                    404,
-                );
+                fail(`Paper portfolio ${paperAccountId} was not found.`, 404);
             }
             return portfolio;
         },
@@ -565,31 +666,86 @@ export function createPaperPortfolioStore(createPortfolio) {
             return [...portfolios.values()].map((portfolio) => summarizePaperPortfolio(portfolio));
         },
         placeOrder(paperAccountId, input) {
-            return this.get(paperAccountId).placeOrder(input);
+            requireMutable();
+            const portfolio = this.get(paperAccountId);
+            try {
+                const order = portfolio.placeOrder(input);
+                commit(paperAccountId, { kind: 'place-order', input, outcome: 'placed' });
+                return order;
+            } catch (error) {
+                // A risk/control refusal appends an audit event; persist
+                // the attempt so replay reproduces that event. Other
+                // validation failures append nothing and are not logged.
+                if (error instanceof Error && /refused by pre-trade risk/i.test(error.message)) {
+                    commit(paperAccountId, {
+                        kind: 'place-order',
+                        input,
+                        outcome: 'risk-rejected',
+                    });
+                }
+                throw error;
+            }
         },
         cancelOrder(paperAccountId, orderId, cancelledAt) {
-            return this.get(paperAccountId).cancelOrder(orderId, cancelledAt);
+            requireMutable();
+            const order = this.get(paperAccountId).cancelOrder(orderId, cancelledAt);
+            commit(paperAccountId, { kind: 'cancel-order', orderId, cancelledAt });
+            return order;
         },
         advanceTo(paperAccountId, target) {
+            requireMutable();
             const portfolio = this.get(paperAccountId);
             portfolio.advanceTo(target);
+            commit(paperAccountId, { kind: 'advance', target });
             return portfolio.getSnapshot();
+        },
+        pause(paperAccountId, at, reason) {
+            requireMutable();
+            const state = this.get(paperAccountId).pauseTrading(at, reason);
+            commit(paperAccountId, { kind: 'pause', at, reason });
+            return state;
+        },
+        resume(paperAccountId, at, reason) {
+            requireMutable();
+            const state = this.get(paperAccountId).resumeTrading(at, reason);
+            commit(paperAccountId, { kind: 'resume', at, reason });
+            return state;
+        },
+        killSwitch(paperAccountId, at, reason) {
+            requireMutable();
+            const result = this.get(paperAccountId).activateKillSwitch(at, reason);
+            commit(paperAccountId, { kind: 'kill-switch', at, reason });
+            return result;
+        },
+        resetKillSwitch(paperAccountId, at, reason) {
+            requireMutable();
+            const state = this.get(paperAccountId).resetKillSwitch(at, reason);
+            commit(paperAccountId, { kind: 'reset-kill-switch', at, reason });
+            return state;
+        },
+        /** Current risk assessment plus trading-control state and configured limits presence. */
+        risk(paperAccountId) {
+            const portfolio = this.get(paperAccountId);
+            return {
+                paperAccountId,
+                tradingControl: portfolio.getTradingControlState(),
+                assessment: portfolio.getRiskAssessment(),
+                liveTradingEnabled: false,
+            };
+        },
+        strategySignals(paperAccountId, definition, decisionAt) {
+            requireMutable();
+            const result = this.get(paperAccountId).placeStrategyOrders(definition, decisionAt);
+            commit(paperAccountId, {
+                kind: 'strategy-signals',
+                definition: cloneJson(definition),
+                decisionAt,
+            });
+            return result;
         },
         report(paperAccountId) {
             return this.get(paperAccountId).getReport();
         },
-        /**
-         * Consolidated family holdings over every paper account in
-         * this server session (paper-only: the real ledger lives in
-         * the browser, so it cannot be included from here — use
-         * `consolidatedWithReal()` with caller-supplied overview
-         * summaries for the combined family view). The library
-         * validates every paper report fail-closed before it enters a
-         * family total; an empty store rejects with the library's
-         * "at least one account" error rather than reporting an empty
-         * family. Loaded on demand from the built package output,
-         * matching the other validators in this module.
-         */
         async consolidated() {
             const backtesting = await import('../../packages/backtesting/dist/index.js');
             const accounts = [...portfolios.values()].map((portfolio) =>
@@ -597,25 +753,9 @@ export function createPaperPortfolioStore(createPortfolio) {
             );
             return backtesting.buildConsolidatedHoldingsReport({ accounts });
         },
-        /**
-         * Consolidated family holdings over selected paper accounts
-         * plus caller-supplied per-currency real-ledger overview
-         * summaries (major units, as `buildPortfolioOverview()`
-         * produces them). `paperAccountIds` of `undefined` means all
-         * paper accounts in this session; an unknown id is a 404.
-         * Real summaries are validated and converted by the library
-         * adapter (whole-paise rejection, totals recomputed from
-         * positions). A summary that evidences reconciled cash per
-         * real account contributes one entry per real account
-         * (`realLedgerCurrencyToConsolidatedAccounts()`); otherwise
-         * it contributes one entry per currency and the currency-level
-         * cash figure is kept. Nothing is persisted and no real ledger
-         * record is read or written by this store.
-         */
         async consolidatedWithReal(paperAccountIds, realLedgerCurrencies) {
             const backtesting = await import('../../packages/backtesting/dist/index.js');
-            const ids =
-                paperAccountIds === undefined ? [...portfolios.keys()] : paperAccountIds;
+            const ids = paperAccountIds === undefined ? [...portfolios.keys()] : paperAccountIds;
             const accounts = ids.map((id) =>
                 backtesting.paperReportToConsolidatedAccount(this.get(id).getReport()),
             );
@@ -624,5 +764,103 @@ export function createPaperPortfolioStore(createPortfolio) {
             }
             return backtesting.buildConsolidatedHoldingsReport({ accounts });
         },
+        /** Internal: replay one persisted action during restore (no re-persist). */
+        _replay(paperAccountId, action) {
+            const portfolio = this.get(paperAccountId);
+            switch (action?.kind) {
+                case 'place-order': {
+                    if (action.outcome === 'risk-rejected') {
+                        let refused = false;
+                        try {
+                            portfolio.placeOrder(action.input);
+                        } catch (error) {
+                            refused =
+                                error instanceof Error &&
+                                /refused by pre-trade risk/i.test(error.message);
+                            if (!refused) throw error;
+                        }
+                        if (!refused) {
+                            fail(
+                                `Persisted risk-rejected order for ${paperAccountId} replayed as placed; state does not reproduce and startup is refused.`,
+                                500,
+                            );
+                        }
+                        return;
+                    }
+                    portfolio.placeOrder(action.input);
+                    return;
+                }
+                case 'cancel-order':
+                    portfolio.cancelOrder(action.orderId, action.cancelledAt);
+                    return;
+                case 'advance':
+                    portfolio.advanceTo(action.target);
+                    return;
+                case 'pause':
+                    portfolio.pauseTrading(action.at, action.reason);
+                    return;
+                case 'resume':
+                    portfolio.resumeTrading(action.at, action.reason);
+                    return;
+                case 'kill-switch':
+                    portfolio.activateKillSwitch(action.at, action.reason);
+                    return;
+                case 'reset-kill-switch':
+                    portfolio.resetKillSwitch(action.at, action.reason);
+                    return;
+                case 'strategy-signals':
+                    portfolio.placeStrategyOrders(action.definition, action.decisionAt);
+                    return;
+                default:
+                    fail(
+                        `Persisted paper action kind '${String(action?.kind)}' is unknown; refusing to restore partial state.`,
+                        500,
+                    );
+            }
+        },
+        /** Internal: suspend persistence while restoring (the file already holds the full state). */
+        _setPersistSuspended(value) {
+            persistSuspended = value === true;
+        },
+        /** Internal: adopt a restored record without persisting again. */
+        _adoptRecord(paperAccountId, record) {
+            records.set(paperAccountId, cloneJson(record));
+        },
     };
+    return store;
+}
+
+/**
+ * Restore persisted paper accounts into a store by replay.
+ * `state` is the verified document from
+ * `paper-portfolio-persistence.mjs`; `loadDataset(id, version)`
+ * resolves the immutable datasets each create request references.
+ * Any failure (missing dataset, invalid create request, action
+ * that no longer replays) throws: startup must fail closed rather
+ * than serve a subset of accounts.
+ */
+export async function restorePaperPortfolios(store, state, loadDataset) {
+    if (state === null || state === undefined) return [];
+    const restored = [];
+    store._setPersistSuspended(true);
+    try {
+        for (const account of state.accounts) {
+            const configuration = await buildPaperPortfolioConfiguration(
+                cloneJson(account.createRequest),
+                loadDataset,
+            );
+            // Persistence is suspended during restore: the file already
+            // holds the full state and must not be rewritten with only
+            // the accounts restored so far.
+            await store.create(configuration, account.createRequest);
+            store._adoptRecord(configuration.paperAccountId, account);
+            for (const action of account.actions) {
+                store._replay(configuration.paperAccountId, cloneJson(action));
+            }
+            restored.push(configuration.paperAccountId);
+        }
+    } finally {
+        store._setPersistSuspended(false);
+    }
+    return restored;
 }

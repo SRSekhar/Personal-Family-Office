@@ -69,7 +69,8 @@ describe('AI command centre view (Day 9 slice C)', () => {
             records: emptyRecords, selection: defaultSelection, isPrivate: true,
         });
         expect(view.disclosure).toContain('Paid AI providers remain gated off');
-        expect(view.disclosure).toContain('zero network calls');
+        expect(view.disclosure).toContain('same-origin');
+        expect(view.disclosure).toContain('loopback workforce context/workflows API');
         const muse = view.providers.find((row) => row.kind === 'muse');
         expect(muse.selected).toBe('Selected');
         expect(muse.gate).toBe('Paid activation off — gated');
@@ -92,7 +93,8 @@ describe('AI command centre view (Day 9 slice C)', () => {
         }
         expect(view.missingData).toHaveLength(7);
         expect(view.confidence.label).toBe('Unavailable');
-        expect(view.confidence.detail).toContain('none is shown or invented');
+        expect(view.confidence.detail).toContain('none is invented');
+        expect(view.confidence.detail).toContain('live');
         expect(view.latestExplanation).toBeNull();
     });
 
@@ -150,9 +152,13 @@ describe('AI command centre view (Day 9 slice C)', () => {
         expect(() => parseAiResearchRecords(emptyRecords)).not.toThrow();
     });
 
-    it('mounts with distinct names, compact nav and no HTML/network sinks', async () => {
+    it('mounts with distinct names, compact nav and no HTML sinks; live load is loopback-only', async () => {
         const source = await readFile(new URL('./ai-command-centre.js', import.meta.url), 'utf8');
-        expect(source).not.toMatch(/innerHTML|insertAdjacentHTML|document\.write|fetch\(|XMLHttpRequest/);
+        expect(source).not.toMatch(/innerHTML|insertAdjacentHTML|document\.write|XMLHttpRequest/);
+        // The only fetch is the same-origin loopback workforce API.
+        const fetchTargets = [...source.matchAll(/fetch\('([^']+)'/g)].map((match) => match[1]);
+        expect(fetchTargets).toEqual(['/api/v1/workforce/workflows']);
+        expect(source).toContain("'Load live context and workflows'");
         expect(source).toContain("section.id = 'ai-command-centre'");
         expect(source).toContain("'AI command centre'");
         expect(source).toContain("'Refresh AI command centre'");

@@ -4,3 +4,4 @@ export * from './contracts.js';
 export * from './event-registry.js';
 export * from './scheduled-jobs.js';
 export * from './workflow.js';
+export * from './durable-automation.js';

@@ -8,18 +8,21 @@
  * provider selection/gate state (`ai-provider-selection.js`).
  *
  * Honesty rules, mirroring Day 5:
- * - Nothing is invented. No built Day 5 financial context and no
- *   numeric confidence score are persisted in the dashboard, so the
- *   seven context sections are listed as missing data and confidence
- *   is a labelled qualitative derivation from the latest persisted
- *   explanation's cited facts, assumptions, freshness and missing
- *   information — never a fabricated number.
+ * - Nothing is invented. The live financial context is built on
+ *   explicit request by the loopback workforce API from the actual
+ *   saved workspace payload (closure slice A) with provenance and a
+ *   numeric confidence score; until loaded — or when the server
+ *   refuses, e.g. no workspace saved — the seven context sections
+ *   are listed as missing data here and explanation confidence stays
+ *   a labelled qualitative derivation, never a fabricated number.
  * - Facts, assumptions and estimates stay separate; an assumption or
  *   an estimated-freshness fact is never promoted to a fact.
  * - Paid providers remain gated/off and that is disclosed per
- *   provider. This screen makes zero network calls, accepts no
- *   credential, and hosted generation stays refused in the dashboard
- *   (see `ai-explanation-workspace.js`).
+ *   provider. The only network call is the same-origin loopback
+ *   workforce context/workflows API on explicit request; it accepts
+ *   no credential, calls no paid provider, and hosted generation
+ *   stays refused in the dashboard (see
+ *   `ai-explanation-workspace.js`).
  * - Evidence is read only in the private workspace, matching the
  *   explanation screen. Corrupt stored records are reported and left
  *   untouched.
@@ -34,6 +37,9 @@ import {
 } from './ai-research-records.js';
 import { aiProviderGateStatuses, readAiProviderSelection } from './ai-provider-selection.js';
 import { onWorkspaceUpdated } from './workspace-snapshot.js';
+import {
+    buildWorkforceContextView, buildWorkforceWorkflowsView,
+} from './workforce-command-centre.js';
 
 /** Day 5 canonical context sections, in canonical order. */
 export const AI_CONTEXT_SECTIONS = [
@@ -67,8 +73,9 @@ export const AI_ANOMALY_SEVERITIES = ['low', 'medium', 'high'];
 
 export const AI_COMMAND_CENTRE_DISCLOSURE =
     'Advisory only. Paid AI providers remain gated off in this dashboard: selection is not '
-    + 'activation, hosted generation is refused, and this screen makes zero network calls '
-    + 'and accepts no credential. No figure, confidence score or missing section is invented.';
+    + 'activation, hosted generation is refused, and the only network call is the same-origin '
+    + 'loopback workforce context/workflows API on explicit request. No figure, confidence '
+    + 'score or missing section is invented.';
 
 function requireRecords(records) {
     if (!records || !Array.isArray(records.explanations) || !Array.isArray(records.recommendations)) {
@@ -103,8 +110,8 @@ function confidenceFor(latest, isPrivate) {
         return {
             label: 'Unavailable',
             detail: 'No persisted explanation exists yet, and no numeric Day 5 confidence '
-                + 'score (completeness × freshness, in basis points) is stored in the '
-                + 'dashboard — so none is shown or invented.',
+                + 'score (completeness × freshness, in basis points) is shown until the live '
+                + 'context is loaded below — none is invented.',
         };
     }
     const staleOrUnavailable = latest.facts
@@ -121,7 +128,7 @@ function confidenceFor(latest, isPrivate) {
             + `${latest.assumptions.length} assumption(s), `
             + `${latest.missingInformation.length} missing-information item(s), `
             + `${staleOrUnavailable} stale/unavailable fact(s). No numeric Day 5 confidence `
-            + 'score is persisted in the dashboard, so none is shown.',
+            + 'score is shown here; load the live context below for the computed score.',
     };
 }
 
@@ -135,9 +142,10 @@ export function buildAiCommandCentreView({ records, selection, isPrivate }) {
     const latest = isPrivate ? (records.explanations.at(-1) ?? null) : null;
     const contextSections = AI_CONTEXT_SECTIONS.map((section) => ({
         ...section,
-        status: 'Missing — not provided to this screen',
-        detail: 'No built Day 5 financial context is persisted in the dashboard; '
-            + 'this section is missing data, never defaulted to zero or an estimate.',
+        status: 'Missing — live context not loaded yet',
+        detail: 'Load the live context below to build this section server-side from the '
+            + 'actual saved workspace payload; until then it is missing data, never '
+            + 'defaulted to zero or an estimate.',
     }));
     const missingData = [
         ...contextSections.map((section) => ({
@@ -385,9 +393,22 @@ export function mountAiCommandCentre() {
     const refresh = el('button', 'button button-secondary button-small', 'Refresh AI command centre');
     refresh.type = 'button';
     refresh.id = 'ai-command-centre-refresh';
-    actions.append(refresh);
+    const loadLive = el(
+        'button', 'button button-secondary button-small', 'Load live context and workflows',
+    );
+    loadLive.type = 'button';
+    loadLive.id = 'ai-command-centre-load-live';
+    actions.append(refresh, loadLive);
 
-    section.append(header, body, actions);
+    const liveBody = document.createElement('div');
+    liveBody.id = 'ai-command-centre-live-body';
+    liveBody.setAttribute('aria-live', 'polite');
+    liveBody.append(note(
+        'Live financial context and deterministic workflows build server-side from the '
+        + 'actual saved workspace payload on request; nothing is persisted or invented.',
+    ));
+
+    section.append(header, body, actions, liveBody);
     research.after(section);
 
     const researchNav = document.querySelector('.nav-item[href="#research"]');
@@ -420,6 +441,54 @@ export function mountAiCommandCentre() {
         }
     };
     refresh.addEventListener('click', render);
+    loadLive.addEventListener('click', async () => {
+        liveBody.replaceChildren(note('Building live context from the saved workspace payload…'));
+        try {
+            const response = await fetch('/api/v1/workforce/workflows', {
+                credentials: 'same-origin',
+                headers: { Accept: 'application/json' },
+            });
+            const payload = await response.json().catch(() => null);
+            if (!response.ok) {
+                throw new Error(payload?.error ?? `Workforce API answered ${response.status}.`);
+            }
+            const contextView = buildWorkforceContextView(payload.context);
+            const workflowRows = buildWorkforceWorkflowsView(payload.workflows);
+            liveBody.replaceChildren();
+            liveBody.append(el('h3', '', 'Live financial context (actual saved payload)'));
+            liveBody.append(note(contextView.summary));
+            liveBody.append(table(
+                'Live financial context sections',
+                ['Section', 'Items', 'As of', 'State'],
+                contextView.sections.map((row) => [row.kind, row.itemCount, row.asOf, row.state]),
+            ));
+            liveBody.append(note(
+                `Missing sections: ${contextView.missingData.join(', ') || 'none'}. `
+                + contextView.provenanceNote,
+            ));
+            liveBody.append(table(
+                'Live financial context provenance',
+                ['Evidence', 'Collection', 'Source', 'Quality', 'Effective'],
+                contextView.provenance.slice(0, 50).map((row) => [
+                    row.evidenceId, row.collection, row.source, row.quality, row.effectiveDate,
+                ]),
+            ));
+            for (const warning of contextView.warnings) liveBody.append(note(warning));
+            liveBody.append(el('h3', '', 'Deterministic financial workflows (no AI call)'));
+            liveBody.append(table(
+                'Deterministic financial workflows',
+                ['Workflow', 'Status', 'Summary', 'Missing data', 'Findings'],
+                workflowRows.map((row) => [
+                    row.kind, row.status, row.summary, row.missingData, row.findings,
+                ]),
+            ));
+            liveBody.append(note(contextView.disclosure));
+        } catch (error) {
+            liveBody.replaceChildren(note(
+                `Live context unavailable: ${error instanceof Error ? error.message : 'unknown error'}`,
+            ));
+        }
+    });
     render();
     onWorkspaceUpdated([AI_RESEARCH_RECORDS_STORAGE_NAMESPACE], render);
     return section;

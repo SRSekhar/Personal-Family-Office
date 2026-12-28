@@ -1,0 +1,233 @@
+/* global fetch */
+import { once } from 'node:events';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { afterEach, describe, expect, it } from 'vitest';
+
+import {
+    createPayloadObservationProviders,
+    resolveAutomationStorePath,
+    resolveCommitteeStorePath,
+} from './committee-automation-service.mjs';
+import { createDashboardServer } from './serve.mjs';
+
+// Fixed "now" (09:00 IST) so runs are deterministic in any zone.
+const NOW = '2026-12-28T03:30:00.000Z';
+const UPDATED_AT = '2026-12-28T02:30:00.000Z'; // 08:00 IST, 1h before now
+
+function payload() {
+    return {
+        schemaVersion: 16,
+        currency: 'INR',
+        records: [{ name: 'Savings', category: 'cash', type: 'asset', value: 1000 }],
+        ledgerReconciliationHistory: [{
+            entryId: 'rec-1', generatedAt: UPDATED_AT, asOf: '2026-12-27',
+            status: 'differences-found', findingCount: 2,
+        }],
+        investmentLedgerImportSessions: [{
+            sessionId: 'imp-1', createdAt: UPDATED_AT,
+            outcomeReports: [{ committedAt: UPDATED_AT }],
+        }],
+    };
+}
+
+function brief() {
+    return {
+        subject: { instrumentId: 'example-ltd', label: 'Example Ltd' },
+        question: 'Should the family add to Example Ltd?',
+        asOf: NOW,
+        evidence: [{
+            id: 'ev-1', kind: 'fact', label: 'Audited results',
+            sourceRef: 'annual-report', asOf: '2026-12-01T00:00:00.000Z',
+        }],
+        assumptions: [],
+    };
+}
+
+const temporaryDirectories = [];
+const servers = [];
+
+async function startServer(options = {}, existingDirectory = null) {
+    const directory = existingDirectory
+        ?? await mkdtemp(join(tmpdir(), 'pfo-committee-test-'));
+    if (!existingDirectory) temporaryDirectories.push(directory);
+    const root = join(directory, 'public');
+    await mkdir(root, { recursive: true });
+    await writeFile(join(root, 'index.html'), '<!doctype html><title>Local PFO</title>', 'utf8');
+    const server = createDashboardServer(root, options);
+    servers.push(server);
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    return { origin: `http://127.0.0.1:${server.address().port}`, directory, server };
+}
+
+function configured(directory, extra = {}) {
+    return {
+        workforceStorePath: join(directory, 'workforce-runtime.json'),
+        committeeStorePath: join(directory, 'investment-committee.json'),
+        automationStorePath: join(directory, 'durable-automation.json'),
+        workforcePayloadProvider: () => ({ payload: payload(), updatedAt: UPDATED_AT }),
+        workforceNow: () => NOW,
+        ...extra,
+    };
+}
+
+function postJson(origin, path, body, headers = {}) {
+    return fetch(`${origin}${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify(body),
+    });
+}
+
+afterEach(async () => {
+    await Promise.all(servers.splice(0).map((server) => new Promise((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+    })));
+    await Promise.all(temporaryDirectories.splice(0).map((directory) =>
+        rm(directory, { recursive: true, force: true })));
+});
+
+describe('committee/automation store paths and providers', () => {
+    it('resolves beside the database and fails closed on relative overrides', () => {
+        expect(resolveCommitteeStorePath({}, '/data/pfo/pfo-os.sqlite'))
+            .toBe('/data/pfo/investment-committee.json');
+        expect(resolveAutomationStorePath({}, '/data/pfo/pfo-os.sqlite'))
+            .toBe('/data/pfo/durable-automation.json');
+        expect(() => resolveCommitteeStorePath({ PFO_COMMITTEE_STORE_PATH: 'rel.json' }, null))
+            .toThrow(/must be an absolute path/);
+        expect(() => resolveAutomationStorePath({ PFO_AUTOMATION_STORE_PATH: 'rel.json' }, null))
+            .toThrow(/must be an absolute path/);
+    });
+
+    it('providers use the saved payload and never invent thresholds or evidence', () => {
+        const providers = createPayloadObservationProviders(
+            () => ({ payload: payload(), updatedAt: UPDATED_AT }));
+        const ctx = (input) => ({ input, asOf: NOW });
+        expect(providers.freshness(ctx({ maxAgeHours: 24 })))
+            .toEqual({ subject: 'workspace-payload', observedAt: UPDATED_AT, maxAgeHours: 24 });
+        expect(providers.freshness(ctx({}))).toBeNull();
+        expect(providers.snapshot(ctx({ maxAgeHours: 24 })).checksumVerified).toBeNull();
+        expect(providers['failed-import'](ctx({})))
+            .toEqual({ importId: 'imp-1', status: 'succeeded', failedRowCount: null });
+        expect(providers['reconciliation-exceptions'](ctx({ maxExceptions: 0 })))
+            .toEqual({ exceptionCount: 2, maxExceptions: 0, oldestExceptionAt: null, maxAgeHours: null });
+        expect(providers['reconciliation-exceptions'](ctx({}))).toBeNull();
+        expect(providers.report(ctx({ sectionsRequired: 'records,goals' })))
+            .toEqual({
+                periodLabel: 'workspace-payload',
+                sectionsPresent: ['records'],
+                sectionsRequired: ['records', 'goals'],
+            });
+        expect(providers['risk-monitor'](ctx({}))).toBeNull();
+        expect(providers['backup-verification'](ctx({}))).toBeNull();
+        const empty = createPayloadObservationProviders(() => null);
+        expect(empty.freshness(ctx({ maxAgeHours: 24 })).observedAt).toBeNull();
+        expect(empty['failed-import'](ctx({}))).toBeNull();
+    });
+});
+
+describe('committee/automation HTTP wiring', () => {
+    it('runs a committee through the workforce runtime and persists across restart', async () => {
+        const first = await startServer();
+        // Rebuild with configured stores in the same directory.
+        const { origin } = await startServer(configured(first.directory), first.directory);
+        const directory = first.directory;
+        const roles = await (await fetch(`${origin}/api/v1/investment-committee/roles`)).json();
+        expect(roles.roles).toHaveLength(7);
+        const created = await postJson(origin, '/api/v1/investment-committee/runs',
+            { runId: 'run-1', brief: brief(), maxRetries: 1 });
+        expect(created.status).toBe(201);
+        const { run } = await created.json();
+        expect(run.status).toBe('completed');
+        expect(run.assessments).toHaveLength(7);
+        // Missing fundamentals/valuation/portfolio defer, never invent.
+        expect(run.decision.recommendation).toBe('defer-insufficient-data');
+        expect(run.decision.requiresOwnerApproval).toBe(true);
+        expect(run.decision.executesTrades).toBe(false);
+        const history = await (await fetch(
+            `${origin}/api/v1/investment-committee/runs/run-1/history`)).json();
+        expect(history.tasks).toHaveLength(7);
+        expect(history.tasks.every((task) => task.state === 'completed')).toBe(true);
+
+        const restarted = await startServer(configured(directory), directory);
+        const runs = await (await fetch(
+            `${restarted.origin}/api/v1/investment-committee/runs`)).json();
+        expect(runs.runs.map((entry) => entry.runId)).toEqual(['run-1']);
+        const replay = await postJson(restarted.origin, '/api/v1/investment-committee/runs',
+            { runId: 'run-1', brief: brief(), maxRetries: 1 });
+        expect(replay.status).toBe(201);
+    });
+
+    it('defines a durable job, ticks explicitly over payload observations, persists', async () => {
+        const first = await startServer();
+        const { origin } = await startServer(configured(first.directory), first.directory);
+        const directory = first.directory;
+        const definition = {
+            jobId: 'data.freshness',
+            workflowKind: 'freshness',
+            schedule: { kind: 'interval', everyMinutes: 60, anchorAt: '2026-12-28T03:00:00.000Z' },
+            overlapPolicy: 'skip',
+            misfirePolicy: 'run-once',
+            retry: { maxAttempts: 2, baseDelayMs: 60_000, maxDelayMs: 600_000 },
+            input: { maxAgeHours: 24 },
+        };
+        const defined = await postJson(origin, '/api/v1/automation/jobs', { definition });
+        expect(defined.status).toBe(201);
+        const ticked = await postJson(origin, '/api/v1/automation/tick', { asOf: NOW });
+        expect(ticked.status).toBe(200);
+        const runs = await (await fetch(`${origin}/api/v1/automation/runs`)).json();
+        expect(runs.runs).toHaveLength(1);
+        expect(runs.runs[0].status).toBe('succeeded');
+        expect(runs.runs[0].output.status).toBe('fresh');
+        expect(runs.runs[0].output.observedAt).toBe(UPDATED_AT);
+
+        // A risk-monitor job has no real source: evidence-missing, not a pass.
+        const risk = await postJson(origin, '/api/v1/automation/jobs', {
+            definition: { ...definition, jobId: 'risk.monitor', workflowKind: 'risk-monitor', input: {} },
+        });
+        expect(risk.status).toBe(201);
+        const runNow = await postJson(origin, '/api/v1/automation/jobs/risk.monitor/run', {});
+        expect(runNow.status).toBe(200);
+        expect((await runNow.json()).run.output.status).toBe('evidence-missing');
+
+        const restarted = await startServer(configured(directory), directory);
+        const jobs = await (await fetch(`${restarted.origin}/api/v1/automation/jobs`)).json();
+        expect(jobs.jobs.map((job) => job.definition.jobId).sort())
+            .toEqual(['data.freshness', 'risk.monitor']);
+        const audit = await (await fetch(`${restarted.origin}/api/v1/automation/audit`)).json();
+        expect(audit.audit.length).toBeGreaterThan(0);
+    });
+
+    it('answers 503 unconfigured and enforces the operator gate when enabled', async () => {
+        const bare = await startServer();
+        expect((await fetch(`${bare.origin}/api/v1/investment-committee/roles`)).status).toBe(503);
+        expect((await fetch(`${bare.origin}/api/v1/automation/jobs`)).status).toBe(503);
+
+        const gated = await startServer(configured(bare.directory, {
+            operatorAuth: { enabled: true, token: 'test-operator-token-1234567890abcdef' },
+        }));
+        expect((await fetch(`${gated.origin}/api/v1/automation/jobs`)).status).toBe(401);
+        const allowed = await fetch(`${gated.origin}/api/v1/automation/jobs`, {
+            headers: { Authorization: 'Bearer test-operator-token-1234567890abcdef' },
+        });
+        expect(allowed.status).toBe(200);
+    });
+
+    it('fails closed on a tampered automation store without resetting it', async () => {
+        const first = await startServer();
+        const { origin } = await startServer(configured(first.directory), first.directory);
+        const directory = first.directory;
+        expect((await fetch(`${origin}/api/v1/automation/jobs`)).status).toBe(200);
+        const storePath = join(directory, 'durable-automation.json');
+        const original = await readFile(storePath, 'utf8').catch(() => null);
+        await writeFile(storePath, '{"version":1,"checksum":"deadbeef","state":{}}', 'utf8');
+        const tampered = await startServer(configured(directory), directory);
+        const response = await fetch(`${tampered.origin}/api/v1/automation/jobs`);
+        expect(response.status).toBe(500);
+        expect(await readFile(storePath, 'utf8')).toContain('deadbeef');
+        expect(original === null || typeof original === 'string').toBe(true);
+    });
+});
