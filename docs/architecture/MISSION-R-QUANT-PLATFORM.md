@@ -1,0 +1,171 @@
+# Mission R — Quant Platform Architecture and Contracts
+
+Date: 2026-12-27 (Day 1–2 slice). Base: live `main` `590d6505`
+(PR #619, Wave P merged; Waves F–P are integrated, superseding the
+queued-queue description in the 2026-12-25 assessment refresh).
+
+Mission R extends the existing backtesting platform; it does not
+recreate it. The simulator, decision-time projection (TIME-007 /
+UNI-007), dataset eligibility, strategy definitions, walk-forward
+evaluation, run storage and paper portfolio remain the canonical
+modules. Mission R adds the layers that were missing between them:
+a pinned indicator library, an append-only strategy registry, and
+(this document) the architecture, contracts, workforce ownership
+and event backlog for the days that follow.
+
+Hard boundaries, unchanged: no live trading, no broker orders, no
+moving money, no paid provider activation, no restricted or
+unlicensed market data, and no invented prices, balances, holdings,
+returns or market rules. Every figure an indicator produces is
+arithmetic over caller-supplied bars from a dataset whose
+eligibility was decided before the bars were read. Synthetic data
+is for tests and demos only, never the primary experience.
+
+## Architecture
+
+```text
+dataset eligibility (market-data)          <- may these bars be used at all?
+        |
+decision-time projection (backtesting)     <- which bars were knowable when?
+        |
+indicators (backtesting, Mission R)        <- pure arithmetic, pinned conventions
+        |
+strategy definition + registry (backtesting)
+        |                                     named, digest-addressed, lifecycle-governed
+simulator / walk-forward (backtesting)     <- next-bar-open fills, costs, policies
+        |
+run storage, paper portfolio, reporting    <- immutable records, drill-down
+        |
+AI commentary (ai / market-intelligence)   <- explains records; never computes
+                                              figures, never executes
+```
+
+Rules that keep the layers honest:
+
+- Indicators are pure functions of bars plus explicit parameters.
+  They hold no state, read no clock, fetch nothing and know nothing
+  about datasets, licences or instruments. A strategy may only
+  compute an indicator over bars the decision-time projection made
+  visible; the projection remains the only path from a dataset to a
+  decision.
+- Deterministic calculation and AI commentary stay separate. AI
+  roles may summarise, compare and question registry entries, runs
+  and reports; they may not originate a figure, a parameter, a
+  signal or an order. Every number in an AI-authored artefact must
+  trace to a deterministic record (digest, run id, dataset id).
+- Nothing in the quant stack executes. Order intents exist only
+  inside the simulator; there is no path from an indicator, a
+  registry entry or an AI artefact to a broker.
+
+## Contracts delivered Day 1–2
+
+### Indicators (`packages/backtesting/src/indicators.ts`)
+
+SMA, EMA, RSI, MACD, Bollinger Bands, ATR, ADX (+DI/−DI), VWAP,
+momentum, ROC, realised volatility, volume SMA, relative volume
+and OBV. The contract, pinned in the module header and tested
+against hand-worked examples:
+
+- **Explicit parameters, no defaults.** Every period, multiplier
+  and annualisation factor is supplied by the caller; unknown or
+  missing parameter fields reject. This module assumes no trading
+  calendar (`periodsPerYear` is explicit) and no session boundary
+  (VWAP is cumulative over exactly the bars supplied).
+- **Warm-up is `null`, never a number.** Output aligns 1:1 with
+  input; positions that cannot be established from the supplied
+  data are unavailable, not zero and not computed from a shorter
+  window. First-value indices: SMA/EMA/Bollinger/volume-SMA at
+  `period - 1`; RSI/ATR/ADX-DI/momentum/ROC/realised-volatility/
+  relative-volume at `period`; MACD at `slowPeriod - 1`, signal and
+  histogram at `slowPeriod + signalPeriod - 2`; ADX at
+  `2 * period - 1`; VWAP/OBV from index 0.
+- **Conventions pinned:** Bollinger and realised volatility use
+  population standard deviation; RSI, ATR and ADX use Wilder
+  smoothing with the classic simple-mean/sum seeding; EMA seeds
+  with the SMA of the first `period` values; relative volume's
+  baseline excludes the current bar; OBV starts at 0. Changing any
+  convention is a new indicator version, not an edit.
+- **Absent volume fails closed.** VWAP, volume SMA, relative
+  volume and OBV throw on any bar without volume. Absent volume is
+  never treated as zero volume, so a volume-less dataset cannot
+  silently produce volume indicators. A zero baseline makes
+  relative volume `null`, not infinite.
+- Invalid input (non-finite values, non-positive prices,
+  `high < low`, negative volume) rejects with `RangeError`; bars
+  are never repaired.
+
+### Strategy registry (`packages/backtesting/src/strategy-registry.ts`)
+
+Append-only record of strategy definitions, extending the existing
+digest-addressed definition contract:
+
+- Registering appends an immutable (deep-frozen) entry; there is no
+  update or delete API. A changed definition is a new version.
+- `(id, version)` and the parameters digest are both unique;
+  duplicates reject rather than overwrite or silently deduplicate.
+- `supersedesDigest` links a version to its same-id predecessor;
+  chains are linear (one successor per entry).
+- Lifecycle is `draft -> active`, `draft -> retired`,
+  `active -> retired`; `retired` is terminal. Transitions are
+  appended events; current state is derived by replay. At most one
+  version of an id is active at a time.
+- Persistence is the validated `strategy-registry-v1` JSON
+  document: serialisation is append-ordered, and deserialisation
+  replays entries and events through the same validation as live
+  registration, recomputing digests. Tampered, truncated or
+  reordered documents fail closed and are never partially loaded.
+  Where the document lives (host storage, backup/restore) stays
+  with the existing persistence boundary.
+
+## Quant AI workforce — roles and ownership
+
+The workforce is a set of named responsibilities, not autonomous
+actors with execution rights. Each role owns artefacts; the owner
+(Sekhar) owns every decision that changes money, data access or
+lifecycle state.
+
+| Role                  | Owns                                                                                                   | May not                                                                                                        |
+| --------------------- | ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| Data steward          | Dataset eligibility records, licence evidence, coverage/quality reports                                | Grant eligibility, ingest restricted data, invent bars                                                         |
+| Indicator engineer    | Indicator library, conventions, hand-example tests                                                     | Change a pinned convention silently; add a default parameter                                                   |
+| Strategy author       | Draft definitions and registry entries (draft only)                                                    | Activate or retire a version; place or simulate orders outside a run                                           |
+| Backtest operator     | Run configurations, walk-forward evaluations, run records                                              | Edit a run record; re-run under a different digest unrecorded                                                  |
+| Risk reviewer         | Constraint/cap review, drawdown and exposure drill-downs                                               | Waive a cap; resize an order to fit a cap                                                                      |
+| AI research assistant | Commentary over records: summaries, comparisons, questions, each figure traced to a digest/run/dataset | Originate figures, parameters or signals; transmit private financial data externally; activate a paid provider |
+| Release integrator    | PR shape, CI evidence, merge-pinned read-back, assessment refresh                                      | Mark queued or unmerged work COMPLETE                                                                          |
+| Owner (Sekhar)        | Activation/retirement, licences, paid services, broker access, material financial assumptions          | —                                                                                                              |
+
+Escalation: anything touching a hard boundary above stops at the
+owner. Independent work continues; one blocked item never stops
+the mission, and the blocker is recorded exactly.
+
+## Event backlog
+
+Events are the append-only facts the platform will record as later
+Mission R days land. Day 1–2 delivers the first two; the rest are
+backlog with owners, in dependency order. An event type is done
+only when its producer, persistence, replay/validation and tests
+exist — a type declaration alone is not delivery.
+
+| #   | Event                                                                        | Producer                                | Owner                         | Status                                               |
+| --- | ---------------------------------------------------------------------------- | --------------------------------------- | ----------------------------- | ---------------------------------------------------- |
+| 1   | `strategy.registered` (entry append)                                         | Strategy registry                       | Strategy author               | Delivered Day 1–2                                    |
+| 2   | `strategy.lifecycle-changed`                                                 | Strategy registry                       | Owner (activation/retirement) | Delivered Day 1–2                                    |
+| 3   | `indicator.computed` (digest of params + input bars)                         | Indicator callers in strategies/screens | Indicator engineer            | Backlog                                              |
+| 4   | `signal.evaluated` (rule truth values at a decision time, incl. unavailable) | Compiled strategy evaluation            | Strategy author               | Backlog                                              |
+| 5   | `run.requested` / `run.completed` / `run.rejected`                           | Simulator entry points                  | Backtest operator             | Backlog (run records exist; event envelope does not) |
+| 6   | `dataset.eligibility-changed`                                                | Licensed market-data platform           | Data steward                  | Blocked on licence/owner gate                        |
+| 7   | `ai.commentary-attached` (traced to digest/run/dataset)                      | AI research assistant                   | AI research assistant         | Backlog; paid activation gated                       |
+| 8   | `risk.cap-breached` (buy skipped, never resized)                             | Strategy constraints in simulator       | Risk reviewer                 | Backlog                                              |
+
+## Assessment refresh
+
+The product assessment (`docs/product/PRODUCT_ASSESSMENT_2026-12-25.md`)
+is refreshed in the same change: Waves F–P are merged on `main`
+`590d6505`, so the queued-queue classification is retired, and the
+Mission R Day 1–2 slice (this document, indicators, registry) is
+recorded as PARTIAL until this change itself is merged CI-green
+and read back on `main`, then COMPLETE for that slice only. The
+whole product remains PARTIAL at the same owner/external gates as
+before (market-data licence, broker, paid AI activation, tax
+confirmation); Mission R does not move those gates.

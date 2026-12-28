@@ -43,6 +43,33 @@ A merged PR alone is not evidence: the empty merge of PR #570
 (2026-12-20) established that the feature itself must be read back on
 `main` after every merge.
 
+## Mission R refresh (2026-12-27)
+
+This refresh supersedes the queue state described below. Waves
+F–P have since merged in order (Wave N PR #617, Wave O PR #618,
+Wave P PR #619); live `main` is `590d6505`, verified against the
+remote before this refresh was written. The "locally verified,
+queued" classification of Waves F–P and the GitHub-write 403
+blocker in the verdict below are therefore historical, retained
+for the record; those waves are integrated, and their rows below
+should be read as the local-verification evidence that preceded
+integration, not as current status.
+
+Mission R (quant platform) Day 1–2 is delivered in the change
+carrying this refresh: quant architecture/contracts/workforce/
+event-backlog/ownership document
+(`docs/architecture/MISSION-R-QUANT-PLATFORM.md`), a pure
+indicators library with pinned conventions and hand-example tests
+(`packages/backtesting/src/indicators.ts`), and an append-only
+strategy registry with digest/version uniqueness, supersedes
+chains, draft/active/retired lifecycle and validated persistence
+(`packages/backtesting/src/strategy-registry.ts`). That slice is
+PARTIAL until the change is merged CI-green on its exact head and
+read back on `main`; it is then COMPLETE for the Day 1–2 slice
+only. The whole product remains PARTIAL at the unchanged
+owner/external gates (market-data licence, broker access, paid AI
+activation, tax confirmation), all fail-closed.
+
 ## Verdict
 
 PFO OS on live `main` (`65b92970`) is a complete local household

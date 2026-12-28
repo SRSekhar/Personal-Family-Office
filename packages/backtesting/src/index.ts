@@ -40,3 +40,5 @@ export * from './ai-provider-harness.js';
 export * from './strategy-definition.js';
 export * from './family-office-store.js';
 export * from './account-integration-workspace.js';
+export * from './indicators.js';
+export * from './strategy-registry.js';
