@@ -305,6 +305,50 @@ describe('pre-trade risk evaluation (pure)', () => {
         expect(decision.projectedOpenPositions).toBe(2);
     });
 
+    it('keeps exposure and position capacity reserved until a pending sale executes', () => {
+        const sell = { instrumentId: 'a', side: 'sell' as const, quantity: 10, referencePriceMinorUnits: 12_000 };
+        const held = state({
+            cashMinorUnits: 900_000,
+            positions: [{ instrumentId: 'a', quantity: 10, valueMinorUnits: 100_000 }],
+            openOrders: [sell],
+        });
+        const limits = {
+            maxTotalExposureMinorUnits: 100_000, maxTotalExposureFractionBps: 1_000,
+            maxPerSymbolValueMinorUnits: 100_000, maxPerSymbolFractionBps: 1_000,
+            maxOpenPositions: 1,
+        };
+        const buy = { instrumentId: 'b', side: 'buy' as const, quantity: 1, referencePriceMinorUnits: 1 };
+        const other = evaluatePaperPreTradeRisk(limits, held, buy);
+        expect(other.projectedOpenPositions).toBe(2);
+        expect(other.projectedTotalExposureMinorUnits).toBe(100_001);
+        expect(other.allowed).toBe(false);
+        expect(other.breaches.map((item) => item.code)).toEqual(expect.arrayContaining([
+            'total-exposure-limit', 'total-exposure-fraction-limit', 'max-open-positions',
+        ]));
+        const same = evaluatePaperPreTradeRisk(limits, held, { ...buy, instrumentId: 'a' });
+        expect(same.projectedPerSymbolValueMinorUnits).toBe(100_001);
+        expect(same.breaches.map((item) => item.code)).toEqual(expect.arrayContaining([
+            'per-symbol-value-limit', 'per-symbol-fraction-limit',
+        ]));
+        const duplicate = evaluatePaperPreTradeRisk(limits, held, { ...sell, quantity: 1 });
+        expect(duplicate.breaches.map((item) => item.code)).toContain('sell-exceeds-holdings');
+        expect(assessPaperRisk(limits, held)).toMatchObject({
+            projectedExposureMinorUnits: 100_000, pendingSellValueMinorUnits: 120_000,
+        });
+        expect(evaluatePaperPreTradeRisk(limits, { ...held, openOrders: [] }, buy).allowed).toBe(false);
+        expect(evaluatePaperPreTradeRisk(limits, state(), buy).allowed).toBe(true);
+    });
+
+    it('reserves pending buys under either order sequence despite an offsetting sell', () => {
+        const buy = { instrumentId: 'a', side: 'buy' as const, quantity: 10, referencePriceMinorUnits: 10_000 };
+        const sell = { ...buy, side: 'sell' as const };
+        for (const openOrders of [[buy, sell], [sell, buy]]) {
+            const assessment = assessPaperRisk({ maxTotalExposureMinorUnits: 99_999 }, state({ openOrders }));
+            expect(assessment.projectedExposureMinorUnits).toBe(100_000);
+            expect(assessment.breaches.map((breach) => breach.code)).toContain('total-exposure-limit');
+        }
+    });
+
     it('fails closed for an unpriced buy under a value cap, but still allows a risk-reducing sell', () => {
         const held = state({
             cashMinorUnits: 900_000,
@@ -519,6 +563,21 @@ describe('paper portfolio risk integration', () => {
         });
         expect(order.referencePriceMinorUnits).toBe(10_000);
         expect(order.clientOrderId).toBeNull();
+    });
+
+    it('releases per-symbol capacity only after the sale fills on advance', () => {
+        const portfolio = createPaperPortfolio(paperConfig({ maxPerSymbolValueMinorUnits: 110_000 }));
+        const buy = { instrumentId: 'instrument-1', side: 'buy' as const, quantity: 10 };
+        portfolio.placeOrder({ ...buy, placedAt: DEC1 });
+        portfolio.advanceTo(DEC2);
+        const sale = portfolio.placeOrder({ ...buy, side: 'sell', placedAt: DEC2 });
+        expect(sale.status).toBe('open');
+        expect(portfolio.getRiskAssessment().projectedExposureMinorUnits).toBe(110_000);
+        expect(() => portfolio.placeOrder({ ...buy, placedAt: DEC2 })).toThrow(/per-symbol-value-limit/);
+        portfolio.advanceTo(DEC3);
+        expect(portfolio.getOrder(sale.id).status).toBe('filled');
+        expect(portfolio.getRiskAssessment().projectedExposureMinorUnits).toBe(0);
+        expect(portfolio.placeOrder({ ...buy, placedAt: DEC3 }).status).toBe('open');
     });
 
     it('projects already-open orders into the per-symbol cap at placement', () => {

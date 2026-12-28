@@ -30,9 +30,9 @@
  *   points, compared by exact cross-multiplication, never by
  *   floating-point division, so a position exactly at a cap is
  *   allowed and one paisa over it is refused.
- * - Projected exposure includes already-open paper orders at the
- *   reference price recorded when each was placed, so two orders
- *   that are each inside a cap cannot combine to breach it. A
+ * - Projected exposure adds open buys at their original reference
+ *   prices. An open sell reserves sellable shares but releases no
+ *   exposure or position capacity until it actually fills. A
  *   reference price is evidence supplied by the caller (in the paper
  *   portfolio: the latest visible close at the decision time, or the
  *   latest fill price); it is never a forecast of the fill price,
@@ -78,7 +78,7 @@ export interface PaperRiskLimits {
     readonly maxTotalExposureMinorUnits?: number;
     /** Cap on projected total holdings value as basis points of portfolio value. */
     readonly maxTotalExposureFractionBps?: number;
-    /** Cap on simultaneous projected positions (held plus open buys, net of open sells). */
+    /** Cap on simultaneous projected positions (held plus open buys). */
     readonly maxOpenPositions?: number;
     /** Cap on simultaneously open (unsettled) paper orders. */
     readonly maxOpenOrders?: number;
@@ -188,7 +188,7 @@ export interface PaperRiskAssessment {
     readonly pendingBuyValueMinorUnits: number | null;
     /** Reference value of open sells; null when any open sell is unpriced. */
     readonly pendingSellValueMinorUnits: number | null;
-    /** Holdings plus pending buys minus pending sells; null when any open order is unpriced. */
+    /** Holdings plus pending buys, without credit for unfilled sells; null when any open order is unpriced. */
     readonly projectedExposureMinorUnits: number | null;
     /** Portfolio value minus the day-start valuation; null when no day-start valuation exists. */
     readonly dailyPnlMinorUnits: number | null;
@@ -442,10 +442,18 @@ function project(state: PaperRiskAccountState, intent: PaperRiskOrderIntent | nu
         quantity: number,
         referencePriceMinorUnits: number | null,
     ): void => {
-        const signedQuantity = side === 'buy' ? quantity : -quantity;
+        // Cancellation, rejection or a partial fill can leave the position
+        // open. Only settled holdings may reflect a reduction. Preserve
+        // the existing fail-closed value check for any unpriced order.
+        if (side === 'sell') {
+            if (referencePriceMinorUnits === null) {
+                valueByInstrument.set(instrumentId, null);
+            }
+            return;
+        }
         quantityByInstrument.set(
             instrumentId,
-            (quantityByInstrument.get(instrumentId) ?? 0) + signedQuantity,
+            (quantityByInstrument.get(instrumentId) ?? 0) + quantity,
         );
         const storedValue = valueByInstrument.get(instrumentId);
         const currentValue: number | null = storedValue === undefined ? 0 : storedValue;
@@ -453,11 +461,7 @@ function project(state: PaperRiskAccountState, intent: PaperRiskOrderIntent | nu
             valueByInstrument.set(instrumentId, null);
             return;
         }
-        const signedValue = signedQuantity * referencePriceMinorUnits;
-        // A sell cannot project a position below zero value; any
-        // excess quantity is reported by the sell-exceeds-holdings
-        // check, not as negative exposure.
-        valueByInstrument.set(instrumentId, Math.max(0, currentValue + signedValue));
+        valueByInstrument.set(instrumentId, currentValue + quantity * referencePriceMinorUnits);
     };
     for (const order of state.openOrders) {
         apply(order.instrumentId, order.side, order.quantity, order.referencePriceMinorUnits);
