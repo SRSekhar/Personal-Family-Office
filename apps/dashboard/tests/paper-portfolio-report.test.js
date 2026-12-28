@@ -519,7 +519,10 @@ describe('paper portfolio static wiring', () => {
         expect(html).toContain('id="paper-portfolio-export-html"');
         expect(html).toContain('id="paper-portfolio-export-csv"');
         expect(html).toContain('<script type="module" src="./paper-portfolio.js"></script>');
-        expect(html).toContain('restarting the dashboard discards them');
+        expect(html).toContain('restored by replay after a server restart');
+        expect(html).toContain('Live trading is disabled');
+        expect(html).toContain('id="paper-portfolio-kill-button"');
+        expect(html).toContain('id="paper-portfolio-strategy-button"');
         expect(html).toContain('never reads or writes your real investment ledger');
         expect(ui).toContain("from './paper-portfolio-report.js'");
         expect(ui).toContain('renderPaperPortfolioReportHtml(latestReport)');

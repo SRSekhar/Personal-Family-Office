@@ -56,6 +56,20 @@ and fallback.
   providers stay disabled unless explicitly configured and
   authorised by the owner.
 
+- Investment committee (`investment-committee.ts`, closure slice B) —
+  seven deterministic roles (data quality, fundamental, valuation,
+  risk, portfolio fit, reviewer challenge, chief analyst) over a
+  structured brief of caller-supplied evidence, assumptions,
+  fundamentals, valuation range, portfolio totals and policy
+  thresholds. Absent input/policy is named as missing and can never
+  support a verdict; reviewer challenges stay open; disagreements are
+  preserved and an opposing role is never overridden. Each role runs
+  as a persisted workforce-runtime task (resume/idempotent replay),
+  and the full record is kept in a checksum-sealed committee store.
+  Advisory only: owner approval required, no trades executed.
+  `createInvestmentCommitteeRouteHandler` is the server-route-ready
+  adapter (`/api/v1/investment-committee/...`).
+
 ## Deliberate boundaries
 
 No credential is accepted anywhere in this layer; no outbound call

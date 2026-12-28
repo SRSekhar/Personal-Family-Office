@@ -139,6 +139,7 @@ const EVENT_KINDS: readonly string[] = [
     'kill-switch-activated',
     'kill-switch-reset',
     'risk-breach',
+    'strategy-signals-evaluated',
 ];
 
 const FORMULA_PREFIX = /^\s*[=+@-]/u;

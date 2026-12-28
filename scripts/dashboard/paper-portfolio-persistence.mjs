@@ -1,0 +1,175 @@
+import { Buffer } from 'node:buffer';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+    mkdirSync,
+    openSync,
+    readFileSync,
+    renameSync,
+    rmSync,
+    writeSync,
+    fsyncSync,
+    closeSync,
+} from 'node:fs';
+import { dirname, isAbsolute } from 'node:path';
+
+import { canonicalJson } from './backtesting-run.mjs';
+
+/**
+ * Durable paper-portfolio state (Mission R closure, P1).
+ *
+ * Paper state is persisted event-sourced, not as a snapshot of
+ * derived figures: the file records each account's original create
+ * request (datasets referenced by id/version only) plus the ordered
+ * action log (orders — including risk-refused attempts, so the
+ * audit event replays — cancellations, advances, pause/resume/
+ * kill-switch/reset and strategy-signal evaluations). On restart
+ * the store rebuilds every account through the same validators and
+ * the real `PaperPortfolio`, replaying actions in order, so cash,
+ * positions, fills, risk state and event history are recomputed by
+ * the deterministic simulator rather than trusted from disk.
+ *
+ * Fail-closed: the file carries a SHA-256 checksum over its
+ * canonical payload; a checksum mismatch, unknown version/action,
+ * missing dataset or an action that no longer replays as recorded
+ * refuses startup instead of silently dropping or repairing an
+ * account. Writes are atomic (temp file, fsync, rename, mode
+ * 0600) and size-capped. Nothing here is a broker connection or a
+ * household-ledger record: paper accounts only.
+ */
+
+export const PAPER_PORTFOLIO_STATE_VERSION = 1;
+export const MAX_PAPER_PORTFOLIO_STATE_BYTES = 32 * 1024 * 1024;
+
+function fail(message) {
+    const error = new Error(message);
+    error.statusCode = 500;
+    throw error;
+}
+
+function checksum(payload) {
+    return createHash('sha256').update(canonicalJson(payload), 'utf8').digest('hex');
+}
+
+/**
+ * Serialise `{ accounts: [{ createRequest, actions }] }` with a
+ * checksum. Pure; throws when the payload exceeds the size cap.
+ */
+export function serializePaperPortfolioState(state) {
+    const payload = { version: PAPER_PORTFOLIO_STATE_VERSION, accounts: state.accounts };
+    const document = { ...payload, checksum: checksum(payload) };
+    const serialized = JSON.stringify(document);
+    if (Buffer.byteLength(serialized, 'utf8') > MAX_PAPER_PORTFOLIO_STATE_BYTES) {
+        fail(
+            `Paper portfolio state exceeds the ${MAX_PAPER_PORTFOLIO_STATE_BYTES}-byte safety cap; refusing to persist a truncated state.`,
+        );
+    }
+    return serialized;
+}
+
+/** Parse and verify a persisted state document. Throws fail-closed. */
+export function parsePaperPortfolioState(serialized) {
+    if (typeof serialized !== 'string' || serialized.trim() === '') {
+        fail(
+            'Paper portfolio state file is empty; refusing to start with silently discarded paper accounts.',
+        );
+    }
+    if (Buffer.byteLength(serialized, 'utf8') > MAX_PAPER_PORTFOLIO_STATE_BYTES) {
+        fail('Paper portfolio state file exceeds the safety cap; refusing to load it.');
+    }
+    let document;
+    try {
+        document = JSON.parse(serialized);
+    } catch {
+        fail(
+            'Paper portfolio state file is not valid JSON; refusing to start rather than discarding paper accounts.',
+        );
+    }
+    if (!document || typeof document !== 'object' || Array.isArray(document)) {
+        fail('Paper portfolio state file must contain a JSON object.');
+    }
+    const keys = Object.keys(document).sort().join(',');
+    if (keys !== 'accounts,checksum,version') {
+        fail(`Paper portfolio state file has unexpected fields (${keys}); refusing to load it.`);
+    }
+    if (document.version !== PAPER_PORTFOLIO_STATE_VERSION) {
+        fail(
+            `Paper portfolio state version ${String(document.version)} is not supported (expected ${PAPER_PORTFOLIO_STATE_VERSION}); refusing to load it.`,
+        );
+    }
+    if (!Array.isArray(document.accounts)) {
+        fail('Paper portfolio state accounts must be an array.');
+    }
+    const payload = { version: document.version, accounts: document.accounts };
+    if (document.checksum !== checksum(payload)) {
+        fail(
+            'Paper portfolio state checksum mismatch: the file was modified or corrupted. Refusing to start rather than serving tampered paper state; restore the file from backup or remove it explicitly to start with no paper accounts.',
+        );
+    }
+    const seen = new Set();
+    for (const account of document.accounts) {
+        if (!account || typeof account !== 'object' || Array.isArray(account)) {
+            fail('Each persisted paper account must be an object.');
+        }
+        const accountKeys = Object.keys(account).sort().join(',');
+        if (accountKeys !== 'actions,createRequest') {
+            fail(`Persisted paper account has unexpected fields (${accountKeys}).`);
+        }
+        const id = account.createRequest?.paperAccountId;
+        if (typeof id !== 'string' || id.trim() === '') {
+            fail(
+                'Persisted paper account createRequest.paperAccountId must be a non-empty string.',
+            );
+        }
+        if (seen.has(id)) {
+            fail(`Persisted paper state contains duplicate account id '${id}'.`);
+        }
+        seen.add(id);
+        if (!Array.isArray(account.actions)) {
+            fail(`Persisted paper account '${id}' actions must be an array.`);
+        }
+    }
+    return payload;
+}
+
+/**
+ * File-backed persister for `createPaperPortfolioStore`'s
+ * `persist(state)` hook. Synchronous atomic write; any failure
+ * throws so the store can poison further mutations rather than
+ * diverge from disk.
+ */
+export function createPaperPortfolioStateFile(filePath) {
+    if (typeof filePath !== 'string' || !isAbsolute(filePath)) {
+        throw new Error('Paper portfolio state path must be an absolute path.');
+    }
+    return {
+        filePath,
+        /** Returns the verified persisted state, or null when no file exists yet. */
+        load() {
+            let serialized;
+            try {
+                serialized = readFileSync(filePath, 'utf8');
+            } catch (error) {
+                if (error && error.code === 'ENOENT') return null;
+                throw error;
+            }
+            return parsePaperPortfolioState(serialized);
+        },
+        persist(state) {
+            const serialized = serializePaperPortfolioState(state);
+            mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
+            const temporary = `${filePath}.${randomUUID()}.tmp`;
+            try {
+                const handle = openSync(temporary, 'wx', 0o600);
+                try {
+                    writeSync(handle, serialized, 'utf8');
+                    fsyncSync(handle);
+                } finally {
+                    closeSync(handle);
+                }
+                renameSync(temporary, filePath);
+            } finally {
+                rmSync(temporary, { force: true });
+            }
+        },
+    };
+}

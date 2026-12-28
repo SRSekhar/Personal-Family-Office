@@ -26,3 +26,16 @@ Local, deterministic automation for PFO OS (Mission R Day 8).
   anchor and UTC offset comes from the caller's definition.
 - Deterministic: evaluation depends only on explicit inputs and an
   explicit `asOf`/clock.
+- **Durable automation** (`durable-automation.ts`, closure slice B) —
+  persistent job definitions/run history in a checksum-sealed store,
+  scheduler tick with missed-run recovery (run-once collapse or
+  skip), durable retry/backoff, pause/resume/cancel, dead-letter with
+  requeue, crash recovery of orphaned running runs, append-only
+  audit, and built-in freshness / failed-import / snapshot /
+  risk-monitor / report / backup-verification /
+  reconciliation-exceptions evaluators over caller-supplied
+  observations (missing evidence alerts, never passes). External
+  notification intents require an active consent record and an
+  injected delivery adapter; otherwise alerts stay local records.
+  `createAutomationRouteHandler` is the server-route-ready adapter
+  (`/api/v1/automation/...`) for the dashboard server to mount.
