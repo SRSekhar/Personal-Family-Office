@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
     analyzePortfolioRisk,
+    classificationConflicts,
     monthlyExpensesMinorUnitsFromInput,
     renderPortfolioRiskHtml,
     riskHoldingsFromPositions,
@@ -70,6 +71,46 @@ describe('portfolio risk dashboard mapping', () => {
         });
     });
 
+    it('weights stale and manual shares by value regardless of account order', () => {
+        const fresh = { ...positions[0], accountId: 'one', marketValue: 300 };
+        const oldManual = { ...positions[1], accountId: 'two', marketValue: 100,
+            valuationAsOf: '2025-01-01', valuationSourceType: 'manual' };
+        const recentManual = { ...fresh, accountId: 'three', marketValue: 100, valuationSourceType: 'manual' };
+        for (const rows of [[fresh, oldManual, recentManual], [recentManual, oldManual, fresh]]) {
+            expect(riskHoldingsFromPositions(rows, instruments, asOf)).toMatchObject([
+                { valuationStatus: 'stale', valueMinorUnits: 50_000 },
+            ]);
+            expect(analyzePortfolioRisk(rows, instruments, asOf)).toMatchObject({
+                staleShare: 0.2, estimatedShare: 0.4, valuedTotalMinorUnits: 50_000, holdingCount: 1,
+            });
+        }
+        const missing = { ...oldManual, marketValue: null };
+        for (const rows of [[fresh, missing], [missing, fresh]]) {
+            expect(analyzePortfolioRisk(rows, instruments, asOf)).toMatchObject({
+                unavailableCount: 1, valuedTotalMinorUnits: 0, staleShare: 0, estimatedShare: 0,
+            });
+        }
+    });
+
+    it('ignores zero-value stale components in a positive-value quality breakdown', () => {
+        const fresh = positions[0];
+        const zero = { ...positions[1], marketValue: 0, valuationAsOf: '2025-01-01' };
+        for (const rows of [[zero, fresh], [fresh, zero]]) {
+            expect(riskHoldingsFromPositions(rows, instruments, asOf)[0].valuationStatus).toBe('verified');
+            expect(analyzePortfolioRisk(rows, instruments, asOf).staleShare).toBe(0);
+        }
+    });
+
+    it('discloses reserved sector labels as missing in risk and classification coverage', () => {
+        const classifications = [{ id: 'c1', instrumentId: 'a', sector: 'Unclassified',
+            provenance: 'user-entered', effectiveFrom: '2026-01-01', recordedAt: '2026-01-02T00:00:00.000Z' }];
+        const summary = analyzePortfolioRisk([positions[0]], instruments, asOf, { classifications });
+        expect(summary.sectorExposure).toEqual([]);
+        expect(summary.valueWithoutSectorMinorUnits).toBe(600_000);
+        expect(summary.classificationCoverage.dimensions.find((row) => row.dimension === 'sector'))
+            .toMatchObject({ classifiedValueMinorUnits: 0, unclassifiedValueMinorUnits: 600_000 });
+    });
+
     it('renders warnings next to figures and explicit unavailable states', () => {
         const summary = analyzePortfolioRisk(positions, instruments, asOf);
         const html = renderPortfolioRiskHtml(summary, 'INR');
@@ -134,6 +175,41 @@ describe('portfolio risk dashboard mapping', () => {
     it('empty state is explicit', () => {
         const summary = analyzePortfolioRisk([], instruments, asOf);
         expect(renderPortfolioRiskHtml(summary)).toContain('No open positions');
+    });
+
+    it('uses a single knowledge instant for risk exposures, conflicts and coverage', () => {
+        const held = [positions[0]];
+        const before = { id: 'known', instrumentId: 'a', assetClass: 'equity',
+            provenance: 'user-entered', effectiveFrom: '2026-01-01', recordedAt: '2026-01-02T00:00:00.000Z' };
+        const correction = { ...before, id: 'later', assetClass: 'debt', sector: 'Government',
+            recordedAt: '2026-12-19T00:00:00.001Z' };
+        const classifications = [before, correction];
+        const historical = analyzePortfolioRisk(held, instruments, asOf, { classifications });
+        expect(historical.sectorExposure).toEqual([]);
+        expect(historical.classificationConflicts).toEqual([]);
+        expect(historical.classificationCoverage.dimensions.find((row) => row.dimension === 'sector'))
+            .toMatchObject({ classifiedValueMinorUnits: 0, unclassifiedInstrumentIds: ['a'] });
+        expect(riskHoldingsFromPositions(held, instruments, asOf, classifications)[0].sector).toBeUndefined();
+        expect(classificationConflicts(held, instruments, asOf, classifications)).toEqual([]);
+
+        const recordedAtCutoff = new Date(correction.recordedAt);
+        const revised = analyzePortfolioRisk(held, instruments, asOf, { classifications, recordedAtCutoff });
+        expect(revised.sectorExposure).toEqual([{ key: 'Government', valueMinorUnits: 600_000, share: 1 }]);
+        expect(revised.classificationConflicts).toMatchObject([{ ledgerBucket: 'equity', classificationBucket: 'debt' }]);
+        expect(revised.classificationCoverage.dimensions.find((row) => row.dimension === 'sector'))
+            .toMatchObject({ classifiedValueMinorUnits: 600_000, unclassifiedInstrumentIds: [] });
+        const live = analyzePortfolioRisk(held, instruments, recordedAtCutoff, { classifications });
+        expect(live.sectorExposure).toEqual(revised.sectorExposure);
+        const replay = analyzePortfolioRisk(held, instruments, recordedAtCutoff, { classifications, recordedAtCutoff: asOf });
+        expect(replay.classificationConflicts).toEqual([]);
+        expect(replay.sectorExposure).toEqual([]);
+    });
+
+    it('rejects invalid risk cutoffs even with no positions or classifications', () => {
+        for (const recordedAtCutoff of [null, new Date(NaN), asOf.toISOString()]) {
+            expect(() => analyzePortfolioRisk([], instruments, asOf, { recordedAtCutoff }))
+                .toThrow(/cutoffs/);
+        }
     });
 
     it('consumes classification master: sector/cap filled, fund bucket from classification only', () => {

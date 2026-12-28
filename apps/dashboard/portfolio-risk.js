@@ -35,20 +35,58 @@ const BUCKET_BY_TYPE = {
 };
 const STALE_AFTER_MS = 30 * 24 * 60 * 60 * 1000;
 
-export function riskHoldingsFromPositions(positions, instruments, asOfDate, classifications = []) {
+// Positions are already valued by the caller. Apply the same two clocks to
+// classification data: the effective UTC day and the exact knowledge instant.
+// Live callers use their observation time for both. A retrospective correction
+// requires an explicit later recordedAtCutoff, as in allocation analysis.
+function classificationWindow(asOfDate, recordedAtCutoff) {
+    if (!(asOfDate instanceof Date) || !Number.isFinite(asOfDate.getTime()) ||
+        !(recordedAtCutoff instanceof Date) || !Number.isFinite(recordedAtCutoff.getTime())) {
+        throw new RangeError('Portfolio risk requires valid effective and recorded-at cutoffs.');
+    }
+    return {
+        asOfDay: asOfDate.toISOString().slice(0, 10),
+        cutoff: { recordedAtCutoff: recordedAtCutoff.toISOString() },
+    };
+}
+
+export function riskHoldingsFromPositions(
+    positions, instruments, asOfDate, classifications = [], { recordedAtCutoff = asOfDate } = {},
+) {
     const validated = validateInstrumentClassifications(classifications, { instruments });
-    const asOfDay = asOfDate.toISOString().slice(0, 10);
+    const { asOfDay, cutoff } = classificationWindow(asOfDate, recordedAtCutoff);
     const typeById = new Map(instruments.map((i) => [i.id, i.type]));
     const byInstrument = new Map();
     for (const p of positions) {
         if (!(p.quantity > 0)) continue;
+        const value = p.marketValue === null ? null : Math.round(p.marketValue * 100);
+        const stale = p.valuationAsOf && asOfDate - new Date(p.valuationAsOf) > STALE_AFTER_MS;
+        const estimated = p.valuationSourceType === 'manual';
+        const quality = {
+            staleMinorUnits: stale ? value ?? 0 : 0,
+            estimatedMinorUnits: estimated ? value ?? 0 : 0,
+        };
+        const status = value === null ? 'unavailable' : stale ? 'stale' : estimated ? 'estimated' : 'verified';
         const existing = byInstrument.get(p.instrumentId);
         if (existing) {
-            existing.valueMinorUnits =
-                existing.valueMinorUnits === null || p.marketValue === null
-                    ? null
-                    : existing.valueMinorUnits + Math.round(p.marketValue * 100);
-            if (existing.valueMinorUnits === null) existing.valuationStatus = 'unavailable';
+            // A missing valuation excludes this entire instrument. Otherwise keep the
+            // worst label for display and sum only the affected paise for each share.
+            if (existing.valueMinorUnits === null || value === null) {
+                existing.valueMinorUnits = null;
+                existing.valuationStatus = 'unavailable';
+                delete existing.valuationQuality;
+            } else {
+                existing.valueMinorUnits += value;
+                existing.valuationQuality.staleMinorUnits += quality.staleMinorUnits;
+                existing.valuationQuality.estimatedMinorUnits += quality.estimatedMinorUnits;
+                if (existing.valueMinorUnits > 0) {
+                    existing.valuationStatus = existing.valuationQuality.staleMinorUnits > 0
+                        ? 'stale'
+                        : existing.valuationQuality.estimatedMinorUnits > 0 ? 'estimated' : 'verified';
+                } else if (stale || existing.valuationStatus === 'verified') {
+                    existing.valuationStatus = status;
+                }
+            }
             continue;
         }
         const type = typeById.get(p.instrumentId);
@@ -56,9 +94,8 @@ export function riskHoldingsFromPositions(positions, instruments, asOfDate, clas
             validated.length === 0
                 ? {}
                 : toRiskHoldingClassification(
-                      resolveInstrumentClassification(validated, p.instrumentId, asOfDay),
+                      resolveInstrumentClassification(validated, p.instrumentId, asOfDay, cutoff),
                   );
-        const stale = p.valuationAsOf && asOfDate - new Date(p.valuationAsOf) > STALE_AFTER_MS;
         byInstrument.set(p.instrumentId, {
             instrumentId: p.instrumentId,
             label: p.instrumentName,
@@ -75,15 +112,9 @@ export function riskHoldingsFromPositions(positions, instruments, asOfDate, clas
                   : {}),
             ...(classified.sector ? { sector: classified.sector } : {}),
             ...(classified.capBand ? { capBand: classified.capBand } : {}),
-            valueMinorUnits: p.marketValue === null ? null : Math.round(p.marketValue * 100),
-            valuationStatus:
-                p.marketValue === null
-                    ? 'unavailable'
-                    : stale
-                      ? 'stale'
-                      : p.valuationSourceType === 'manual'
-                        ? 'estimated'
-                        : 'verified',
+            valueMinorUnits: value,
+            valuationStatus: status,
+            ...(value === null ? {} : { valuationQuality: quality }),
         });
     }
     return [...byInstrument.values()];
@@ -285,10 +316,12 @@ export function renderPortfolioRiskHtml(summary, currency = 'INR') {
  * the figures and the conflict is surfaced by name — never applied
  * silently and never hidden.
  */
-export function classificationConflicts(positions, instruments, asOfDate, classifications = []) {
+export function classificationConflicts(
+    positions, instruments, asOfDate, classifications = [], { recordedAtCutoff = asOfDate } = {},
+) {
+    const { asOfDay, cutoff } = classificationWindow(asOfDate, recordedAtCutoff);
     const validated = validateInstrumentClassifications(classifications, { instruments });
     if (validated.length === 0) return [];
-    const asOfDay = asOfDate.toISOString().slice(0, 10);
     const byId = new Map(instruments.map((i) => [i.id, i]));
     const conflicts = [];
     const seen = new Set();
@@ -299,7 +332,7 @@ export function classificationConflicts(positions, instruments, asOfDate, classi
         const ledgerBucket = BUCKET_BY_TYPE[instrument?.type];
         if (!ledgerBucket) continue;
         const classified = toRiskHoldingClassification(
-            resolveInstrumentClassification(validated, position.instrumentId, asOfDay),
+            resolveInstrumentClassification(validated, position.instrumentId, asOfDay, cutoff),
         );
         if (classified.bucket && classified.bucket !== ledgerBucket) {
             conflicts.push({
@@ -316,11 +349,11 @@ export function classificationConflicts(positions, instruments, asOfDate, classi
 }
 
 export function analyzePortfolioRisk(positions, instruments, asOfDate, options = {}) {
-    const { classifications = [], ...summaryOptions } = options;
+    const { classifications = [], recordedAtCutoff = asOfDate, ...summaryOptions } = options;
     // Positions carry no cash accounts, so liquidity is not recorded
     // here: unavailable, never a structural ₹0 emergency warning. A
     // caller that supplies recorded cash may override explicitly.
-    const holdings = riskHoldingsFromPositions(positions, instruments, asOfDate, classifications);
+    const holdings = riskHoldingsFromPositions(positions, instruments, asOfDate, classifications, { recordedAtCutoff });
     return {
         ...summarizePortfolioRisk({ holdings, liquidityRecorded: false, ...summaryOptions }),
         classificationConflicts: classificationConflicts(
@@ -328,11 +361,13 @@ export function analyzePortfolioRisk(positions, instruments, asOfDate, options =
             instruments,
             asOfDate,
             classifications,
+            { recordedAtCutoff },
         ),
         classificationCoverage: summarizeClassificationCoverage(
             holdings,
             validateInstrumentClassifications(classifications, { instruments }),
             asOfDate.toISOString().slice(0, 10),
+            { recordedAtCutoff: recordedAtCutoff.toISOString() },
         ),
     };
 }

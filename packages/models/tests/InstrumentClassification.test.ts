@@ -62,6 +62,21 @@ describe('instrument classification master', () => {
         expect(none.missingDimensions).toHaveLength(5);
     });
 
+    it('resolves the missing-sector marker at the correct cutoff and preserves recorded history', () => {
+        const records = validateInstrumentClassifications([
+            base,
+            { id: 'cls-2', instrumentId: 'inst-equity', sector: 'Unclassified', provenance: 'user-entered',
+                effectiveFrom: '2026-06-01', recordedAt: '2026-07-01T00:00:00.000Z' },
+        ]);
+        const current = resolveInstrumentClassification(records, 'inst-equity', '2026-08-01');
+        expect(current.sector).toBeUndefined();
+        expect(current.missingDimensions).toContain('sector');
+        expect(current.assetClass?.value).toBe('equity');
+        expect(resolveInstrumentClassification(records, 'inst-equity', '2026-08-01',
+            { recordedAtCutoff: '2026-06-15T00:00:00.000Z' }).sector?.value).toBe('Financial Services');
+        expect(records.find((record) => record.id === 'cls-2')?.sector).toBe('Unclassified');
+    });
+
     it('rejects duplicate ids and duplicate snapshots', () => {
         expect(() => validateInstrumentClassifications([base, base])).toThrow(/unique/);
         expect(() => validateInstrumentClassifications([base, { ...base, id: 'cls-9' }])).toThrow(/Duplicate classification snapshot/);
