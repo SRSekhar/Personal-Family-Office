@@ -114,6 +114,12 @@
       ],
       "@pfo/accounts/*": [
         "packages/accounts/src/*"
+      ],
+      "@pfo/automation": [
+        "packages/automation/src/index.ts"
+      ],
+      "@pfo/automation/*": [
+        "packages/automation/src/*"
       ]
     }
   },
