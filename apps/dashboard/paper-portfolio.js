@@ -2,6 +2,7 @@ import {
     paperPortfolioReportToCsv,
     renderPaperPortfolioReportHtml,
 } from './paper-portfolio-report.js';
+import { paperAllocationRows, paperRiskRows, quantSection } from './backtesting-quant-screen.js';
 
 const statusNode = document.querySelector('#paper-portfolio-status');
 const detailNode = document.querySelector('#paper-portfolio-detail');
@@ -233,6 +234,20 @@ function renderReport(report) {
         summary.append(item);
     }
     reportNode.append(summary);
+    reportNode.append(
+        quantSection(
+            'Paper allocation (reported position values)',
+            paperAllocationRows(report).length
+                ? paperAllocationRows(report)
+                : [['Positions', 'No open positions at the report time']],
+            'Shares are presentation arithmetic on the reported paise values (hybrid cash-adjusted total, not a verified market price); no price is fetched or estimated.',
+        ),
+        quantSection(
+            'Paper risk dashboard',
+            paperRiskRows(report),
+            'Exposure and concentration are descriptive shares of the reported total. Engine metrics are shown as reported; Day 4 configured limits, trading state and breach alerts are disclosed unavailable above because the dashboard paper payload does not carry them. Nothing here is a risk score or recommendation.',
+        ),
+    );
 
     if (report.metricsPendingFillNote) {
         const note = document.createElement('p');
@@ -425,6 +440,10 @@ async function refreshList() {
             action.type = 'button';
             action.className = 'button button-secondary button-small';
             action.textContent = 'Show report';
+            action.setAttribute(
+                'aria-label',
+                'Show paper report for account ' + item.paperAccountId,
+            );
             action.addEventListener('click', async () => {
                 try {
                     accountNode.value = item.paperAccountId;

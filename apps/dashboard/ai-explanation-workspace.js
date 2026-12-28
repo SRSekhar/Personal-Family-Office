@@ -13,6 +13,8 @@ import {
     aiProviderGateStatuses, readAiProviderSelection, switchAiProvider, writeAiProviderSelection,
 } from './ai-provider-selection.js';
 import { announceWorkspaceUpdated, onWorkspaceUpdated, sharedWorkspaceSnapshot } from './workspace-snapshot.js';
+import { mountAiCommandCentre } from './ai-command-centre.js';
+import { mountWorkforceCommandCentre } from './workforce-command-centre.js';
 
 const $ = (selector) => document.querySelector(selector);
 const KEYS = {
@@ -160,4 +162,9 @@ if (typeof document !== 'undefined') {
         renderLatest();
     }
     onWorkspaceUpdated([AI_RESEARCH_RECORDS_STORAGE_NAMESPACE], renderLatest);
+    // Mission R Day 9 slice C: AI intelligence + workforce command
+    // centres mount themselves after Research (panels + compact nav
+    // items); no index.html/app.js wiring, destinations preserved.
+    mountAiCommandCentre();
+    mountWorkforceCommandCentre();
 }

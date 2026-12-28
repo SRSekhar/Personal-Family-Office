@@ -7,7 +7,17 @@
 // separately approved retention policy says otherwise. Selecting two
 // or more runs compares them side by side with the same descriptive
 // comparison the library produces — it ranks nothing, recommends
-// nothing and is not a stability verdict.
+// nothing and is not a stability verdict. Viewing one stored run
+// loads its verified record (GET /api/v1/backtesting/runs/<id>) and
+// shows the strategy overview, equity curve from its stored
+// per-decision values and risk rows from its stored metrics; no
+// figure is recomputed or interpolated in the browser.
+import {
+    equityCurveFigure,
+    quantSection,
+    runRiskRows,
+    strategyOverviewRows,
+} from './backtesting-quant-screen.js';
 const listNode = document.getElementById('backtesting-run-history-list');
 const statusNode = document.getElementById('backtesting-run-history-status');
 const refreshButton = document.getElementById('backtesting-run-history-refresh');
@@ -106,6 +116,74 @@ function renderComparison(comparison) {
     comparisonNode.append(wrap);
 }
 
+function selectedRunIds() {
+    return [...listNode.querySelectorAll('input[type="checkbox"]:checked')].map(
+        (checkbox) => checkbox.value,
+    );
+}
+
+function updateCompareState() {
+    const count = selectedRunIds().length;
+    compareButton.disabled = count < 2;
+    compareButton.setAttribute(
+        'aria-label',
+        count < 2
+            ? 'Compare selected stored runs (select at least two runs)'
+            : 'Compare ' + count + ' selected stored runs',
+    );
+}
+
+function renderStoredRun(record, verification) {
+    comparisonNode.replaceChildren();
+    const run = record.result;
+    const heading = document.createElement('h3');
+    heading.textContent = 'Stored run ' + record.id;
+    heading.style.overflowWrap = 'anywhere';
+    comparisonNode.append(heading);
+    const integrity = document.createElement('p');
+    integrity.className = 'financial-health-note';
+    integrity.textContent =
+        verification && verification.ok
+            ? 'Integrity verified on load: the stored record matches its SHA-256 run ID.'
+            : 'Integrity status: ' +
+              (verification?.reason || 'verification result not returned by the server') +
+              '. Treat the figures below as unverified.';
+    comparisonNode.append(
+        integrity,
+        quantSection('Stored-run strategy overview', strategyOverviewRows(run)),
+        equityCurveFigure(
+            run.decisions,
+            'Equity curve for stored run ' + record.id + ' from stored decision values',
+        ),
+        quantSection(
+            'Stored-run risk dashboard',
+            runRiskRows(run.metrics),
+            'Risk figures are the metrics stored with this run. Comparing runs stays descriptive only: use the checkboxes and Compare selected, which is served by the existing compareRuns comparison.',
+        ),
+    );
+}
+
+async function viewStoredRun(runId, button) {
+    button.disabled = true;
+    statusNode.textContent = 'Loading stored run ' + runId + '…';
+    try {
+        const response = await fetch('/api/v1/backtesting/runs/' + encodeURIComponent(runId));
+        let body;
+        try {
+            body = await response.json();
+        } catch {
+            body = { error: 'Invalid server response' };
+        }
+        if (!response.ok) throw new Error(body.error || 'Stored run could not be loaded');
+        renderStoredRun(body.record, body.verification);
+        statusNode.textContent = 'Stored run loaded';
+    } catch (error) {
+        statusNode.textContent = error.message;
+    } finally {
+        button.disabled = false;
+    }
+}
+
 async function refresh() {
     statusNode.textContent = 'Loading…';
     comparisonNode.replaceChildren();
@@ -148,6 +226,7 @@ async function refresh() {
             'Currency',
             'Decisions',
             'Stored at',
+            'Stored-run detail',
         ]) {
             const cell = document.createElement('th');
             cell.textContent = label;
@@ -162,7 +241,19 @@ async function refresh() {
             checkbox.type = 'checkbox';
             checkbox.value = run.id;
             checkbox.setAttribute('aria-label', 'Select run ' + run.id + ' for comparison');
+            checkbox.addEventListener('change', updateCompareState);
             selectCell.append(checkbox);
+            const viewCell = document.createElement('td');
+            const viewButton = document.createElement('button');
+            viewButton.type = 'button';
+            viewButton.className = 'button button-secondary button-small';
+            viewButton.textContent = 'View curve & risk';
+            viewButton.setAttribute(
+                'aria-label',
+                'View equity curve and risk for stored run ' + run.id,
+            );
+            viewButton.addEventListener('click', () => viewStoredRun(run.id, viewButton));
+            viewCell.append(viewButton);
             tableRow.append(
                 selectCell,
                 textCell(run.id),
@@ -171,6 +262,7 @@ async function refresh() {
                 textCell(run.currency),
                 textCell(String(run.decisionCount)),
                 textCell(run.storedAt),
+                viewCell,
             );
             tableBody.append(tableRow);
         }
@@ -178,8 +270,11 @@ async function refresh() {
         wrap.append(table);
         listNode.append(wrap);
         statusNode.textContent =
-            body.runs.length + ' stored run' + (body.runs.length === 1 ? '' : 's');
-        compareButton.disabled = false;
+            body.runs.length +
+            ' stored run' +
+            (body.runs.length === 1 ? '' : 's') +
+            ' · select at least two to compare, or view one run’s curve and risk';
+        updateCompareState();
     } catch (error) {
         listNode.replaceChildren();
         const message = document.createElement('p');
@@ -194,9 +289,7 @@ async function refresh() {
 refreshButton.addEventListener('click', refresh);
 
 compareButton.addEventListener('click', async () => {
-    const selected = [...listNode.querySelectorAll('input[type="checkbox"]:checked')].map(
-        (checkbox) => checkbox.value,
-    );
+    const selected = selectedRunIds();
     if (selected.length < 2) {
         statusNode.textContent = 'Select at least two runs to compare.';
         return;
@@ -221,7 +314,7 @@ compareButton.addEventListener('click', async () => {
     } catch (error) {
         statusNode.textContent = error.message;
     } finally {
-        compareButton.disabled = false;
+        updateCompareState();
     }
 });
 
