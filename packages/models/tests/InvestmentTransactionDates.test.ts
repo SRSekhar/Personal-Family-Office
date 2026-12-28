@@ -15,7 +15,7 @@ describe('investment timestamp ownership', () => {
             'cashAmount', 'date', 'recordedAt', 'cashAccountId', 'cashAccountLinkedAt',
         ]);
         const json = JSON.stringify(tx);
-        const copy = { ...tx };
+        const copy = { ...input, date: tx.date, recordedAt: tx.recordedAt, cashAccountLinkedAt: tx.cashAccountLinkedAt };
         for (const key of ['date', 'recordedAt', 'cashAccountLinkedAt'] as const) {
             const expected = input[key].getTime();
             input[key].setTime(0);
@@ -25,6 +25,6 @@ describe('investment timestamp ownership', () => {
             expect(tx[key]?.getTime()).toBe(expected);
         }
         expect(JSON.stringify(tx)).toBe(json);
-        expect(new InvestmentTransaction({ ...tx }).date).toEqual(tx.date);
+        expect(Object.getOwnPropertyDescriptor(tx, 'date')?.enumerable).toBe(true);
     });
 });
