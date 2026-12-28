@@ -614,6 +614,33 @@ describe('run-record outcome integrity audit probes', () => {
         };
         await expect(store.storeRun(fabricatedExposure, configuration(), provenance))
             .rejects.toThrow(/exposure/i);
+        // Mission R Day 3: a fabricated expectancy / streak is
+        // refused the same way; genuine records carry the fields.
+        const fabricatedExpectancy = {
+            ...genuine,
+            metrics: {
+                ...genuine.metrics,
+                tradeStatistics: {
+                    ...genuine.metrics.tradeStatistics,
+                    expectancyMinorUnits: 999_999,
+                    expectancyMinorUnitsUnavailableReason: null,
+                },
+            },
+        };
+        await expect(store.storeRun(fabricatedExpectancy, configuration(), provenance))
+            .rejects.toThrow(/expectancy/i);
+        const fabricatedStreak = {
+            ...genuine,
+            metrics: {
+                ...genuine.metrics,
+                tradeStatistics: {
+                    ...genuine.metrics.tradeStatistics,
+                    maxConsecutiveWinningTrades: 99,
+                },
+            },
+        };
+        await expect(store.storeRun(fabricatedStreak, configuration(), provenance))
+            .rejects.toThrow(/maxConsecutiveWinningTrades/);
         expect(store.listRuns()).toHaveLength(0);
     });
 

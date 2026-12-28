@@ -2,6 +2,14 @@ import { createHash } from 'node:crypto';
 
 import type { BacktestStrategyDescriptor } from './contracts.js';
 import type { DecisionTimeView } from './decision-time-projection.js';
+import {
+    describeIndicatorCondition,
+    evaluateIndicatorCondition,
+    INDICATOR_CONDITIONS_VERSION,
+    isIndicatorConditionKind,
+    validateIndicatorCondition,
+    type IndicatorCondition,
+} from './indicator-conditions.js';
 import type {
     SimulationOrderIntent,
     SimulationPortfolioSnapshot,
@@ -30,11 +38,20 @@ import type {
  *   either the simple moving average of the last `windowBars` visible
  *   closes (`close-above-moving-average` /
  *   `close-below-moving-average`) or the previous visible close
- *   (`close-above-previous-close` / `close-below-previous-close`).
- *   Rules for one instrument combine with AND: every rule must hold
- *   for a buy signal. There is no OR, no weighting, no scoring and
+ *   (`close-above-previous-close` / `close-below-previous-close`), or
+ *   it is an indicator condition from `indicator-conditions.ts`
+ *   (Mission R Day 3: EMA/RSI/MACD/Bollinger/ROC/ADX/relative-volume
+ *   comparisons with every period and threshold explicit). Rules for
+ *   one instrument combine with AND: every rule must hold for a buy
+ *   signal. There is no OR, no weighting, no scoring and
  *   no optimisation — a definition that needs a disjunction is two
- *   definitions, each reviewed on its own.
+ *   definitions, each reviewed on its own. Indicator rules are
+ *   tri-state: during indicator warm-up, or when a volume condition's
+ *   bars carry absent volume, the rule cannot be established and the
+ *   instrument receives no order either way — never a buy, and never
+ *   a sell-all exit on an unestablished rule. One definitively false
+ *   rule does establish that the AND no longer holds, so an exit can
+ *   fire while another rule is still warming up.
  * - One explicit position sizing: a fixed whole-share quantity
  *   (`fixed-quantity`), a fixed cash amount in integer paise
  *   (`fixed-cash-minor-units`, converted to whole shares at the
@@ -141,7 +158,7 @@ export type StrategyRuleKind =
     | 'close-above-previous-close'
     | 'close-below-previous-close';
 
-export interface StrategyRule {
+export interface LegacyStrategyRule {
     readonly instrumentId: string;
     readonly kind: StrategyRuleKind;
     /**
@@ -152,6 +169,16 @@ export interface StrategyRule {
      */
     readonly windowBars?: number;
 }
+
+/**
+ * An indicator-condition rule: an `IndicatorCondition` bound to one
+ * instrument. The condition's own fields (periods, thresholds) sit
+ * beside `instrumentId` so a definition stays one flat, reviewable,
+ * digest-addressed JSON document.
+ */
+export type IndicatorStrategyRule = { readonly instrumentId: string } & IndicatorCondition;
+
+export type StrategyRule = LegacyStrategyRule | IndicatorStrategyRule;
 
 export type StrategySizing =
     | { readonly mode: 'fixed-quantity'; readonly quantity: number }
@@ -253,9 +280,16 @@ function validateRule(rule: unknown, index: number): StrategyRule {
     if (!isRecord(rule)) {
         throw new RangeError(`${label} must be an object.`);
     }
-    rejectUnknownKeys(rule, ['instrumentId', 'kind', 'windowBars'], label);
     requireNonEmptyText(rule['instrumentId'], `${label} instrumentId`);
     const kind: unknown = rule['kind'];
+    if (isIndicatorConditionKind(kind)) {
+        const { instrumentId: _instrumentId, ...condition } = rule;
+        return {
+            instrumentId: rule['instrumentId'],
+            ...validateIndicatorCondition(condition, label),
+        };
+    }
+    rejectUnknownKeys(rule, ['instrumentId', 'kind', 'windowBars'], label);
     if (
         kind !== 'close-above-moving-average' &&
         kind !== 'close-below-moving-average' &&
@@ -263,7 +297,7 @@ function validateRule(rule: unknown, index: number): StrategyRule {
         kind !== 'close-below-previous-close'
     ) {
         throw new RangeError(
-            `${label} kind is unsupported; only close-above/below-moving-average and close-above/below-previous-close rules exist.`,
+            `${label} kind is unsupported; only close-above/below-moving-average, close-above/below-previous-close and ${INDICATOR_CONDITIONS_VERSION} indicator rules exist.`,
         );
     }
     const isMovingAverage =
@@ -421,11 +455,10 @@ export function validateStrategyDefinition(definition: unknown): StrategyDefinit
     const rules = rulesInput.map((rule, index) => validateRule(rule, index));
     const seenRules = new Set<string>();
     for (const rule of rules) {
-        const key = JSON.stringify([rule.instrumentId, rule.kind, rule.windowBars ?? null]);
+        const key = canonicalJson(rule);
         if (seenRules.has(key)) {
             throw new RangeError(
-                `Strategy definition has a duplicate rule for instrument ${rule.instrumentId} (${rule.kind}` +
-                    `${rule.windowBars !== undefined ? `, window ${String(rule.windowBars)}` : ''}); duplicate rules are rejected.`,
+                `Strategy definition has a duplicate rule for instrument ${rule.instrumentId} (${rule.kind}); duplicate rules are rejected.`,
             );
         }
         seenRules.add(key);
@@ -457,8 +490,17 @@ function parametersDigestFor(definition: StrategyDefinition): string {
     return sha256Hex(canonicalJson(definition));
 }
 
-function implementationDigestFor(): string {
-    return sha256Hex(`${STRATEGY_DEFINITION_COMPILER_VERSION}:${STRATEGY_DEFINITION_VERSION}`);
+function implementationDigestFor(definition: StrategyDefinition): string {
+    // A definition using only the original rule kinds compiles
+    // through exactly the original code path, so its implementation
+    // digest is unchanged and previously recorded descriptors still
+    // match. A definition using indicator rules additionally binds
+    // the indicator-conditions version it was evaluated with.
+    const usesIndicatorRules = definition.rules.some((rule) => isIndicatorConditionKind(rule.kind));
+    return sha256Hex(
+        `${STRATEGY_DEFINITION_COMPILER_VERSION}:${STRATEGY_DEFINITION_VERSION}` +
+            (usesIndicatorRules ? `:${INDICATOR_CONDITIONS_VERSION}` : ''),
+    );
 }
 
 /**
@@ -473,7 +515,7 @@ export function strategyDescriptorForDefinition(
     return {
         id: validated.id,
         version: validated.version,
-        implementationDigest: implementationDigestFor(),
+        implementationDigest: implementationDigestFor(validated),
         parametersDigest: parametersDigestFor(validated),
         supportedIntervals: ['1d'],
     };
@@ -484,6 +526,10 @@ export function describeStrategyDefinition(definition: StrategyDefinition): stri
     const validated = validateStrategyDefinition(definition);
     const ruleText = validated.rules
         .map((rule) => {
+            if (isIndicatorConditionKind(rule.kind)) {
+                const { instrumentId: _instrumentId, ...condition } = rule;
+                return `${rule.instrumentId}: ${describeIndicatorCondition(condition as IndicatorCondition)}`;
+            }
             if (
                 rule.kind === 'close-above-moving-average' ||
                 rule.kind === 'close-below-moving-average'
@@ -659,10 +705,28 @@ export function compileStrategyDefinition(definition: StrategyDefinition): Simul
                 if (latest === undefined) {
                     continue;
                 }
-                let allRulesHold: boolean | undefined;
+                // AND over tri-state rules: one definitively false
+                // rule establishes the AND is false (an exit may
+                // fire); otherwise one unestablishable rule (warm-up,
+                // absent volume, too few bars) leaves the AND
+                // unestablished and the instrument gets no order.
+                let allRulesHold: boolean | undefined = true;
                 for (const rule of rules) {
                     let holds: boolean | undefined;
-                    if (
+                    if (isIndicatorConditionKind(rule.kind)) {
+                        const { instrumentId: _instrumentId, ...condition } = rule;
+                        const evaluated = evaluateIndicatorCondition(
+                            condition as IndicatorCondition,
+                            bars.map((bar) => ({
+                                open: bar.open,
+                                high: bar.high,
+                                low: bar.low,
+                                close: bar.close,
+                                ...(bar.volume !== undefined ? { volume: bar.volume } : {}),
+                            })),
+                        );
+                        holds = evaluated === null ? undefined : evaluated;
+                    } else if (
                         rule.kind === 'close-above-moving-average' ||
                         rule.kind === 'close-below-moving-average'
                     ) {
@@ -693,15 +757,13 @@ export function compileStrategyDefinition(definition: StrategyDefinition): Simul
                             }
                         }
                     }
-                    if (holds === undefined) {
-                        allRulesHold = undefined;
-                        break;
-                    }
-                    if (!holds) {
+                    if (holds === false) {
                         allRulesHold = false;
                         break;
                     }
-                    allRulesHold = true;
+                    if (holds === undefined) {
+                        allRulesHold = undefined;
+                    }
                 }
                 if (allRulesHold === undefined) {
                     continue;
