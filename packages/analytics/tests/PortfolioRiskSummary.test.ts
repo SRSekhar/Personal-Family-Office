@@ -309,6 +309,43 @@ describe('summarizePortfolioRisk', () => {
         ]);
     });
 
+    it('keeps locked cash in wealth but excludes it from emergency cover', () => {
+        const locked: PortfolioRiskHolding = {
+            instrumentId: 'locked', label: 'Locked cash', kind: 'other', bucket: 'cash',
+            valueMinorUnits: 300_000, valuationStatus: 'verified', liquid: false,
+        };
+        const input = { holdings: [locked], monthlyExpensesMinorUnits: 100_000 };
+        const summary = summarizePortfolioRisk(input);
+        expect(summary.valuedTotalMinorUnits).toBe(300_000);
+        expect(summary.liquidMinorUnits).toBe(0);
+        expect(summary.emergencyCoverMonths).toBe(0);
+        expect(summary.warnings.find((w) => w.code === 'emergency-fund')).toMatchObject({
+            actual: 0, threshold: 3,
+        });
+        const missing = summarizePortfolioRisk({ ...input, liquidityRecorded: false });
+        expect(missing.liquidMinorUnits).toBeNull();
+        expect(missing.emergencyCoverMonths).toBeNull();
+        expect(missing.warnings.map((w) => w.code)).not.toContain('emergency-fund');
+    });
+
+    it('defaults only cash to liquid and counts explicitly liquid non-cash holdings', () => {
+        const cash: PortfolioRiskHolding = {
+            instrumentId: 'cash', label: 'Cash', kind: 'other', bucket: 'cash',
+            valueMinorUnits: 200_000, valuationStatus: 'verified',
+        };
+        const summary = summarizePortfolioRisk({
+            holdings: [
+                cash,
+                { ...cash, instrumentId: 'bond', bucket: 'debt' },
+                { ...cash, instrumentId: 'fund', bucket: 'debt', liquid: true, valueMinorUnits: 100_000 },
+            ],
+            monthlyExpensesMinorUnits: 100_000,
+        });
+        expect(summary.liquidMinorUnits).toBe(300_000);
+        expect(summary.emergencyCoverMonths).toBe(3);
+        expect(summary.warnings.map((w) => w.code)).not.toContain('emergency-fund');
+    });
+
     it('liquidity not recorded is unavailable, never a ₹0 emergency warning', () => {
         const r = summarizePortfolioRisk({
             holdings: [

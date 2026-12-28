@@ -49,7 +49,7 @@ export interface PortfolioRiskHolding {
     /** Integer minor units; null only when valuationStatus is 'unavailable'. */
     readonly valueMinorUnits: number | null;
     readonly valuationStatus: RiskValuationStatus;
-    /** Caller states this holding can be liquidated promptly (e.g. savings, liquid fund). */
+    /** Explicit availability overrides the cash default, including false for locked cash. */
     readonly liquid?: boolean;
 }
 
@@ -266,7 +266,7 @@ export function summarizePortfolioRisk(input: PortfolioRiskInput): PortfolioRisk
         if (h.valuationStatus === 'estimated') {
             estimated += v;
         }
-        if (h.liquid === true || h.bucket === 'cash') {
+        if (h.liquid === true || (h.liquid === undefined && h.bucket === 'cash')) {
             liquid += v;
         }
         const bucket = h.bucket ?? 'unclassified';
