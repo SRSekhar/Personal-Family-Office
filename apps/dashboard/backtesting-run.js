@@ -1,4 +1,10 @@
 import { backtestRunReportToCsv, renderBacktestRunReportHtml } from './backtesting-run-report.js';
+import {
+    equityCurveFigure,
+    quantSection,
+    runRiskRows,
+    strategyOverviewRows,
+} from './backtesting-quant-screen.js';
 
 const statusNode = document.querySelector('#backtesting-run-status');
 const detailNode = document.querySelector('#backtesting-run-detail');
@@ -250,6 +256,22 @@ function renderRun(run) {
         summary.append(item);
     }
     resultNode.append(summary);
+    resultNode.append(
+        quantSection(
+            'Strategy overview',
+            strategyOverviewRows(run),
+            'Strategy identity is the descriptor the server derived for this run; digests identify the implementation and parameters that produced the result below.',
+        ),
+        equityCurveFigure(
+            run.decisions,
+            'Equity curve for simulation run ' + run.runId + ' from stored decision values',
+        ),
+        quantSection(
+            'Risk dashboard (stored run metrics)',
+            runRiskRows(metrics),
+            'Risk figures are the metrics stored with this run, with their recorded unavailable reasons. Nothing here is a risk score, ranking or recommendation.',
+        ),
+    );
 
     const tableWrap = document.createElement('div');
     tableWrap.className = 'table-wrap backtesting-run-table';

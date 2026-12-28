@@ -457,3 +457,98 @@ preview is taller than the period-comparison preview. */
 #ledger-import .field-label{min-width:0}
 #ledger-import .table-wrap{overflow-x:auto}
 .restore-preview-dialog,.confirm-dialog{width:min(720px,calc(100% - 30px))}.restore-preview-text,.confirm-dialog-text{white-space:pre-wrap;overflow-wrap:anywhere;max-height:50vh;overflow-y:auto;border:1px solid #e3e9e3;border-radius:8px;background:#f8faf8;padding:14px 16px;font-size:12px;line-height:1.65;color:#304337}#restore-preview-confirm-button[aria-pressed="true"],#confirm-dialog-confirm-button[aria-pressed="true"]{background:#8a5a12;box-shadow:0 2px 4px #8a5a1233}.confirm-dialog .dialog-actions{flex-wrap:wrap}.confirm-dialog .dialog-actions .button{max-width:100%;min-width:0;white-space:normal;text-align:center;overflow-wrap:anywhere}
+
+/* Mission R Day 9 (slice A): premium home hierarchy + design system.
+   Append-only overrides: earlier rules (including CSS strings pinned
+   by journey/static tests) are untouched; equal-specificity rules
+   here win by cascade order. All existing destinations stay in the
+   nav — it is compacted into one scroll region between the brand
+   and the privacy card instead of overflowing the fixed sidebar. */
+:root{--ink:#172b24;--muted:#5f6f65;--line:#dde5dd;--radius:16px;--radius-small:10px;--shadow:0 1px 2px #20362908,0 8px 24px #2036290a;--shadow-lift:0 2px 4px #2036290d,0 14px 34px #20362914}
+body{background:linear-gradient(180deg,#f7f9f6 0,#f3f6f2 340px,#f5f7f4 100%)}
+.sidebar{padding:22px 14px 16px;overflow:hidden}
+.brand{padding:0 8px 18px;flex-shrink:0}
+.workspace-label{padding:0 10px 8px;color:#66766b}
+.sidebar nav{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;gap:2px;padding-right:2px;scrollbar-width:thin;scrollbar-color:#c9d6cb transparent}
+.sidebar nav::-webkit-scrollbar{width:6px}
+.sidebar nav::-webkit-scrollbar-thumb{background:#c9d6cb;border-radius:3px}
+.nav-item{padding:7px 10px;gap:10px;border-radius:8px;color:#4c5d52;font-size:12.5px;line-height:1.35;min-width:0;overflow-wrap:anywhere}
+.nav-icon{font-size:15px;width:18px;flex-shrink:0}
+.nav-group{padding:13px 10px 3px;color:#6b7a6f}
+.sidebar-bottom{flex-shrink:0;padding-top:12px}
+.privacy-card{padding:11px}
+.sidebar-footer{padding:14px 10px 0;color:#7d8b81}
+.topbar{position:sticky;top:0;z-index:4;background:#f6f8f5eb;backdrop-filter:blur(8px)}
+.breadcrumb{color:#66766b;min-width:0}
+.eyebrow,.workspace-label{color:#5c6d61}
+.page-intro{padding:34px 0 24px}
+.page-intro h1{font-size:clamp(30px,3.4vw,40px);line-height:1.08}
+.intro-copy{color:#5f6f65;line-height:1.65;max-width:62ch}
+.button{border-radius:var(--radius-small);min-height:38px}
+.button-small{min-height:34px}
+.panel{border-radius:var(--radius);box-shadow:var(--shadow);min-width:0}
+.panel-header h2{font-size:17px}
+.panel-header{flex-wrap:wrap}
+.panel-header-actions{flex-wrap:wrap;min-width:0}
+/* Panel tags carry long status text (e.g. run-history counts);
+   they must wrap inside the panel at 320px, never force
+   panel/document horizontal overflow (CI browser smokes). */
+.panel-tag{color:#5c6d61;border-radius:6px;min-width:0;overflow-wrap:anywhere}
+.metric-grid{gap:16px}
+.metric-card{border-radius:var(--radius);padding:20px;box-shadow:var(--shadow);min-width:0}
+.metric-primary{background:linear-gradient(135deg,#0e4a35,#176b4d 58%,#1d7a57);border-color:#0e4a35}
+.metric-value{font-variant-numeric:tabular-nums}
+.metric-foot{color:#66766b;flex-wrap:wrap}
+.metric-primary .metric-foot{color:#d8ecdf}
+.metric-drill{min-height:24px;display:inline-flex;align-items:center}
+.allocation-panel,.quick-panel{padding:22px}
+.action-row{border-radius:var(--radius-small);min-height:52px;min-width:0}
+.action-row small{line-height:1.45}
+.legend-value{font-variant-numeric:tabular-nums;min-width:0;overflow-wrap:anywhere}
+.allocation-visual{display:flex;align-items:center;gap:22px;min-width:0}
+.allocation-donut{flex-shrink:0;width:148px;height:148px}
+.allocation-donut-chart{width:100%;height:100%;display:block}
+.allocation-donut-segment{fill:none;stroke-width:5.2}
+.allocation-donut-total{font-size:4.4px;font-weight:750;fill:var(--ink);text-anchor:middle;font-variant-numeric:tabular-nums}
+.allocation-donut-caption{font-size:2.7px;fill:#66766b;text-anchor:middle;letter-spacing:.4px}
+.allocation-visual-main{flex:1;min-width:0}
+.allocation-visual-main .allocation-legend{grid-template-columns:minmax(0,1fr);gap:10px;margin-top:16px}
+.wealth-trajectory-panel{margin-top:17px;padding:22px;overflow-wrap:anywhere}
+.wealth-trajectory-panel .panel-header{flex-wrap:wrap}
+.wealth-trajectory-content{margin-top:16px;min-width:0}
+.wealth-trajectory-empty{margin:0;padding:20px;border:1px dashed #c9d6cb;border-radius:12px;background:#fbfcfb;color:#5f6f65;font-size:12px;line-height:1.65}
+.wealth-trajectory-empty strong{color:#344c3b}
+.wealth-trajectory-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-bottom:14px}
+.wealth-trajectory-stat{display:grid;gap:6px;min-width:0;padding:13px 14px;border:1px solid var(--line);border-radius:12px;background:#fbfcfb}
+.wealth-trajectory-stat span{font-size:10px;font-weight:650;color:#66766b;line-height:1.5}
+.wealth-trajectory-stat strong{font-size:clamp(16px,1.9vw,22px);letter-spacing:-.4px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.wealth-trajectory-chart{display:block;width:100%;height:190px}
+.wealth-trajectory-gridline{stroke:#e6ede7;stroke-width:1;vector-effect:non-scaling-stroke}
+.wealth-trajectory-zeroline{stroke:#c4a15d;stroke-width:1;stroke-dasharray:4 4;vector-effect:non-scaling-stroke}
+.wealth-trajectory-line{fill:none;stroke:var(--green);stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round;vector-effect:non-scaling-stroke}
+.wealth-trajectory-dot{stroke:var(--green);stroke-width:7;stroke-linecap:round;vector-effect:non-scaling-stroke}
+.wealth-trajectory-axis{display:flex;justify-content:space-between;gap:12px;margin-top:8px;font-size:10px;color:#66766b}
+.wealth-trajectory-note{margin:14px 0 0;font-size:11px;line-height:1.65;color:#5f6f65}
+.wealth-trajectory-note a{color:var(--green);font-weight:700}
+@media(max-width:680px){
+  .topbar{height:auto;min-height:53px;flex-wrap:wrap;padding:8px 0}
+  .breadcrumb{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .topbar-actions{flex-wrap:wrap}
+  .page-intro{flex-wrap:wrap}
+  .intro-actions{align-items:flex-start;flex-direction:row;flex-wrap:wrap}
+  .metric-primary{grid-column:1/-1}
+  .wealth-trajectory-panel{padding:16px}
+  .wealth-trajectory-stats{grid-template-columns:minmax(0,1fr)}
+  .wealth-trajectory-chart{height:150px}
+  .allocation-visual{flex-direction:column;align-items:center}
+  .allocation-donut{width:128px;height:128px}
+  .allocation-visual-main{width:100%}
+  .legend-item{grid-template-columns:9px minmax(0,1fr) auto}
+  .legend-value{font-size:10px}
+}
+@media(forced-colors:active){
+  .wealth-trajectory-line,.wealth-trajectory-dot{stroke:CanvasText}
+  .wealth-trajectory-gridline{stroke:GrayText}
+  .wealth-trajectory-zeroline{stroke:CanvasText}
+  .metric-primary,.panel,.metric-card{border:1px solid CanvasText}
+}

@@ -80,6 +80,7 @@ import { renderFinancialHealthReportHtml } from './financial-health-report.js';
 import { buildMonthlyFinancialReview, renderMonthlyFinancialReviewHtml } from './monthly-financial-review.js';
 import { buildAnnualFinancialReview, renderAnnualFinancialReviewHtml } from './annual-financial-review.js';
 import { announceWorkspaceUpdated, sharedWorkspaceSnapshot, shouldRefreshForEvent } from './workspace-snapshot.js';
+import { buildAllocationShares, buildWealthTrajectory } from './home-visualisations.js';
 
 const STORAGE_KEY = 'pfo-os.dashboard.private.v1';
 const WORKSPACE_CHOICE_NAMESPACE = 'pfo-os.workspace-choice.v1';
@@ -1652,6 +1653,120 @@ function readHistoricalSnapshots() {
     }
 }
 
+
+// Mission R Day 9 (slice A): home wealth-trajectory visualisation.
+// Built with DOM APIs and textContent only (no new innerHTML sink).
+// Data is the already-validated historical-snapshot summary; the
+// caller states the source so sample/unavailable history is
+// disclosed, never presented as the household's real trajectory.
+function renderWealthTrajectory(summary, { sourceLabel, unavailableReason = null }) {
+    const container = $('#wealth-trajectory-content');
+    $('#wealth-trajectory-source').textContent = sourceLabel;
+    container.replaceChildren();
+    const fmtDate = (value) => new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'UTC' })
+        .format(new Date(value + 'T00:00:00Z'));
+    const emptyState = (heading, copy) => {
+        const paragraph = document.createElement('p');
+        paragraph.className = 'wealth-trajectory-empty';
+        const strong = document.createElement('strong');
+        strong.textContent = heading;
+        paragraph.append(strong, document.createTextNode(' ' + copy));
+        container.append(paragraph);
+    };
+    if (unavailableReason) {
+        emptyState('Trajectory unavailable.', unavailableReason);
+        return;
+    }
+    const trajectory = buildWealthTrajectory(summary);
+    if (trajectory.state === 'unavailable') {
+        emptyState('Trajectory unavailable.', trajectory.reason + ' No chart is shown rather than guessing.');
+        return;
+    }
+    if (trajectory.state === 'empty') {
+        emptyState('No recorded snapshots yet.',
+            'Capture a dated snapshot in History and your net-worth trajectory will appear here — nothing is estimated or filled in.');
+        return;
+    }
+    if (trajectory.state === 'single') {
+        emptyState('One recorded snapshot so far.',
+            'Net worth was ' + money(trajectory.latest.netWorth) + ' on ' + fmtDate(trajectory.latest.date)
+            + '. Capture another dated snapshot to see a trajectory; a single point is not drawn as a trend.');
+        return;
+    }
+    const stats = document.createElement('div');
+    stats.className = 'wealth-trajectory-stats';
+    const changeText = (trajectory.change >= 0 ? '+' : '−') + money(Math.abs(trajectory.change))
+        + (trajectory.changePercent === null ? '' : ' (' + (trajectory.changePercent >= 0 ? '+' : '−')
+            + number(Math.abs(trajectory.changePercent)) + '%)');
+    for (const [label, value] of [
+        ['First recorded · ' + fmtDate(trajectory.first.date), money(trajectory.first.netWorth)],
+        ['Latest recorded · ' + fmtDate(trajectory.latest.date), money(trajectory.latest.netWorth)],
+        ['Change across ' + trajectory.points.length + ' snapshots', changeText]
+    ]) {
+        const stat = document.createElement('div');
+        stat.className = 'wealth-trajectory-stat';
+        const statLabel = document.createElement('span');
+        statLabel.textContent = label;
+        const statValue = document.createElement('strong');
+        statValue.textContent = value;
+        stat.append(statLabel, statValue);
+        stats.append(stat);
+    }
+    const svgNs = 'http://www.w3.org/2000/svg';
+    const chart = document.createElementNS(svgNs, 'svg');
+    chart.setAttribute('class', 'wealth-trajectory-chart');
+    chart.setAttribute('viewBox', '0 0 100 100');
+    chart.setAttribute('preserveAspectRatio', 'none');
+    chart.setAttribute('role', 'img');
+    chart.setAttribute('aria-label', 'Wealth trajectory chart: net worth from '
+        + money(trajectory.first.netWorth) + ' on ' + fmtDate(trajectory.first.date)
+        + ' to ' + money(trajectory.latest.netWorth) + ' on ' + fmtDate(trajectory.latest.date)
+        + ' across ' + trajectory.points.length + ' recorded snapshots.');
+    for (const gridY of [8, 50, 92]) {
+        const grid = document.createElementNS(svgNs, 'line');
+        grid.setAttribute('x1', '0'); grid.setAttribute('x2', '100');
+        grid.setAttribute('y1', String(gridY)); grid.setAttribute('y2', String(gridY));
+        grid.setAttribute('class', 'wealth-trajectory-gridline');
+        chart.append(grid);
+    }
+    if (trajectory.zeroY !== null) {
+        const zero = document.createElementNS(svgNs, 'line');
+        zero.setAttribute('x1', '0'); zero.setAttribute('x2', '100');
+        zero.setAttribute('y1', trajectory.zeroY.toFixed(2));
+        zero.setAttribute('y2', trajectory.zeroY.toFixed(2));
+        zero.setAttribute('class', 'wealth-trajectory-zeroline');
+        chart.append(zero);
+    }
+    const line = document.createElementNS(svgNs, 'polyline');
+    line.setAttribute('points', trajectory.polyline);
+    line.setAttribute('class', 'wealth-trajectory-line');
+    chart.append(line);
+    for (const point of trajectory.points) {
+        // Zero-length round-capped strokes stay circular under
+        // preserveAspectRatio="none"; <circle> would distort.
+        const dot = document.createElementNS(svgNs, 'line');
+        dot.setAttribute('x1', point.x.toFixed(2)); dot.setAttribute('x2', point.x.toFixed(2));
+        dot.setAttribute('y1', point.y.toFixed(2)); dot.setAttribute('y2', point.y.toFixed(2));
+        dot.setAttribute('class', 'wealth-trajectory-dot');
+        chart.append(dot);
+    }
+    const axis = document.createElement('div');
+    axis.className = 'wealth-trajectory-axis';
+    const axisStart = document.createElement('span');
+    axisStart.textContent = fmtDate(trajectory.first.date);
+    const axisEnd = document.createElement('span');
+    axisEnd.textContent = fmtDate(trajectory.latest.date);
+    axis.append(axisStart, axisEnd);
+    const pointList = document.createElement('ul');
+    pointList.className = 'sr-only';
+    for (const point of trajectory.points) {
+        const item = document.createElement('li');
+        item.textContent = fmtDate(point.date) + ': net worth ' + money(point.netWorth);
+        pointList.append(item);
+    }
+    container.append(stats, chart, axis, pointList);
+}
+
 function renderHistoricalSnapshots() {
     const body = $('#historical-snapshot-rows');
     const empty = $('#historical-snapshots-empty');
@@ -1684,6 +1799,15 @@ function renderHistoricalSnapshots() {
         }
     }
     const summary = summarizeHistoricalSnapshots(snapshots, CURRENCY);
+    renderWealthTrajectory(summary, showDevelopmentFixture
+        ? { sourceLabel: 'Fictional sample history · not saved' }
+        : workspace === 'demo'
+            ? { sourceLabel: 'Sample history unavailable here', unavailableReason: 'Historical development fixtures are available only in the local development workspace, so no trajectory is shown.' }
+            : !isPrivateWorkspaceAllowed(window.location.hostname)
+                ? { sourceLabel: 'Private history unavailable here', unavailableReason: 'Private history is disabled outside the loopback-only dashboard, so no trajectory is shown.' }
+                : !historicalStorageHealthy
+                    ? { sourceLabel: 'Saved history needs attention', unavailableReason: 'Saved history could not be validated and was left untouched, so no trajectory is shown until valid history is restored.' }
+                    : { sourceLabel: 'Saved snapshots · this device' });
     const trend = $('#historical-net-worth-chart');
     const trendEmpty = $('#historical-trend-empty');
     trend.replaceChildren();
@@ -2309,8 +2433,8 @@ function renderAllocation(totalAssets) {
     // assignments are not governed by the CSP style-src directive.
     const segments = entries.map(([category, value]) =>
         `<span class="allocation-segment" title="${escapeHtml(category)}: ${money(value)}"></span>`).join('');
-    const legend = entries.map(([category, value]) => `<div class="legend-item"><span class="legend-dot"></span><span class="legend-name" title="${escapeHtml(category)}">${escapeHtml(category)}</span><span class="legend-value">${(value / totalAssets * 100).toFixed(1)}%</span></div>`).join('');
-    container.innerHTML = `<div class="allocation-total"><strong>${money(totalAssets)}</strong><span>${entries.length} categories</span></div><div class="allocation-bar" role="img" aria-label="Asset allocation: ${escapeHtml(entries.map(([category, value]) => `${category} ${(value / totalAssets * 100).toFixed(1)} percent`).join(', '))}">${segments}</div><div class="allocation-legend">${legend}</div>`;
+    const legend = entries.map(([category, value]) => `<div class="legend-item"><span class="legend-dot"></span><span class="legend-name" title="${escapeHtml(category)}">${escapeHtml(category)}</span><span class="legend-value">${money(value)} · ${(value / totalAssets * 100).toFixed(1)}%</span></div>`).join('');
+    container.innerHTML = `<div class="allocation-total"><strong>${money(totalAssets)}</strong><span>${entries.length} categories</span></div><div class="allocation-visual"><div class="allocation-donut" aria-hidden="true"></div><div class="allocation-visual-main"><div class="allocation-bar" role="img" aria-label="Asset allocation: ${escapeHtml(entries.map(([category, value]) => `${category} ${(value / totalAssets * 100).toFixed(1)} percent`).join(', '))}">${segments}</div><div class="allocation-legend">${legend}</div></div></div>`;
     container.querySelectorAll('.allocation-segment').forEach((element, index) => {
         element.style.width = (entries[index][1] / totalAssets * 100).toFixed(4) + '%';
         element.style.background = COLORS[index % COLORS.length];
@@ -2318,6 +2442,38 @@ function renderAllocation(totalAssets) {
     container.querySelectorAll('.legend-dot').forEach((element, index) => {
         element.style.background = COLORS[index % COLORS.length];
     });
+    // Mission R Day 9 (slice A): donut of the same exact category
+    // shares as the bar/legend above. Decorative (aria-hidden): the
+    // bar's label and the legend already carry every figure, so the
+    // donut must not announce a second, duplicate allocation.
+    const allocationShares = buildAllocationShares(entries, totalAssets);
+    if (allocationShares.state === 'ready') {
+        const svgNs = 'http://www.w3.org/2000/svg';
+        const donut = document.createElementNS(svgNs, 'svg');
+        donut.setAttribute('viewBox', '0 0 42 42');
+        donut.setAttribute('class', 'allocation-donut-chart');
+        const circumference = 2 * Math.PI * 15.9155;
+        allocationShares.shares.forEach((item, index) => {
+            const ring = document.createElementNS(svgNs, 'circle');
+            ring.setAttribute('cx', '21'); ring.setAttribute('cy', '21'); ring.setAttribute('r', '15.9155');
+            ring.setAttribute('class', 'allocation-donut-segment');
+            ring.setAttribute('stroke', COLORS[index % COLORS.length]);
+            ring.setAttribute('stroke-dasharray',
+                (item.share * circumference).toFixed(3) + ' ' + ((1 - item.share) * circumference).toFixed(3));
+            ring.setAttribute('stroke-dashoffset', (circumference * (0.25 - item.start)).toFixed(3));
+            donut.append(ring);
+        });
+        const donutTotal = document.createElementNS(svgNs, 'text');
+        donutTotal.setAttribute('x', '21'); donutTotal.setAttribute('y', '20');
+        donutTotal.setAttribute('class', 'allocation-donut-total');
+        donutTotal.textContent = money(totalAssets);
+        const donutCaption = document.createElementNS(svgNs, 'text');
+        donutCaption.setAttribute('x', '21'); donutCaption.setAttribute('y', '24.5');
+        donutCaption.setAttribute('class', 'allocation-donut-caption');
+        donutCaption.textContent = 'total assets';
+        donut.append(donutTotal, donutCaption);
+        container.querySelector('.allocation-donut').append(donut);
+    }
     const concentration = analyzeDiversification({
         currency: CURRENCY,
         totalValue: { amount: totalAssets, currency: CURRENCY },
