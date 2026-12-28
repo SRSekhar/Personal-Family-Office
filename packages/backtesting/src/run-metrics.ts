@@ -79,6 +79,26 @@ export interface RunTradeStatistics {
     /** Most negative per-trade P&L, in paise; null with no losing trade. */
     readonly largestLossMinorUnits: number | null;
     readonly largestLossMinorUnitsUnavailableReason: string | null;
+    /**
+     * Expectancy: mean realised P&L per closed trade in paise
+     * (total realised / closed trades, breakeven trades included in
+     * the denominator); null with no closed trade. Mission R Day 3.
+     */
+    readonly expectancyMinorUnits: number | null;
+    readonly expectancyMinorUnitsUnavailableReason: string | null;
+    /**
+     * Payoff ratio: average win / absolute average loss. Null when
+     * there is no winning or no losing trade; never infinite.
+     */
+    readonly payoffRatio: number | null;
+    readonly payoffRatioUnavailableReason: string | null;
+    /**
+     * Longest run of consecutive winning / losing closed trades in
+     * execution order. A breakeven trade breaks both streaks. Zero
+     * when there is no such trade (a count, like the trade counts).
+     */
+    readonly maxConsecutiveWinningTrades: number;
+    readonly maxConsecutiveLosingTrades: number;
     /** Lots still held at the last decision. */
     readonly openTradeCount: number;
     /** Final portfolio value minus final cash, in paise. */
@@ -278,6 +298,17 @@ export function computeTradeStatistics(input: {
     const wins = closedRealized.filter((value) => value > 0);
     const losses = closedRealized.filter((value) => value < 0);
     const breakeven = closedRealized.filter((value) => value === 0);
+    let maxConsecutiveWinningTrades = 0;
+    let maxConsecutiveLosingTrades = 0;
+    let winStreak = 0;
+    let lossStreak = 0;
+    for (const value of closedRealized) {
+        winStreak = value > 0 ? winStreak + 1 : 0;
+        lossStreak = value < 0 ? lossStreak + 1 : 0;
+        maxConsecutiveWinningTrades = Math.max(maxConsecutiveWinningTrades, winStreak);
+        maxConsecutiveLosingTrades = Math.max(maxConsecutiveLosingTrades, lossStreak);
+    }
+    const totalRealizedMinorUnits = closedRealized.reduce((total, value) => total + value, 0);
     const grossWinning = wins.reduce((total, value) => total + value, 0);
     const grossLosing = losses.reduce((total, value) => total + value, 0);
     let openTradeCount = 0;
@@ -298,7 +329,7 @@ export function computeTradeStatistics(input: {
         winRate: closedRealized.length === 0 ? null : wins.length / closedRealized.length,
         winRateUnavailableReason:
             closedRealized.length === 0 ? 'Win rate requires at least one closed trade.' : null,
-        totalRealizedMinorUnits: closedRealized.reduce((total, value) => total + value, 0),
+        totalRealizedMinorUnits,
         grossWinningMinorUnits: grossWinning,
         grossLosingMinorUnits: grossLosing,
         profitFactor: losses.length === 0 ? null : grossWinning / Math.abs(grossLosing),
@@ -316,6 +347,22 @@ export function computeTradeStatistics(input: {
         largestLossMinorUnits: losses.length === 0 ? null : Math.min(...losses),
         largestLossMinorUnitsUnavailableReason:
             losses.length === 0 ? 'Largest loss requires at least one losing trade.' : null,
+        expectancyMinorUnits:
+            closedRealized.length === 0 ? null : totalRealizedMinorUnits / closedRealized.length,
+        expectancyMinorUnitsUnavailableReason:
+            closedRealized.length === 0 ? 'Expectancy requires at least one closed trade.' : null,
+        payoffRatio:
+            wins.length === 0 || losses.length === 0
+                ? null
+                : grossWinning / wins.length / Math.abs(grossLosing / losses.length),
+        payoffRatioUnavailableReason:
+            wins.length === 0
+                ? 'Payoff ratio requires at least one winning trade.'
+                : losses.length === 0
+                  ? 'Payoff ratio requires at least one losing trade.'
+                  : null,
+        maxConsecutiveWinningTrades,
+        maxConsecutiveLosingTrades,
         openTradeCount,
         openPositionValueMinorUnits,
         unmatchedSellQuantity,

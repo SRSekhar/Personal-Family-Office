@@ -1221,6 +1221,33 @@ export function validateBacktestRunResult(
         || !derivedMatches(stats.largestLossMinorUnits, expectedStats.largestLossMinorUnits, engineStats.largestLossMinorUnits)) {
         throw new RangeError('Trade statistics derived figures do not reconcile with the reconstructed closed trades.');
     }
+    // Expectancy / payoff / streaks (Mission R Day 3): older stored
+    // records may lack them, but when present they must reconcile
+    // with the reconstructed closed trades, exactly like the
+    // attribution fields above. A fabricated expectancy under a
+    // recomputed digest is refused, never served.
+    for (const [field, reasonField, expected, engineValue] of [
+        ['expectancyMinorUnits', 'expectancyMinorUnitsUnavailableReason', expectedStats.expectancyMinorUnits, engineStats.expectancyMinorUnits],
+        ['payoffRatio', 'payoffRatioUnavailableReason', expectedStats.payoffRatio, engineStats.payoffRatio]
+    ] as const) {
+        if (rawStats[field] !== undefined) {
+            const actual = rawStats[field] as number | null;
+            const reason = rawStats[reasonField] as string | null;
+            requireMetricPair(actual, reason, 'Trade statistics ' + field);
+            if (!derivedMatches(actual, expected, engineValue)) {
+                throw new RangeError('Trade statistics ' + field + ' does not reconcile with the reconstructed closed trades.');
+            }
+        }
+    }
+    for (const [field, expected, engineValue] of [
+        ['maxConsecutiveWinningTrades', expectedStats.maxConsecutiveWinningTrades, engineStats.maxConsecutiveWinningTrades],
+        ['maxConsecutiveLosingTrades', expectedStats.maxConsecutiveLosingTrades, engineStats.maxConsecutiveLosingTrades]
+    ] as const) {
+        if (rawStats[field] !== undefined
+            && (!Number.isSafeInteger(rawStats[field]) || (rawStats[field] !== expected && rawStats[field] !== engineValue))) {
+            throw new RangeError('Trade statistics ' + field + ' does not reconcile with the reconstructed closed trades.');
+        }
+    }
     // Benchmark / risk-adjusted metrics: finite-or-null-with-reason,
     // sign ranges, and the alpha identity. Their full recomputation
     // needs the benchmark bars, which the run record does not carry;

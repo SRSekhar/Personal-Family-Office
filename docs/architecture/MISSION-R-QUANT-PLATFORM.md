@@ -169,3 +169,50 @@ and read back on `main`, then COMPLETE for that slice only. The
 whole product remains PARTIAL at the same owner/external gates as
 before (market-data licence, broker, paid AI activation, tax
 confirmation); Mission R does not move those gates.
+
+## Day 3 slice B — equity curve, drawdown path, cost drag (local)
+
+Audit first: win rate, profit factor and FIFO trade statistics
+(`run-metrics.ts`); volatility, Sharpe, Sortino, turnover, benchmark
+total return, alpha, tracking error and information ratio
+(`benchmark-metrics.ts`, explicit rates/benchmark only, no defaults);
+maximum drawdown with peak/trough/recovery, CAGR, XIRR, total
+return, per-fill fee/commission/slippage/tick adjustment and run
+cost totals (`simulation.ts`); explicit position sizing
+(fixed quantity / fixed cash / fraction of portfolio value,
+`strategy-definition.ts`, reproducible from the recorded strategy
+digests plus the registry entry) — all already existed and were not
+rebuilt. Regression beta/correlation remain deliberately not
+estimated (alpha is the arithmetic difference, as documented).
+
+Genuine gaps implemented in `packages/backtesting/src/equity-curve.ts`
+plus trade-statistic extensions in `run-metrics.ts`:
+
+- `buildEquityCurve`: one point per recorded decision valuation
+  (value, cash, holdings value, period return, cumulative return
+  versus the explicitly supplied initial capital, running peak,
+  drawdown from peak) with maximum/current drawdown, longest
+  underwater stretch in decision points, and best/worst period
+  returns. No initial-capital point is synthesised at an invented
+  time; malformed valuations (out-of-order times, cash above value,
+  non-positive value) throw, unsupported figures are null with a
+  reason. Maximum drawdown reconciles with `SimulationMetrics`.
+- `computeCalmarRatio`: CAGR / |maximum drawdown| over figures the
+  caller already computed; unavailable, never infinite, at zero
+  drawdown.
+- `computeCostDrag`: fee/commission/slippage/signed-tick-cost
+  attribution by side and as fractions of supplied initial capital;
+  explicit costs and slippage reconcile with the run totals, and
+  the all-in figure is attribution versus the reference open, never
+  a second cash deduction.
+- Trade statistics gain expectancy (mean realised P&L per closed
+  trade), payoff ratio (average win / |average loss|, never
+  infinite) and longest winning/losing streaks (breakeven breaks
+  both). Stored-run validation reconciles the new fields when
+  present and still loads legacy records that lack them; a
+  fabricated expectancy or streak is refused.
+
+Not in this slice: chart/UI rendering of the curve, benchmark
+overlay series (needs the benchmark bars, which run records do not
+carry — provenance only), and any change to stored run shape beyond
+the additive trade-statistic fields.
