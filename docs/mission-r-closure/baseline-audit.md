@@ -55,7 +55,7 @@ Classification scale (strict, product-level):
 
 A merged PR and a green slice test suite do not by themselves make a
 capability VERIFIED COMPLETE under this scale; several Mission R slices
-are complete *as libraries* and partial *as product*.
+are complete _as libraries_ and partial _as product_.
 
 ## Headline verdict
 
@@ -134,6 +134,7 @@ persistence, and productisation gaps, not safety breaches.
 ## Findings
 
 ### F1 — Day 5/6/8 layers have zero production consumers (PARTIAL, structural)
+
 `packages/ai/src/financial-context.ts` (`buildFinancialContext`,
 `selectContextSections`), `anomaly-report.ts` (`runAnomalyScan`,
 `validateAiReport`), `workforce.ts` (`createWorkforce`), and the whole
@@ -143,6 +144,7 @@ them. `@pfo/ai`, `@pfo/automation`, `@pfo/research` declare no workspace
 dependencies, which is consistent with — and enables — this isolation.
 
 ### F2 — Command centres are mirror/concept surfaces (honest, but not live)
+
 `ai-command-centre.js` re-declares Day 5 section/evidence/provenance/
 anomaly vocabularies and reads only persisted AI research records +
 provider selection; all seven context sections render as "Missing —
@@ -157,6 +159,7 @@ Neither centre can enable an agent, start a task, build a context, or
 run a scan.
 
 ### F3 — Workforce and automation state cannot persist
+
 `workforce.ts` is explicitly in-memory with no serialize/parse pair;
 `automation` can serialize only its audit history
 (`serializeAuditHistory`/`parseAuditHistory`) — events, workflows,
@@ -168,6 +171,7 @@ event backlog (`indicator.computed`, `signal.evaluated`,
 `risk.cap-breached`) has no implementation anywhere in source.
 
 ### F4 — Paper risk is engine-complete, product-unreachable
+
 `paper-risk.ts` + `PaperPortfolio` integration is real (limits,
 pause/kill, breach alerts, idempotent `clientOrderId`, 19 tests). The
 dashboard boundary (`scripts/dashboard/paper-portfolio.mjs`) whitelists
@@ -179,28 +183,31 @@ UTC-day daily-loss baseline, gapping fills can breach caps post-fill
 (alerted, not prevented), no limit/stop orders, shorts rejected.
 
 ### F5 — Quant library depth exceeds quant product surface
-Indicators are reachable only indirectly: indicator *conditions* via
+
+Indicators are reachable only indirectly: indicator _conditions_ via
 API-submitted strategy definitions. The raw indicator functions,
 strategy registry (append-only, digest-addressed, serializable — but
 stored nowhere), equity curve/cost drag, run manifests/version
 comparison, walk-forward + stability + ranking, and research screening
 have no dashboard/server/CLI consumer. Stored runs and run comparison
-*are* server-backed (`BacktestRunWorkspace`, `/runs`, `/runs/compare`)
+_are_ server-backed (`BacktestRunWorkspace`, `/runs`, `/runs/compare`)
 and the quant screen renders equity geometry from stored decisions —
 that part is verified product.
 
 ### F6 — Research/planning Day 7 items are library-only
+
 Watchlist (617 lines, versioned serialize/parse), peer comparison,
 thesis/scenarios, portfolio overlap, and FIRE withdrawal simulation
 exist with tests; none is reachable from the dashboard (no watchlist/
 peer UI; overlap/withdrawal runtime files copied but unimported — see
-wiring map). What *is* wired from that slice: portfolio-risk dashboard
+wiring map). What _is_ wired from that slice: portfolio-risk dashboard
 and the pre-existing FIRE simulator/records. Research engine/report/
 records are partially wired via AI research records persistence in the
 dashboard (explanations/recommendations, backup-covered) and product-
 acceptance tests, but there is no research-run UI.
 
 ### F7 — Duplicated contracts across dashboard mirrors and packages
+
 Provider selection exists twice (`packages/ai/src/provider-selection.ts`
 and `apps/dashboard/ai-provider-selection.js`, "mirror of" by comment);
 dataset eligibility exists three times (`packages/market-data`,
@@ -213,6 +220,7 @@ vocabularies, but every future change must be made in 2–3 places with
 only substring tests guarding some of them.
 
 ### F8 — Providers: gated correctly, none operational
+
 Gemini/Muse/Claude/local/Ollama/Bedrock/openai-compatible providers
 exist in `packages/ai/src/providers.ts` with triple gates (owner
 approval + positive spend limit + env-named key), pinned endpoints for
@@ -228,6 +236,7 @@ integration is operational, so any "integration complete" claim would
 be false.
 
 ### F9 — Documentation inconsistency in-tree
+
 `CHANGELOG.md` top entry still describes Day 7 files as absent and
 Day 9 as PARTIAL/local, while
 `docs/product/MISSION-R-RELEASE-READINESS-2026-12-28.md` records Day 7
@@ -237,16 +246,18 @@ PR #629 / main `a99cc39b`. Closure should refresh both; this slice does
 not edit them (ownership).
 
 ### F10 — Security posture (verified in source)
+
 Loopback-only bind; CSP `connect-src 'self'` with frame/object/base
 restrictions; `nosniff`/`X-Frame-Options: DENY`; opt-in operator token
-+ 30-minute sessions gating `/api/v1/*` when enabled (disabled =
-loopback-only, no login — disclosed at startup); command centres and
-quant screen render via `textContent`/DOM APIs with no-HTML-sink tests;
-persisted AI selection/lab records refuse credential-shaped fields;
-Ollama proxy is endpoint-pinned loopback with size/timeout caps and no
-prompt logging. Residual: auth remains opt-in, so the security model
-still depends on the loopback boundary; production/remote deployment
-is not delivered.
+
+- 30-minute sessions gating `/api/v1/*` when enabled (disabled =
+  loopback-only, no login — disclosed at startup); command centres and
+  quant screen render via `textContent`/DOM APIs with no-HTML-sink tests;
+  persisted AI selection/lab records refuse credential-shaped fields;
+  Ollama proxy is endpoint-pinned loopback with size/timeout caps and no
+  prompt logging. Residual: auth remains opt-in, so the security model
+  still depends on the loopback boundary; production/remote deployment
+  is not delivered.
 
 ## What is genuinely verified complete
 
