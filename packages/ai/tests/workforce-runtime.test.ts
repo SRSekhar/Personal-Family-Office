@@ -37,7 +37,7 @@ function harness(store: WorkforceRuntimeStore = createInMemoryWorkforceRuntimeSt
     return {
         runtime: make(),
         store,
-        advance: (ms: number) => {
+        advance: (ms: number): void => {
             nowMs += ms;
         },
         nowIso: () => new Date(nowMs).toISOString(),
@@ -224,7 +224,7 @@ describe('submit and idempotency', () => {
                 title: 'Other',
                 maxRetries: 1,
             }),
-        ).toThrowError(expect.objectContaining({ code: 'idempotency-conflict' }));
+        ).toThrow(expect.objectContaining({ code: 'idempotency-conflict' }));
         expect(runtime.listTasks()).toHaveLength(1);
     });
 
@@ -262,7 +262,7 @@ describe('approval gate', () => {
                 maxRetries: 0,
             });
             expect(runtime.claimNext('worker-1')).toBeNull();
-            expect(() => runtime.claimTask(task.id, 'worker-1')).toThrowError(
+            expect(() => runtime.claimTask(task.id, 'worker-1')).toThrow(
                 expect.objectContaining({ code: 'approval-required' }),
             );
             // An approval for the wrong action class is refused outright.
@@ -327,7 +327,7 @@ describe('lease, heartbeat, timeout and crash recovery', () => {
         advance(4_000);
         const beaten = runtime.heartbeat(task.id, 'worker-1', { leaseMs: 5_000 });
         expect(Date.parse(beaten.lease?.expiresAt ?? '')).toBe(START + 9_000);
-        expect(() => runtime.heartbeat(task.id, 'worker-2')).toThrowError(
+        expect(() => runtime.heartbeat(task.id, 'worker-2')).toThrow(
             expect.objectContaining({ code: 'lease-not-held' }),
         );
         advance(4_000); // past the original expiry, within the extended one
@@ -345,7 +345,7 @@ describe('lease, heartbeat, timeout and crash recovery', () => {
         });
         runtime.claimNext('worker-1', { leaseMs: 5_000 });
         advance(5_000);
-        expect(() => runtime.heartbeat(task.id, 'worker-1')).toThrowError(
+        expect(() => runtime.heartbeat(task.id, 'worker-1')).toThrow(
             expect.objectContaining({ code: 'lease-expired' }),
         );
     });
@@ -422,7 +422,7 @@ describe('retry, dead-letter and cancel', () => {
         expect(cancelled.lease).toBeUndefined();
         expect(() =>
             runtime.complete(task.id, 'worker-1', SPECIALIST_HANDLERS.portfolio(context(nowIso()))),
-        ).toThrowError(expect.objectContaining({ code: 'invalid-state' }));
+        ).toThrow(expect.objectContaining({ code: 'invalid-state' }));
         expect(() => runtime.cancel(task.id, 'again')).toThrow(WorkforceRuntimeError);
         expect(runtime.claimNext('worker-1')).toBeNull();
     });
@@ -508,7 +508,7 @@ describe('JSON file persistence', () => {
         writeFileSync(path, JSON.stringify(envelope), 'utf8');
         expect(() =>
             createWorkforceRuntime({ store: createJsonFileWorkforceRuntimeStore(path) }),
-        ).toThrowError(expect.objectContaining({ code: 'store-corrupt' }));
+        ).toThrow(expect.objectContaining({ code: 'store-corrupt' }));
     });
 
     it('truncated file fails closed', () => {
@@ -517,7 +517,7 @@ describe('JSON file persistence', () => {
         writeFileSync(path, '{"version":1,"checksum":"abc', 'utf8');
         expect(() =>
             createWorkforceRuntime({ store: createJsonFileWorkforceRuntimeStore(path) }),
-        ).toThrowError(expect.objectContaining({ code: 'store-corrupt' }));
+        ).toThrow(expect.objectContaining({ code: 'store-corrupt' }));
     });
 
     it('a failed save rolls back the in-memory mutation', () => {
