@@ -77,7 +77,7 @@ describe('lockfileIntegrityFor', () => {
 describe('pinned license packages', () => {
     it('pins both resolved minimatch versions', () => {
         expect(PINNED_LICENSE_PACKAGE_SPECS.has('minimatch@11.0.9')).toBe(true);
-        expect(PINNED_LICENSE_PACKAGE_SPECS.has('minimatch@11.0.13')).toBe(true);
+        expect(PINNED_LICENSE_PACKAGE_SPECS.has('minimatch@11.0.23')).toBe(true);
     });
 
     it('every pin resolves to an integrity in the repository lockfile', async () => {
