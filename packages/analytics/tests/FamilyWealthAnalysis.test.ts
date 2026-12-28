@@ -145,6 +145,8 @@ function completeInput(): FamilyWealthAnalysisInput {
                 instrumentId: 'MF-INDEX',
                 instrumentName: 'Index Fund',
                 assetClass: 'mutual-fund',
+                // Caller assertion: diversified fund, no single sector.
+                sectorNotApplicable: true,
                 quantity: 100.5,
                 costBasisMinorUnits: 1_500_000,
                 valueMinorUnits: 1_800_000,
@@ -253,16 +255,20 @@ describe('analyzeFamilyWealth', () => {
             .reduce((sum, row) => sum + row.amountMinorUnits, 0);
         expect(verified).toBe(result.family.liabilitiesVerifiedMinorUnits);
         expect(estimated).toBe(result.family.liabilitiesEstimatedMinorUnits);
-        expect(() => analyzeFamilyWealth({
-            ...input,
-            liabilities: [{
-                memberId: 'member-asha',
-                description: 'Ghost loan',
-                amountMinorUnits: 1,
-                basis: 'verified' as const,
-                accountId: 'acct-missing',
-            }],
-        })).toThrow(/unknown account/);
+        expect(() =>
+            analyzeFamilyWealth({
+                ...input,
+                liabilities: [
+                    {
+                        memberId: 'member-asha',
+                        description: 'Ghost loan',
+                        amountMinorUnits: 1,
+                        basis: 'verified' as const,
+                        accountId: 'acct-missing',
+                    },
+                ],
+            }),
+        ).toThrow(/unknown account/);
     });
 
     it('splits actual and beneficial ownership into separate subtotals', () => {
@@ -350,6 +356,32 @@ describe('analyzeFamilyWealth', () => {
                 (1_800_000 / 5_200_000) ** 2,
             12,
         );
+    });
+
+    it('sector concentration fails closed when a verified holding is sector-unclassified', () => {
+        const input = completeInput();
+        const result = analyzeFamilyWealth({
+            ...input,
+            holdings: input.holdings.map((h) =>
+                h.instrumentId === 'MF-INDEX' ? { ...h, sectorNotApplicable: undefined } : h,
+            ),
+        });
+        expect(result.sectorConcentration).toBeNull();
+        expect(result.sectorConcentrationUnavailableReason).toMatch(
+            /suppressed: 1800000 minor units.*MF-INDEX/,
+        );
+        expect(result.sectorConcentrationUnavailableReason).toMatch(
+            /classified subset alone would overstate/,
+        );
+        // Ambiguous sector + sectorNotApplicable refuses.
+        expect(() =>
+            analyzeFamilyWealth({
+                ...input,
+                holdings: input.holdings.map((h) =>
+                    h.instrumentId === 'RELIANCE' ? { ...h, sectorNotApplicable: true } : h,
+                ),
+            }),
+        ).toThrow(/ambiguous/);
     });
 
     it('computes performance with the net-gain identity in both views', () => {
@@ -502,7 +534,9 @@ describe('analyzeFamilyWealth', () => {
         };
         const result = analyzeFamilyWealth(input);
         expect(result.sectorConcentration).toBeNull();
-        expect(result.sectorConcentrationUnavailableReason).toMatch(/no holding carries a sector/);
+        expect(result.sectorConcentrationUnavailableReason).toMatch(
+            /suppressed: 3400000 minor units.*RELIANCE, HDFCBANK/,
+        );
         expect(result.instrumentConcentration).not.toBeNull();
     });
 
@@ -561,32 +595,47 @@ describe('analyzeFamilyWealth', () => {
 describe('analyzeFamilyWealth audit S4-3/S4-4 regressions', () => {
     it('refuses negative holding values', () => {
         const input = completeInput();
-        expect(() => analyzeFamilyWealth({
-            ...input,
-            holdings: [holding({
-                accountId: 'acct-asha-broker', instrumentId: 'X',
-                costBasisMinorUnits: 100000, valueMinorUnits: -50000,
-                unrealizedPnlMinorUnits: -150000,
-            })],
-        })).toThrow(/valueMinorUnits/);
+        expect(() =>
+            analyzeFamilyWealth({
+                ...input,
+                holdings: [
+                    holding({
+                        accountId: 'acct-asha-broker',
+                        instrumentId: 'X',
+                        costBasisMinorUnits: 100000,
+                        valueMinorUnits: -50000,
+                        unrealizedPnlMinorUnits: -150000,
+                    }),
+                ],
+            }),
+        ).toThrow(/valueMinorUnits/);
     });
     it('refuses unrealised P&L that does not equal value minus cost', () => {
         const input = completeInput();
-        expect(() => analyzeFamilyWealth({
-            ...input,
-            holdings: [holding({
-                accountId: 'acct-asha-broker', instrumentId: 'X',
-                costBasisMinorUnits: 100000, valueMinorUnits: 100000,
-                unrealizedPnlMinorUnits: 999999,
-            })],
-        })).toThrow(/unreconciled/);
+        expect(() =>
+            analyzeFamilyWealth({
+                ...input,
+                holdings: [
+                    holding({
+                        accountId: 'acct-asha-broker',
+                        instrumentId: 'X',
+                        costBasisMinorUnits: 100000,
+                        valueMinorUnits: 100000,
+                        unrealizedPnlMinorUnits: 999999,
+                    }),
+                ],
+            }),
+        ).toThrow(/unreconciled/);
     });
     it('refuses the same manual holding passed twice', () => {
         const input = completeInput();
         const dup = manual('manual-dup', 'member-asha', 'ppf', 500000, 'verified');
-        expect(() => analyzeFamilyWealth({
-            ...input, manualHoldings: [dup, dup],
-        })).toThrow(/Duplicate manual holding id 'manual-dup'/);
+        expect(() =>
+            analyzeFamilyWealth({
+                ...input,
+                manualHoldings: [dup, dup],
+            }),
+        ).toThrow(/Duplicate manual holding id 'manual-dup'/);
     });
 });
 
@@ -598,18 +647,20 @@ describe('family net-worth reconciliation and drill-down (fin-intel C)', () => {
             expect(member.verified.differenceMinorUnits).toBe(0);
             expect(member.includingEstimates.identityHolds).toBe(true);
             expect(member.verified.assetsMinorUnits).toBe(
-                (member.verified.components.holdingsMinorUnits ?? 0)
-                + member.verified.components.manualAssetsMinorUnits
-                + (member.verified.components.cashMinorUnits ?? 0),
+                (member.verified.components.holdingsMinorUnits ?? 0) +
+                    member.verified.components.manualAssetsMinorUnits +
+                    (member.verified.components.cashMinorUnits ?? 0),
             );
         }
         expect(result.reconciliation.family.verified.identityHolds).toBe(true);
         expect(result.reconciliation.family.includingEstimates.identityHolds).toBe(true);
         expect(result.reconciliation.family.memberSumEqualsFamily).toBe(true);
-        expect(result.reconciliation.family.memberSumVerifiedMinorUnits)
-            .toBe(result.family.netWorthVerified.value);
-        expect(result.reconciliation.family.exceptions.join(' '))
-            .toMatch(/Shared-ownership residual/);
+        expect(result.reconciliation.family.memberSumVerifiedMinorUnits).toBe(
+            result.family.netWorthVerified.value,
+        );
+        expect(result.reconciliation.family.exceptions.join(' ')).toMatch(
+            /Shared-ownership residual/,
+        );
     });
 
     it('drills allocation rows to holdings/manual/cash that sum to each row', () => {
@@ -617,31 +668,35 @@ describe('family net-worth reconciliation and drill-down (fin-intel C)', () => {
         const allocation = result.allocationVerified;
         expect(allocation).not.toBeNull();
         for (const row of allocation?.rows ?? []) {
-            expect(row.holdings.reduce((sum, h) => sum + h.valueMinorUnits, 0))
-                .toBe(row.valueMinorUnits);
+            expect(row.holdings.reduce((sum, h) => sum + h.valueMinorUnits, 0)).toBe(
+                row.valueMinorUnits,
+            );
         }
         expect(allocation?.reconciliation.identityHolds).toBe(true);
         const cashRow = allocation?.rows.find((row) => row.assetClass === 'cash');
         expect(cashRow?.holdings.every((h) => h.source === 'cash')).toBe(true);
         expect(cashRow?.holdings.map((h) => h.accountId)).toContain('acct-asha-broker');
         const equityRow = allocation?.rows.find((row) => row.assetClass === 'equity');
-        expect(equityRow?.holdings.map((h) => h.instrumentId).sort())
-            .toEqual(['HDFCBANK', 'RELIANCE']);
+        expect(equityRow?.holdings.map((h) => h.instrumentId).sort()).toEqual([
+            'HDFCBANK',
+            'RELIANCE',
+        ]);
         expect(equityRow?.holdings[0]?.memberId).toBe('member-asha');
     });
 
     it('reconciles sector coverage and drills concentration to holdings', () => {
         const result = analyzeFamilyWealth(completeInput());
         expect(result.sectorConcentration?.reconciliation.identityHolds).toBe(true);
-        expect(result.sectorConcentration?.reconciliation.sectorValueMinorUnits)
-            .toBe(3_400_000);
+        expect(result.sectorConcentration?.reconciliation.sectorValueMinorUnits).toBe(3_400_000);
         for (const sector of result.sectorConcentration?.sectors ?? []) {
-            expect(sector.holdings.reduce((sum, h) => sum + h.valueMinorUnits, 0))
-                .toBe(sector.valueMinorUnits);
+            expect(sector.holdings.reduce((sum, h) => sum + h.valueMinorUnits, 0)).toBe(
+                sector.valueMinorUnits,
+            );
         }
         for (const instrument of result.instrumentConcentration?.topInstruments ?? []) {
-            expect(instrument.holdings.reduce((sum, h) => sum + h.valueMinorUnits, 0))
-                .toBe(instrument.valueMinorUnits);
+            expect(instrument.holdings.reduce((sum, h) => sum + h.valueMinorUnits, 0)).toBe(
+                instrument.valueMinorUnits,
+            );
         }
     });
 
@@ -649,15 +704,14 @@ describe('family net-worth reconciliation and drill-down (fin-intel C)', () => {
         const base = completeInput();
         const result = analyzeFamilyWealth({
             ...base,
-            cash: base.cash.map((entry) => entry.accountId === 'acct-asha-broker'
-                ? { ...entry, cashMinorUnits: null }
-                : entry),
+            cash: base.cash.map((entry) =>
+                entry.accountId === 'acct-asha-broker' ? { ...entry, cashMinorUnits: null } : entry,
+            ),
         });
         expect(result.reconciliation.family.verified.identityHolds).toBeNull();
         expect(result.reconciliation.family.verified.assetsMinorUnits).toBeNull();
         expect(result.reconciliation.family.memberSumEqualsFamily).toBeNull();
-        const asha = result.reconciliation.members
-            .find((m) => m.memberId === 'member-asha');
+        const asha = result.reconciliation.members.find((m) => m.memberId === 'member-asha');
         expect(asha?.exceptions.join(' ')).toMatch(/Cash is unavailable/);
     });
 });

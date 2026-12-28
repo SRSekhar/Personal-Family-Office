@@ -24,6 +24,7 @@ const copies = [
         'FireScenarioComparison.js',
         'RequiredFireContribution.js',
         'FireSimulator.js',
+        'FireWithdrawalSimulation.js',
         'GoalProgress.js',
         'FinancialPlanning.js',
         'ProgressiveTaxMath.js',
@@ -33,8 +34,18 @@ const copies = [
         'InvestmentDrawdownMath.js',
     ].map((name) => [resolve(source, name), resolve(destination, name)]),
     [resolve(analyticsSource, 'RiskAnalysis.js'), resolve(analyticsDestination, 'RiskAnalysis.js')],
-    [resolve(analyticsSource, 'PortfolioRiskSummary.js'), resolve(analyticsDestination, 'PortfolioRiskSummary.js')],
-    [resolve(analyticsSource, 'PlanningAnalysis.js'), resolve(analyticsDestination, 'PlanningAnalysis.js')],
+    [
+        resolve(analyticsSource, 'PortfolioRiskSummary.js'),
+        resolve(analyticsDestination, 'PortfolioRiskSummary.js'),
+    ],
+    [
+        resolve(analyticsSource, 'PortfolioOverlapAnalysis.js'),
+        resolve(analyticsDestination, 'PortfolioOverlapAnalysis.js'),
+    ],
+    [
+        resolve(analyticsSource, 'PlanningAnalysis.js'),
+        resolve(analyticsDestination, 'PlanningAnalysis.js'),
+    ],
     [
         resolve(analyticsSource, 'DiversificationAnalysis.js'),
         resolve(analyticsDestination, 'DiversificationAnalysis.js'),
@@ -121,10 +132,7 @@ const copies = [
         'guard/Guard.js',
         'result/Result.js',
         'errors/DomainError.js',
-    ].map((name) => [
-        resolve(coreSource, name),
-        resolve(coreDestination, name),
-    ]),
+    ].map((name) => [resolve(coreSource, name), resolve(coreDestination, name)]),
     [
         resolve(reportSource, 'FireScenarioReport.js'),
         resolve(reportDestination, 'FireScenarioReport.js'),
@@ -221,12 +229,12 @@ for (const [from, to] of copies) {
     let rewritten = original;
     for (const [specifier, target] of bareSpecifierTargets) {
         const relativeTarget = relative(dirname(to), target).split(sep).join('/');
-        const importPath = relativeTarget.startsWith('.')
-            ? relativeTarget
-            : `./${relativeTarget}`;
+        const importPath = relativeTarget.startsWith('.') ? relativeTarget : `./${relativeTarget}`;
         rewritten = rewritten
-            .split(`from '${specifier}'`).join(`from '${importPath}'`)
-            .split(`from "${specifier}"`).join(`from "${importPath}"`);
+            .split(`from '${specifier}'`)
+            .join(`from '${importPath}'`)
+            .split(`from "${specifier}"`)
+            .join(`from "${importPath}"`);
     }
     if (rewritten !== original) {
         await writeFile(to, rewritten, 'utf8');
