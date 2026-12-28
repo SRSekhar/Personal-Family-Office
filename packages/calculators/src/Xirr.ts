@@ -205,8 +205,7 @@ const MAX_LOG_RATE_WIDTH = 400;
  * space where NPV(u) = sum(amount * exp(-years * u)). Every root
  * lies inside a finite interval: far enough right the first flow
  * dominates the rest, far enough left the last flow does (bounds
- * below make the remainder smaller than the dominant term by a
- * factor of e). Inside, recursive subdivision with term-wise
+ * below ensure strict dominance). Inside, recursive subdivision with term-wise
  * interval bounds on NPV and dNPV/du certifies sub-intervals.
  * Returns exp(u) - 1 only for a certified unique root.
  */
@@ -217,8 +216,12 @@ function solveUniqueRootAmongSignChanges(flows: readonly NormalizedFlow[]): numb
     const beforeLast = flows[flows.length - 2] as NormalizedFlow;
     const restAfterFirst = flows.slice(1).reduce((sum, flow) => sum + Math.abs(flow.amount), 0);
     const restBeforeLast = flows.slice(0, -1).reduce((sum, flow) => sum + Math.abs(flow.amount), 0);
-    const upperU = Math.log(restAfterFirst / Math.abs(first.amount)) / second.years + 1;
-    const lowerU = -(Math.log(restBeforeLast / Math.abs(last.amount)) / (last.years - beforeLast.years) + 1);
+    // The second flow bounds the discounted tail only for u >= 0.
+    // The penultimate flow bounds the preceding terms only for u <= 0.
+    // When an endpoint already dominates at zero, keep that half-line
+    // boundary and the existing one-unit outward safety margin.
+    const upperU = Math.max(0, Math.log(restAfterFirst / Math.abs(first.amount))) / second.years + 1;
+    const lowerU = -(Math.max(0, Math.log(restBeforeLast / Math.abs(last.amount))) / (last.years - beforeLast.years) + 1);
     if (!Number.isFinite(lowerU) || !Number.isFinite(upperU) || upperU - lowerU > MAX_LOG_RATE_WIDTH) {
         throw new RangeError(
             'XIRR is unavailable: the cash-flow stream has multiple sign changes and its root cannot be isolated in the supported numeric range.'
@@ -309,18 +312,25 @@ function solveUniqueRootAmongSignChanges(flows: readonly NormalizedFlow[]): numb
             `XIRR is unavailable: this cash-flow stream has ${String(rootCount)} distinct roots, so no single money-weighted return exists.`
         );
     }
+    const toRate = (u: number): number => {
+        const rate = Math.expm1(u);
+        if (!Number.isFinite(rate) || rate <= -1) {
+            throw new RangeError('XIRR is unavailable: the isolated root is outside the representable rate domain.');
+        }
+        return rate;
+    };
     const point = pointRoots[0];
     if (point !== undefined) {
-        return Math.exp(point) - 1;
+        return toRate(point);
     }
     let { lo, hi, flo } = brackets[0] as { lo: number; hi: number; flo: number };
     for (let iteration = 0; iteration < MAX_BISECTION_ITERATIONS && hi - lo > MIN_LOG_RATE_WIDTH; iteration++) {
         const mid = lo + ((hi - lo) / 2);
         const fmid = scaledNpv(mid);
-        if (fmid === 0) {return Math.exp(mid) - 1;}
+        if (fmid === 0) {return toRate(mid);}
         if (hasOppositeSigns(flo, fmid)) {hi = mid;} else {lo = mid; flo = fmid;}
     }
-    return Math.exp(lo + ((hi - lo) / 2)) - 1;
+    return toRate(lo + ((hi - lo) / 2));
 }
 
 function aggregateCashFlows(cashFlows: readonly XirrCashFlow[]): DatedAmount[] {
