@@ -1761,6 +1761,14 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     // restore is cancelled with nothing changed. Exempt
                     // from the backup-creation quota (see
                     // createBackupCreationQuota).
+                    // A standalone registry or link record can predate the first
+                    // snapshot. Online backup requires that snapshot, so replacing
+                    // either record here would leave no verified recovery copy.
+                    if (!currentWorkspace && (existingFamily || existingLinks)) {
+                        throw new WorkspaceConflictError(
+                            'Restore cancelled. Save the current workspace with the existing family and account links first so a verified backup can be created.'
+                        );
+                    }
                     if (currentWorkspace) {
                         const backup = await database.createOnlineBackup();
                         preRestoreBackup = backup.filename;
