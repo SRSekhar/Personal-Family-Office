@@ -133,6 +133,12 @@ const EVENT_KINDS: readonly string[] = [
     'order-rejected',
     'order-expired',
     'dividend-credited',
+    'order-risk-rejected',
+    'trading-paused',
+    'trading-resumed',
+    'kill-switch-activated',
+    'kill-switch-reset',
+    'risk-breach',
 ];
 
 const FORMULA_PREFIX = /^\s*[=+@-]/u;
@@ -313,6 +319,10 @@ function validateOrder(order: unknown, index: number): PaperOrder {
         order,
         [
             'id',
+            // Optional for legacy reports recorded before Day 4;
+            // when present they are validated below.
+            'clientOrderId',
+            'referencePriceMinorUnits',
             'instrumentId',
             'side',
             'requestedQuantity',
@@ -335,6 +345,23 @@ function validateOrder(order: unknown, index: number): PaperOrder {
         label,
     );
     requireNonEmptyString(order['id'], `${label} id`);
+    if (order['clientOrderId'] !== undefined && order['clientOrderId'] !== null) {
+        requireNonEmptyString(order['clientOrderId'], `${label} clientOrderId`);
+    }
+    if (
+        order['referencePriceMinorUnits'] !== undefined &&
+        order['referencePriceMinorUnits'] !== null
+    ) {
+        const referencePriceMinorUnits = requireNonNegativeInteger(
+            order['referencePriceMinorUnits'],
+            `${label} referencePriceMinorUnits`,
+        );
+        if (referencePriceMinorUnits === 0) {
+            throw new RangeError(
+                `${label} referencePriceMinorUnits must be positive when present.`,
+            );
+        }
+    }
     requireNonEmptyString(order['instrumentId'], `${label} instrumentId`);
     if (order['side'] !== 'buy' && order['side'] !== 'sell') {
         throw new RangeError(`${label} side must be buy or sell.`);
@@ -1257,6 +1284,19 @@ export function validatePaperPortfolioReport(
 
     if (!Array.isArray(report['openOrderIds'])) {
         throw new RangeError('Report openOrderIds must be an array.');
+    }
+    const seenClientOrderIds = new Set<string>();
+    for (const order of orders) {
+        const clientOrderId: unknown = order.clientOrderId;
+        if (typeof clientOrderId !== 'string') {
+            continue;
+        }
+        if (seenClientOrderIds.has(clientOrderId)) {
+            throw new RangeError(
+                `Duplicate clientOrderId '${clientOrderId}'; one client order id books at most one paper order.`,
+            );
+        }
+        seenClientOrderIds.add(clientOrderId);
     }
     const openOrderIds = report['openOrderIds'] as unknown[];
     for (const id of openOrderIds) {

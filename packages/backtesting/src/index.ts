@@ -10,6 +10,7 @@ export * from './corporate-action-adjustments.js';
 export * from './terminal-valuation.js';
 export * from './simulation.js';
 export * from './paper-portfolio.js';
+export * from './paper-risk.js';
 export * from './paper-portfolio-snapshot.js';
 export * from './paper-reporting.js';
 export * from './consolidated-holdings.js';

@@ -216,3 +216,67 @@ Not in this slice: chart/UI rendering of the curve, benchmark
 overlay series (needs the benchmark bars, which run records do not
 carry — provenance only), and any change to stored run shape beyond
 the additive trade-statistic fields.
+
+## Day 4 — paper pre-trade risk, trading controls, breach alerts (local)
+
+Audit first: the paper order lifecycle (open / filled /
+partially-filled / rejected / expired / cancelled), next-bar-open
+execution with partial fills bounded by virtual cash, holdings and
+volume caps, FIFO realised/unrealised P&L, the cash-movement ledger,
+dividend income, drawdown reporting and the append-only event
+history (`paper-portfolio.ts`), plus strategy-level sizing caps at
+strategy order-intent time (`strategy-definition.ts`: maximum
+position fraction, maximum simultaneous positions, maximum invested
+fraction) — all already existed and were not rebuilt. The genuine
+gap: orders placed directly on a paper account bypassed every cap,
+and there was no per-symbol/total exposure limit, daily-loss or
+drawdown halt, pause/kill switch, duplicate-order protection or
+breach alerting on the paper account.
+
+Implemented in `packages/backtesting/src/paper-risk.ts` (pure,
+deterministic) and integrated into `PaperPortfolio`:
+
+- Optional explicit `riskLimits`: maximum order value, per-symbol
+  and total exposure (integer paise and integer basis points of
+  portfolio value, compared by exact cross-multiplication),
+  maximum open positions/orders, maximum daily loss versus the
+  day-start valuation (last valuation before the current UTC day;
+  initial capital on the first day) and maximum drawdown from the
+  recorded peak. No limit is defaulted; a configured cap whose
+  inputs cannot be measured (unpriced order, missing baseline)
+  fails closed for buys. Projected exposure includes already-open
+  orders at their recorded reference prices (latest visible close
+  at the decision time, or latest fill price — evidence, never a
+  fill-price forecast), so individually-compliant orders cannot
+  combine to breach a cap. Available-cash and sellable-quantity
+  guards apply only when limits are configured; with no limits,
+  placement behaves exactly as before and the simulator
+  partial-fill rules remain authoritative.
+- A refused order is not booked; the refusal is appended as an
+  `order-risk-rejected` audit event naming every breach code and
+  `placeOrder` throws. Optional `clientOrderId` makes placement
+  idempotent (same id + same order returns the booked order, even
+  after settlement; same id + different order is refused), and
+  report validation rejects a duplicated `clientOrderId` while
+  still accepting legacy reports without the new order fields.
+- Trading controls with mandatory audit reasons: `pauseTrading`
+  refuses new buys (sells/cancellations allowed), `resumeTrading`
+  clears only a pause, `activateKillSwitch` refuses every new
+  order and cancels open orders whose fill session has not opened
+  (orders whose session already opened are reported as
+  uncancellable, never rewritten), `resetKillSwitch` is the only
+  way back. Controls cannot be backdated before current paper time.
+- After each advance the settled account is assessed; newly
+  breached limits append `risk-breach` alert events once per
+  continuous breach, and `autoPauseOnBreach` (explicit opt-in)
+  pauses new buys when an advance settles into a breach.
+  `getRiskAssessment()` exposes holdings exposure and fraction,
+  largest-position concentration, pending buy/sell reference value,
+  projected exposure, daily P&L, drawdown (paise and bps) and the
+  current breaches; unmeasurable figures are null, never estimated.
+
+Not in this slice: UI/dashboard wiring of the controls or alerts,
+persistence of trading state across snapshot restore (snapshots
+remain report records, not tradable accounts), limit/stop orders,
+and any live broker, paid data or real-money path — paper only,
+fail-closed at the same owner/external gates as before.

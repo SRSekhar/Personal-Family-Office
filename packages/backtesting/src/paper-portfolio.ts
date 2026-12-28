@@ -32,6 +32,17 @@ import {
 } from './simulation.js';
 import type { CashAdjustedValuationBreakdown } from './terminal-valuation.js';
 import { buildCashAdjustedValuationBreakdown } from './terminal-valuation.js';
+import type {
+    PaperRiskAccountState,
+    PaperRiskAssessment,
+    PaperRiskLimits,
+    PaperTradingState,
+} from './paper-risk.js';
+import {
+    assessPaperRisk,
+    evaluatePaperPreTradeRisk,
+    validatePaperRiskLimits,
+} from './paper-risk.js';
 import { validateBacktestRunConfiguration } from './validation.js';
 
 /**
@@ -194,9 +205,39 @@ import { validateBacktestRunConfiguration } from './validation.js';
  * Event history. Every state change appends one frozen event to an
  * append-only in-memory list (`account-created`, `order-placed`,
  * `order-cancelled`, `order-filled`, `order-partially-filled`,
- * `order-rejected`, `order-expired`). There is no API to edit, delete
- * or reorder events. Event timestamps are paper times (decision or
+ * `order-rejected`, `order-expired`, `dividend-credited`, and the
+ * risk-control events below). There is no API to edit, delete or
+ * reorder events. Event timestamps are paper times (decision or
  * fill times); `sequence` gives the call order.
+ *
+ * Pre-trade risk and trading controls (Mission R, Day 4). Optional
+ * explicit `riskLimits` (see `./paper-risk.ts`) are checked before
+ * an order is accepted, against the settled account state plus the
+ * projection of already-open orders at their recorded reference
+ * prices: maximum order value, per-symbol and total exposure (paise
+ * and basis points of portfolio value), maximum open positions and
+ * open orders, maximum daily loss versus the day-start valuation
+ * and maximum drawdown from the recorded peak, plus available-cash
+ * and sellable-quantity guards. A refused order is not booked; the
+ * refusal is appended as an `order-risk-rejected` audit event naming
+ * every breach, and `placeOrder` throws. With no limits configured
+ * only the trading state gates placement, exactly as before.
+ * `pauseTrading` refuses new buys (sells and cancellations remain
+ * allowed), `activateKillSwitch` refuses every new order and
+ * cancels every open order that can still be cancelled before its
+ * fill session opens (orders whose fill session already opened are
+ * reported, never silently rewritten), and each transition requires
+ * an explicit reason and is audit-evented; a kill switch is cleared
+ * only by `resetKillSwitch`, never by resume. After each advance
+ * the account is assessed against the limits: newly breached limits
+ * append `risk-breach` alert events (once per continuous breach),
+ * and `autoPauseOnBreach` pauses new buys when an advance settles
+ * into a breach. `getRiskAssessment()` exposes exposure,
+ * concentration, pending order value, daily P&L and drawdown with
+ * the current breaches. An optional `clientOrderId` makes placement
+ * idempotent: the same id with the same order returns the existing
+ * order without booking a duplicate, and the same id with a
+ * different order is refused.
  */
 
 /** Engine this paper portfolio delegates all execution to. */
@@ -208,12 +249,13 @@ const PAPER_PORTFOLIO_LIMITATIONS: readonly string[] = [
     'Execution is delegated entirely to runSimulation() (engine simulation-v2-next-bar-open) over the TIME-007/UNI-007 decision-time projection: fills execute at the open of the next eligible trading session after the decision time, per the configured calendar. No same-bar execution, no limit/stop orders, no order-book depth, price impact or queue priority.',
     'Transaction tax is the explicitly configured per-fill basis-points charge on filled gross value only (buy and sell rates configured separately, explicit zero allowed). No capital-gains tax, stamp duty, STT schedule, GST, exchange charge or broker schedule is modelled: no Indian tax rate is hardcoded or assumed, and a caller that needs a different tax must encode it in these two rates. Realised P&L is reported gross of fees and taxes; fees and taxes are reported separately.',
     'Whole shares only: fractional shares are rejected at account creation, so every quantity, FIFO cost and P&L figure is integer-exact in paise. Lot and tick rules apply only where the caller configures them per instrument; no NSE lot size or tick size is hardcoded or assumed. Short positions are rejected, always: a sell fills only settled holdings.',
-    'Valuation methodology \'hybrid-cash-plus-holdings-latest-visible-close-or-latest-fill-price\' (ruling 1A): portfolio value is virtual cash plus holdings valued at the latest visible close in the decision-time projection at the report time, or the latest fill price when no bar is visible (flagged valuedAtFillPrice). The cash component is disclosed separately from holdings in valuationBreakdown. This cash-adjusted total is not a verified market price and must not be presented as one. A stale or later price is never substituted. Drawdown is computed over the tax-adjusted per-decision paper valuation path with analyzeInvestmentDrawdownMath; it is unavailable with a reason when fewer than two valuations exist or a valuation is non-positive.',
+    "Valuation methodology 'hybrid-cash-plus-holdings-latest-visible-close-or-latest-fill-price' (ruling 1A): portfolio value is virtual cash plus holdings valued at the latest visible close in the decision-time projection at the report time, or the latest fill price when no bar is visible (flagged valuedAtFillPrice). The cash component is disclosed separately from holdings in valuationBreakdown. This cash-adjusted total is not a verified market price and must not be presented as one. A stale or later price is never substituted. Drawdown is computed over the tax-adjusted per-decision paper valuation path with analyzeInvestmentDrawdownMath; it is unavailable with a reason when fewer than two valuations exist or a valuation is non-positive.",
     'Cash movements are recorded in an explicit ledger (initial capital, one signed movement per applied fill, one per dividend credit) that sums exactly to virtual cash with a running balance after every movement; paper cash is cross-checked against the simulator per-decision cash (minus cumulative transaction tax) at every replayed decision and a mismatch fails the advance closed. There is no deposit or withdrawal API: virtual capital is fixed at creation, because a cash flow the simulator never saw would silently break fill affordability.',
     'Income is dividend income only, under the explicit CORP-008 dividend-cash-credit opt-in forwarded to the simulator replay. A dividend credits cash by holdings x the evidenced dividend per share at the first decision where the event is visible; the paper layer records the simulator amount as a structured income event, a dividend-credited history event and a cash movement, and never recomputes it. A dividend visible while no shares are held credits zero and is named in the limitations, never reported as income. Interest income is always zero: no interest-bearing cash balance is modelled and no rate is evidenced or assumed. Yields are cumulative over the paper window (income divided by initial capital, current portfolio value, or per-instrument current cost basis) and are never annualised.',
     'Split restatement (CORP-007) is not represented in paper holdings: the paper layer keeps FIFO lots from fills only, so a split that would restate a non-zero holding fails the advance closed instead of reporting wrong positions. A split applied while nothing is held is a no-op.',
     'Benchmark comparison, volatility, Sharpe, Sortino and turnover are reported only under an explicit SimulationMetricsConfiguration; no benchmark, risk-free rate, minimum acceptable return or trading-days-per-year is ever defaulted. Those metrics are the simulator replay metrics for the replayed decisions, computed after all pending fills of those decisions settle.',
     'Separation: the paper account, its cash, lots, orders, fills and events live only in this object. No real investment account, transaction, FIFO lot, cash balance or valuation is read or written. The paper account id is unrelated to any real account id, and paper activity cannot reference a real account.',
+    'Pre-trade risk limits are explicit caller choices checked at reference prices (latest visible close at the decision time, or latest fill price) against the settled state plus open orders; a reference price is not a fill-price guarantee and the simulator next-bar-open fill, with its partial-fill rules, remains authoritative. Daily loss is measured versus the last valuation before the current UTC day (initial capital on the first day) and drawdown versus the highest recorded valuation on the tax-adjusted valuation path. Pausing refuses new buys only; the kill switch refuses every new order and cancels open orders whose fill session has not opened. Neither control can rewrite a fill whose session already opened.',
 ];
 
 function requireTimestamp(value: unknown, label: string): asserts value is string {
@@ -323,6 +365,13 @@ export interface PaperPortfolioConfiguration {
     readonly corporateActionAdjustments?: CorporateActionAdjustmentPolicies;
     /** Optional explicit metrics configuration (benchmark only when supplied here; never defaulted). */
     readonly metricsConfiguration?: SimulationMetricsConfiguration;
+    /**
+     * Optional explicit pre-trade risk limits (see `./paper-risk.ts`).
+     * Absent means no value/count/loss cap is applied and placement
+     * behaves exactly as before; a configured cap whose inputs
+     * cannot be measured fails closed for buys.
+     */
+    readonly riskLimits?: PaperRiskLimits;
 }
 
 export interface PaperOrderInput {
@@ -331,6 +380,28 @@ export interface PaperOrderInput {
     readonly quantity: number;
     /** The decision time this order is placed at; must be one of the configured decision times. */
     readonly placedAt: IsoTimestamp;
+    /**
+     * Optional caller idempotency key. Re-placing the same
+     * clientOrderId with the identical order returns the existing
+     * order instead of booking a duplicate; reusing it for a
+     * different order is refused.
+     */
+    readonly clientOrderId?: string;
+}
+
+/** Trading-control state of a paper account, with the audit reason for the last transition. */
+export interface PaperTradingControlState {
+    readonly tradingState: PaperTradingState;
+    /** Paper time of the last transition; null while the account has never left `active`. */
+    readonly changedAt: IsoTimestamp | null;
+    readonly reason: string | null;
+}
+
+/** Result of activating the kill switch: what was cancelled and what could no longer be cancelled. */
+export interface PaperKillSwitchResult extends PaperTradingControlState {
+    readonly cancelledOrderIds: readonly string[];
+    /** Open orders whose fill session already opened; they settle on the next advance and are never rewritten. */
+    readonly uncancellableOrderIds: readonly string[];
 }
 
 export type PaperOrderStatus =
@@ -338,6 +409,15 @@ export type PaperOrderStatus =
 
 export interface PaperOrder {
     readonly id: string;
+    /** Caller idempotency key supplied at placement; null when none was supplied. */
+    readonly clientOrderId: string | null;
+    /**
+     * Evidenced reference price recorded at placement for pre-trade
+     * risk (latest visible close at the decision time, or latest
+     * fill price); null when no evidenced price existed. It is not
+     * the fill price.
+     */
+    readonly referencePriceMinorUnits: number | null;
     readonly instrumentId: string;
     readonly side: 'buy' | 'sell';
     readonly requestedQuantity: number;
@@ -473,7 +553,13 @@ export type PaperPortfolioEventKind =
     | 'order-partially-filled'
     | 'order-rejected'
     | 'order-expired'
-    | 'dividend-credited';
+    | 'dividend-credited'
+    | 'order-risk-rejected'
+    | 'trading-paused'
+    | 'trading-resumed'
+    | 'kill-switch-activated'
+    | 'kill-switch-reset'
+    | 'risk-breach';
 
 export interface PaperPortfolioEvent {
     readonly sequence: number;
@@ -564,6 +650,8 @@ export interface PaperPortfolioReport extends PaperPortfolioSnapshot {
 
 interface PaperOrderState {
     readonly id: string;
+    readonly clientOrderId: string | null;
+    readonly referencePriceMinorUnits: number | null;
     readonly sequence: number;
     readonly instrumentId: string;
     readonly side: 'buy' | 'sell';
@@ -751,6 +839,12 @@ export class PaperPortfolio {
     private readonly dividendCashCreditEnabled: boolean;
     private readonly splitRestatementEnabled: boolean;
     private readonly metricsConfiguration: SimulationMetricsConfiguration | undefined;
+    private readonly riskLimits: PaperRiskLimits | undefined;
+    private tradingState: PaperTradingState = 'active';
+    private tradingStateChangedAt: IsoTimestamp | null = null;
+    private tradingStateReason: string | null = null;
+    /** Breach keys (code + instrument) alerted and still breached; re-alerted only after clearing. */
+    private readonly activeBreachKeys = new Set<string>();
     private readonly knownInstrumentIds: ReadonlySet<string>;
     private readonly allBars: readonly BacktestBarObservation[];
     private readonly maxAdvanceAt: IsoTimestamp;
@@ -781,6 +875,7 @@ export class PaperPortfolio {
                 'quantityPolicies',
                 'corporateActionAdjustments',
                 'metricsConfiguration',
+                'riskLimits',
             ],
             'Paper portfolio configuration',
         );
@@ -883,6 +978,10 @@ export class PaperPortfolio {
         this.dividendCashCreditEnabled = resolvedAdjustments.dividendCashCreditEnabled;
         this.splitRestatementEnabled = resolvedAdjustments.splitRestatementEnabled;
         this.metricsConfiguration = configuration.metricsConfiguration;
+        this.riskLimits =
+            configuration.riskLimits === undefined
+                ? undefined
+                : validatePaperRiskLimits(configuration.riskLimits);
         this.knownInstrumentIds = knownInstrumentIds;
         this.allBars = context.datasets.flatMap((dataset) => dataset.bars);
         const calendarEnds = [...context.calendar.coverage.expectedBarEndAt].sort();
@@ -1006,8 +1105,14 @@ export class PaperPortfolio {
             const fingerprints = new Set(
                 tied.map((bar) =>
                     JSON.stringify([
-                        bar.startAt, bar.open, bar.high, bar.low, bar.close,
-                        bar.volume ?? null, bar.adjustmentBasis, bar.currency,
+                        bar.startAt,
+                        bar.open,
+                        bar.high,
+                        bar.low,
+                        bar.close,
+                        bar.volume ?? null,
+                        bar.adjustmentBasis,
+                        bar.currency,
                     ]),
                 ),
             );
@@ -1041,6 +1146,8 @@ export class PaperPortfolio {
         const netCash = outcome === null ? 0 : outcome.netCashMinorUnits;
         return {
             id: order.id,
+            clientOrderId: order.clientOrderId,
+            referencePriceMinorUnits: order.referencePriceMinorUnits,
             instrumentId: order.instrumentId,
             side: order.side,
             requestedQuantity: order.requestedQuantity,
@@ -1064,6 +1171,231 @@ export class PaperPortfolio {
     }
 
     /**
+     * Evidenced reference price for pre-trade risk at a decision
+     * time: the latest visible close in the decision-time projection
+     * at `placedAt`, else the latest applied fill price for the
+     * instrument, else null. Never a later or stale-substituted
+     * price, and never a forecast of the fill.
+     */
+    private referencePriceMinorUnits(instrumentId: string, placedAt: IsoTimestamp): number | null {
+        const view = projectDecisionView({
+            decisionAt: placedAt,
+            recordedAtCutoff: this.runConfiguration.recordedAtCutoff,
+            bars: this.allBars,
+            memberships: this.context.universe.memberships,
+            corporateActions: this.context.corporateActions ?? [],
+            universePointInTimeComplete: this.context.universe.pointInTimeComplete,
+            universeSelection: this.runConfiguration.universeSelection,
+            survivorshipBiasAcknowledged: this.runConfiguration.survivorshipBiasAcknowledged,
+        });
+        const visibleBar = latestVisibleBar(view, instrumentId);
+        if (visibleBar !== undefined) {
+            return toMinorUnits(visibleBar.close, `Visible bar close for ${instrumentId}`);
+        }
+        const fills = this.derived.appliedFills.filter(
+            (fill) => fill.instrumentId === instrumentId,
+        );
+        return fills[fills.length - 1]?.executedPriceMinorUnits ?? null;
+    }
+
+    /** Settled account state the risk layer decides against (open orders projected at reference prices). */
+    private riskAccountState(): PaperRiskAccountState {
+        const dayStartAt = `${this.settledThrough.slice(0, 10)}T00:00:00.000Z`;
+        const beforeDay = this.derived.valuationPath.filter((point) => point.at < dayStartAt);
+        const dayStartValueMinorUnits =
+            beforeDay[beforeDay.length - 1]?.valueMinorUnits ??
+            (this.runConfiguration.startAt.slice(0, 10) === this.settledThrough.slice(0, 10)
+                ? this.initialCapitalMinorUnits
+                : null);
+        const peakValueMinorUnits = Math.max(
+            this.derived.portfolioValueMinorUnits,
+            ...this.derived.valuationPath.map((point) => point.valueMinorUnits),
+        );
+        return {
+            tradingState: this.tradingState,
+            cashMinorUnits: this.derived.cashMinorUnits,
+            portfolioValueMinorUnits: this.derived.portfolioValueMinorUnits,
+            positions: this.derived.positions.map((position) => ({
+                instrumentId: position.instrumentId,
+                quantity: position.quantity,
+                valueMinorUnits: position.valueMinorUnits,
+            })),
+            openOrders: this.orders
+                .filter((order) => order.status === 'open')
+                .map((order) => ({
+                    instrumentId: order.instrumentId,
+                    side: order.side,
+                    quantity: order.requestedQuantity,
+                    referencePriceMinorUnits: order.referencePriceMinorUnits,
+                })),
+            dayStartValueMinorUnits,
+            peakValueMinorUnits,
+        };
+    }
+
+    /** Current exposure, concentration, daily P&L, drawdown and limit breaches. */
+    public getRiskAssessment(): PaperRiskAssessment {
+        return assessPaperRisk(this.riskLimits, this.riskAccountState());
+    }
+
+    public getTradingControlState(): PaperTradingControlState {
+        return {
+            tradingState: this.tradingState,
+            changedAt: this.tradingStateChangedAt,
+            reason: this.tradingStateReason,
+        };
+    }
+
+    private requireControlTransition(at: IsoTimestamp, reason: string, action: string): void {
+        requireTimestamp(at, `${action} time`);
+        if (typeof reason !== 'string' || reason.trim() === '') {
+            throw new RangeError(`${action} requires a non-empty reason for the audit history.`);
+        }
+        if (at < this.settledThrough) {
+            throw new RangeError(
+                `${action} time ${at} is before the current paper time ${this.settledThrough}; trading controls cannot be backdated.`,
+            );
+        }
+    }
+
+    private appendControlEvent(
+        kind: PaperPortfolioEventKind,
+        at: IsoTimestamp,
+        detail: string,
+    ): void {
+        this.appendEvent({
+            kind,
+            at,
+            orderId: null,
+            instrumentId: null,
+            detail,
+            filledQuantity: null,
+            executedPriceMinorUnits: null,
+            grossMinorUnits: null,
+            feesMinorUnits: null,
+            taxMinorUnits: null,
+            cashMinorUnitsAfter: this.derived.cashMinorUnits,
+            incomeMinorUnits: null,
+            incomeQuantityShares: null,
+            incomeEventId: null,
+        });
+    }
+
+    /** Pause new buys; sells and cancellations remain allowed. */
+    public pauseTrading(at: IsoTimestamp, reason: string): PaperTradingControlState {
+        this.requireControlTransition(at, reason, 'Pause');
+        if (this.tradingState !== 'active') {
+            throw new RangeError(
+                `Paper trading cannot be paused from state '${this.tradingState}'; only an active account can be paused.`,
+            );
+        }
+        this.tradingState = 'paused';
+        this.tradingStateChangedAt = at;
+        this.tradingStateReason = reason;
+        this.appendControlEvent(
+            'trading-paused',
+            at,
+            `Paper trading paused at ${at}: ${reason} New buys are refused; sells and cancellations remain allowed.`,
+        );
+        return this.getTradingControlState();
+    }
+
+    /** Resume from a pause. A kill switch is never cleared by resume. */
+    public resumeTrading(at: IsoTimestamp, reason: string): PaperTradingControlState {
+        this.requireControlTransition(at, reason, 'Resume');
+        if (this.tradingState === 'kill-switch') {
+            throw new RangeError(
+                'Paper trading cannot be resumed while the kill switch is active; reset the kill switch explicitly.',
+            );
+        }
+        if (this.tradingState !== 'paused') {
+            throw new RangeError('Paper trading is not paused, so it cannot be resumed.');
+        }
+        this.tradingState = 'active';
+        this.tradingStateChangedAt = at;
+        this.tradingStateReason = reason;
+        this.appendControlEvent('trading-resumed', at, `Paper trading resumed at ${at}: ${reason}`);
+        return this.getTradingControlState();
+    }
+
+    /**
+     * Activate the kill switch: refuse every new order and cancel
+     * every open order whose fill session has not opened. Open
+     * orders whose fill session already opened cannot be rewritten;
+     * they are reported in `uncancellableOrderIds` and settle on
+     * the next advance.
+     */
+    public activateKillSwitch(at: IsoTimestamp, reason: string): PaperKillSwitchResult {
+        this.requireControlTransition(at, reason, 'Kill switch');
+        if (this.tradingState === 'kill-switch') {
+            throw new RangeError('The paper kill switch is already active.');
+        }
+        const cancelledOrderIds: string[] = [];
+        const uncancellableOrderIds: string[] = [];
+        for (const order of this.orders) {
+            if (order.status !== 'open' || order.cancelledAt !== null) {
+                continue;
+            }
+            const fillOpen = this.nextFillSessionOpen(order.instrumentId, order.placedAt);
+            if (fillOpen !== null && fillOpen <= at) {
+                uncancellableOrderIds.push(order.id);
+                continue;
+            }
+            order.cancelledAt = at > order.placedAt ? at : order.placedAt;
+            order.status = 'cancelled';
+            cancelledOrderIds.push(order.id);
+            this.appendEvent({
+                kind: 'order-cancelled',
+                at: order.cancelledAt,
+                orderId: order.id,
+                instrumentId: order.instrumentId,
+                detail: `Order ${order.id} cancelled by the kill switch at ${at} before its fill session opened; it will never fill.`,
+                filledQuantity: null,
+                executedPriceMinorUnits: null,
+                grossMinorUnits: null,
+                feesMinorUnits: null,
+                taxMinorUnits: null,
+                cashMinorUnitsAfter: this.derived.cashMinorUnits,
+                incomeMinorUnits: null,
+                incomeQuantityShares: null,
+                incomeEventId: null,
+            });
+        }
+        this.tradingState = 'kill-switch';
+        this.tradingStateChangedAt = at;
+        this.tradingStateReason = reason;
+        this.appendControlEvent(
+            'kill-switch-activated',
+            at,
+            `Paper kill switch activated at ${at}: ${reason} Every new paper order is refused until an explicit reset. ` +
+                `Cancelled open orders: ${cancelledOrderIds.join(', ') || 'none'}. ` +
+                `Open orders whose fill session already opened and could not be cancelled: ${uncancellableOrderIds.join(', ') || 'none'}.`,
+        );
+        return {
+            ...this.getTradingControlState(),
+            cancelledOrderIds,
+            uncancellableOrderIds,
+        };
+    }
+
+    /** Reset an active kill switch back to active trading, with an audit reason. */
+    public resetKillSwitch(at: IsoTimestamp, reason: string): PaperTradingControlState {
+        this.requireControlTransition(at, reason, 'Kill-switch reset');
+        if (this.tradingState !== 'kill-switch') {
+            throw new RangeError('The paper kill switch is not active, so it cannot be reset.');
+        }
+        this.tradingState = 'active';
+        this.tradingStateChangedAt = at;
+        this.tradingStateReason = reason;
+        this.appendControlEvent(
+            'kill-switch-reset',
+            at,
+            `Paper kill switch reset at ${at}: ${reason} New paper orders are accepted again, subject to the configured risk limits.`,
+        );
+        return this.getTradingControlState();
+    }
+
+    /**
      * Place a simulated order at a configured decision time. Placement
      * validates shape, instrument and timing fail-closed, but does NOT
      * decide the fill: affordability, volume, membership and session
@@ -1078,9 +1410,16 @@ export class PaperPortfolio {
         }
         rejectUnknownKeys(
             rawInput,
-            ['instrumentId', 'side', 'quantity', 'placedAt'],
+            ['instrumentId', 'side', 'quantity', 'placedAt', 'clientOrderId'],
             'Paper order',
         );
+        if (
+            rawInput['clientOrderId'] !== undefined &&
+            (typeof rawInput['clientOrderId'] !== 'string' ||
+                rawInput['clientOrderId'].trim() === '')
+        ) {
+            throw new RangeError('Order clientOrderId must be a non-empty string when supplied.');
+        }
         // Validate the fields as unknown values before narrowing to
         // PaperOrderInput: casting first would make the side check a
         // tautology (the type already says 'buy' | 'sell'), so an
@@ -1111,6 +1450,30 @@ export class PaperPortfolio {
                 `Order references unknown instrument ${input.instrumentId}; no dataset in this run covers it.`,
             );
         }
+        const clientOrderId = input.clientOrderId ?? null;
+        if (clientOrderId !== null) {
+            const existing = this.orders.find(
+                (candidate) => candidate.clientOrderId === clientOrderId,
+            );
+            if (existing !== undefined) {
+                if (
+                    existing.instrumentId === input.instrumentId &&
+                    existing.side === input.side &&
+                    existing.requestedQuantity === input.quantity &&
+                    existing.placedAt === input.placedAt
+                ) {
+                    // Idempotent re-placement: return the booked
+                    // order; no duplicate is created and no event is
+                    // appended, because nothing changed.
+                    return this.publicOrder(existing);
+                }
+                throw new RangeError(
+                    `clientOrderId '${clientOrderId}' was already used for order ${existing.id} ` +
+                        `(${existing.side} ${String(existing.requestedQuantity)} share(s) of ${existing.instrumentId} at ${existing.placedAt}); ` +
+                        'reusing it for a different order is refused rather than booking a second order under one id.',
+                );
+            }
+        }
         const fillOpen = this.nextFillSessionOpen(input.instrumentId, input.placedAt);
         if (fillOpen !== null && fillOpen <= this.settledThrough) {
             throw new RangeError(
@@ -1118,8 +1481,46 @@ export class PaperPortfolio {
                     `which the portfolio has already settled past (${this.settledThrough}); a backdated order would be priced with knowledge of its fill.`,
             );
         }
+        const referencePriceMinorUnits = this.referencePriceMinorUnits(
+            input.instrumentId,
+            input.placedAt,
+        );
+        const riskDecision = evaluatePaperPreTradeRisk(this.riskLimits, this.riskAccountState(), {
+            instrumentId: input.instrumentId,
+            side: input.side,
+            quantity: input.quantity,
+            referencePriceMinorUnits,
+        });
+        if (!riskDecision.allowed) {
+            const detail =
+                `Order refused by pre-trade risk validation: ${input.side} ${String(input.quantity)} share(s) of ` +
+                `${input.instrumentId} at ${input.placedAt}` +
+                `${clientOrderId === null ? '' : ` (clientOrderId '${clientOrderId}')`}: ` +
+                riskDecision.breaches
+                    .map((breach) => `[${breach.code}] ${breach.detail}`)
+                    .join(' ');
+            this.appendEvent({
+                kind: 'order-risk-rejected',
+                at: input.placedAt,
+                orderId: null,
+                instrumentId: input.instrumentId,
+                detail,
+                filledQuantity: null,
+                executedPriceMinorUnits: null,
+                grossMinorUnits: null,
+                feesMinorUnits: null,
+                taxMinorUnits: null,
+                cashMinorUnitsAfter: this.derived.cashMinorUnits,
+                incomeMinorUnits: null,
+                incomeQuantityShares: null,
+                incomeEventId: null,
+            });
+            throw new RangeError(detail);
+        }
         const order: PaperOrderState = {
             id: `paper-order-${String(this.nextOrderSequence)}`,
+            clientOrderId,
+            referencePriceMinorUnits,
             sequence: this.nextOrderSequence,
             instrumentId: input.instrumentId,
             side: input.side,
@@ -2054,6 +2455,58 @@ export class PaperPortfolio {
                 incomeEventId: null,
             });
         }
+        // Breach alerts: assess the settled state against the
+        // configured limits and append one alert per newly breached
+        // limit (a continuously breached limit alerts once, and
+        // again only after it has cleared). autoPauseOnBreach pauses
+        // new buys when an advance settles into a breach.
+        if (this.riskLimits !== undefined) {
+            const assessment = this.getRiskAssessment();
+            const currentKeys = new Set<string>();
+            for (const breach of assessment.breaches) {
+                const key = `${breach.code}:${breach.instrumentId ?? ''}`;
+                currentKeys.add(key);
+                if (!this.activeBreachKeys.has(key)) {
+                    this.appendEvent({
+                        kind: 'risk-breach',
+                        at: target,
+                        orderId: null,
+                        instrumentId: breach.instrumentId,
+                        detail: `Risk limit breached at ${target}: [${breach.code}] ${breach.detail}`,
+                        filledQuantity: null,
+                        executedPriceMinorUnits: null,
+                        grossMinorUnits: null,
+                        feesMinorUnits: null,
+                        taxMinorUnits: null,
+                        cashMinorUnitsAfter: this.derived.cashMinorUnits,
+                        incomeMinorUnits: null,
+                        incomeQuantityShares: null,
+                        incomeEventId: null,
+                    });
+                }
+            }
+            this.activeBreachKeys.clear();
+            for (const key of currentKeys) {
+                this.activeBreachKeys.add(key);
+            }
+            if (
+                assessment.breaches.length > 0 &&
+                this.riskLimits.autoPauseOnBreach === true &&
+                this.tradingState === 'active'
+            ) {
+                this.tradingState = 'paused';
+                this.tradingStateChangedAt = target;
+                this.tradingStateReason =
+                    'Automatically paused: an advance settled into a configured risk-limit breach (autoPauseOnBreach).';
+                this.appendControlEvent(
+                    'trading-paused',
+                    target,
+                    `Paper trading automatically paused at ${target}: an advance settled into a configured risk-limit breach ` +
+                        `(${assessment.breaches.map((breach) => breach.code).join(', ')}) and autoPauseOnBreach is enabled. ` +
+                        'New buys are refused; sells and cancellations remain allowed.',
+                );
+            }
+        }
         return this.getSnapshot();
     }
 
@@ -2208,6 +2661,17 @@ export class PaperPortfolio {
         for (const record of this.derived.zeroHoldingDividends) {
             limitations.push(
                 `Dividend event ${record.eventId} for ${record.instrumentId} (effective ${record.effectiveAt}, applied ${record.appliedAt}) was visible while no shares were held, so no cash was credited and no income is reported for it.`,
+            );
+        }
+        if (this.riskLimits === undefined) {
+            limitations.push(
+                'No pre-trade risk limits are configured for this paper account: order value, per-symbol and total exposure, open positions/orders, daily loss and drawdown are not capped at placement (the trading-state controls still apply), and affordability/holdings shortfalls remain the simulator partial-fill rules.',
+            );
+        } else {
+            limitations.push(
+                `Pre-trade risk limits are configured for this paper account as an explicit caller choice: ${JSON.stringify(this.riskLimits)}. ` +
+                    `Trading state at the report time: ${this.tradingState}. Breaches settled into on advance are recorded as risk-breach events; ` +
+                    'getRiskAssessment() reports current exposure, daily P&L, drawdown and breaches.',
             );
         }
         const noReplayReason =
