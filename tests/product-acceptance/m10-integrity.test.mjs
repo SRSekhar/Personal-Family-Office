@@ -112,17 +112,20 @@ describe('backup/restore collection coverage (tripwires)', () => {
         expect(33 + 5).toBe(38);
     });
 
-    it('keeps exactly 9 license pins, each present in the lockfile', () => {
+    it('keeps exactly 10 license pins, each present in the lockfile', () => {
         const script = readRepo('scripts/security/Inspect-PackedLicenseArtifacts.mjs');
         const pins = [...script.matchAll(/\[\s*'([^']+)',\s*'([^']+)'\s*\]/g)]
             .map((match) => [match[1], match[2]]);
-        expect(pins).toHaveLength(9);
+        // 10 since the rimraf 6.1.6 bump (Dependabot #620): minimatch 11.0.23
+        // drags in a second @isaacs/nonrecursive-glob-match (1.1.11 beside 1.1.0).
+        expect(pins).toHaveLength(10);
         const lockfile = readRepo('pnpm-lock.yaml');
         for (const [name, version] of pins) {
             expect(lockfile, `${name}@${version}`).toContain(`${name}@${version}`);
         }
         // Report text must agree with the pin count (was stale at "nine").
         expect(script).not.toContain('nine pinned');
+        expect(script).not.toContain('ten pinned');
     });
 });
 
