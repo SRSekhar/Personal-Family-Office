@@ -5,7 +5,8 @@ import { analyzePortfolioOverlap } from '../src/PortfolioOverlapAnalysis.js';
 // C: same weights as A at twice the size. D: X unvalued.
 const portfolios = [
     {
-        id: 'a', label: 'Asha broker',
+        id: 'a',
+        label: 'Asha broker',
         holdings: [
             { instrumentId: 'X', label: 'Stock X', valueMinorUnits: 100_000 },
             { instrumentId: 'X', label: 'Stock X', valueMinorUnits: 500_000 },
@@ -13,21 +14,24 @@ const portfolios = [
         ],
     },
     {
-        id: 'b', label: 'Ravi broker',
+        id: 'b',
+        label: 'Ravi broker',
         holdings: [
             { instrumentId: 'X', label: 'Stock X', valueMinorUnits: 250_000 },
             { instrumentId: 'Z', label: 'Stock Z', valueMinorUnits: 750_000 },
         ],
     },
     {
-        id: 'c', label: 'Asha demat 2',
+        id: 'c',
+        label: 'Asha demat 2',
         holdings: [
             { instrumentId: 'X', valueMinorUnits: 1_200_000 },
             { instrumentId: 'Y', valueMinorUnits: 800_000 },
         ],
     },
     {
-        id: 'd', label: 'Kiran broker',
+        id: 'd',
+        label: 'Kiran broker',
         holdings: [
             { instrumentId: 'X', valueMinorUnits: null },
             { instrumentId: 'Y', valueMinorUnits: 100_000 },
@@ -46,12 +50,18 @@ describe('analyzePortfolioOverlap', () => {
         expect(ab.jaccardCountShare).toBeCloseTo(1 / 3, 12);
         expect(ab.exclusiveValueAMinorUnits).toBe(400_000);
         expect(ab.exclusiveValueBMinorUnits).toBe(750_000);
-        expect(ab.commonInstruments).toEqual([{
-            instrumentId: 'X', label: 'Stock X',
-            valueAMinorUnits: 600_000, valueBMinorUnits: 250_000,
-            combinedValueMinorUnits: 850_000,
-            weightA: 0.6, weightB: 0.25, overlapContributionShare: 0.25,
-        }]);
+        expect(ab.commonInstruments).toEqual([
+            {
+                instrumentId: 'X',
+                label: 'Stock X',
+                valueAMinorUnits: 600_000,
+                valueBMinorUnits: 250_000,
+                combinedValueMinorUnits: 850_000,
+                weightA: 0.6,
+                weightB: 0.25,
+                overlapContributionShare: 0.25,
+            },
+        ]);
         const ac = r.pairs[1] as NonNullable<(typeof r.pairs)[1]>;
         expect(ac.weightedOverlapShare).toBeCloseTo(1, 12); // identical weights
         expect(r.notes.join(' ')).toMatch(/consolidated/);
@@ -70,7 +80,9 @@ describe('analyzePortfolioOverlap', () => {
 
         const all = analyzePortfolioOverlap({ portfolios });
         expect(all.multiPortfolioInstruments.map((m) => m.instrumentId)).toEqual(['X', 'Y']);
-        const x = all.multiPortfolioInstruments[0] as NonNullable<(typeof all.multiPortfolioInstruments)[0]>;
+        const x = all.multiPortfolioInstruments[0] as NonNullable<
+            (typeof all.multiPortfolioInstruments)[0]
+        >;
         expect(x.portfolioIds).toEqual(['a', 'b', 'c', 'd']);
         expect(x.combinedValueMinorUnits).toBe(600_000 + 250_000 + 1_200_000);
         expect(x.combinedValueIsFloor).toBe(true); // D's X is unvalued
@@ -107,20 +119,35 @@ describe('analyzePortfolioOverlap', () => {
         const silent = analyzePortfolioOverlap({ portfolios: portfolios.slice(0, 2) });
         expect(silent.warnings).toEqual([]);
 
-        expect(() => analyzePortfolioOverlap({ portfolios: portfolios.slice(0, 1) }))
-            .toThrow(/at least two/);
-        expect(() => analyzePortfolioOverlap({
-            portfolios: [portfolios[0] as never, portfolios[0] as never],
-        })).toThrow(/Duplicate portfolio id/);
-        expect(() => analyzePortfolioOverlap({
-            portfolios: [
-                { id: 'p', label: 'P', holdings: [{ instrumentId: 'X', valueMinorUnits: 1.5 }] },
-                { id: 'q', label: 'Q', holdings: [{ instrumentId: 'X', valueMinorUnits: 100 }] },
-            ],
-        })).toThrow(/integer minor units/);
-        expect(() => analyzePortfolioOverlap({
-            portfolios: portfolios.slice(0, 2),
-            warnAboveOverlapShare: 1.5,
-        })).toThrow(/between 0 and 1/);
+        expect(() => analyzePortfolioOverlap({ portfolios: portfolios.slice(0, 1) })).toThrow(
+            /at least two/,
+        );
+        expect(() =>
+            analyzePortfolioOverlap({
+                portfolios: [portfolios[0] as never, portfolios[0] as never],
+            }),
+        ).toThrow(/Duplicate portfolio id/);
+        expect(() =>
+            analyzePortfolioOverlap({
+                portfolios: [
+                    {
+                        id: 'p',
+                        label: 'P',
+                        holdings: [{ instrumentId: 'X', valueMinorUnits: 1.5 }],
+                    },
+                    {
+                        id: 'q',
+                        label: 'Q',
+                        holdings: [{ instrumentId: 'X', valueMinorUnits: 100 }],
+                    },
+                ],
+            }),
+        ).toThrow(/integer minor units/);
+        expect(() =>
+            analyzePortfolioOverlap({
+                portfolios: portfolios.slice(0, 2),
+                warnAboveOverlapShare: 1.5,
+            }),
+        ).toThrow(/between 0 and 1/);
     });
 });

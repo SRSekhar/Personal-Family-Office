@@ -125,21 +125,27 @@ function consolidate(portfolio: OverlapPortfolioInput): ConsolidatedPortfolio {
     let duplicates = 0;
     for (const holding of portfolio.holdings as readonly OverlapHoldingInput[]) {
         if (typeof holding.instrumentId !== 'string' || holding.instrumentId.trim() === '') {
-            throw new TypeError(`Portfolio "${portfolio.id}": every holding needs an instrument id.`);
+            throw new TypeError(
+                `Portfolio "${portfolio.id}": every holding needs an instrument id.`,
+            );
         }
         if (holding.valueMinorUnits === null) {
-            if (!unvalued.includes(holding.instrumentId)) {unvalued.push(holding.instrumentId);}
+            if (!unvalued.includes(holding.instrumentId)) {
+                unvalued.push(holding.instrumentId);
+            }
             continue;
         }
         if (!Number.isSafeInteger(holding.valueMinorUnits) || holding.valueMinorUnits < 0) {
             throw new RangeError(
                 `Portfolio "${portfolio.id}" holding "${holding.instrumentId}" value must be ` +
-                'non-negative integer minor units, or null when unvalued.',
+                    'non-negative integer minor units, or null when unvalued.',
             );
         }
         total += holding.valueMinorUnits;
         if (!Number.isSafeInteger(total)) {
-            throw new RangeError(`Portfolio "${portfolio.id}" valued total is outside the supported range.`);
+            throw new RangeError(
+                `Portfolio "${portfolio.id}" valued total is outside the supported range.`,
+            );
         }
         const existing = byInstrument.get(holding.instrumentId);
         if (existing === undefined) {
@@ -152,7 +158,9 @@ function consolidate(portfolio: OverlapPortfolioInput): ConsolidatedPortfolio {
             // is one exposure; sum paise exactly and disclose the merge.
             duplicates += 1;
             existing.valueMinorUnits += holding.valueMinorUnits;
-            if (existing.label === null && holding.label?.trim()) {existing.label = holding.label;}
+            if (existing.label === null && holding.label?.trim()) {
+                existing.label = holding.label;
+            }
         }
     }
     return {
@@ -167,13 +175,17 @@ function consolidate(portfolio: OverlapPortfolioInput): ConsolidatedPortfolio {
 
 function unavailableReason(portfolio: ConsolidatedPortfolio): string | null {
     if (portfolio.unvaluedInstrumentIds.length > 0) {
-        return `Portfolio "${portfolio.label}" has unvalued holding(s) ` +
+        return (
+            `Portfolio "${portfolio.label}" has unvalued holding(s) ` +
             `(${portfolio.unvaluedInstrumentIds.join(', ')}), so its weights cannot be formed ` +
-            'over a complete total; overlap is unavailable, not estimated.';
+            'over a complete total; overlap is unavailable, not estimated.'
+        );
     }
     if (portfolio.valuedTotalMinorUnits === 0) {
-        return `Portfolio "${portfolio.label}" has a zero valued total, so no weights can be formed; ` +
-            'overlap is unavailable.';
+        return (
+            `Portfolio "${portfolio.label}" has a zero valued total, so no weights can be formed; ` +
+            'overlap is unavailable.'
+        );
     }
     return null;
 }
@@ -183,8 +195,10 @@ export function analyzePortfolioOverlap(input: PortfolioOverlapInput): Portfolio
         throw new RangeError('Portfolio overlap needs at least two portfolios.');
     }
     const threshold = input.warnAboveOverlapShare;
-    if (threshold !== undefined &&
-        (!Number.isFinite(threshold) || threshold < 0 || threshold > 1)) {
+    if (
+        threshold !== undefined &&
+        (!Number.isFinite(threshold) || threshold < 0 || threshold > 1)
+    ) {
         throw new RangeError('warnAboveOverlapShare must be a finite fraction between 0 and 1.');
     }
     const seen = new Set<string>();
@@ -206,12 +220,17 @@ export function analyzePortfolioOverlap(input: PortfolioOverlapInput): Portfolio
             const reason = unavailableReason(a) ?? unavailableReason(b);
             if (reason !== null) {
                 pairs.push({
-                    portfolioAId: a.id, portfolioBId: b.id,
-                    status: 'unavailable', unavailableReason: reason,
-                    weightedOverlapShare: null, commonInstrumentCount: null,
-                    unionInstrumentCount: null, jaccardCountShare: null,
+                    portfolioAId: a.id,
+                    portfolioBId: b.id,
+                    status: 'unavailable',
+                    unavailableReason: reason,
+                    weightedOverlapShare: null,
+                    commonInstrumentCount: null,
+                    unionInstrumentCount: null,
+                    jaccardCountShare: null,
                     commonInstruments: [],
-                    exclusiveValueAMinorUnits: null, exclusiveValueBMinorUnits: null,
+                    exclusiveValueAMinorUnits: null,
+                    exclusiveValueBMinorUnits: null,
                 });
                 continue;
             }
@@ -234,20 +253,28 @@ export function analyzePortfolioOverlap(input: PortfolioOverlapInput): Portfolio
                     valueAMinorUnits: holdingA.valueMinorUnits,
                     valueBMinorUnits: holdingB.valueMinorUnits,
                     combinedValueMinorUnits: holdingA.valueMinorUnits + holdingB.valueMinorUnits,
-                    weightA, weightB,
+                    weightA,
+                    weightB,
                     overlapContributionShare: contribution,
                 });
             }
             let exclusiveB = 0;
             for (const [instrumentId, holdingB] of b.byInstrument) {
-                if (!a.byInstrument.has(instrumentId)) {exclusiveB += holdingB.valueMinorUnits;}
+                if (!a.byInstrument.has(instrumentId)) {
+                    exclusiveB += holdingB.valueMinorUnits;
+                }
             }
-            common.sort((x, y) => y.overlapContributionShare - x.overlapContributionShare ||
-                x.instrumentId.localeCompare(y.instrumentId));
+            common.sort(
+                (x, y) =>
+                    y.overlapContributionShare - x.overlapContributionShare ||
+                    x.instrumentId.localeCompare(y.instrumentId),
+            );
             const unionCount = a.byInstrument.size + b.byInstrument.size - common.length;
             pairs.push({
-                portfolioAId: a.id, portfolioBId: b.id,
-                status: 'available', unavailableReason: null,
+                portfolioAId: a.id,
+                portfolioBId: b.id,
+                status: 'available',
+                unavailableReason: null,
                 weightedOverlapShare: overlap,
                 commonInstrumentCount: common.length,
                 unionInstrumentCount: unionCount,
@@ -258,9 +285,12 @@ export function analyzePortfolioOverlap(input: PortfolioOverlapInput): Portfolio
             });
             if (threshold !== undefined && overlap > threshold) {
                 warnings.push({
-                    portfolioAId: a.id, portfolioBId: b.id,
-                    weightedOverlapShare: overlap, threshold,
-                    explanation: `"${a.label}" and "${b.label}" overlap ${(overlap * 100).toFixed(1)}% ` +
+                    portfolioAId: a.id,
+                    portfolioBId: b.id,
+                    weightedOverlapShare: overlap,
+                    threshold,
+                    explanation:
+                        `"${a.label}" and "${b.label}" overlap ${(overlap * 100).toFixed(1)}% ` +
                         `by weight (Σ min weights), above the caller-set ${(threshold * 100).toFixed(1)}% ` +
                         'guardrail. This is a measurement, not a recommendation.',
                 });
@@ -268,16 +298,27 @@ export function analyzePortfolioOverlap(input: PortfolioOverlapInput): Portfolio
         }
     }
 
-    const across = new Map<string, {
-        label: string | null; portfolioIds: string[]; combined: number; isFloor: boolean;
-    }>();
+    const across = new Map<
+        string,
+        {
+            label: string | null;
+            portfolioIds: string[];
+            combined: number;
+            isFloor: boolean;
+        }
+    >();
     for (const portfolio of portfolios) {
         const incomplete = unavailableReason(portfolio) !== null;
         for (const [instrumentId, holding] of portfolio.byInstrument) {
             const entry = across.get(instrumentId) ?? {
-                label: holding.label, portfolioIds: [], combined: 0, isFloor: false,
+                label: holding.label,
+                portfolioIds: [],
+                combined: 0,
+                isFloor: false,
             };
-            if (entry.label === null) {entry.label = holding.label;}
+            if (entry.label === null) {
+                entry.label = holding.label;
+            }
             entry.portfolioIds.push(portfolio.id);
             entry.combined += holding.valueMinorUnits;
             // An unvalued lot of the same instrument, or an incomplete
@@ -290,9 +331,14 @@ export function analyzePortfolioOverlap(input: PortfolioOverlapInput): Portfolio
         for (const instrumentId of portfolio.unvaluedInstrumentIds) {
             if (!portfolio.byInstrument.has(instrumentId)) {
                 const entry = across.get(instrumentId) ?? {
-                    label: null, portfolioIds: [], combined: 0, isFloor: false,
+                    label: null,
+                    portfolioIds: [],
+                    combined: 0,
+                    isFloor: false,
                 };
-                if (!entry.portfolioIds.includes(portfolio.id)) {entry.portfolioIds.push(portfolio.id);}
+                if (!entry.portfolioIds.includes(portfolio.id)) {
+                    entry.portfolioIds.push(portfolio.id);
+                }
                 entry.isFloor = true;
                 across.set(instrumentId, entry);
             }
@@ -307,13 +353,19 @@ export function analyzePortfolioOverlap(input: PortfolioOverlapInput): Portfolio
             combinedValueMinorUnits: entry.combined,
             combinedValueIsFloor: entry.isFloor,
         }))
-        .sort((x, y) => y.combinedValueMinorUnits - x.combinedValueMinorUnits ||
-            x.instrumentId.localeCompare(y.instrumentId));
+        .sort(
+            (x, y) =>
+                y.combinedValueMinorUnits - x.combinedValueMinorUnits ||
+                x.instrumentId.localeCompare(y.instrumentId),
+        );
 
     const duplicateNotes = portfolios
         .filter((portfolio) => portfolio.consolidatedDuplicateCount > 0)
-        .map((portfolio) => `"${portfolio.label}": ${String(portfolio.consolidatedDuplicateCount)} ` +
-            'duplicate-instrument holding(s) were consolidated by summing minor units before weighting.');
+        .map(
+            (portfolio) =>
+                `"${portfolio.label}": ${String(portfolio.consolidatedDuplicateCount)} ` +
+                'duplicate-instrument holding(s) were consolidated by summing minor units before weighting.',
+        );
 
     return {
         portfolioCount: portfolios.length,
@@ -322,12 +374,12 @@ export function analyzePortfolioOverlap(input: PortfolioOverlapInput): Portfolio
         warnings,
         notes: [
             'Overlap identity is instrumentId only; names/tickers are never matched and fund ' +
-            'constituents are never inferred — supply look-through holdings keyed by constituent ' +
-            'instrumentId to measure fund/direct overlap.',
+                'constituents are never inferred — supply look-through holdings keyed by constituent ' +
+                'instrumentId to measure fund/direct overlap.',
             'Weighted overlap share is Σ min(weightA, weightB) over common instruments (0 = disjoint, ' +
-            '1 = identical weights); each weight uses that portfolio\'s own valued total.',
+                "1 = identical weights); each weight uses that portfolio's own valued total.",
             'A portfolio with an unvalued holding or zero valued total makes its pairs unavailable ' +
-            'with a reason; no overlap figure is formed over a partial total.',
+                'with a reason; no overlap figure is formed over a partial total.',
             ...duplicateNotes,
         ],
     };

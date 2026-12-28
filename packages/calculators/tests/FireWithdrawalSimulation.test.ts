@@ -42,7 +42,8 @@ describe('simulateRetirementWithdrawal', () => {
 
     it('partial final withdrawal pays what remains and records the shortfall paise-exactly', () => {
         const r = simulateRetirementWithdrawal({
-            ...base, startingCorpusPaise: 1_150_000,
+            ...base,
+            startingCorpusPaise: 1_150_000,
         });
         // 11 full months (1,100,000), month 12 pays 50,000 of 100,000.
         expect(r.depletionMonth).toBe(12);
@@ -59,22 +60,23 @@ describe('simulateRetirementWithdrawal', () => {
         });
         // Month m (0-based) desired = round(100,000 × 1.1^(m/12)).
         const expectedDesired = Array.from({ length: 12 }, (_, m) =>
-            Math.round(100_000 * Math.pow(1.1, m / 12))).reduce((a, b) => a + b, 0);
+            Math.round(100_000 * Math.pow(1.1, m / 12)),
+        ).reduce((a, b) => a + b, 0);
         expect(r.totalDesiredWithdrawalsPaise).toBe(expectedDesired);
         expect(r.endingBalancePaise).toBe(100_000_000 - expectedDesired);
-        expect(r.endingBalanceTodayPaise).toBe(
-            Math.round(r.endingBalancePaise / 1.1),
-        );
+        expect(r.endingBalanceTodayPaise).toBe(Math.round(r.endingBalancePaise / 1.1));
         expect(r.assumptions.annualInflationRate).toBe(0.1);
     });
 
     it('withdrawal timing is caller-chosen and changes the outcome under positive return', () => {
         const monthlyOnePercent = Math.pow(1.01, 12) - 1;
         const end = simulateRetirementWithdrawal({
-            ...base, expectedAnnualReturn: monthlyOnePercent,
+            ...base,
+            expectedAnnualReturn: monthlyOnePercent,
         });
         const start = simulateRetirementWithdrawal({
-            ...base, expectedAnnualReturn: monthlyOnePercent,
+            ...base,
+            expectedAnnualReturn: monthlyOnePercent,
             withdrawalTiming: 'start-of-month',
         });
         // Withdrawing before growth forgoes a month of return on each
@@ -109,8 +111,7 @@ describe('simulateRetirementWithdrawal', () => {
         expect(r.endingBalancePaise).toBe(0);
         expect(r.totalOtherIncomePaise).toBe(720_000);
         expect(r.lastedFullHorizon).toBe(true);
-        expect(simulateRetirementWithdrawal(base).warnings.join(' '))
-            .toMatch(/No other income/);
+        expect(simulateRetirementWithdrawal(base).warnings.join(' ')).toMatch(/No other income/);
     });
 
     it('fails closed: no default return, inflation, timing or withdrawal basis', () => {
@@ -119,23 +120,33 @@ describe('simulateRetirementWithdrawal', () => {
                 Object.entries(base).filter(([name]) => name !== key),
             ) as RetirementWithdrawalInput;
         };
-        expect(() => simulateRetirementWithdrawal(omit('expectedAnnualReturn')))
-            .toThrow(/expectedAnnualReturn is required.*no default/);
-        expect(() => simulateRetirementWithdrawal(omit('annualInflationRate')))
-            .toThrow(/annualInflationRate is required.*no default/);
-        expect(() => simulateRetirementWithdrawal(omit('withdrawalTiming')))
-            .toThrow(/withdrawalTiming is required.*no default/);
-        expect(() => simulateRetirementWithdrawal(omit('monthlyWithdrawalTodayPaise')))
-            .toThrow(/monthlyWithdrawalTodayPaise is required/);
-        expect(() => simulateRetirementWithdrawal({ ...base, annualWithdrawalRate: 0.04 }))
-            .toThrow(/ambiguous/);
-        expect(() => simulateRetirementWithdrawal({
-            ...base, withdrawalMode: 'percentage-of-balance',
-        })).toThrow(/ambiguous|annualWithdrawalRate is required/);
-        expect(() => simulateRetirementWithdrawal({ ...base, startingCorpusPaise: 1.5 }))
-            .toThrow(/integer paise/);
-        expect(() => simulateRetirementWithdrawal({ ...base, horizonYears: 0 }))
-            .toThrow(/horizonYears/);
+        expect(() => simulateRetirementWithdrawal(omit('expectedAnnualReturn'))).toThrow(
+            /expectedAnnualReturn is required.*no default/,
+        );
+        expect(() => simulateRetirementWithdrawal(omit('annualInflationRate'))).toThrow(
+            /annualInflationRate is required.*no default/,
+        );
+        expect(() => simulateRetirementWithdrawal(omit('withdrawalTiming'))).toThrow(
+            /withdrawalTiming is required.*no default/,
+        );
+        expect(() => simulateRetirementWithdrawal(omit('monthlyWithdrawalTodayPaise'))).toThrow(
+            /monthlyWithdrawalTodayPaise is required/,
+        );
+        expect(() => simulateRetirementWithdrawal({ ...base, annualWithdrawalRate: 0.04 })).toThrow(
+            /ambiguous/,
+        );
+        expect(() =>
+            simulateRetirementWithdrawal({
+                ...base,
+                withdrawalMode: 'percentage-of-balance',
+            }),
+        ).toThrow(/ambiguous|annualWithdrawalRate is required/);
+        expect(() => simulateRetirementWithdrawal({ ...base, startingCorpusPaise: 1.5 })).toThrow(
+            /integer paise/,
+        );
+        expect(() => simulateRetirementWithdrawal({ ...base, horizonYears: 0 })).toThrow(
+            /horizonYears/,
+        );
     });
 });
 
@@ -150,13 +161,14 @@ describe('compareRetirementWithdrawalInflationScenarios', () => {
         );
         expect(scenarios.map((s) => s.id)).toEqual(['flat', 'high']);
         const [flat, high] = scenarios as [
-            NonNullable<(typeof scenarios)[0]>, NonNullable<(typeof scenarios)[1]>,
+            NonNullable<(typeof scenarios)[0]>,
+            NonNullable<(typeof scenarios)[1]>,
         ];
         expect(flat.expectedAnnualReturn).toBe(0); // base caller return held, not defaulted
-        expect(high.result.totalDesiredWithdrawalsPaise)
-            .toBeGreaterThan(flat.result.totalDesiredWithdrawalsPaise);
-        expect(high.result.endingBalancePaise)
-            .toBeLessThan(flat.result.endingBalancePaise);
+        expect(high.result.totalDesiredWithdrawalsPaise).toBeGreaterThan(
+            flat.result.totalDesiredWithdrawalsPaise,
+        );
+        expect(high.result.endingBalancePaise).toBeLessThan(flat.result.endingBalancePaise);
         expect(high.result.kind).toBe('simulation');
         expect(high.result.assumptions.annualInflationRate).toBe(0.08);
     });
@@ -164,19 +176,24 @@ describe('compareRetirementWithdrawalInflationScenarios', () => {
     it('scenario return override is caller-supplied; missing inflation refused', () => {
         const [scenario] = compareRetirementWithdrawalInflationScenarios(base, [
             {
-                id: 's', name: 'S', annualInflationRate: 0.05,
+                id: 's',
+                name: 'S',
+                annualInflationRate: 0.05,
                 expectedAnnualReturn: 0.07,
             },
         ]);
         expect(scenario?.expectedAnnualReturn).toBe(0.07);
-        expect(() => compareRetirementWithdrawalInflationScenarios(base, [
-            { id: 's', name: 'S' } as never,
-        ])).toThrow(/annualInflationRate is required.*no default/);
-        expect(() => compareRetirementWithdrawalInflationScenarios(base, [
-            { id: 's', name: 'S', annualInflationRate: 0 },
-            { id: 's', name: 'S again', annualInflationRate: 0.01 },
-        ])).toThrow(/Duplicate/);
-        expect(() => compareRetirementWithdrawalInflationScenarios(base, []))
-            .toThrow(/At least one/);
+        expect(() =>
+            compareRetirementWithdrawalInflationScenarios(base, [{ id: 's', name: 'S' } as never]),
+        ).toThrow(/annualInflationRate is required.*no default/);
+        expect(() =>
+            compareRetirementWithdrawalInflationScenarios(base, [
+                { id: 's', name: 'S', annualInflationRate: 0 },
+                { id: 's', name: 'S again', annualInflationRate: 0.01 },
+            ]),
+        ).toThrow(/Duplicate/);
+        expect(() => compareRetirementWithdrawalInflationScenarios(base, [])).toThrow(
+            /At least one/,
+        );
     });
 });

@@ -112,7 +112,9 @@ const MAX_AGE_YEARS = 120;
 
 function assertPaise(name: string, value: number, allowZero: boolean): void {
     if (!Number.isSafeInteger(value) || value < (allowZero ? 0 : 1)) {
-        throw new RangeError(`${name} must be an integer paise amount ${allowZero ? '>= 0' : '> 0'}.`);
+        throw new RangeError(
+            `${name} must be an integer paise amount ${allowZero ? '>= 0' : '> 0'}.`,
+        );
     }
 }
 
@@ -124,14 +126,20 @@ export function validateRetirementWithdrawalInput(
         throw new RangeError('Retirement withdrawal input is required.');
     }
     assertPaise('startingCorpusPaise', input.startingCorpusPaise, true);
-    if (!Number.isInteger(input.retirementAgeYears) || input.retirementAgeYears < 0 ||
-        input.retirementAgeYears > MAX_AGE_YEARS) {
+    if (
+        !Number.isInteger(input.retirementAgeYears) ||
+        input.retirementAgeYears < 0 ||
+        input.retirementAgeYears > MAX_AGE_YEARS
+    ) {
         throw new RangeError(
             `retirementAgeYears must be an integer between 0 and ${String(MAX_AGE_YEARS)}.`,
         );
     }
-    if (!Number.isInteger(input.horizonYears) || input.horizonYears < 1 ||
-        input.horizonYears > MAX_HORIZON_YEARS) {
+    if (
+        !Number.isInteger(input.horizonYears) ||
+        input.horizonYears < 1 ||
+        input.horizonYears > MAX_HORIZON_YEARS
+    ) {
         throw new RangeError(
             `horizonYears must be an integer between 1 and ${String(MAX_HORIZON_YEARS)}.`,
         );
@@ -141,20 +149,20 @@ export function validateRetirementWithdrawalInput(
     if (!Number.isFinite(input.expectedAnnualReturn) || input.expectedAnnualReturn <= -1) {
         throw new RangeError(
             'expectedAnnualReturn is required (caller-supplied, no default exists) and must be ' +
-            'a finite decimal greater than -1.',
+                'a finite decimal greater than -1.',
         );
     }
     if (!Number.isFinite(input.annualInflationRate) || input.annualInflationRate <= -1) {
         throw new RangeError(
             'annualInflationRate is required (caller-supplied, no default exists) and must be ' +
-            'a finite decimal greater than -1.',
+                'a finite decimal greater than -1.',
         );
     }
     const timing: string = input.withdrawalTiming;
     if (timing !== 'start-of-month' && timing !== 'end-of-month') {
         throw new RangeError(
             'withdrawalTiming is required (caller-supplied, no default exists): ' +
-            "'start-of-month' or 'end-of-month'.",
+                "'start-of-month' or 'end-of-month'.",
         );
     }
     const mode: string = input.withdrawalMode;
@@ -162,29 +170,32 @@ export function validateRetirementWithdrawalInput(
         if (input.monthlyWithdrawalTodayPaise === undefined) {
             throw new RangeError(
                 'monthlyWithdrawalTodayPaise is required for inflation-indexed-amount mode ' +
-                '(no default withdrawal exists).',
+                    '(no default withdrawal exists).',
             );
         }
         assertPaise('monthlyWithdrawalTodayPaise', input.monthlyWithdrawalTodayPaise, false);
         if (input.annualWithdrawalRate !== undefined) {
             throw new RangeError(
                 'annualWithdrawalRate must be absent in inflation-indexed-amount mode; ' +
-                'supplying both would leave the withdrawal basis ambiguous.',
+                    'supplying both would leave the withdrawal basis ambiguous.',
             );
         }
     } else if (mode === 'percentage-of-balance') {
-        if (input.annualWithdrawalRate === undefined ||
+        if (
+            input.annualWithdrawalRate === undefined ||
             !Number.isFinite(input.annualWithdrawalRate) ||
-            input.annualWithdrawalRate <= 0 || input.annualWithdrawalRate > 1) {
+            input.annualWithdrawalRate <= 0 ||
+            input.annualWithdrawalRate > 1
+        ) {
             throw new RangeError(
                 'annualWithdrawalRate is required for percentage-of-balance mode (no default ' +
-                'exists) and must be a finite decimal greater than 0 and at most 1.',
+                    'exists) and must be a finite decimal greater than 0 and at most 1.',
             );
         }
         if (input.monthlyWithdrawalTodayPaise !== undefined) {
             throw new RangeError(
                 'monthlyWithdrawalTodayPaise must be absent in percentage-of-balance mode; ' +
-                'supplying both would leave the withdrawal basis ambiguous.',
+                    'supplying both would leave the withdrawal basis ambiguous.',
             );
         }
     } else {
@@ -221,13 +232,16 @@ export function simulateRetirementWithdrawal(
     const grow = (): void => {
         // Return applies only to a positive balance; a zero balance
         // stays zero (no invented borrowing or recovery).
-        if (balance > 0) {balance = Math.round(balance * (1 + monthlyReturn));}
+        if (balance > 0) {
+            balance = Math.round(balance * (1 + monthlyReturn));
+        }
     };
     const withdraw = (month: number): void => {
         const otherIncome = indexed(otherIncomeToday, month);
-        const desiredGross = input.withdrawalMode === 'inflation-indexed-amount'
-            ? indexed(input.monthlyWithdrawalTodayPaise as number, month)
-            : Math.round(balance * ((input.annualWithdrawalRate as number) / 12)) + otherIncome;
+        const desiredGross =
+            input.withdrawalMode === 'inflation-indexed-amount'
+                ? indexed(input.monthlyWithdrawalTodayPaise as number, month)
+                : Math.round(balance * ((input.annualWithdrawalRate as number) / 12)) + otherIncome;
         // In percentage mode the desired gross is defined off the
         // corpus; other income is additional spending power, so it is
         // added to desired to keep net corpus withdrawal = rate/12 ×
@@ -236,11 +250,17 @@ export function simulateRetirementWithdrawal(
         const paid = Math.min(balance, desiredNet);
         const unmet = desiredNet - paid;
         balance -= paid;
-        if (unmet > 0 && state.depletionMonth === null) {state.depletionMonth = month + 1;}
-        totalDesired += desiredGross; yearDesired += desiredGross;
-        totalPaid += paid; yearPaid += paid;
-        totalUnmet += unmet; yearUnmet += unmet;
-        totalOtherIncome += otherIncome; yearOtherIncome += otherIncome;
+        if (unmet > 0 && state.depletionMonth === null) {
+            state.depletionMonth = month + 1;
+        }
+        totalDesired += desiredGross;
+        yearDesired += desiredGross;
+        totalPaid += paid;
+        yearPaid += paid;
+        totalUnmet += unmet;
+        yearUnmet += unmet;
+        totalOtherIncome += otherIncome;
+        yearOtherIncome += otherIncome;
     };
 
     for (let month = 0; month < horizonMonths; month += 1) {
@@ -264,7 +284,10 @@ export function simulateRetirementWithdrawal(
                 unmetWithdrawalsPaise: yearUnmet,
                 otherIncomePaise: yearOtherIncome,
             });
-            yearDesired = 0; yearPaid = 0; yearUnmet = 0; yearOtherIncome = 0;
+            yearDesired = 0;
+            yearPaid = 0;
+            yearUnmet = 0;
+            yearOtherIncome = 0;
         }
     }
 
@@ -272,20 +295,20 @@ export function simulateRetirementWithdrawal(
     if (input.monthlyOtherIncomeTodayPaise === undefined) {
         warnings.push(
             'No other income (pension/rent) was supplied, so none is modelled; ' +
-            'supply monthlyOtherIncomeTodayPaise to include it.',
+                'supply monthlyOtherIncomeTodayPaise to include it.',
         );
     }
     if (state.depletionMonth !== null) {
         warnings.push(
             `The corpus could not cover the full desired withdrawal from month ` +
-            `${String(state.depletionMonth)}; the shortfall is reported as unmet withdrawals and ` +
-            'the balance is floored at zero (no borrowing is modelled).',
+                `${String(state.depletionMonth)}; the shortfall is reported as unmet withdrawals and ` +
+                'the balance is floored at zero (no borrowing is modelled).',
         );
     }
     if (input.withdrawalMode === 'percentage-of-balance') {
         warnings.push(
             'Percentage-of-balance withdrawals shrink as the balance falls, so the corpus ' +
-            'is not exhausted by construction; compare the paid amounts, not just survival.',
+                'is not exhausted by construction; compare the paid amounts, not just survival.',
         );
     }
 
@@ -304,9 +327,10 @@ export function simulateRetirementWithdrawal(
         totalUnmetWithdrawalsPaise: totalUnmet,
         totalOtherIncomePaise: totalOtherIncome,
         depletionMonth: state.depletionMonth,
-        depletionAgeYears: state.depletionMonth === null
-            ? null
-            : input.retirementAgeYears + state.depletionMonth / 12,
+        depletionAgeYears:
+            state.depletionMonth === null
+                ? null
+                : input.retirementAgeYears + state.depletionMonth / 12,
         lastedFullHorizon: state.depletionMonth === null,
         rows,
         warnings,
@@ -351,23 +375,26 @@ export function compareRetirementWithdrawalInflationScenarios(
     }
     const seen = new Set<string>();
     return (scenarios as readonly FireInflationScenario[]).map((scenario) => {
-        if (typeof scenario.id !== 'string' || scenario.id.trim() === '' ||
-            typeof scenario.name !== 'string' || scenario.name.trim() === '') {
+        if (
+            typeof scenario.id !== 'string' ||
+            scenario.id.trim() === '' ||
+            typeof scenario.name !== 'string' ||
+            scenario.name.trim() === ''
+        ) {
             throw new RangeError('Each inflation scenario needs a non-empty id and name.');
         }
         if (seen.has(scenario.id)) {
             throw new RangeError(`Duplicate inflation scenario id: ${scenario.id}.`);
         }
         seen.add(scenario.id);
-        if (!Number.isFinite(scenario.annualInflationRate) ||
-            scenario.annualInflationRate <= -1) {
+        if (!Number.isFinite(scenario.annualInflationRate) || scenario.annualInflationRate <= -1) {
             throw new RangeError(
                 `Scenario ${scenario.id}: annualInflationRate is required (caller-supplied, ` +
-                'no default exists) and must be a finite decimal greater than -1.',
+                    'no default exists) and must be a finite decimal greater than -1.',
             );
         }
-        const expectedAnnualReturn = scenario.expectedAnnualReturn ??
-            validatedBase.expectedAnnualReturn;
+        const expectedAnnualReturn =
+            scenario.expectedAnnualReturn ?? validatedBase.expectedAnnualReturn;
         const result = simulateRetirementWithdrawal({
             ...validatedBase,
             annualInflationRate: scenario.annualInflationRate,

@@ -14,12 +14,12 @@ export type { CagrInput } from './Cagr.js';
 export {
     MAX_COMPOUND_GROWTH_SCHEDULE_PERIODS,
     projectCompoundGrowth,
-    projectCompoundGrowthSchedule
+    projectCompoundGrowthSchedule,
 } from './CompoundGrowth.js';
 export type {
     CompoundGrowthInput,
     CompoundGrowthScheduleRow,
-    ContributionTiming
+    ContributionTiming,
 } from './CompoundGrowth.js';
 
 export { calculateFireReadiness } from './FireReadiness.js';
@@ -28,13 +28,13 @@ export type { FireReadinessInput, FireReadinessResult } from './FireReadiness.js
 export { compareFireReadinessScenarios } from './FireScenarioComparison.js';
 export type {
     FireReadinessScenario,
-    FireReadinessScenarioResult
+    FireReadinessScenarioResult,
 } from './FireScenarioComparison.js';
 
 export { calculateRequiredFireContribution } from './RequiredFireContribution.js';
 export type {
     RequiredFireContributionInput,
-    RequiredFireContributionResult
+    RequiredFireContributionResult,
 } from './RequiredFireContribution.js';
 
 export {
@@ -44,7 +44,7 @@ export {
     compareFireSimulationScenarios,
     simulateFireMonteCarlo,
     validateFireSimulationInput,
-    FIRE_SIMULATION_DISCLAIMER
+    FIRE_SIMULATION_DISCLAIMER,
 } from './FireSimulator.js';
 export type {
     FireEventKind,
@@ -53,12 +53,15 @@ export type {
     FireSimulationResult,
     FireSimulationYearRow,
     FireSensitivityRow,
-    FireMonteCarloResult
+    FireMonteCarloResult,
 } from './FireSimulator.js';
 
 export { calculateXirr } from './Xirr.js';
 export { analyzeInvestmentPerformanceMath } from './InvestmentPerformanceMath.js';
-export type { InvestmentPerformanceMathInput, InvestmentPerformanceMathResult } from './InvestmentPerformanceMath.js';
+export type {
+    InvestmentPerformanceMathInput,
+    InvestmentPerformanceMathResult,
+} from './InvestmentPerformanceMath.js';
 export type { XirrCashFlow } from './Xirr.js';
 
 export { calculateNetWorth } from './NetWorth.js';
@@ -68,13 +71,10 @@ export { calculateAssetAllocation } from './AssetAllocation.js';
 export type {
     AssetAllocationCategory,
     AssetAllocationInput,
-    AssetAllocationResult
+    AssetAllocationResult,
 } from './AssetAllocation.js';
 
-export type {
-    FinancialPosition,
-    FinancialPositionContext
-} from './FinancialPosition.js';
+export type { FinancialPosition, FinancialPositionContext } from './FinancialPosition.js';
 
 export { calculateGoalProgress } from './GoalProgress.js';
 export type { GoalProgressInput, GoalProgressResult } from './GoalProgress.js';
@@ -107,11 +107,15 @@ export type {
 
 export { calculateLoanAmortization } from './LoanAmortization.js';
 export { calculateLoanAmortizationMath } from './LoanAmortizationMath.js';
-export type { LoanAmortizationMathInput, LoanAmortizationMathPayment, LoanAmortizationMathResult } from './LoanAmortizationMath.js';
+export type {
+    LoanAmortizationMathInput,
+    LoanAmortizationMathPayment,
+    LoanAmortizationMathResult,
+} from './LoanAmortizationMath.js';
 export type {
     LoanAmortizationInput,
     LoanAmortizationPayment,
-    LoanAmortizationResult
+    LoanAmortizationResult,
 } from './LoanAmortization.js';
 
 export { estimateProgressiveTax } from './ProgressiveTax.js';
@@ -120,7 +124,7 @@ export type { ProgressiveTaxMathBracket, ProgressiveTaxMathResult } from './Prog
 export type {
     ProgressiveTaxBracket,
     ProgressiveTaxEstimate,
-    ProgressiveTaxEstimateInput
+    ProgressiveTaxEstimateInput,
 } from './ProgressiveTax.js';
 
 export { analyzeInvestmentDrawdownMath } from './InvestmentDrawdownMath.js';
@@ -130,7 +134,7 @@ export type {
     InvestmentDrawdownExternalFlow,
     InvestmentDrawdownObservation,
     InvestmentDrawdownObservationKind,
-    InvestmentDrawdownPoint
+    InvestmentDrawdownPoint,
 } from './InvestmentDrawdownMath.js';
 
 export {
@@ -138,9 +142,12 @@ export {
     analyzeReturnSeriesRiskMath,
     annualRateToDailyRate,
     calculateTurnoverRatio,
-    sampleStandardDeviation
+    sampleStandardDeviation,
 } from './RiskAdjustedMetrics.js';
-export type { ReturnSeriesRiskMathInput, ReturnSeriesRiskMathResult } from './RiskAdjustedMetrics.js';
+export type {
+    ReturnSeriesRiskMathInput,
+    ReturnSeriesRiskMathResult,
+} from './RiskAdjustedMetrics.js';
 
 export {
     RETIREMENT_WITHDRAWAL_SIMULATION_DISCLAIMER,
