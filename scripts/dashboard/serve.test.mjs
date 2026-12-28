@@ -183,6 +183,90 @@ describe('local dashboard preview server', () => {
         expect((await again.json()).preRestoreBackup).toMatch(/^pfo-os-sqlite-.*\.sqlite$/);
     });
 
+    it('refuses a restore when the only family record has no recoverable workspace backup', async () => {
+        const root = await createRoot();
+        const origin = await startServer(root, { databasePath: join(root, '..', 'side-only.sqlite') });
+        const record = {
+            format: 'pfo-family-wealth-record-v1', version: 1, recordId: 'family-only',
+            recordedAt: '2026-12-01T00:00:00.000Z', asOf: '2026-11-30T00:00:00.000Z', currency: 'INR',
+            members: [{ id: 'member-self', name: 'Self', relationship: 'self' }],
+            institutions: [], accounts: [], manualHoldings: [], liabilities: [],
+        };
+        const headers = { 'Content-Type': 'application/json' };
+        const familyUrl = `${origin}/api/v1/family-wealth`;
+        const saved = await fetch(familyUrl, {
+            method: 'PUT', headers, body: JSON.stringify({ record, expectedUpdatedAt: null }),
+        });
+        expect(saved.status).toBe(200);
+        const before = await (await fetch(familyUrl)).json();
+        const payload = {
+            schemaVersion: 16, currency: 'INR', exportedAt: '2026-12-12T00:00:00.000Z',
+            records: [], goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [],
+            investmentAccounts: [], investmentInstruments: [], investmentTransactions: [], investmentValuations: [],
+            investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [],
+            investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [],
+            investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [],
+            investmentStatementEvidence: [],
+            familyMembers: [],
+            familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [],
+            ledgerImportTemplates: [], ledgerPendingReviewQueue: [], ledgerReconciliationHistory: [],
+            investmentCorporateActions: [], accountLinks: [], ledgerCorrectionProposals: [],
+            ledgerReconciliationFindings: [], investmentLedgerImportOutcomes: [],
+        };
+        const restore = await fetch(`${origin}/api/v1/database/restore`, {
+            method: 'POST', headers,
+            body: JSON.stringify({ payload, expectedUpdatedAt: null, expectedFamilyWealthUpdatedAt: before.updatedAt }),
+        });
+        expect(restore.status).toBe(409);
+        expect((await restore.json()).error).toMatch(/backup/i);
+        expect(await (await fetch(familyUrl)).json()).toEqual(before);
+        expect((await fetch(`${origin}/api/v1/workspace`)).status).toBe(404);
+    });
+
+    it('refuses a restore when only account links exist with no recoverable workspace backup', async () => {
+        const root = await createRoot();
+        const origin = await startServer(root, { databasePath: join(root, '..', 'links-only.sqlite') });
+        const headers = { 'Content-Type': 'application/json' };
+        const linksUrl = `${origin}/api/v1/account-links`;
+        const accountLinks = [{
+            id: '22222222-2222-4222-8222-222222222222', familyAccountId: 'fam-1',
+            investmentAccountId: 'account-1', linkedAt: '2026-12-06T11:30:00.000Z',
+            linkedBy: 'operator', status: 'linked',
+            history: [{ at: '2026-12-06T11:30:00.000Z', by: 'operator', action: 'linked' }],
+        }];
+        const saved = await fetch(linksUrl, {
+            method: 'PUT', headers, body: JSON.stringify({ accountLinks, expectedUpdatedAt: null }),
+        });
+        expect(saved.status).toBe(200);
+        const before = await (await fetch(linksUrl)).json();
+        expect(before.accountLinks).toEqual(accountLinks);
+        expect((await fetch(`${origin}/api/v1/family-wealth`)).status).toBe(404);
+        expect((await fetch(`${origin}/api/v1/workspace`)).status).toBe(404);
+        const payload = {
+            schemaVersion: 16, currency: 'INR', exportedAt: '2026-12-12T00:00:00.000Z',
+            records: [], goals: [], cashFlowEntries: [], budgets: [], historicalSnapshots: [],
+            investmentAccounts: [], investmentInstruments: [], investmentTransactions: [], investmentValuations: [],
+            investmentCashAccounts: [], investmentCashMovements: [], investmentCashTransfers: [], investmentCashStatements: [],
+            investmentAllocationPolicies: [], investmentConcentrationPolicies: [], investmentExposureClassifications: [],
+            investmentExposurePolicies: [], investmentDrawdownSnapshots: [], investmentDrawdownCalendars: [],
+            investmentStatementEvidence: [],
+            familyMembers: [],
+            familyInstitutions: [], familyAccounts: [], familyManualHoldings: [], familyLiabilities: [],
+            ledgerImportTemplates: [], ledgerPendingReviewQueue: [], ledgerReconciliationHistory: [],
+            investmentCorporateActions: [], accountLinks: [], ledgerCorrectionProposals: [],
+            ledgerReconciliationFindings: [], investmentLedgerImportOutcomes: [],
+        };
+        const restore = await fetch(`${origin}/api/v1/database/restore`, {
+            method: 'POST', headers,
+            body: JSON.stringify({ payload, expectedUpdatedAt: null, expectedAccountLinksUpdatedAt: before.updatedAt }),
+        });
+        expect(restore.status).toBe(409);
+        expect((await restore.json()).error).toMatch(/backup/i);
+        expect(await (await fetch(linksUrl)).json()).toEqual(before);
+        expect((await fetch(`${origin}/api/v1/workspace`)).status).toBe(404);
+        expect((await fetch(`${origin}/api/v1/family-wealth`)).status).toBe(404);
+    });
+
     it('derives the restored family record from the validated payload, not the raw body', async () => {
         const root = await createRoot();
         const origin = await startServer(root, { databasePath: join(root, '..', 'restore-normalized.sqlite') });
