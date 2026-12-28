@@ -215,6 +215,62 @@ describe('analyzeTaxLots (Mission 10 B)', () => {
         expect(moved?.history.map((h) => h.type)).toContain('transferred-in');
     });
 
+    it('consumes a returned whole lot exactly once after repeated round trips and a split', () => {
+        const ids = setup();
+        const purchase = tx(ids, InvestmentTransactionType.Purchase, '2026-01-01', -100, 1, 100);
+        const out = { destinationAccountId: ids.account2Id };
+        const back = { accountId: ids.account2Id, destinationAccountId: ids.accountId };
+        const transfers = [
+            tx(ids, InvestmentTransactionType.Transfer, '2026-01-02', 0, 1, undefined, out),
+            tx(ids, InvestmentTransactionType.Transfer, '2026-01-03', 0, 1, undefined, back),
+            tx(ids, InvestmentTransactionType.Transfer, '2026-01-04', 0, 1, undefined, out),
+            tx(ids, InvestmentTransactionType.Transfer, '2026-01-05', 0, 1, undefined, back),
+        ];
+        const report = base(ids, [
+            purchase, ...transfers,
+            tx(ids, InvestmentTransactionType.Sale, '2026-01-07', 150, 2, 75),
+        ], {
+            corporateActions: [{
+                instrumentId: ids.instrumentId, kind: 'split', ratio: 2,
+                date: new Date('2026-01-06'), recordedAt: new Date('2026-01-06'), eventId: 'split-after-return',
+            }],
+        });
+        expect(report.disposals).toHaveLength(1);
+        expect(report.disposals[0]).toMatchObject({
+            quantity: 2, proceedsPaise: 15000, costBasisPaise: 10000, gainPaise: 5000,
+            acquisitionDate: '2026-01-01T00:00:00.000Z',
+        });
+        expect(report.lots).toHaveLength(1);
+        expect(report.lots[0]).toMatchObject({ accountId: ids.accountId, remainingQuantity: 0, remainingCostBasisPaise: 0 });
+        expect(report.lots[0]?.history.filter((entry) => entry.type === 'split-adjusted')).toHaveLength(1);
+        expect(report.lots[0]?.history.filter((entry) => entry.type === 'transferred-in')).toHaveLength(4);
+    });
+
+    it('rejects a partial transfer that would turn a 101-paise basis into two 51-paise lots', () => {
+        const ids = setup();
+        expect(() => base(ids, [
+            tx(ids, InvestmentTransactionType.Purchase, '2026-01-01', -1.01, 1, 1.01),
+            tx(ids, InvestmentTransactionType.Transfer, '2026-01-02', 0, 0.5, undefined,
+                { destinationAccountId: ids.account2Id }),
+        ])).toThrow(/cost basis in whole paise/);
+    });
+
+    it('preserves exact fractional basis across partial transfer, return and a multi-lot sale', () => {
+        const ids = setup();
+        const transactions = [
+            tx(ids, InvestmentTransactionType.Purchase, '2026-01-01', -1.02, 1, 1.02),
+            tx(ids, InvestmentTransactionType.Transfer, '2026-01-02', 0, 0.5, undefined,
+                { destinationAccountId: ids.account2Id }),
+            tx(ids, InvestmentTransactionType.Transfer, '2026-01-03', 0, 0.5, undefined,
+                { accountId: ids.account2Id, destinationAccountId: ids.accountId }),
+        ];
+        expect(base(ids, transactions).lots.map((lot) => lot.remainingCostBasisPaise)).toEqual([51, 51]);
+        const report = base(ids, [...transactions, tx(ids, InvestmentTransactionType.Sale, '2026-01-04', 2, 1, 2)]);
+        expect(report.disposals.map((disposal) => disposal.costBasisPaise)).toEqual([51, 51]);
+        expect(report.summary.realizedShortTermPaise).toBe(98);
+        expect(report.unrealized).toHaveLength(0);
+    });
+
     it('unvalued lots are unavailable, never estimated', () => {
         const ids = setup();
         const report = base(ids, [
@@ -968,6 +1024,25 @@ describe('bonus pro-rata date inheritance (ruling 3A)', () => {
         });
         expect(report.assumptions.join(' ')).toContain('action-date');
         expect(report.warnings.join(' ')).not.toContain('inherit acquisition dates pro-rata');
+    });
+
+    it.each(['status', 'transferTreatment', 'bonusAcquisitionDate'])('rejects invalid or absent %s before replay', (field) => {
+        const ids = setup();
+        for (const value of [undefined, null, false, '', 'unknown']) {
+            const taxRules = { ...ASSUMPTION_DEFAULT_TAX_RULE_SET, [field]: value };
+            expect(() => base(ids, [], { taxRules })).toThrow(new RegExp(field + ' must be'));
+        }
+    });
+
+    it('accepts the alternative declared transfer and status values unchanged', () => {
+        const taxRules: TaxRuleSet = {
+            ...ASSUMPTION_DEFAULT_TAX_RULE_SET,
+            status: 'owner-confirmed',
+            transferTreatment: 'disposal-and-reacquisition',
+        };
+        const report = base(setup(), [], { taxRules });
+        expect(report.ruleSet.status).toBe('owner-confirmed');
+        expect(report.assumptions).toContain('Transfers between own accounts: disposal-and-reacquisition.');
     });
 
     it('unknown bonusAcquisitionDate rule value fails closed', () => {

@@ -429,8 +429,16 @@ function validateRuleSet(rules: TaxRuleSet): void {
     if (!rules.id.trim() || !rules.version.trim() || !rules.jurisdiction.trim()) {
         throw new RangeError('Tax rule set requires id, version and jurisdiction.');
     }
-    // Untrusted (JS/dashboard) rule sets: an unknown bonus-date rule
-    // must fail closed, never fall through to a default treatment.
+    // JS/dashboard callers can supply values outside the TypeScript unions.
+    // Reject unknown assumptions before projecting any lots.
+    const status: string = rules.status;
+    if (status !== 'assumption-requires-owner-confirmation' && status !== 'owner-confirmed') {
+        throw new RangeError("Tax rule set status must be 'assumption-requires-owner-confirmation' or 'owner-confirmed'.");
+    }
+    const transferTreatment: string = rules.transferTreatment;
+    if (transferTreatment !== 'preserve-lot-identity' && transferTreatment !== 'disposal-and-reacquisition') {
+        throw new RangeError("Tax rule set transferTreatment must be 'preserve-lot-identity' or 'disposal-and-reacquisition'.");
+    }
     const bonusAcquisitionDate: string = rules.bonusAcquisitionDate;
     if (bonusAcquisitionDate !== 'action-date' && bonusAcquisitionDate !== 'original-lot-date') {
         throw new RangeError(
@@ -532,15 +540,6 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
         lots: MutableLot[];
         cursor: number;
         openQuantity: number;
-        /**
-         * Tombstones for lots transferred to another account: the
-         * lot object lives on in the destination position, so the
-         * source entry must never be consumed or restated again.
-         * Per-position (not a lot field) because the same object is
-         * live in the destination. Replaces splice/indexOf removal,
-         * which made repeated transfers quadratic.
-         */
-        transferredOut: WeakSet<MutableLot>;
     }
     const lotsByPosition = new Map<string, PositionState>();
     const allLots: MutableLot[] = [];
@@ -561,11 +560,16 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
         const key = JSON.stringify([accountId, instrumentId]);
         let state = lotsByPosition.get(key);
         if (state === undefined) {
-            state = { accountId, instrumentId, lots: [], cursor: 0, openQuantity: 0, transferredOut: new WeakSet() };
+            state = { accountId, instrumentId, lots: [], cursor: 0, openQuantity: 0 };
             lotsByPosition.set(key, state);
         }
         return state;
     };
+
+    // Whole-lot moves retire a FIFO entry, not the lot identity. A
+    // returning lot is active only at its newly appended index.
+    const activeLots = (state: PositionState): MutableLot[] =>
+        state.lots.filter((lot, index) => index >= state.cursor && lot.remainingQuantity > QUANTITY_TOLERANCE);
 
     const openQuantity = (lots: readonly MutableLot[]): number =>
         lots.reduce((sum, lot) => sum + lot.remainingQuantity, 0);
@@ -611,10 +615,7 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                 );
                 rightsRecordQuantity.set(
                     event.index,
-                    openQuantity(recordState.lots.filter(
-                        (lot) => !recordState.transferredOut.has(lot)
-                            && lot.remainingQuantity > QUANTITY_TOLERANCE,
-                    )),
+                    openQuantity(activeLots(recordState)),
                 );
             }
             continue;
@@ -746,9 +747,7 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                         amountPaise: Math.round(credit),
                     });
                 }
-                const affected = state.lots.filter(
-                    (lot) => !state.transferredOut.has(lot) && lot.remainingQuantity > QUANTITY_TOLERANCE,
-                );
+                const affected = activeLots(state);
                 if (affected.length === 0) {continue;}
                 if (action.kind === 'dividend') {
                     continue;
@@ -983,7 +982,7 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                 const saleQuantity = remaining;
                 while (state.cursor < lots.length && remaining > QUANTITY_TOLERANCE) {
                     const lot = lots[state.cursor] as MutableLot;
-                    if (state.transferredOut.has(lot) || lot.remainingQuantity <= QUANTITY_TOLERANCE) {state.cursor += 1; continue;}
+                    if (lot.remainingQuantity <= QUANTITY_TOLERANCE) {state.cursor += 1; continue;}
                     const slice = Math.min(lot.remainingQuantity, remaining);
                     const proceeds = slice * saleUnitPaise;
                     const cost = slice * lot.unitCostPaise;
@@ -1030,6 +1029,9 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                     });
                     if (lot.remainingQuantity <= QUANTITY_TOLERANCE) {state.cursor += 1;}
                 }
+                if (remaining > QUANTITY_TOLERANCE) {
+                    throw new RangeError(`Sale ${txId} could not consume the full FIFO quantity.`);
+                }
                 state.openQuantity -= saleQuantity - remaining;
                 break;
             }
@@ -1057,9 +1059,21 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                 const destinationLots = destinationState.lots;
                 while (state.cursor < lots.length && remaining > QUANTITY_TOLERANCE) {
                     const lot = lots[state.cursor] as MutableLot;
-                    if (state.transferredOut.has(lot) || lot.remainingQuantity <= QUANTITY_TOLERANCE) {state.cursor += 1; continue;}
+                    if (lot.remainingQuantity <= QUANTITY_TOLERANCE) {state.cursor += 1; continue;}
                     const slice = Math.min(lot.remainingQuantity, remaining);
                     const wholeLot = slice >= lot.remainingQuantity - QUANTITY_TOLERANCE;
+                    if (!wholeLot) {
+                        // A partial transfer creates two independently reportable
+                        // lots. Never round two fractional bases into extra paise.
+                        const movedBasis = slice * lot.unitCostPaise;
+                        const retainedBasis = (lot.remainingQuantity - slice) * lot.unitCostPaise;
+                        const totalBasis = lot.remainingQuantity * lot.unitCostPaise;
+                        if (![movedBasis, retainedBasis, totalBasis].every((basis) =>
+                            Number.isSafeInteger(Math.round(basis)) && Math.abs(basis - Math.round(basis)) <= PAISE_TOLERANCE)
+                            || Math.round(movedBasis) + Math.round(retainedBasis) !== Math.round(totalBasis)) {
+                            throw new RangeError(`Transfer ${txId} cannot conserve lot ${lot.lotId} cost basis in whole paise.`);
+                        }
+                    }
                     lot.history.push({
                         type: 'transferred-out',
                         date: transaction.date.toISOString(),
@@ -1077,7 +1091,6 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                     }
                     if (wholeLot) {
                         lot.accountId = destinationId;
-                        state.transferredOut.add(lot);
                         destinationLots.push(lot);
                         destinationState.openQuantity += slice;
                         state.cursor += 1;
@@ -1125,6 +1138,9 @@ export function analyzeTaxLots(input: TaxLotAnalysisInput): TaxLotReport {
                         allLots.push(moved);
                     }
                     remaining -= slice;
+                }
+                if (remaining > QUANTITY_TOLERANCE) {
+                    throw new RangeError(`Transfer ${txId} could not move the full FIFO quantity.`);
                 }
                 state.openQuantity -= transferQuantity - remaining;
                 break;
