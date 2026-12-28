@@ -76,7 +76,7 @@ export function renderPortfolioRiskHtml(summary, currency = 'INR') {
     parts.push('<h4>Instrument exposure</h4><div class="table-wrap"><table><thead><tr><th>Instrument</th><th>Value</th><th>Share</th></tr></thead><tbody>' + rows(summary.instrumentExposure) + '</tbody></table></div>');
     parts.push(summary.sectorExposure.length
         ? '<h4>Sector exposure</h4><div class="table-wrap"><table><thead><tr><th>Sector</th><th>Value</th><th>Share of classified</th></tr></thead><tbody>' + rows(summary.sectorExposure) + '</tbody></table></div>'
-        : '<p class="form-note">Sector exposure unavailable: no sector classification is recorded (' + money(summary.valueWithoutSectorMinorUnits, currency) + ' unclassified). Nothing is inferred.</p>');
+        : '<p class="form-note">' + escape(summary.sectorExposureUnavailableReason ?? ('Sector exposure unavailable: no sector classification is recorded (' + money(summary.valueWithoutSectorMinorUnits, currency) + ' unclassified). Nothing is inferred.')) + '</p>');
     parts.push(summary.capExposure.length
         ? '<h4>Market-cap exposure (equity)</h4><div class="table-wrap"><table><thead><tr><th>Cap band</th><th>Value</th><th>Share of classified</th></tr></thead><tbody>' + rows(summary.capExposure) + '</tbody></table></div>'
         : '<p class="form-note">Market-cap exposure unavailable: no cap-band classification is recorded for equity holdings. Small/micro-cap warnings need that classification.</p>');

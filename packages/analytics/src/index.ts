@@ -209,3 +209,15 @@ export type {
     RiskClassificationBucket,
     RiskHoldingClassification,
 } from './InstrumentClassificationRisk.js';
+
+export { analyzePortfolioOverlap } from './PortfolioOverlapAnalysis.js';
+export type {
+    MultiPortfolioInstrument,
+    OverlapCommonInstrument,
+    OverlapHoldingInput,
+    OverlapPortfolioInput,
+    PortfolioOverlapAnalysis,
+    PortfolioOverlapInput,
+    PortfolioOverlapPair,
+    PortfolioOverlapWarning,
+} from './PortfolioOverlapAnalysis.js';

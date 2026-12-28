@@ -24,6 +24,7 @@ const copies = [
         'FireScenarioComparison.js',
         'RequiredFireContribution.js',
         'FireSimulator.js',
+        'FireWithdrawalSimulation.js',
         'GoalProgress.js',
         'FinancialPlanning.js',
         'ProgressiveTaxMath.js',
@@ -34,6 +35,7 @@ const copies = [
     ].map((name) => [resolve(source, name), resolve(destination, name)]),
     [resolve(analyticsSource, 'RiskAnalysis.js'), resolve(analyticsDestination, 'RiskAnalysis.js')],
     [resolve(analyticsSource, 'PortfolioRiskSummary.js'), resolve(analyticsDestination, 'PortfolioRiskSummary.js')],
+    [resolve(analyticsSource, 'PortfolioOverlapAnalysis.js'), resolve(analyticsDestination, 'PortfolioOverlapAnalysis.js')],
     [resolve(analyticsSource, 'PlanningAnalysis.js'), resolve(analyticsDestination, 'PlanningAnalysis.js')],
     [
         resolve(analyticsSource, 'DiversificationAnalysis.js'),

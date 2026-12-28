@@ -26,11 +26,20 @@ describe('summarizePortfolioRisk', () => {
         expect(r.concentrationIndex).toBeCloseTo(0.09 + 0.04 + 0.04 + 0.0225 + 0.01 + 0.0025);
     });
 
-    it('warns with explainable thresholds: single stock, sector, small-cap, emergency fund', () => {
+    it('warns with explainable thresholds; sector fails closed on unclassified value', () => {
         const r = summarizePortfolioRisk({ holdings, monthlyExpensesMinorUnits: 25_000 });
         const codes = r.warnings.map((w) => w.code);
         expect(codes).toContain('single-stock'); // A 30%, B 20% > 10%
-        expect(codes).toContain('sector'); // Banking 100% of classified
+        // Fund/bond/property/cash carry no sector: sector exposure and
+        // its warning are suppressed, not reported over the classified
+        // subset (Banking would read as 100%).
+        expect(codes).not.toContain('sector');
+        expect(r.sectorExposure).toEqual([]);
+        expect(r.sectorExposureUnavailableReason).toMatch(/Sector exposure unavailable: 500000 minor units/);
+        expect(r.sectorExposureUnavailableReason).toMatch(/Fund C/);
+        expect(r.sectorClassifiedValueMinorUnits).toBe(500_000);
+        expect(r.sectorCoverageShare).toBeCloseTo(0.5, 12);
+        expect(r.unclassifiedSectorLabels).toEqual(['Fund C', 'Bond D', 'Property E', 'Savings F']);
         expect(codes).toContain('small-micro-cap'); // 200k/500k = 40% > 20%
         expect(codes).toContain('emergency-fund'); // 2 < 3 months
         expect(codes).not.toContain('single-fund'); // 20% <= 25%
@@ -38,6 +47,31 @@ describe('summarizePortfolioRisk', () => {
         for (const w of r.warnings) {expect(w.explanation.length).toBeGreaterThan(20);}
         expect(r.valueWithoutSectorMinorUnits).toBe(500_000);
         expect(r.valueWithoutCapBandMinorUnits).toBe(200_000);
+    });
+
+    it('sector exposure available when unclassified holdings are explicitly sector-not-applicable', () => {
+        const classified = holdings.map((h) => h.sector || h.valuationStatus === 'unavailable'
+            ? h
+            : { ...h, sectorNotApplicable: true });
+        const r = summarizePortfolioRisk({ holdings: classified });
+        expect(r.sectorExposureUnavailableReason).toBeNull();
+        expect(r.sectorExposure).toEqual([
+            { key: 'Banking', valueMinorUnits: 500_000, share: 1 },
+        ]);
+        expect(r.warnings.map((w) => w.code)).toContain('sector');
+        expect(r.valueWithoutSectorMinorUnits).toBe(0);
+        // Ambiguous classification refuses rather than guessing.
+        expect(() => summarizePortfolioRisk({
+            holdings: [{ ...holdings[0] as PortfolioRiskHolding, sectorNotApplicable: true }],
+        })).toThrow(/ambiguous/);
+        // A zero-value unclassified holding blocks nothing.
+        const zeroValue = summarizePortfolioRisk({
+            holdings: [
+                holdings[0] as PortfolioRiskHolding,
+                { instrumentId: 'zero', label: 'Zero', kind: 'other', valueMinorUnits: 0, valuationStatus: 'verified' },
+            ],
+        });
+        expect(zeroValue.sectorExposure.map((row) => row.key)).toEqual(['Banking']);
     });
 
     it('thresholds are configurable and can silence warnings', () => {

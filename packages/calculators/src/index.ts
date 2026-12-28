@@ -141,3 +141,19 @@ export {
     sampleStandardDeviation
 } from './RiskAdjustedMetrics.js';
 export type { ReturnSeriesRiskMathInput, ReturnSeriesRiskMathResult } from './RiskAdjustedMetrics.js';
+
+export {
+    RETIREMENT_WITHDRAWAL_SIMULATION_DISCLAIMER,
+    compareRetirementWithdrawalInflationScenarios,
+    simulateRetirementWithdrawal,
+    validateRetirementWithdrawalInput,
+} from './FireWithdrawalSimulation.js';
+export type {
+    FireInflationScenario,
+    FireInflationScenarioResult,
+    RetirementWithdrawalInput,
+    RetirementWithdrawalMode,
+    RetirementWithdrawalResult,
+    RetirementWithdrawalTiming,
+    RetirementWithdrawalYearRow,
+} from './FireWithdrawalSimulation.js';

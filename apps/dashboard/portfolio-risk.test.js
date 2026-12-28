@@ -60,7 +60,10 @@ describe('portfolio risk dashboard mapping', () => {
             .toEqual([['f1', 'Index Fund', 0.9], ['f2', 'Index Fund', 0.1]]);
         expect(summary.concentrationIndex).toBeCloseTo(0.82); // 0.9² + 0.1², not merged 1
         const html = renderPortfolioRiskHtml(summary, 'INR');
-        expect(html.match(/Index Fund/g)).toHaveLength(4); // two rows + warning inline and in list
+        // Two rows + warning inline and in list + both names in the
+        // sector fail-closed reason (no sector classification recorded).
+        expect(html.match(/Index Fund/g)).toHaveLength(6);
+        expect(html).toContain('Sector exposure unavailable');
         expect(html).toContain('single-fund guardrail');
     });
 

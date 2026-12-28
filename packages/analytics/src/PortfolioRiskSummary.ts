@@ -8,7 +8,12 @@ import { analyzeReturnSeries } from './RiskAnalysis.js';
  * sector and market-cap band are caller-supplied only; nothing is
  * inferred from an instrument id, name or type. Holdings without a
  * supplied classification are reported as unclassified / without-sector
- * / without-cap-band, never silently bucketed. Valuations carry an
+ * / without-cap-band, never silently bucketed. Sector exposure fails
+ * closed on unclassified value: if any valued holding with value > 0
+ * has no caller-supplied sector (and is not explicitly marked
+ * sectorNotApplicable by the caller), sector rows and sector warnings
+ * are suppressed with a reason naming the unclassified value — shares
+ * over the classified subset alone would overstate every sector. Valuations carry an
  * explicit status; unavailable values are excluded from every weight
  * and named, stale/estimated shares are disclosed next to the figures
  * they affect. Thresholds are configurable; the defaults below are
@@ -29,8 +34,16 @@ export interface PortfolioRiskHolding {
     readonly kind: RiskInstrumentKind;
     /** Caller-supplied bucket; absent means unclassified. */
     readonly bucket?: Exclude<RiskAssetBucket, 'unclassified'>;
-    /** Caller-supplied sector; absent means excluded from sector exposure. */
+    /** Caller-supplied sector; absent means sector-unclassified (see sectorNotApplicable). */
     readonly sector?: string;
+    /**
+     * Caller explicitly states sector does not apply to this holding
+     * (e.g. cash, a government security the caller does not sector).
+     * Never inferred from bucket/kind: absent sector without this flag
+     * is unclassified and suppresses sector exposure (fail closed).
+     * Must not be combined with a supplied sector.
+     */
+    readonly sectorNotApplicable?: boolean;
     /** Caller-supplied market-cap band; absent means unknown, never inferred. */
     readonly capBand?: RiskCapBand;
     /** Integer minor units; null only when valuationStatus is 'unavailable'. */
@@ -45,7 +58,7 @@ export interface PortfolioRiskThresholds {
     readonly singleStockShare?: number;
     /** Warn when one fund exceeds this share. Default 0.25. */
     readonly singleFundShare?: number;
-    /** Warn when one sector exceeds this share of sector-classified value. Default 0.30. */
+    /** Warn when one sector exceeds this share of sector-classified value (only when sector exposure is available). Default 0.30. */
     readonly sectorShare?: number;
     /** Warn when small+micro cap exceeds this share of cap-classified equity. Default 0.20. */
     readonly smallMicroCapShare?: number;
@@ -130,8 +143,20 @@ export interface PortfolioRiskSummary {
     readonly estimatedShare: number;
     readonly distribution: readonly RiskExposureRow[];
     readonly instrumentExposure: readonly RiskExposureRow[];
+    /**
+     * Sector rows over sector-classified value. Empty when sector
+     * exposure is unavailable (fail closed on unclassified value, or
+     * nothing classified); see sectorExposureUnavailableReason.
+     */
     readonly sectorExposure: readonly RiskExposureRow[];
+    readonly sectorExposureUnavailableReason: string | null;
+    readonly sectorClassifiedValueMinorUnits: number;
+    /** Valued minor units with no sector and not marked sectorNotApplicable. */
     readonly valueWithoutSectorMinorUnits: number;
+    /** Labels of valued holdings blocking sector exposure (unclassified, value > 0). */
+    readonly unclassifiedSectorLabels: readonly string[];
+    /** sectorClassified / valued total; null when valued total is zero. */
+    readonly sectorCoverageShare: number | null;
     readonly capExposure: readonly RiskExposureRow[];
     readonly valueWithoutCapBandMinorUnits: number;
     readonly concentrationIndex: number | null;
@@ -171,7 +196,8 @@ export function summarizePortfolioRisk(input: PortfolioRiskInput): PortfolioRisk
     // merge them into one 100% position.
     const byInstrument = new Map<string, { label: string; valueMinorUnits: number }>();
     const bySector = new Map<string, number>(), byCap = new Map<string, number>();
-    let withoutSector = 0, withoutCap = 0, capClassified = 0, smallMicro = 0;
+    let withoutSector = 0, sectorClassified = 0, withoutCap = 0, capClassified = 0, smallMicro = 0;
+    const unclassifiedSectorLabels: string[] = [];
     const warnings: PortfolioRiskWarning[] = [];
     const valued: PortfolioRiskHolding[] = [];
 
@@ -197,7 +223,21 @@ export function summarizePortfolioRisk(input: PortfolioRiskInput): PortfolioRisk
         byBucket.set(bucket, (byBucket.get(bucket) ?? 0) + v);
         const instrumentRow = byInstrument.get(h.instrumentId);
         if (instrumentRow) {instrumentRow.valueMinorUnits += v;} else {byInstrument.set(h.instrumentId, { label: h.label, valueMinorUnits: v });}
-        if (h.sector) {bySector.set(h.sector, (bySector.get(h.sector) ?? 0) + v);} else {withoutSector += v;}
+        if (h.sector !== undefined && (typeof h.sector !== 'string' || h.sector.trim() === '')) {
+            throw new TypeError(`Holding "${h.instrumentId}" sector must be a non-empty string when supplied.`);
+        }
+        if (h.sector && h.sectorNotApplicable === true) {
+            throw new RangeError(`Holding "${h.instrumentId}" supplies both a sector and sectorNotApplicable; the classification is ambiguous.`);
+        }
+        if (h.sector) {
+            bySector.set(h.sector, (bySector.get(h.sector) ?? 0) + v);
+            sectorClassified += v;
+        } else if (h.sectorNotApplicable !== true) {
+            withoutSector += v;
+            // A zero-value unclassified holding distorts no share, so
+            // only value-bearing unclassified holdings block exposure.
+            if (v > 0) {unclassifiedSectorLabels.push(h.label);}
+        }
         if (h.bucket === 'equity') {
             if (h.capBand) {
                 byCap.set(h.capBand, (byCap.get(h.capBand) ?? 0) + v);
@@ -216,8 +256,25 @@ export function summarizePortfolioRisk(input: PortfolioRiskInput): PortfolioRisk
     const instrumentExposure: RiskExposureRow[] = [...byInstrument.entries()]
         .map(([key, row]): RiskExposureRow => ({ key, label: row.label, valueMinorUnits: row.valueMinorUnits, share: share(row.valueMinorUnits) }))
         .sort((a, b) => b.valueMinorUnits - a.valueMinorUnits || (a.label ?? a.key).localeCompare(b.label ?? b.key) || a.key.localeCompare(b.key));
-    const sectorTotal = total - withoutSector;
-    const sectorExposure = rows(bySector, sectorTotal);
+    // Fail closed: any value-bearing unclassified holding suppresses
+    // sector exposure entirely. Classified-subset shares would read
+    // as portfolio shares and overstate concentration (or hide it).
+    let sectorExposureUnavailableReason: string | null = null;
+    if (unclassifiedSectorLabels.length > 0) {
+        sectorExposureUnavailableReason =
+            `Sector exposure unavailable: ${String(withoutSector)} minor units across ` +
+            `${String(unclassifiedSectorLabels.length)} holding(s) (${unclassifiedSectorLabels.join(', ')}) ` +
+            'have no caller-supplied sector and are not marked sector-not-applicable. ' +
+            'Sector shares over the classified subset alone would overstate every sector, ' +
+            'so no sector figure or warning is formed; classify the holding(s) or mark ' +
+            'sector not applicable explicitly. Nothing is inferred.';
+    } else if (sectorClassified === 0) {
+        sectorExposureUnavailableReason =
+            'Sector exposure unavailable: no valued holding carries a caller-supplied sector.';
+    }
+    const sectorExposure = sectorExposureUnavailableReason === null
+        ? rows(bySector, sectorClassified)
+        : [];
     const capExposure = rows(byCap, capClassified);
 
     // Concentration via the canonical diversification engine.
@@ -329,8 +386,11 @@ export function summarizePortfolioRisk(input: PortfolioRiskInput): PortfolioRisk
         unavailableLabels,
         staleShare: share(stale),
         estimatedShare: share(estimated),
-        distribution, instrumentExposure, sectorExposure,
+        distribution, instrumentExposure, sectorExposure, sectorExposureUnavailableReason,
+        sectorClassifiedValueMinorUnits: sectorClassified,
         valueWithoutSectorMinorUnits: withoutSector,
+        unclassifiedSectorLabels,
+        sectorCoverageShare: total > 0 ? sectorClassified / total : null,
         capExposure,
         valueWithoutCapBandMinorUnits: withoutCap,
         concentrationIndex, effectiveInstrumentCount,
@@ -340,6 +400,7 @@ export function summarizePortfolioRisk(input: PortfolioRiskInput): PortfolioRisk
         warnings, thresholds,
         notes: [
             'Asset class, sector and cap band are caller-supplied only; unclassified value is shown, never inferred.',
+            'Sector exposure fails closed: value-bearing holdings without a sector (and not explicitly sector-not-applicable) suppress sector rows and warnings with a reason, rather than reporting classified-subset shares.',
             'Unavailable valuations are excluded from all weights and named; stale/estimated shares disclose figure quality.',
             'Thresholds are configurable guardrails, not investment advice. Drawdown/volatility describe supplied history only, from flow-adjusted period returns (net external flow removed at period end); history without per-period flows is unavailable, never read raw.',
         ],

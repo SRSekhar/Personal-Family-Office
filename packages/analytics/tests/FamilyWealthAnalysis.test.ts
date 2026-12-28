@@ -145,6 +145,8 @@ function completeInput(): FamilyWealthAnalysisInput {
                 instrumentId: 'MF-INDEX',
                 instrumentName: 'Index Fund',
                 assetClass: 'mutual-fund',
+                // Caller assertion: diversified fund, no single sector.
+                sectorNotApplicable: true,
                 quantity: 100.5,
                 costBasisMinorUnits: 1_500_000,
                 valueMinorUnits: 1_800_000,
@@ -352,6 +354,28 @@ describe('analyzeFamilyWealth', () => {
         );
     });
 
+    it('sector concentration fails closed when a verified holding is sector-unclassified', () => {
+        const input = completeInput();
+        const result = analyzeFamilyWealth({
+            ...input,
+            holdings: input.holdings.map((h) => h.instrumentId === 'MF-INDEX'
+                ? { ...h, sectorNotApplicable: undefined }
+                : h),
+        });
+        expect(result.sectorConcentration).toBeNull();
+        expect(result.sectorConcentrationUnavailableReason)
+            .toMatch(/suppressed: 1800000 minor units.*MF-INDEX/);
+        expect(result.sectorConcentrationUnavailableReason)
+            .toMatch(/classified subset alone would overstate/);
+        // Ambiguous sector + sectorNotApplicable refuses.
+        expect(() => analyzeFamilyWealth({
+            ...input,
+            holdings: input.holdings.map((h) => h.instrumentId === 'RELIANCE'
+                ? { ...h, sectorNotApplicable: true }
+                : h),
+        })).toThrow(/ambiguous/);
+    });
+
     it('computes performance with the net-gain identity in both views', () => {
         const result = analyzeFamilyWealth(completeInput());
         const performance = result.performance;
@@ -502,7 +526,7 @@ describe('analyzeFamilyWealth', () => {
         };
         const result = analyzeFamilyWealth(input);
         expect(result.sectorConcentration).toBeNull();
-        expect(result.sectorConcentrationUnavailableReason).toMatch(/no holding carries a sector/);
+        expect(result.sectorConcentrationUnavailableReason).toMatch(/suppressed: 3400000 minor units.*RELIANCE, HDFCBANK/);
         expect(result.instrumentConcentration).not.toBeNull();
     });
 

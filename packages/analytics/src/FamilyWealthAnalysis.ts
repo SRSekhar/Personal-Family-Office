@@ -45,9 +45,12 @@
  *   a time series.
  *
  * Asset class and sector come only from the caller: a holding with no
- * supplied class falls in the `unclassified` bucket; a holding with no
- * supplied sector is excluded from sector concentration and its value
- * is reported as `valueWithoutSectorMinorUnits`. No class or sector is
+ * supplied class falls in the `unclassified` bucket. Sector
+ * concentration fails closed on unclassified value: a verified
+ * holding with value > 0, no supplied sector and no explicit
+ * sectorNotApplicable flag suppresses sector concentration with a
+ * reason naming the unclassified value — shares over the classified
+ * subset alone would overstate every sector. No class or sector is
  * inferred from an instrument id, name or type.
  */
 
@@ -80,7 +83,7 @@ const FAMILY_WEALTH_LIMITATIONS: readonly string[] = [
     'Verified totals exclude manual estimates entirely. "Including estimates" totals add manually estimated values and are labelled as including estimates wherever they appear; an estimate is never presented as a verified holding. Actual and beneficial ownership are reported as separate subtotals; a beneficial holding is never reported as if the member held legal title.',
     "A value-dependent figure (holdings value, unrealised P&L, net gain, total value, net worth, allocation, concentration) is suppressed for a member when any of that member's accounts is incomplete — an open holding without an eligible valuation, or cash that is unavailable or not supplied — and for the family when any member is incomplete. Cost basis, realised P&L, dividends, interest, fees and taxes are summed regardless, because they do not depend on valuation.",
     `${FAMILY_WEALTH_XIRR_UNAVAILABLE_REASON} ${FAMILY_WEALTH_TOTAL_RETURN_ON_COST_NOTE}`,
-    'Asset-class allocation uses only caller-supplied classes. A holding with no supplied class is reported under "unclassified"; cash is reported under "cash". Sector concentration uses only caller-supplied sectors; a holding with no supplied sector is excluded from it and its value is reported separately. No class or sector is inferred from an instrument id, name or type.',
+    'Asset-class allocation uses only caller-supplied classes. A holding with no supplied class is reported under "unclassified"; cash is reported under "cash". Sector concentration uses only caller-supplied sectors and fails closed: a verified value-bearing holding with no sector and no explicit sector-not-applicable flag suppresses it with a reason, rather than reporting classified-subset shares. No class or sector is inferred from an instrument id, name or type.',
     'Change since prior, when a prior snapshot is supplied, compares two as-of points only. Nothing here is a forecast, a tax calculation or a recommendation.',
 ];
 
@@ -96,8 +99,14 @@ export interface FamilyWealthHoldingInput {
     readonly instrumentName?: string;
     /** Caller-supplied asset class; absent means the holding is reported under "unclassified". Never inferred. */
     readonly assetClass?: string;
-    /** Caller-supplied sector; absent means the holding is excluded from sector concentration. Never inferred. */
+    /** Caller-supplied sector; absent means sector-unclassified. Never inferred. */
     readonly sector?: string;
+    /**
+     * Caller explicitly states sector does not apply (e.g. PPF, cash-like).
+     * Never inferred: absent sector without this flag suppresses sector
+     * concentration when the verified value is > 0. Not combinable with sector.
+     */
+    readonly sectorNotApplicable?: boolean;
     readonly quantity: number;
     readonly costBasisMinorUnits: number;
     /** Current value in minor units; null when the holding has no eligible valuation. */
@@ -282,6 +291,7 @@ export interface FamilyWealthAllocation {
 
 export interface FamilyWealthSectorConcentration {
     readonly sectors: readonly FamilyWealthAllocationRow[];
+    /** Verified value with no sector (sector-not-applicable, plus zero-value unclassified). */
     readonly valueWithoutSectorMinorUnits: number;
     readonly sectorCount: number;
     /** Herfindahl–Hirschman Index over sector weights. */
@@ -562,6 +572,7 @@ function validateHolding(raw: unknown, index: number): ValidatedHolding {
             'instrumentName',
             'assetClass',
             'sector',
+            'sectorNotApplicable',
             'quantity',
             'costBasisMinorUnits',
             'valueMinorUnits',
@@ -615,6 +626,15 @@ function validateHolding(raw: unknown, index: number): ValidatedHolding {
     );
     const assetClass = requireOptionalNonEmptyString(raw['assetClass'], `${label} assetClass`);
     const sector = requireOptionalNonEmptyString(raw['sector'], `${label} sector`);
+    const sectorNotApplicable = requireOptionalBoolean(
+        raw['sectorNotApplicable'],
+        `${label} sectorNotApplicable`,
+    );
+    if (sector !== undefined && sectorNotApplicable === true) {
+        throw new RangeError(
+            `${label} supplies both a sector and sectorNotApplicable; the classification is ambiguous.`,
+        );
+    }
     const valuedAtFillPrice = requireOptionalBoolean(
         raw['valuedAtFillPrice'],
         `${label} valuedAtFillPrice`,
@@ -625,6 +645,7 @@ function validateHolding(raw: unknown, index: number): ValidatedHolding {
         ...(instrumentName !== undefined ? { instrumentName } : {}),
         ...(assetClass !== undefined ? { assetClass } : {}),
         ...(sector !== undefined ? { sector } : {}),
+        ...(sectorNotApplicable !== undefined ? { sectorNotApplicable } : {}),
         quantity: requirePositiveFiniteNumber(raw['quantity'], `${label} quantity`),
         costBasisMinorUnits,
         valueMinorUnits: valueMinorUnits as number | null,
@@ -1601,7 +1622,8 @@ export function analyzeFamilyWealth(input: FamilyWealthAnalysisInput): FamilyWea
         }
     }
 
-    // Sector concentration over verified holdings that carry a sector.
+    // Sector concentration over verified holdings, fail-closed on
+    // unclassified value (see header).
     let sectorConcentration: FamilyWealthSectorConcentration | null = null;
     let sectorConcentrationUnavailableReason: string | null = null;
     if (familyHoldingsVerifiedValue.value === null) {
@@ -1609,13 +1631,22 @@ export function analyzeFamilyWealth(input: FamilyWealthAnalysisInput): FamilyWea
     } else {
         const bySector = new Map<string, number>();
         const sectorHoldings = new Map<string, FamilyWealthDrillDownHolding[]>();
-        let valueWithoutSector = 0;
+        let unclassifiedSectorValue = 0;
+        let sectorNotApplicableValue = 0;
+        const unclassifiedSectorInstruments: string[] = [];
         for (const holding of holdings) {
             if (holding.valuationBasis !== 'verified' || holding.valueMinorUnits === null) {
                 continue;
             }
             if (holding.sector === undefined) {
-                valueWithoutSector += holding.valueMinorUnits;
+                if (holding.sectorNotApplicable === true) {
+                    sectorNotApplicableValue += holding.valueMinorUnits;
+                } else {
+                    unclassifiedSectorValue += holding.valueMinorUnits;
+                    if (holding.valueMinorUnits > 0) {
+                        unclassifiedSectorInstruments.push(holding.instrumentId);
+                    }
+                }
             } else {
                 bySector.set(
                     holding.sector,
@@ -1627,7 +1658,15 @@ export function analyzeFamilyWealth(input: FamilyWealthAnalysisInput): FamilyWea
                 sectorHoldings.set(holding.sector, lines);
             }
         }
-        if (bySector.size === 0) {
+        if (unclassifiedSectorInstruments.length > 0) {
+            sectorConcentrationUnavailableReason =
+                `Sector concentration is suppressed: ${String(unclassifiedSectorValue)} minor units ` +
+                `across ${String(unclassifiedSectorInstruments.length)} verified holding(s) ` +
+                `(${unclassifiedSectorInstruments.join(', ')}) have no caller-supplied sector ` +
+                'and are not marked sector-not-applicable. Sector shares over the classified ' +
+                'subset alone would overstate every sector, so no sector figure is formed; ' +
+                'classify the holding(s) or mark sector not applicable explicitly.';
+        } else if (bySector.size === 0) {
             sectorConcentrationUnavailableReason =
                 'Sector concentration is not computed: no holding carries a sector.';
         } else {
@@ -1659,6 +1698,11 @@ export function analyzeFamilyWealth(input: FamilyWealthAnalysisInput): FamilyWea
                 if (largestSectorRow === undefined) {
                     throw new RangeError('Sector concentration requires at least one sector.');
                 }
+                // Reconciliation keeps the identity sector + without
+                // = verified total; "without" here is sector-not-
+                // applicable value (plus any zero-value unclassified),
+                // since value-bearing unclassified suppresses above.
+                const valueWithoutSector = unclassifiedSectorValue + sectorNotApplicableValue;
                 sectorConcentration = {
                     sectors,
                     valueWithoutSectorMinorUnits: valueWithoutSector,
