@@ -10,3 +10,4 @@ export * from './operations.js';
 export * from './provider-selection.js';
 export * from './financial-context.js';
 export * from './anomaly-report.js';
+export * from './workforce.js';
