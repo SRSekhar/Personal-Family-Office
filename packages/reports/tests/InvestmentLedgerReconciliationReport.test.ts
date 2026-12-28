@@ -111,6 +111,100 @@ function baseInput(
     };
 }
 
+describe('canonical action and correction reconciliation', () => {
+    const date = new Date('2026-02-01');
+    const action = { instrumentId: 'instrument-1', eventId: 'action', date, recordedAt: date };
+    const dividendAction = { ...action, kind: 'dividend', amountPerShareMinorUnits: 500 };
+    const rights = {
+        ...action, kind: 'rights', accountId: 'account-1', ratio: 1,
+        recordDate: new Date('2026-01-20'), exercisedQuantity: 5, subscriptionPriceMinorUnits: 5_000,
+    };
+    const cash = (openingBalancePaise: number, expectedBalancePaise: number) => [{
+        accountId: 'account-1', currency: Currency.INR, openingBalancePaise, expectedBalancePaise,
+    }];
+    const holding = (quantity: number, costBasisPaise: number) => [{
+        accountId: 'account-1', instrumentId: 'instrument-1', currency: Currency.INR, quantity, costBasisPaise,
+    }];
+    const sale = (id: string, quantity: number): InvestmentTransaction => purchase(id, {
+        type: InvestmentTransactionType.Sale, quantity, cashAmount: new Money(60 * quantity),
+        unitPrice: new Money(60), date: new Date('2026-02-10'), recordedAt: new Date('2026-02-10'),
+    });
+
+    it.each([{ kind: 'split', ratio: 2 }, { kind: 'bonus', ratio: 1 }])(
+        'permits disposal of every share after a $kind', (terms) => {
+            const report = createInvestmentLedgerReconciliationReport(baseInput({
+                transactions: [purchase('buy'), sale('sell', 20)], corporateActions: [{ ...action, ...terms }],
+                expectedHoldings: holding(0, 0), expectedCash: cash(0, 20_000),
+            }));
+            expect(report.status).toBe('reconciled');
+            expect(report.holdings[0]?.ledgerQuantity).toBe(0);
+        },
+    );
+
+    it('uses the corrected sale quantity even when the original sale alone would oversell', () => {
+        const correction = purchase('correction', {
+            quantity: 2, unitPrice: new Money(60), cashAmount: new Money(-120),
+            correctionOfTransactionId: 'sale', provenance: { source: 'reconciliation-proposal', sourceId: 'review' },
+            date: new Date('2026-02-10'), recordedAt: new Date('2026-02-12'),
+        });
+        const report = createInvestmentLedgerReconciliationReport(baseInput({
+            transactions: [purchase('buy'), sale('sale', 12), correction],
+            expectedHoldings: holding(0, 0), expectedCash: cash(100_000, 60_000),
+        }));
+        expect(report.status).toBe('reconciled');
+    });
+
+    it('preserves all oversell diagnostics against the actual post-split quantity', () => {
+        const report = createInvestmentLedgerReconciliationReport(baseInput({
+            transactions: [purchase('buy'), sale('sell-a', 6), sale('sell-b', 7)],
+            corporateActions: [{ ...action, kind: 'split', ratio: 0.5 }],
+        }));
+        expect(report.positionsAvailable).toBe(false);
+        expect(report.findings.filter((row) => row.kind === 'oversold-position')).toMatchObject([
+            { transactionIds: ['sell-a'], expectedQuantity: 5, actualQuantity: 6 },
+            { transactionIds: ['sell-b'], expectedQuantity: 5, actualQuantity: 7 },
+        ]);
+    });
+
+    it('credits dividend cash once and excludes actions recorded after the cutoff', () => {
+        const report = createInvestmentLedgerReconciliationReport(baseInput({
+            transactions: [purchase('buy')], corporateActions: [dividendAction, {
+                ...dividendAction, eventId: 'later', date: new Date('2026-02-18'), recordedAt: new Date('2026-03-02'),
+            }], expectedCash: cash(100_000, 5_000),
+        }));
+        expect(report.status).toBe('reconciled');
+        expect(report.cash[0]?.ledgerCashPaise).toBe(-95_000);
+    });
+
+    it('discloses a possible duplicate dividend without silently dropping either credit', () => {
+        const report = createInvestmentLedgerReconciliationReport(baseInput({
+            corporateActions: [{ ...dividendAction, amountPerShareMinorUnits: 2_500 }],
+        }));
+        expect(report.cash[0]).toMatchObject({ ledgerCashPaise: -50_000, status: 'mismatch' });
+        expect(report.disclosures?.join(' ')).toMatch(/possible duplicate dividend.*tx-2/i);
+    });
+
+    it.each([0, 750])('accounts for subscription and %i paise of renunciation proceeds', (proceeds) => {
+        const report = createInvestmentLedgerReconciliationReport(baseInput({
+            transactions: [purchase('buy')], corporateActions: [{
+                ...rights, renouncedQuantity: proceeds > 0 ? 3 : 0, renouncedProceedsMinorUnits: proceeds,
+            }],
+            expectedHoldings: holding(15, 125_000), expectedCash: cash(125_000, proceeds),
+        }));
+        expect(report.status).toBe('reconciled');
+        expect(report.cash[0]?.ledgerCashPaise).toBe(-125_000 + proceeds);
+    });
+
+    it('withholds cash instead of claiming a transaction-only match after failed rights replay', () => {
+        const report = createInvestmentLedgerReconciliationReport(baseInput({
+            corporateActions: [{ ...rights, exercisedQuantity: 11 }],
+        }));
+        expect(report.positionsAvailable).toBe(false);
+        expect(report.cash).toEqual([]);
+        expect(report.disclosures?.join(' ')).toContain('Cash comparison is unavailable');
+    });
+});
+
 describe('createInvestmentLedgerReconciliationReport', () => {
     it('reports reconciled when FIFO holdings and projected cash both match', () => {
         const report = createInvestmentLedgerReconciliationReport(baseInput());

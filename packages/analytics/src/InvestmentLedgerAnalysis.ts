@@ -1010,11 +1010,23 @@ class LedgerReplay {
     }
 
     /** Apply every remaining event (single-date replay). */
-    public runAll(): void {
+    public runAll(onOversell?: (error: InvestmentLedgerOversellError) => void): void {
+        let firstOversell: InvestmentLedgerOversellError | undefined;
         while (this.eventIndex < this.events.length) {
-            this.processEvent(this.events[this.eventIndex] as LedgerEvent);
+            try {
+                this.processEvent(this.events[this.eventIndex] as LedgerEvent);
+            } catch (error) {
+                // Only reconciliation requests further diagnostics. An oversell
+                // is refused before any lot moves. Never return partial positions.
+                if (!onOversell || !(error instanceof InvestmentLedgerOversellError)) {
+                    throw error;
+                }
+                firstOversell ??= error;
+                onOversell(error);
+            }
             this.eventIndex += 1;
         }
+        if (firstOversell) {throw firstOversell;}
     }
 
     /**
@@ -1196,7 +1208,7 @@ class LedgerReplay {
             case InvestmentTransactionType.Sale: {
                 const quantity = corrected?.correctedQuantity ?? requiredQuantity(transaction);
                 const salePrice = requiredUnitPrice(transaction).amount;
-                const cost = consumeFifoLots(position, quantity);
+                const cost = consumeFifoLots(position, quantity, transaction);
                 position.costBasisAmount -= cost;
                 position.realizedGain += (salePrice * quantity) - cost;
                 break;
@@ -1258,7 +1270,7 @@ class LedgerReplay {
                     destination = newMutablePosition(destinationAccount, instrument);
                     positions.set(destinationKey, destination);
                 }
-                const moved = moveFifoLots(position, quantity);
+                const moved = moveFifoLots(position, quantity, transaction);
                 const movedCost = moved.reduce(
                     (total, lot) => total + (lot.remainingQuantity * lot.unitCost),
                     0,
@@ -1291,10 +1303,13 @@ class LedgerReplay {
  * `amount * 100` and reject values that are not whole paise.
  */
 export function analyzeInvestmentLedger(
-    input: InvestmentLedgerAnalysisInput,
+    input: InvestmentLedgerAnalysisInput & {
+        /** Collect each FIFO rejection for reconciliation. The projection still throws. */
+        readonly onOversell?: (error: InvestmentLedgerOversellError) => void;
+    },
 ): InvestmentLedgerPosition[] {
     const replay = new LedgerReplay(input);
-    replay.runAll();
+    replay.runAll(input.onOversell);
     const latestValuation = selectLatestValuations(
         input.valuations,
         new Map(input.instruments.map((item) => [item.id.toString(), item] as const)),
@@ -1941,9 +1956,31 @@ function toPositionResult(
     };
 }
 
-function consumeFifoLots(position: MutablePosition, quantity: number): number {
+/** Preserve the canonical FIFO shortfall, including any corrected quantity, for reconciliation. */
+export class InvestmentLedgerOversellError extends RangeError {
+    public readonly transactionId: string;
+    public readonly type: InvestmentTransactionType;
+    public readonly accountId: string;
+    public readonly instrumentId: string;
+    public readonly quantity: number;
+    public readonly available: number;
+
+    public constructor(transaction: InvestmentTransaction, quantity: number, available: number) {
+        super(transaction.type === InvestmentTransactionType.Transfer
+            ? 'Investment transfer quantity exceeds the available FIFO position.'
+            : 'Investment sale quantity exceeds the available FIFO position.');
+        this.transactionId = transaction.id.toString();
+        this.type = transaction.type;
+        this.accountId = transaction.accountId;
+        this.instrumentId = transaction.instrumentId;
+        this.quantity = quantity;
+        this.available = available;
+    }
+}
+
+function consumeFifoLots(position: MutablePosition, quantity: number, transaction: InvestmentTransaction): number {
     if (quantity - position.openQuantity > QUANTITY_TOLERANCE) {
-        throw new RangeError('Investment sale quantity exceeds the available FIFO position.');
+        throw new InvestmentLedgerOversellError(transaction, quantity, position.openQuantity);
     }
 
     let remaining = quantity;
@@ -1982,9 +2019,9 @@ function consumeFifoLots(position: MutablePosition, quantity: number): number {
  * realised gain: the caller (a transfer destination) inherits them at
  * cost. Throws when the quantity exceeds the available position.
  */
-function moveFifoLots(position: MutablePosition, quantity: number): CostLot[] {
+function moveFifoLots(position: MutablePosition, quantity: number, transaction: InvestmentTransaction): CostLot[] {
     if (quantity - position.openQuantity > QUANTITY_TOLERANCE) {
-        throw new RangeError('Investment transfer quantity exceeds the available FIFO position.');
+        throw new InvestmentLedgerOversellError(transaction, quantity, position.openQuantity);
     }
 
     let remaining = quantity;
