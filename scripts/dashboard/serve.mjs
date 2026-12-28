@@ -450,7 +450,9 @@ function isExcludedStaticRelativePath(relativePath) {
 }
 
 export function createDashboardServer(rootDirectory = dashboardRoot, options = {}) {
-    const root = realpathSync(resolve(rootDirectory));
+    // Match fs.promises.realpath below. On Windows the non-native
+    // sync resolver can retain an 8.3 alias that the file lookup expands.
+    const root = realpathSync.native(resolve(rootDirectory));
     const serverStartedAt = Date.now();
     const database = options.databasePath ? new WorkspaceDatabase(options.databasePath) : null;
     // Structured request logging (JSON lines) and audit events. Both
