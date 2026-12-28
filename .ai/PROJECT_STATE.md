@@ -1,3 +1,45 @@
+## PAUSED - autonomous development halted (2026-12-28)
+
+**Read this section first. Everything below it is dated history.**
+
+- Owner instruction 2026-12-28: complete current work only, no new
+  missions/features/scope, pause autonomous and scheduled development
+  agents, await further instructions. A comprehensive independent audit
+  and master remediation roadmap will precede any resumption.
+- Final integrated main before this documentation update:
+  `71b6e30b0de2709d2888e12724b725e56495b25f` (PR #631 merge, Mission R
+  Closure P1). Closure P0 PR #630 -> main `559c194f`; Mission R Days
+  1-10 PRs #621-#629 -> main `a99cc39b`. CI Build + Secret Scan +
+  Package success on exact merged heads (Publish skipped).
+- Tests at PR #631 head (IST): full suite 356 files / 4,457 tests
+  pass, `eslint .` clean, HTTP journey PASS; browser steps 24/25/28
+  CI-verified on exact head.
+- Open PRs: only Dependabot #620 (dev-dependencies group: globals,
+  rimraf, typescript-eslint). Its Build check failed in ~15s on
+  2026-12-28 (run 52227701373; Secret Scan success); not merged, left
+  for the audit/remediation phase. No other open PRs; no unmerged
+  prepared engineering work outstanding.
+- Scheduler state: parallel-agents hourly scheduling remains paused,
+  worker matrix Calculator-only, canary run 52107087063 diagnostics
+  unverified via connector; do not resume until verified. No Muse
+  development cron jobs are enabled (system feed/heartbeat only).
+  Workflow YAML unchanged by this pause.
+- Status honesty: workforce/financial-context/paper VERIFIED COMPLETE
+  (local scope, backup limits disclosed in
+  `docs/mission-r-closure/capability-evidence-matrix.md`);
+  committee/automation/research PARTIALLY COMPLETE (API-only, no UI;
+  automation explicit tick, no timer); whole product PARTIAL at
+  owner/external gates, all fail-closed: tax confirmation, paid AI
+  activation, licensed market data, broker/live trading, RSS/external
+  consent, production policy, transfers, merger/spin-off/delisting
+  economics, unruled policy flags.
+- Outstanding risks: PR #620 red Build; committee/automation/research
+  UI gaps; automation has no autonomous timer; workforce/paper state
+  backup coverage limits as disclosed; intermittent smoke root cause
+  historically uncaptured (watchdog retained); probe branch
+  `muse/write-probe-20261227` remains (no delete tool).
+- Next: none. Await owner instructions after independent audit.
+
 ## Mission R Days 1-10 - current state (2026-12-28)
 
 **Read this section first. Everything below it is dated history.**
