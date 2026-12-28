@@ -164,9 +164,15 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
         options.sleep ??
         ((ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms)));
 
-    // Fail closed before any step runs if a handler is missing.
+    // Fail closed before any step runs if a handler is missing. The
+    // check must be own-property + function: a handler named e.g.
+    // "constructor" would otherwise resolve through Object.prototype
+    // on an empty registry and be mistaken for a registered handler.
     for (const step of definition.steps) {
-        if (options.handlers[step.handler] === undefined) {
+        if (
+            !Object.hasOwn(options.handlers, step.handler) ||
+            typeof options.handlers[step.handler] !== 'function'
+        ) {
             throw new AutomationError(
                 'unknown-handler',
                 `Workflow ${definition.workflowId} step ${step.stepId} handler ` +
@@ -225,7 +231,14 @@ export async function runWorkflow(options: RunWorkflowOptions): Promise<Workflow
                 );
                 break;
             } catch (error) {
-                const message = error instanceof Error ? error.message : String(error);
+                // Bound recorded error text: it lands in attempt
+                // records, the audit payload and the failure alert,
+                // none of which may grow without limit.
+                const rawMessage = error instanceof Error ? error.message : String(error);
+                const message =
+                    rawMessage.length > 1024
+                        ? `${rawMessage.slice(0, 1024)}…[truncated]`
+                        : rawMessage;
                 const retryable =
                     !(error instanceof NonRetryableStepError) && attempt < step.retry.maxAttempts;
                 const delay = retryable ? computeBackoffMs(step.retry, attempt) : undefined;

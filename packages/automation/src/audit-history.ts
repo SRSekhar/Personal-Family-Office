@@ -117,6 +117,27 @@ export function verifyAuditHistory(input: AuditHistory): AuditHistory {
     let previousDigest = GENESIS_DIGEST;
     let previousAt: string | null = null;
     entries.forEach((entry, index) => {
+        // Re-validate the same field rules append enforces: the hash
+        // chain is unkeyed, so a crafted history can carry a valid
+        // chain over fields append would have refused (secret-looking
+        // detail keys, non-scalar detail, malformed actor/action).
+        if ((entry as unknown) === null || typeof entry !== 'object' || Array.isArray(entry)) {
+            throw new AutomationError(
+                'audit-integrity',
+                `Audit entry ${String(index + 1)} is malformed.`,
+            );
+        }
+        try {
+            requireId(entry.actor, 'actor');
+            requireId(entry.action, 'action');
+            requireNonEmptyString(entry.subject, 'subject');
+            requirePayload(entry.detail, 'detail');
+        } catch {
+            throw new AutomationError(
+                'audit-integrity',
+                `Audit entry ${String(index + 1)} carries fields append would have refused.`,
+            );
+        }
         if (entry.sequence !== index + 1 || entry.previousDigest !== previousDigest) {
             throw new AutomationError(
                 'audit-integrity',

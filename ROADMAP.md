@@ -1,6 +1,22 @@
 # PFO OS Roadmap
 
-## Current Delivery Status — 2026-11-21
+## Current Delivery Status - 2026-12-28 (Mission R)
+
+- Mission R Days 1-8 merged as PRs #621-#627 (main `6b57c6ce`):
+  indicators/strategy registry, strategy laboratory, paper risk
+  controls, AI context/anomaly layer, AI workforce, research/
+  planning (PARTIAL: watchlist/overlap/FIRE-withdrawal files absent
+  on read-back), automation package.
+- Day 9 premium UX PR #628 merged (main `3173c442`, CI green on head `5911c3fc`):
+  PARTIAL until CI green, merged pinned, read back.
+- Day 10 integration/hardening/release in progress; release
+  verdict NOT release-complete. See
+  `docs/product/MISSION-R-RELEASE-READINESS-2026-12-28.md`.
+- Owner gates fail-closed: tax, paid AI, licensed market data,
+  broker/live trading, external access/RSS consent, production
+  policy, transfers. Paper/research only; no invented data.
+
+## Earlier delivery status - 2026-11-21
 
 - Sprint 16 integration is complete: PRs #453–#457 were sequentially merged into `main`.
 - Integrated main includes SQLite/JSON schema v13 and 20 persisted collections.

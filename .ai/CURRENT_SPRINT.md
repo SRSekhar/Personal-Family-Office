@@ -1,17 +1,33 @@
-## Sprint continuation — Muse access recovery (2026-12-27)
+## Mission R Days 1-10 - current state (2026-12-28)
 
-## Current verified state — 2026-12-27 (Muse write-access gate)
+**Read this section first. Everything below it is dated history.**
 
-**This section supersedes older agent-recovery notes below.**
-
-- Main: `70f1b2e4` (PR #606 merged); zero open PRs immediately before this documentation PR (#607) was opened.
-- The F–P execution manifests have zero overlap with the workflow changes. Exact-tip pushes for those workstreams are safe; keep their existing scope boundaries and do not rebase them onto an unverified tip.
-- Model/gateway initialization is working. The remaining Muse blocker is **GitHub App installation authorization**: the write probe returns HTTP 403. This is not a YAML, model-catalogue, runner, or Claude tool-permission defect.
-- Maintainer action required on the Muse GitHub App installation for `SRSekhar/Personal-Family-Office`: grant **Contents: Read and write** and **Pull requests: Read and write**; confirm this repository is selected in the installation; approve/reinstall if GitHub prompts for updated permissions. Do not grant broader permissions.
-- After the permission change, repeat the write probe, then verify branch creation and PR creation on a disposable canary branch. Only after both succeed should Muse resume publishing real work.
-- Canary worker run #237 / Actions run `52107087063` must be inspected in the GitHub Actions UI. The connected GitHub interface cannot retrieve its job diagnostics; do not infer its result.
-- `parallel-agent-scheduler.yml` still contains an hourly cron declaration, but its job condition intentionally excludes `schedule` events. It dispatches only on the controlled workflow-file push or intentional manual dispatch. Do not mistake the inert cron event for an active hourly worker.
-- Keep agent execution serial and canary-only until the write probe, branch creation, PR creation, and one tested agent PR all succeed. Do not use `bypassPermissions`, widen workflow permissions, rotate secrets, or change model settings to address this 403.
+- Live `main` at Day 9 merge: `3173c442` (PR #628). Mission R
+  PRs #621-#628 merged in day order (Days 1-2, 3, 4, 5, 6, 7, 8, 9);
+  verified in day reports: #624 head `1f17abb4` -> main `ea74caea`,
+  #625 head `ea9ea897` -> main `e469da5f`, #627 head `a62d7910` ->
+  main `6b57c6ce`, Build + Secret Scan success on exact heads.
+  Heads/mains for #621-#623/#626 are not in the report files.
+- Day 9 premium UX: PR #628 merged, head `5911c3fc`, main `3173c442`, 15 files =
+  manifest, Build + Secret Scan + Package success on exact head
+  (320px panel-tag wrap fix), merged pinned, main read back.
+  COMPLETE (slice).
+- Day 7 read-back gap: watchlist, portfolio-overlap and FIRE
+  withdrawal-simulation files (6 manifest files incl. tests) are
+  absent from the Day 9 integrated tree. PARTIAL; land or descope.
+- Day 10 docs/release slice (this change) is local, PARTIAL until
+  merged the same way. Release verdict: NOT release-complete.
+  Evidence: `docs/product/MISSION-R-RELEASE-READINESS-2026-12-28.md`,
+  `docs/product/PRODUCT_ASSESSMENT_2026-12-25.md` (Days 1-9 refresh),
+  `docs/architecture/MISSION-R-QUANT-PLATFORM.md` (Days 5-10 status).
+- Owner/external gates unchanged, all fail-closed: tax confirmation,
+  paid AI activation, licensed market data, broker/live trading,
+  external account/RSS consent, production policy, transfers,
+  merger/spin-off/delisting economics, parallel-agents canary,
+  unruled policy flags. No live trades, money movement, paid
+  activation, restricted data or invented figures.
+- Next: Day 10 PR CI green -> merge pinned -> read back -> final
+  Mission R report; owner/external gates remain fail-closed.
 
 ## Mission 10 + maximum-execution next wave — current state (2026-12-19)
 

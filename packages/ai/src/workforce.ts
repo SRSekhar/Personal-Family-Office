@@ -26,7 +26,16 @@
  *   that exhausts them ends `failed`, never silently retried forever.
  * - Emergency suspension halts the whole workforce (or one agent):
  *   no assignment or start is accepted while suspended, and running
- *   tasks are moved to `blocked` rather than left dangling.
+ *   tasks are moved to `blocked` rather than left dangling. A
+ *   suspended agent cannot be enabled or disabled directly — it must
+ *   be resumed to `disabled` first, so suspension is never silently
+ *   bypassed — and disabling an agent likewise blocks its running
+ *   tasks instead of letting them complete under a disabled agent.
+ * - Tool permission matching is exact per action class: a write,
+ *   paid or trade grant never satisfies a read task (or vice versa).
+ * - Capabilities are a closed set: registering an agent or creating
+ *   a task with an unknown capability is refused, not left as a
+ *   task that can never be assigned.
  * - Cost fields are zero unless the caller supplies them. No price,
  *   token count or currency is ever estimated or invented here.
  *
@@ -88,6 +97,40 @@ export type WorkforceCapability =
 
 /** What a task (or a tool permission) is allowed to touch. */
 export type WorkforceActionClass = 'read' | 'write' | 'paid' | 'trade';
+
+/** Closed capability set, derived from the specialist roles below. */
+export const WORKFORCE_CAPABILITIES: readonly WorkforceCapability[] = [
+    'synthesis',
+    'prioritisation',
+    'review',
+    'portfolio-analysis',
+    'allocation-review',
+    'equity-research',
+    'valuation',
+    'fund-research',
+    'fund-comparison',
+    'quantitative-analysis',
+    'backtest-review',
+    'strategy-research',
+    'paper-trading-review',
+    'risk-analysis',
+    'stress-testing',
+    'financial-planning',
+    'goal-planning',
+    'tax-analysis',
+    'reconciliation',
+    'discrepancy-review',
+    'market-intelligence',
+    'news-synthesis',
+    'data-validation',
+    'data-quality-review',
+    'compliance-review',
+    'policy-check',
+    'report-generation',
+    'report-review',
+    'operations',
+    'scheduling',
+];
 
 export const WORKFORCE_ACTION_CLASSES: readonly WorkforceActionClass[] = [
     'read',
@@ -767,6 +810,14 @@ export function createWorkforce(options: WorkforceOptions = {}): Workforce {
                 'An agent must hold at least one capability.',
             );
         }
+        for (const capability of capabilities) {
+            if (!WORKFORCE_CAPABILITIES.includes(capability)) {
+                throw new WorkforceError(
+                    'invalid-config',
+                    `Unknown workforce capability: ${capability}`,
+                );
+            }
+        }
         const toolPermissions = (input.toolPermissions ?? role.defaultToolPermissions).map(
             validateToolPermission,
         );
@@ -842,6 +893,13 @@ export function createWorkforce(options: WorkforceOptions = {}): Workforce {
         },
 
         enableAgent(agentId, opts = {}): WorkforceAgent {
+            const agent = requireAgent(agentId);
+            if (agent.status === 'suspended') {
+                throw new WorkforceError(
+                    'invalid-state',
+                    `Agent ${agentId} is suspended; resume it to disabled first, then enable explicitly. Suspension is never bypassed by enabling directly.`,
+                );
+            }
             return setAgentStatus(
                 agentId,
                 'enabled',
@@ -852,12 +910,45 @@ export function createWorkforce(options: WorkforceOptions = {}): Workforce {
         },
 
         disableAgent(agentId, opts = {}): WorkforceAgent {
+            const agent = requireAgent(agentId);
+            if (agent.status === 'suspended') {
+                throw new WorkforceError(
+                    'invalid-state',
+                    `Agent ${agentId} is suspended; resume it to disabled first. Disabling must not silently clear a suspension.`,
+                );
+            }
+            const at = timestamp(opts.at);
+            // A disabled agent's running work must not complete as if
+            // nothing changed: block it exactly as suspension does,
+            // so resuming requires explicit unblock + re-enable.
+            for (const task of tasks.values()) {
+                if (task.state === 'running' && task.assignedAgentId === agent.id) {
+                    task.state = 'blocked';
+                    task.blockedReason =
+                        opts.reason !== undefined
+                            ? `Agent disabled: ${opts.reason}`
+                            : 'Agent disabled.';
+                    task.updatedAt = at;
+                    closeOpenExecution(task, 'blocked', at, task.blockedReason, [], []);
+                    appendAudit({
+                        at,
+                        type: 'task-blocked',
+                        actor: opts.actor ?? defaultActor,
+                        agentId: agent.id,
+                        taskId: task.id,
+                        detail: `Running task ${task.id} blocked by agent disable: ${task.blockedReason}`,
+                        inputRefs: [...task.inputRefs],
+                        outputRefs: [],
+                        evidenceRefs: [...task.evidenceRefs],
+                    });
+                }
+            }
             return setAgentStatus(
                 agentId,
                 'disabled',
                 'agent-disabled',
                 `Disabled agent ${agentId}.`,
-                opts,
+                { ...opts, at },
             );
         },
 
@@ -1015,6 +1106,12 @@ export function createWorkforce(options: WorkforceOptions = {}): Workforce {
             requireNonEmpty(input.id, 'Task id');
             requireNonEmpty(input.title, 'Task title');
             requireNonEmpty(input.requiredCapability, 'Task requiredCapability');
+            if (!WORKFORCE_CAPABILITIES.includes(input.requiredCapability)) {
+                throw new WorkforceError(
+                    'invalid-config',
+                    `Unknown workforce capability: ${input.requiredCapability}`,
+                );
+            }
             if (tasks.has(input.id)) {
                 throw new WorkforceError('duplicate-id', `Task id already exists: ${input.id}`);
             }
@@ -1200,10 +1297,11 @@ export function createWorkforce(options: WorkforceOptions = {}): Workforce {
                 );
             }
             if (task.tool !== undefined) {
+                // Exact action-class match only: a write/paid/trade
+                // grant must never satisfy a read task, and a read
+                // grant never satisfies a sensitive task.
                 const permitted = agent.toolPermissions.some(
-                    (held) =>
-                        held.tool === task.tool &&
-                        (held.access === task.actionClass || task.actionClass === 'read'),
+                    (held) => held.tool === task.tool && held.access === task.actionClass,
                 );
                 if (!permitted) {
                     throw new WorkforceError(

@@ -1,4 +1,4 @@
-/* global AbortSignal, Response, fetch */
+/* global AbortSignal, ReadableStream, Response, fetch */
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -230,5 +230,48 @@ describe('Ollama proxy route (ruling 6A)', () => {
             expect(response.status).toBe(401);
         });
         expect(fetchImpl).not.toHaveBeenCalled();
+    });
+});
+
+describe('Day 10 hardening: Ollama response handling', () => {
+    const enabledConfig = (options = {}) =>
+        parseOllamaProxyConfig({ enabled: true, ...options });
+
+    it('missing done_reason is reported as null, never fabricated as stop', async () => {
+        const config = enabledConfig({
+            fetchImpl: () => Promise.resolve(new Response(
+                JSON.stringify({ response: 'commentary', model: 'llama3.1' }), { status: 200 },
+            )),
+        });
+        const result = await runOllamaProxy(validBody, config);
+        expect(result.doneReason).toBeNull();
+    });
+
+    it('an answer from a different model than requested is refused', async () => {
+        const config = enabledConfig({
+            fetchImpl: () => Promise.resolve(new Response(
+                JSON.stringify({ response: 'commentary', done_reason: 'stop', model: 'other' }),
+                { status: 200 },
+            )),
+        });
+        await expect(runOllamaProxy(validBody, config)).rejects.toMatchObject({ statusCode: 502 });
+    });
+
+    it('oversized streamed responses are cut off at the cap', async () => {
+        let cancelled = false;
+        const chunk = new Uint8Array(1_500_000).fill(120);
+        const body = new ReadableStream({
+            pull(controller) {
+                controller.enqueue(chunk);
+            },
+            cancel() {
+                cancelled = true;
+            },
+        });
+        const config = enabledConfig({
+            fetchImpl: () => Promise.resolve(new Response(body, { status: 200 })),
+        });
+        await expect(runOllamaProxy(validBody, config)).rejects.toMatchObject({ statusCode: 502 });
+        expect(cancelled).toBe(true);
     });
 });

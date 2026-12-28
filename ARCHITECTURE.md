@@ -1,5 +1,14 @@
 # PFO OS Architecture
 
+> Status note (Mission R, 2026-12-28): quant/AI/workforce/automation
+> architecture as integrated through Day 8 (main `6b57c6ce`, Day 9
+> PR #628 merged, main `3173c442`) is in
+> `docs/architecture/MISSION-R-QUANT-PLATFORM.md`; release
+> classification is in
+> `docs/product/MISSION-R-RELEASE-READINESS-2026-12-28.md` and the
+> product assessment. The aspirational layout below remains
+> historical (see Mission 7 note).
+>
 > Status note (Mission 7, 2026-12-01): this document describes an aspirational
 > layout (`data/`, `reports/`, `templates/`, `.ai/`, an Application layer) that
 > does not match the repository as built. The grounded map of the actual

@@ -1,3 +1,24 @@
+## 2026-12-28 - Mission R Days 1-9 status, Day 10 docs/release slice (local, PARTIAL)
+
+- Days 1-8 merged PRs #621-#627, main `6b57c6ce`: indicator library
+  and append-only strategy registry; strategy laboratory (indicator
+  conditions, equity curve, run storage/manifests); paper pre-trade
+  risk limits, pause/kill controls and breach alerts; AI financial
+  context/evidence and anomaly/report validation; AI workforce
+  registry/permissions/audit; research/planning peer comparison and
+  portfolio-risk wiring; local automation package (events,
+  workflows, scheduled-job contracts, alert rules, hash-chained
+  audit; no external sends).
+- Day 7 PARTIAL on read-back: watchlist, portfolio-overlap and FIRE
+  withdrawal-simulation manifest files absent from integrated tree.
+- Day 9 premium UX PR #628 merged, main `3173c442`, CI green on head `5911c3fc`;
+  PARTIAL until CI green, merged pinned, read back.
+- Docs: Mission R architecture Days 5-10 status, product assessment
+  Days 1-9 refresh, new release-readiness report classifying
+  COMPLETE/PARTIAL/BLOCKED/DEFERRED with owner gates, `.ai/` state
+  refreshed. No code, schema, workflow or dependency change in this
+  slice; no live trading, paid activation or restricted data.
+
 ## 2026-12-13 — Mission 9 product completion stack merged (PR #527–#535)
 
 Ten increments implemented and verified locally under `TZ=Asia/Calcutta`

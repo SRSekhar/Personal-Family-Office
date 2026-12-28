@@ -163,3 +163,26 @@ describe('audit & backup drill feedback', () => {
         expect(message.hidden).toBe(false);
     });
 });
+
+describe('Day 10 hardening: backup provenance fail-closed', () => {
+    it('an invalid clock never reads as a current backup', () => {
+        const provenance = assessBackupProvenance(
+            { schemaVersion: 16, currency: 'INR', exportedAt: '2026-12-24T10:00:00.000Z' },
+            new Date('not-a-date'),
+        );
+        expect(provenance.state).toBe('unknown');
+        expect(provenance.ageDays).toBeNull();
+        expect(provenance.warning).toMatch(/age is unknown/);
+    });
+
+    it('a non-canonical exportedAt is unknown age, not trusted', () => {
+        for (const exportedAt of ['2026-12-24', 'Dec 24, 2026', '2026-12-24T10:00:00+05:30']) {
+            const provenance = assessBackupProvenance(
+                { schemaVersion: 16, currency: 'INR', exportedAt },
+                new Date('2026-12-25T10:00:00.000Z'),
+            );
+            expect(provenance.state).toBe('unknown');
+            expect(provenance.exportedAt).toBeNull();
+        }
+    });
+});

@@ -542,3 +542,57 @@ describe('paper portfolio request boundary', () => {
         expect(() => validateConsolidatedExportFormat('json')).toThrow(/must be 'html' or 'csv'/);
     });
 });
+
+describe('Day 10 hardening: paper store concurrency and capacity', () => {
+    const stubPortfolio = (paperAccountId) => ({
+        getSnapshot: () => ({
+            paperAccountId,
+            asOf: DEC1,
+            cashMinorUnits: 0,
+            portfolioValueMinorUnits: 0,
+            positions: [],
+            openOrderIds: [],
+        }),
+    });
+
+    it('concurrent creates with the same id cannot overwrite each other', async () => {
+        let release;
+        const gate = new Promise((resolve) => { release = resolve; });
+        const store = createPaperPortfolioStore(async (configuration) => {
+            await gate;
+            return stubPortfolio(configuration.paperAccountId);
+        });
+        const first = store.create({ paperAccountId: 'paper-race' });
+        await expect(store.create({ paperAccountId: 'paper-race' }))
+            .rejects.toMatchObject({ statusCode: 409 });
+        release();
+        await first;
+        expect(store.list()).toHaveLength(1);
+        await expect(store.create({ paperAccountId: 'paper-race' }))
+            .rejects.toMatchObject({ statusCode: 409 });
+    });
+
+    it('a failed creation releases the id reservation for retry', async () => {
+        let attempts = 0;
+        const store = createPaperPortfolioStore(async (configuration) => {
+            attempts += 1;
+            if (attempts === 1) throw new Error('synthetic creation failure');
+            return stubPortfolio(configuration.paperAccountId);
+        });
+        await expect(store.create({ paperAccountId: 'paper-retry' })).rejects.toThrow(/synthetic/);
+        await store.create({ paperAccountId: 'paper-retry' });
+        expect(store.list()).toHaveLength(1);
+    });
+
+    it('caps in-memory paper portfolios per session', async () => {
+        const { MAX_PAPER_PORTFOLIOS } = await import('./paper-portfolio.mjs');
+        const store = createPaperPortfolioStore(async (configuration) =>
+            stubPortfolio(configuration.paperAccountId));
+        for (let index = 0; index < MAX_PAPER_PORTFOLIOS; index += 1) {
+            await store.create({ paperAccountId: `paper-${index}` });
+        }
+        await expect(store.create({ paperAccountId: 'paper-overflow' }))
+            .rejects.toMatchObject({ statusCode: 429 });
+        expect(store.list()).toHaveLength(MAX_PAPER_PORTFOLIOS);
+    });
+});

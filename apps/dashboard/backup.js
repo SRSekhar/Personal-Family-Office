@@ -617,7 +617,12 @@ export const BACKUP_STALE_AFTER_DAYS = 30;
  * the preview and tests share one rule.
  */
 export function assessBackupProvenance(backup, now = new Date()) {
-    const exportedAt = typeof backup?.exportedAt === 'string' && Number.isFinite(Date.parse(backup.exportedAt))
+    // A non-canonical timestamp (e.g. a bare date or locale string
+    // Date.parse happens to accept) is not trusted for age: exports
+    // write canonical UTC ISO-8601, anything else is unknown age.
+    const exportedAt = typeof backup?.exportedAt === 'string'
+        && Number.isFinite(Date.parse(backup.exportedAt))
+        && new Date(backup.exportedAt).toISOString() === backup.exportedAt
         ? backup.exportedAt : null;
     const base = {
         schemaVersion: Number.isInteger(backup?.schemaVersion) ? backup.schemaVersion : null,
@@ -628,6 +633,12 @@ export function assessBackupProvenance(backup, now = new Date()) {
     if (exportedAt === null) {
         return { ...base, state: 'unknown',
             warning: 'This backup carries no usable export date, so its age is unknown. Confirm it is the intended recovery point before importing.' };
+    }
+    // An invalid clock must never read as "current": NaN comparisons
+    // are all false, which would fall through to the fresh verdict.
+    if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
+        return { ...base, state: 'unknown',
+            warning: 'The current time could not be determined, so this backup age is unknown. Confirm it is the intended recovery point before importing.' };
     }
     const ageMs = now.getTime() - Date.parse(exportedAt);
     if (ageMs < 0) {

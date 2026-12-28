@@ -116,3 +116,58 @@ describe('audit history', () => {
         );
     });
 });
+
+describe('Day 10 hardening: payload bounds and audit revalidation', () => {
+    it('refuses prototype keys, oversized payloads and prototype-satisfied required keys', () => {
+        const registry = new EventRegistry();
+        expect(() =>
+            registry.register({
+                eventId: 'probe.event',
+                version: 1,
+                description: 'Probe.',
+                requiredKeys: ['constructor'],
+            }),
+        ).toThrow(/unique non-empty keys/);
+        const defaults = createDefaultEventRegistry();
+        expect(() =>
+            defaults.emit({
+                eventId: 'import.failed',
+                occurredAt: T0,
+                source: 'imports.ledger',
+                payload: { importId: 'i', reason: 'r', ['__proto__']: 'x' },
+            }),
+        ).toThrow(/not declared|not an allowed/);
+        expect(() =>
+            defaults.emit({
+                eventId: 'import.failed',
+                occurredAt: T0,
+                source: 'imports.ledger',
+                payload: { importId: 'i', reason: 'x'.repeat(4097) },
+            }),
+        ).toThrow(/payload string limit/);
+    });
+
+    it('refuses a crafted audit history whose fields append would have refused', async () => {
+        const { createHash } = await import('node:crypto');
+        const { canonicalJson } = await import('../src/index.js');
+        const base = {
+            sequence: 1,
+            recordedAt: T0,
+            actor: 'a.b',
+            action: 'a.b',
+            subject: 's',
+            detail: { apiToken: 'should-never-be-stored' },
+            previousDigest: '0'.repeat(64),
+        };
+        const digest = createHash('sha256').update(canonicalJson(base), 'utf8').digest('hex');
+        const crafted = {
+            schemaVersion: 1,
+            entryCount: 1,
+            headDigest: digest,
+            entries: [{ ...base, digest }],
+        };
+        expect(() => parseAuditHistory(JSON.stringify(crafted))).toThrow(
+            /fields append would have refused/,
+        );
+    });
+});

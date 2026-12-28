@@ -70,6 +70,38 @@ only. The whole product remains PARTIAL at the unchanged
 owner/external gates (market-data licence, broker access, paid AI
 activation, tax confirmation), all fail-closed.
 
+## Mission R Days 1-9 refresh (2026-12-28, Day 10 docs slice)
+
+This section supersedes the 2026-12-27 Mission R refresh above and
+the queue/gate state below where they differ. In particular the
+GitHub App write 403 recorded below is resolved: Mission R PRs
+#621-#628 merged, so the Waves F-O push queue and
+gate 9 are historical. Live `main` at Day 8 merge is `6b57c6ce`;
+Day 9 (PR #628, head `5911c3fc`) merged CI-green, main `3173c442`
+(run `52227873215`) and is PARTIAL until CI is green on the exact
+head, it is merged pinned, and its markers are read back on `main`.
+This Day 10 docs slice is itself local and PARTIAL until merged
+the same way. No suite total is stated for Mission R as a whole:
+none is recorded in the day reports, and none is invented here.
+
+| Day | Slice | PR | Evidence | Class |
+| --- | --- | --- | --- | --- |
+| 1-2 | Quant architecture/contracts, indicator library (pinned conventions, warm-up nulls, absent volume fail-closed), append-only strategy registry | #621 | 7-file manifest; new tests 26/26, backtesting package 767 tests, lint/tsc clean (IST); files read back in Day 9 tree | COMPLETE (slice) |
+| 3 | Strategy laboratory: indicator conditions, equity curve/drawdown/cost drag, run metrics, run storage, strategy-run manifest, run comparison | #622 | 13-file manifest; all files read back in Day 9 tree; head/main not recorded in report files, not stated here | COMPLETE (slice, read-back) |
+| 4 | Paper pre-trade risk limits, pause/kill controls, breach alerts, duplicate-order protection (`paper-risk.ts`) | #623 | 6-file manifest; `paper-risk.test.ts` 19/19, affected suites 141/141, backtesting package 50 files / 821 tests, eslint/tsc clean (IST); files read back | COMPLETE (slice); residuals below |
+| 5 | AI financial context/evidence layer, deterministic anomaly detection + AI report validation | #624 | Merged, head `1f17abb4`, 5 files = manifest, Build + Secret Scan success on exact head, main `ea74caea`; 12 + 35 test cases by grep count | COMPLETE (slice) |
+| 6 | AI workforce registry, tasks, permissions, append-only audit | #625 | Merged, head `ea9ea897`, 3 files = manifest, Build + Secret Scan success on exact head, main `e469da5f`; 24 test cases by grep count; main read-back exports `financial-context.js`, `anomaly-report.js`, `workforce.js` | COMPLETE (slice) |
+| 7 | Investment research + advanced planning: peer comparison, portfolio-risk dashboard wiring, family-wealth/risk-summary analytics | #626 | 17-file manifest + 1-file fix, merged #626; watchlist/overlap/FIRE-withdrawal files verified present on live main via get_file_contents 2026-12-28 (absent only from the stale local Day 9 snapshot) | COMPLETE (slice) |
+| 8 | Automation package: event registry, workflow execution, scheduled-job contracts, alert rules, hash-chained audit history; local records only, no external sends | #627 | Merged, head `a62d7910`, 18 files, CI Build + Secret Scan success, main `6b57c6ce`; only Dependabot #620 open at that point | COMPLETE (slice) |
+| 9 | Premium UX: home hierarchy/wealth trajectory/allocation donut (recorded data only, 61 destinations preserved), quant strategy overview/equity curve/risk dashboard from stored runs, AI + workforce command centres (paid gated off, agents disabled disclosed) | #628 | Merged, head `5911c3fc` (320px panel-tag wrap fix atop `db5c25ab`), 15 files = manifest; Build + Secret Scan + Package success on exact head, Publish skipped, merge pinned, main `3173c442` read back; slice tests IST: A 102/102 relevant, B 9/9 new + 84 batch, C 12/12 new, 92/92 adjacent, eslint clean | COMPLETE (slice) |
+| 10 | Integration/hardening/release (this docs slice is one part) | - | Local only in this change; no push in this slice | PARTIAL |
+
+Day 7 watchlist, portfolio-overlap and FIRE withdrawal files were
+verified present on live main on 2026-12-28. The whole product remains PARTIAL
+only at the owner/external gates, all fail-closed; Mission R moved
+none of them. Full classification:
+`docs/product/MISSION-R-RELEASE-READINESS-2026-12-28.md`.
+
 ## Verdict
 
 PFO OS on live `main` (`65b92970`) is a complete local household

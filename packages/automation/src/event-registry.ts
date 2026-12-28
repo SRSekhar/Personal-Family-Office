@@ -39,7 +39,15 @@ function normalizeKeys(keys: readonly string[] | undefined, label: string): read
     const list = keys ?? [];
     const seen = new Set<string>();
     for (const key of list) {
-        if (typeof key !== 'string' || key.trim().length === 0 || seen.has(key)) {
+        if (
+            typeof key !== 'string' ||
+            key.trim().length === 0 ||
+            seen.has(key) ||
+            // Prototype-chain keys can never be payload keys (see
+            // requirePayload), so declaring one is refused up front
+            // instead of creating an event that can never emit.
+            ['__proto__', 'constructor', 'prototype'].includes(key)
+        ) {
             throw new AutomationError(
                 'invalid-definition',
                 `${label} must contain unique non-empty keys.`,
@@ -125,7 +133,9 @@ export class EventRegistry {
             }
         }
         for (const key of definition.requiredKeys) {
-            if (!(key in payload)) {
+            // Own-property only: `in` would let a required key named
+            // e.g. "constructor" pass via Object.prototype.
+            if (!Object.hasOwn(payload, key)) {
                 throw new AutomationError(
                     'invalid-payload',
                     `Event "${definition.eventId}" is missing required payload key "${key}".`,
