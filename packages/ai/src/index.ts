@@ -9,5 +9,7 @@ export * from './client.js';
 export * from './operations.js';
 export * from './provider-selection.js';
 export * from './financial-context.js';
+export * from './financial-context-integration.js';
 export * from './anomaly-report.js';
 export * from './workforce.js';
+export * from './workforce-runtime.js';
