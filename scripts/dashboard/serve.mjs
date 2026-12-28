@@ -303,6 +303,9 @@ function hasJsonContentType(request) {
 // (payload cap + a small JSON envelope allowance); every other
 // endpoint keeps the 10 MiB default body bound.
 const WORKSPACE_BODY_LIMIT_BYTES = WORKSPACE_PAYLOAD_MAX_BYTES + 64 * 1024;
+// A COMMIT error alone cannot prove rollback. Clients must refresh the
+// snapshot and its concurrency token before deciding whether to retry.
+const WORKSPACE_SAVE_UNCONFIRMED = 'The workspace save could not be confirmed. Reload the workspace and check the latest records before retrying.';
 // Ledger import preview/resume carry the file itself: text formats
 // are capped at 10 MiB by the import gate, and a statement workbook
 // (.xlsx) travels as canonical base64, which inflates a 10 MiB file
@@ -482,6 +485,12 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
             rawAudit.record(event, detail, requestId);
         },
     };
+    // Keep the production audit sink's no-throw contract even when a custom
+    // sink fails after a workspace or ledger save has already committed.
+    function recordWorkspaceCommit(event, detail, requestId) {
+        try { audit.record(event, detail, requestId); }
+        catch { /* The save receipt remains authoritative. */ }
+    }
     const backupQuota = createBackupCreationQuota(options.backupQuota ?? {});
     // Startup check: a database that fails its integrity check must
     // fail closed before the server listens, with a recovery pointer,
@@ -1640,7 +1649,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                         }
                     } catch { /* Stored snapshot unreadable: the save below validates the incoming payload on its own. */ }
                     const saved = database.saveWorkspace(body.payload, body.expectedUpdatedAt);
-                    audit.record(AUDIT_EVENTS.WORKSPACE_SAVE, { updatedAt: saved.updatedAt, recordCount: saved.recordCount }, requestId);
+                    recordWorkspaceCommit(AUDIT_EVENTS.WORKSPACE_SAVE, { updatedAt: saved.updatedAt, recordCount: saved.recordCount }, requestId);
                     sendJson(response, 200, saved);
                 } catch (error) {
                     const status = error instanceof WorkspaceConflictError ? 409
@@ -1648,7 +1657,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                             : Number.isInteger(error?.statusCode) ? error.statusCode : 500;
                     sendJson(response, status, {
                         error: status === 500
-                            ? 'The workspace could not be saved to SQLite. The previous database snapshot was preserved.'
+                            ? WORKSPACE_SAVE_UNCONFIRMED
                             : error instanceof Error ? error.message : 'The workspace request is invalid.'
                     });
                 }
@@ -1906,7 +1915,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 // -> 409 on a stale write). Reads return empty
                 // collections with `updatedAt: null` before the first
                 // workspace save, so the browser can hydrate from them.
-                const ledgerError = (error, fallback) => {
+                const ledgerError = (error, fallback = WORKSPACE_SAVE_UNCONFIRMED) => {
                     const status = error instanceof WorkspaceConflictError ? 409
                         : error instanceof WorkspaceValidationError ? 400
                             : error instanceof RangeError ? 400
@@ -1965,10 +1974,10 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                             return;
                         }
                         const saved = await createLedgerTemplate(database, body.template, body.expectedUpdatedAt);
-                        audit.record(AUDIT_EVENTS.LEDGER_TEMPLATE_CREATE, { templateId: saved.template.templateId, updatedAt: saved.updatedAt }, requestId);
+                        recordWorkspaceCommit(AUDIT_EVENTS.LEDGER_TEMPLATE_CREATE, { templateId: saved.template.templateId, updatedAt: saved.updatedAt }, requestId);
                         sendJson(response, 200, saved);
                     } catch (error) {
-                        ledgerError(error, 'The ledger import template could not be saved to SQLite. The previous database snapshot was preserved.');
+                        ledgerError(error);
                     }
                     return;
                 }
@@ -1985,10 +1994,10 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                             return;
                         }
                         const saved = await updateLedgerTemplate(database, decodeURIComponent(templateUpdate[1]), body.changes, body.expectedUpdatedAt);
-                        audit.record(AUDIT_EVENTS.LEDGER_TEMPLATE_UPDATE, { templateId: saved.template.templateId, updatedAt: saved.updatedAt }, requestId);
+                        recordWorkspaceCommit(AUDIT_EVENTS.LEDGER_TEMPLATE_UPDATE, { templateId: saved.template.templateId, updatedAt: saved.updatedAt }, requestId);
                         sendJson(response, 200, saved);
                     } catch (error) {
-                        ledgerError(error, 'The ledger import template could not be updated in SQLite. The previous database snapshot was preserved.');
+                        ledgerError(error);
                     }
                     return;
                 }
@@ -2004,10 +2013,10 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                             return;
                         }
                         const saved = await createPendingReviewItem(database, body.item, body.expectedUpdatedAt);
-                        audit.record(AUDIT_EVENTS.LEDGER_PENDING_REVIEW_CREATE, { itemId: saved.item.itemId, updatedAt: saved.updatedAt }, requestId);
+                        recordWorkspaceCommit(AUDIT_EVENTS.LEDGER_PENDING_REVIEW_CREATE, { itemId: saved.item.itemId, updatedAt: saved.updatedAt }, requestId);
                         sendJson(response, 200, saved);
                     } catch (error) {
-                        ledgerError(error, 'The pending-review item could not be saved to SQLite. The previous database snapshot was preserved.');
+                        ledgerError(error);
                     }
                     return;
                 }
@@ -2024,10 +2033,10 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                             return;
                         }
                         const saved = await transitionPendingReviewItem(database, decodeURIComponent(pendingTransition[1]), pendingTransition[2], { by: body.by, note: body.note, at: body.at }, body.expectedUpdatedAt);
-                        audit.record(AUDIT_EVENTS.LEDGER_PENDING_REVIEW_TRANSITION, { itemId: saved.item.itemId, action: pendingTransition[2], status: saved.item.status, updatedAt: saved.updatedAt }, requestId);
+                        recordWorkspaceCommit(AUDIT_EVENTS.LEDGER_PENDING_REVIEW_TRANSITION, { itemId: saved.item.itemId, action: pendingTransition[2], status: saved.item.status, updatedAt: saved.updatedAt }, requestId);
                         sendJson(response, 200, saved);
                     } catch (error) {
-                        ledgerError(error, 'The pending-review item could not be updated in SQLite. The previous database snapshot was preserved.');
+                        ledgerError(error);
                     }
                     return;
                 }
@@ -2043,10 +2052,10 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                             return;
                         }
                         const saved = await commitPendingReviewItems(database, { committedBy: body.committedBy, note: body.note }, body.expectedUpdatedAt);
-                        audit.record(AUDIT_EVENTS.LEDGER_PENDING_REVIEW_COMMIT, { committedCount: saved.committed.length, rejectedCount: saved.rejected.length, updatedAt: saved.updatedAt }, requestId);
+                        recordWorkspaceCommit(AUDIT_EVENTS.LEDGER_PENDING_REVIEW_COMMIT, { committedCount: saved.committed.length, rejectedCount: saved.rejected.length, updatedAt: saved.updatedAt }, requestId);
                         sendJson(response, 200, saved);
                     } catch (error) {
-                        ledgerError(error, 'The approved pending-review items could not be committed to SQLite. The previous database snapshot was preserved.');
+                        ledgerError(error);
                     }
                     return;
                 }
@@ -2081,10 +2090,10 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                             return;
                         }
                         const saved = await createCorporateAction(database, body.record, body.expectedUpdatedAt);
-                        audit.record(AUDIT_EVENTS.LEDGER_CORPORATE_ACTION_CREATE, { recordId: saved.record.id, eventId: saved.record.eventId, updatedAt: saved.updatedAt }, requestId);
+                        recordWorkspaceCommit(AUDIT_EVENTS.LEDGER_CORPORATE_ACTION_CREATE, { recordId: saved.record.id, eventId: saved.record.eventId, updatedAt: saved.updatedAt }, requestId);
                         sendJson(response, 200, saved);
                     } catch (error) {
-                        ledgerError(error, 'The corporate-action evidence could not be saved to SQLite. The previous database snapshot was preserved.');
+                        ledgerError(error);
                     }
                     return;
                 }
@@ -2101,10 +2110,10 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                             return;
                         }
                         const saved = await transitionCorporateAction(database, decodeURIComponent(corporateActionTransition[1]), corporateActionTransition[2], { by: body.by, note: body.note, at: body.at }, body.expectedUpdatedAt);
-                        audit.record(AUDIT_EVENTS.LEDGER_CORPORATE_ACTION_TRANSITION, { recordId: saved.record.id, action: corporateActionTransition[2], status: saved.record.validationStatus, updatedAt: saved.updatedAt }, requestId);
+                        recordWorkspaceCommit(AUDIT_EVENTS.LEDGER_CORPORATE_ACTION_TRANSITION, { recordId: saved.record.id, action: corporateActionTransition[2], status: saved.record.validationStatus, updatedAt: saved.updatedAt }, requestId);
                         sendJson(response, 200, saved);
                     } catch (error) {
-                        ledgerError(error, 'The corporate-action evidence could not be updated in SQLite. The previous database snapshot was preserved.');
+                        ledgerError(error);
                     }
                     return;
                 }
@@ -2120,10 +2129,10 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                             return;
                         }
                         const saved = await appendReconciliationHistoryEntry(database, body.entry, body.expectedUpdatedAt);
-                        audit.record(AUDIT_EVENTS.LEDGER_RECONCILIATION_HISTORY_APPEND, { entryId: saved.entry.entryId, updatedAt: saved.updatedAt }, requestId);
+                        recordWorkspaceCommit(AUDIT_EVENTS.LEDGER_RECONCILIATION_HISTORY_APPEND, { entryId: saved.entry.entryId, updatedAt: saved.updatedAt }, requestId);
                         sendJson(response, 200, saved);
                     } catch (error) {
-                        ledgerError(error, 'The reconciliation history entry could not be saved to SQLite. The previous database snapshot was preserved.');
+                        ledgerError(error);
                     }
                     return;
                 }
@@ -2149,10 +2158,10 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                         }
                         const { expectedUpdatedAt, ...sessionBody } = body;
                         const saved = await createImportSession(database, sessionBody, expectedUpdatedAt);
-                        audit.record(AUDIT_EVENTS.LEDGER_IMPORT_SESSION_CREATE, { sessionId: saved.session.sessionId, format: saved.session.format, sourceRowCount: saved.session.sourceRowCount, updatedAt: saved.updatedAt }, requestId);
+                        recordWorkspaceCommit(AUDIT_EVENTS.LEDGER_IMPORT_SESSION_CREATE, { sessionId: saved.session.sessionId, format: saved.session.format, sourceRowCount: saved.session.sourceRowCount, updatedAt: saved.updatedAt }, requestId);
                         sendJson(response, 200, saved);
                     } catch (error) {
-                        ledgerError(error, 'The ledger import session could not be saved to SQLite. The previous database snapshot was preserved.');
+                        ledgerError(error);
                     }
                     return;
                 }
@@ -2196,14 +2205,14 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                         const saved = action === 'commit'
                             ? await commitImportSession(database, sessionId, options, expectedUpdatedAt)
                             : await resumeImportSession(database, sessionId, options, expectedUpdatedAt);
-                        audit.record(
+                        recordWorkspaceCommit(
                             action === 'commit' ? AUDIT_EVENTS.LEDGER_IMPORT_SESSION_COMMIT : AUDIT_EVENTS.LEDGER_IMPORT_SESSION_RESUME,
                             { sessionId, status: saved.session.status, committedCount: saved.report.committedCount, alreadyCommittedCount: saved.report.alreadyCommittedCount, remainingEligibleCount: saved.session.counts.remainingEligibleCount, updatedAt: saved.updatedAt },
                             requestId,
                         );
                         sendJson(response, 200, saved);
                     } catch (error) {
-                        ledgerError(error, 'The ledger import session could not be committed to SQLite. The previous database snapshot was preserved.');
+                        ledgerError(error);
                     }
                     return;
                 }
@@ -2229,10 +2238,10 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                         }
                         const { expectedUpdatedAt, ...runBody } = body;
                         const saved = await runStatementReconciliation(database, runBody, expectedUpdatedAt);
-                        audit.record(AUDIT_EVENTS.LEDGER_RECONCILIATION_RUN, { runId: saved.run.runId, statementId: saved.run.statementId, status: saved.run.status, created: saved.created, matchedCount: saved.run.counts.matched, findingCount: saved.run.rows.length - saved.run.counts.matched, updatedAt: saved.updatedAt }, requestId);
+                        recordWorkspaceCommit(AUDIT_EVENTS.LEDGER_RECONCILIATION_RUN, { runId: saved.run.runId, statementId: saved.run.statementId, status: saved.run.status, created: saved.created, matchedCount: saved.run.counts.matched, findingCount: saved.run.rows.length - saved.run.counts.matched, updatedAt: saved.updatedAt }, requestId);
                         sendJson(response, 200, saved);
                     } catch (error) {
-                        ledgerError(error, 'The statement reconciliation could not be saved to SQLite. The previous database snapshot was preserved.');
+                        ledgerError(error);
                     }
                     return;
                 }
@@ -2251,10 +2260,10 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                         const { expectedUpdatedAt, ...proposalBody } = body;
                         const runId = decodeURIComponent(reconciliationProposal[1]);
                         const saved = await generateCorrectionProposal(database, runId, proposalBody, expectedUpdatedAt);
-                        audit.record(AUDIT_EVENTS.LEDGER_CORRECTION_PROPOSAL_GENERATE, { runId, proposalId: saved.proposal.proposalId, action: saved.proposal.action, status: saved.proposal.status, created: saved.created, updatedAt: saved.updatedAt }, requestId);
+                        recordWorkspaceCommit(AUDIT_EVENTS.LEDGER_CORRECTION_PROPOSAL_GENERATE, { runId, proposalId: saved.proposal.proposalId, action: saved.proposal.action, status: saved.proposal.status, created: saved.created, updatedAt: saved.updatedAt }, requestId);
                         sendJson(response, 200, saved);
                     } catch (error) {
-                        ledgerError(error, 'The correction proposal could not be saved to SQLite. The previous database snapshot was preserved.');
+                        ledgerError(error);
                     }
                     return;
                 }
@@ -2274,10 +2283,10 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                         const { expectedUpdatedAt, ...proposalBody } = body;
                         const attachmentId = decodeURIComponent(amountDiscrepancyProposal[1]);
                         const saved = await generateAmountDiscrepancyCorrectionProposal(database, attachmentId, proposalBody, expectedUpdatedAt);
-                        audit.record(AUDIT_EVENTS.LEDGER_CORRECTION_PROPOSAL_GENERATE, { attachmentId, proposalId: saved.proposal.proposalId, action: saved.proposal.action, status: saved.proposal.status, created: saved.created, updatedAt: saved.updatedAt }, requestId);
+                        recordWorkspaceCommit(AUDIT_EVENTS.LEDGER_CORRECTION_PROPOSAL_GENERATE, { attachmentId, proposalId: saved.proposal.proposalId, action: saved.proposal.action, status: saved.proposal.status, created: saved.created, updatedAt: saved.updatedAt }, requestId);
                         sendJson(response, 200, saved);
                     } catch (error) {
-                        ledgerError(error, 'The amount discrepancy correction proposal could not be saved to SQLite. The previous database snapshot was preserved.');
+                        ledgerError(error);
                     }
                     return;
                 }
@@ -2296,10 +2305,10 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                         const { expectedUpdatedAt, ...acknowledgementBody } = body;
                         const attachmentId = decodeURIComponent(acknowledgedReconciliation[1]);
                         const saved = await recordAcknowledgedKeepLedgerReconciliation(database, attachmentId, acknowledgementBody, expectedUpdatedAt);
-                        audit.record(AUDIT_EVENTS.LEDGER_ACKNOWLEDGED_RECONCILIATION, { attachmentId, recordId: saved.acknowledgedReconciliation.recordId, created: saved.created, updatedAt: saved.updatedAt }, requestId);
+                        recordWorkspaceCommit(AUDIT_EVENTS.LEDGER_ACKNOWLEDGED_RECONCILIATION, { attachmentId, recordId: saved.acknowledgedReconciliation.recordId, created: saved.created, updatedAt: saved.updatedAt }, requestId);
                         sendJson(response, 200, saved);
                     } catch (error) {
-                        ledgerError(error, 'The acknowledged keep-ledger reconciliation could not be saved to SQLite. The previous database snapshot was preserved.');
+                        ledgerError(error);
                     }
                     return;
                 }
@@ -2323,10 +2332,10 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                             return;
                         }
                         const saved = await importCorrectionProposalLog(database, { log: body.log }, body.expectedUpdatedAt);
-                        audit.record(AUDIT_EVENTS.LEDGER_CORRECTION_PROPOSAL_IMPORT, { addedCount: saved.added, proposalCount: saved.proposals.length, updatedAt: saved.updatedAt }, requestId);
+                        recordWorkspaceCommit(AUDIT_EVENTS.LEDGER_CORRECTION_PROPOSAL_IMPORT, { addedCount: saved.added, proposalCount: saved.proposals.length, updatedAt: saved.updatedAt }, requestId);
                         sendJson(response, 200, saved);
                     } catch (error) {
-                        ledgerError(error, 'The correction proposal log could not be saved to SQLite. The previous database snapshot was preserved.');
+                        ledgerError(error);
                     }
                     return;
                 }
@@ -2344,10 +2353,10 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                         }
                         const proposalId = decodeURIComponent(correctionProposalTransition[1]);
                         const saved = await transitionCorrectionProposal(database, proposalId, correctionProposalTransition[2], { by: body.by, note: body.note }, body.expectedUpdatedAt);
-                        audit.record(AUDIT_EVENTS.LEDGER_CORRECTION_PROPOSAL_TRANSITION, { proposalId, action: correctionProposalTransition[2], status: saved.proposal.status, updatedAt: saved.updatedAt }, requestId);
+                        recordWorkspaceCommit(AUDIT_EVENTS.LEDGER_CORRECTION_PROPOSAL_TRANSITION, { proposalId, action: correctionProposalTransition[2], status: saved.proposal.status, updatedAt: saved.updatedAt }, requestId);
                         sendJson(response, 200, saved);
                     } catch (error) {
-                        ledgerError(error, 'The correction proposal could not be updated in SQLite. The previous database snapshot was preserved.');
+                        ledgerError(error);
                     }
                     return;
                 }
@@ -2366,10 +2375,10 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                         const { expectedUpdatedAt, ...options } = body;
                         const proposalId = decodeURIComponent(correctionProposalApply[1]);
                         const saved = await applyCorrectionProposal(database, proposalId, options, expectedUpdatedAt);
-                        audit.record(AUDIT_EVENTS.LEDGER_CORRECTION_PROPOSAL_APPLY, { proposalId, appliedTransactionId: saved.appliedTransactionId, status: saved.proposal.status, updatedAt: saved.updatedAt }, requestId);
+                        recordWorkspaceCommit(AUDIT_EVENTS.LEDGER_CORRECTION_PROPOSAL_APPLY, { proposalId, appliedTransactionId: saved.appliedTransactionId, status: saved.proposal.status, updatedAt: saved.updatedAt }, requestId);
                         sendJson(response, 200, saved);
                     } catch (error) {
-                        ledgerError(error, 'The correction proposal could not be applied to SQLite. The previous database snapshot was preserved.');
+                        ledgerError(error);
                     }
                     return;
                 }

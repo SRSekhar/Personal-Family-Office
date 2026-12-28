@@ -58,6 +58,40 @@ describe('workspace database reliability', () => {
         expect(existsSync(path)).toBe(true);
     });
 
+    it('rolls back both inserts and replacements if building the save receipt fails', () => {
+        const path = join(tempDir(), 'receipt.sqlite');
+        const writer = new WorkspaceDatabase(path);
+        const observer = new WorkspaceDatabase(path);
+        try {
+            const readStatus = writer.getStatus.bind(writer);
+            for (const amount of [1000, 2000]) {
+                const previous = observer.getWorkspace();
+                const token = previous?.updatedAt ?? null;
+                const candidate = emptyPayload();
+                candidate.records[0].value = amount;
+                writer.getStatus = () => {
+                    // The writer can see its own candidate, while a separate
+                    // connection still sees the last committed version.
+                    expect(writer.getWorkspace().payload.records[0].value).toBe(amount);
+                    expect(observer.getWorkspace()).toEqual(previous);
+                    throw new Error('injected receipt failure');
+                };
+                expect(() => writer.saveWorkspace(candidate, token)).toThrow('injected receipt failure');
+                writer.getStatus = readStatus;
+                expect(writer.getWorkspace()).toEqual(previous);
+                expect(observer.getWorkspace()).toEqual(previous);
+                const receipt = writer.saveWorkspace(candidate, token);
+                expect(receipt).toMatchObject(observer.getStatus());
+                expect(observer.getWorkspace()).toMatchObject({
+                    updatedAt: receipt.updatedAt, payload: { records: candidate.records },
+                });
+            }
+        } finally {
+            observer.close();
+            writer.close();
+        }
+    });
+
     it('close is idempotent and checkpoints the WAL into the main file', () => {
         const path = join(tempDir(), 'ok.sqlite');
         const database = new WorkspaceDatabase(path);
