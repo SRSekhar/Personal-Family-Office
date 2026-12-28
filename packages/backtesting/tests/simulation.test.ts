@@ -570,6 +570,67 @@ describe('historical simulation engine, next-bar-open execution (TIME-005/TIME-0
         expect(rejected.decisions[0]?.orders[0]?.shortfallReasons.join(' ')).toMatch(/no volume/i);
     });
 
+    describe('shared volume allowance per instrument and fill bar', () => {
+        // Fixture volume is 1,000 shares. One percent permits ten shares in total.
+        const execution = { ...configuration().execution, maxVolumeParticipation: 0.01 };
+        const buy = (quantity: number, instrumentId = 'instrument-1'): SimulationOrderIntent =>
+            ({ instrumentId, side: 'buy', quantity });
+
+        it('limits split orders across signal times, expires exhausted orders and resets at the next bar', () => {
+            const later = '2026-01-01T11:05:00.000Z';
+            const result = run({
+                config: configuration({ execution }),
+                decisionTimes: [DEC1, later, DEC2, DEC3],
+                strategy: scriptedStrategy({
+                    [DEC1]: [buy(6)],
+                    [later]: [buy(6), buy(1)],
+                    [DEC2]: [buy(10)]
+                })
+            });
+            const orders = result.decisions.flatMap((decision) => decision.orders);
+            expect(orders.map((order) => order.filledQuantity)).toEqual([6, 4, 0, 10]);
+            expect(orders.map((order) => order.status)).toEqual(['filled', 'partially-filled', 'rejected', 'filled']);
+            expect(orders[1]?.shortfallReasons.join(' ')).toMatch(/remaining volume-participation cap 4/i);
+            expect(result.decisions[2]?.cashMinorUnits).toBe(900_000);
+            expect(result.decisions[3]?.holdings).toEqual([{ instrumentId: 'instrument-1', quantity: 20 }]);
+        });
+
+        it('does not consume liquidity for rejected requests under reject-order', () => {
+            const result = run({
+                config: configuration({ execution: { ...execution, insufficientVolumePolicy: 'reject-order' } }),
+                strategy: scriptedStrategy({ [DEC1]: [buy(7), buy(4), buy(3)] })
+            });
+            expect(result.decisions[0]?.orders.map((order) => order.filledQuantity)).toEqual([7, 0, 3]);
+        });
+
+        it('charges only actual fills and shares the cap between fractional buys and sells', () => {
+            const result = run({
+                config: configuration({ execution }),
+                quantityPolicies: { fractionalShares: { enabled: true, maxDecimalPlaces: 2 } },
+                strategy: scriptedStrategy({
+                    [DEC1]: [buy(2.25), { instrumentId: 'instrument-1', side: 'sell', quantity: 6 }, buy(9)]
+                })
+            });
+            expect(result.decisions[0]?.orders.map((order) => order.filledQuantity)).toEqual([2.25, 2.25, 5.5]);
+            expect(result.decisions[1]?.cashMinorUnits).toBe(945_000);
+        });
+
+        it('gives interleaved instruments independent allowances', () => {
+            const result = run({
+                config: configuration({ execution, datasetIds: ['dataset-1', 'dataset-2'] }),
+                datasets: [dataset(), instrument2Dataset()],
+                universeValue: universe({
+                    memberships: [
+                        membership({ id: 'membership-1' }),
+                        membership({ id: 'membership-2', instrumentId: 'instrument-2' })
+                    ]
+                }),
+                strategy: scriptedStrategy({ [DEC1]: [buy(10), buy(10, 'instrument-2'), buy(10)] })
+            });
+            expect(result.decisions[0]?.orders.map((order) => order.filledQuantity)).toEqual([10, 10, 0]);
+        });
+    });
+
     it('(11) rejects the whole order when the insufficient-volume policy is reject-order', () => {
         const result = run({
             config: configuration({ execution: { signalTiming: 'bar-close', fillTiming: 'next-bar-open', orderType: 'market', slippageBasisPoints: 0, maxVolumeParticipation: 0.1, missingVolumePolicy: 'reject-order', insufficientVolumePolicy: 'reject-order', unfilledRemainderPolicy: 'expire' } }),
@@ -1352,6 +1413,35 @@ describe('simulation audit probes: lot partial fills and fill-bar ties', () => {
 });
 
 describe('ruling 1A: terminal valuation methodology and cash disclosure', () => {
+    it('flags pre-fill closing prices and post-decision settlement without changing ruling 1A amounts', () => {
+        const gap = dataset({
+            bars: dataset().bars.map((item) => item.endAt === DAY2 ? { ...item, open: 200, high: 200 } : item)
+        });
+        const strategy = scriptedStrategy({ [DEC1]: [{ instrumentId: 'instrument-1', side: 'buy', quantity: 10 }] });
+        const result = run({ datasets: [gap], strategy, decisionTimes: [DEC1] });
+        // The opening gap of 100 x 10 is included because the final visible close is still 100.
+        expect(result.metrics.terminalValuation.totalValueMinorUnits).toBe(900_000);
+        const warning = result.disclosures.find((line) => line.startsWith('Terminal timing mismatch:'));
+        expect(warning).toContain(DEC1);
+        expect(warning).toContain(OPEN2);
+        expect(warning).toContain('instrument-1 predate');
+        expect(result.limitations).toContain(warning);
+        const aligned = run({ datasets: [gap], strategy, decisionTimes: [DEC1, DEC2] });
+        expect(aligned.disclosures.join(' ')).not.toContain('Terminal timing mismatch:');
+    });
+
+    it('distinguishes a late liquidation from a pre-fill holding mark and ignores rejected orders', () => {
+        const buy: SimulationOrderIntent = { instrumentId: 'instrument-1', side: 'buy', quantity: 2 };
+        const sell: SimulationOrderIntent = { ...buy, side: 'sell' };
+        const sale = run({ decisionTimes: [DEC1, DEC2], strategy: scriptedStrategy({ [DEC1]: [buy], [DEC2]: [sell] }) });
+        expect(sale.metrics.terminalValuation.holdingsValueMinorUnits).toBe(0);
+        const warning = sale.disclosures.find((line) => line.startsWith('Terminal timing mismatch:'));
+        expect(warning).toContain(OPEN3);
+        expect(warning).not.toContain('predate');
+        const rejected = run({ decisionTimes: [DEC1], strategy: scriptedStrategy({ [DEC1]: [sell] }) });
+        expect(rejected.disclosures.join(' ')).not.toContain('Terminal timing mismatch:');
+    });
+
     it('labels a hybrid terminal value and discloses cash vs holdings (visible-close basis)', () => {
         // Buy 10 at DEC1, fills D2 open 100: cash 9000. No sell, so the
         // terminal value is cash 9000 + 10 x D4 close 120 = 10200 — a
