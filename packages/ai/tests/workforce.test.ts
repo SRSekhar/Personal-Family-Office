@@ -567,3 +567,76 @@ describe('audit log, execution history and cost', () => {
         ).toThrow('ISO timestamp');
     });
 });
+
+describe('Day 10 hardening: suspension, disable and exact permissions', () => {
+    it('a suspended agent cannot be enabled or disabled directly', () => {
+        const wf = workforce();
+        wf.enableAgent('portfolio');
+        wf.suspendAgent('portfolio', { reason: 'suspect output' });
+        expect(() => wf.enableAgent('portfolio')).toThrow(/resume it to disabled first/);
+        expect(() => wf.disableAgent('portfolio')).toThrow(/resume it to disabled first/);
+        expect(wf.getAgent('portfolio')?.status).toBe('suspended');
+        expect(wf.resumeAgent('portfolio').status).toBe('disabled');
+        expect(wf.enableAgent('portfolio').status).toBe('enabled');
+    });
+
+    it('disabling an agent blocks its running tasks instead of letting them complete', () => {
+        const wf = workforce();
+        enabledPortfolio(wf);
+        wf.createTask({
+            id: 't1',
+            title: 'x',
+            requiredCapability: 'portfolio-analysis',
+            maxRetries: 1,
+        });
+        wf.assignTask('t1', 'portfolio');
+        wf.startTask('t1');
+        wf.disableAgent('portfolio', { reason: 'maintenance' });
+        expect(wf.getTask('t1')?.state).toBe('blocked');
+        expect(wf.getTask('t1')?.blockedReason).toContain('Agent disabled: maintenance');
+        expect(() => wf.completeTask('t1')).toThrow(/cannot complete/);
+        wf.enableAgent('portfolio');
+        wf.unblockTask('t1');
+        expect(wf.startTask('t1').state).toBe('running');
+    });
+
+    it('a write/paid/trade tool grant never satisfies a read task', () => {
+        const wf = workforce();
+        wf.registerAgent({
+            id: 'reader',
+            role: 'reporting',
+            toolPermissions: [{ tool: 'reports.read', access: 'trade' }],
+        });
+        wf.enableAgent('reader');
+        wf.createTask({
+            id: 't1',
+            title: 'read report',
+            requiredCapability: 'report-generation',
+            tool: 'reports.read',
+            maxRetries: 0,
+        });
+        wf.assignTask('t1', 'reader');
+        expect(() => wf.startTask('t1')).toThrow(/holds no read permission/);
+        wf.grantToolPermission('reader', { tool: 'reports.read', access: 'read' });
+        expect(wf.startTask('t1').state).toBe('running');
+    });
+
+    it('unknown capabilities are refused at registration and task creation', () => {
+        const wf = workforce();
+        expect(() =>
+            wf.registerAgent({
+                id: 'bogus',
+                role: 'risk',
+                capabilities: ['teleportation' as never],
+            }),
+        ).toThrow(/Unknown workforce capability/);
+        expect(() =>
+            wf.createTask({
+                id: 't1',
+                title: 'x',
+                requiredCapability: 'teleportation' as never,
+                maxRetries: 0,
+            }),
+        ).toThrow(/Unknown workforce capability/);
+    });
+});

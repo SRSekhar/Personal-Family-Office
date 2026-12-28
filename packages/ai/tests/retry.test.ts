@@ -95,3 +95,25 @@ describe('retryWithBackoff', () => {
         ).rejects.toThrow('maxAttempts');
     });
 });
+
+describe('Day 10 hardening: retry policy ceilings', () => {
+    it('rejects unbounded attempts and non-finite or excessive delays before any attempt', async () => {
+        let calls = 0;
+        const task = (): Promise<string> => {
+            calls += 1;
+            return Promise.resolve('x');
+        };
+        await expect(
+            retryWithBackoff(task, { maxAttempts: 11, baseDelayMs: 0, maxDelayMs: 0 }),
+        ).rejects.toThrow(/maxAttempts/);
+        await expect(
+            retryWithBackoff(task, { maxAttempts: 2, baseDelayMs: Number.NaN, maxDelayMs: 0 }),
+        ).rejects.toThrow(/delays/);
+        await expect(
+            retryWithBackoff(task, { maxAttempts: 2, baseDelayMs: 0, maxDelayMs: 300_001 }),
+        ).rejects.toThrow(/delays/);
+        expect(calls).toBe(0);
+        expect(() => computeRetryDelayMs(-1, 100, 1000)).toThrow(/attempt/);
+        expect(() => computeRetryDelayMs(0, Number.POSITIVE_INFINITY, 1000)).toThrow(/delays/);
+    });
+});

@@ -149,3 +149,52 @@ describe('workflow execution', () => {
         ).toThrow(/maxAttempts/);
     });
 });
+
+describe('Day 10 hardening: handler registry and error bounds', () => {
+    it('a handler named "constructor" is not resolved through Object.prototype', async () => {
+        const ctorDefinition: WorkflowDefinition = {
+            workflowId: 'nightly.ctor',
+            version: 1,
+            description: 'Prototype-chain probe.',
+            steps: [{ stepId: 'only', handler: 'constructor', retry }],
+        };
+        await expect(
+            runWorkflow({
+                definition: ctorDefinition,
+                runId: 'run-ctor',
+                now: () => NOW,
+                sleep: () => Promise.resolve(),
+                handlers: {},
+            }),
+        ).rejects.toThrow(/not registered/);
+        // An explicitly registered own handler with that name still works.
+        const run = await runWorkflow({
+            definition: ctorDefinition,
+            runId: 'run-ctor-2',
+            now: () => NOW,
+            sleep: () => Promise.resolve(),
+            handlers: { constructor: () => ({ ok: true }) },
+        });
+        expect(run.status).toBe('succeeded');
+    });
+
+    it('bounds recorded error text so audit payloads cannot grow without limit', async () => {
+        const audit = new AuditLog();
+        const run = await runWorkflow({
+            definition,
+            runId: 'run-long-error',
+            now: () => NOW,
+            sleep: () => Promise.resolve(),
+            audit,
+            handlers: {
+                'backup.verify': () => {
+                    throw new NonRetryableStepError('x'.repeat(10_000));
+                },
+                'drift.check': () => ({}),
+            },
+        });
+        expect(run.status).toBe('failed');
+        expect(run.steps[0]?.attempts[0]?.error?.length).toBeLessThan(1100);
+        expect(run.failureAlert?.message.length).toBeLessThan(1200);
+    });
+});

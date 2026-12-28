@@ -280,3 +280,93 @@ persistence of trading state across snapshot restore (snapshots
 remain report records, not tradable accounts), limit/stop orders,
 and any live broker, paid data or real-money path — paper only,
 fail-closed at the same owner/external gates as before.
+
+## Days 5-10 - integration status (2026-12-28, Day 10 docs slice)
+
+PR numbers #624, #625, #627 and #628 and the mains below are taken
+from the Mission R day reports; #621-#623 and #626 follow the same
+day sequence (their heads/mains are not recorded in the report files
+and are not invented here). A merged PR is not evidence by itself:
+each slice below was also read back as files in the Day 9 integrated
+tree (main `6b57c6ce` + Day 9), which is how the Day 7 gap was found.
+
+| Day | Slice | PR | Evidence | Class |
+| --- | --- | --- | --- | --- |
+| 1-2 | Quant architecture/contracts, indicator library (pinned conventions, warm-up nulls, absent volume fail-closed), append-only strategy registry | #621 | 7-file manifest; new tests 26/26, backtesting package 767 tests, lint/tsc clean (IST); files read back in Day 9 tree | COMPLETE (slice) |
+| 3 | Strategy laboratory: indicator conditions, equity curve/drawdown/cost drag, run metrics, run storage, strategy-run manifest, run comparison | #622 | 13-file manifest; all files read back in Day 9 tree; head/main not recorded in report files, not stated here | COMPLETE (slice, read-back) |
+| 4 | Paper pre-trade risk limits, pause/kill controls, breach alerts, duplicate-order protection (`paper-risk.ts`) | #623 | 6-file manifest; `paper-risk.test.ts` 19/19, affected suites 141/141, backtesting package 50 files / 821 tests, eslint/tsc clean (IST); files read back | COMPLETE (slice); residuals below |
+| 5 | AI financial context/evidence layer, deterministic anomaly detection + AI report validation | #624 | Merged, head `1f17abb4`, 5 files = manifest, Build + Secret Scan success on exact head, main `ea74caea`; 12 + 35 test cases by grep count | COMPLETE (slice) |
+| 6 | AI workforce registry, tasks, permissions, append-only audit | #625 | Merged, head `ea9ea897`, 3 files = manifest, Build + Secret Scan success on exact head, main `e469da5f`; 24 test cases by grep count; main read-back exports `financial-context.js`, `anomaly-report.js`, `workforce.js` | COMPLETE (slice) |
+| 7 | Investment research + advanced planning: peer comparison, portfolio-risk dashboard wiring, family-wealth/risk-summary analytics | #626 | 17-file manifest + 1-file fix, merged #626; watchlist/overlap/FIRE-withdrawal files verified present on live main via get_file_contents 2026-12-28 (absent only from the stale local Day 9 snapshot) | COMPLETE (slice) |
+| 8 | Automation package: event registry, workflow execution, scheduled-job contracts, alert rules, hash-chained audit history; local records only, no external sends | #627 | Merged, head `a62d7910`, 18 files, CI Build + Secret Scan success, main `6b57c6ce`; only Dependabot #620 open at that point | COMPLETE (slice) |
+| 9 | Premium UX: home hierarchy/wealth trajectory/allocation donut (recorded data only, 61 destinations preserved), quant strategy overview/equity curve/risk dashboard from stored runs, AI + workforce command centres (paid gated off, agents disabled disclosed) | #628 | Merged, head `5911c3fc` (320px panel-tag wrap fix atop `db5c25ab`), 15 files = manifest; Build + Secret Scan + Package success on exact head, Publish skipped, merge pinned, main `3173c442` read back; slice tests IST: A 102/102 relevant, B 9/9 new + 84 batch, C 12/12 new, 92/92 adjacent, eslint clean | COMPLETE (slice) |
+| 10 | Integration/hardening/release (this docs slice is one part) | - | Local only in this change; no push in this slice | PARTIAL |
+
+Architecture as integrated: indicators and the strategy registry
+(Days 1-2) feed indicator conditions, run manifests/storage and
+equity-curve metrics (Day 3); paper accounts enforce explicit
+pre-trade risk limits and pause/kill controls with breach alerts
+(Day 4, paper only - no path to a broker). The AI layer (Day 5)
+assembles a validated financial context/evidence bundle and
+deterministic anomaly records; AI-written reports are validated
+against that evidence and never originate figures. The workforce
+registry (Day 6) records specialist-agent permissions, task
+lifecycle and an append-only audit trail; agents are disabled by
+default and paid providers remain gated off. Research/planning
+(Day 7) adds caller-supplied peer comparison (missing metrics stay
+missing, never ranked into a judgement) and portfolio-risk wiring
+from the classification master. Automation (Day 8) is a local,
+deterministic package - event registry, bounded-retry workflows,
+scheduled-job contracts (firing stays with the host scheduler),
+alert rules over explicit observations, hash-chained audit history;
+alerts are local records and any external channel is refused.
+Day 9 surfaces these as dashboard screens over recorded/stored data
+only, disclosing unavailable inputs (for example Day 4 risk limits
+are not in the dashboard payload) instead of estimating them.
+
+Day 7 files (`watchlist.ts`, `PortfolioOverlapAnalysis.ts`,
+`FireWithdrawalSimulation.ts` and tests) were verified present on
+live main via get_file_contents on 2026-12-28; their absence from
+the local Day 9 snapshot was a stale-snapshot artifact, not a
+missing merge.
+
+Residuals carried forward, unchanged: no dashboard wiring of Day 4
+risk controls/alerts beyond Day 9's disclosed-unavailable risk
+screen; trading state not persisted across snapshot restore;
+daily-loss baseline is the UTC calendar day of paper time, not an
+exchange calendar; next-bar-open fills can settle above a cap when
+price gaps, surfacing as a breach alert (and auto-pause if enabled),
+never silently; limit/stop orders, margin/leverage and shorting are
+not modelled (shorts rejected).
+
+## Owner / external gates (all fail-closed, none moved by Mission R)
+
+1. Tax-rule confirmation - rules configurable, versioned, labelled
+   unconfirmed; bonus-lot date inheritance is a labelled accounting
+   assumption pending confirmation.
+2. Paid AI activation (Gemini / Muse / Claude) - all three exist and
+   are switchable, Muse selected; activation needs API key plus
+   pricing, data-handling and spending-limit approval. Muse
+   subscription tokens are not Meta Model API credits.
+3. Paid/licensed market data - dataset eligibility states enforced,
+   display permission does not imply simulation eligibility; NSE data
+   needs prior written permission or a licensed vendor. No restricted
+   dataset is polled, redistributed or used for simulation.
+4. Broker credentials / live trading / money movement - deferred, no
+   credentials, Kite fixture-only, paper/research only.
+5. External financial account access, RSS/external-source consent,
+   production policy changes, transfers/irreversible actions - disabled
+   pending explicit owner authorization.
+6. Merger/spin-off/delisting economics and price/cost-basis discrepancy
+   correction - unapplied/flag-for-review, values never invented.
+7. Parallel-agents workflow - paused fail-closed until the Calculator
+   canary diagnostics are verified; workflow-file hardening is
+   owner/maintainer-side.
+8. Unruled policy flags (fail-closed defaults meanwhile): FIRE runs
+   older than 45 days counting as stale; simulation-only licence
+   resolving `permission_required`; official-filing/RSS ingestion
+   requiring a recorded consent record; legacy stored executive
+   summaries failing recompute rather than rendering.
+
+Release classification with full evidence:
+`docs/product/MISSION-R-RELEASE-READINESS-2026-12-28.md`.

@@ -41,6 +41,8 @@ export const PAPER_PORTFOLIO_BODY_LIMIT_BYTES = 16 * 1024 * 1024;
 export const PAPER_PORTFOLIO_ACTION_BODY_LIMIT_BYTES = 16 * 1024;
 export const MAX_PAPER_PORTFOLIO_DATASETS = 100;
 export const MAX_PAPER_PORTFOLIO_DECISION_TIMES = 1000;
+/** In-memory accounts per server session; bounds session memory. */
+export const MAX_PAPER_PORTFOLIOS = 100;
 
 const CONFIGURATION_KEYS = [
     'id',
@@ -515,17 +517,39 @@ export function createPaperPortfolioStore(createPortfolio) {
         throw new TypeError('createPaperPortfolioStore requires a createPortfolio function.');
     }
     const portfolios = new Map();
+    // Ids reserved by in-flight creations. Creation is async, so
+    // checking only completed portfolios let two concurrent creates
+    // with the same id both pass and the second silently overwrite
+    // the first account (its orders/fills/history lost). The id is
+    // reserved synchronously before any await and released on
+    // failure, so a refused creation can be retried.
+    const pendingIds = new Set();
     return {
         async create(configuration) {
-            if (portfolios.has(configuration.paperAccountId)) {
+            const paperAccountId = configuration?.paperAccountId;
+            if (typeof paperAccountId !== 'string' || paperAccountId.trim() === '') {
+                fail('paperAccountId must be a non-empty string.');
+            }
+            if (portfolios.has(paperAccountId) || pendingIds.has(paperAccountId)) {
                 fail(
-                    `Paper portfolio ${configuration.paperAccountId} already exists in this server session; paper account ids must be unique until the server restarts.`,
+                    `Paper portfolio ${paperAccountId} already exists in this server session; paper account ids must be unique until the server restarts.`,
                     409,
                 );
             }
-            const portfolio = await createPortfolio(configuration);
-            portfolios.set(configuration.paperAccountId, portfolio);
-            return portfolio;
+            if (portfolios.size + pendingIds.size >= MAX_PAPER_PORTFOLIOS) {
+                fail(
+                    `This server session already holds ${MAX_PAPER_PORTFOLIOS} paper portfolios; restart the dashboard server to discard them before creating more. Nothing was created.`,
+                    429,
+                );
+            }
+            pendingIds.add(paperAccountId);
+            try {
+                const portfolio = await createPortfolio(configuration);
+                portfolios.set(paperAccountId, portfolio);
+                return portfolio;
+            } finally {
+                pendingIds.delete(paperAccountId);
+            }
         },
         get(paperAccountId) {
             const portfolio = portfolios.get(paperAccountId);

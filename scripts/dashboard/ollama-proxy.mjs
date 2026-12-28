@@ -29,6 +29,7 @@
  */
 import process from 'node:process';
 import { URL } from 'node:url';
+import { TextDecoder } from 'node:util';
 
 export const OLLAMA_PROXY_PATH = '/api/v1/ai/ollama/generate';
 export const OLLAMA_PROXY_BODY_LIMIT_BYTES = 256 * 1024;
@@ -204,11 +205,41 @@ export async function runOllamaProxy(body, config) {
     if (!response.ok) {
         fail(502, `Ollama server answered ${response.status}; no explanation is presented.`);
     }
-    const rawBody = typeof response.text === 'function'
-        ? await response.text()
-        : JSON.stringify(await response.json());
-    if (rawBody.length > OLLAMA_RESPONSE_LIMIT_BYTES) {
-        fail(502, 'Ollama response exceeds the size cap; no explanation is presented.');
+    // Stream under the cap: buffering the whole body first and only
+    // then checking its length would let a misbehaving local server
+    // force unbounded memory before the cap ever applied.
+    let rawBody;
+    if (response.body && typeof response.body.getReader === 'function') {
+        const reader = response.body.getReader();
+        const chunks = [];
+        let totalBytes = 0;
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            totalBytes += value.byteLength;
+            if (totalBytes > OLLAMA_RESPONSE_LIMIT_BYTES) {
+                await reader.cancel().catch(() => {});
+                fail(502, 'Ollama response exceeds the size cap; no explanation is presented.');
+            }
+            chunks.push(value);
+        }
+        const merged = new Uint8Array(totalBytes);
+        let offset = 0;
+        for (const chunk of chunks) {
+            merged.set(chunk, offset);
+            offset += chunk.byteLength;
+        }
+        rawBody = new TextDecoder().decode(merged);
+    } else if (typeof response.text === 'function') {
+        rawBody = await response.text();
+        if (rawBody.length > OLLAMA_RESPONSE_LIMIT_BYTES) {
+            fail(502, 'Ollama response exceeds the size cap; no explanation is presented.');
+        }
+    } else {
+        rawBody = JSON.stringify(await response.json());
+        if (rawBody.length > OLLAMA_RESPONSE_LIMIT_BYTES) {
+            fail(502, 'Ollama response exceeds the size cap; no explanation is presented.');
+        }
     }
     let parsed;
     try { parsed = JSON.parse(rawBody); } catch {
@@ -220,5 +251,10 @@ export async function runOllamaProxy(body, config) {
     if (parsed.done_reason !== undefined && parsed.done_reason !== 'stop') {
         fail(502, 'Ollama did not complete normally; no explanation is presented.');
     }
-    return { response: parsed.response.trim(), doneReason: parsed.done_reason ?? 'stop', model };
+    if (parsed.model !== undefined && parsed.model !== model) {
+        fail(502, 'Ollama answered from a different model than requested; no explanation is presented.');
+    }
+    // A missing done_reason is reported as null, never fabricated
+    // as a normal 'stop' completion.
+    return { response: parsed.response.trim(), doneReason: parsed.done_reason ?? null, model };
 }

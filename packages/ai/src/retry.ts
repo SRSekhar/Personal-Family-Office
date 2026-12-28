@@ -32,11 +32,33 @@ export function isRetryableError(error: unknown): boolean {
     );
 }
 
+/** Hard ceilings: a retry policy can never schedule unbounded work. */
+export const MAX_RETRY_ATTEMPTS = 10;
+export const MAX_RETRY_DELAY_MS = 300_000;
+
+function assertRetryDelays(baseDelayMs: number, maxDelayMs: number): void {
+    if (
+        !Number.isFinite(baseDelayMs) ||
+        !Number.isFinite(maxDelayMs) ||
+        baseDelayMs < 0 ||
+        maxDelayMs < baseDelayMs ||
+        maxDelayMs > MAX_RETRY_DELAY_MS
+    ) {
+        throw new RangeError(
+            `Retry policy delays must satisfy 0 <= baseDelayMs <= maxDelayMs <= ${String(MAX_RETRY_DELAY_MS)}.`,
+        );
+    }
+}
+
 export function computeRetryDelayMs(
     attempt: number,
     baseDelayMs: number,
     maxDelayMs: number,
 ): number {
+    if (!Number.isInteger(attempt) || attempt < 0) {
+        throw new RangeError('Retry attempt must be a non-negative integer.');
+    }
+    assertRetryDelays(baseDelayMs, maxDelayMs);
     const exponential = baseDelayMs * 2 ** attempt;
     const capped = Math.min(exponential, maxDelayMs);
     // Deterministic jitter: up to 10% of the capped delay, derived
@@ -110,12 +132,16 @@ export async function retryWithBackoff<T>(
     task: () => Promise<T>,
     options: RetryOptions,
 ): Promise<{ result: T; attempts: number }> {
-    if (!Number.isInteger(options.maxAttempts) || options.maxAttempts < 1) {
-        throw new RangeError('Retry policy maxAttempts must be an integer of at least 1.');
+    if (
+        !Number.isInteger(options.maxAttempts) ||
+        options.maxAttempts < 1 ||
+        options.maxAttempts > MAX_RETRY_ATTEMPTS
+    ) {
+        throw new RangeError(
+            `Retry policy maxAttempts must be an integer between 1 and ${String(MAX_RETRY_ATTEMPTS)}.`,
+        );
     }
-    if (options.baseDelayMs < 0 || options.maxDelayMs < options.baseDelayMs) {
-        throw new RangeError('Retry policy delays must satisfy 0 <= baseDelayMs <= maxDelayMs.');
-    }
+    assertRetryDelays(options.baseDelayMs, options.maxDelayMs);
     const sleep = options.sleep ?? defaultSleep;
     let lastError: unknown;
     for (let attempt = 0; attempt < options.maxAttempts; attempt += 1) {

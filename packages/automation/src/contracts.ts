@@ -104,16 +104,43 @@ export function requireNonNegativeFinite(value: unknown, label: string): number 
     return value;
 }
 
+/** Payload bounds: automation records are small local evidence, never blobs. */
+export const MAX_PAYLOAD_ENTRIES = 64;
+export const MAX_PAYLOAD_KEY_LENGTH = 128;
+export const MAX_PAYLOAD_STRING_LENGTH = 4096;
+const PROTOTYPE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 /**
- * Validate a flat payload: scalar values only, finite numbers, and no
- * secret-looking keys — automation records must never carry credentials.
+ * Validate a flat payload: scalar values only, finite numbers, bounded
+ * size, no prototype-chain keys (which plain-object assignment would
+ * silently drop or shadow), and no secret-looking keys — automation
+ * records must never carry credentials.
  */
 export function requirePayload(value: unknown, label: string): Payload {
     if (typeof value !== 'object' || value === null || Array.isArray(value)) {
         throw new AutomationError('invalid-payload', `${label} must be a flat object.`);
     }
+    const entries = Object.entries(value as Record<string, unknown>);
+    if (entries.length > MAX_PAYLOAD_ENTRIES) {
+        throw new AutomationError(
+            'invalid-payload',
+            `${label} must contain at most ${String(MAX_PAYLOAD_ENTRIES)} entries.`,
+        );
+    }
     const out: Record<string, PayloadValue> = {};
-    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    for (const [key, entry] of entries) {
+        if (key.length === 0 || key.length > MAX_PAYLOAD_KEY_LENGTH || PROTOTYPE_KEYS.has(key)) {
+            throw new AutomationError(
+                'invalid-payload',
+                `${label} key ${JSON.stringify(key)} is not an allowed payload key.`,
+            );
+        }
+        if (typeof entry === 'string' && entry.length > MAX_PAYLOAD_STRING_LENGTH) {
+            throw new AutomationError(
+                'invalid-payload',
+                `${label} key "${key}" exceeds the ${String(MAX_PAYLOAD_STRING_LENGTH)}-character payload string limit.`,
+            );
+        }
         if (SECRET_KEY_PATTERN.test(key)) {
             throw new AutomationError(
                 'invalid-payload',
