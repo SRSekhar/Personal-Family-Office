@@ -160,10 +160,10 @@ export class InvestmentTransaction {
     public readonly instrumentId: string;
     public readonly type: InvestmentTransactionType;
     public readonly cashAmount: Money;
-    public readonly date: Date;
-    public readonly recordedAt: Date;
+    public readonly date!: Date;
+    public readonly recordedAt!: Date;
     public readonly cashAccountId: string | undefined;
-    public readonly cashAccountLinkedAt: Date | undefined;
+    public readonly cashAccountLinkedAt!: Date | undefined;
     public readonly quantity: number | undefined;
     public readonly unitPrice: Money | undefined;
     public readonly destinationAccountId: string | undefined;
@@ -313,10 +313,20 @@ export class InvestmentTransaction {
         this.instrumentId = isDepositOrWithdrawal ? '' : input.instrumentId.trim();
         this.type = input.type;
         this.cashAmount = input.cashAmount;
-        this.date = new Date(input.date.getTime());
-        this.recordedAt = new Date(input.recordedAt.getTime());
+        // Keep the original enumerable fields for spread and JSON callers.
+        // A readonly Date still has mutators, so expose a fresh view on each read.
+        const eventTime = input.date.getTime();
+        const recordingTime = input.recordedAt.getTime();
+        const linkTime = cashAccountLinkedAt?.getTime();
+        Object.defineProperties(this, {
+            date: { enumerable: true, configurable: false, get: () => new Date(eventTime) },
+            recordedAt: { enumerable: true, configurable: false, get: () => new Date(recordingTime) },
+            cashAccountLinkedAt: {
+                enumerable: true, configurable: false,
+                get: () => linkTime === undefined ? undefined : new Date(linkTime),
+            },
+        });
         this.cashAccountId = cashAccountId;
-        this.cashAccountLinkedAt = cashAccountLinkedAt === undefined ? undefined : new Date(cashAccountLinkedAt.getTime());
         this.quantity = input.quantity;
         this.unitPrice = input.unitPrice;
         this.destinationAccountId = destinationAccountId;
