@@ -11,23 +11,27 @@ import process from 'node:process';
 // Pinned versions inspected by this check. Each pin MUST name a version whose
 // packed tarball integrity appears in pnpm-lock.yaml, or the CI step fails.
 // minimatch tracks every version resolved in the tree (the eslint
-// toolchain resolves 11.0.9; glob@15.0.5 resolves 11.0.13): both are
-// pinned, because the inventory flags each installed version separately.
+// toolchain resolves 11.0.9; glob@15.0.12 and typescript-eslint 8.77
+// resolve 11.0.23): both are pinned, because the inventory flags each
+// installed version separately. The same applies to
+// @isaacs/nonrecursive-glob-match (1.1.0 via minimatch@11.0.9, 1.1.11 via
+// minimatch@11.0.23).
 // If a future bump
 // moves any pinned version out of the lockfile, update the pin here — the
 // check is deliberately fail-closed and does not derive versions from the
 // lockfile (a flagged package disappearing silently would weaken it).
 export const PINNED_LICENSE_PACKAGES = [
-    // glob tracks the version resolved by rimraf: 15.0.5 came with the
-    // rimraf 6.1.5 bump (Dependabot PR #538), which also dropped lru-cache
-    // and minipass from the tree, so their pins were removed with it.
-    ['glob', '15.0.5'],
+    // glob tracks the version resolved by rimraf: 15.0.12 came with the
+    // rimraf 6.1.6 bump (Dependabot PR #620), which also moved minimatch
+    // 11.0.13 -> 11.0.23 and path-scurry 4.1.2 -> 4.1.5.
+    ['glob', '15.0.12'],
     ['@isaacs/nonrecursive-glob-match', '1.1.0'],
+    ['@isaacs/nonrecursive-glob-match', '1.1.11'],
     ['minimatch', '11.0.9'],
-    ['minimatch', '11.0.13'],
+    ['minimatch', '11.0.23'],
     ['package-json-from-dist', '1.0.1'],
-    ['path-scurry', '4.1.2'],
-    ['rimraf', '6.1.5'],
+    ['path-scurry', '4.1.5'],
+    ['rimraf', '6.1.6'],
     ['lightningcss', '1.33.0'],
     ['lightningcss-linux-x64-gnu', '1.33.0']
 ];
