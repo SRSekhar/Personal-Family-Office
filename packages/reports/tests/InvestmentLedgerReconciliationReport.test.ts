@@ -119,10 +119,10 @@ describe('canonical action and correction reconciliation', () => {
         ...action, kind: 'rights', accountId: 'account-1', ratio: 1,
         recordDate: new Date('2026-01-20'), exercisedQuantity: 5, subscriptionPriceMinorUnits: 5_000,
     };
-    const cash = (openingBalancePaise: number, expectedBalancePaise: number) => [{
+    const cash = (openingBalancePaise: number, expectedBalancePaise: number): Array<{ accountId: string; currency: Currency; openingBalancePaise: number; expectedBalancePaise: number }> => [{
         accountId: 'account-1', currency: Currency.INR, openingBalancePaise, expectedBalancePaise,
     }];
-    const holding = (quantity: number, costBasisPaise: number) => [{
+    const holding = (quantity: number, costBasisPaise: number): Array<{ accountId: string; instrumentId: string; currency: Currency; quantity: number; costBasisPaise: number }> => [{
         accountId: 'account-1', instrumentId: 'instrument-1', currency: Currency.INR, quantity, costBasisPaise,
     }];
     const sale = (id: string, quantity: number): InvestmentTransaction => purchase(id, {
