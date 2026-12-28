@@ -121,6 +121,12 @@ describe('home visualisation wiring (Mission R Day 9 slice A)', () => {
         expect(css).toContain('.sidebar nav{flex:1;min-height:0;overflow-y:auto');
         expect(css).toContain('.wealth-trajectory-stats{grid-template-columns:minmax(0,1fr)}');
         expect(css).toContain('.allocation-visual{flex-direction:column;align-items:center}');
+        // Long panel-tag status text wraps at 320px instead of
+        // forcing panel/document horizontal overflow in the
+        // browser smokes (Day 9 CI regression).
+        expect(css).not.toContain('.panel-tag{color:#5c6d61;border-radius:6px;white-space:nowrap}');
+        expect(css).toContain('.panel-tag{color:#5c6d61;border-radius:6px;min-width:0;overflow-wrap:anywhere}');
+        expect(css).toContain('.panel-header{flex-wrap:wrap}');
         // Every pre-existing nav destination is preserved.
         const navHrefs = [...html.matchAll(/class="nav-item[^"]*" href="([^"]+)"/g)]
             .map((match) => match[1]);

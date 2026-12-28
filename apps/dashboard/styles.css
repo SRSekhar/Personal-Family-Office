@@ -488,7 +488,12 @@ body{background:linear-gradient(180deg,#f7f9f6 0,#f3f6f2 340px,#f5f7f4 100%)}
 .button-small{min-height:34px}
 .panel{border-radius:var(--radius);box-shadow:var(--shadow);min-width:0}
 .panel-header h2{font-size:17px}
-.panel-tag{color:#5c6d61;border-radius:6px;white-space:nowrap}
+.panel-header{flex-wrap:wrap}
+.panel-header-actions{flex-wrap:wrap;min-width:0}
+/* Panel tags carry long status text (e.g. run-history counts);
+   they must wrap inside the panel at 320px, never force
+   panel/document horizontal overflow (CI browser smokes). */
+.panel-tag{color:#5c6d61;border-radius:6px;min-width:0;overflow-wrap:anywhere}
 .metric-grid{gap:16px}
 .metric-card{border-radius:var(--radius);padding:20px;box-shadow:var(--shadow);min-width:0}
 .metric-primary{background:linear-gradient(135deg,#0e4a35,#176b4d 58%,#1d7a57);border-color:#0e4a35}
@@ -499,7 +504,7 @@ body{background:linear-gradient(180deg,#f7f9f6 0,#f3f6f2 340px,#f5f7f4 100%)}
 .allocation-panel,.quick-panel{padding:22px}
 .action-row{border-radius:var(--radius-small);min-height:52px;min-width:0}
 .action-row small{line-height:1.45}
-.legend-value{font-variant-numeric:tabular-nums;white-space:nowrap}
+.legend-value{font-variant-numeric:tabular-nums;min-width:0;overflow-wrap:anywhere}
 .allocation-visual{display:flex;align-items:center;gap:22px;min-width:0}
 .allocation-donut{flex-shrink:0;width:148px;height:148px}
 .allocation-donut-chart{width:100%;height:100%;display:block}
