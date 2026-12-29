@@ -1,0 +1,56 @@
+# Remaining gaps — remediation slice 1
+
+Baseline `main` `69198be2` (2026-12-29). This register records gaps;
+it closes none of them. Codex acceptance documents are absent, so no
+Codex-confirmed closure is claimed (AUDIT_FINDINGS_STATUS.md).
+
+## Evidence gaps (block closure claims)
+
+1. Codex acceptance set missing: `CODEX_16_S1_RETEST_RESULTS.md`,
+   `CODEX_FINDINGS_REGISTER.md`, `CODEX_RECOMMENDED_REMEDIATION_PLAN.md`
+   and the fourth expected `CODEX_*.md` not found in repo, branches,
+   PR artifacts, or workspace. Owner/Codex to supply into
+   `acceptance/outputs/`.
+2. 16-S1 delta retest not executed behaviourally (6 delta + 10
+   standing). Static reads exist for C02-01/C03-01/C03-02/C04-01/
+   C05-01/C05-02 only. Fresh verified copy now authorized; retest
+   must run synthetic, IST, with actual results recorded.
+3. Full-suite IST run on integrated main 69198be2 not on record
+   (exact-head CI per PR is the current evidence).
+4. Historical AUD-001…086 register unavailable; no closure claim
+   possible until supplied.
+5. 98/143 AUDIT-01 findings not independently re-verified.
+
+## Functional gaps (standing, by area)
+
+- Quant: A01-C05-02 terminal-valuation distortion disclosed but
+  standing until OD-05 ruled; pending-sell buying power until OD-06
+  ruled; strategy exposure (C05-03) Codex-owned, untouched here.
+- Portfolio/risk: sector case-split (C04-03) evades concentration
+  warning; zero-value stale-label edge unprobed.
+- Ledger: fractional-share basis residual; duplicate-dividend
+  matching; tax rules deferred fail-closed (owner gate).
+- Persistence/backup: side-store JSON state absent from backups and
+  can silently lose cross-instance state; retention/restore policy
+  owner-gated.
+- Automation: no timer/tick caller confirmed cured; cross-process
+  exactly-once and no-timer UI residuals (#641/#645).
+- AI/workforce: spend/approval/evidence guards are labels, not
+  binding (pre-activation blockers; gates hold as shipped); paid
+  activation owner-gated, Muse provider selected only.
+- Product: mobile navigation absent ≤680px (C10-01);
+  committee/automation/research API-only.
+- Ops: parallel-agents workflow paused, canary denied_tools
+  unverified (GitHub UI check owed); Windows diffs residual (#639);
+  replay performance unbenchmarked (#643).
+- Market data: NSE bhavcopy restricted (no systematic collection,
+  redistribution, or simulation use without prior written
+  permission); licensed-provider decision owner-gated.
+
+## Programme shape (from AUDIT-01 / Tier A plan)
+
+27 work packages, ≈275–460 engineer-days all-in. Tier A
+(WP-01–06, WP-13–16, ≈84–135 engineer-days) is correctness/data-safety
+first and does not depend on OD-05/OD-06 (those block Tier B WP-09/
+WP-12). Live trading prohibited outright. Remediation proceeds in
+focused PRs, CI green on exact head, no merge without review.

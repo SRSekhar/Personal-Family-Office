@@ -1,0 +1,54 @@
+# Traceability — finding → Sprint 1 PR → main → evidence owed
+
+Baseline: `main` `69198be24636315e3bd3a2e07ea219b3988f807d`
+(verified live 2026-12-29, zero open PRs at check). Codex acceptance
+documents absent (see AUDIT_FINDINGS_STATUS.md); rows below trace only
+what repository/memory evidence supports. "Evidence owed" is the delta
+retest or confirmation still required before any closure claim.
+
+## Sprint 1 integration chain
+
+All merged CI-green on exact heads, pinned, read back on main:
+#637→8ec2f596, #635→3bda7e80, #636→f6d0c4c5, #640→0a2a99f8,
+#643→35a50bb4, #638→a2a12824, #639→cbcd4b0c, #641→3258ee9c,
+#642→a19c598e, #645→bf452151, #644 superseded by replacement
+#647→2f251392 (branch preserved), #646→eea0de6e,
+#648→00bbe4a5 (audit evidence package), #649→69198be2 (handoff,
+OD-05/OD-06 cards, Tier A plan). Suite at Mission R closure:
+356 files / 4,457 tests (IST); full-suite IST run on 69198be2 itself
+is not on record — standing evidence debt.
+
+## 16 shipped-today S1s
+
+| Finding | Sprint 1 vehicle | State at 69198be2 | Evidence owed |
+|---|---|---|---|
+| A01-C01-01 | — (standing) | Standing confirmation owed | Confirm still standing; Tier A WP-01/WP-13 |
+| A01-C01-02 | — (standing) | Standing confirmation owed | Confirm; WP-13/WP-22 |
+| A01-C02-01 XIRR false no-root | #636 | Fix present (static read, slice A); not behaviourally retested | Delta retest: AUDIT-01 repro ≈ +90.90%, SIP+dividend fuzz 0 false no-root |
+| A01-C03-01 Reconciliation oversell ignores CA/corrections | #642 | Fix present (static) | Delta retest: split/bonus/correction fixtures + oversell control |
+| A01-C03-02 Reconciliation cash omits CA cash | #642 | Fix present (static); duplicate-dividend matching residual | Delta retest: dividend/rights cash exact, closed-position credits |
+| A01-C04-01 Risk merge drops stale/estimated | #638 (+#647 liquidity) | Fix present (static); zero-value label edge unprobed | Delta retest: order-permutation staleShare invariant, ₹0 probe |
+| A01-C04-03 Sector case-split evades concentration warning | — | Standing; slice B blocked before re-confirmation | Re-confirm repro on fresh copy, then canonicalise sector identity |
+| A01-C05-01 Volume cap per-order (order-splitting) | #637 | Fix present (static); reported-cap-field/bar-key residuals unprobed | Delta retest: aggregate fill ≤ session cap |
+| A01-C05-02 Terminal value mixes post-window fills | #637 disclosure only | Standing by design; OD-05 unruled | Owner ruling OD-05, then implement + retest |
+| A01-C05-03 Strategy exposure | Codex-owned | Not touched by Muse slices (ownership boundary) | Codex delivery + independent review |
+| A01-C05-04 | — (standing) | Standing confirmation owed | Confirm; WP-09/WP-10 (Tier B, OD-gated) |
+| A01-C09-02 Automation has no timer | #645 scheduler (partial) | Serialisation/concurrency fixed in #645; timer/UI residual | Confirm tick caller state; cadence is owner decision |
+| A01-C09-03 | — (standing) | Standing confirmation owed | Confirm; WP-15 |
+| A01-C10-01 Mobile nav deleted ≤680px | — | Standing; slice B blocked before re-confirmation | Re-confirm at 320/375px, disclosure-nav fix |
+| A01-C10-02 | — (standing) | Standing confirmation owed | Confirm; WP-25 |
+| A01-C10-03 | — (standing) | Standing confirmation owed | Confirm; WP-25 |
+
+Titles are given only where the evidence base names them; untitled rows
+keep their AUDIT-01 IDs without invented descriptions. Full finding
+text lives in the AUDIT-01 report (local, unpublished) and the on-main
+handoff protocol `docs/audit/CODEX_INDEPENDENT_REVIEW_HANDOFF.md`.
+
+## Residuals carried from Sprint 1 integration
+
+Fractional-share basis (#635), replay performance unbenchmarked
+(#643), duplicate-dividend matching (#642), other Windows diffs
+(#639), exactly-once semantics (#641), cross-process/no-timer UI
+(#645), side-store backup exclusion, AI governance labels vs binding
+guards, API-only surfaces (committee/automation/research), mobile nav.
+Each maps to REMAINING_GAPS.md; none is closed by this docs slice.
