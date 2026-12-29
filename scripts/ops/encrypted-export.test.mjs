@@ -1,3 +1,4 @@
+import { assertPrivateFilePermissions } from '../tests/private-file-permissions.mjs';
 import { execFile } from 'node:child_process';
 import { Buffer } from 'node:buffer';
 import { mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
@@ -186,7 +187,7 @@ describe('encrypted export', () => {
         const encryptedRun = await runCli(['encrypt', '--in', input, '--out', encrypted]);
         expect(encryptedRun.code).toBe(0);
         expect(encryptedRun.stdout).not.toContain(PASSPHRASE);
-        expect((await stat(encrypted)).mode & 0o777).toBe(0o600);
+        await assertPrivateFilePermissions(encrypted);
 
         const verified = await runCli(['verify', '--in', encrypted, '--json']);
         expect(verified.code).toBe(0);
@@ -200,7 +201,7 @@ describe('encrypted export', () => {
         const decrypted = await runCli(['decrypt', '--in', encrypted, '--out', output]);
         expect(decrypted.code).toBe(0);
         expect(JSON.parse(await readFile(output, 'utf8'))).toEqual(BACKUP);
-        expect((await stat(output)).mode & 0o777).toBe(0o600);
+        await assertPrivateFilePermissions(output);
     }, 60000);
 
     it('wrong passphrase fails closed and leaves no output file', async () => {

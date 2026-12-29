@@ -1,3 +1,5 @@
+import { join as fixtureJoin } from 'node:path';
+import { tmpdir as fixtureTmpdir } from 'node:os';
 /* global fetch */
 import { once } from 'node:events';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -67,7 +69,7 @@ async function startServer(options = {}) {
     const server = createDashboardServer(root, options);
     servers.push(server);
     server.listen(0, '127.0.0.1');
-    await once(server, 'listening');
+    if (!server.listening) await once(server, 'listening');
     return { origin: `http://127.0.0.1:${server.address().port}`, directory, server };
 }
 
@@ -89,8 +91,8 @@ afterEach(async () => {
 
 describe('workforce service validation', () => {
     it('resolves the store beside the database and fails closed on relative overrides', () => {
-        expect(resolveWorkforceStorePath({}, '/data/pfo/pfo-os.sqlite'))
-            .toBe('/data/pfo/workforce-runtime.json');
+        expect(resolveWorkforceStorePath({}, fixtureJoin(fixtureTmpdir(), 'pfo', 'pfo-os.sqlite')))
+            .toBe(fixtureJoin(fixtureTmpdir(), 'pfo', 'workforce-runtime.json'));
         expect(resolveWorkforceStorePath({ PFO_WORKFORCE_STORE_PATH: '/elsewhere/wf.json' }, null))
             .toBe('/elsewhere/wf.json');
         expect(() => resolveWorkforceStorePath({ PFO_WORKFORCE_STORE_PATH: 'relative.json' }, null))

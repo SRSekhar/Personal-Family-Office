@@ -141,6 +141,17 @@ export function createPaperPortfolioStateFile(filePath) {
     if (typeof filePath !== 'string' || !isAbsolute(filePath)) {
         throw new Error('Paper portfolio state path must be an absolute path.');
     }
+    const fingerprint = () => {
+        try {
+            return createHash('sha256').update(readFileSync(filePath)).digest('hex');
+        } catch (error) {
+            if (error && error.code === 'ENOENT') return null;
+            throw error;
+        }
+    };
+    // Each in-memory store must retain the version it loaded. Refreshing this
+    // token on a later read could bless a stale in-memory state.
+    let expected = fingerprint();
     return {
         filePath,
         /** Returns the verified persisted state, or null when no file exists yet. */
@@ -149,16 +160,32 @@ export function createPaperPortfolioStateFile(filePath) {
             try {
                 serialized = readFileSync(filePath, 'utf8');
             } catch (error) {
-                if (error && error.code === 'ENOENT') return null;
+                if (error && error.code === 'ENOENT') {
+                    if (expected !== null) {
+                        throw new Error('Paper portfolio state changed; restart and reload before continuing.', { cause: error });
+                    }
+                    return null;
+                }
                 throw error;
             }
-            return parsePaperPortfolioState(serialized);
+            const parsed = parsePaperPortfolioState(serialized);
+            if (createHash('sha256').update(serialized).digest('hex') !== expected) {
+                throw new Error('Paper portfolio state changed; restart and reload before continuing.');
+            }
+            return parsed;
         },
         persist(state) {
             const serialized = serializePaperPortfolioState(state);
             mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
             const temporary = `${filePath}.${randomUUID()}.tmp`;
+            const lockPath = `${filePath}.lock`;
+            // Exclusive creation serializes cooperating processes. Never
+            // remove a lock we failed to acquire or break a stale lock.
+            const lock = openSync(lockPath, 'wx', 0o600);
             try {
+                if (fingerprint() !== expected) {
+                    throw new Error('Paper portfolio state changed; restart and reload before continuing.');
+                }
                 const handle = openSync(temporary, 'wx', 0o600);
                 try {
                     writeSync(handle, serialized, 'utf8');
@@ -167,8 +194,14 @@ export function createPaperPortfolioStateFile(filePath) {
                     closeSync(handle);
                 }
                 renameSync(temporary, filePath);
+                expected = createHash('sha256').update(serialized).digest('hex');
             } finally {
-                rmSync(temporary, { force: true });
+                try {
+                    rmSync(temporary, { force: true });
+                } finally {
+                    closeSync(lock);
+                    rmSync(lockPath, { force: true });
+                }
             }
         },
     };

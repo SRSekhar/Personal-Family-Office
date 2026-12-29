@@ -1,4 +1,8 @@
-import { readFile } from 'node:fs/promises';
+import { readFile as readTextFile } from 'node:fs/promises';
+
+function readFile(path, encoding) {
+    return readTextFile(path, encoding).then((text) => text.replace(/\r\n/g, '\n'));
+}
 import { describe, expect, it } from 'vitest';
 import {
     RENDER_WINDOW_LIMITS,

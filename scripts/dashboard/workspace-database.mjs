@@ -3,7 +3,7 @@ import { Buffer } from 'node:buffer';
 import process from 'node:process';
 import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, posix, win32 } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { validateBackupPayload } from '../../apps/dashboard/backup.js';
 
@@ -72,11 +72,12 @@ function isSqliteCorruption(error) {
 }
 export function resolveDatabasePath(env = process.env, home = homedir(), platform = process.platform) {
     if (typeof env.PFO_DATABASE_PATH === 'string' && env.PFO_DATABASE_PATH.trim()) return resolve(env.PFO_DATABASE_PATH.trim());
+    const pathApi = platform === 'win32' ? win32 : posix;
     if (platform === 'win32') {
-        const base = typeof env.LOCALAPPDATA === 'string' && env.LOCALAPPDATA.trim() ? env.LOCALAPPDATA : join(home, 'AppData', 'Local');
-        return join(base, 'PFO-OS', 'pfo-os.sqlite');
+        const base = typeof env.LOCALAPPDATA === 'string' && env.LOCALAPPDATA.trim() ? env.LOCALAPPDATA : pathApi.join(home, 'AppData', 'Local');
+        return pathApi.join(base, 'PFO-OS', 'pfo-os.sqlite');
     }
-    return join(home, '.local', 'share', 'PFO-OS', 'pfo-os.sqlite');
+    return pathApi.join(home, '.local', 'share', 'PFO-OS', 'pfo-os.sqlite');
 }
 /**
  * Validate (and normalize) a complete workspace payload. Exported so

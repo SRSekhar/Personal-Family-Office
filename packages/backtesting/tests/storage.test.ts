@@ -1,3 +1,4 @@
+import { assertPrivateFilePermissions } from '../../../scripts/tests/private-file-permissions.mjs';
 import { createHash } from 'node:crypto';
 import { symlinkSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
@@ -607,7 +608,7 @@ describe('BacktestDatasetStore', () => {
         const previousUmask = process.umask(0o022);
         try {
             const { root } = await createStore();
-            expect((await stat(join(root, 'catalog', 'datasets.sqlite'))).mode & 0o777).toBe(0o600);
+            await assertPrivateFilePermissions(join(root, 'catalog', 'datasets.sqlite'));
         } finally {
             process.umask(previousUmask);
         }
@@ -621,7 +622,7 @@ describe('BacktestDatasetStore', () => {
             await store.importDataset(dataset, Buffer.from(csv, 'utf8'));
             const backupPath = join(root, 'backup-bundle');
             await store.createBackup(backupPath);
-            expect((await stat(join(backupPath, 'catalog.sqlite'))).mode & 0o777).toBe(0o600);
+            await assertPrivateFilePermissions(join(backupPath, 'catalog.sqlite'));
         } finally {
             process.umask(previousUmask);
         }
@@ -641,7 +642,7 @@ describe('BacktestDatasetStore', () => {
                 artifactDirectory: join(restoreRoot, 'artifacts')
             });
             stores.push(restored);
-            expect((await stat(join(restoreRoot, 'catalog', 'datasets.sqlite'))).mode & 0o777).toBe(0o600);
+            await assertPrivateFilePermissions(join(restoreRoot, 'catalog', 'datasets.sqlite'));
         } finally {
             process.umask(previousUmask);
         }
@@ -781,7 +782,7 @@ describe('BacktestDatasetStore', () => {
         try {
             const { store, root } = await createStore();
             await store.saveFindingsLog(twoCheckFindingsLog());
-            expect((await stat(join(root, 'catalog', 'findings-log.json'))).mode & 0o777).toBe(0o600);
+            await assertPrivateFilePermissions(join(root, 'catalog', 'findings-log.json'));
         } finally {
             process.umask(previousUmask);
         }
@@ -1060,7 +1061,7 @@ describe('BacktestDatasetStore', () => {
             importOutcomeReports: { present: true, valid: true, reportCount: 1, committedCount: 1, skippedCount: 0 }
         });
         expect((await stat(join(root, 'catalog', 'import-outcome-reports.json'))).isFile()).toBe(true);
-        expect((await stat(join(root, 'catalog', 'import-outcome-reports.json'))).mode & 0o777).toBe(0o600);
+        await assertPrivateFilePermissions(join(root, 'catalog', 'import-outcome-reports.json'));
 
         const empty = createImportOutcomeReportCollection({
             sourceName: outcomeSourceName,
