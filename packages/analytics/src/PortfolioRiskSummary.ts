@@ -49,6 +49,11 @@ export interface PortfolioRiskHolding {
     /** Integer minor units; null only when valuationStatus is 'unavailable'. */
     readonly valueMinorUnits: number | null;
     readonly valuationStatus: RiskValuationStatus;
+    /** For consolidated instruments, stale and manual amounts can overlap. */
+    readonly valuationQuality?: {
+        readonly staleMinorUnits: number;
+        readonly estimatedMinorUnits: number;
+    };
     /** Explicit availability overrides the cash default, including false for locked cash. */
     readonly liquid?: boolean;
 }
@@ -201,6 +206,11 @@ const BUCKETS: readonly RiskAssetBucket[] = [
     'unclassified',
 ];
 
+/** Use one identity for sector comparisons while retaining the supplied display spelling. */
+export function sectorIdentity(label: string): string {
+    return label.trim().replace(/\s+/gu, ' ').toLowerCase();
+}
+
 export function summarizePortfolioRisk(input: PortfolioRiskInput): PortfolioRiskSummary {
     if (!Array.isArray(input.holdings)) {
         throw new TypeError('Holdings are required.');
@@ -222,6 +232,7 @@ export function summarizePortfolioRisk(input: PortfolioRiskInput): PortfolioRisk
     // share a display name are two exposures, and the HHI must not
     // merge them into one 100% position.
     const byInstrument = new Map<string, { label: string; valueMinorUnits: number }>();
+    const sectorLabels = new Map<string, string>();
     const bySector = new Map<string, number>(),
         byCap = new Map<string, number>();
     let withoutSector = 0,
@@ -249,6 +260,9 @@ export function summarizePortfolioRisk(input: PortfolioRiskInput): PortfolioRisk
                     `Holding "${h.instrumentId}" is unavailable but carries a value.`,
                 );
             }
+            if (h.valuationQuality !== undefined) {
+                throw new RangeError('Unavailable holdings cannot carry valuation quality amounts.');
+            }
             unavailableLabels.push(h.label);
             continue;
         }
@@ -260,12 +274,23 @@ export function summarizePortfolioRisk(input: PortfolioRiskInput): PortfolioRisk
         const v = h.valueMinorUnits as number;
         valued.push(h);
         total += v;
-        if (h.valuationStatus === 'stale') {
-            stale += v;
+        const quality = h.valuationQuality;
+        if (quality !== undefined) {
+            for (const amount of [quality.staleMinorUnits, quality.estimatedMinorUnits]) {
+                if (!Number.isSafeInteger(amount) || amount < 0 || amount > v) {
+                    throw new RangeError('Valuation quality amounts must be whole minor units within the holding value.');
+                }
+            }
+            // The label describes the worst positive-value slice. Manual valuations
+            // can also be stale, so the two amounts need not sum to the holding.
+            const status = quality.staleMinorUnits > 0 ? 'stale'
+                : quality.estimatedMinorUnits > 0 ? 'estimated' : 'verified';
+            if (v > 0 && h.valuationStatus !== status) {
+                throw new RangeError('Valuation status disagrees with the supplied quality amounts.');
+            }
         }
-        if (h.valuationStatus === 'estimated') {
-            estimated += v;
-        }
+        stale += quality?.staleMinorUnits ?? (h.valuationStatus === 'stale' ? v : 0);
+        estimated += quality?.estimatedMinorUnits ?? (h.valuationStatus === 'estimated' ? v : 0);
         if (h.liquid === true || (h.liquid === undefined && h.bucket === 'cash')) {
             liquid += v;
         }
@@ -287,8 +312,14 @@ export function summarizePortfolioRisk(input: PortfolioRiskInput): PortfolioRisk
                 `Holding "${h.instrumentId}" supplies both a sector and sectorNotApplicable; the classification is ambiguous.`,
             );
         }
-        if (h.sector) {
-            bySector.set(h.sector, (bySector.get(h.sector) ?? 0) + v);
+        if (h.sector && sectorIdentity(h.sector) !== 'unclassified') {
+            const label = h.sector.trim().replace(/\s+/gu, ' ');
+            const key = sectorIdentity(label);
+            const prior = sectorLabels.get(key);
+            if (prior === undefined || label < prior) {
+                sectorLabels.set(key, label);
+            }
+            bySector.set(key, (bySector.get(key) ?? 0) + v);
             sectorClassified += v;
         } else if (h.sectorNotApplicable !== true) {
             withoutSector += v;
@@ -355,7 +386,12 @@ export function summarizePortfolioRisk(input: PortfolioRiskInput): PortfolioRisk
             'Sector exposure unavailable: no valued holding carries a caller-supplied sector.';
     }
     const sectorExposure =
-        sectorExposureUnavailableReason === null ? rows(bySector, sectorClassified) : [];
+        sectorExposureUnavailableReason === null
+            ? rows(bySector, sectorClassified).map((row) => ({
+                  ...row,
+                  key: sectorLabels.get(row.key) ?? row.key,
+              }))
+            : [];
     const capExposure = rows(byCap, capClassified);
 
     // Concentration via the canonical diversification engine.
@@ -591,7 +627,7 @@ export function summarizePortfolioRisk(input: PortfolioRiskInput): PortfolioRisk
         notes: [
             'Asset class, sector and cap band are caller-supplied only; unclassified value is shown, never inferred.',
             'Sector exposure fails closed: value-bearing holdings without a sector (and not explicitly sector-not-applicable) suppress sector rows and warnings with a reason, rather than reporting classified-subset shares.',
-            'Unavailable valuations are excluded from all weights and named; stale/estimated shares disclose figure quality.',
+            'Unavailable valuations are excluded from all weights and named; stale and estimated shares can overlap for stale manual valuations.',
             'Thresholds are configurable guardrails, not investment advice. Drawdown/volatility describe supplied history only, from flow-adjusted period returns (net external flow removed at period end); history without per-period flows is unavailable, never read raw.',
         ],
     };
