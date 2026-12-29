@@ -1,3 +1,6 @@
+import { hostname } from 'node:os';
+import process from 'node:process';
+import { protectNewFile } from '../security/private-file.mjs';
 import { Buffer } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -6,7 +9,7 @@ import {
     readFileSync,
     renameSync,
     rmSync,
-    writeSync,
+    writeFileSync,
     fsyncSync,
     closeSync,
 } from 'node:fs';
@@ -183,12 +186,17 @@ export function createPaperPortfolioStateFile(filePath) {
             // remove a lock we failed to acquire or break a stale lock.
             const lock = openSync(lockPath, 'wx', 0o600);
             try {
+                protectNewFile(lockPath);
+                writeFileSync(lock, JSON.stringify({ host: hostname(), pid: process.pid,
+                    acquired: new Date().toISOString(), token: randomUUID() }));
+                fsyncSync(lock);
                 if (fingerprint() !== expected) {
                     throw new Error('Paper portfolio state changed; restart and reload before continuing.');
                 }
                 const handle = openSync(temporary, 'wx', 0o600);
                 try {
-                    writeSync(handle, serialized, 'utf8');
+                    protectNewFile(temporary);
+                    writeFileSync(handle, serialized, 'utf8');
                     fsyncSync(handle);
                 } finally {
                     closeSync(handle);
@@ -205,4 +213,43 @@ export function createPaperPortfolioStateFile(filePath) {
             }
         },
     };
+}
+
+// Offline only. A second recovery cannot race the owner check and unlink.
+// A normal writer cannot acquire the original lock until the last step.
+export function recoverPaperLock(path, token) {
+    if (!isAbsolute(path)) throw new Error('Absolute state path required.');
+    const lock = path + '.lock';
+    const guard = lock + '.recovery';
+    const guardFd = openSync(guard, 'wx', 0o600);
+    try {
+        const original = readFileSync(lock, 'utf8');
+        const owner = JSON.parse(original);
+        if (!token || owner.token !== token || owner.host !== hostname() ||
+            !Number.isSafeInteger(owner.pid) || owner.pid <= 0) throw new Error('Unverified lock owner.');
+        try {
+            process.kill(owner.pid, 0);
+            throw new Error('Lock owner is still alive.');
+        } catch (error) {
+            if (error.code !== 'ESRCH') throw error;
+        }
+        const bytes = readFileSync(path);
+        parsePaperPortfolioState(bytes.toString('utf8'));
+        const archive = path + '.recovered-' + randomUUID();
+        const fd = openSync(archive, 'wx', 0o600);
+        try {
+            protectNewFile(archive);
+            writeFileSync(fd, bytes);
+            fsyncSync(fd);
+        } finally {
+            closeSync(fd);
+        }
+        if (!readFileSync(archive).equals(bytes) || !readFileSync(path).equals(bytes) ||
+            readFileSync(lock, 'utf8') !== original) throw new Error('Recovery inputs changed.');
+        rmSync(lock);
+        return archive;
+    } finally {
+        closeSync(guardFd);
+        rmSync(guard);
+    }
 }

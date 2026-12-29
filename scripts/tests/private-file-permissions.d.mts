@@ -1,1 +1,1 @@
-export function assertPrivateFilePermissions(path: string): Promise<void>;
+export function assertPrivateFilePermissions(path: string, protectedAcl?: boolean): Promise<void>;

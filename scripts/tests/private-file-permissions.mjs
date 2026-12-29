@@ -11,7 +11,7 @@ const exec = promisify(execFile);
 // Node on Windows do not describe NTFS access. This checks the file DACL,
 // including inherited entries, and does not claim a full effective-access
 // or parent-directory security assessment.
-export async function assertPrivateFilePermissions(path) {
+export async function assertPrivateFilePermissions(path, protectedAcl = false) {
     if (process.platform !== 'win32') {
         assert.equal((await stat(path)).mode & 0o777, 0o600);
         return;
@@ -26,6 +26,7 @@ export async function assertPrivateFilePermissions(path) {
         })
         @{ owner = $acl.GetOwner($sidType).Value
            user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+           protectedAcl = $acl.AreAccessRulesProtected
            hasDacl = ($null -ne $raw.DiscretionaryAcl)
            rules = $rules } | ConvertTo-Json -Depth 5 -Compress
     `;
@@ -41,6 +42,11 @@ export async function assertPrivateFilePermissions(path) {
     const trusted = new Set([acl.user, acl.owner, 'S-1-5-18', 'S-1-5-32-544']);
     assert.ok([acl.user, 'S-1-5-18', 'S-1-5-32-544'].includes(acl.owner), 'Unexpected file owner');
     assert.ok(acl.hasDacl, 'A null DACL grants unrestricted access');
+    if (protectedAcl) {
+        assert.ok(acl.protectedAcl, 'Expected a protected DACL');
+        assert.ok(acl.rules.some((rule) => rule.allow && rule.sid === acl.user && (rule.rights & 3) === 3));
+        assert.ok(acl.rules.every((rule) => !rule.allow || trusted.has(rule.sid)));
+    }
     for (const rule of acl.rules) {
         // A specific application-container SID is scoped to one package.
         const packageSid = /^S-1-15-2-\d+(?:-\d+){6}$/.test(rule.sid);

@@ -1,3 +1,4 @@
+import { prepareDatabase, protectNewFile } from '../security/private-file.mjs';
 import { backup as sqliteBackup, DatabaseSync } from 'node:sqlite';
 import { Buffer } from 'node:buffer';
 import process from 'node:process';
@@ -236,6 +237,7 @@ function writePreMigrationBackup(databasePath, oldPayload, validated) {
         catch (error) { if (error?.code !== 'EEXIST') throw error; }
     }
     try {
+        protectNewFile(backupPath);
         writeFileSync(descriptor, JSON.stringify(backupPayload, null, 2) + '\n', 'utf8');
         fsyncSync(descriptor);
     } catch (error) {
@@ -298,6 +300,7 @@ function writePreV6MigrationBackup(databasePath, payload) {
         catch (error) { if (error?.code !== 'EEXIST') throw error; }
     }
     try {
+        protectNewFile(backupPath);
         writeFileSync(descriptor, JSON.stringify(backupPayload, null, 2) + '\n', 'utf8');
         fsyncSync(descriptor);
     } catch (error) {
@@ -355,6 +358,7 @@ function writePreV7MigrationBackup(databasePath, payload) {
         catch (error) { if (error?.code !== 'EEXIST') throw error; }
     }
     try {
+        protectNewFile(backupPath);
         writeFileSync(descriptor, JSON.stringify(payload, null, 2) + '\n', 'utf8');
         fsyncSync(descriptor);
     } catch (error) {
@@ -420,6 +424,7 @@ function writePreV8MigrationBackup(databasePath, payload) {
         catch (error) { if (error?.code !== 'EEXIST') throw error; }
     }
     try {
+        protectNewFile(backupPath);
         writeFileSync(descriptor, JSON.stringify(payload, null, 2) + '\n', 'utf8');
         fsyncSync(descriptor);
     } catch (error) {
@@ -482,6 +487,7 @@ function writePreV9MigrationBackup(databasePath, payload) {
         catch (error) { if (error?.code !== 'EEXIST') throw error; }
     }
     try {
+        protectNewFile(backupPath);
         writeFileSync(descriptor, JSON.stringify(payload, null, 2) + '\n', 'utf8');
         fsyncSync(descriptor);
     } catch (error) {
@@ -543,6 +549,7 @@ function writePreV10MigrationBackup(databasePath, payload) {
         catch (error) { if (error?.code !== 'EEXIST') throw error; }
     }
     try {
+        protectNewFile(backupPath);
         writeFileSync(descriptor, JSON.stringify(payload, null, 2) + '\n', 'utf8');
         fsyncSync(descriptor);
     } catch (error) {
@@ -608,6 +615,7 @@ function writePreV11MigrationBackup(databasePath, payload) {
         catch (error) { if (error?.code !== 'EEXIST') throw error; }
     }
     try {
+        protectNewFile(backupPath);
         writeFileSync(descriptor, JSON.stringify(payload, null, 2) + '\n', 'utf8');
         fsyncSync(descriptor);
     } catch (error) {
@@ -672,7 +680,7 @@ function writePreV12MigrationBackup(databasePath, payload) {
         try { descriptor = openSync(backupPath, 'wx', 0o600); break; }
         catch (error) { if (error?.code !== 'EEXIST') throw error; }
     }
-    try { writeFileSync(descriptor, JSON.stringify(payload, null, 2) + '\n', 'utf8'); fsyncSync(descriptor); }
+    try { protectNewFile(backupPath); writeFileSync(descriptor, JSON.stringify(payload, null, 2) + '\n', 'utf8'); fsyncSync(descriptor); }
     catch (error) {
         try { closeSync(descriptor); } catch { /* preserve original error */ }
         try { unlinkSync(backupPath); } catch { /* incomplete recovery artifact remains visible */ }
@@ -718,7 +726,7 @@ function writePreV13MigrationBackup(databasePath, payload) {
         try { descriptor = openSync(backupPath, 'wx', 0o600); break; }
         catch (error) { if (error?.code !== 'EEXIST') throw error; }
     }
-    try { writeFileSync(descriptor, JSON.stringify(payload, null, 2) + '\n', 'utf8'); fsyncSync(descriptor); }
+    try { protectNewFile(backupPath); writeFileSync(descriptor, JSON.stringify(payload, null, 2) + '\n', 'utf8'); fsyncSync(descriptor); }
     catch (error) {
         try { closeSync(descriptor); } catch { /* preserve original error */ }
         try { unlinkSync(backupPath); } catch { /* incomplete recovery artifact remains visible */ }
@@ -764,7 +772,7 @@ function writePreV14MigrationBackup(databasePath, payload) {
         try { descriptor = openSync(backupPath, 'wx', 0o600); break; }
         catch (error) { if (error?.code !== 'EEXIST') throw error; }
     }
-    try { writeFileSync(descriptor, JSON.stringify(payload, null, 2) + '\n', 'utf8'); fsyncSync(descriptor); }
+    try { protectNewFile(backupPath); writeFileSync(descriptor, JSON.stringify(payload, null, 2) + '\n', 'utf8'); fsyncSync(descriptor); }
     catch (error) {
         try { closeSync(descriptor); } catch { /* preserve original error */ }
         try { unlinkSync(backupPath); } catch { /* incomplete recovery artifact remains visible */ }
@@ -814,7 +822,7 @@ function writePreV15MigrationBackup(databasePath, payload) {
         try { descriptor = openSync(backupPath, 'wx', 0o600); break; }
         catch (error) { if (error?.code !== 'EEXIST') throw error; }
     }
-    try { writeFileSync(descriptor, JSON.stringify(payload, null, 2) + '\n', 'utf8'); fsyncSync(descriptor); }
+    try { protectNewFile(backupPath); writeFileSync(descriptor, JSON.stringify(payload, null, 2) + '\n', 'utf8'); fsyncSync(descriptor); }
     catch (error) {
         try { closeSync(descriptor); } catch { /* preserve original error */ }
         try { unlinkSync(backupPath); } catch { /* incomplete recovery artifact remains visible */ }
@@ -863,7 +871,7 @@ function writePreV16MigrationBackup(databasePath, payload) {
         try { descriptor = openSync(backupPath, 'wx', 0o600); break; }
         catch (error) { if (error?.code !== 'EEXIST') throw error; }
     }
-    try { writeFileSync(descriptor, JSON.stringify(payload, null, 2) + '\n', 'utf8'); fsyncSync(descriptor); }
+    try { protectNewFile(backupPath); writeFileSync(descriptor, JSON.stringify(payload, null, 2) + '\n', 'utf8'); fsyncSync(descriptor); }
     catch (error) {
         try { closeSync(descriptor); } catch { /* preserve original error */ }
         try { unlinkSync(backupPath); } catch { /* incomplete recovery artifact remains visible */ }
@@ -1145,6 +1153,7 @@ export class WorkspaceDatabase {
             throw new WorkspaceCorruptionError('The SQLite workspace file is empty (zero bytes); it may have been truncated.');
         }
         try {
+            prepareDatabase(path);
             this.#database = new DatabaseSync(path);
         } catch (error) {
             if (isSqliteCorruption(error)) throw new WorkspaceCorruptionError(error.message);
@@ -1526,6 +1535,7 @@ export class WorkspaceDatabase {
         const temporaryPath = join(backupDirectory, `.${filename}.tmp`);
         let verificationDatabase;
         try {
+            prepareDatabase(temporaryPath);
             await sqliteBackup(this.#database, temporaryPath, { rate: 100 });
             verificationDatabase = new DatabaseSync(temporaryPath);
             const messages = verificationDatabase.prepare('PRAGMA integrity_check').all().map((row) => String(row.integrity_check));

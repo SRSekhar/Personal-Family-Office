@@ -1,3 +1,4 @@
+import { prepareDatabase, protectNewFile } from '../../../scripts/security/private-file.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, constants, createReadStream, existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { copyFile, mkdir, open, link, unlink, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
@@ -1108,6 +1109,7 @@ export class BacktestDatasetStore {
         let accountSyncHistoryPublished = false;
         try {
             await copyFile(backupCatalogPath, stagedCatalogPath, constants.COPYFILE_EXCL);
+            protectNewFile(stagedCatalogPath);
             secureCatalogFilePermissions(stagedCatalogPath);
             for (const artifact of manifest.artifacts) {
                 const expectedRelativePath = artifactRelativePath(artifact.digest);
@@ -1363,6 +1365,7 @@ export class BacktestDatasetStore {
         mkdirSyncPrivate(this.artifactDirectory);
         mkdirSyncPrivate(join(this.artifactDirectory, '.staging'));
         mkdirSyncPrivate(join(this.artifactDirectory, 'sha256'));
+        prepareDatabase(this.catalogPath);
         this.database = new DatabaseSync(this.catalogPath);
         this.database.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
         this.initializeSchema();
@@ -1417,6 +1420,7 @@ export class BacktestDatasetStore {
         const stagingPath = join(this.artifactDirectory, '.staging', randomUUID() + '.part');
         const handle = await open(stagingPath, 'wx', 0o600);
         try {
+            protectNewFile(stagingPath);
             await handle.writeFile(bytes);
             await handle.sync();
         } finally {
@@ -1641,6 +1645,7 @@ export class BacktestDatasetStore {
         );
         const handle = await open(stagingPath, 'wx', 0o600);
         try {
+            protectNewFile(stagingPath);
             await handle.writeFile(bytes);
             await handle.sync();
         } finally {
@@ -1704,6 +1709,7 @@ export class BacktestDatasetStore {
         );
         const handle = await open(stagingPath, 'wx', 0o600);
         try {
+            protectNewFile(stagingPath);
             await handle.writeFile(bytes);
             await handle.sync();
         } finally {
@@ -1945,6 +1951,7 @@ export class BacktestDatasetStore {
         const bundleState = { published: false };
         try {
             const catalogBackupPath = join(stagingDirectory, 'catalog.sqlite');
+            prepareDatabase(catalogBackupPath);
             await backup(this.database, catalogBackupPath);
             secureCatalogFilePermissions(catalogBackupPath);
             const catalogHash = await hashFile(catalogBackupPath);

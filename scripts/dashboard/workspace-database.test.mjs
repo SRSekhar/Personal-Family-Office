@@ -1,3 +1,4 @@
+import { assertPrivateFilePermissions } from '../tests/private-file-permissions.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -813,6 +814,7 @@ describe('SQLite workspace persistence schema v16', () => {
         });
         expect(backup.bytes).toBeGreaterThan(0);
         expect(existsSync(backup.path)).toBe(true);
+        await assertPrivateFilePermissions(backup.path, true);
         if (process.platform !== 'win32') expect(statSync(backup.path).mode & 0o777).toBe(0o600);
         expect(committed).toMatchObject({
             recordCount: 2, goalCount: 1, cashFlowTransactionCount: 1, budgetCount: 1, historicalSnapshotCount: 1,

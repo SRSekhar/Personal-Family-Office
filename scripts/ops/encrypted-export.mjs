@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { protectNewFile } from '../security/private-file.mjs';
 /**
  * Encrypted export for PFO OS portable backups (owner ruling 9A).
  *
@@ -342,6 +343,7 @@ async function writeAtomically(path, bytes, { force }) {
     let handle;
     try {
         handle = await open(temporary, 'wx', 0o600);
+        protectNewFile(temporary);
         await handle.writeFile(bytes);
         await handle.sync();
         await handle.close();

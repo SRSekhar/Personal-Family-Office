@@ -187,7 +187,7 @@ describe('encrypted export', () => {
         const encryptedRun = await runCli(['encrypt', '--in', input, '--out', encrypted]);
         expect(encryptedRun.code).toBe(0);
         expect(encryptedRun.stdout).not.toContain(PASSPHRASE);
-        await assertPrivateFilePermissions(encrypted);
+        await assertPrivateFilePermissions(encrypted, true);
 
         const verified = await runCli(['verify', '--in', encrypted, '--json']);
         expect(verified.code).toBe(0);
@@ -201,7 +201,7 @@ describe('encrypted export', () => {
         const decrypted = await runCli(['decrypt', '--in', encrypted, '--out', output]);
         expect(decrypted.code).toBe(0);
         expect(JSON.parse(await readFile(output, 'utf8'))).toEqual(BACKUP);
-        await assertPrivateFilePermissions(output);
+        await assertPrivateFilePermissions(output, true);
     }, 60000);
 
     it('wrong passphrase fails closed and leaves no output file', async () => {
