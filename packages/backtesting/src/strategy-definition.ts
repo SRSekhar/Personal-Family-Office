@@ -608,6 +608,15 @@ export function compileStrategyDefinition(definition: StrategyDefinition): Simul
             const holdings = new Map(
                 portfolio.holdings.map((holding) => [holding.instrumentId, holding.quantity]),
             );
+            // Reserve buys as they are accepted. Pending sells do not release
+            // capacity before settlement. The snapshot remains unchanged.
+            const projectedHoldings = new Map(holdings);
+            for (const buy of portfolio.pendingBuys ?? []) {
+                projectedHoldings.set(
+                    buy.instrumentId,
+                    (projectedHoldings.get(buy.instrumentId) ?? 0) + buy.quantity,
+                );
+            }
             // Latest visible close per instrument, in whole paise.
             // A latest close that is not representable in whole paise
             // leaves the instrument unpriced: percent sizing and
@@ -657,7 +666,7 @@ export function compileStrategyDefinition(definition: StrategyDefinition): Simul
                 }
                 const buyValueMinorUnits = quantity * closeMinorUnits;
                 if (constraints.maxPositionFractionOfPortfolio !== undefined) {
-                    const heldQuantity = holdings.get(instrumentId) ?? 0;
+                    const heldQuantity = projectedHoldings.get(instrumentId) ?? 0;
                     const heldValueMinorUnits = heldQuantity * closeMinorUnits;
                     if (
                         (heldValueMinorUnits + buyValueMinorUnits) / portfolioValue >
@@ -667,18 +676,28 @@ export function compileStrategyDefinition(definition: StrategyDefinition): Simul
                     }
                 }
                 if (constraints.maxPositions !== undefined) {
-                    const positionCount = [...holdings.values()].filter(
+                    const positionCount = [...projectedHoldings.values()].filter(
                         (quantityHeld) => quantityHeld > 0,
                     ).length;
                     if (
-                        (holdings.get(instrumentId) ?? 0) === 0 &&
+                        (projectedHoldings.get(instrumentId) ?? 0) === 0 &&
                         positionCount >= constraints.maxPositions
                     ) {
                         return false;
                     }
                 }
                 if (constraints.maxExposureFraction !== undefined) {
-                    const investedMinorUnits = portfolioValue - portfolio.cashMinorUnits;
+                    let investedMinorUnits = 0;
+                    for (const [id, heldQuantity] of projectedHoldings) {
+                        if (heldQuantity === 0) {
+                            continue;
+                        }
+                        const price = latestCloseMinorUnits.get(id);
+                        if (price === undefined) {
+                            return false;
+                        }
+                        investedMinorUnits += heldQuantity * price;
+                    }
                     if (
                         (investedMinorUnits + buyValueMinorUnits) / portfolioValue >
                         constraints.maxExposureFraction
@@ -770,7 +789,7 @@ export function compileStrategyDefinition(definition: StrategyDefinition): Simul
                 }
                 const holdingQuantity = holdings.get(instrumentId) ?? 0;
                 if (allRulesHold) {
-                    if (holdingQuantity !== 0) {
+                    if ((projectedHoldings.get(instrumentId) ?? 0) !== 0) {
                         continue;
                     }
                     const closeMinorUnits = latestCloseMinorUnits.get(instrumentId);
@@ -811,6 +830,7 @@ export function compileStrategyDefinition(definition: StrategyDefinition): Simul
                         }
                     }
                     intents.push({ instrumentId, side: 'buy', quantity });
+                    projectedHoldings.set(instrumentId, quantity);
                 } else if (validated.exitOnRuleFalse === 'sell-all' && holdingQuantity > 0) {
                     intents.push({ instrumentId, side: 'sell', quantity: holdingQuantity });
                 }
