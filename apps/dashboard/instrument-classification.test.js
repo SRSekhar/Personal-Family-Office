@@ -26,6 +26,19 @@ describe('dashboard instrument classification mirror', () => {
         ], { instruments })).toThrow(/unknown instrument/);
     });
 
+    it('uses an explicit missing-sector update only from its recorded cutoff', () => {
+        const records = validateInstrumentClassifications([
+            { id: 'first', instrumentId: 'eq-1', sector: 'Banking', provenance: 'user-entered',
+                effectiveFrom: '2026-01-01', recordedAt: '2026-01-02T00:00:00.000Z' },
+            { id: 'second', instrumentId: 'eq-1', sector: 'uNcLaSsIfIeD', provenance: 'user-entered',
+                effectiveFrom: '2026-02-01', recordedAt: '2026-03-01T00:00:00.000Z' },
+        ], { instruments });
+        expect(resolveInstrumentClassification(records, 'eq-1', '2026-04-01').sector).toBeUndefined();
+        expect(resolveInstrumentClassification(records, 'eq-1', '2026-04-01',
+            { recordedAtCutoff: '2026-02-15T00:00:00.000Z' }).sector.value).toBe('Banking');
+        expect(records.find((record) => record.id === 'second').sector).toBe('uNcLaSsIfIeD');
+    });
+
     it('bulk-assigns explicit values to listed instruments only', () => {
         const records = buildBulkInstrumentClassifications({
             instrumentIds: ['eq-1', 'fund-1'], assetClass: 'equity', sector: 'Banking',

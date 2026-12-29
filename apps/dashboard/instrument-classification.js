@@ -139,6 +139,12 @@ export function resolveInstrumentClassification(classifications, instrumentId, a
     for (const record of applicable) {
         for (const dimension of CLASSIFICATION_DIMENSIONS) {
             if (record[dimension] === undefined) continue;
+            // Resolve the missing-sector marker without reviving an older label
+            // or modifying the recorded classification history.
+            if (dimension === 'sector' && record.sector.trim().toLowerCase() === 'unclassified') {
+                delete resolved.sector;
+                continue;
+            }
             resolved[dimension] = {
                 value: record[dimension],
                 provenance: record.provenance,

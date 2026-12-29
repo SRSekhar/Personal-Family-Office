@@ -1,3 +1,4 @@
+import { sectorIdentity } from './analytics-runtime/PortfolioRiskSummary.js';
 import {
     INSTRUMENT_ASSET_CLASSES, INSTRUMENT_CAP_BANDS, INSTRUMENT_FUND_CATEGORIES, INSTRUMENT_GEOGRAPHIES,
     resolveInstrumentClassification, summarizeClassificationCoverage, validateInstrumentClassifications
@@ -162,6 +163,17 @@ export function analyzeInvestmentAllocation({ positions, instruments, accounts, 
     // Bitemporal discipline: a classification recorded after the
     // recorded-at cutoff must not leak into a historical analysis.
     const recordedAtCutoffIso = recordedAtCutoff.toISOString();
+    // Preserve immutable historical targets exactly as recorded. Distinct spelling
+    // variants contribute their combined weight to the same economic sector.
+    const identity = validated.groupBy === 'sector' ? sectorIdentity : (key) => key;
+    const targetMap = new Map();
+    const targetLabels = new Map();
+    for (const target of validated.targets) {
+        const id = identity(target.key);
+        targetMap.set(id, (targetMap.get(id) ?? 0) + target.weightPercent);
+        const label = validated.groupBy === 'sector' ? target.key.replace(/\s+/gu, ' ') : target.key;
+        if (!targetLabels.has(id) || label < targetLabels.get(id)) targetLabels.set(id, label);
+    }
     const buckets = new Map();
     for (const { position, instrument } of included) {
         const resolved = resolveInstrumentClassification(validatedClassifications, instrument.id, asOfDay,
@@ -175,7 +187,9 @@ export function analyzeInvestmentAllocation({ positions, instruments, accounts, 
             // instrument type/name and never redistributed.
             key = resolved[validated.groupBy]?.value ?? UNCLASSIFIED_KEY;
         }
-        const bucket = buckets.get(key) ?? { key, actualValue: 0, holdings: [] };
+        const id = identity(key);
+        const bucket = buckets.get(id) ?? { key, actualValue: 0, holdings: [] };
+        if (key < bucket.key) bucket.key = key;
         bucket.actualValue += position.marketValue;
         bucket.holdings.push({
             accountId: position.accountId, instrumentId: instrument.id,
@@ -186,20 +200,20 @@ export function analyzeInvestmentAllocation({ positions, instruments, accounts, 
                 .map((dimension) => [dimension, resolved[dimension] ?? null])),
             missingClassificationDimensions: [...resolved.missingDimensions]
         });
-        buckets.set(key, bucket);
+        buckets.set(id, bucket);
     }
     for (const bucket of buckets.values()) {
         bucket.holdings.sort((a, b) => b.marketValue - a.marketValue
             || a.accountId.localeCompare(b.accountId) || a.instrumentId.localeCompare(b.instrumentId));
     }
-    const targetMap = new Map(validated.targets.map((target) => [target.key, target.weightPercent]));
     const keys = [...new Set([...buckets.keys(), ...targetMap.keys()])].sort((a, b) => a.localeCompare(b));
     const rows = keys.map((key) => {
         const actualValue = buckets.get(key)?.actualValue ?? 0;
         const actualWeightPercent = actualValue / totalValue * 100;
         const targetWeightPercent = targetMap.get(key) ?? 0;
         const targetValue = totalValue * targetWeightPercent / 100;
-        return { key, actualValue, actualWeightPercent, targetWeightPercent,
+        const label = key === UNCLASSIFIED_KEY ? key : targetLabels.get(key) ?? buckets.get(key)?.key ?? key;
+        return { key: label, actualValue, actualWeightPercent, targetWeightPercent,
             driftPercentagePoints: actualWeightPercent - targetWeightPercent, driftValue: actualValue - targetValue,
             holdings: buckets.get(key)?.holdings ?? [] };
     });

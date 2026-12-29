@@ -109,6 +109,56 @@ describe('summarizePortfolioRisk', () => {
         expect(r.valueWithoutCapBandMinorUnits).toBe(200_000);
     });
 
+    it('combines sector aliases before testing concentration regardless of holding order', () => {
+        const sample = ['Banking', '  banking ', 'Energy'].map((sector, index) => ({
+            ...(holdings[0] as PortfolioRiskHolding), instrumentId: String(index),
+            sector, valueMinorUnits: index === 2 ? 500 : 250,
+        }));
+        for (const order of [sample, [...sample].reverse()]) {
+            const summary = summarizePortfolioRisk({ holdings: order });
+            expect(summary.sectorExposure).toEqual([
+                { key: 'Banking', valueMinorUnits: 500, share: 0.5 },
+                { key: 'Energy', valueMinorUnits: 500, share: 0.5 },
+            ]);
+            expect(summary.warnings.filter((warning) => warning.code === 'sector')).toHaveLength(2);
+        }
+    });
+
+    it('rejects stale or estimated subtotals outside the holding value', () => {
+        for (const amount of [-1, 0.25, 300_001]) {
+            expect(() => summarizePortfolioRisk({ holdings: [{
+                ...(holdings[0] as PortfolioRiskHolding),
+                valuationQuality: { staleMinorUnits: amount, estimatedMinorUnits: 0 },
+            }] })).toThrow(/quality amounts/);
+        }
+    });
+
+    it('rejects contradictory valuation quality even when each subtotal is in range', () => {
+        const sample = holdings[0] as PortfolioRiskHolding;
+        for (const [valuationStatus, staleMinorUnits, estimatedMinorUnits] of [
+            ['stale', 0, 0], ['stale', 0, 10], ['estimated', 0, 0],
+            ['estimated', 10, 10], ['verified', 0, 10], ['verified', 10, 0],
+        ] as const) {
+            expect(() => summarizePortfolioRisk({ holdings: [{
+                ...sample, valuationStatus, valuationQuality: { staleMinorUnits, estimatedMinorUnits },
+            }] })).toThrow(/status disagrees/);
+        }
+        expect(() => summarizePortfolioRisk({ holdings: [{
+            ...sample, valuationStatus: 'unavailable', valueMinorUnits: null,
+            valuationQuality: { staleMinorUnits: 0, estimatedMinorUnits: 0 },
+        }] })).toThrow(/Unavailable holdings/);
+    });
+
+    it('treats the reserved unclassified label as missing in direct risk analysis', () => {
+        const summary = summarizePortfolioRisk({ holdings: [
+            { ...(holdings[0] as PortfolioRiskHolding), sector: ' Unclassified ' },
+            holdings[1] as PortfolioRiskHolding,
+        ] });
+        expect(summary.valueWithoutSectorMinorUnits).toBe(300_000);
+        expect(summary.sectorExposure).toEqual([]);
+        expect(summary.warnings.some((warning) => warning.code === 'sector')).toBe(false);
+    });
+
     it('sector exposure available when unclassified holdings are explicitly sector-not-applicable', () => {
         const classified = holdings.map((h) =>
             h.sector || h.valuationStatus === 'unavailable'

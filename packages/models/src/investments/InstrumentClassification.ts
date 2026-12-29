@@ -248,6 +248,12 @@ export function resolveInstrumentClassification(
         for (const dimension of CLASSIFICATION_DIMENSIONS) {
             const dimensionValue = record[dimension];
             if (dimensionValue === undefined) {continue;}
+            // An explicit missing-sector marker supersedes earlier labels at
+            // this cutoff. Keep the source record unchanged for historical replay.
+            if (dimension === 'sector' && dimensionValue.trim().toLowerCase() === 'unclassified') {
+                delete resolved['sector'];
+                continue;
+            }
             resolved[dimension] = {
                 value: dimensionValue as never,
                 provenance: record['provenance'],

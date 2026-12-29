@@ -163,6 +163,36 @@ describe('classification-grouped allocation (C→K consumption)', () => {
         position('account-1', 'equity-2', 10, 10000),
         position('account-1', 'fund-1', 100, 30000)
     ];
+    it('matches case and spacing variants across holdings and immutable sector targets', () => {
+        const aliases = [
+            { ...classifications[0], sector: 'private banking' },
+            { ...classifications[0], id: 'c3', instrumentId: 'equity-2', sector: 'Private Banking' },
+        ];
+        const targets = [{ key: 'Private  Banking', weightPercent: 40 },
+            { key: 'private banking', weightPercent: 30 }, { key: 'Unclassified', weightPercent: 30 }];
+        const result = analyzeInvestmentAllocation({ positions, instruments, accounts, asOfDate,
+            classifications: aliases, policy: policy({ groupBy: 'sector', targets }) });
+        expect(result.rows).toHaveLength(2);
+        expect(result.rows.find((row) => row.key === 'Private Banking')).toMatchObject({
+            actualValue: 70000, actualWeightPercent: 70, targetWeightPercent: 70, driftValue: 0,
+        });
+        expect(result.rows.find((row) => row.key === 'unclassified')).toMatchObject({
+            actualValue: 30000, targetWeightPercent: 30, driftValue: 0,
+        });
+        expect(targets[0].key).toBe('Private  Banking');
+    });
+
+    it('keeps the literal missing sector in agreement with allocation coverage and drill-down', () => {
+        const result = analyzeInvestmentAllocation({ positions, instruments, accounts, asOfDate,
+            classifications: [{ ...classifications[0], sector: 'UNCLASSIFIED' }],
+            policy: policy({ groupBy: 'sector', targets: [{ key: 'unclassified', weightPercent: 100 }] }) });
+        expect(result.rows).toHaveLength(1);
+        expect(result.rows[0]).toMatchObject({ key: 'unclassified', actualWeightPercent: 100 });
+        expect(result.rows[0].holdings.every((item) => item.missingClassificationDimensions.includes('sector'))).toBe(true);
+        expect(result.classificationCoverage.dimensions.find((row) => row.dimension === 'sector'))
+            .toMatchObject({ classifiedValueMinorUnits: 0, unclassifiedValueMinorUnits: 10_000_000 });
+    });
+
     it('groups by sector with an explicit unclassified bucket, never inferred', () => {
         const result = analyzeInvestmentAllocation({ positions, instruments, accounts, asOfDate, classifications,
             policy: policy({ groupBy: 'sector', targets: [{ key: 'Banking', weightPercent: 50 }, { key: 'unclassified', weightPercent: 50 }] }) });
