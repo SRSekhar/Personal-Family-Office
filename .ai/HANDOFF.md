@@ -1,3 +1,22 @@
+## Current handoff — independent review / owner decisions (2026-12-29)
+
+**Read this section first. Everything below is dated history.**
+
+- Live main verified `00bbe4a5311845970769b34a831833608108ef5b`
+  (docs PR #648); code baseline `eea0de6e1006aa949eea790f43c56112f699787f`
+  is its ancestor, delta docs-only. Zero open PRs at refresh.
+- Codex independent review: formal handoff in
+  `docs/audit/CODEX_INDEPENDENT_REVIEW_HANDOFF.md`; review itself
+  pending/unavailable — Muse audit is not independent acceptance.
+- Owner decisions pending: OD-05 terminal timing, OD-06 pending-sell
+  buying power — cards in `docs/audit/OWNER_DECISION_CARDS_OD05_OD06.md`,
+  both recommend option A, safe defaults fail-closed/labelled.
+- Tier A plan: `docs/audit/TIER_A_EXECUTION_PLAN.md`; no Tier A package
+  depends on OD-05/OD-06. Development/remediation paused pending owner
+  authorization and Codex findings.
+
+---
+
 ## Current handoff — post-Sprint 1 (2026-12-29)
 
 **Read this section first. Everything below is dated history.**
