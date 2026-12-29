@@ -5252,6 +5252,37 @@ function syncActiveNavigation() {
 
 document.querySelectorAll('.nav-item').forEach((item) => item.addEventListener('click', syncActiveNavigation));
 window.addEventListener('hashchange', syncActiveNavigation);
+
+// Mobile navigation disclosure (A01-C10-01): at <=680px the toggle
+// shows/hides the existing primary anchor list. Selecting a
+// destination (including dynamically injected items, via delegation)
+// closes it and returns focus to the toggle; Escape does the same.
+// Above 680px the toggle is hidden and the nav is always visible, so
+// any open state is reset when the viewport crosses the breakpoint.
+const mobileNavToggle = document.querySelector('#mobile-nav-toggle');
+const primaryNavigation = document.querySelector('#primary-navigation');
+const mobileNavQuery = window.matchMedia('(max-width: 680px)');
+function setMobileNavigationOpen(open) {
+    document.querySelector('.sidebar')?.classList.toggle('mobile-nav-open', open);
+    mobileNavToggle?.setAttribute('aria-expanded', String(open));
+}
+mobileNavToggle?.addEventListener('click', () => {
+    setMobileNavigationOpen(mobileNavToggle.getAttribute('aria-expanded') !== 'true');
+});
+primaryNavigation?.addEventListener('click', (event) => {
+    if (!mobileNavQuery.matches || !event.target.closest('a')) return;
+    setMobileNavigationOpen(false);
+    mobileNavToggle?.focus();
+});
+document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || !mobileNavQuery.matches
+        || mobileNavToggle?.getAttribute('aria-expanded') !== 'true') return;
+    setMobileNavigationOpen(false);
+    mobileNavToggle?.focus();
+});
+mobileNavQuery.addEventListener('change', (event) => {
+    if (!event.matches) setMobileNavigationOpen(false);
+});
 window.addEventListener('pfo:cashflow-updated', () => { renderFinancialHealth(); scheduleDatabaseAutoSave(); });
 // Server-backed workspaces (ledger import sessions, reconciliation
 // runs and correction proposals) advance the SQLite workspace
