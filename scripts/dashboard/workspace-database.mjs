@@ -1252,8 +1252,16 @@ export class WorkspaceDatabase {
                 VALUES (1, ?, ?, ?, ?) ON CONFLICT(singleton) DO UPDATE SET schema_version = excluded.schema_version,
                 currency = excluded.currency, payload_json = excluded.payload_json, updated_at = excluded.updated_at`)
                 .run(SCHEMA_VERSION, CURRENCY, serialized, updatedAt);
-            this.#secureFilePermissions(); this.#database.exec('COMMIT');
+            // Read the new row and build every receipt field under the same
+            // write lock. A failed status read must roll back the candidate,
+            // and a later writer must never supply this receipt's metadata.
+            const receipt = this.#workspaceReceipt(validated, updatedAt);
+            this.#secureFilePermissions();
+            this.#database.exec('COMMIT');
+            return receipt;
         } catch (error) { try { this.#database.exec('ROLLBACK'); } catch { /* COMMIT may already have landed; never mask the original error */ } throw error; }
+    }
+    #workspaceReceipt(validated, updatedAt) {
         const status = this.getStatus();
         return { ...status, updatedAt, recordCount: validated.records.length, goalCount: validated.goals.length,
             cashFlowTransactionCount: validated.cashFlowEntries.length, budgetCount: validated.budgets.length,

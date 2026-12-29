@@ -10,7 +10,8 @@ import { URL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout } from 'node:timers/promises';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { WORKSPACE_COLLECTION_KEYS, WorkspaceDatabase } from './workspace-database.mjs';
 
 import { createDashboardServer, DASHBOARD_STYLE_HASHES, findMissingRuntimeModules, parsePort, startDashboardServer } from './serve.mjs';
 import { BacktestDatasetWorkspace, BacktestRunWorkspace, createPaperPortfolio, runSimulation } from '../../packages/backtesting/dist/index.js';
@@ -346,6 +347,75 @@ describe('local dashboard preview server', () => {
             body: JSON.stringify({ record, expectedUpdatedAt: '2020-01-01T00:00:00.000Z' }),
         });
         expect(stale.status).toBe(409);
+    });
+
+    it('keeps committed save receipts when the audit sink fails and reports lost acknowledgements honestly', async () => {
+        const root = await createRoot();
+        const databasePath = join(root, '..', 'save-receipt.sqlite');
+        const record = vi.fn(() => { throw new Error('synthetic sink failure'); });
+        const origin = await startServer(root, { databasePath, auditLogger: { record } });
+        const url = `${origin}/api/v1/workspace`;
+        const payload = {
+            schemaVersion: 16, currency: 'INR', exportedAt: '2026-12-12T00:00:00.000Z',
+            ...Object.fromEntries(WORKSPACE_COLLECTION_KEYS.map((key) => [key, []])),
+        };
+        const put = (expectedUpdatedAt) => fetch(url, {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ payload, expectedUpdatedAt }),
+        });
+        const saved = await put(null);
+        expect(saved.status).toBe(200);
+        expect(record).toHaveBeenCalled();
+        const { updatedAt } = await saved.json();
+        expect(updatedAt).toEqual(expect.any(String));
+        expect((await (await fetch(url)).json()).updatedAt).toBe(updatedAt);
+
+        // Simulate the ambiguous outcome where SQLite did commit but the
+        // repository could not return its acknowledgement to the route.
+        const original = WorkspaceDatabase.prototype.saveWorkspace;
+        const fault = vi.spyOn(WorkspaceDatabase.prototype, 'saveWorkspace').mockImplementationOnce(function (...args) {
+            original.apply(this, args);
+            throw new Error('synthetic lost acknowledgement');
+        });
+        try {
+            payload.records = [{ id: 'r1', name: 'Synthetic', category: 'Cash', type: 'asset', value: 100 }];
+            const uncertain = await put(updatedAt);
+            expect(uncertain.status).toBe(500);
+            const { error } = await uncertain.json();
+            expect(error).toMatch(/could not be confirmed.*reload/i);
+            expect(error).not.toMatch(/preserved|synthetic/i);
+            const observed = await (await fetch(url)).json();
+            expect(observed.payload.records).toEqual(payload.records);
+            expect(observed.updatedAt).not.toBe(updatedAt);
+            expect((await put(updatedAt)).status).toBe(409);
+        } finally { fault.mockRestore(); }
+    });
+
+    it('returns the committed ledger token even if the audit sink throws', async () => {
+        const root = await createRoot();
+        const origin = await startServer(root, {
+            databasePath: join(root, '..', 'ledger-receipt.sqlite'),
+            auditLogger: { record() { throw new Error('injected audit failure'); } },
+        });
+        const url = `${origin}/api/v1/ledger/templates`;
+        const template = {
+            templateId: 'synthetic-1', name: 'Synthetic statement', providerId: 'manual', providerName: 'Manual',
+            mapping: {
+                accountId: 'account-1', dateColumn: 'Date', instrumentColumn: 'Symbol',
+                externalReferenceColumn: 'Order ID', typeColumn: 'Type', typeValues: { BUY: 'Purchase', SELL: 'Sale' },
+                amountColumn: 'Amount', currency: 'INR', dateFormat: 'dd-mmm-yyyy',
+            },
+            createdBy: 'operator',
+        };
+        const response = await fetch(url, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ template, expectedUpdatedAt: null }),
+        });
+        expect(response.status).toBe(200);
+        const saved = await response.json();
+        expect(await (await fetch(url)).json()).toMatchObject({
+            updatedAt: saved.updatedAt, templates: [{ templateId: template.templateId }],
+        });
     });
 
     it('answers 500 instead of crashing when the database status read fails', async () => {
