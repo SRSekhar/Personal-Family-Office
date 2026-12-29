@@ -1,6 +1,7 @@
 import {
     analyzeInvestmentLedger,
     BONUS_ZERO_COST_BASIS_DISCLOSURE,
+    InvestmentLedgerOversellError,
     type InvestmentCorporateAction,
     type InvestmentLedgerPosition,
     type InvestmentValuationObservation,
@@ -36,7 +37,8 @@ import {
  *   positions pre-action, so a split ledger reconciles only against
  *   pre-split expectations unless the actions are supplied.
  * - Cash: per account and currency, the projected balance (explicit
- *   opening balance plus the signed ledger cash sum in integer paise)
+ *   opening balance plus signed transactions and applied dividend and
+ *   rights cash flows in integer paise)
  *   against the expected balance supplied by the caller.
  * - References: a ledger transaction naming an unknown account or
  *   instrument, and a sale that exceeds the FIFO position available at
@@ -93,7 +95,7 @@ export interface LedgerReconciliationReportInput {
     readonly accounts: readonly InvestmentAccount[];
     readonly instruments: readonly InvestmentInstrument[];
     readonly valuations: readonly InvestmentValuationObservation[];
-    /** Corporate actions (splits, bonuses) applied to the FIFO projection. */
+    /** Corporate actions applied to both holdings and cash by the FIFO projection. */
     readonly corporateActions?: readonly InvestmentCorporateAction[];
     readonly asOf: Date;
     /** Explicit report timestamp so creation remains reproducible. */
@@ -402,21 +404,59 @@ export function createInvestmentLedgerReconciliationReport(
         (finding) => finding.kind === 'unmatched-transaction',
     );
 
-    const oversold = findOversoldTransactions(inScope, accountById, instrumentById);
-    for (const oversell of oversold) {
-        findings.push({
-            kind: 'oversold-position',
-            category: 'mismatch',
-            reason: `${oversell.type} "${oversell.transactionId}" of ${String(oversell.quantity)} exceeds the FIFO position of ${String(oversell.available)} available at its date for account "${oversell.accountId}" and instrument "${oversell.instrumentId}".`,
-            accountId: oversell.accountId,
-            instrumentId: oversell.instrumentId,
-            transactionIds: [oversell.transactionId],
-            expectedQuantity: oversell.available,
-            actualQuantity: oversell.quantity,
-        });
+    // Use a single replay for corrected quantities, actions, FIFO diagnostics
+    // and action cash. The ledger never returns positions after an oversell.
+    let positions: readonly InvestmentLedgerPosition[] = [];
+    let positionsUnavailableReason: string | undefined;
+    if (hasUnknownReferences) {
+        positionsUnavailableReason =
+            'Holdings comparison is unavailable: one or more in-scope transactions reference an unknown account or instrument.';
+    } else {
+        try {
+            positions = analyzeInvestmentLedger({
+                accounts,
+                instruments,
+                transactions: inScope,
+                valuations,
+                ...(input.corporateActions === undefined
+                    ? {}
+                    : { corporateActions: input.corporateActions }),
+                asOfDate: asOf,
+                onOversell: (oversell) => {
+                    findings.push({
+                        kind: 'oversold-position',
+                        category: 'mismatch',
+                        reason: `${oversell.type} "${oversell.transactionId}" of ${String(oversell.quantity)} exceeds the FIFO position of ${String(oversell.available)} available at its date for account "${oversell.accountId}" and instrument "${oversell.instrumentId}".`,
+                        accountId: oversell.accountId,
+                        instrumentId: oversell.instrumentId,
+                        transactionIds: [oversell.transactionId],
+                        expectedQuantity: oversell.available,
+                        actualQuantity: oversell.quantity,
+                    });
+                },
+            });
+        } catch (error) {
+            positionsUnavailableReason = error instanceof InvestmentLedgerOversellError
+                ? 'Holdings comparison is unavailable: one or more sales or transfers exceed the FIFO position available at their date.'
+                : `Holdings comparison is unavailable: the FIFO projection rejected the input (${error instanceof Error ? error.message : String(error)}).`;
+        }
     }
-
-    // Cash comparison is independent of FIFO, so it always runs.
+    const positionsAvailable = positionsUnavailableReason === undefined;
+    const disclosures: string[] = [];
+    const visibleActions = (input.corporateActions ?? []).filter((action) =>
+        action.date.getTime() <= asOf.getTime() && action.recordedAt.getTime() <= asOf.getTime(),
+    );
+    if (visibleActions.some((action) => action.kind === 'bonus')) {
+        disclosures.push(BONUS_ZERO_COST_BASIS_DISCLOSURE);
+    }
+    const needsActionCash = visibleActions.some((action) =>
+        action.kind === 'dividend' || action.kind === 'rights',
+    );
+    // Transactions alone still suffice if the failed replay had no cash actions.
+    const cashAvailable = positionsAvailable || !needsActionCash;
+    if (!cashAvailable) {
+        disclosures.push('Cash comparison is unavailable because the FIFO replay could not establish corporate-action cash flows.');
+    }
     const cashComparisons: LedgerReconciliationCashComparison[] = [];
     const ledgerCashPaise = new Map<string, number>();
     const cashKeysInScope = new Set<string>();
@@ -440,7 +480,35 @@ export function createInvestmentLedgerReconciliationReport(
         }
         ledgerCashPaise.set(key, (ledgerCashPaise.get(key) ?? 0) + rounded);
     }
-    const sortedCashKeys = [...new Set([...cashKeysInScope, ...usableCash.keys()])].sort();
+    for (const position of positions) {
+        const key = cashKey(position.accountId, position.currency);
+        const addCash = (amount: number): void => {
+            const updated = (ledgerCashPaise.get(key) ?? 0) + amount;
+            if (!Number.isSafeInteger(amount) || !Number.isSafeInteger(updated)) {
+                throw new RangeError('Corporate-action cash exceeds the supported integer-paise range.');
+            }
+            ledgerCashPaise.set(key, updated);
+            cashKeysInScope.add(key);
+        };
+        for (const credit of position.corporateActionDividendCredits) {
+            addCash(credit.amountPaise);
+        }
+        for (const flow of position.corporateActionRightsCashFlows) {
+            addCash(-flow.subscriptionPaise);
+            addCash(flow.renunciationProceedsPaise);
+        }
+        for (const candidate of position.possibleDividendDoubleCounts) {
+            disclosures.push(
+                `Possible duplicate dividend: action "${candidate.eventId}" and transaction "${candidate.transactionId}" each credit ${String(candidate.amountPaise)} paise. Both are included pending owner review.`,
+            );
+        }
+    }
+    if (needsActionCash && positionsAvailable) {
+        disclosures.push('Ledger cash includes applied dividend credits, rights subscription payments and evidenced renunciation proceeds.');
+    }
+    const sortedCashKeys = cashAvailable
+        ? [...new Set([...cashKeysInScope, ...usableCash.keys()])].sort()
+        : [];
     for (const key of sortedCashKeys) {
         const { accountId, currency: currencyText } = parseCashKey(key);
         if (!isCurrencyText(currencyText)) {
@@ -506,39 +574,6 @@ export function createInvestmentLedgerReconciliationReport(
         });
     }
 
-    // Holdings comparison, only when positions can be derived.
-    let positions: readonly InvestmentLedgerPosition[] = [];
-    let positionsAvailable = true;
-    let positionsUnavailableReason: string | undefined;
-    if (hasUnknownReferences) {
-        positionsAvailable = false;
-        positionsUnavailableReason =
-            'Holdings comparison is unavailable: one or more in-scope transactions reference an unknown account or instrument.';
-    } else if (oversold.length > 0) {
-        positionsAvailable = false;
-        positionsUnavailableReason =
-            'Holdings comparison is unavailable: one or more sales exceed the FIFO position available at their date.';
-    } else {
-        try {
-            positions = analyzeInvestmentLedger({
-                accounts,
-                instruments,
-                transactions: inScope,
-                valuations,
-                ...(input.corporateActions === undefined
-                    ? {}
-                    : { corporateActions: input.corporateActions }),
-                asOfDate: asOf,
-            });
-        } catch (error) {
-            // A valuation or transaction the FIFO projection cannot accept
-            // makes holdings unavailable; the report says so and still
-            // carries the cash comparison instead of failing outright.
-            positionsAvailable = false;
-            positionsUnavailableReason = `Holdings comparison is unavailable: the FIFO projection rejected the input (${error instanceof Error ? error.message : String(error)}).`;
-            positions = [];
-        }
-    }
 
     const holdingComparisons: LedgerReconciliationHoldingComparison[] = [];
     if (positionsAvailable) {
@@ -708,14 +743,7 @@ export function createInvestmentLedgerReconciliationReport(
         unmatchedCount,
         ambiguousCount,
         findingCount: sortedFindings.length,
-        ...((input.corporateActions ?? []).some(
-            (action) =>
-                action.kind === 'bonus' &&
-                action.date.getTime() <= asOf.getTime() &&
-                action.recordedAt.getTime() <= asOf.getTime(),
-        )
-            ? { disclosures: [BONUS_ZERO_COST_BASIS_DISCLOSURE] }
-            : {}),
+        ...(disclosures.length === 0 ? {} : { disclosures }),
         holdings: holdingComparisons,
         cash: cashComparisons,
         findings: sortedFindings,
@@ -1235,75 +1263,6 @@ function validateExpectedCash(
     return entries;
 }
 
-interface OversoldTransaction {
-    readonly type: string;
-    readonly transactionId: string;
-    readonly accountId: string;
-    readonly instrumentId: string;
-    readonly quantity: number;
-    readonly available: number;
-}
-
-function findOversoldTransactions(
-    inScope: readonly InvestmentTransaction[],
-    accountById: ReadonlyMap<string, InvestmentAccount>,
-    instrumentById: ReadonlyMap<string, InvestmentInstrument>,
-): readonly OversoldTransaction[] {
-    const available = new Map<string, number>();
-    const oversold: OversoldTransaction[] = [];
-    const ordered = inScope
-        .map((transaction, index) => ({ transaction, index }))
-        .sort(
-            (left, right) =>
-                left.transaction.date.getTime() - right.transaction.date.getTime() ||
-                left.index - right.index,
-        );
-    for (const { transaction } of ordered) {
-        if (
-            !accountById.has(transaction.accountId) ||
-            !instrumentById.has(transaction.instrumentId)
-        ) {
-            continue;
-        }
-        const key = holdingKey(transaction.accountId, transaction.instrumentId);
-        const current = available.get(key) ?? 0;
-        if (transaction.type === InvestmentTransactionType.Purchase) {
-            available.set(key, current + (transaction.quantity ?? 0));
-        } else if (
-            transaction.type === InvestmentTransactionType.Sale ||
-            transaction.type === InvestmentTransactionType.Transfer
-        ) {
-            const quantity = transaction.quantity ?? 0;
-            if (quantity - current > QUANTITY_TOLERANCE) {
-                oversold.push({
-                    type: transaction.type,
-                    transactionId: transaction.id.toString(),
-                    accountId: transaction.accountId,
-                    instrumentId: transaction.instrumentId,
-                    quantity,
-                    available: current,
-                });
-            } else {
-                available.set(key, current - quantity);
-                if (
-                    transaction.type === InvestmentTransactionType.Transfer &&
-                    transaction.destinationAccountId !== undefined &&
-                    accountById.has(transaction.destinationAccountId)
-                ) {
-                    const destinationKey = holdingKey(
-                        transaction.destinationAccountId,
-                        transaction.instrumentId,
-                    );
-                    available.set(
-                        destinationKey,
-                        (available.get(destinationKey) ?? 0) + quantity,
-                    );
-                }
-            }
-        }
-    }
-    return oversold;
-}
 
 /**
  * Unambiguous composite keys. A separator join (for example

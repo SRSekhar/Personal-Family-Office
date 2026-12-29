@@ -15,6 +15,7 @@ export {
     analyzeInvestmentLedgerSeries,
     BONUS_DATE_INHERITANCE_ASSUMPTION,
     BONUS_ZERO_COST_BASIS_DISCLOSURE,
+    InvestmentLedgerOversellError,
     partitionStoredCorporateActionsForAnalysis,
     resolveTradeCorrections,
     storedCorporateActionToLedgerAction,
