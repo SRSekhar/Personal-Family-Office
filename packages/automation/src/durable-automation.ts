@@ -8,7 +8,7 @@
  * when corrupt), a scheduler `tick` fires due jobs, missed runs are
  * recovered under the job's misfire policy, failed attempts retry
  * with durable exponential backoff, jobs can be paused/resumed/
- * cancelled, queued runs can be cancelled, exhausted runs land in a
+ * cancelled, queued or running runs can be cancelled, exhausted runs land in a
  * dead-letter list that can be requeued as a new linked run, and
  * every transition is written to an append-only audit log.
  *
@@ -405,7 +405,7 @@ export interface DurableRunAttempt {
     readonly attempt: number;
     readonly startedAt: string;
     readonly finishedAt?: string;
-    readonly status: 'running' | 'succeeded' | 'failed' | 'recovered';
+    readonly status: 'running' | 'succeeded' | 'failed' | 'recovered' | 'cancelled';
     readonly error?: string;
     readonly nextRetryAt?: string;
 }
@@ -1022,15 +1022,16 @@ export interface DurableAutomation {
     pauseJob(jobId: string, options?: { at?: string; actor?: string }): DurableJob;
     resumeJob(jobId: string, options?: { at?: string; actor?: string }): DurableJob;
     cancelJob(jobId: string, options?: { at?: string; actor?: string }): DurableJob;
-    /** Fire one job now (manual trigger); executes before returning. */
+    /** Execute manually. Concurrent tick/runNow calls on this instance return a conflict. */
     runNow(jobId: string, options?: { at?: string; actor?: string }): Promise<DurableRun>;
     /**
      * Scheduler tick: recover orphaned running runs, execute due
      * retries, then fire due jobs under overlap/misfire policy.
      * Callers drive this from their own timer/cron; the tick itself
-     * is deterministic given `asOf`.
+     * is deterministic given `asOf`. A concurrent dispatch returns a conflict.
      */
     tick(options?: { asOf?: string; actor?: string }): Promise<TickResult>;
+    /** Suppress pending results and retries. Effects already started by a handler cannot be undone. */
     cancelRun(runId: string, reason: string, options?: { at?: string; actor?: string }): DurableRun;
     /** Requeue a dead-letter/failed run as a new linked run. */
     requeueRun(runId: string, options?: { at?: string; actor?: string }): DurableRun;
@@ -1369,6 +1370,15 @@ export function createDurableAutomation(options: DurableAutomationOptions): Dura
         }
 
         const finishedAt = timestamp(undefined) >= asOf ? timestamp(undefined) : asOf;
+        // Cancellation remains available while the handler awaits. Read the
+        // current state, since another transaction may have rolled back by
+        // replacing it. No await separates this check from the settlement.
+        const currentRun = requireRun(runId);
+        const currentAttempt = currentRun.attempts.at(-1);
+        if (currentRun.status !== 'running' || currentAttempt?.status !== 'running' ||
+            currentAttempt.attempt !== prepared.attemptNumber) {
+            return runSnapshot(currentRun);
+        }
         const settled = transact(() => {
             const run = requireRun(runId);
             const job = requireJob(run.jobId);
@@ -1568,6 +1578,17 @@ export function createDurableAutomation(options: DurableAutomationOptions): Dura
         return run;
     }
 
+    function markCancelled(run: MutableRun, reason: string, at: string): void {
+        run.status = 'cancelled';
+        run.cancelReason = reason;
+        run.updatedAt = at;
+        run.attempts = run.attempts.map((attempt) =>
+            attempt.status === 'running'
+                ? { ...attempt, status: 'cancelled' as const, finishedAt: at }
+                : attempt,
+        );
+    }
+
     const automation: DurableAutomation = {
         defineJob(definition, defineOptions = {}): DurableJob {
             const validated = validateDurableJobDefinition(definition);
@@ -1671,13 +1692,11 @@ export function createDurableAutomation(options: DurableAutomationOptions): Dura
                         actor: cancelOptions.actor ?? defaultActor,
                         action: 'job.cancelled',
                         jobId,
-                        detail: `Job ${jobId} cancelled; queued runs are cancelled with it.`,
+                        detail: `Job ${jobId} cancelled; queued and running runs are cancelled with it.`,
                     });
                     for (const run of state.runs) {
-                        if (run.jobId === jobId && run.status === 'queued') {
-                            run.status = 'cancelled';
-                            run.cancelReason = 'job cancelled';
-                            run.updatedAt = at;
+                        if (run.jobId === jobId && (run.status === 'queued' || run.status === 'running')) {
+                            markCancelled(run, 'job cancelled', at);
                             appendAudit({
                                 at,
                                 actor: cancelOptions.actor ?? defaultActor,
@@ -1735,7 +1754,8 @@ export function createDurableAutomation(options: DurableAutomationOptions): Dura
                 .map((run) => run.runId);
             for (const runId of dueQueued) {
                 const run = requireRun(runId);
-                if (run.status !== 'queued' || run.availableAt > asOf) {
+                if (run.status !== 'queued' || run.availableAt > asOf ||
+                    requireJob(run.jobId).status !== 'active') {
                     continue;
                 }
                 await executeRun(runId, asOf, actor);
@@ -1743,7 +1763,10 @@ export function createDurableAutomation(options: DurableAutomationOptions): Dura
             }
 
             // 2) Due scheduled jobs.
-            for (const job of [...state.jobs]) {
+            // Re-read each job after earlier handlers yield, including when
+            // a concurrent cancellation or pause followed a rolled-back edit.
+            for (const jobId of state.jobs.map((job) => job.definition.jobId)) {
+                const job = requireJob(jobId);
                 if (job.status !== 'active') {
                     continue;
                 }
@@ -1876,9 +1899,7 @@ export function createDurableAutomation(options: DurableAutomationOptions): Dura
                         `Run ${runId} in state ${run.status} cannot be cancelled.`,
                     );
                 }
-                run.status = 'cancelled';
-                run.cancelReason = cancelReason;
-                run.updatedAt = at;
+                markCancelled(run, cancelReason, at);
                 appendAudit({
                     at,
                     actor: cancelOptions.actor ?? defaultActor,
@@ -1949,7 +1970,28 @@ export function createDurableAutomation(options: DurableAutomationOptions): Dura
         },
     };
 
-    return automation;
+    // One instance owns the store. Reject overlapping dispatch rather than
+    // queuing stale manual requests or deadlocking a handler that calls back
+    // into the scheduler. The guard spans recovery, attempts and notification.
+    // Synchronous cancellation, pause and reads remain available.
+    let dispatching = false;
+    async function dispatch<T>(operation: () => Promise<T>): Promise<T> {
+        if (dispatching) {
+            fail('job-conflict', 'An automation tick or manual run is already in progress.');
+        }
+        dispatching = true;
+        try {
+            return await operation();
+        } finally {
+            dispatching = false;
+        }
+    }
+
+    return {
+        ...automation,
+        runNow: (jobId, runOptions) => dispatch(() => automation.runNow(jobId, runOptions)),
+        tick: (tickOptions) => dispatch(() => automation.tick(tickOptions)),
+    };
 }
 
 /* ------------------------------------------------------------------ */

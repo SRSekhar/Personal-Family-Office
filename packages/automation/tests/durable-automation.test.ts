@@ -239,6 +239,109 @@ describe('builtin workflow evaluators', () => {
     });
 });
 
+describe('in-process dispatch and cancellation', () => {
+    function deferredHandler(fail = false) {
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        let calls = 0;
+        const handler: AutomationHandler = async () => {
+            calls += 1;
+            if (calls === 1) {
+                await gate;
+            }
+            if (fail) {
+                throw new Error('deferred synthetic failure');
+            }
+            return { status: 'attention', alert: true };
+        };
+        return { handler, release, calls: () => calls };
+    }
+
+    it('rejects overlapping ticks and manual dispatch before live orphan recovery', async () => {
+        for (const trigger of ['manual', 'tick'] as const) {
+            const slow = deferredHandler();
+            const { automation } = harness({ freshness: slow.handler });
+            const job = hourlyJob({ retry: { maxAttempts: 1, baseDelayMs: 1000, maxDelayMs: 1000 } });
+            automation.defineJob(job);
+            const pending = trigger === 'manual'
+                ? automation.runNow(job.jobId, { at: T0 })
+                : automation.tick({ asOf: T0 });
+            const handle = createAutomationRouteHandler(automation);
+            const during = automation.auditLog();
+            expect(slow.calls()).toBe(1);
+            expect((await handle({
+                method: 'POST', path: '/api/v1/automation/tick', body: { asOf: at(1) },
+            })).status).toBe(409);
+            await expect(automation.tick({ asOf: at(2) })).rejects.toMatchObject({ code: 'job-conflict' });
+            await expect(automation.runNow(job.jobId, { at: at(2) })).rejects.toMatchObject({ code: 'job-conflict' });
+            expect(automation.auditLog()).toEqual(during);
+            expect(automation.listRuns()).toMatchObject([{ status: 'running' }]);
+            slow.release();
+            await pending;
+            expect(slow.calls()).toBe(1);
+            expect(automation.listRuns()).toMatchObject([
+                { status: 'succeeded', attempts: [{ attempt: 1, status: 'succeeded' }] },
+            ]);
+            // An exceptional dispatch must release its own guard as well.
+            await expect(automation.runNow('unknown')).rejects.toMatchObject({ code: 'unknown-job' });
+            expect((await automation.runNow(job.jobId, { at: at(3) })).status).toBe('succeeded');
+        }
+    });
+
+    it('keeps run and job cancellation terminal across late resolution, rejection and restart', async () => {
+        for (const cancel of ['job', 'run'] as const) {
+            for (const fail of [false, true]) {
+                const slow = deferredHandler(fail);
+                const store = createInMemoryDurableAutomationStore();
+                const automation = createDurableAutomation({
+                    store, handlers: { freshness: slow.handler }, now: () => T0,
+                });
+                const job = hourlyJob({ externalConsent: {
+                    channel: 'email', consentedBy: 'synthetic', consentedAt: at(-60),
+                } });
+                automation.defineJob(job, { at: at(-30) });
+                const pending = automation.runNow(job.jobId, { at: T0 });
+                const runId = automation.listRuns()[0]?.runId as string;
+                if (cancel === 'job') {
+                    automation.cancelJob(job.jobId, { at: at(1) });
+                } else {
+                    automation.cancelRun(runId, 'operator cancelled', { at: at(1) });
+                }
+                const cancelled = automation.getRun(runId);
+                expect(cancelled).toMatchObject({
+                    status: 'cancelled', updatedAt: at(1),
+                    attempts: [{ status: 'cancelled', finishedAt: at(1) }],
+                });
+                const audit = automation.auditLog();
+                expect(audit.at(-1)?.action).toBe('run.cancelled');
+                slow.release();
+                expect(await pending).toEqual(cancelled);
+                expect(automation.auditLog()).toEqual(audit);
+                expect(automation.listNotifications()).toEqual([]);
+                const restarted = createDurableAutomation({
+                    store, handlers: { freshness: okHandler }, now: () => at(2),
+                });
+                expect(restarted.getRun(runId)).toEqual(cancelled);
+                expect(restarted.listDeadLetter()).toEqual([]);
+            }
+        }
+    });
+
+    it('rechecks later jobs after a rolled-back edit and cancellation during a tick', async () => {
+        const slow = deferredHandler();
+        const { automation } = harness({ freshness: slow.handler });
+        automation.defineJob(hourlyJob());
+        automation.defineJob(hourlyJob({ jobId: 'later' }));
+        const pending = automation.tick({ asOf: T0 });
+        expect(() => automation.cancelRun('unknown', 'test rollback')).toThrow();
+        automation.cancelJob('later', { at: at(1) });
+        slow.release();
+        await pending;
+        expect(automation.listRuns('later')).toEqual([]);
+        expect(slow.calls()).toBe(1);
+    });
+});
+
 describe('durable scheduler', () => {
     it('defines, ticks on schedule (IST daily), persists across restart', async () => {
         const dir = mkdtempSync(join(tmpdir(), 'pfo-automation-'));
