@@ -239,6 +239,336 @@ describe('builtin workflow evaluators', () => {
     });
 });
 
+describe('in-process dispatch and cancellation', () => {
+    function deferredHandler(fail = false): {
+        handler: AutomationHandler;
+        release: () => void;
+        calls: () => number;
+    } {
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        let calls = 0;
+        const handler: AutomationHandler = async () => {
+            calls += 1;
+            if (calls === 1) {
+                await gate;
+            }
+            if (fail) {
+                throw new Error('deferred synthetic failure');
+            }
+            return { status: 'attention', alert: true };
+        };
+        return { handler, release, calls: (): number => calls };
+    }
+
+    it('rejects overlapping ticks and manual dispatch before live orphan recovery', async () => {
+        for (const trigger of ['manual', 'tick'] as const) {
+            const slow = deferredHandler();
+            const { automation } = harness({ freshness: slow.handler });
+            const job = hourlyJob({ retry: { maxAttempts: 1, baseDelayMs: 1000, maxDelayMs: 1000 } });
+            automation.defineJob(job);
+            const pending = trigger === 'manual'
+                ? automation.runNow(job.jobId, { at: T0 })
+                : automation.tick({ asOf: T0 });
+            const handle = createAutomationRouteHandler(automation);
+            const during = automation.auditLog();
+            expect(slow.calls()).toBe(1);
+            expect((await handle({
+                method: 'POST', path: '/api/v1/automation/tick', body: { asOf: at(1) },
+            })).status).toBe(409);
+            await expect(automation.tick({ asOf: at(2) })).rejects.toMatchObject({ code: 'job-conflict' });
+            await expect(automation.runNow(job.jobId, { at: at(2) })).rejects.toMatchObject({ code: 'job-conflict' });
+            expect(automation.auditLog()).toEqual(during);
+            expect(automation.listRuns()).toMatchObject([{ status: 'running' }]);
+            slow.release();
+            await pending;
+            expect(slow.calls()).toBe(1);
+            expect(automation.listRuns()).toMatchObject([
+                { status: 'succeeded', attempts: [{ attempt: 1, status: 'succeeded' }] },
+            ]);
+            // An exceptional dispatch must release its own guard as well.
+            await expect(automation.runNow('unknown')).rejects.toMatchObject({ code: 'unknown-job' });
+            expect((await automation.runNow(job.jobId, { at: at(3) })).status).toBe('succeeded');
+        }
+    });
+
+    it('keeps run and job cancellation terminal across late resolution, rejection and restart', async () => {
+        for (const cancel of ['job', 'run'] as const) {
+            for (const fail of [false, true]) {
+                const slow = deferredHandler(fail);
+                const store = createInMemoryDurableAutomationStore();
+                const automation = createDurableAutomation({
+                    store, handlers: { freshness: slow.handler }, now: () => T0,
+                });
+                const job = hourlyJob({ externalConsent: {
+                    channel: 'email', consentedBy: 'synthetic', consentedAt: at(-60),
+                } });
+                automation.defineJob(job, { at: at(-30) });
+                const pending = automation.runNow(job.jobId, { at: T0 });
+                const runId = automation.listRuns()[0]?.runId as string;
+                if (cancel === 'job') {
+                    automation.cancelJob(job.jobId, { at: at(1) });
+                } else {
+                    automation.cancelRun(runId, 'operator cancelled', { at: at(1) });
+                }
+                const cancelled = automation.getRun(runId);
+                expect(cancelled).toMatchObject({
+                    status: 'cancelled', updatedAt: at(1),
+                    attempts: [{ status: 'cancelled', finishedAt: at(1) }],
+                });
+                const audit = automation.auditLog();
+                expect(audit.at(-1)?.action).toBe('run.cancelled');
+                slow.release();
+                expect(await pending).toEqual(cancelled);
+                expect(automation.auditLog()).toEqual(audit);
+                expect(automation.listNotifications()).toEqual([]);
+                const restarted = createDurableAutomation({
+                    store, handlers: { freshness: okHandler }, now: () => at(2),
+                });
+                expect(restarted.getRun(runId)).toEqual(cancelled);
+                expect(restarted.listDeadLetter()).toEqual([]);
+            }
+        }
+    });
+
+    it('rechecks later jobs after a rolled-back edit and cancellation during a tick', async () => {
+        const slow = deferredHandler();
+        const { automation } = harness({ freshness: slow.handler });
+        automation.defineJob(hourlyJob());
+        automation.defineJob(hourlyJob({ jobId: 'later' }));
+        const pending = automation.tick({ asOf: T0 });
+        expect(() => automation.cancelRun('unknown', 'test rollback')).toThrow();
+        automation.cancelJob('later', { at: at(1) });
+        slow.release();
+        await pending;
+        expect(automation.listRuns('later')).toEqual([]);
+        expect(slow.calls()).toBe(1);
+    });
+
+    it('rejects re-entrant dispatch from inside a handler and releases the guard', async () => {
+        const holder: { automation?: DurableAutomation } = {};
+        const reentrant: AutomationHandler = async (context) => {
+            await expect(holder.automation?.tick({ asOf: at(1) })).rejects.toMatchObject({
+                code: 'job-conflict',
+            });
+            await expect(
+                holder.automation?.runNow(context.jobId, { at: at(1) }),
+            ).rejects.toMatchObject({
+                code: 'job-conflict',
+            });
+            return { status: 'fresh', alert: false };
+        };
+        const automation = harness({ freshness: reentrant }).automation;
+        holder.automation = automation;
+        automation.defineJob(hourlyJob());
+        expect((await automation.runNow('data.freshness', { at: T0 })).status).toBe('succeeded');
+        expect(automation.listRuns()).toHaveLength(1);
+        expect((await automation.runNow('data.freshness', { at: at(2) })).status).toBe(
+            'succeeded',
+        );
+    });
+
+    it('keeps cancellation during a tick terminal and still runs later jobs', async () => {
+        for (const fail of [false, true]) {
+            const slow = deferredHandler(fail);
+            const { automation } = harness({ freshness: slow.handler });
+            const consent = {
+                externalConsent: {
+                    channel: 'email' as const,
+                    consentedBy: 'synthetic',
+                    consentedAt: at(-60),
+                },
+            };
+            automation.defineJob(hourlyJob(consent));
+            automation.defineJob(hourlyJob({ jobId: 'later' }));
+            const pending = automation.tick({ asOf: T0 });
+            const runId = automation.listRuns('data.freshness')[0]?.runId as string;
+            automation.cancelRun(runId, 'operator cancelled during tick', { at: at(1) });
+            const cancelled = automation.getRun(runId);
+            slow.release();
+            const result = await pending;
+            expect(automation.getRun(runId)).toEqual(cancelled);
+            expect(result.executedRunIds).toContain(runId);
+            // The later job's handler call is not gated; a failing
+            // handler queues its retry instead of resurrecting the first.
+            expect(automation.listRuns('later')).toMatchObject([
+                { status: fail ? 'queued' : 'succeeded' },
+            ]);
+            expect(automation.listNotifications()).toEqual([]);
+            expect(
+                automation
+                    .auditLog()
+                    .filter(
+                        (entry) =>
+                            entry.runId === runId &&
+                            (entry.action === 'run.succeeded' ||
+                                entry.action === 'run.retry-queued' ||
+                                entry.action === 'run.dead-lettered'),
+                    ),
+            ).toEqual([]);
+        }
+    });
+
+    it('pausing during a tick skips a due queued retry until resume', async () => {
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        const calls = new Map<string, number>();
+        const handler: AutomationHandler = async (context) => {
+            const count = (calls.get(context.jobId) ?? 0) + 1;
+            calls.set(context.jobId, count);
+            if (count === 1) {
+                throw new Error('synthetic first-attempt failure');
+            }
+            if (context.jobId === 'first') {
+                await gate;
+            }
+            return { status: 'fresh', alert: false };
+        };
+        const { automation } = harness({ freshness: handler });
+        const future = { kind: 'interval' as const, everyMinutes: 60, anchorAt: at(600) };
+        automation.defineJob(hourlyJob({ jobId: 'first', schedule: future }));
+        automation.defineJob(hourlyJob({ jobId: 'second', schedule: future }));
+        expect((await automation.runNow('first', { at: T0 })).status).toBe('queued');
+        expect((await automation.runNow('second', { at: T0 })).status).toBe('queued');
+        // Both retries are due at at(1) (60s base backoff).
+        const pending = automation.tick({ asOf: at(2) });
+        expect(calls.get('first')).toBe(2);
+        automation.pauseJob('second', { at: at(2) });
+        release();
+        await pending;
+        expect(calls.get('second')).toBe(1);
+        expect(automation.listRuns('first')).toMatchObject([{ status: 'succeeded' }]);
+        expect(automation.listRuns('second')).toMatchObject([{ status: 'queued' }]);
+        automation.resumeJob('second', { at: at(3) });
+        await automation.tick({ asOf: at(4) });
+        expect(calls.get('second')).toBe(2);
+        expect(automation.listRuns('second')).toMatchObject([{ status: 'succeeded' }]);
+    });
+
+    it('keeps a handler cancelling its own run terminal on return and on throw', async () => {
+        for (const fail of [false, true]) {
+            const holder: { automation?: DurableAutomation } = {};
+            const selfCancelling: AutomationHandler = (context) => {
+                holder.automation?.cancelRun(context.runId, 'handler cancelled itself', {
+                    at: at(1),
+                });
+                if (fail) {
+                    throw new Error('synthetic failure after self-cancellation');
+                }
+                return { status: 'attention', alert: true };
+            };
+            const automation = createDurableAutomation({
+                store: createInMemoryDurableAutomationStore(),
+                handlers: { freshness: selfCancelling },
+                now: () => T0,
+            });
+            holder.automation = automation;
+            automation.defineJob(
+                hourlyJob({
+                    externalConsent: {
+                        channel: 'email',
+                        consentedBy: 'synthetic',
+                        consentedAt: at(-60),
+                    },
+                }),
+                { at: at(-30) },
+            );
+            const run = await automation.runNow('data.freshness', { at: T0 });
+            expect(run).toMatchObject({
+                status: 'cancelled',
+                cancelReason: 'handler cancelled itself',
+                attempts: [{ status: 'cancelled', finishedAt: at(1) }],
+            });
+            expect(automation.listNotifications()).toEqual([]);
+            expect(automation.listDeadLetter()).toEqual([]);
+        }
+    });
+
+    it('holds the dispatch guard through notification delivery', async () => {
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        let markStarted!: () => void;
+        const started = new Promise<void>((resolve) => {
+            markStarted = resolve;
+        });
+        let deliveries = 0;
+        const automation = createDurableAutomation({
+            store: createInMemoryDurableAutomationStore(),
+            handlers: { freshness: () => ({ status: 'attention', alert: true }) },
+            now: () => T0,
+            notificationAdapter: {
+                deliver: async (): Promise<void> => {
+                    deliveries += 1;
+                    markStarted();
+                    await gate;
+                },
+            },
+        });
+        automation.defineJob(
+            hourlyJob({
+                externalConsent: {
+                    channel: 'email',
+                    consentedBy: 'synthetic',
+                    consentedAt: at(-60),
+                },
+            }),
+            { at: at(-30) },
+        );
+        const pending = automation.runNow('data.freshness', { at: T0 });
+        await started;
+        const runId = automation.listRuns()[0]?.runId as string;
+        expect(automation.getRun(runId)).toMatchObject({ status: 'succeeded' });
+        await expect(automation.tick({ asOf: at(1) })).rejects.toMatchObject({
+            code: 'job-conflict',
+        });
+        await expect(automation.runNow('data.freshness', { at: at(1) })).rejects.toMatchObject({
+            code: 'job-conflict',
+        });
+        expect(() => automation.cancelRun(runId, 'too late', { at: at(1) })).toThrow(
+            expect.objectContaining({ code: 'invalid-state' }) as Error,
+        );
+        release();
+        expect((await pending).status).toBe('succeeded');
+        expect(deliveries).toBe(1);
+        expect(automation.listNotifications()).toMatchObject([{ status: 'delivered' }]);
+        expect((await automation.runNow('data.freshness', { at: at(2) })).status).toBe(
+            'succeeded',
+        );
+    });
+
+    it('cancelling a queued retry preserves its failed attempt and blocks the tick', async () => {
+        let calls = 0;
+        const failing: AutomationHandler = () => {
+            calls += 1;
+            throw new Error('synthetic retryable failure');
+        };
+        const { automation } = harness({ freshness: failing });
+        automation.defineJob(
+            hourlyJob({
+                schedule: { kind: 'interval', everyMinutes: 60, anchorAt: at(600) },
+            }),
+        );
+        const queued = await automation.runNow('data.freshness', { at: T0 });
+        expect(queued).toMatchObject({
+            status: 'queued',
+            attempts: [{ attempt: 1, status: 'failed' }],
+        });
+        const cancelled = automation.cancelRun(queued.runId, 'no longer needed', { at: at(1) });
+        expect(cancelled).toMatchObject({
+            status: 'cancelled',
+            attempts: [{ attempt: 1, status: 'failed' }],
+        });
+        const result = await automation.tick({ asOf: at(120) });
+        expect(result.executedRunIds).not.toContain(queued.runId);
+        expect(calls).toBe(1);
+        expect(automation.getRun(queued.runId)).toEqual(cancelled);
+    });
+});
+
 describe('durable scheduler', () => {
     it('defines, ticks on schedule (IST daily), persists across restart', async () => {
         const dir = mkdtempSync(join(tmpdir(), 'pfo-automation-'));
