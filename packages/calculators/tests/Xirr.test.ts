@@ -6,6 +6,40 @@ const DAY_IN_MILLISECONDS = 24 * 60 * 60 * 1000;
 const DAYS_PER_YEAR = 365;
 
 describe('calculateXirr', () => {
+    it('refuses to round an isolated multi-sign root to exactly minus 100 percent', () => {
+        const flows = [-10000, 100, -10000, 5000].map((amount, i) => ({
+            amount,
+            date: new Date(Date.UTC(2025, 0, 1 + i * 5)),
+        }));
+        expect(() => calculateXirr(flows)).toThrow(/representable rate domain/);
+    });
+
+    it('keeps short endpoint gaps from excluding a dividend stream root in either time direction', () => {
+        const days = [0, 181, 365, 396];
+        const amounts = [-10000, 500, -10000, 30000];
+        // Independent reference: evaluate dated NPV directly in rate space.
+        const npv = (rate: number): number => amounts.reduce((sum, amount, i) =>
+            sum + amount / (1 + rate) ** ((days[i] as number) / 365), 0);
+        let lo = 0;
+        let hi = 1;
+        expect(npv(lo)).toBeGreaterThan(0);
+        expect(npv(hi)).toBeLessThan(0);
+        for (let i = 0; i < 60; i++) {
+            const mid = (lo + hi) / 2;
+            if (npv(mid) > 0) {lo = mid;} else {hi = mid;}
+        }
+        for (const reverse of [true, false]) {
+            for (const sign of [1, -1]) {
+                const flows = days.map((day, i) => ({
+                    date: new Date(Date.UTC(2025, 0, 1 + (reverse ? 396 - day : day))),
+                    amount: sign * (amounts[i] as number),
+                }));
+                if (reverse) {flows.reverse();}
+                expect(calculateXirr(flows)).toBeCloseTo(reverse ? 1 / (1 + lo) - 1 : lo, 8);
+            }
+        }
+    });
+
     it('calculates an annualized return for a one-year investment', () => {
         expect(calculateXirr([
             { date: new Date('2021-01-01T00:00:00.000Z'), amount: -1000 },
