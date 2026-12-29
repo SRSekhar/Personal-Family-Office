@@ -1365,6 +1365,23 @@ describe('generated dashboard runtime modules', () => {
         expect(await response.text()).toContain('node scripts/dashboard/prepare-calculators.mjs');
     });
 
+    it('serves native temp-root assets but refuses a junction into a same-prefix sibling', async () => {
+        // Keep tmpdir() spelling here: on Windows it can contain a short
+        // user-directory alias while the native file path uses the long name.
+        const root = await createRoot();
+        const sibling = join(dirname(root), 'public-other');
+        await mkdir(sibling);
+        await writeFile(join(sibling, 'app.js'), 'export const outside = true;', 'utf8');
+        await symlink(sibling, join(root, 'linked'), 'junction');
+        const origin = await startServer(root);
+        const inside = await fetch(`${origin}/app.js`);
+        expect(inside.status).toBe(200);
+        expect(await inside.text()).toBe('export const localOnly = true;');
+        const outside = await fetch(`${origin}/linked/app.js`);
+        expect(outside.status).toBe(404);
+        expect(await outside.text()).not.toContain('outside');
+    });
+
     it('serves the dashboard through a symlinked root directory', async () => {
         const root = await createRoot();
         const linkedRoot = join(root, '..', 'linked-public');
