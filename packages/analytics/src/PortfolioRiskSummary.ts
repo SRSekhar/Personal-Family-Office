@@ -54,7 +54,7 @@ export interface PortfolioRiskHolding {
         readonly staleMinorUnits: number;
         readonly estimatedMinorUnits: number;
     };
-    /** Caller states this holding can be liquidated promptly (e.g. savings, liquid fund). */
+    /** Explicit availability overrides the cash default, including false for locked cash. */
     readonly liquid?: boolean;
 }
 
@@ -291,7 +291,7 @@ export function summarizePortfolioRisk(input: PortfolioRiskInput): PortfolioRisk
         }
         stale += quality?.staleMinorUnits ?? (h.valuationStatus === 'stale' ? v : 0);
         estimated += quality?.estimatedMinorUnits ?? (h.valuationStatus === 'estimated' ? v : 0);
-        if (h.liquid === true || h.bucket === 'cash') {
+        if (h.liquid === true || (h.liquid === undefined && h.bucket === 'cash')) {
             liquid += v;
         }
         const bucket = h.bucket ?? 'unclassified';
