@@ -35,11 +35,22 @@ import { parseRestoreDrillRecord } from './restore-drill-record.js';
  * Collections a workspace backup deliberately does not carry, with the
  * reason. Export writes this list into the payload metadata and names
  * it to the operator, so "full workspace backup" never silently omits
- * state: everything else the dashboard stores is in the payload.
- * Account connections, sync history and dashboard import history
- * joined the payload as optional v16 collections in Mission 9
+ * state. Account connections, sync history and dashboard import
+ * history joined the payload as optional v16 collections in Mission 9
  * sequence 8; connection records carry only opaque credential-store
  * handles, never credential material.
+ *
+ * The five server side stores below (AUDIT-01 A01-C06-03) live in
+ * JSON files beside the workspace database (paper portfolios beside
+ * the backtesting artifacts) and are in NO backup: neither this
+ * portable export nor the online SQLite file backup carries them,
+ * and restoring a workspace backup neither restores nor rolls them
+ * back — after a restore they still hold their pre-restore state,
+ * which may no longer match the restored workspace. Until a product
+ * backup bundle covers them, the only copy is a manual one taken
+ * while the server is stopped (see
+ * docs/operations/LOCAL_BACKUP_AND_RECOVERY.md). Naming them here is
+ * the honesty floor, not backup coverage.
  */
 export const BACKUP_EXCLUDED_COLLECTIONS = [
     { collection: 'sqliteAutoSavePreference', reason: 'browser-local preference, not workspace data' },
@@ -47,7 +58,12 @@ export const BACKUP_EXCLUDED_COLLECTIONS = [
     { collection: 'operatorAuthConfiguration', reason: 'server configuration and credentials are never written into a backup file' },
     { collection: 'serverAuditLog', reason: 'append-only server audit trail stays on the server' },
     { collection: 'backtestingDatasetsAndRuns', reason: 'covered by the separate managed backtesting backup bundle' },
-    { collection: 'onlineSqliteBackupFiles', reason: 'backup files themselves are not nested inside a workspace backup' }
+    { collection: 'onlineSqliteBackupFiles', reason: 'backup files themselves are not nested inside a workspace backup' },
+    { collection: 'workforceRuntimeStore', reason: 'server side store workforce-runtime.json beside the workspace database is not carried by any backup and is not rolled back by a workspace restore; copy it manually while the server is stopped' },
+    { collection: 'paperPortfoliosStore', reason: 'server side store paper-portfolios.json beside the backtesting artifacts is not carried by any backup and is not rolled back by a workspace restore; copy it manually while the server is stopped' },
+    { collection: 'investmentCommitteeStore', reason: 'server side store investment-committee.json beside the workspace database is not carried by any backup and is not rolled back by a workspace restore; copy it manually while the server is stopped' },
+    { collection: 'durableAutomationStore', reason: 'server side store durable-automation.json beside the workspace database is not carried by any backup and is not rolled back by a workspace restore; copy it manually while the server is stopped' },
+    { collection: 'researchWatchlistStore', reason: 'server side store research-watchlist.json beside the workspace database is not carried by any backup and is not rolled back by a workspace restore; copy it manually while the server is stopped' }
 ];
 
 /** Every top-level key a backup payload may carry, by schema version. */

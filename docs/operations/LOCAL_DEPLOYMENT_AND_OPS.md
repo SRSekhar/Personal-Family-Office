@@ -19,8 +19,13 @@ corruption response.
   `/api/v1/ready` reports not-ready when they are missing).
 - Start: `pnpm dashboard:serve` (builds, prepares, serves) or
   `node scripts/dashboard/serve.mjs` on an already-built tree.
-- Stop with Ctrl+C / SIGTERM: the server closes listeners, checkpoints
-  the SQLite WAL and closes the database. Shutdown is idempotent.
+- Stop with Ctrl+C / SIGTERM: the server stops accepting connections,
+  closes idle keep-alive sockets at once, lets in-flight requests
+  finish for up to 10 seconds, then checkpoints the SQLite WAL and
+  closes the database. A second signal, or exceeding the 10-second
+  drain bound, force-closes the remaining connections, is reported on
+  stderr, and exits non-zero — a forced stop is not a clean stop.
+  Further signals after shutdown completes are no-ops.
 
 ## Configuration (environment)
 
@@ -34,7 +39,19 @@ corruption response.
 | `PFO_BACKTEST_*_PATH` / `PFO_BACKTEST_*_DIRECTORY` | Backtesting catalog/artifact/backup locations | under the PFO-OS data directory |
 
 The database directory is created `0700`, database/WAL/SHM files
-`0600` (POSIX). Never place the database inside the git checkout.
+`0600` (POSIX). On Windows those mode bits do not set NTFS ACLs and
+the permission hardening is a no-op: protection relies entirely on
+the user-profile ACL, so keep the data directory under your own
+profile (`%LOCALAPPDATA%\PFO-OS\` by default) and never under a
+shared path. Never place the database inside the git checkout.
+
+Configuration is read once at startup: changing any `PFO_*`
+environment variable (operator-auth gate/token, Ollama proxy, store
+paths, port) has no effect on a running server and requires a
+restart to apply. There is no live configuration reload; the startup
+banner states the configuration actually in force. Durable
+automation likewise has no timer: jobs run only when an operator or
+external scheduler calls `POST /api/v1/automation/tick`.
 
 ## Health and readiness
 

@@ -85,6 +85,7 @@ import {
     ingestResearchSourceDocuments,
 } from './research-provenance.mjs';
 import { REQUEST_ID_HEADER, createServerLogger, logRequest, newRequestId } from './server-log.mjs';
+import { createGracefulShutdown } from './graceful-shutdown.mjs';
 import { HEALTH_PATH, READINESS_PATH, buildHealthProbeStatus, buildHealthStatus, buildReadinessProbeStatus, buildReadinessStatus, verifyDatabaseStartup } from './server-health.mjs';
 import { createRequestMetrics } from './server-metrics.mjs';
 import {
@@ -2677,11 +2678,18 @@ export async function startDashboardServer(options = {}) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
     const server = await startDashboardServer();
-    const stop = () => {
-        server.close(() => {
-            process.exitCode = 0;
-        });
-    };
-    process.once('SIGINT', stop);
-    process.once('SIGTERM', stop);
+    // Bounded drain: idle keep-alive sockets close at once, in-flight
+    // requests get a bounded window, and a second signal (or the
+    // drain timeout) force-closes the rest so the database close on
+    // the server 'close' event still runs. A forced drain is named
+    // on stderr and exits non-zero — it is not a clean stop.
+    const shutdown = createGracefulShutdown(server, {
+        onDrained: () => { process.exitCode = 0; },
+        onForced: (reason) => {
+            process.stderr.write(`PFO dashboard shutdown forced (${reason}): remaining connections were closed without draining.\n`);
+            process.exitCode = 1;
+        },
+    });
+    process.on('SIGINT', shutdown.stop);
+    process.on('SIGTERM', shutdown.stop);
 }
