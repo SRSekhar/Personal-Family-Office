@@ -173,9 +173,10 @@ export * from './terminal-valuation.js';
  * Costs and slippage apply to the ACTUAL execution price (the fill bar's
  * open), never to the signal bar's close.
  *
- * Volume: the run configuration's `maxVolumeParticipation` caps every
- * fill at `floor(volume * participation)` against the fill bar's realised
- * volume. A fill bar with no volume rejects the order
+ * Volume: the run configuration's `maxVolumeParticipation` caps aggregate
+ * filled quantity at `floor(volume * participation)` per instrument and
+ * fill bar. Buys and sells consume the same allowance in settlement order.
+ * A fill bar with no volume rejects the order
  * (`missingVolumePolicy: 'reject-order'`). If the requested quantity
  * exceeds the cap, the configuration's `insufficientVolumePolicy`
  * applies: `partial-fill` caps the fill at the cap, `reject-order`
@@ -436,6 +437,7 @@ export interface SimulationOrderResult {
     readonly slippageMinorUnits: number;
     /** Net cash movement: negative for a buy (cash out), positive for a sell (cash in). */
     readonly netCashMinorUnits: number;
+    /** Whole-bar cap before earlier fills. The order may use only the remaining quantity. */
     readonly volumeCapQuantity: number | null;
 }
 
@@ -612,6 +614,7 @@ const EXECUTION_TIMING_LIMITATION =
     + 'Fill-bar visibility: the fill bar must be for a calendar session opening strictly after the decision time, with recordedAt at or before the run recordedAt cutoff and an availableAt present; only its open is used for the fill price. '
     + 'Fill-bar versions are resolved from the run knowledge state (latest recordedAt wins), so a correction recorded before the cutoff may change the fill open relative to what was observable at the open; the decision itself never sees the fill bar. '
     + 'The volume-participation cap is a retrospective check against the fill bar realised volume, which is knowable only after the session closes. '
+    + 'All orders for the same instrument and fill bar share one volume cap in settlement order across both sides. '
     + 'No intraday execution, no limit/stop orders, no order-book depth, price impact or queue priority.';
 
 const CORPORATE_ACTION_LIMITATION =
@@ -1279,6 +1282,10 @@ export function runSimulation(input: SimulationRunInput): SimulationRunResult {
         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
         .map(([instrumentId, quantityScaled]) => ({ instrumentId, quantity: fromScaledQuantity(quantityScaled, quantityScale) }));
 
+    // Accumulate executed quantities in scaled units so fractional fills
+    // consume exactly their share, even across different signal times.
+    const consumedVolumeScaled = new Map<string, number>();
+
     /**
      * Settle one pending fill at its session open, in settlement order.
      * Affordability (cash for buys, holdings for sells) is evaluated
@@ -1312,20 +1319,26 @@ export function runSimulation(input: SimulationRunInput): SimulationRunResult {
             );
         } else {
             volumeCapQuantity = Math.floor(fillBar.volume * configuration.execution.maxVolumeParticipation);
-            const volumeCapScaled = volumeCapQuantity * quantityScale;
-            if (volumeCapQuantity <= 0) {
+            const barKey = JSON.stringify([pending.instrumentId, fillBar.startAt, fillBar.endAt]);
+            const consumedScaled = consumedVolumeScaled.get(barKey) ?? 0;
+            const volumeCapScaled = volumeCapQuantity * quantityScale - consumedScaled;
+            if (!Number.isSafeInteger(volumeCapScaled) || volumeCapScaled < 0) {
+                throw new RangeError('Remaining volume-participation cap is outside the safe scaled quantity range.');
+            }
+            const availableQuantity = fromScaledQuantity(volumeCapScaled, quantityScale);
+            if (volumeCapScaled === 0) {
                 shortfallReasons.push(
-                    `Volume-participation cap for instrument ${pending.instrumentId} at ${fillBar.startAt} allows zero shares.`
+                    `Volume-participation cap for instrument ${pending.instrumentId} at ${fillBar.startAt} allows zero shares after prior fills.`
                 );
             } else if (pending.quantityScaled > volumeCapScaled
                 && configuration.execution.insufficientVolumePolicy === 'reject-order') {
                 shortfallReasons.push(
-                    `Requested quantity ${String(fromScaledQuantity(pending.quantityScaled, quantityScale))} exceeds the volume-participation cap ${String(volumeCapQuantity)} and the insufficient-volume policy is reject-order.`
+                    `Requested quantity ${String(fromScaledQuantity(pending.quantityScaled, quantityScale))} exceeds the remaining volume-participation cap ${String(availableQuantity)} and the insufficient-volume policy is reject-order.`
                 );
             } else {
                 if (pending.quantityScaled > volumeCapScaled) {
                     shortfallReasons.push(
-                        `Requested quantity ${String(fromScaledQuantity(pending.quantityScaled, quantityScale))} exceeds the volume-participation cap ${String(volumeCapQuantity)}; the fill is capped under the partial-fill policy.`
+                        `Requested quantity ${String(fromScaledQuantity(pending.quantityScaled, quantityScale))} exceeds the remaining volume-participation cap ${String(availableQuantity)}; the fill is capped under the partial-fill policy.`
                     );
                 }
                 const slippageFactor = pending.side === 'buy'
@@ -1479,6 +1492,7 @@ export function runSimulation(input: SimulationRunInput): SimulationRunResult {
                             holdings.set(pending.instrumentId, remaining);
                         }
                     }
+                    consumedVolumeScaled.set(barKey, consumedScaled + filledQuantityScaled);
                     lastFillPriceMinorUnits.set(pending.instrumentId, executedPrice);
                     settledFills.push({ instrumentId: pending.instrumentId, executionAt: fillBar.startAt });
                     totalCostsMinorUnits += fixedFeeMinorUnits + proportionalCommissionMinorUnits;
@@ -1909,6 +1923,7 @@ export function runSimulation(input: SimulationRunInput): SimulationRunResult {
 
     // Fills still pending after the last decision settle now, in
     // fill-time order, before metrics are computed.
+    const settledAtLastDecision = settledFills.length;
     settleDueFills('9999-12-31T23:59:59.999Z');
     if (pendingFills.length > 0) {
         throw new RangeError('Pending fills remain after final settlement; the run cannot produce a complete audit trail.');
@@ -1954,6 +1969,23 @@ export function runSimulation(input: SimulationRunInput): SimulationRunResult {
                 `Final holding(s) in ${finalValuation.fillPriceInstrumentIds.join(', ')} valued at latest fill price: no visible bar in the final decision view; no stale or later price was substituted.`
             );
         }
+    }
+    // ADR-0005 retains the last decision's marks and return dates. Make
+    // any later settlement visible even for a sale that leaves only cash.
+    const terminalWarnings: string[] = [];
+    const lastFill = settledFills[settledFills.length - 1];
+    if (lastView && lastFill && settledFills.length > settledAtLastDecision) {
+        const lateInstruments = new Set(settledFills.slice(settledAtLastDecision).map((fill) => fill.instrumentId));
+        const preFillMarks = terminalValuation.holdingsValuedAtLatestVisibleCloseInstrumentIds
+            .filter((id) => lateInstruments.has(id));
+        terminalWarnings.push(
+            `Terminal timing mismatch: the final decision was at ${lastView.decisionAt}, but terminal cash and holdings include fills through ${lastFill.executionAt}. `
+            + (preFillMarks.length > 0
+                ? `The closing prices for ${preFillMarks.join(', ')} predate their final fills. An opening price gap can therefore appear as a gain or loss. `
+                : '')
+            + 'Total return, XIRR and CAGR can be distorted. Do not use these figures for strategy ranking without a matching valuation period.'
+        );
+        allDisclosures.push(...terminalWarnings);
     }
     allDisclosures.push(
         `Terminal valuation methodology '${TERMINAL_VALUATION_METHODOLOGY}': final portfolio value `
@@ -2040,6 +2072,7 @@ export function runSimulation(input: SimulationRunInput): SimulationRunResult {
     const survivorshipBiasStatement = [...new Set(views.map((view) => view.survivorshipBiasStatement))].join(' ');
     const limitations: readonly string[] = [
         EXECUTION_TIMING_LIMITATION,
+        ...terminalWarnings,
         corporateActionLimitation,
         corporateActionAdjustmentLimitation,
         quantityPolicyLimitation,
