@@ -205,14 +205,19 @@ describe('restore atomicity (wave B)', () => {
         expect(workspace.payload.familyMembers).toEqual(family.record.members);
 
         // Stale side token: 409 before the pre-restore backup, so no
-        // backup file is created for a restore that cannot land.
+        // backup file is created for a restore that cannot land. The
+        // only entry is the side-store pre-restore bundle from the
+        // first (landed) restore above (A01-C06-03); no SQLite
+        // pre-restore backup exists yet.
         const stale = await post({
             payload: candidate, expectedUpdatedAt: restored.updatedAt,
             expectedFamilyWealthUpdatedAt: null, expectedAccountLinksUpdatedAt: restored.updatedAt,
         });
         expect(stale.status).toBe(409);
         expect((await stale.json()).error).toMatch(/family-wealth record changed/);
-        await expect(readdir(path + '.backups')).rejects.toThrow();
+        expect(await readdir(path + '.backups')).toEqual([
+            expect.stringMatching(/^side-stores-/),
+        ]);
 
         // Malformed side token is a 400, not a silent ignore.
         const malformed = await post({

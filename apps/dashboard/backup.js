@@ -35,11 +35,21 @@ import { parseRestoreDrillRecord } from './restore-drill-record.js';
  * Collections a workspace backup deliberately does not carry, with the
  * reason. Export writes this list into the payload metadata and names
  * it to the operator, so "full workspace backup" never silently omits
- * state: everything else the dashboard stores is in the payload.
- * Account connections, sync history and dashboard import history
- * joined the payload as optional v16 collections in Mission 9
+ * state. Account connections, sync history and dashboard import
+ * history joined the payload as optional v16 collections in Mission 9
  * sequence 8; connection records carry only opaque credential-store
  * handles, never credential material.
+ *
+ * The five server side stores below (AUDIT-01 A01-C06-03) are not
+ * carried by this portable export: they live in JSON files beside
+ * the workspace database (paper portfolios beside the backtesting
+ * artifacts). They are covered by the verified side-store bundle
+ * the server creates beside every online SQLite backup and before
+ * every workspace restore; restoring them is an explicit offline
+ * operation (scripts/ops/side-store-backup.mjs), because in-memory
+ * store caches would overwrite files restored under a running
+ * server. A portable-export restore neither restores nor rolls
+ * them back.
  */
 export const BACKUP_EXCLUDED_COLLECTIONS = [
     { collection: 'sqliteAutoSavePreference', reason: 'browser-local preference, not workspace data' },
@@ -47,7 +57,12 @@ export const BACKUP_EXCLUDED_COLLECTIONS = [
     { collection: 'operatorAuthConfiguration', reason: 'server configuration and credentials are never written into a backup file' },
     { collection: 'serverAuditLog', reason: 'append-only server audit trail stays on the server' },
     { collection: 'backtestingDatasetsAndRuns', reason: 'covered by the separate managed backtesting backup bundle' },
-    { collection: 'onlineSqliteBackupFiles', reason: 'backup files themselves are not nested inside a workspace backup' }
+    { collection: 'onlineSqliteBackupFiles', reason: 'backup files themselves are not nested inside a workspace backup' },
+    { collection: 'workforceRuntimeStore', reason: 'server side store workforce-runtime.json is not in the portable export; covered by the verified side-store bundle beside the online SQLite backup, restored offline only' },
+    { collection: 'paperPortfoliosStore', reason: 'server side store paper-portfolios.json is not in the portable export; covered by the verified side-store bundle beside the online SQLite backup, restored offline only' },
+    { collection: 'investmentCommitteeStore', reason: 'server side store investment-committee.json is not in the portable export; covered by the verified side-store bundle beside the online SQLite backup, restored offline only' },
+    { collection: 'durableAutomationStore', reason: 'server side store durable-automation.json is not in the portable export; covered by the verified side-store bundle beside the online SQLite backup, restored offline only' },
+    { collection: 'researchWatchlistStore', reason: 'server side store research-watchlist.json is not in the portable export; covered by the verified side-store bundle beside the online SQLite backup, restored offline only' }
 ];
 
 /** Every top-level key a backup payload may carry, by schema version. */
