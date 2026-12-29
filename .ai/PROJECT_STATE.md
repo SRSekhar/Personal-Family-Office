@@ -1,3 +1,25 @@
+## Current state — post-Sprint 1 audit preparation (2026-12-29)
+
+**Read this section first. Everything below is dated history.**
+
+- Live main verified 2026-12-29: `eea0de6e1006aa949eea790f43c56112f699787f`,
+  zero open PRs. Sprint 1 #635-#643/#645, replacement #647, and #646
+  operating model merged CI-green exact head, pinned, read back.
+  Dependabot #620 closed superseded by #634 (main `499b65e4`).
+- Development paused: no new feature missions, no scheduled autonomous
+  development, parallel-agents hourly paused, canary unverified.
+- Audit package: `docs/audit/PFO_INDEPENDENT_AUDIT.md`,
+  `PFO_CAPABILITY_EVIDENCE_MATRIX.md`,
+  `PFO_MASTER_REMEDIATION_ROADMAP.md`. AUDIT-01: 143 findings,
+  not production-certifiable as a whole. Codex independent review of
+  exact SHA `eea0de6e` pending; Muse work is not self-accepted.
+- Residuals: A01-C05-02 (OD-05), pending-sell cash (OD-06),
+  fractional basis, replay performance, duplicate-dividend matching.
+- Owner gates fail-closed: tax, paid AI, licensed market data, broker/
+  live trading (prohibited), RSS consent, transfers, production policy.
+
+---
+
 ## PAUSED - autonomous development halted (2026-12-28)
 
 **Read this section first. Everything below it is dated history.**

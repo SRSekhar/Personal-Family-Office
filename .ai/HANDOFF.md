@@ -1,3 +1,24 @@
+## Current handoff — post-Sprint 1 (2026-12-29)
+
+**Read this section first. Everything below is dated history.**
+
+- Exact SHA for independent Codex review:
+  `eea0de6e1006aa949eea790f43c56112f699787f`, zero open PRs.
+- Codex: independently inspect merged #635-#647 diffs/tests/behaviour,
+  AUDIT-01 Tier A and Sprint 1 residuals; do not duplicate Muse
+  implementation; coordinate file ownership before remediation.
+- Muse: primary developer/delivery owner, paused for feature work
+  pending owner review of `docs/audit/` package and Codex findings.
+- Next mission recommendation: Tier A remediation (WP-01, WP-02-06,
+  WP-13-16) after owner decisions OD-05/OD-06 and Codex review.
+- Ownership hotspots (one editor at a time): `serve.mjs`,
+  `InvestmentLedgerAnalysis.ts`, `simulation.ts`,
+  `workforce-runtime.ts`, dashboard `app.js`/`index.html`.
+- Gates unchanged fail-closed; live trading prohibited; no paid
+  activation, licensed data, broker, RSS or transfers without approval.
+
+---
+
 ## PAUSED - autonomous development halted (2026-12-28)
 
 **Read this section first. Everything below it is dated history.**
