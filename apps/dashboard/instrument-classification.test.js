@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
     buildBulkInstrumentClassifications,
+    canonicalSectorIdentity,
     resolveInstrumentClassification,
     toRiskHoldingClassification,
     validateInstrumentClassifications,
@@ -24,6 +25,17 @@ describe('dashboard instrument classification mirror', () => {
             { id: 'c2', instrumentId: 'nope', assetClass: 'equity', provenance: 'user-entered',
                 effectiveFrom: '2026-01-01', recordedAt: '2026-01-02T00:00:00.000Z' },
         ], { instruments })).toThrow(/unknown instrument/);
+    });
+
+    it('canonicalises sector variants to one identity and label (A01-C04-03)', () => {
+        expect(canonicalSectorIdentity('  Private   Banking ')).toBe('private banking');
+        const records = validateInstrumentClassifications([
+            { id: 'c1', instrumentId: 'eq-1', sector: 'banking', provenance: 'user-entered',
+                effectiveFrom: '2026-01-01', recordedAt: '2026-01-02T00:00:00.000Z' },
+            { id: 'c2', instrumentId: 'fund-1', sector: ' Banking ', provenance: 'user-entered',
+                effectiveFrom: '2026-01-01', recordedAt: '2026-01-02T00:00:00.000Z' },
+        ], { instruments });
+        expect(records.map((record) => record.sector)).toEqual(['Banking', 'Banking']);
     });
 
     it('uses an explicit missing-sector update only from its recorded cutoff', () => {
