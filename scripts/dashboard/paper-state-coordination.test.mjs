@@ -264,3 +264,37 @@ it('fails closed before reading state or releasing the writer on guard ACL failu
     expect(readFileSync(path)).toEqual(bytes);
     expect(readFileSync(path + '.lock', 'utf8')).toBe(marker);
 });
+
+it('blocks a writer while a recovery guard remains after lock release', () => {
+    const path = statePath();
+    const store = createPaperPortfolioStateFile(path);
+    store.persist({ accounts: [] });
+    const original = readFileSync(path);
+    writeFileSync(path + '.lock.recovery', 'interrupted recovery');
+    expect(() => store.persist({ accounts: [] })).toThrow(/recovery guard/);
+    expect(readFileSync(path + '.lock.recovery', 'utf8')).toBe('interrupted recovery');
+    expect(existsSync(path + '.lock')).toBe(false);
+    expect(readFileSync(path)).toEqual(original);
+});
+
+it('keeps the lock and original state on a recovery archive ACL failure', () => {
+    const path = statePath();
+    createPaperPortfolioStateFile(path).persist({ accounts: [] });
+    const bytes = readFileSync(path);
+    const pid = Number(execFileSync(process.execPath, ['-p', 'process.pid']));
+    const marker = JSON.stringify({ host: hostname(), pid, token: 'dead' });
+    writeFileSync(path + '.lock', marker);
+    runFault(path, `
+        process.env.SystemRoot ||= '/windows';
+        Object.defineProperty(process, 'platform', { value: 'win32' });
+        cp.execFileSync = (name, args) => {
+            if (name.endsWith('whoami.exe')) return 'S-1-5-18';
+            if (args[0].includes('.recovered-')) throw Error('archive ACL denied');
+        };
+        syncBuiltinESMExports();
+        assert.throws(() => recoverPaperLock(path, 'dead'), /archive ACL denied/);
+        assert(!fs.existsSync(guard));
+    `);
+    expect(readFileSync(path + '.lock', 'utf8')).toBe(marker);
+    expect(readFileSync(path)).toEqual(bytes);
+});

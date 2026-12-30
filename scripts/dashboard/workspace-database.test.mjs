@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+import { URL } from 'node:url';
 import { assertPrivateFilePermissions } from '../tests/private-file-permissions.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
@@ -1315,3 +1317,42 @@ describe('aiProviderSelection server round-trip (integrity audit)', () => {
         expect(reopened.saveWorkspace(reopened.getWorkspace().payload, reopened.getWorkspace().updatedAt).aiSelectedProvider).toBe('claude');
     });
 });
+
+it('does not publish a backup or change committed history after a denied backup ACL', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'pfo-backup-acl-'));
+    directories.push(directory);
+    const path = join(directory, 'history.sqlite');
+    const db = new WorkspaceDatabase(path);
+    try {
+        db.saveWorkspace(payload(), null);
+        const before = db.getWorkspace();
+        const moduleUrl = new URL('./workspace-database.mjs', import.meta.url).href;
+        execFileSync(process.execPath, ['--input-type=module', '-e', `
+            import cp from 'node:child_process';
+            import assert from 'node:assert/strict';
+            import { syncBuiltinESMExports } from 'node:module';
+            import { WorkspaceDatabase } from ${JSON.stringify(moduleUrl)};
+            const db = new WorkspaceDatabase(process.argv[1]);
+            try {
+                process.env.SystemRoot ||= '/windows';
+                Object.defineProperty(process, 'platform', { value: 'win32' });
+                cp.execFileSync = (name, args) => {
+                    if (name.endsWith('whoami.exe')) return 'S-1-5-18';
+                    assert(args[0].includes('.initializing-'));
+                    throw Error('backup ACL denied');
+                };
+                syncBuiltinESMExports();
+                await assert.rejects(db.createOnlineBackup(), /backup ACL denied/);
+            } finally {
+                db.close();
+            }
+        `, path]);
+        expect(db.getWorkspace()).toEqual(before);
+        const files = readdirSync(path + '.backups');
+        expect(files).toHaveLength(1);
+        expect(files[0]).toContain('.initializing-');
+        expect(statSync(join(path + '.backups', files[0])).size).toBe(0);
+    } finally {
+        db.close();
+    }
+}, 20000);

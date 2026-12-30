@@ -1,3 +1,5 @@
+> Historical baseline. See [integrated audit register and handover](INTEGRATED_AUDIT.md) for later verification.
+
 # Remaining gaps — remediation slice 1
 
 Baseline `main` `69198be2` (2026-12-29). This register records gaps;

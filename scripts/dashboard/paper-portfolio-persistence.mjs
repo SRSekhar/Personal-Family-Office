@@ -134,6 +134,16 @@ export function parsePaperPortfolioState(serialized) {
     return payload;
 }
 
+function requireNoRecovery(lockPath) {
+    try {
+        lstatSync(lockPath + '.recovery');
+    } catch (error) {
+        if (error.code === 'ENOENT') return;
+        throw error;
+    }
+    throw new Error('Paper recovery guard present. Verify offline recovery before writing.');
+}
+
 function verifyOwner(path, fd, expected) {
     const held = fstatSync(fd, { bigint: true });
     const current = lstatSync(path, { bigint: true });
@@ -205,6 +215,7 @@ export function createPaperPortfolioStateFile(filePath) {
             const lock = openSync(lockPath, 'wx', 0o600);
             let metadata;
             try {
+                requireNoRecovery(lockPath);
                 protectNewFile(lockPath);
                 metadata = JSON.stringify({ host: hostname(), pid: process.pid,
                     acquired: new Date().toISOString(), token: randomUUID() });
@@ -221,6 +232,7 @@ export function createPaperPortfolioStateFile(filePath) {
                 } finally {
                     closeSync(handle);
                 }
+                requireNoRecovery(lockPath);
                 verifyOwner(lockPath, lock, metadata);
                 if (fingerprint() !== expected) throw new Error('Paper state changed during publication.');
                 renameSync(temporary, filePath);

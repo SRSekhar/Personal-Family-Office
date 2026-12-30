@@ -1,3 +1,5 @@
+> Historical baseline. See [integrated audit register and handover](INTEGRATED_AUDIT.md) for later verification.
+
 # Audit findings status — remediation slice 1 (docs/registers)
 
 Date: 2026-12-29 (Asia/Calcutta). Baseline verified live via GitHub read
