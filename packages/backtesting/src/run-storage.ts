@@ -685,7 +685,8 @@ export function validateBacktestRunResult(
     let totalFixedFees = 0;
     let totalCommissions = 0;
     let totalSlippage = 0;
-    if (result.terminalTimingPolicy !== undefined && result.terminalTimingPolicy !== 'last-decision-v1') {
+    const recordedPolicy: unknown = result.terminalTimingPolicy;
+    if (recordedPolicy !== undefined && recordedPolicy !== 'last-decision-v1') {
         throw new RangeError('Unknown terminal timing policy.');
     }
     const cutoff = result.terminalTimingPolicy === 'last-decision-v1'
@@ -845,7 +846,7 @@ export function validateBacktestRunResult(
                     throw new RangeError('Order net cash movement does not reconcile with its gross value and costs.');
                 }
             }
-            if (cutoff && order.executionAt && order.executionAt > cutoff) continue;
+            if (cutoff && order.executionAt && order.executionAt > cutoff) { continue; }
             totalFixedFees += order.fixedFeeMinorUnits;
             totalCommissions += order.proportionalCommissionMinorUnits;
             totalSlippage += order.slippageMinorUnits;
