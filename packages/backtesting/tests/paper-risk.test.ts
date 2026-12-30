@@ -960,3 +960,25 @@ describe('strategy signals to paper orders (closure P1)', () => {
         expect(portfolio.getOrders()).toHaveLength(0);
     });
 });
+
+it('OD-06 A reserves buys and excludes contingent proceeds until cash settles', () => {
+    const intent = { instrumentId: 'instrument-2', side: 'buy' as const, quantity: 1, referencePriceMinorUnits: 1_000_000 };
+    const sale = { ...intent, instrumentId: 'instrument-1', side: 'sell' as const };
+    const check = (cashMinorUnits: number, price: number, openOrders: PaperRiskAccountState['openOrders']): ReturnType<typeof evaluatePaperPreTradeRisk> =>
+        evaluatePaperPreTradeRisk({ maxOpenOrders: 10 }, state({
+            cashMinorUnits, openOrders, portfolioValueMinorUnits: cashMinorUnits + 1_000_000,
+            positions: [{ instrumentId: 'instrument-1', quantity: 1, valueMinorUnits: 1_000_000 }]
+        }), { ...intent, referencePriceMinorUnits: price });
+    const refused = check(0, 1_000_000, [sale]);
+    expect(refused.allowed).toBe(false);
+    expect(refused.breaches).toContainEqual(expect.objectContaining({
+        code: 'insufficient-cash', limitMinorUnits: 0
+    }));
+    expect(refused.breaches.find(b => b.code === 'insufficient-cash')?.detail).toContain('contingent');
+    const buy = { ...intent, referencePriceMinorUnits: 600_000 };
+    expect(check(1_000_000, 500_000, [buy]).allowed).toBe(false);
+    expect(check(1_000_000, 400_000, [buy]).allowed).toBe(true);
+    expect(check(400_000, 400_001, [sale]).allowed).toBe(false);
+    expect(check(1_000_000, 1_000_000, []).allowed).toBe(true);
+    expect(check(1_000_000, 1, [{ ...sale, referencePriceMinorUnits: null }]).allowed).toBe(false);
+});

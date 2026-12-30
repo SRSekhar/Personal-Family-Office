@@ -379,7 +379,7 @@ describe('benchmark and risk-adjusted metrics (IPM-08.4)', () => {
         expect(result.metrics.trackingError).toBeNull();
         expect(result.metrics.trackingErrorUnavailableReason).toMatch(/at least two decision valuations/i);
         expect(result.metrics.informationRatio).toBeNull();
-        expect(result.metrics.turnover).toBeCloseTo(0.1, 10);
+        expect(result.metrics.turnover).toBeCloseTo(0, 10);
         expect(result.metrics.benchmarkTotalReturn).toBeCloseTo(0, 10);
         expect(result.metrics.alphaVsBenchmark).toBeCloseTo(0, 10);
     });

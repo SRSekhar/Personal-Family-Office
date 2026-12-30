@@ -716,6 +716,8 @@ document.querySelector('#paper-portfolio-risk-button')?.addEventListener('click'
                 formatInr(a.holdingsValueMinorUnits) +
                 ' · open orders ' +
                 a.openOrderCount +
+                ' � pending sells (contingent, excluded from buying power) ' +
+                (a.contingentProceedsMinorUnits == null ? 'unpriced' : formatInr(a.contingentProceedsMinorUnits)) +
                 ' · breaches: ' +
                 (a.breaches.map((b) => b.code).join(', ') || 'none') +
                 ' · live trading disabled.';

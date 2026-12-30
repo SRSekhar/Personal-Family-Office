@@ -68,13 +68,11 @@ PROVISIONAL_A01_A10_REGISTER.md).
   copies, so behavioural retest can proceed in a fresh copy — it has
   not yet been executed and no pass is claimed here.
 
-## Owner decisions still open
+## Owner decisions updated in Sprint 2
 
-- OD-05 (terminal-valuation timing, A01-C05-02): recommendation A
-  (exclude post-decision fills + label), unruled; no policy
-  implementation before ruling.
-- OD-06 (pending-sell buying power): recommendation A (exclude, with
-  contingent-proceeds disclosure), unruled.
+- OD-05 A accepted. Exclude late fills from terminal metrics and label subsequent settlements.
+- OD-06 A accepted. Exclude pending sales and disclose contingent proceeds.
+
 - Standing owner gates fail-closed: tax rules, paid AI/market-data,
   broker/live trading (prohibited), external accounts, RSS consent,
   production policy, transfers/irreversible actions.

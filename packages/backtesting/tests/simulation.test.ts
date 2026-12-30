@@ -429,8 +429,8 @@ describe('historical simulation engine, next-bar-open execution (TIME-005/TIME-0
         expect(later?.executedPriceMinorUnits).toBe(6000);
         expect(later?.executionAt).toBe(OPEN4);
         expect(result.decisions[1]?.memberInstrumentIds).toEqual(['instrument-1', 'instrument-2']);
-        // Final value: cash 9400 + 10 shares valued at the last visible close (D3, 60) = 10000.
-        expect(result.metrics.finalCashMinorUnits).toBe(940_000);
+        expect(later?.netCashMinorUnits).toBe(-60_000);
+        expect(result.metrics.finalCashMinorUnits).toBe(1_000_000);
         expect(result.metrics.finalPortfolioValueMinorUnits).toBe(1_000_000);
     });
 
@@ -782,14 +782,16 @@ describe('historical simulation engine, next-bar-open execution (TIME-005/TIME-0
         expect(early.decisions[1]?.portfolioValueMinorUnits).toBe(1_000_000);
         expect(early.decisions[1]?.orders[0]?.status).toBe('filled');
         expect(early.decisions[1]?.orders[0]?.executionAt).toBe(OPEN2);
-        // Both fills settle after the last decision: final cash 8000, holdings 20.
-        expect(early.metrics.finalCashMinorUnits).toBe(800_000);
+        expect(early.decisions.flatMap(d => d.orders).reduce((sum, o) => sum + o.netCashMinorUnits, 0)).toBe(-200_000);
+        expect(early.metrics.finalCashMinorUnits).toBe(1_000_000);
         expect(early.metrics.finalPortfolioValueMinorUnits).toBe(1_000_000);
 
         // A holding bought before any bar is visible is valued at its fill
         // price (its actual transaction price), with disclosure.
         const costBasis = run({
-            decisionTimes: ['2026-01-01T09:00:00.000Z'],
+            datasets: [dataset({ bars: dataset().bars.map(b => b.endAt === DAY1
+                ? { ...b, availableAt: DEC2, recordedAt: DEC2 } : b) })],
+            decisionTimes: ['2026-01-01T09:00:00.000Z', OPEN2],
             strategy: scriptedStrategy({
                 '2026-01-01T09:00:00.000Z': [{ instrumentId: 'instrument-1', side: 'buy', quantity: 10 }]
             })
@@ -857,7 +859,7 @@ describe('historical simulation engine, next-bar-open execution (TIME-005/TIME-0
         const result = run({
             config: configuration({ initialCapital: { amount: 1000, currency: Currency.INR } }),
             datasets: [fixture],
-            decisionTimes: [DEC1, DEC3],
+            decisionTimes: [DEC1, DEC3, DEC4],
             strategy: scriptedStrategy({
                 [DEC1]: [{ instrumentId: 'instrument-1', side: 'buy', quantity: 1 }],
                 [DEC3]: [{ instrumentId: 'instrument-1', side: 'sell', quantity: 1 }]
@@ -1413,33 +1415,34 @@ describe('simulation audit probes: lot partial fills and fill-bar ties', () => {
 });
 
 describe('ruling 1A: terminal valuation methodology and cash disclosure', () => {
-    it('flags pre-fill closing prices and post-decision settlement without changing ruling 1A amounts', () => {
+    it('excludes post-terminal price gaps while preserving actual settlement', () => {
         const gap = dataset({
             bars: dataset().bars.map((item) => item.endAt === DAY2 ? { ...item, open: 200, high: 200 } : item)
         });
         const strategy = scriptedStrategy({ [DEC1]: [{ instrumentId: 'instrument-1', side: 'buy', quantity: 10 }] });
         const result = run({ datasets: [gap], strategy, decisionTimes: [DEC1] });
-        // The opening gap of 100 x 10 is included because the final visible close is still 100.
-        expect(result.metrics.terminalValuation.totalValueMinorUnits).toBe(900_000);
-        const warning = result.disclosures.find((line) => line.startsWith('Terminal timing mismatch:'));
+        expect(result.decisions[0]?.orders[0]?.netCashMinorUnits).toBe(-200_000);
+        expect(result.metrics.totalReturn).toBe(0);
+        expect(result.metrics.terminalValuation.totalValueMinorUnits).toBe(1_000_000);
+        const warning = result.disclosures.find((line) => line.startsWith('Post-terminal settlement'));
         expect(warning).toContain(DEC1);
         expect(warning).toContain(OPEN2);
-        expect(warning).toContain('instrument-1 predate');
+        expect(warning).toContain('buy 10 instrument-1');
         expect(result.limitations).toContain(warning);
         const aligned = run({ datasets: [gap], strategy, decisionTimes: [DEC1, DEC2] });
-        expect(aligned.disclosures.join(' ')).not.toContain('Terminal timing mismatch:');
+        expect(aligned.disclosures.join(' ')).not.toContain('Post-terminal settlement');
     });
 
     it('distinguishes a late liquidation from a pre-fill holding mark and ignores rejected orders', () => {
         const buy: SimulationOrderIntent = { instrumentId: 'instrument-1', side: 'buy', quantity: 2 };
         const sell: SimulationOrderIntent = { ...buy, side: 'sell' };
         const sale = run({ decisionTimes: [DEC1, DEC2], strategy: scriptedStrategy({ [DEC1]: [buy], [DEC2]: [sell] }) });
-        expect(sale.metrics.terminalValuation.holdingsValueMinorUnits).toBe(0);
-        const warning = sale.disclosures.find((line) => line.startsWith('Terminal timing mismatch:'));
+        expect(sale.metrics.terminalValuation.holdingsValueMinorUnits).toBe(22_000);
+        const warning = sale.disclosures.find((line) => line.startsWith('Post-terminal settlement'));
         expect(warning).toContain(OPEN3);
         expect(warning).not.toContain('predate');
         const rejected = run({ decisionTimes: [DEC1], strategy: scriptedStrategy({ [DEC1]: [sell] }) });
-        expect(rejected.disclosures.join(' ')).not.toContain('Terminal timing mismatch:');
+        expect(rejected.disclosures.join(' ')).not.toContain('Post-terminal settlement');
     });
 
     it('labels a hybrid terminal value and discloses cash vs holdings (visible-close basis)', () => {
@@ -1479,11 +1482,13 @@ describe('ruling 1A: terminal valuation methodology and cash disclosure', () => 
 
     it('names holdings valued at the latest fill price in the terminal breakdown', () => {
         // Decision before any bar is visible: the buy fills at the D2
-        // open 100 after the last decision, and the final view has no
+        // open 100 at the last decision, and the final view has no
         // visible bar, so the holding rests on its fill price. Terminal
         // value cash 9000 + 10 x 100 = 10000 is still hybrid.
         const result = run({
-            decisionTimes: ['2026-01-01T09:00:00.000Z'],
+            datasets: [dataset({ bars: dataset().bars.map(b => b.endAt === DAY1
+                ? { ...b, availableAt: DEC2, recordedAt: DEC2 } : b) })],
+            decisionTimes: ['2026-01-01T09:00:00.000Z', OPEN2],
             strategy: scriptedStrategy({
                 '2026-01-01T09:00:00.000Z': [
                     { instrumentId: 'instrument-1', side: 'buy', quantity: 10 }
@@ -1566,4 +1571,24 @@ it('retains a departing member in history and rejects buys during its membership
     expect(result.decisions[1]?.orders[0]?.shortfallReasons.join(' ')).toMatch(/not a member/i);
     expect(result.decisions[2]?.orders[0]?.status).toBe('filled');
     expect(result.decisions[2]?.orders[0]?.executionAt).toBe(OPEN4);
+});
+
+it('OD-05 A excludes both directions of a late gap and retains the partial fill audit', () => {
+    for (const open of [50, 100, 200]) {
+        const bars = dataset().bars.map(b => b.endAt === DAY3
+            ? { ...b, open, low: Math.min(b.low, open), high: Math.max(b.high, open) } : b);
+        const result = run({
+            datasets: [dataset({ bars })], decisionTimes: [DEC1, DEC2],
+            strategy: scriptedStrategy({ [DEC2]: [{ instrumentId: 'instrument-1', side: 'buy', quantity: 2000 }] })
+        });
+        const fill = result.decisions[1]?.orders[0];
+        expect(fill?.executionAt).toBe(OPEN3);
+        expect(fill?.filledQuantity).toBeGreaterThan(0);
+        expect(fill?.filledQuantity).toBeLessThan(2000);
+        expect(result.metrics.totalReturn).toBe(0);
+        expect(result.metrics.cagr).toBeCloseTo(0, 8);
+        expect(result.metrics.xirr).toBeCloseTo(0, 6);
+        expect(result.metrics.finalCashMinorUnits).toBe(1_000_000);
+        expect(result.terminalTimingPolicy).toBe('last-decision-v1');
+    }
 });

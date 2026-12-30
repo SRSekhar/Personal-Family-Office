@@ -659,3 +659,16 @@ describe('run-record outcome integrity audit probes', () => {
             .rejects.toThrow(/window|decision/i);
     });
 });
+
+it('keeps legacy timing records immutable when storing an otherwise identical aligned run', async () => {
+    const { store } = await createStore();
+    const config = configuration();
+    const current = runResult();
+    const legacy = { ...current, disclosures: current.disclosures.filter(line => !line.startsWith('OD-05 A')) };
+    delete legacy.terminalTimingPolicy;
+    const previous = await store.storeRun(legacy, config, provenance);
+    const next = await store.storeRun(current, config, provenance);
+    expect(next.id).not.toBe(previous.id);
+    expect((await store.loadRun(previous.id)).result).toEqual(legacy);
+    expect((await store.loadRun(next.id)).result.terminalTimingPolicy).toBe('last-decision-v1');
+});

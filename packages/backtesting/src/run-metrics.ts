@@ -450,7 +450,12 @@ export function computeRunMetrics(result: SimulationRunResult, startAt: IsoTimes
                   endAt: lastDecisionAt,
               });
     const tradeStatistics = computeTradeStatistics({
-        decisions: result.decisions,
+        decisions: result.terminalTimingPolicy === 'last-decision-v1' && lastDecisionAt
+            ? result.decisions.map((decision) => ({
+                ...decision,
+                orders: decision.orders.filter((order) => !order.executionAt || order.executionAt <= lastDecisionAt)
+            }))
+            : result.decisions,
         finalPortfolioValueMinorUnits: result.metrics.finalPortfolioValueMinorUnits,
         finalCashMinorUnits: result.metrics.finalCashMinorUnits,
         corporateActionAdjustmentsApplied: result.corporateActionAdjustmentsApplied,
