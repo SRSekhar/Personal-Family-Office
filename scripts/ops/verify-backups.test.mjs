@@ -7,6 +7,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WorkspaceDatabase } from '../dashboard/workspace-database.mjs';
+import { createSideStoreBackup } from '../dashboard/side-store-backup.mjs';
 import { BacktestDatasetWorkspace } from '../../packages/backtesting/dist/index.js';
 import { Currency } from '../../packages/models/dist/index.js';
 
@@ -329,6 +330,27 @@ describe('verify-backups CLI', () => {
         const usage = await runCli(['--nope']);
         expect(usage.code).toBe(2);
         expect(usage.stderr).toContain('Unknown argument');
+    }, 30000);
+
+    it('verifies side-store bundles beside the SQLite backup and fails a tampered one', async () => {
+        const { databasePath } = await makeSqliteBackup();
+        const bundle = createSideStoreBackup({
+            storePaths: {},
+            backupDirectory: databasePath + '.backups',
+        });
+        const ok = await runCli(['--database-path', databasePath, '--json']);
+        expect(ok.code).toBe(0);
+        const okReport = JSON.parse(ok.stdout);
+        expect(okReport.sideStores).toEqual([
+            expect.objectContaining({ id: bundle.id, ok: true }),
+        ]);
+
+        await writeFile(join(bundle.directory, 'manifest.json'), '{"tampered":true}');
+        const tampered = await runCli(['--database-path', databasePath, '--json']);
+        expect(tampered.code).toBe(1);
+        const report = JSON.parse(tampered.stdout);
+        expect(report.sideStores[0].ok).toBe(false);
+        expect(report.sideStores[0].problems.join(' ')).toMatch(/manifest/u);
     }, 30000);
 
     it('refuses a drill target that does not exist', async () => {

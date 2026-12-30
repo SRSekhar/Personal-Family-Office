@@ -7,7 +7,7 @@ import { BACKUP_EXCLUDED_COLLECTIONS } from '../../apps/dashboard/backup.js';
 /**
  * AUDIT-01 A01-C06-03 regression: the five server side stores live
  * in JSON files beside the workspace database (paper portfolios
- * beside the backtesting artifacts) and are carried by no backup.
+ * beside the backtesting artifacts) and are excluded from portable backups.
  * The exclusion disclosure must name every one of them — in the
  * exported metadata and in the recovery guide — so "full workspace
  * backup" never silently omits them, and a restore is never
@@ -27,6 +27,8 @@ describe('backup excluded collections disclose the side stores', () => {
             const entry = BACKUP_EXCLUDED_COLLECTIONS.find((candidate) => candidate.collection === collection);
             expect(entry, `${collection} must be disclosed as excluded`).toBeDefined();
             expect(entry.reason).toContain(fileName);
+            expect(entry.reason).toContain('verified side-store bundle');
+            expect(entry.reason).toContain('portable JSON');
             expect(entry.reason).toContain('not carried by any backup');
             expect(entry.reason).toContain('not rolled back by a workspace restore');
             expect(entry.reason).toContain('while the server is stopped');
