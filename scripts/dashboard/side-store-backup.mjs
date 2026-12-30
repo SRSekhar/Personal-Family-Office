@@ -609,10 +609,14 @@ export function restoreSideStoreBackup({
                 + 'refusing a partial restore. Nothing was changed.',
             );
         }
+        const bytes = readFileSync(join(bundleDirectory, store.fileName));
+        if (sha256(bytes) !== store.sha256) {
+            fail('Bundle changed after verification. Nothing was restored.');
+        }
         toRestore.push({
             definition,
             targetPath,
-            bytes: readFileSync(join(bundleDirectory, store.fileName)),
+            bytes,
             sha256: store.sha256,
         });
     }
@@ -668,6 +672,11 @@ export function restoreSideStoreBackup({
         const rollbackFailures = [];
         for (const entry of [...renamed].reverse()) {
             try {
+                // Another writer may have committed after our rename. Never
+                // replace or delete bytes we cannot identify as our own.
+                if (currentTargetHash(entry.definition, entry.targetPath) !== entry.sha256) {
+                    fail('Concurrent change after publication. Preserve this store for manual reconciliation.');
+                }
                 if (entry.originalBytes === null) {
                     rmSync(entry.targetPath, { force: true });
                 } else {
@@ -689,7 +698,7 @@ export function restoreSideStoreBackup({
             fail(
                 `Side-store restore failed (${error instanceof Error ? error.message : String(error)}) and rollback `
                 + `also failed for ${rollbackFailures.join('; ')}. The pre-restore snapshot ${preRestore.id} `
-                + 'holds the original stores; restore it with the server stopped before starting the server.',
+                + 'holds the original stores. Keep the server stopped and reconcile newer changes before recovery.',
             );
         }
         throw error;

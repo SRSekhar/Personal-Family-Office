@@ -1,0 +1,17 @@
+# Independent recovery drill
+
+Use a separate authorized device, the same application commit, supported Node and pnpm versions, a frozen lockfile install, private local storage and a disposable synthetic workspace. Stop writers, workers and automatic restarts. Record source and target device identifiers without secrets, application SHA, UTC times and operator. Directory isolation on one machine is only an automated rehearsal.
+
+| Material | Coverage |
+| --- | --- |
+| Workspace SQLite | Use the verified online backup for the whole committed database including snapshot, family record, account links and schema metadata. Never transport live WAL, SHM or journal files as an independent backup. |
+| Workforce runtime, paper portfolio, investment committee, durable automation, research watchlist | Separate manifest and checksummed files beside the online backup. Inventory all five statuses. Missing and unconfigured stores are preserved during restore. |
+| datasets.sqlite | Separate managed dataset bundle with its artifacts and manifest. Verify listed findings, import reports and account documents according to bundle version. |
+| runs.sqlite, versioned-store.sqlite, family-office.sqlite | Excluded from workspace and five-store bundles. Inventory configured catalogs and associated artifact directories separately. Require verified offline copies of each consistent set before attempting whole-installation recovery. |
+| Audit logs, environment settings, credentials, browser preferences, encryption keys | Excluded. Preserve logs separately, provision fresh operator configuration and supply keys outside the transfer. |
+
+1. Create the online backup and companion bundle at a quiet point. Save their paths, IDs, independent SHA-256 digests, expected revisions and record counts outside the transfer. A partial response is a failed drill. The portable encrypted JSON export is a separate recovery surface. Its authentication does not protect raw SQLite or side-store files. Use approved encrypted storage in transit and at rest.
+2. Transfer only copies into an empty private directory. Verify trusted digests before opening anything. Use the encrypted export CLI verify command with the separately supplied passphrase for portable exports. Stop on authentication errors. Never pass a passphrase on the command line.
+3. On the destination use exclusive creation, never force replacement. Check SQLite integrity_check returns ok and schema is supported. Set isolated absolute paths for every store. Follow LOCAL_BACKUP_AND_RECOVERY.md to verify the side-store bundle and restore offline with --confirm-server-stopped. Retain the pre-restore bundle. Restore dataset dependencies before paper replay. Check the five file digests and compare source and target schema, revisions, history, balances and pending orders.
+4. On interruption keep all processes stopped. Preserve originals, partial files, markers and both manifests. Compare each target to original and intended hashes. Reconcile any third version manually. A process crash can leave a mixed set. Never blindly roll back a newer commit. See PAPER_LOCK_RECOVERY.md for abandoned locks.
+5. Start one isolated instance with external integrations disabled. Confirm read-only reports and history match, then stop it. Record results, omissions and evidence paths. A real second-device pass requires evidence from two distinct devices. No such pass is asserted here.
