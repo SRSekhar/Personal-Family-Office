@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { analyzeInvestmentAllocation, selectInvestmentAllocationPolicy, validateInvestmentAllocationPolicies, validateInvestmentAllocationPolicy } from './investment-allocation.js';
+import { analyzeInvestmentAllocation, sectorTargetOptions, selectInvestmentAllocationPolicy, validateInvestmentAllocationPolicies, validateInvestmentAllocationPolicy } from './investment-allocation.js';
 
 const accounts = [
     { id: 'account-1', name: 'Broker A', currency: 'INR' },
@@ -180,6 +180,14 @@ describe('classification-grouped allocation (C→K consumption)', () => {
             actualValue: 30000, targetWeightPercent: 30, driftValue: 0,
         });
         expect(targets[0].key).toBe('Private  Banking');
+    });
+
+    it('offers one sector target option per case-folded identity (A01-C04-03)', () => {
+        expect(sectorTargetOptions([
+            { sector: 'banking' }, { sector: ' Banking ' }, { sector: 'BANKING' },
+            { sector: 'Energy' }, { sector: 'Unclassified' }, { sector: undefined }, {},
+        ])).toEqual(['Banking', 'Energy']);
+        expect(sectorTargetOptions([])).toEqual([]);
     });
 
     it('keeps the literal missing sector in agreement with allocation coverage and drill-down', () => {

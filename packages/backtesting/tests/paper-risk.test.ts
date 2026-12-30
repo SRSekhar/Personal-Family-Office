@@ -904,6 +904,17 @@ describe('strategy signals to paper orders (closure P1)', () => {
         }).not.toThrow();
     });
 
+    it('reserves open buys across different strategies and preserves same-signal idempotency', () => {
+        const portfolio = createPaperPortfolio(paperConfig());
+        const first = { ...definition, constraints: { maxPositions: 1 } };
+        const second = { ...first, id: 'synthetic-other-strategy' };
+        const placed = portfolio.placeStrategyOrders(first, DEC2);
+        expect(placed.orders).toHaveLength(1);
+        expect(portfolio.placeStrategyOrders(second, DEC2).intents).toEqual([]);
+        expect(portfolio.placeStrategyOrders(first, DEC2).orders[0]?.id).toBe(placed.orders[0]?.id);
+        expect(portfolio.getOrders()).toHaveLength(1);
+    });
+
     it('no look-ahead: a later price rise cannot create an earlier signal', () => {
         const portfolio = createPaperPortfolio(paperConfig());
         // DEC1 sees only day-1 close: rule cannot be established.

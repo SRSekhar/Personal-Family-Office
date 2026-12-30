@@ -1,9 +1,10 @@
+import { assertPrivateFilePermissions } from '../tests/private-file-permissions.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import process from 'node:process';
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WORKSPACE_PAYLOAD_MAX_BYTES, WORKSPACE_PAYLOAD_WARNING_PERCENT, payloadCapacity, WorkspaceConflictError, WorkspaceDatabase, WorkspaceValidationError, resolveDatabasePath } from './workspace-database.mjs';
 
@@ -740,7 +741,7 @@ describe('SQLite workspace persistence schema v16', () => {
         expect(resolveDatabasePath({ PFO_DATABASE_PATH: './private-data/pfo.sqlite' }, '/home/test', 'linux')).toBe(join(process.cwd(), 'private-data', 'pfo.sqlite'));
         expect(resolveDatabasePath({}, '/home/test', 'linux')).toBe('/home/test/.local/share/PFO-OS/pfo-os.sqlite');
         expect(resolveDatabasePath({ LOCALAPPDATA: 'C:\\Users\\test\\AppData\\Local' }, 'C:\\Users\\test', 'win32'))
-            .toBe(join('C:\\Users\\test\\AppData\\Local', 'PFO-OS', 'pfo-os.sqlite'));
+            .toBe(win32.join('C:\\Users\\test\\AppData\\Local', 'PFO-OS', 'pfo-os.sqlite'));
     });
     it('creates and restores a verified online SQLite backup across all 33 collections with stable IDs', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'pfo-sqlite-recovery-drill-')); directories.push(directory);
@@ -813,6 +814,7 @@ describe('SQLite workspace persistence schema v16', () => {
         });
         expect(backup.bytes).toBeGreaterThan(0);
         expect(existsSync(backup.path)).toBe(true);
+        await assertPrivateFilePermissions(backup.path, true);
         if (process.platform !== 'win32') expect(statSync(backup.path).mode & 0o777).toBe(0o600);
         expect(committed).toMatchObject({
             recordCount: 2, goalCount: 1, cashFlowTransactionCount: 1, budgetCount: 1, historicalSnapshotCount: 1,

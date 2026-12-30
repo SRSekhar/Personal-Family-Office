@@ -1,7 +1,8 @@
-import { sectorIdentity } from './analytics-runtime/PortfolioRiskSummary.js';
+import { preferredSectorLabel, sectorIdentity } from './analytics-runtime/PortfolioRiskSummary.js';
 import {
     INSTRUMENT_ASSET_CLASSES, INSTRUMENT_CAP_BANDS, INSTRUMENT_FUND_CATEGORIES, INSTRUMENT_GEOGRAPHIES,
-    resolveInstrumentClassification, summarizeClassificationCoverage, validateInstrumentClassifications
+    canonicalSectorIdentity, resolveInstrumentClassification, summarizeClassificationCoverage,
+    validateInstrumentClassifications
 } from './instrument-classification.js';
 
 const CURRENCIES = new Set(['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'JPY', 'AUD', 'CAD', 'CHF']);
@@ -31,6 +32,26 @@ function requireDate(value, label) {
 function requireTimestamp(value, label) {
     if (typeof value !== 'string' || !Number.isFinite(Date.parse(value)) || new Date(value).toISOString() !== value) throw new TypeError(label + ' must be a canonical ISO-8601 timestamp.');
     return value;
+}
+
+/**
+ * Sector target options from recorded classifications: one option per
+ * case-folded sector identity (A01-C04-03) under a deterministic
+ * display spelling, so 'Banking'/'banking' cannot be offered — or
+ * targeted — as two sectors. The missing-sector marker is excluded;
+ * callers add the explicit unclassified option themselves.
+ */
+export function sectorTargetOptions(classifications) {
+    const labels = new Map();
+    for (const item of classifications ?? []) {
+        if (!item?.sector) continue;
+        const identity = canonicalSectorIdentity(item.sector);
+        if (identity === 'unclassified') continue;
+        const label = item.sector.trim().replace(/\s+/gu, ' ');
+        const prior = labels.get(identity);
+        labels.set(identity, prior === undefined ? label : preferredSectorLabel(prior, label));
+    }
+    return [...labels.values()].sort();
 }
 
 /** Validate one immutable allocation-policy version. Targets must total 100%. */
@@ -172,7 +193,9 @@ export function analyzeInvestmentAllocation({ positions, instruments, accounts, 
         const id = identity(target.key);
         targetMap.set(id, (targetMap.get(id) ?? 0) + target.weightPercent);
         const label = validated.groupBy === 'sector' ? target.key.replace(/\s+/gu, ' ') : target.key;
-        if (!targetLabels.has(id) || label < targetLabels.get(id)) targetLabels.set(id, label);
+        targetLabels.set(id, targetLabels.has(id)
+            ? (validated.groupBy === 'sector' ? preferredSectorLabel(targetLabels.get(id), label) : targetLabels.get(id))
+            : label);
     }
     const buckets = new Map();
     for (const { position, instrument } of included) {
@@ -189,7 +212,9 @@ export function analyzeInvestmentAllocation({ positions, instruments, accounts, 
         }
         const id = identity(key);
         const bucket = buckets.get(id) ?? { key, actualValue: 0, holdings: [] };
-        if (key < bucket.key) bucket.key = key;
+        bucket.key = validated.groupBy === 'sector'
+            ? preferredSectorLabel(bucket.key, key)
+            : (key < bucket.key ? key : bucket.key);
         bucket.actualValue += position.marketValue;
         bucket.holdings.push({
             accountId: position.accountId, instrumentId: instrument.id,

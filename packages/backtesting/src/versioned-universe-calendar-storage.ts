@@ -1,3 +1,4 @@
+import { prepareDatabase } from '../../../scripts/security/private-file.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, createReadStream, existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { link, mkdir, open, readdir, readFile, stat, unlink } from 'node:fs/promises';
@@ -274,6 +275,7 @@ export class VersionedUniverseCalendarStore {
         mkdirSyncPrivate(this.artifactDirectory);
         mkdirSyncPrivate(join(this.artifactDirectory, '.staging'));
         mkdirSyncPrivate(join(this.artifactDirectory, 'sha256'));
+        prepareDatabase(this.catalogPath);
         this.database = new DatabaseSync(this.catalogPath);
         this.database.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
         this.initializeSchema();

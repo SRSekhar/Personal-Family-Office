@@ -101,11 +101,11 @@ describe('resolveBacktestStoragePaths', (): void => {
         process.chdir(tmpdir());
         try {
             expect((): ReturnType<typeof resolveBacktestStoragePaths> => resolveBacktestStoragePaths({
-                platform: 'linux',
-                homeDirectory: '/home/sekhar',
+                platform: process.platform,
+                homeDirectory: tmpdir(),
                 env: {
                     PFO_BACKTEST_CATALOG_PATH: join(repositoryRoot, 'catalog.sqlite'),
-                    PFO_BACKTEST_ARTIFACT_DIRECTORY: '/var/lib/pfo-artifacts'
+                    PFO_BACKTEST_ARTIFACT_DIRECTORY: join(tmpdir(), 'pfo-artifacts')
                 }
             })).toThrow(/outside the repository/i);
         } finally {

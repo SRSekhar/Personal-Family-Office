@@ -1,12 +1,15 @@
+import { hostname } from 'node:os';
+import process from 'node:process';
+import { protectNewFile } from '../security/private-file.mjs';
 import { Buffer } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
 import {
-    mkdirSync,
+    mkdirSync, fstatSync, lstatSync, unlinkSync,
     openSync,
     readFileSync,
     renameSync,
     rmSync,
-    writeSync,
+    writeFileSync,
     fsyncSync,
     closeSync,
 } from 'node:fs';
@@ -131,6 +134,24 @@ export function parsePaperPortfolioState(serialized) {
     return payload;
 }
 
+function verifyOwner(path, fd, expected) {
+    const held = fstatSync(fd, { bigint: true });
+    const current = lstatSync(path, { bigint: true });
+    if (!current.isFile() || held.dev !== current.dev || held.ino !== current.ino ||
+        (expected !== undefined && readFileSync(path, 'utf8') !== expected)) {
+        throw new Error('Paper lock ownership changed. Refusing cleanup or publication.');
+    }
+}
+
+function releaseOwned(path, fd, expected) {
+    try {
+        verifyOwner(path, fd, expected);
+        unlinkSync(path);
+    } finally {
+        closeSync(fd);
+    }
+}
+
 /**
  * File-backed persister for `createPaperPortfolioStore`'s
  * `persist(state)` hook. Synchronous atomic write; any failure
@@ -141,6 +162,17 @@ export function createPaperPortfolioStateFile(filePath) {
     if (typeof filePath !== 'string' || !isAbsolute(filePath)) {
         throw new Error('Paper portfolio state path must be an absolute path.');
     }
+    const fingerprint = () => {
+        try {
+            return createHash('sha256').update(readFileSync(filePath)).digest('hex');
+        } catch (error) {
+            if (error && error.code === 'ENOENT') return null;
+            throw error;
+        }
+    };
+    // Each in-memory store must retain the version it loaded. Refreshing this
+    // token on a later read could bless a stale in-memory state.
+    let expected = fingerprint();
     return {
         filePath,
         /** Returns the verified persisted state, or null when no file exists yet. */
@@ -149,27 +181,109 @@ export function createPaperPortfolioStateFile(filePath) {
             try {
                 serialized = readFileSync(filePath, 'utf8');
             } catch (error) {
-                if (error && error.code === 'ENOENT') return null;
+                if (error && error.code === 'ENOENT') {
+                    if (expected !== null) {
+                        throw new Error('Paper portfolio state changed; restart and reload before continuing.', { cause: error });
+                    }
+                    return null;
+                }
                 throw error;
             }
-            return parsePaperPortfolioState(serialized);
+            const parsed = parsePaperPortfolioState(serialized);
+            if (createHash('sha256').update(serialized).digest('hex') !== expected) {
+                throw new Error('Paper portfolio state changed; restart and reload before continuing.');
+            }
+            return parsed;
         },
         persist(state) {
             const serialized = serializePaperPortfolioState(state);
             mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
             const temporary = `${filePath}.${randomUUID()}.tmp`;
+            const lockPath = `${filePath}.lock`;
+            // Exclusive creation serializes cooperating processes. Never
+            // remove a lock we failed to acquire or break a stale lock.
+            const lock = openSync(lockPath, 'wx', 0o600);
+            let metadata;
             try {
+                protectNewFile(lockPath);
+                metadata = JSON.stringify({ host: hostname(), pid: process.pid,
+                    acquired: new Date().toISOString(), token: randomUUID() });
+                writeFileSync(lock, metadata);
+                fsyncSync(lock);
+                if (fingerprint() !== expected) {
+                    throw new Error('Paper portfolio state changed; restart and reload before continuing.');
+                }
                 const handle = openSync(temporary, 'wx', 0o600);
                 try {
-                    writeSync(handle, serialized, 'utf8');
+                    protectNewFile(temporary);
+                    writeFileSync(handle, serialized, 'utf8');
                     fsyncSync(handle);
                 } finally {
                     closeSync(handle);
                 }
+                verifyOwner(lockPath, lock, metadata);
+                if (fingerprint() !== expected) throw new Error('Paper state changed during publication.');
                 renameSync(temporary, filePath);
+                expected = createHash('sha256').update(serialized).digest('hex');
             } finally {
-                rmSync(temporary, { force: true });
+                try {
+                    rmSync(temporary, { force: true });
+                } finally {
+                    releaseOwned(lockPath, lock, metadata);
+                }
             }
         },
     };
+}
+
+// Offline only. A second recovery cannot race the owner check and unlink.
+// A normal writer cannot acquire the original lock until the last step.
+export function recoverPaperLock(path, token) {
+    if (!isAbsolute(path)) throw new Error('Absolute state path required.');
+    const lock = path + '.lock';
+    const guard = lock + '.recovery';
+    const guardFd = openSync(guard, 'wx', 0o600);
+    let held;
+    let guardMetadata;
+    try {
+        protectNewFile(guard);
+        guardMetadata = JSON.stringify({ host: hostname(), pid: process.pid, token: randomUUID() });
+        writeFileSync(guardFd, guardMetadata);
+        fsyncSync(guardFd);
+        verifyOwner(guard, guardFd, guardMetadata);
+        held = openSync(lock, 'r');
+        const original = readFileSync(held, 'utf8');
+        const owner = JSON.parse(original);
+        if (!token || owner.token !== token || owner.host !== hostname() ||
+            !Number.isSafeInteger(owner.pid) || owner.pid <= 0) throw new Error('Unverified lock owner.');
+        try {
+            process.kill(owner.pid, 0);
+            throw new Error('Lock owner is still alive.');
+        } catch (error) {
+            if (error.code !== 'ESRCH') throw error;
+        }
+        const bytes = readFileSync(path);
+        parsePaperPortfolioState(bytes.toString('utf8'));
+        const archive = path + '.recovered-' + randomUUID();
+        const fd = openSync(archive, 'wx', 0o600);
+        try {
+            protectNewFile(archive);
+            writeFileSync(fd, bytes);
+            fsyncSync(fd);
+        } finally {
+            closeSync(fd);
+        }
+        if (!readFileSync(archive).equals(bytes) || !readFileSync(path).equals(bytes) ||
+            readFileSync(lock, 'utf8') !== original) throw new Error('Recovery inputs changed.');
+        verifyOwner(guard, guardFd, guardMetadata);
+        verifyOwner(lock, held, original);
+        unlinkSync(lock);
+        return archive;
+    } finally {
+        try {
+            if (held !== undefined) closeSync(held);
+        } finally {
+            releaseOwned(guard, guardFd, guardMetadata);
+        }
+    }
 }

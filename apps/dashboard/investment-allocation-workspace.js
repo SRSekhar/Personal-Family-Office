@@ -1,4 +1,4 @@
-import { analyzeInvestmentAllocation, selectInvestmentAllocationPolicy, validateInvestmentAllocationPolicies } from './investment-allocation.js';
+import { analyzeInvestmentAllocation, sectorTargetOptions, selectInvestmentAllocationPolicy, validateInvestmentAllocationPolicies } from './investment-allocation.js';
 import { analyzeInvestmentPortfolio } from './investment-portfolio.js';
 import { dividendDoubleCountWarnings, partitionedCorporateActions, unappliedCorporateActionWarnings, CORPORATE_ACTIONS_STORAGE_NAMESPACE } from './investment-corporate-actions.js';
 import { validateInvestmentLedgerCollections } from './investment-ledger.js';
@@ -85,7 +85,7 @@ function addTargetRow(ledger) {
     if (groupBy === 'instrumentType') options = INSTRUMENT_TYPES.map((value) => ({ value, label: value }));
     else if (groupBy === 'instrument') options = ledger.investmentInstruments.filter((item) => item.currency === currency).map((item) => ({ value: item.id, label: item.name + ' · ' + item.currency }));
     else if (groupBy === 'sector') {
-        const sectors = [...new Set(readClassifications(ledger).map((item) => item.sector).filter(Boolean))].sort();
+        const sectors = sectorTargetOptions(readClassifications(ledger));
         options = [...sectors.map((value) => ({ value, label: value })),
             { value: 'unclassified', label: 'Unclassified (no sector recorded)' }];
     } else options = [...GROUPING_VALUES[groupBy].map((value) => ({ value, label: value })),

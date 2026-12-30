@@ -22,7 +22,7 @@
  *   save because the audit sink is full is worse.
  */
 
-import { appendFileSync, mkdirSync, chmodSync } from 'node:fs';
+import { appendFileSync, mkdirSync, openSync, fstatSync, fchmodSync, closeSync } from 'node:fs';
 import { dirname } from 'node:path';
 import process from 'node:process';
 
@@ -85,9 +85,17 @@ export function createAuditLogger({
     if (typeof filePath === 'string' && filePath.trim() !== '') {
         try {
             mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
-            appendFileSync(filePath, '', { mode: 0o600 });
-            if (process.platform !== 'win32') chmodSync(filePath, 0o600);
-            fileReady = true;
+            // An empty append can succeed for a directory on Windows.
+            // Verify the opened object before declaring the sink ready or
+            // changing permissions. Use the descriptor for the mode change.
+            const descriptor = openSync(filePath, 'a', 0o600);
+            try {
+                if (!fstatSync(descriptor).isFile()) throw new Error('Audit sink must be a regular file.');
+                if (process.platform !== 'win32') fchmodSync(descriptor, 0o600);
+                fileReady = true;
+            } finally {
+                closeSync(descriptor);
+            }
         } catch {
             fileReady = false;
         }

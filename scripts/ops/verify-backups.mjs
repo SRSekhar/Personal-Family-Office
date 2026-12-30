@@ -10,6 +10,14 @@
  *   shape. A drill copies the backup into an isolated temp directory,
  *   opens it as a live `WorkspaceDatabase` (migrations + full payload
  *   validation), and runs the integrity check there.
+ * - Side-store bundles (`side-stores-<timestamp>-<uuid>` in the
+ *   same backups directory as the SQLite backups, A01-C06-03):
+ *   every bundle present is verified whole (manifest checksum,
+ *   per-file digests, each store's internal checksum) and an
+ *   invalid bundle fails the run. Absence of any bundle is
+ *   reported in the JSON report but does not fail the run: legacy
+ *   backup directories predate side-store coverage, and the next
+ *   online backup creates the first bundle.
  * - Managed backtesting backups (`backup-<ts>-<uuid>` under the
  *   managed-backups directory): verification checks the manifest
  *   (format, supported version 1..4, timestamps) and re-computes the
@@ -612,7 +620,7 @@ async function main(argv) {
         await import('../dashboard/workspace-database.mjs');
     const databasePath = args.databasePath ? resolve(args.databasePath) : resolveDatabasePath();
     const backupsDir = args.backupsDir ? resolve(args.backupsDir) : databasePath + '.backups';
-    const report = { sqlite: [], managed: [], drills: [] };
+    const report = { sqlite: [], sideStores: [], managed: [], drills: [] };
     let failed = false;
 
     const sqliteFiles = await listFiles(backupsDir, SQLITE_BACKUP_PATTERN);
@@ -635,6 +643,29 @@ async function main(argv) {
         }
         report.sqlite.push(result);
         if (!result.ok) failed = true;
+    }
+    {
+        const { listSideStoreBackups } = await import('../dashboard/side-store-backup.mjs');
+        const listed = listSideStoreBackups(backupsDir);
+        for (const bundle of listed.backups) {
+            report.sideStores.push({
+                id: bundle.id,
+                kind: bundle.kind,
+                createdAt: bundle.createdAt,
+                ok: true,
+                stores: bundle.stores.map((store) => ({ id: store.id, status: store.status })),
+            });
+        }
+        for (const invalid of listed.invalid) {
+            report.sideStores.push({ id: invalid.id, ok: false, problems: [invalid.error] });
+            failed = true;
+        }
+        if (listed.backups.length === 0 && listed.invalid.length === 0) {
+            report.sideStores.push({
+                ok: false,
+                problems: [`No side-store bundles found in ${backupsDir}; the five server side stores are not covered until the next online backup creates one.`],
+            });
+        }
     }
     if (args.drill) {
         const target = args.drill === 'latest' ? sqliteFiles[sqliteFiles.length - 1] : args.drill;
@@ -748,6 +779,13 @@ async function main(argv) {
                 result.ok
                     ? `PASS sqlite ${result.filename} (${result.bytes} bytes, schema v${result.schemaVersion}, updated ${result.updatedAt}, ${result.recordCount} records)`
                     : `FAIL sqlite ${result.filename}: ${result.problems.join(' ')}`,
+            );
+        }
+        for (const result of report.sideStores) {
+            lines.push(
+                result.ok
+                    ? `PASS side-stores ${result.id} (${result.kind}, created ${result.createdAt})`
+                    : `FAIL side-stores ${result.id ?? ''}: ${result.problems.join(' ')}`,
             );
         }
         for (const result of report.managed) {

@@ -296,3 +296,115 @@ describe('strategy constraints', () => {
         ).toMatch(/at most 2 simultaneous position/i);
     });
 });
+
+describe('portfolio-wide strategy constraints', () => {
+    const ids = ['a', 'b', 'c'];
+    const multiView = (): DecisionTimeView =>
+        view(
+            ids.flatMap((id) => [
+                bar(100, '2026-01-01T10:00:00.000Z', '2026-01-01T00:00:00.000Z', id),
+                bar(110, '2026-01-02T10:00:00.000Z', '2026-01-02T00:00:00.000Z', id),
+            ]),
+            ids,
+        );
+    const multiDefinition = (overrides: Partial<StrategyDefinition> = {}): StrategyDefinition =>
+        definition({
+            rules: ids.slice(0, 2).map((instrumentId) => ({
+                instrumentId,
+                kind: 'close-above-moving-average',
+                windowBars: 2,
+            })),
+            constraints: { maxPositions: 1, maxExposureFraction: 0.5 },
+            ...overrides,
+        });
+
+    it('reproduces audit C05-03: reserves the first 45-share buy before checking the second', () => {
+        expect(
+            compileStrategyDefinition(multiDefinition()).evaluate(multiView(), portfolio([])),
+        ).toEqual([{ instrumentId: 'a', side: 'buy', quantity: 45 }]);
+    });
+    it('checks exposure independently of position count and permits equality', () => {
+        const strategy = compileStrategyDefinition(
+            multiDefinition({
+                sizing: { mode: 'fixed-quantity', quantity: 25 },
+                constraints: { maxPositions: 3, maxExposureFraction: 0.55 },
+            }),
+        );
+        // 25 x 11,000 twice is exactly 55% of 1,000,000.
+        expect(strategy.evaluate(multiView(), portfolio([]))).toEqual([
+            { instrumentId: 'a', side: 'buy', quantity: 25 },
+            { instrumentId: 'b', side: 'buy', quantity: 25 },
+        ]);
+        const tighter = compileStrategyDefinition(
+            multiDefinition({
+                sizing: { mode: 'fixed-quantity', quantity: 25 },
+                constraints: { maxExposureFraction: 0.5499 },
+            }),
+        );
+        expect(tighter.evaluate(multiView(), portfolio([]))).toEqual([
+            { instrumentId: 'a', side: 'buy', quantity: 25 },
+        ]);
+    });
+
+    it('counts existing positions outside the strategy and skips only breaching buys', () => {
+        const strategy = compileStrategyDefinition(
+            multiDefinition({
+                sizing: { mode: 'fixed-quantity', quantity: 10 },
+                constraints: { maxPositions: 2, maxExposureFraction: 0.5 },
+            }),
+        );
+        expect(
+            strategy.evaluate(
+                multiView(),
+                portfolio([{ instrumentId: 'c', quantity: 10 }], 890_000),
+            ),
+        ).toEqual([{ instrumentId: 'a', side: 'buy', quantity: 10 }]);
+    });
+
+    it('reserves buys from other strategies and fails closed for unpriced reservations', () => {
+        const strategy = compileStrategyDefinition(
+            multiDefinition({
+                sizing: { mode: 'fixed-quantity', quantity: 10 },
+                constraints: { maxPositions: 2, maxExposureFraction: 0.5 },
+            }),
+        );
+        const snapshot = { ...portfolio([]), pendingBuys: [{ instrumentId: 'c', quantity: 20 }] };
+        expect(strategy.evaluate(multiView(), snapshot)).toEqual([
+            { instrumentId: 'a', side: 'buy', quantity: 10 },
+        ]);
+        expect(
+            strategy.evaluate(multiView(), {
+                ...snapshot,
+                pendingBuys: [{ instrumentId: 'unknown', quantity: 1 }],
+            }),
+        ).toEqual([]);
+        expect(snapshot.pendingBuys).toEqual([{ instrumentId: 'c', quantity: 20 }]);
+    });
+
+    it('does not duplicate a pending instrument or release capacity for a pending sell', () => {
+        const strategy = compileStrategyDefinition(
+            multiDefinition({
+                sizing: { mode: 'fixed-quantity', quantity: 10 },
+                constraints: { maxPositions: 1 },
+            }),
+        );
+        expect(
+            strategy.evaluate(multiView(), {
+                ...portfolio([]),
+                pendingBuys: [{ instrumentId: 'a', quantity: 10 }],
+            }),
+        ).toEqual([]);
+        expect(
+            strategy.evaluate(multiView(), portfolio([{ instrumentId: 'c', quantity: 1 }])),
+        ).toEqual([]);
+    });
+
+    it('is deterministic for simultaneous independent evaluations of the same snapshot', async () => {
+        const strategy = compileStrategyDefinition(multiDefinition());
+        const snapshot = { ...portfolio([]), pendingBuys: [{ instrumentId: 'c', quantity: 1 }] };
+        const results = await Promise.all(
+            Array.from({ length: 8 }, () => Promise.resolve().then(() => strategy.evaluate(multiView(), snapshot))),
+        );
+        expect(results).toEqual(Array.from({ length: 8 }, () => []));
+    });
+});

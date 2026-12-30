@@ -423,7 +423,11 @@ describe('backup-creation quota and restore pre-backup (audit fix B)', () => {
         expect(overDb.status).toBe(429);
         expect(Number(overDb.headers.get('retry-after'))).toBeGreaterThan(0);
         expect((await fetch(`${origin}/api/v1/backtesting/backup`, { method: 'POST' })).status).toBe(429);
-        expect(await readdir(join(directory, 'ws.sqlite.backups'))).toHaveLength(1);
+        // One online SQLite backup plus its side-store bundle (A01-C06-03).
+        expect((await readdir(join(directory, 'ws.sqlite.backups'))).sort()).toEqual([
+            expect.stringMatching(/^pfo-os-sqlite-.*\.sqlite$/),
+            expect.stringMatching(/^side-stores-/),
+        ]);
         expect(await readdir(join(directory, 'bt-backups'))).toHaveLength(1);
     }, 30_000);
 
@@ -439,7 +443,11 @@ describe('backup-creation quota and restore pre-backup (audit fix B)', () => {
         expect((await saveWorkspace(origin, minimalWorkspace(), null)).status).toBe(200);
         expect((await fetch(`${origin}/api/v1/database/backup`, { method: 'POST' })).status).toBe(201);
         expect((await fetch(`${origin}/api/v1/database/backup`, { method: 'POST' })).status).toBe(429);
-        expect(await readdir(join(directory, 'ws.sqlite.backups'))).toHaveLength(1);
+        // One online SQLite backup plus its side-store bundle (A01-C06-03).
+        expect((await readdir(join(directory, 'ws.sqlite.backups'))).sort()).toEqual([
+            expect.stringMatching(/^pfo-os-sqlite-.*\.sqlite$/),
+            expect.stringMatching(/^side-stores-/),
+        ]);
     }, 30_000);
 
     it('stale restore creates no pre-backup file; aiProviderSelection preserve-merges', async () => {
@@ -484,7 +492,11 @@ describe('backup-creation quota and restore pre-backup (audit fix B)', () => {
         });
         expect(restored.status).toBe(200);
         expect((await restored.json()).preRestoreBackup).toMatch(/^pfo-os-sqlite-.*\.sqlite$/);
-        expect(await readdir(join(directory, 'ws.sqlite.backups'))).toHaveLength(1);
+        // One online SQLite backup plus its side-store bundle (A01-C06-03).
+        expect((await readdir(join(directory, 'ws.sqlite.backups'))).sort()).toEqual([
+            expect.stringMatching(/^pfo-os-sqlite-.*\.sqlite$/),
+            expect.stringMatching(/^side-stores-/),
+        ]);
         const after = await (await fetch(`${origin}/api/v1/workspace`)).json();
         expect(after.payload.aiProviderSelection).toEqual(selection);
         expect(after.payload.marketIntelligenceRecords).toEqual(labRecords);

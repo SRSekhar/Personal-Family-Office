@@ -1629,7 +1629,10 @@ export class PaperPortfolio {
             survivorshipBiasAcknowledged: this.runConfiguration.survivorshipBiasAcknowledged,
         });
         const strategy = compileStrategyDefinition(validated);
-        const intents = strategy.evaluate(view, {
+        const clientOrderPrefix =
+            `strategy:${descriptor.id}@${descriptor.version}:` +
+            `${descriptor.parametersDigest.slice(0, 16)}:${decisionAt}:`;
+        const snapshot = {
             decisionAt,
             cashMinorUnits: this.derived.cashMinorUnits,
             holdings: this.derived.positions
@@ -1638,7 +1641,21 @@ export class PaperPortfolio {
                     quantity: position.quantity,
                 }))
                 .sort((a, b) => (a.instrumentId < b.instrumentId ? -1 : 1)),
-        });
+            // Re-evaluation of this exact signal returns its existing orders
+            // through clientOrderId; other open buys reserve portfolio capacity.
+            pendingBuys: this.orders
+                .filter(
+                    (order) =>
+                        order.status === 'open' &&
+                        order.side === 'buy' &&
+                        !(order.clientOrderId?.startsWith(clientOrderPrefix) ?? false),
+                )
+                .map((order) => ({
+                    instrumentId: order.instrumentId,
+                    quantity: order.requestedQuantity,
+                })),
+        };
+        const intents = strategy.evaluate(view, snapshot);
         const orders: PaperOrder[] = [];
         const rejectedIntents: Array<{ intent: SimulationOrderIntent; detail: string }> = [];
         for (const intent of intents) {

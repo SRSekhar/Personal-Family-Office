@@ -1,4 +1,5 @@
-import { mkdtemp, readFile, readdir, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { assertPrivateFilePermissions } from '../../../scripts/tests/private-file-permissions.mjs';
+import { mkdtemp, readFile, readdir, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
@@ -425,7 +426,7 @@ describe('VersionedUniverseCalendarStore', () => {
 
     it('creates the catalog with owner-only (0600) permissions under umask 022', async () => {
         const { root } = await openStore();
-        expect((await stat(join(root, 'catalog', 'versioned-store.sqlite'))).mode & 0o777).toBe(0o600);
+        await assertPrivateFilePermissions(join(root, 'catalog', 'versioned-store.sqlite'));
     });
 
     it('throws for an unknown universe or calendar instead of serving an empty store', async () => {

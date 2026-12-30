@@ -1512,7 +1512,7 @@ describe('generated dashboard runtime modules', () => {
             output: { write: (text) => { output.push(text); } }
         });
         servers.push(server);
-        await once(server, 'listening');
+        if (!server.listening) await once(server, 'listening');
         expect(output.join('')).toContain('generated runtime modules are missing');
         expect(output.join('')).toContain('calculators-runtime/Cagr.js');
     });
@@ -2078,8 +2078,8 @@ describe('operator token gate for the local API', () => {
     const TOKEN = 'operator-token-that-is-long-enough-0123456789';
 
     it('throws fail-closed when the gate is enabled without a usable token', () => {
-        expect(() => createDashboardServer('/tmp', { operatorAuth: { enabled: true } })).toThrow(/missing or shorter than 32/);
-        expect(() => createDashboardServer('/tmp', { operatorAuth: { enabled: true, token: 'short' } })).toThrow(/shorter than 32/);
+        expect(() => createDashboardServer(tmpdir(), { operatorAuth: { enabled: true } })).toThrow(/missing or shorter than 32/);
+        expect(() => createDashboardServer(tmpdir(), { operatorAuth: { enabled: true, token: 'short' } })).toThrow(/shorter than 32/);
     });
 
     it('reports the gate state without a token and gates every API route with it', async () => {

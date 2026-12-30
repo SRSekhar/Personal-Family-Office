@@ -1,5 +1,6 @@
+import { assertPrivateFilePermissions } from '../../../scripts/tests/private-file-permissions.mjs';
 import { createHash } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
@@ -517,7 +518,7 @@ describe('BacktestRunStore', () => {
         const previousUmask = process.umask(0o022);
         try {
             const { root } = await createStore();
-            expect((await stat(join(root, 'catalog', 'runs.sqlite'))).mode & 0o777).toBe(0o600);
+            await assertPrivateFilePermissions(join(root, 'catalog', 'runs.sqlite'));
         } finally {
             process.umask(previousUmask);
         }

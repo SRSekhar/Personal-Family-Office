@@ -85,6 +85,7 @@ import {
     ingestResearchSourceDocuments,
 } from './research-provenance.mjs';
 import { REQUEST_ID_HEADER, createServerLogger, logRequest, newRequestId } from './server-log.mjs';
+import { createGracefulShutdown } from './graceful-shutdown.mjs';
 import { HEALTH_PATH, READINESS_PATH, buildHealthProbeStatus, buildHealthStatus, buildReadinessProbeStatus, buildReadinessStatus, verifyDatabaseStartup } from './server-health.mjs';
 import { createRequestMetrics } from './server-metrics.mjs';
 import {
@@ -111,6 +112,7 @@ import {
     parseTaskStateFilter,
     resolveWorkforceStorePath,
 } from './workforce-service.mjs';
+import { SideStoreBackupError, createSideStoreBackup, listSideStoreBackups } from './side-store-backup.mjs';
 import {
     COMMITTEE_AUTOMATION_BODY_LIMIT_BYTES,
     createCommitteeAutomationService,
@@ -606,6 +608,22 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 ...(options.workforceNow ? { now: options.workforceNow } : {}),
             })
             : null);
+    // The five server side stores (A01-C06-03) and their backup
+    // bundles. Paths come from the same options that configure the
+    // stores themselves; a store with no configured path is
+    // recorded as not-configured in the bundle manifest, never
+    // silently omitted. Bundles live beside the online SQLite
+    // backups. Restore is offline-only (scripts/ops/
+    // side-store-backup.mjs): in-memory paper/watchlist caches
+    // would overwrite files restored under a running server.
+    const sideStorePaths = options.sideStorePaths ?? {
+        workforceRuntime: options.workforceStorePath ?? null,
+        paperPortfolios: options.paperPortfolioStorePath ?? options.paperPortfolioStateFile?.filePath ?? null,
+        investmentCommittee: options.committeeStorePath ?? null,
+        durableAutomation: options.automationStorePath ?? null,
+        researchWatchlist: options.researchWatchlistStorePath ?? null,
+    };
+    const sideStoreBackupDirectory = options.databasePath ? `${options.databasePath}.backups` : null;
     const handleRequest = async (request, response, requestId) => {
         for (const [name, value] of Object.entries(securityHeaders)) {
             response.setHeader(name, value);
@@ -1550,14 +1568,42 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                         { 'Retry-After': String(quota.retryAfterSeconds) });
                     return;
                 }
+                let backup = null;
                 try {
-                    const backup = await database.createOnlineBackup();
+                    backup = await database.createOnlineBackup();
+                    // Symmetry (A01-C06-03): the five side stores are
+                    // bundled beside the SQLite backup, verified
+                    // before the response claims a backup exists. A
+                    // bundle failure is reported with the SQLite
+                    // backup named, never as silent partial coverage.
+                    const sideStoreBackup = createSideStoreBackup({
+                        storePaths: sideStorePaths,
+                        backupDirectory: sideStoreBackupDirectory,
+                    });
                     quota.commit();
-                    audit.record(AUDIT_EVENTS.WORKSPACE_BACKUP, { filename: backup.filename, bytes: backup.bytes, schemaVersion: backup.schemaVersion }, requestId);
-                    sendJson(response, 201, backup);
+                    audit.record(AUDIT_EVENTS.WORKSPACE_BACKUP, { filename: backup.filename, bytes: backup.bytes, schemaVersion: backup.schemaVersion, sideStoreBackupId: sideStoreBackup.id }, requestId);
+                    sendJson(response, 201, { ...backup, sideStoreBackup });
+                } catch (error) {
+                    if (backup) {
+                        quota.commit();
+                        audit.record(AUDIT_EVENTS.WORKSPACE_BACKUP, { filename: backup.filename, bytes: backup.bytes, schemaVersion: backup.schemaVersion, sideStoreBackupFailed: true }, requestId);
+                        sendJson(response, 500, {
+                            error: 'The verified online SQLite backup was created, but the side-store bundle failed, so the five server side stores are not covered by this backup point. '
+                                + (error instanceof Error ? error.message : 'Side-store backup failed.'),
+                            backup: { filename: backup.filename },
+                        });
+                    } else {
+                        quota.rollback();
+                        sendJson(response, 500, { error: 'A verified online SQLite backup could not be created. The committed workspace was not modified.' });
+                    }
+                }
+                return;
+            }
+            if (pathname === '/api/v1/database/side-store-backups' && request.method === 'GET') {
+                try {
+                    sendJson(response, 200, listSideStoreBackups(sideStoreBackupDirectory));
                 } catch {
-                    quota.rollback();
-                    sendJson(response, 500, { error: 'A verified online SQLite backup could not be created. The committed workspace was not modified.' });
+                    sendJson(response, 500, { error: 'The side-store backup catalog could not be read.' });
                 }
                 return;
             }
@@ -1692,6 +1738,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 // was written can name it in the error response: an
                 // unnamed orphan backup is not recoverable evidence.
                 let preRestoreBackup = null;
+                let sideStorePreRestoreBackup = null;
                 try {
                     const body = await readJsonRequest(request, WORKSPACE_BODY_LIMIT_BYTES);
                     const validToken = (value) => value === null
@@ -1784,6 +1831,21 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                         const backup = await database.createOnlineBackup();
                         preRestoreBackup = backup.filename;
                     }
+                    // Snapshot the five side stores at the same
+                    // pre-restore point (A01-C06-03). The workspace
+                    // restore does not roll them back — that stays
+                    // an explicit offline restore from this bundle —
+                    // but the matching recovery point now exists and
+                    // is named in the response. Verbatim even if a
+                    // current store is corrupt (flagged in its
+                    // manifest); a snapshot failure cancels the
+                    // restore with nothing changed.
+                    sideStorePreRestoreBackup = createSideStoreBackup({
+                        storePaths: sideStorePaths,
+                        backupDirectory: sideStoreBackupDirectory,
+                        kind: 'pre-restore',
+                        allowInvalidStores: true,
+                    }).id;
                     const restored = database.restoreWorkspace(
                         body.payload, familyRecord, body.expectedUpdatedAt, expectedSideRecords);
                     // The restore has committed: an audit-sink failure
@@ -1797,11 +1859,18 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                             familyLiabilityCount: restored.familyLiabilityCount,
                             updatedAt: restored.updatedAt,
                             preRestoreBackup,
+                            sideStorePreRestoreBackup,
                         }, requestId);
                     } catch { /* committed restore stands; audit loss is logged by the sink */ }
-                    sendJson(response, 200, { ...restored, preRestoreBackup });
+                    sendJson(response, 200, {
+                        ...restored,
+                        preRestoreBackup,
+                        sideStorePreRestoreBackup,
+                        sideStoresRolledBack: false,
+                    });
                 } catch (error) {
                     const status = error instanceof WorkspaceConflictError ? 409
+                        : error instanceof SideStoreBackupError ? 409
                         : error instanceof WorkspaceValidationError ? 400
                             : error instanceof RangeError ? 400
                                 : Number.isInteger(error?.statusCode) ? error.statusCode : 500;
@@ -1810,6 +1879,7 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                             ? 'The workspace could not be restored. The previous database snapshot was preserved.'
                             : error instanceof Error ? error.message : 'The restore request is invalid.',
                         ...(preRestoreBackup ? { preRestoreBackup } : {}),
+                        ...(sideStorePreRestoreBackup ? { sideStorePreRestoreBackup } : {}),
                     });
                 }
                 return;
@@ -2626,7 +2696,42 @@ export async function startDashboardServer(options = {}) {
         ?? resolveCommitteeStorePath(process.env, databasePath);
     const automationStorePath = options.automationStorePath
         ?? resolveAutomationStorePath(process.env, databasePath);
-    const server = createDashboardServer(rootDirectory, { databasePath, backtestWorkspace, backtestBackupDirectory, createBacktestBackup, restoreBacktestBackup, runBacktest, runWorkspace, paperPortfolioStore, paperPortfolioStateFile, researchWatchlistStore, operatorAuth, ollamaProxy, logger, workforceStorePath, workforceService: options.workforceService ?? null, workforcePayloadProvider: options.workforcePayloadProvider ?? null, workforceNow: options.workforceNow ?? null, committeeStorePath, automationStorePath, committeeAutomationService: options.committeeAutomationService ?? null });
+    const configuredWatchlistPath = process.env['PFO_RESEARCH_WATCHLIST_PATH'];
+    if (configuredWatchlistPath !== undefined && !isAbsolute(configuredWatchlistPath)) {
+        throw new Error('PFO_RESEARCH_WATCHLIST_PATH must be an absolute path.');
+    }
+    const researchWatchlistStorePath = options.researchWatchlistStorePath
+        ?? configuredWatchlistPath
+        ?? join(dirname(databasePath), 'research-watchlist.json');
+    // Paper store path for side-store bundles even when backtesting
+    // is disabled this run: a paper-portfolios.json left by an
+    // earlier enabled run is still operator state a backup should
+    // carry. Resolution mirrors the enabled path (env override,
+    // else beside the backtesting artifacts); when the backtesting
+    // build is unavailable it stays null and the bundle manifest
+    // records it not-configured rather than guessing.
+    let paperPortfolioStorePath = options.paperPortfolioStorePath
+        ?? paperPortfolioStateFile?.filePath ?? null;
+    if (!paperPortfolioStorePath) {
+        const configuredPaperPath = process.env['PFO_PAPER_PORTFOLIO_STATE_PATH'];
+        if (configuredPaperPath !== undefined && !isAbsolute(configuredPaperPath)) {
+            throw new Error('PFO_PAPER_PORTFOLIO_STATE_PATH must be an absolute path.');
+        }
+        if (configuredPaperPath !== undefined) {
+            paperPortfolioStorePath = configuredPaperPath;
+        } else {
+            try {
+                const { resolveBacktestStoragePaths } = await import('../../packages/backtesting/dist/index.js');
+                paperPortfolioStorePath = join(
+                    dirname(resolveBacktestStoragePaths().artifactDirectory),
+                    'paper-portfolios.json',
+                );
+            } catch {
+                paperPortfolioStorePath = null;
+            }
+        }
+    }
+    const server = createDashboardServer(rootDirectory, { databasePath, backtestWorkspace, backtestBackupDirectory, createBacktestBackup, restoreBacktestBackup, runBacktest, runWorkspace, paperPortfolioStore, paperPortfolioStateFile, paperPortfolioStorePath, researchWatchlistStore, researchWatchlistStorePath, operatorAuth, ollamaProxy, logger, workforceStorePath, workforceService: options.workforceService ?? null, workforcePayloadProvider: options.workforcePayloadProvider ?? null, workforceNow: options.workforceNow ?? null, committeeStorePath, automationStorePath, committeeAutomationService: options.committeeAutomationService ?? null });
 
     if (server.workforceService) {
         try {
@@ -2677,11 +2782,18 @@ export async function startDashboardServer(options = {}) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
     const server = await startDashboardServer();
-    const stop = () => {
-        server.close(() => {
-            process.exitCode = 0;
-        });
-    };
-    process.once('SIGINT', stop);
-    process.once('SIGTERM', stop);
+    // Bounded drain: idle keep-alive sockets close at once, in-flight
+    // requests get a bounded window, and a second signal (or the
+    // drain timeout) force-closes the rest so the database close on
+    // the server 'close' event still runs. A forced drain is named
+    // on stderr and exits non-zero — it is not a clean stop.
+    const shutdown = createGracefulShutdown(server, {
+        onDrained: () => { process.exitCode = 0; },
+        onForced: (reason) => {
+            process.stderr.write(`PFO dashboard shutdown forced (${reason}): remaining connections were closed without draining.\n`);
+            process.exitCode = 1;
+        },
+    });
+    process.on('SIGINT', shutdown.stop);
+    process.on('SIGTERM', shutdown.stop);
 }

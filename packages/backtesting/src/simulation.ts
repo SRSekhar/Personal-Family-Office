@@ -307,6 +307,8 @@ export interface SimulationPortfolioSnapshot {
     readonly cashMinorUnits: number;
     /** Holdings sorted by instrumentId. */
     readonly holdings: readonly SimulationHolding[];
+    /** Unsettled buy quantities reserved across decisions, at no future fill price. */
+    readonly pendingBuys?: readonly SimulationHolding[];
 }
 
 export interface SimulationHolding {
@@ -1716,7 +1718,13 @@ export function runSimulation(input: SimulationRunInput): SimulationRunResult {
         const rawIntents: unknown = strategy.evaluate(strategyView, {
             decisionAt: view.decisionAt,
             cashMinorUnits,
-            holdings: snapshotHoldings
+            holdings: snapshotHoldings,
+            pendingBuys: pendingFills
+                .filter((pending) => pending.side === 'buy')
+                .map((pending) => ({
+                    instrumentId: pending.instrumentId,
+                    quantity: fromScaledQuantity(pending.quantityScaled, quantityScale),
+                })),
         });
         if (!Array.isArray(rawIntents)) {
             throw new RangeError('Strategy evaluate must return an array of order intents.');

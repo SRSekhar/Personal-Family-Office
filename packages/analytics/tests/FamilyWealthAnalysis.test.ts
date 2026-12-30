@@ -358,6 +358,44 @@ describe('analyzeFamilyWealth', () => {
         );
     });
 
+    it('groups sector case/whitespace variants as one sector (A01-C04-03)', () => {
+        const input = completeInput();
+        const result = analyzeFamilyWealth({
+            ...input,
+            holdings: input.holdings.map((h) =>
+                h.instrumentId === 'RELIANCE'
+                    ? { ...h, sector: 'Banking' }
+                    : h.instrumentId === 'HDFCBANK'
+                        ? { ...h, sector: '  banking ' }
+                        : h,
+            ),
+        });
+        const sector = result.sectorConcentration as NonNullable<typeof result.sectorConcentration>;
+        // 25% + 25% style split must not evade concentration: one
+        // sector row carrying the combined verified value.
+        expect(sector.sectorCount).toBe(1);
+        expect(sector.largestSector).toBe('Banking');
+        expect(sector.largestSectorShare).toBe(1);
+        expect(sector.sectors[0]?.valueMinorUnits).toBe(3_400_000);
+        expect(sector.sectors[0]?.holdings.map((h) => h.instrumentId).sort())
+            .toEqual(['HDFCBANK', 'RELIANCE']);
+        expect(sector.reconciliation.identityHolds).toBe(true);
+    });
+
+    it('treats the unclassified sector marker as unclassified, failing closed', () => {
+        const input = completeInput();
+        const result = analyzeFamilyWealth({
+            ...input,
+            holdings: input.holdings.map((h) =>
+                h.instrumentId === 'MF-INDEX'
+                    ? { ...h, sector: ' Unclassified ', sectorNotApplicable: undefined }
+                    : h,
+            ),
+        });
+        expect(result.sectorConcentration).toBeNull();
+        expect(result.sectorConcentrationUnavailableReason).toMatch(/MF-INDEX/);
+    });
+
     it('sector concentration fails closed when a verified holding is sector-unclassified', () => {
         const input = completeInput();
         const result = analyzeFamilyWealth({

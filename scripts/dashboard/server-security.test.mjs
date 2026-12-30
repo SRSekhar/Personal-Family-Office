@@ -177,9 +177,13 @@ async function freePort() {
     return port;
 }
 
-async function startCliServer(databasePath) {
+async function startCliServer(databasePath, signalHarness = false) {
     const port = await freePort();
-    const child = spawn('node', ['scripts/dashboard/serve.mjs'], {
+    const preload = new URL('../tests/signal-test-preload.mjs', import.meta.url).href;
+    const child = spawn(process.execPath, [
+        ...(signalHarness && process.platform === 'win32' ? ['--import', preload] : []),
+        'scripts/dashboard/serve.mjs',
+    ], {
         cwd: process.cwd(),
         env: {
             ...process.env,
@@ -187,7 +191,7 @@ async function startCliServer(databasePath) {
             PFO_DASHBOARD_PORT: String(port),
             PFO_AUDIT_LOG_PATH: ''
         },
-        stdio: ['ignore', 'pipe', 'pipe']
+        stdio: ['ignore', 'pipe', 'pipe', ...(signalHarness && process.platform === 'win32' ? ['ipc'] : [])]
     });
     children.push(child);
     let output = '';
@@ -518,8 +522,10 @@ describe('security: startup and restart reliability', () => {
         const directory = await mkdtemp(join(tmpdir(), 'pfo-security-shutdown-'));
         temporaryDirectories.push(directory);
         const databasePath = join(directory, 'shutdown.sqlite');
-        const { child, origin } = await startCliServer(databasePath);
+        const { child, origin } = await startCliServer(databasePath, true);
         const socket = net.connect(new URL(origin).port, '127.0.0.1');
+        const socketErrors = [];
+        socket.on('error', (error) => socketErrors.push(error));
         await once(socket, 'connect');
         socket.write('GET /api/v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n');
         await new Promise((resolve) => {
@@ -531,12 +537,19 @@ describe('security: startup and restart reliability', () => {
         });
         expect(socket.destroyed).toBe(false);
         const startedAt = Date.now();
-        child.kill('SIGINT');
+        const closed = new Promise((resolve) => socket.once('close', resolve));
+        if (process.platform === 'win32') {
+            child.send('test-sigint');
+        } else {
+            child.kill('SIGINT');
+        }
         const exited = await waitForExit(child, 10000);
         const elapsedMs = Date.now() - startedAt;
         expect(exited).not.toBeNull();
         expect(exited.code).toBe(0);
         expect(elapsedMs).toBeLessThan(5000);
+        await closed;
+        expect(socketErrors.filter((error) => error.code !== 'ECONNRESET')).toEqual([]);
         children.splice(children.indexOf(child), 1);
         socket.destroy();
     }, 30000);

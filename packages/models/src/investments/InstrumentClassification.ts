@@ -52,7 +52,12 @@ export interface InstrumentClassification {
     readonly id: string;
     readonly instrumentId: string;
     readonly assetClass?: InstrumentAssetClass;
-    /** Free-text sector label, normalised (trimmed, single-spaced); no taxonomy is invented. */
+    /**
+     * Free-text sector label, normalised (trimmed, single-spaced); no
+     * taxonomy is invented. Sector identity is case-folded (see
+     * canonicalSectorIdentity): spelling variants of one sector are
+     * one sector everywhere, never separate exposures.
+     */
     readonly sector?: string;
     readonly capBand?: InstrumentCapBand;
     readonly fundCategory?: InstrumentFundCategory;
@@ -131,6 +136,30 @@ function requireTimestamp(value: unknown, label: string): string {
         throw new TypeError(`${label} must be a canonical ISO-8601 timestamp.`);
     }
     return value;
+}
+
+/**
+ * Canonical sector identity: trimmed, single-spaced and case-folded.
+ * 'Banking', ' banking ' and 'BANKING' are the same sector for
+ * classification, grouping and allocation targets; only the display
+ * spelling is retained (one deterministic spelling per identity in a
+ * validated collection), so a capitalisation difference can never
+ * split concentration or evade a guardrail/target (A01-C04-03).
+ */
+export function canonicalSectorIdentity(label: string): string {
+    return label.trim().replace(/\s+/gu, ' ').toLowerCase();
+}
+
+/**
+ * Deterministic display spelling for one sector identity: a
+ * mixed-case spelling ('Banking') wins over all-upper/all-lower
+ * variants, then lexicographic order — independent of input order.
+ */
+export function preferredSectorLabel(a: string, b: string): string {
+    const mixed = (label: string): boolean =>
+        /\p{Lu}/u.test(label) && /\p{Ll}/u.test(label);
+    if (mixed(a) !== mixed(b)) {return mixed(a) ? a : b;}
+    return a < b ? a : b;
 }
 
 /**
@@ -217,7 +246,29 @@ export function validateInstrumentClassifications(
         }
         snapshots.add(snapshot);
     }
-    return validated;
+    // Canonicalise sector spelling variants to one deterministic
+    // display label per case-folded identity, so a validated
+    // collection can never carry two spellings of one sector into
+    // grouping or target matching. The explicit missing-sector
+    // marker keeps its recorded spelling (identity checks treat any
+    // spelling as missing). Provenance and bitemporal fields are
+    // unchanged.
+    const sectorLabels = new Map<string, string>();
+    for (const item of validated) {
+        if (item.sector === undefined) {continue;}
+        const identity = canonicalSectorIdentity(item.sector);
+        if (identity === 'unclassified') {continue;}
+        const prior = sectorLabels.get(identity);
+        sectorLabels.set(
+            identity,
+            prior === undefined ? item.sector : preferredSectorLabel(prior, item.sector),
+        );
+    }
+    return validated.map((item) => {
+        if (item.sector === undefined) {return item;}
+        const label = sectorLabels.get(canonicalSectorIdentity(item.sector));
+        return label === undefined ? item : { ...item, sector: label };
+    });
 }
 
 /**
@@ -250,7 +301,7 @@ export function resolveInstrumentClassification(
             if (dimensionValue === undefined) {continue;}
             // An explicit missing-sector marker supersedes earlier labels at
             // this cutoff. Keep the source record unchanged for historical replay.
-            if (dimension === 'sector' && dimensionValue.trim().toLowerCase() === 'unclassified') {
+            if (dimension === 'sector' && canonicalSectorIdentity(dimensionValue) === 'unclassified') {
                 delete resolved['sector'];
                 continue;
             }

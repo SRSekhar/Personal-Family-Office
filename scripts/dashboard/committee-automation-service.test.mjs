@@ -1,3 +1,5 @@
+import { join as fixtureJoin } from 'node:path';
+import { tmpdir as fixtureTmpdir } from 'node:os';
 /* global fetch */
 import { once } from 'node:events';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -59,7 +61,7 @@ async function startServer(options = {}, existingDirectory = null) {
     const server = createDashboardServer(root, options);
     servers.push(server);
     server.listen(0, '127.0.0.1');
-    await once(server, 'listening');
+    if (!server.listening) await once(server, 'listening');
     return { origin: `http://127.0.0.1:${server.address().port}`, directory, server };
 }
 
@@ -92,10 +94,10 @@ afterEach(async () => {
 
 describe('committee/automation store paths and providers', () => {
     it('resolves beside the database and fails closed on relative overrides', () => {
-        expect(resolveCommitteeStorePath({}, '/data/pfo/pfo-os.sqlite'))
-            .toBe('/data/pfo/investment-committee.json');
-        expect(resolveAutomationStorePath({}, '/data/pfo/pfo-os.sqlite'))
-            .toBe('/data/pfo/durable-automation.json');
+        expect(resolveCommitteeStorePath({}, fixtureJoin(fixtureTmpdir(), 'pfo', 'pfo-os.sqlite')))
+            .toBe(fixtureJoin(fixtureTmpdir(), 'pfo', 'investment-committee.json'));
+        expect(resolveAutomationStorePath({}, fixtureJoin(fixtureTmpdir(), 'pfo', 'pfo-os.sqlite')))
+            .toBe(fixtureJoin(fixtureTmpdir(), 'pfo', 'durable-automation.json'));
         expect(() => resolveCommitteeStorePath({ PFO_COMMITTEE_STORE_PATH: 'rel.json' }, null))
             .toThrow(/must be an absolute path/);
         expect(() => resolveAutomationStorePath({ PFO_AUTOMATION_STORE_PATH: 'rel.json' }, null))

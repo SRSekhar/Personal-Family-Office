@@ -1,3 +1,4 @@
+import { tmpdir as fixtureTempDirectory } from 'node:os';
 /* global AbortSignal, ReadableStream, Response, fetch */
 import { describe, expect, it, vi } from 'vitest';
 
@@ -151,7 +152,7 @@ describe('Ollama proxy forwarding (ruling 6A)', () => {
 
 describe('Ollama proxy route (ruling 6A)', () => {
     async function withServer(options, run) {
-        const server = createDashboardServer('/tmp', {
+        const server = createDashboardServer(fixtureTempDirectory(), {
             operatorAuth: { enabled: false },
             auditLogPath: '',
             ...options,
