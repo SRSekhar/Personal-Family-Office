@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
     createAccountConnection,
     createAccountConnectionCollection,
@@ -415,28 +415,40 @@ describe('BacktestDatasetStore account-integration backup (format v4)', () => {
         expect(existsSync(join(restoreRoot, 'account-integration', 'account-sync-runs.json'))).toBe(false);
     });
 
-    it('refuses to restore when the account document destination already exists', async () => {
-        const { store, root, accountWorkspace } = await createStoreWithAccountDocs();
-        await seedDataset(store);
-        seedAccountDocs(accountWorkspace);
-        const backupPath = join(root, 'exists-source');
-        await store.createBackup(backupPath);
+    describe('existing account destination', () => {
+        let root: string;
+        let backupPath: string;
+        let firstRoot: string;
 
-        const firstRoot = join(root, 'first');
-        const first = await BacktestDatasetStore.restoreBackup(backupPath, {
-            catalogPath: join(firstRoot, 'catalog', 'datasets.sqlite'),
-            artifactDirectory: join(firstRoot, 'artifacts'),
-            accountIntegrationDirectory: join(firstRoot, 'account-integration')
+        // Finish the real initial restore before exercising the conflicting
+        // restore. A timed-out assertion must never race initial publication.
+        beforeEach(async () => {
+            const { store, root: fixtureRoot, accountWorkspace } = await createStoreWithAccountDocs();
+            root = fixtureRoot;
+            await seedDataset(store);
+            seedAccountDocs(accountWorkspace);
+            backupPath = join(root, 'exists-source');
+            await store.createBackup(backupPath);
+
+            firstRoot = join(root, 'first');
+            const first = await BacktestDatasetStore.restoreBackup(backupPath, {
+                catalogPath: join(firstRoot, 'catalog', 'datasets.sqlite'),
+                artifactDirectory: join(firstRoot, 'artifacts'),
+                accountIntegrationDirectory: join(firstRoot, 'account-integration')
+            });
+            stores.push(first);
         });
-        stores.push(first);
-        const secondRoot = join(root, 'second');
-        await expect(BacktestDatasetStore.restoreBackup(backupPath, {
-            catalogPath: join(secondRoot, 'catalog', 'datasets.sqlite'),
-            artifactDirectory: join(secondRoot, 'artifacts'),
-            accountIntegrationDirectory: join(firstRoot, 'account-integration')
-        })).rejects.toThrow(/account-connections destination already exists/i);
-        expect(existsSync(join(secondRoot, 'catalog', 'datasets.sqlite'))).toBe(false);
-        expect(existsSync(join(secondRoot, 'artifacts'))).toBe(false);
+
+        it('refuses to restore when the account document destination already exists', async () => {
+            const secondRoot = join(root, 'second');
+            await expect(BacktestDatasetStore.restoreBackup(backupPath, {
+                catalogPath: join(secondRoot, 'catalog', 'datasets.sqlite'),
+                artifactDirectory: join(secondRoot, 'artifacts'),
+                accountIntegrationDirectory: join(firstRoot, 'account-integration')
+            })).rejects.toThrow(/account-connections destination already exists/i);
+            expect(existsSync(join(secondRoot, 'catalog', 'datasets.sqlite'))).toBe(false);
+            expect(existsSync(join(secondRoot, 'artifacts'))).toBe(false);
+        });
     });
 
     it('reports a tampered stored account document in integrity without repairing it', async () => {

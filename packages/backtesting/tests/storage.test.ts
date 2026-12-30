@@ -608,7 +608,7 @@ describe('BacktestDatasetStore', () => {
         const previousUmask = process.umask(0o022);
         try {
             const { root } = await createStore();
-            await assertPrivateFilePermissions(join(root, 'catalog', 'datasets.sqlite'));
+            await assertPrivateFilePermissions(join(root, 'catalog', 'datasets.sqlite'), true);
         } finally {
             process.umask(previousUmask);
         }
@@ -622,7 +622,7 @@ describe('BacktestDatasetStore', () => {
             await store.importDataset(dataset, Buffer.from(csv, 'utf8'));
             const backupPath = join(root, 'backup-bundle');
             await store.createBackup(backupPath);
-            await assertPrivateFilePermissions(join(backupPath, 'catalog.sqlite'));
+            await assertPrivateFilePermissions(join(backupPath, 'catalog.sqlite'), true);
         } finally {
             process.umask(previousUmask);
         }
@@ -642,7 +642,7 @@ describe('BacktestDatasetStore', () => {
                 artifactDirectory: join(restoreRoot, 'artifacts')
             });
             stores.push(restored);
-            await assertPrivateFilePermissions(join(restoreRoot, 'catalog', 'datasets.sqlite'));
+            await assertPrivateFilePermissions(join(restoreRoot, 'catalog', 'datasets.sqlite'), true);
         } finally {
             process.umask(previousUmask);
         }

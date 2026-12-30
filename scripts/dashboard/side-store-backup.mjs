@@ -264,7 +264,7 @@ function snapshotStores(storePaths, { allowInvalidStores, hooks }) {
 }
 
 function writeFileAtomic(directory, fileName, bytes) {
-    const temporary = join(directory, `.${fileName}.${randomUUID()}.tmp`);
+    const temporary = join(directory, `.${randomUUID()}.tmp`);
     try {
         const handle = openSync(temporary, 'wx', 0o600);
         try {
@@ -361,7 +361,7 @@ export function createSideStoreBackup({
 
     mkdirSync(backupDirectory, { recursive: true, mode: 0o700 });
     if (process.platform !== 'win32') chmodSync(backupDirectory, 0o700);
-    const staging = join(backupDirectory, `.${id}.tmp-${randomUUID()}`);
+    const staging = join(backupDirectory, `.bundle-${randomUUID()}.tmp`);
     const destination = join(backupDirectory, id);
     mkdirSync(staging, { mode: 0o700 });
     try {

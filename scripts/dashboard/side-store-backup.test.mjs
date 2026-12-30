@@ -1,3 +1,4 @@
+import { assertPrivateFilePermissions } from '../tests/private-file-permissions.mjs';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -257,3 +258,11 @@ describe('side-store backup bundles', () => {
         }
     });
 });
+
+it('protects the bundled and restored paper portfolio files', async () => {
+    const { storePaths, backupDirectory } = await fixture({ present: ['paperPortfolios'] });
+    const bundle = createSideStoreBackup({ storePaths, backupDirectory });
+    await assertPrivateFilePermissions(join(bundle.directory, 'paper-portfolios.json'), true);
+    restoreSideStoreBackup({ bundleDirectory: bundle.directory, storePaths, backupDirectory });
+    await assertPrivateFilePermissions(storePaths.paperPortfolios, true);
+}, 20000);

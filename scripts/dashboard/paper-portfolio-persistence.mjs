@@ -244,7 +244,13 @@ export function recoverPaperLock(path, token) {
     const guard = lock + '.recovery';
     const guardFd = openSync(guard, 'wx', 0o600);
     let held;
+    let guardMetadata;
     try {
+        protectNewFile(guard);
+        guardMetadata = JSON.stringify({ host: hostname(), pid: process.pid, token: randomUUID() });
+        writeFileSync(guardFd, guardMetadata);
+        fsyncSync(guardFd);
+        verifyOwner(guard, guardFd, guardMetadata);
         held = openSync(lock, 'r');
         const original = readFileSync(held, 'utf8');
         const owner = JSON.parse(original);
@@ -269,7 +275,7 @@ export function recoverPaperLock(path, token) {
         }
         if (!readFileSync(archive).equals(bytes) || !readFileSync(path).equals(bytes) ||
             readFileSync(lock, 'utf8') !== original) throw new Error('Recovery inputs changed.');
-        verifyOwner(guard, guardFd);
+        verifyOwner(guard, guardFd, guardMetadata);
         verifyOwner(lock, held, original);
         unlinkSync(lock);
         return archive;
@@ -277,7 +283,7 @@ export function recoverPaperLock(path, token) {
         try {
             if (held !== undefined) closeSync(held);
         } finally {
-            releaseOwned(guard, guardFd);
+            releaseOwned(guard, guardFd, guardMetadata);
         }
     }
 }
