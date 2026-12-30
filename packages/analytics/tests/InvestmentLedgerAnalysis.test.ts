@@ -84,6 +84,23 @@ function valuation(
     };
 }
 
+function dividendAction(
+    ids: ReturnType<typeof setup>,
+    eventId: string,
+    date: string,
+    amountPerShareMinorUnits = 750,
+): InvestmentCorporateAction {
+    return {
+        instrumentId: ids.instrumentId,
+        kind: 'dividend',
+        amountPerShareMinorUnits,
+        date: new Date(date),
+        recordedAt: new Date(date),
+        eventId,
+        evidenceId: `evidence-${eventId}`,
+    };
+}
+
 describe('analyzeInvestmentLedger', () => {
     it('projects FIFO holdings, realised and unrealised gains, income and expenses', () => {
         const ids = setup();
@@ -1028,6 +1045,160 @@ describe('unmodelled corporate actions and dividend double-count guard (Mission 
             });
             expect(positions[0]?.possibleDividendDoubleCounts).toEqual([]);
         }
+    });
+
+    it('matches legitimate multiple equal dividends one-to-one, deterministically and idempotently', () => {
+        const ids = setup();
+        // Two separate entitlements of 10 shares x 750 paise = 7500
+        // paise each, a week apart, and two ledger Dividend payments
+        // of the same amount. Each ledger payment sits inside BOTH
+        // actions' double-count windows, so a many-to-many guard
+        // would emit four warnings for two possible duplicates.
+        const actions = [
+            dividendAction(ids, 'event-dividend-a', '2026-03-01T00:00:00.000Z'),
+            dividendAction(ids, 'event-dividend-b', '2026-03-08T00:00:00.000Z'),
+        ];
+        const ledgerA = transaction(
+            ids, InvestmentTransactionType.Dividend, '2026-03-15T00:00:00.000Z', 75,
+        );
+        const ledgerB = transaction(
+            ids, InvestmentTransactionType.Dividend, '2026-03-22T00:00:00.000Z', 75,
+        );
+        const purchase = transaction(
+            ids, InvestmentTransactionType.Purchase, '2026-01-05T00:00:00.000Z', -1000, 10, 100,
+        );
+        const analyze = (
+            transactions: InvestmentTransaction[],
+            corporateActions: InvestmentCorporateAction[],
+        ): ReturnType<typeof analyzeInvestmentLedger>[number] | undefined => analyzeInvestmentLedger({
+            accounts: [ids.account],
+            instruments: [ids.instrument],
+            transactions,
+            valuations: [],
+            corporateActions,
+            asOfDate: new Date('2026-11-30T00:00:00.000Z'),
+        })[0];
+
+        const position = analyze([purchase, ledgerA, ledgerB], actions);
+        // History is not silently altered: all four credits stand.
+        expect(position?.dividendIncome.amount).toBe(300);
+        // Exactly one warning per entitlement, paired in date order.
+        expect(position?.possibleDividendDoubleCounts).toEqual([
+            {
+                eventId: 'event-dividend-a',
+                evidenceId: 'evidence-event-dividend-a',
+                transactionId: ledgerA.id.toString(),
+                amountPaise: 7500,
+                corporateActionDate: '2026-03-01T00:00:00.000Z',
+                transactionDate: '2026-03-15T00:00:00.000Z',
+            },
+            {
+                eventId: 'event-dividend-b',
+                evidenceId: 'evidence-event-dividend-b',
+                transactionId: ledgerB.id.toString(),
+                amountPaise: 7500,
+                corporateActionDate: '2026-03-08T00:00:00.000Z',
+                transactionDate: '2026-03-22T00:00:00.000Z',
+            },
+        ]);
+        // Repeated analysis of the same records (as after a repeat
+        // import that adds nothing) and shuffled input order both
+        // reproduce the identical pairing.
+        expect(analyze([purchase, ledgerA, ledgerB], actions)?.possibleDividendDoubleCounts)
+            .toEqual(position?.possibleDividendDoubleCounts);
+        expect(analyze([ledgerB, purchase, ledgerA], [...actions].reverse())
+            ?.possibleDividendDoubleCounts)
+            .toEqual(position?.possibleDividendDoubleCounts);
+    });
+
+    it('warns at most once per credit and once per ledger dividend for duplicate source records', () => {
+        const ids = setup();
+        const purchase = transaction(
+            ids, InvestmentTransactionType.Purchase, '2026-01-05T00:00:00.000Z', -1000, 10, 100,
+        );
+        const analyze = (
+            transactions: InvestmentTransaction[],
+            corporateActions: InvestmentCorporateAction[],
+        ): ReturnType<typeof analyzeInvestmentLedger>[number] | undefined => analyzeInvestmentLedger({
+            accounts: [ids.account],
+            instruments: [ids.instrument],
+            transactions,
+            valuations: [],
+            corporateActions,
+            asOfDate: new Date('2026-11-30T00:00:00.000Z'),
+        })[0];
+
+        // One corporate-action credit, two identical ledger Dividend
+        // records (duplicate source records): only one of them can
+        // duplicate the credit, so exactly one warning, naming the
+        // deterministically first transaction id on the date tie.
+        const duplicateA = transaction(
+            ids, InvestmentTransactionType.Dividend, '2026-03-15T00:00:00.000Z', 75,
+        );
+        const duplicateB = transaction(
+            ids, InvestmentTransactionType.Dividend, '2026-03-15T00:00:00.000Z', 75,
+        );
+        const oneCredit = analyze(
+            [purchase, duplicateA, duplicateB],
+            [dividendAction(ids, 'event-dividend-a', '2026-03-01T00:00:00.000Z')],
+        );
+        expect(oneCredit?.dividendIncome.amount).toBe(225);
+        expect(oneCredit?.possibleDividendDoubleCounts).toHaveLength(1);
+        expect(oneCredit?.possibleDividendDoubleCounts[0]?.transactionId)
+            .toBe([duplicateA.id.toString(), duplicateB.id.toString()].sort()[0]);
+
+        // Two credits, one ledger Dividend inside both windows:
+        // exactly one warning, against the earliest credit.
+        const ledger = transaction(
+            ids, InvestmentTransactionType.Dividend, '2026-03-15T00:00:00.000Z', 75,
+        );
+        const twoCredits = analyze(
+            [purchase, ledger],
+            [
+                dividendAction(ids, 'event-dividend-a', '2026-03-01T00:00:00.000Z'),
+                dividendAction(ids, 'event-dividend-b', '2026-03-08T00:00:00.000Z'),
+            ],
+        );
+        expect(twoCredits?.dividendIncome.amount).toBe(225);
+        expect(twoCredits?.possibleDividendDoubleCounts).toHaveLength(1);
+        expect(twoCredits?.possibleDividendDoubleCounts[0]?.eventId).toBe('event-dividend-a');
+        expect(twoCredits?.possibleDividendDoubleCounts[0]?.transactionId)
+            .toBe(ledger.id.toString());
+    });
+
+    it('does not let an early credit consume the only ledger dividend a later credit can match', () => {
+        const ids = setup();
+        // The 2026-03-06 ledger payment is inside the first action's
+        // window only; the 2026-03-16 payment is inside both. A
+        // pairing that gave the first credit the later payment would
+        // leave the second entitlement unwarned.
+        const early = transaction(
+            ids, InvestmentTransactionType.Dividend, '2026-03-06T00:00:00.000Z', 75,
+        );
+        const shared = transaction(
+            ids, InvestmentTransactionType.Dividend, '2026-03-16T00:00:00.000Z', 75,
+        );
+        const position = analyzeInvestmentLedger({
+            accounts: [ids.account],
+            instruments: [ids.instrument],
+            transactions: [
+                transaction(ids, InvestmentTransactionType.Purchase, '2026-01-05T00:00:00.000Z', -1000, 10, 100),
+                early,
+                shared,
+            ],
+            valuations: [],
+            corporateActions: [
+                dividendAction(ids, 'event-dividend-a', '2026-03-11T00:00:00.000Z'),
+                dividendAction(ids, 'event-dividend-b', '2026-03-21T00:00:00.000Z'),
+            ],
+            asOfDate: new Date('2026-11-30T00:00:00.000Z'),
+        })[0];
+        expect(position?.possibleDividendDoubleCounts.map(
+            (warning) => [warning.eventId, warning.transactionId],
+        )).toEqual([
+            ['event-dividend-a', early.id.toString()],
+            ['event-dividend-b', shared.id.toString()],
+        ]);
     });
 
     it('refuses a fractional bonus entitlement instead of rounding it (owner-confirmed rules 2A/5B)', () => {

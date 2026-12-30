@@ -118,8 +118,11 @@ export interface SymbolChangeContinuityEntry {
  * transaction that plausibly record the same payment: same account
  * and instrument, exactly equal whole-paise amounts, and the ledger
  * transaction dated within the documented window around the
- * action's effective date. This is a warning only — neither record
- * is removed or adjusted; the owner resolves which one stands.
+ * action's effective date. Pairing is one-to-one (see
+ * `possibleDividendDoubleCounts`): each credit and each ledger
+ * transaction appears in at most one warning. This is a warning
+ * only — neither record is removed or adjusted; the owner
+ * resolves which one stands.
  */
 export interface PossibleDividendDoubleCount {
     readonly eventId: string;
@@ -1856,32 +1859,81 @@ class ValuationCursor {
     }
 }
 
+/**
+ * One-to-one matching between corporate-action dividend credits
+ * and ledger `Dividend` transactions of exactly equal whole-paise
+ * amount inside the documented window. A credit can duplicate at
+ * most one ledger payment and a ledger payment at most one credit,
+ * so two legitimate equal entitlements with two ledger payments
+ * warn twice — never as the four-pair cross product a many-to-many
+ * scan produced — and duplicate source records on either side warn
+ * at most once per record on the other side. Neither record is
+ * removed or adjusted; this only pairs the warnings.
+ *
+ * Deterministic, input-order independent pairing, per amount:
+ * credits are taken in (date, eventId, evidenceId) order and each
+ * consumes the earliest still-unmatched ledger dividend in its
+ * window, ledger dividends ordered by (date, transactionId).
+ * Every window has the same length, so credit date order is also
+ * window-end order, and earliest-available assignment is the
+ * classic maximum matching for points against intervals: no
+ * pairing warns more entitlements, and an early credit cannot
+ * consume the only ledger payment a later credit could match
+ * while leaving its own earlier alternative unmatched. Warnings
+ * are returned sorted by (corporate-action date, eventId,
+ * transaction date, transactionId).
+ */
 function possibleDividendDoubleCounts(
     position: MutablePosition,
 ): PossibleDividendDoubleCount[] {
     const warnings: PossibleDividendDoubleCount[] = [];
-    const byAmount = position.ledgerDividendsByAmount;
+    const creditsByAmount = new Map<number, MutablePosition['dividendCredits']>();
     for (const credit of position.dividendCredits) {
         if (credit.eventId === '') {
             continue;
         }
-        for (const ledgerDividend of byAmount.get(credit.creditPaise) ?? []) {
-            const deltaMs = ledgerDividend.dateMs - credit.dateMs;
-            if (deltaMs < -DIVIDEND_DOUBLE_COUNT_WINDOW_BEFORE_MS
-                || deltaMs > DIVIDEND_DOUBLE_COUNT_WINDOW_AFTER_MS) {
+        const bucket = creditsByAmount.get(credit.creditPaise) ?? [];
+        bucket.push(credit);
+        creditsByAmount.set(credit.creditPaise, bucket);
+    }
+    for (const [amountPaise, credits] of creditsByAmount) {
+        const ledgerDividends = [...(position.ledgerDividendsByAmount.get(amountPaise) ?? [])]
+            .sort((left, right) => left.dateMs - right.dateMs
+                || left.transactionId.localeCompare(right.transactionId));
+        const orderedCredits = [...credits].sort((left, right) => left.dateMs - right.dateMs
+            || left.eventId.localeCompare(right.eventId)
+            || (left.evidenceId ?? '').localeCompare(right.evidenceId ?? ''));
+        let nextLedgerIndex = 0;
+        for (const credit of orderedCredits) {
+            const windowStartMs = credit.dateMs - DIVIDEND_DOUBLE_COUNT_WINDOW_BEFORE_MS;
+            const windowEndMs = credit.dateMs + DIVIDEND_DOUBLE_COUNT_WINDOW_AFTER_MS;
+            // Credits ascend by date, so window starts never move
+            // backwards: a ledger dividend before this window start
+            // is before every later window start too.
+            while (nextLedgerIndex < ledgerDividends.length
+                && (ledgerDividends[nextLedgerIndex] as { dateMs: number }).dateMs < windowStartMs) {
+                nextLedgerIndex += 1;
+            }
+            const ledgerDividend = ledgerDividends[nextLedgerIndex];
+            if (ledgerDividend === undefined || ledgerDividend.dateMs > windowEndMs) {
                 continue;
             }
+            nextLedgerIndex += 1;
             warnings.push({
                 eventId: credit.eventId,
                 ...(credit.evidenceId === undefined ? {} : { evidenceId: credit.evidenceId }),
                 transactionId: ledgerDividend.transactionId,
-                amountPaise: credit.creditPaise,
+                amountPaise,
                 corporateActionDate: new Date(credit.dateMs).toISOString(),
                 transactionDate: new Date(ledgerDividend.dateMs).toISOString(),
             });
         }
     }
-    return warnings;
+    return warnings.sort((left, right) =>
+        left.corporateActionDate.localeCompare(right.corporateActionDate)
+        || left.eventId.localeCompare(right.eventId)
+        || left.transactionDate.localeCompare(right.transactionDate)
+        || left.transactionId.localeCompare(right.transactionId));
 }
 
 function toPositionResult(
