@@ -622,3 +622,43 @@ describe('analyzeInvestmentLedgerSeries scale guard', () => {
         }));
     });
 });
+
+// Golden figures use the synthetic transactions from the series fixture above.
+// CORP-006 prohibits adding even a nominal successor position or cash credit.
+for (const type of ['merger', 'delisting'] as const) {
+    it(type + ' evidence preserves the predecessor FIFO history without invented settlement', () => {
+        const ids = setup();
+        const transactions = [
+            txn(ids, InvestmentTransactionType.Deposit, '2026-01-01', 100_000),
+            txn(ids, InvestmentTransactionType.Purchase, '2026-01-05', -1000, 10, 100),
+            txn(ids, InvestmentTransactionType.Purchase, '2026-01-06', -1200, 10, 120),
+            txn(ids, InvestmentTransactionType.Sale, '2026-01-07', 1000, 10, 100),
+        ];
+        const original = JSON.stringify(transactions);
+        const evidence = {
+            eventId: type + '-event', evidenceId: type + '-source', type,
+            instrumentId: ids.instrumentId, effectiveAt: '2026-02-01T00:00:00.000Z',
+            reason: 'CORP-006 unsupported economics',
+        };
+        const input = {
+            accounts: [ids.account], instruments: [ids.instrument, ids.instrumentY], transactions,
+            valuations: [valuation(ids.instrumentId, 66, '2026-03-31T00:00:00.000Z')],
+            unappliedCorporateActions: [evidence],
+        };
+        const dates = [d('2026-01-31'), d('2026-02-01'), d('2026-03-31')];
+        const series = expectSeriesEqualsReplay(input, dates);
+        for (const positions of series) {
+            expect(positions).toHaveLength(1);
+            expect(positions[0]?.instrumentId).toBe(ids.instrumentId);
+            expect(positions[0]?.quantity).toBe(10);
+            expect(positions[0]?.openLotCount).toBe(1);
+            expect(positions[0]?.costBasis.amount).toBe(1200);
+            expect(positions[0]?.realizedGain.amount).toBe(0);
+        }
+        expect(series[1]?.[0]?.unappliedCorporateActions).toEqual([evidence]);
+        expect(series[1]?.[0]?.marketValue).toBeNull();
+        expect(series[2]?.[0]?.marketValue?.amount).toBe(660);
+        expect(series[2]?.[0]?.unrealizedGain?.amount).toBe(-540);
+        expect(JSON.stringify(transactions)).toBe(original);
+    });
+}

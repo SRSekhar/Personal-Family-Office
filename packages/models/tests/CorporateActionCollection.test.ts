@@ -653,3 +653,17 @@ describe('resolveInstrumentSymbolAsOf and instrumentSymbolHistory (Mission 10)',
         ).toBe('FINAL');
     });
 });
+
+for (const type of ['merger', 'delisting'] as const) {
+    it(type + ' retains confirmed evidence but rejects numerical settlement fields', () => {
+        const { factor, ...evidence } = splitInput({ type });
+        const record = confirmed(evidence);
+        expect(corporateActionApplicationState(record)).toBe('unapplied-unmodelled');
+        expect(unappliedCorporateActionReason(type)).toContain('CORP-006');
+        for (const field of ['factor', 'amountPerShareMinorUnits', 'exchangeRatio',
+            'successorInstrumentId', 'fractionalShares', 'settlementPriceMinorUnits', 'basisAllocation']) {
+            expect(() => { validateStoredCorporateAction({ ...record, [field]: factor }); }, field).toThrow();
+        }
+        expect(() => { validateStoredCorporateAction(record); }).not.toThrow();
+    });
+}
