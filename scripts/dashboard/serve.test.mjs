@@ -2163,8 +2163,18 @@ describe('operator browser session (D-2)', () => {
         });
     }
 
-    it('signs the browser in with the operator token and authorizes the API with the session cookie', async () => {
-        const origin = await startGatedServer();
+    // Provision an isolated real database and listener before exercising
+    // the HTTP contract. Never let a request race a still-starting server.
+    const sessionTest = it.extend({
+        sessionOrigin: async ({ task }, use) => {
+            const started = Date.now();
+            const origin = await startGatedServer();
+            task.meta.serverStartupMs = Date.now() - started;
+            await use(origin);
+        },
+    });
+
+    sessionTest('signs the browser in with the operator token and authorizes the API with the session cookie', async ({ sessionOrigin: origin }) => {
 
         const before = await fetch(`${origin}/api/v1/auth/session`);
         expect(before.status).toBe(200);
@@ -2197,8 +2207,7 @@ describe('operator browser session (D-2)', () => {
         expect((await forged.json()).error).toBe('Operator authentication is required for this local API.');
     });
 
-    it('rejects a wrong, missing or malformed login with the same generic 401 and no cookie', async () => {
-        const origin = await startGatedServer();
+    sessionTest('rejects a wrong, missing or malformed login with the same generic 401 and no cookie', async ({ sessionOrigin: origin }) => {
         const generic = 'Operator authentication is required for this local API.';
 
         const wrong = await login(origin, WRONG_TOKEN);
@@ -2258,8 +2267,7 @@ describe('operator browser session (D-2)', () => {
         }
     });
 
-    it('logs out, revoking the session server-side and clearing the cookie', async () => {
-        const origin = await startGatedServer();
+    sessionTest('logs out, revoking the session server-side and clearing the cookie', async ({ sessionOrigin: origin }) => {
         const { response, setCookie } = await login(origin, TOKEN);
         expect(response.status).toBe(200);
         const cookie = setCookie.split(';')[0];

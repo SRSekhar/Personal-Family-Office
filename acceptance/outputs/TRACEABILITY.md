@@ -1,3 +1,5 @@
+> Historical baseline. See [integrated audit register and handover](INTEGRATED_AUDIT.md) for later verification.
+
 # Traceability — finding → Sprint 1 PR → main → evidence owed
 
 Baseline: `main` `69198be24636315e3bd3a2e07ea219b3988f807d`

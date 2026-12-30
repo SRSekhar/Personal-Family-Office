@@ -362,3 +362,28 @@ it('publishes exactly one competing CLI output and allows explicit replacement',
     expect((await runCli([...args[loser], '--force'])).code).toBe(0);
     expect(await plaintext()).toBe(inputs[loser]);
 }, 120000);
+
+it('preserves an existing forced destination if staging ACL setup fails', async () => {
+    const dir = await tempDir();
+    const input = join(dir, 'input.json');
+    const output = join(dir, 'existing.enc');
+    await writeFile(input, JSON.stringify(BACKUP));
+    await writeFile(output, 'preserved');
+    const preload = join(dir, 'deny.cjs');
+    await writeFile(preload, `
+        process.env.SystemRoot ||= '/windows';
+        Object.defineProperty(process, 'platform', { value: 'win32' });
+        require('node:child_process').execFileSync = name => {
+            if (name.endsWith('whoami.exe')) return 'S-1-5-18';
+            throw Error('export ACL denied');
+        };
+        require('node:module').syncBuiltinESMExports();
+    `);
+    const result = await runCli(['encrypt', '--in', input, '--out', output, '--force'], {
+        NODE_OPTIONS: '--require=' + JSON.stringify(preload.replaceAll('\\', '/')),
+    });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('export ACL denied');
+    expect(await readFile(output, 'utf8')).toBe('preserved');
+    expect((await readdir(dir)).sort()).toEqual(['deny.cjs', 'existing.enc', 'input.json']);
+}, 30000);

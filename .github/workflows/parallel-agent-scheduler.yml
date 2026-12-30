@@ -1,16 +1,14 @@
 name: PFO Parallel Agent Scheduler
 
 on:
-  # A workflow-only merge starts one controlled canary through workflow_dispatch.
-  push:
-    branches:
-      - main
-    paths:
-      - .github/workflows/parallel-agents.yml
-      - .github/workflows/parallel-agent-scheduler.yml
-  schedule:
-    - cron: "7 * * * *"
+  # A push must never start engineering workers during the pause.
   workflow_dispatch:
+    inputs:
+      confirm_dispatch:
+        description: 'Start a live engineering worker batch on main'
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   actions: write
@@ -22,9 +20,7 @@ concurrency:
 
 jobs:
   dispatch-workers:
-    # Pause hourly agent invocations until the remaining tool-permission issue is diagnosed.
-    # Manual workflow_dispatch remains available for an intentional canary.
-    if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !contains(github.event.head_commit.message || '', '[skip-agent-dispatch]')) }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.confirm_dispatch }}
     name: Dispatch parallel engineering workers
     runs-on: ubuntu-latest
     timeout-minutes: 3

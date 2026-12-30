@@ -1542,3 +1542,28 @@ describe('ruling 1A: terminal valuation methodology and cash disclosure', () => 
         )).toThrow(/does not reconcile|cash plus holdings/i);
     });
 });
+
+it('retains a departing member in history and rejects buys during its membership gap', () => {
+    const result = run({
+        config: configuration({ datasetIds: ['dataset-1', 'dataset-2'] }),
+        datasets: [dataset(), instrument2Dataset()],
+        universeValue: universe({
+            memberships: [
+                membership({ id: 'membership-1' }),
+                membership({ id: 'before', instrumentId: 'instrument-2', effectiveTo: DEC2 }),
+                membership({ id: 'after', instrumentId: 'instrument-2', effectiveFrom: DEC3 })
+            ]
+        }),
+        decisionTimes: [DEC1, DEC2, DEC3],
+        strategy: scriptedStrategy({
+            [DEC2]: [{ instrumentId: 'instrument-2', side: 'buy', quantity: 10 }],
+            [DEC3]: [{ instrumentId: 'instrument-2', side: 'buy', quantity: 10 }]
+        })
+    });
+    expect(result.decisions[0]?.memberInstrumentIds).toContain('instrument-2');
+    expect(result.decisions[1]?.memberInstrumentIds).toEqual(['instrument-1']);
+    expect(result.decisions[1]?.orders[0]?.status).toBe('rejected');
+    expect(result.decisions[1]?.orders[0]?.shortfallReasons.join(' ')).toMatch(/not a member/i);
+    expect(result.decisions[2]?.orders[0]?.status).toBe('filled');
+    expect(result.decisions[2]?.orders[0]?.executionAt).toBe(OPEN4);
+});
