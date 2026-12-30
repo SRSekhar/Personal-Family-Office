@@ -16,6 +16,7 @@ const PAISE_TOLERANCE = 1e-6;
 const DECIMAL_TEXT = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/;
 
 /** True when a stored numeric amount is a whole number of paise. */
+/** @param {unknown} value */
 export function isExactPaiseAmount(value) {
     if (typeof value !== 'number' || !Number.isFinite(value)) return false;
     const paise = value * 100;
@@ -32,6 +33,7 @@ export function isExactPaiseAmount(value) {
  * or is a non-decimal numeric form whose value is sub-paise.
  * Non-numeric text returns false; the caller reports it as invalid.
  */
+/** @param {unknown} rawText */
 export function amountTextExceedsPaisePrecision(rawText) {
     const text = String(rawText ?? '').trim();
     const match = DECIMAL_TEXT.exec(text);
@@ -50,13 +52,14 @@ export function amountTextExceedsPaisePrecision(rawText) {
  * the paise place ("100.100") are exact and accepted. Throws an
  * error naming the field.
  */
+/** @param {unknown} rawText @param {string} label */
 export function parseExactPaiseText(rawText, label) {
     const text = String(rawText ?? '').trim();
     const match = DECIMAL_TEXT.exec(text);
     if (!match || (match[2] === '' && !match[3])) {
         throw new Error(`${label} must be a number.`);
     }
-    const [, sign, integerDigits, fractionDigits = '', exponentText] = match;
+    const [, sign, integerDigits = '', fractionDigits = '', exponentText] = match;
     const digits = (integerDigits + fractionDigits).replace(/^0+(?=\d)/, '');
     if (/^0+$/.test(digits)) return 0;
     const exponent = exponentText === undefined ? 0 : Number(exponentText);

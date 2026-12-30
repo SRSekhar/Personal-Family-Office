@@ -14,7 +14,7 @@
     "validate": "pwsh ./scripts/build/Initialize-PFO.ps1 -Validate",
     "doctor": "pwsh ./scripts/build/Initialize-PFO.ps1 -Doctor",
     "build": "pnpm --recursive --filter \"./packages/**\" --filter \"./apps/cli\" --if-present run build",
-    "typecheck": "pnpm build && pnpm --recursive --filter \"./packages/**\" --filter \"./apps/cli\" --if-present run typecheck",
+    "typecheck": "pnpm build && tsc -p tsconfig.boundaries.json && pnpm --recursive --filter \"./packages/**\" --filter \"./apps/cli\" --if-present run typecheck",
     "lint": "eslint .",
     "format": "prettier . --write",
     "format:check": "prettier . --check",
