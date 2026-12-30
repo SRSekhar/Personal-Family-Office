@@ -32,8 +32,8 @@ is not on record — standing evidence debt.
 | A01-C04-01 Risk merge drops stale/estimated | #638 (+#647 liquidity) | Fix present (static); zero-value label edge unprobed | Delta retest: order-permutation staleShare invariant, ₹0 probe |
 | A01-C04-03 Sector case-split evades concentration warning | — | Standing; slice B blocked before re-confirmation | Re-confirm repro on fresh copy, then canonicalise sector identity |
 | A01-C05-01 Volume cap per-order (order-splitting) | #637 | Fix present (static); reported-cap-field/bar-key residuals unprobed | Delta retest: aggregate fill ≤ session cap |
-| A01-C05-02 Terminal value mixes post-window fills | #637 disclosure only | Standing by design; OD-05 unruled | Owner ruling OD-05, then implement + retest |
-| A01-C05-03 Strategy exposure | Codex-owned | Not touched by Muse slices (ownership boundary) | Codex delivery + independent review |
+| A01-C05-02 Terminal value mixes post-window fills | #637 disclosure only | OD-05 A accepted | simulation, run-storage and walk-forward cutoff tests |
+| A01-C05-03 Strategy exposure | #657 via #658 | Aggregate reservations integrated | strategy-definition and paper-risk tests |
 | A01-C05-04 | — (standing) | Standing confirmation owed | Confirm; WP-09/WP-10 (Tier B, OD-gated) |
 | A01-C09-02 Automation has no timer | #645 scheduler (partial) | Serialisation/concurrency fixed in #645; timer/UI residual | Confirm tick caller state; cadence is owner decision |
 | A01-C09-03 | — (standing) | Standing confirmation owed | Confirm; WP-15 |
@@ -54,3 +54,5 @@ Fractional-share basis (#635), replay performance unbenchmarked
 (#645), side-store backup exclusion, AI governance labels vs binding
 guards, API-only surfaces (committee/automation/research), mobile nav.
 Each maps to REMAINING_GAPS.md; none is closed by this docs slice.
+
+OD-06 A accepted for A01-C05-12. See paper-risk.test.ts for settled cash, reservations, contingent proceeds and unpriced orders.

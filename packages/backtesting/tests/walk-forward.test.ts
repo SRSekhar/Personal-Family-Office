@@ -1023,8 +1023,8 @@ describe('walk-forward out-of-sample fill-completion embargo (ruling 2A)', () =>
         const isResult = result.results[0];
         expect(isResult?.kind).toBe('in-sample');
         expect(isResult?.outOfSampleEmbargo).toBeNull();
-        expect(isResult?.metrics.finalPortfolioValueMinorUnits).toBe(1_020_000);
-        expect(isResult?.metrics.finalCashMinorUnits).toBe(900_000);
+        expect(isResult?.metrics.finalPortfolioValueMinorUnits).toBe(1_000_000);
+        expect(isResult?.metrics.finalCashMinorUnits).toBe(1_000_000);
     });
 
     it('does not count an ordinary no-next-session rejection as an embargo refusal', () => {
@@ -1088,9 +1088,9 @@ describe('walk-forward out-of-sample fill-completion embargo (ruling 2A)', () =>
         });
         const oos = result.results[1];
         expect(oos?.outOfSampleEmbargo?.rejectedOrderCount).toBe(0);
-        expect(oos?.metrics.totalCostsMinorUnits).toBe(500);
-        expect(oos?.metrics.finalPortfolioValueMinorUnits).toBe(999_500);
-        expect(oos?.metrics.finalCashMinorUnits).toBe(869_500);
+        expect(oos?.metrics.totalCostsMinorUnits).toBe(0);
+        expect(oos?.metrics.finalPortfolioValueMinorUnits).toBe(1_000_000);
+        expect(oos?.metrics.finalCashMinorUnits).toBe(1_000_000);
     });
 
     it('refuses the same fill when the window ends 1ms before the fill session completes', () => {

@@ -25,9 +25,7 @@ Codex-confirmed closure is claimed (AUDIT_FINDINGS_STATUS.md).
 
 ## Functional gaps (standing, by area)
 
-- Quant: A01-C05-02 terminal-valuation distortion disclosed but
-  standing until OD-05 ruled; pending-sell buying power until OD-06
-  ruled; strategy exposure (C05-03) Codex-owned, untouched here.
+- Quant governance updated in Sprint 2. OD-05 A and OD-06 A accepted. Strategy exposure integrated in #658.
 - Portfolio/risk: sector case-split (C04-03) evades concentration
   warning; zero-value stale-label edge unprobed.
 - Ledger: fractional-share basis residual; duplicate-dividend

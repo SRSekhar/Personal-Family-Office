@@ -121,7 +121,7 @@ export * from './terminal-valuation.js';
  *   placed at T is pending until its fill session opens; pending fills
  *   settle before the next decision at or after their session open, in
  *   fill-time order, and any fills still pending after the last decision
- *   settle before metrics are computed. A strategy therefore never sees
+ *   settle for audit only after the metric cutoff. A strategy therefore never sees
  *   a pending fill in its portfolio snapshot, and a later decision made
  *   before an earlier order's fill session opens cannot spend or sell
  *   what has not yet filled. Cash/holdings affordability for a fill is
@@ -272,7 +272,7 @@ export * from './terminal-valuation.js';
  * there are no external flows after initial capital, so this is the
  * peak-to-trough path of the simulated portfolio value) and XIRR via
  * `calculateXirr` (initial capital as the outflow at the run start,
- * final portfolio value — after all pending fills have settled — as the
+ * final portfolio value — as of the final decision — as the
  * inflow at the last decision time). Benchmark and risk-adjusted
  * metrics (volatility, Sharpe, Sortino, turnover, benchmark
  * comparison) are computed only under an explicit
@@ -537,6 +537,8 @@ export interface SimulationMetrics {
 }
 
 export interface SimulationRunResult {
+    /** Absent on immutable legacy results which settled after the final mark. */
+    readonly terminalTimingPolicy?: 'last-decision-v1';
     readonly runId: string;
     readonly engineVersion: string;
     readonly executionTiming: typeof SIMULATION_EXECUTION_TIMING;
@@ -1929,26 +1931,10 @@ export function runSimulation(input: SimulationRunInput): SimulationRunResult {
         });
     }
 
-    // Fills still pending after the last decision settle now, in
-    // fill-time order, before metrics are computed.
-    const settledAtLastDecision = settledFills.length;
-    settleDueFills('9999-12-31T23:59:59.999Z');
-    if (pendingFills.length > 0) {
-        throw new RangeError('Pending fills remain after final settlement; the run cannot produce a complete audit trail.');
-    }
-    for (const decision of workingDecisions) {
-        if (decision.orderSlots.some((slot) => slot === null)) {
-            throw new RangeError(`Decision at ${decision.decisionAt} has an order with no recorded outcome; the run cannot produce a complete audit trail.`);
-        }
-    }
-
-    // Final (terminal) valuation after all fills have settled: a hybrid
-    // cash-adjusted total — settled cash plus holdings at the last
-    // visible close in the final decision view (or, with disclosure, at
-    // the latest fill price when no bar is visible). Ruling 1A: the
-    // result labels this methodology, discloses the cash component
-    // separately from holdings, and never presents the cash-adjusted
-    // total as a verified market price.
+    // OD-05 A. Capture marks and balances before later executions can
+    // change cash, positions, fallback prices, fees or slippage.
+    const terminalCosts = totalCostsMinorUnits;
+    const terminalSlippage = totalSlippageMinorUnits;
     const lastView = views[views.length - 1];
     let finalPortfolioValueMinorUnits: number;
     const finalCashMinorUnits = cashMinorUnits;
@@ -1978,21 +1964,30 @@ export function runSimulation(input: SimulationRunInput): SimulationRunResult {
             );
         }
     }
-    // ADR-0005 retains the last decision's marks and return dates. Make
-    // any later settlement visible even for a sale that leaves only cash.
+    const settledAtLastDecision = settledFills.length;
+    settleDueFills('9999-12-31T23:59:59.999Z');
+    if (pendingFills.length > 0) {
+        throw new RangeError('Pending fills remain after final settlement; the run cannot produce a complete audit trail.');
+    }
+    for (const decision of workingDecisions) {
+        if (decision.orderSlots.some((slot) => slot === null)) {
+            throw new RangeError(`Decision at ${decision.decisionAt} has an order with no recorded outcome; the run cannot produce a complete audit trail.`);
+        }
+    }
+
     const terminalWarnings: string[] = [];
-    const lastFill = settledFills[settledFills.length - 1];
-    if (lastView && lastFill && settledFills.length > settledAtLastDecision) {
-        const lateInstruments = new Set(settledFills.slice(settledAtLastDecision).map((fill) => fill.instrumentId));
-        const preFillMarks = terminalValuation.holdingsValuedAtLatestVisibleCloseInstrumentIds
-            .filter((id) => lateInstruments.has(id));
-        terminalWarnings.push(
-            `Terminal timing mismatch: the final decision was at ${lastView.decisionAt}, but terminal cash and holdings include fills through ${lastFill.executionAt}. `
-            + (preFillMarks.length > 0
-                ? `The closing prices for ${preFillMarks.join(', ')} predate their final fills. An opening price gap can therefore appear as a gain or loss. `
-                : '')
-            + 'Total return, XIRR and CAGR can be distorted. Do not use these figures for strategy ranking without a matching valuation period.'
-        );
+    allDisclosures.push('OD-05 A / last-decision-v1. Terminal metrics exclude post-decision settlements.');
+    if (lastView && settledFills.length > settledAtLastDecision) {
+        for (const decision of workingDecisions) {
+            for (const order of decision.orderSlots) {
+                if (order?.executionAt && order.executionAt > lastView.decisionAt && order.filledQuantity > 0) {
+                    terminalWarnings.push(
+                        `Post-terminal settlement excluded from metrics at ${lastView.decisionAt}: `
+                        + `${order.side} ${String(order.filledQuantity)} ${order.instrumentId} decided at ${decision.decisionAt}, executed at ${order.executionAt}.`
+                    );
+                }
+            }
+        }
         allDisclosures.push(...terminalWarnings);
     }
     allDisclosures.push(
@@ -2043,16 +2038,20 @@ export function runSimulation(input: SimulationRunInput): SimulationRunResult {
     // explicit metrics configuration. A missing or insufficient input
     // reports the metric unavailable with a reason; it never changes
     // the cash accounting.
+    const metricDecisions = decisions.map((decision) => ({
+        ...decision,
+        orders: decision.orders.filter((order) => !order.executionAt || !lastView || order.executionAt <= lastView.decisionAt)
+    }));
     const baseMetrics = computeMetrics(
-        configuration, input.decisionTimes, decisions,
+        configuration, input.decisionTimes, metricDecisions,
         initialCapitalMinorUnits, finalPortfolioValueMinorUnits, finalCashMinorUnits, terminalValuation,
-        totalCostsMinorUnits, totalSlippageMinorUnits,
+        terminalCosts, terminalSlippage,
         corporateActionAdjustmentsApplied
     );
     const riskMetrics = computeRiskMetrics({
         configuration,
         decisionTimes: input.decisionTimes,
-        decisions,
+        decisions: metricDecisions,
         totalReturn: baseMetrics.totalReturn,
         totalReturnUnavailableReason: baseMetrics.totalReturnUnavailableReason,
         metricsConfiguration: input.metricsConfiguration
@@ -2097,6 +2096,7 @@ export function runSimulation(input: SimulationRunInput): SimulationRunResult {
     return {
         runId: configuration.id,
         engineVersion: SIMULATION_ENGINE_VERSION,
+        terminalTimingPolicy: 'last-decision-v1',
         executionTiming: SIMULATION_EXECUTION_TIMING,
         executionTimingLimitation: EXECUTION_TIMING_LIMITATION,
         strategy: {

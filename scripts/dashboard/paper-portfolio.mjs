@@ -855,7 +855,11 @@ export async function restorePaperPortfolios(store, state, loadDataset) {
             await store.create(configuration, account.createRequest);
             store._adoptRecord(configuration.paperAccountId, account);
             for (const action of account.actions) {
-                store._replay(configuration.paperAccountId, cloneJson(action));
+                try {
+                    store._replay(configuration.paperAccountId, cloneJson(action));
+                } catch (cause) {
+                    throw new Error('Paper replay refused under OD-06 A (settled-cash-v1). Preserve original history. ' + cause.message, { cause });
+                }
             }
             restored.push(configuration.paperAccountId);
         }

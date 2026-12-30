@@ -340,15 +340,15 @@ describe('walk-forward forwarding of compiled strategy definitions', () => {
         expect(result.results[0]?.metrics.totalReturn).toBeCloseTo(-0.02, 10);
         expect(result.results[1]?.metrics.finalPortfolioValueMinorUnits).toBe(1_010_000);
         expect(result.results[1]?.metrics.totalReturn).toBeCloseTo(0.01, 10);
-        expect(result.results[2]?.metrics.finalPortfolioValueMinorUnits).toBe(970_000);
-        expect(result.results[2]?.metrics.totalReturn).toBeCloseTo(-0.03, 10);
+        expect(result.results[2]?.metrics.finalPortfolioValueMinorUnits).toBe(990_000);
+        expect(result.results[2]?.metrics.totalReturn).toBeCloseTo(-0.01, 10);
         const outOfSample = result.aggregates.find(
             (aggregate) =>
                 aggregate.parameterSetId === 'params-a' && aggregate.kind === 'out-of-sample',
         );
-        expect(outOfSample?.totalReturn.mean).toBeCloseTo(-0.01, 10);
-        expect(outOfSample?.totalReturn.standardDeviation).toBeCloseTo(0.02, 10);
-        expect(outOfSample?.totalReturn.minimum).toBeCloseTo(-0.03, 10);
+        expect(outOfSample?.totalReturn.mean).toBeCloseTo(0, 10);
+        expect(outOfSample?.totalReturn.standardDeviation).toBeCloseTo(0.01, 10);
+        expect(outOfSample?.totalReturn.minimum).toBeCloseTo(-0.01, 10);
         expect(outOfSample?.totalReturn.maximum).toBeCloseTo(0.01, 10);
         // Determinism: the same evaluation twice gives the same digests.
         const again = runWalkForwardEvaluation({
@@ -409,20 +409,20 @@ describe('walk-forward forwarding of compiled strategy definitions', () => {
         expect(bySet('params-b')[0]?.metrics.finalPortfolioValueMinorUnits).toBe(990_000);
         expect(bySet('params-b')[1]?.metrics.finalPortfolioValueMinorUnits).toBe(1_005_000);
         expect(bySet('params-b')[1]?.metrics.totalReturn).toBeCloseTo(0.005, 10);
-        expect(bySet('params-b')[2]?.metrics.finalPortfolioValueMinorUnits).toBe(985_000);
-        expect(bySet('params-b')[2]?.metrics.totalReturn).toBeCloseTo(-0.015, 10);
+        expect(bySet('params-b')[2]?.metrics.finalPortfolioValueMinorUnits).toBe(995_000);
+        expect(bySet('params-b')[2]?.metrics.totalReturn).toBeCloseTo(-0.005, 10);
         // Per-window configuration digests differ between the two
         // definitions: the definition is part of the recorded config.
         expect(bySet('params-a')[0]?.configurationDigest).not.toBe(
             bySet('params-b')[0]?.configurationDigest,
         );
         // Stability is descriptive dispersion of the per-set
-        // out-of-sample means (-1% and -0.5%): mean -0.75%, SD 0.25%.
+        // out-of-sample means are both zero under OD-05 A.
         // No set is selected, ranked or recommended.
         expect(result.parameterStability.evaluatedParameterSetCount).toBe(2);
-        expect(result.parameterStability.outOfSampleMeanTotalReturn?.mean).toBeCloseTo(-0.0075, 10);
+        expect(result.parameterStability.outOfSampleMeanTotalReturn?.mean).toBeCloseTo(0, 10);
         expect(result.parameterStability.outOfSampleMeanTotalReturn?.standardDeviation).toBeCloseTo(
-            0.0025,
+            0,
             10,
         );
         expect(result.noOptimisationStatement).toMatch(

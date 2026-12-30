@@ -24,7 +24,7 @@ PR #658 integrated #650 through #657 at fb7435d861b2c4faf137840d52de8cfcefa75e02
 | A01-C04-01 | Account ordering probe and package regressions passed. |
 | A01-C04-03 | #652 integrates sector case folding across classification, aggregation and targets. |
 | A01-C05-01 | Existing calculation checks and simulation regressions passed. |
-| A01-C05-02 | Owner decision OD-05 required for terminal timing. OD-06 pending-sale buying power remains separate. Preserve current conventions until decided. |
+| A01-C05-02 | Accepted OD-05 A excludes late settlements from headline metrics. OD-06 A excludes pending sells from configured paper buying power and reports contingent proceeds. See [decision cards](../../docs/audit/OWNER_DECISION_CARDS_OD05_OD06.md). |
 | A01-C05-03 | #657 reserves projected holdings and exposure for pending and same-decision buys. See strategy-definition, simulation and paper-risk tests. |
 | A01-C05-04 | Membership gaps explicitly tested. Delisting is rejected under CORP-006. No exchange suspension or delisting settlement economics certified. |
 | A01-C06-03 | #651 and #654 cover side-store exclusions, verified bundles, offline restore and rollback. Run a second-device recovery drill before production acceptance. |
@@ -36,4 +36,4 @@ PR #658 integrated #650 through #657 at fb7435d861b2c4faf137840d52de8cfcefa75e02
 
 ## Next owner actions
 
-Obtain OD-05 and OD-06 before implementing valuation or pending-sale changes. Supply the historical AUD-001 through AUD-086 register for cross-checking. Confirm second-device recovery, package advisory upgrades and remaining UI journeys. Do not infer production readiness, paid integration permission or live trading authorization from CI. Financial assertions use repository fixtures. Production history was never accessed.
+Supply the historical AUD-001 through AUD-086 register for cross-checking. Confirm second-device recovery, package advisory upgrades and remaining UI journeys. Do not infer production readiness, paid integration permission or live trading authorization from CI. Financial assertions use repository fixtures. Production history was never accessed.

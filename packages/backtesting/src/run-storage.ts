@@ -685,6 +685,11 @@ export function validateBacktestRunResult(
     let totalFixedFees = 0;
     let totalCommissions = 0;
     let totalSlippage = 0;
+    if (result.terminalTimingPolicy !== undefined && result.terminalTimingPolicy !== 'last-decision-v1') {
+        throw new RangeError('Unknown terminal timing policy.');
+    }
+    const cutoff = result.terminalTimingPolicy === 'last-decision-v1'
+        ? result.decisions[result.decisions.length - 1]?.decisionAt : undefined;
     let totalNetCash = 0;
     for (const decision of result.decisions) {
         assertIsObject(decision, 'Run decision');
@@ -840,6 +845,7 @@ export function validateBacktestRunResult(
                     throw new RangeError('Order net cash movement does not reconcile with its gross value and costs.');
                 }
             }
+            if (cutoff && order.executionAt && order.executionAt > cutoff) continue;
             totalFixedFees += order.fixedFeeMinorUnits;
             totalCommissions += order.proportionalCommissionMinorUnits;
             totalSlippage += order.slippageMinorUnits;
@@ -851,7 +857,7 @@ export function validateBacktestRunResult(
         }
     }
 
-    // Cash reconciliation: every fill settles before metrics are computed,
+    // Cash reconciliation: count only fills within the recorded timing policy,
     // so final cash is exactly initial capital plus every order's net cash
     // movement plus every recorded dividend cash credit (CORP-008; zero
     // when dividend credit is disabled). A decision's cash is initial
@@ -912,6 +918,10 @@ export function validateBacktestRunResult(
         throw new RangeError('Run metrics total slippage does not reconcile with the recorded per-order slippage.');
     }
     const lastDecision = result.decisions[result.decisions.length - 1];
+    if (cutoff && lastDecision && (metrics.finalCashMinorUnits !== lastDecision.cashMinorUnits
+        || metrics.finalPortfolioValueMinorUnits !== lastDecision.portfolioValueMinorUnits)) {
+        throw new RangeError('Terminal value and cash must reconcile with the last decision.');
+    }
     if (lastDecision && metrics.finalCashMinorUnits !== lastDecision.cashMinorUnits) {
         // The last decision's cash already includes every fill settled by
         // the last decision time; fills still pending then settle before

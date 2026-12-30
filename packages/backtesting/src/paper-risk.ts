@@ -188,6 +188,8 @@ export interface PaperRiskAssessment {
     readonly pendingBuyValueMinorUnits: number | null;
     /** Reference value of open sells; null when any open sell is unpriced. */
     readonly pendingSellValueMinorUnits: number | null;
+    readonly buyingPowerPolicy: 'settled-cash-v1';
+    readonly contingentProceedsMinorUnits: number | null;
     /** Holdings plus pending buys, without credit for unfilled sells; null when any open order is unpriced. */
     readonly projectedExposureMinorUnits: number | null;
     /** Portfolio value minus the day-start valuation; null when no day-start valuation exists. */
@@ -825,13 +827,21 @@ export function evaluatePaperPreTradeRisk(
                     }
                 }
                 const availableCashMinorUnits =
-                    state.cashMinorUnits + pendingSellValueMinorUnits - pendingBuyValueMinorUnits;
-                if (!pendingUnpriced && orderValueMinorUnits > availableCashMinorUnits) {
+                    state.cashMinorUnits - pendingBuyValueMinorUnits;
+                if (pendingUnpriced) {
+                    breaches.push({
+                        code: 'risk-state-unavailable',
+                        detail: 'OD-06 A: unpriced pending order prevents verifying cash. Pending sales are contingent.',
+                        instrumentId: intent.instrumentId,
+                        limitMinorUnits: null,
+                        observedMinorUnits: null,
+                    });
+                } else if (orderValueMinorUnits > availableCashMinorUnits) {
                     breaches.push({
                         code: 'insufficient-cash',
                         detail:
                             `Order reference value ${String(orderValueMinorUnits)} minor units exceeds available virtual cash ` +
-                            `${String(availableCashMinorUnits)} minor units (cash ${String(state.cashMinorUnits)} plus pending sells ` +
+                            `${String(availableCashMinorUnits)} minor units (cash ${String(state.cashMinorUnits)} excluding contingent pending sells ` +
                             `${String(pendingSellValueMinorUnits)} minus pending buys ${String(pendingBuyValueMinorUnits)} minor units) ` +
                             'at reference prices; the fill price may differ, so this is a pre-trade guard, not a fill guarantee.',
                         instrumentId: intent.instrumentId,
@@ -973,6 +983,8 @@ export function assessPaperRisk(
         openOrderCount: state.openOrders.length,
         pendingBuyValueMinorUnits,
         pendingSellValueMinorUnits,
+        buyingPowerPolicy: 'settled-cash-v1',
+        contingentProceedsMinorUnits: pendingSellValueMinorUnits,
         projectedExposureMinorUnits: projection.totalValueMinorUnits,
         dailyPnlMinorUnits:
             state.dayStartValueMinorUnits === null
