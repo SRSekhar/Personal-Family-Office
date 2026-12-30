@@ -345,3 +345,20 @@ describe('encrypted export', () => {
         expect(await readFile(encrypted, 'utf8')).toBe(envelopeBefore);
     }, 60000);
 });
+
+it('publishes exactly one competing CLI output and allows explicit replacement', async () => {
+    const dir = await tempDir();
+    const out = join(dir, 'winner.enc');
+    const inputs = [JSON.stringify(BACKUP), JSON.stringify(BACKUP, null, 2)];
+    const args = inputs.map((_, i) => ['encrypt', '--in', join(dir, i + '.json'), '--out', out]);
+    await Promise.all(args.map((a, i) => writeFile(a[2], inputs[i])));
+    const results = await Promise.all(args.map(a => runCli(a)));
+    expect(results.filter(r => r.code === 0)).toHaveLength(1);
+    const loser = results.findIndex(r => r.code !== 0);
+    expect(results[loser].stderr).toMatch(/already exists/);
+    const plaintext = async () => (await decryptEnvelope(
+        JSON.parse(await readFile(out, 'utf8')), PASSPHRASE)).toString();
+    expect(await plaintext()).toBe(inputs[1 - loser]);
+    expect((await runCli([...args[loser], '--force'])).code).toBe(0);
+    expect(await plaintext()).toBe(inputs[loser]);
+}, 120000);

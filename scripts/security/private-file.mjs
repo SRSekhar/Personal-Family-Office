@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { closeSync, existsSync, lstatSync, openSync } from 'node:fs';
+import { closeSync, existsSync, linkSync, lstatSync, openSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 
@@ -21,7 +22,19 @@ export function protectNewFile(path) {
 }
 
 export function prepareDatabase(path) {
-    if (process.platform !== 'win32' || path === ':memory:' || existsSync(path)) return;
-    closeSync(openSync(path, 'wx', 0o600));
-    protectNewFile(path);
+    if (process.platform !== 'win32' || path === ':memory:') return;
+    if (existsSync(path)) {
+        const info = lstatSync(path);
+        if (!info.isFile() || info.size === 0) {
+            throw new Error('Unverified empty or non-regular database. Preserve it for inspection.');
+        }
+        return;
+    }
+    // Keep failed setup outside the database namespace. Never remove the
+    // destination, even if another process wins publication.
+    const staging = path + '.initializing-' + randomUUID();
+    closeSync(openSync(staging, 'wx', 0o600));
+    protectNewFile(staging);
+    linkSync(staging, path);
+    unlinkSync(staging);
 }

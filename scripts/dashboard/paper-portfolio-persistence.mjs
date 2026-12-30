@@ -4,7 +4,7 @@ import { protectNewFile } from '../security/private-file.mjs';
 import { Buffer } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
 import {
-    mkdirSync,
+    mkdirSync, fstatSync, lstatSync, unlinkSync,
     openSync,
     readFileSync,
     renameSync,
@@ -134,6 +134,24 @@ export function parsePaperPortfolioState(serialized) {
     return payload;
 }
 
+function verifyOwner(path, fd, expected) {
+    const held = fstatSync(fd, { bigint: true });
+    const current = lstatSync(path, { bigint: true });
+    if (!current.isFile() || held.dev !== current.dev || held.ino !== current.ino ||
+        (expected !== undefined && readFileSync(path, 'utf8') !== expected)) {
+        throw new Error('Paper lock ownership changed. Refusing cleanup or publication.');
+    }
+}
+
+function releaseOwned(path, fd, expected) {
+    try {
+        verifyOwner(path, fd, expected);
+        unlinkSync(path);
+    } finally {
+        closeSync(fd);
+    }
+}
+
 /**
  * File-backed persister for `createPaperPortfolioStore`'s
  * `persist(state)` hook. Synchronous atomic write; any failure
@@ -185,10 +203,12 @@ export function createPaperPortfolioStateFile(filePath) {
             // Exclusive creation serializes cooperating processes. Never
             // remove a lock we failed to acquire or break a stale lock.
             const lock = openSync(lockPath, 'wx', 0o600);
+            let metadata;
             try {
                 protectNewFile(lockPath);
-                writeFileSync(lock, JSON.stringify({ host: hostname(), pid: process.pid,
-                    acquired: new Date().toISOString(), token: randomUUID() }));
+                metadata = JSON.stringify({ host: hostname(), pid: process.pid,
+                    acquired: new Date().toISOString(), token: randomUUID() });
+                writeFileSync(lock, metadata);
                 fsyncSync(lock);
                 if (fingerprint() !== expected) {
                     throw new Error('Paper portfolio state changed; restart and reload before continuing.');
@@ -201,14 +221,15 @@ export function createPaperPortfolioStateFile(filePath) {
                 } finally {
                     closeSync(handle);
                 }
+                verifyOwner(lockPath, lock, metadata);
+                if (fingerprint() !== expected) throw new Error('Paper state changed during publication.');
                 renameSync(temporary, filePath);
                 expected = createHash('sha256').update(serialized).digest('hex');
             } finally {
                 try {
                     rmSync(temporary, { force: true });
                 } finally {
-                    closeSync(lock);
-                    rmSync(lockPath, { force: true });
+                    releaseOwned(lockPath, lock, metadata);
                 }
             }
         },
@@ -222,8 +243,10 @@ export function recoverPaperLock(path, token) {
     const lock = path + '.lock';
     const guard = lock + '.recovery';
     const guardFd = openSync(guard, 'wx', 0o600);
+    let held;
     try {
-        const original = readFileSync(lock, 'utf8');
+        held = openSync(lock, 'r');
+        const original = readFileSync(held, 'utf8');
         const owner = JSON.parse(original);
         if (!token || owner.token !== token || owner.host !== hostname() ||
             !Number.isSafeInteger(owner.pid) || owner.pid <= 0) throw new Error('Unverified lock owner.');
@@ -246,10 +269,15 @@ export function recoverPaperLock(path, token) {
         }
         if (!readFileSync(archive).equals(bytes) || !readFileSync(path).equals(bytes) ||
             readFileSync(lock, 'utf8') !== original) throw new Error('Recovery inputs changed.');
-        rmSync(lock);
+        verifyOwner(guard, guardFd);
+        verifyOwner(lock, held, original);
+        unlinkSync(lock);
         return archive;
     } finally {
-        closeSync(guardFd);
-        rmSync(guard);
+        try {
+            if (held !== undefined) closeSync(held);
+        } finally {
+            releaseOwned(guard, guardFd);
+        }
     }
 }

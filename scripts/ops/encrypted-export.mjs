@@ -62,7 +62,7 @@ import {
     scrypt,
     timingSafeEqual,
 } from 'node:crypto';
-import { open, readFile, realpath, rename, rm, stat } from 'node:fs/promises';
+import { link, open, readFile, realpath, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
@@ -348,22 +348,21 @@ async function writeAtomically(path, bytes, { force }) {
         await handle.sync();
         await handle.close();
         handle = null;
-        if (!force) {
-            // link(2)-style no-clobber is not portable through fs
-            // promises rename; check-then-rename within the same
-            // directory is the documented best effort, and the temp
-            // file is removed on refusal.
+        if (force) {
+            await rename(temporary, path);
+        } else {
+            // One filesystem operation publishes the complete file or fails.
+            // Never fall back to replacing a competing writer's destination.
             try {
-                await stat(path);
-                throw new EncryptedExportError(
-                    `Output ${basename(path)} already exists; refusing to overwrite (use --force).`,
-                );
+                await link(temporary, path);
             } catch (error) {
-                if (error instanceof EncryptedExportError) throw error;
-                if (error?.code !== 'ENOENT') throw error;
+                if (error.code !== 'EEXIST') throw error;
+                throw new EncryptedExportError(
+                    'Output ' + basename(path) + ' already exists; refusing to overwrite (use --force).',
+                    { cause: error },
+                );
             }
         }
-        await rename(temporary, path);
     } finally {
         if (handle) await handle.close().catch(() => {});
         await rm(temporary, { force: true }).catch(() => {});

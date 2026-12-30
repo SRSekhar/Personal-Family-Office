@@ -140,3 +140,103 @@ it('cleans up a failed publication and preserves the prior state', () => {
     expect(readFileSync(path)).toEqual(original);
     expect(existsSync(path + '.lock')).toBe(false);
 });
+
+function runFault(path, script) {
+    const paper = new URL('./paper-portfolio-persistence.mjs', import.meta.url).href;
+    const workspace = new URL('./workspace-database.mjs', import.meta.url).href;
+    const security = new URL('../security/private-file.mjs', import.meta.url).href;
+    execFileSync(process.execPath, ['--input-type=module', '-e', `
+        import fs from 'node:fs';
+        import cp from 'node:child_process';
+        import assert from 'node:assert/strict';
+        import { dirname } from 'node:path';
+        import { syncBuiltinESMExports } from 'node:module';
+        import { WorkspaceDatabase } from ${JSON.stringify(workspace)};
+        import { prepareDatabase } from ${JSON.stringify(security)};
+        import { createPaperPortfolioStateFile, recoverPaperLock } from ${JSON.stringify(paper)};
+        const path = process.argv[1];
+        const lock = path + '.lock';
+        const guard = lock + '.recovery';
+        const store = createPaperPortfolioStateFile(path);
+        const sync = fs.fsyncSync;
+        ${script}
+    `, path]);
+}
+
+it('isolates failed ACL setup across retries and preserves incomplete evidence', () => {
+    runFault(statePath(), `
+        process.env.SystemRoot ||= '/windows';
+        Object.defineProperty(process, 'platform', { value: 'win32' });
+        cp.execFileSync = name => {
+            if (name.endsWith('whoami.exe')) return 'S-1-5-18';
+            throw Error('ACL failure');
+        };
+        syncBuiltinESMExports();
+        for (let i = 1; i <= 2; i++) {
+            assert.throws(() => new WorkspaceDatabase(path), /ACL failure/);
+            assert(!fs.existsSync(path));
+            assert.equal(fs.readdirSync(dirname(path)).length, i);
+        }
+        assert.throws(() => store.persist({ accounts: [] }), /ACL failure/);
+        assert(!fs.existsSync(path));
+        assert(!fs.existsSync(lock));
+        cp.execFileSync = (_, args) => {
+            if (args[0].endsWith('.tmp')) throw Error('state ACL failure');
+        };
+        syncBuiltinESMExports();
+        assert.throws(() => store.persist({ accounts: [] }), /state ACL failure/);
+        assert(!fs.existsSync(path));
+        assert(!fs.existsSync(lock));
+        fs.writeFileSync(path, '');
+        assert.throws(() => prepareDatabase(path), /Unverified/);
+        assert(fs.existsSync(path));
+    `);
+});
+
+it('refuses publication and leaves a replacement lock untouched', () => {
+    const path = statePath();
+    runFault(path, `
+        fs.fsyncSync = fd => {
+            sync(fd);
+            if (!fs.existsSync(lock + '.old')) {
+                fs.renameSync(lock, lock + '.old');
+                fs.writeFileSync(lock, 'replacement');
+            }
+        };
+        syncBuiltinESMExports();
+        assert.throws(() => store.persist({ accounts: [] }), /ownership/);
+    `);
+    expect(readFileSync(path + '.lock', 'utf8')).toBe('replacement');
+    expect(existsSync(path)).toBe(false);
+});
+
+it('survives writer death, competing recovery and guard replacement', async () => {
+    const path = statePath();
+    createPaperPortfolioStateFile(path).persist({ accounts: [] });
+    const bytes = readFileSync(path);
+    runFault(path, `
+        fs.fsyncSync = fd => { sync(fd); process.exit(0); };
+        syncBuiltinESMExports();
+        store.persist({ accounts: [] });
+        assert.fail('did not exit');
+    `);
+    const { token } = JSON.parse(readFileSync(path + '.lock', 'utf8'));
+    runFault(path, `
+        const token = JSON.parse(fs.readFileSync(lock)).token;
+        fs.fsyncSync = fd => {
+            sync(fd);
+            assert.throws(() => recoverPaperLock(path, token), { code: 'EEXIST' });
+            fs.renameSync(guard, guard + '.old');
+            fs.writeFileSync(guard, 'replacement');
+        };
+        syncBuiltinESMExports();
+        assert.throws(() => recoverPaperLock(path, token), /ownership/);
+    `);
+    expect(readFileSync(path + '.lock.recovery', 'utf8')).toBe('replacement');
+    expect(() => recoverPaperLock(path, token)).toThrow(/EEXIST/);
+    rmSync(path + '.lock.recovery');
+    const archive = recoverPaperLock(path, token);
+    await assertPrivateFilePermissions(archive, true);
+    expect(readFileSync(archive)).toEqual(bytes);
+    expect(readFileSync(path)).toEqual(bytes);
+}, 30000);
