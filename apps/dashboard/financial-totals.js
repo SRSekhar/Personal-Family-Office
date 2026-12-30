@@ -1,5 +1,7 @@
+/** @typedef {{type: 'asset' | 'liability', value: number}} FinancialRecord */
 import { isExactPaiseAmount } from './exact-paise.js';
 
+/** @param {readonly FinancialRecord[]} records */
 export function calculateFinancialTotals(records) {
     if (!Array.isArray(records)) {
         throw new TypeError('Financial records must be an array.');
@@ -8,7 +10,7 @@ export function calculateFinancialTotals(records) {
     let assets = 0;
     let liabilities = 0;
 
-    for (const record of records) {
+    for (const record of /** @type {readonly FinancialRecord[]} */ (records)) {
         if (!record || !['asset', 'liability'].includes(record.type)
             || !Number.isFinite(record.value) || record.value < 0 || !isExactPaiseAmount(record.value)) {
             throw new TypeError('Financial records must have a valid type and a finite non-negative value exact to paise; sub-paise amounts are refused, not rounded.');
