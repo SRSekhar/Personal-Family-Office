@@ -23,6 +23,7 @@ export const PINNED_LICENSE_PACKAGES = [
     ['glob', '15.0.12'],
     ['@isaacs/nonrecursive-glob-match', '1.1.14'],
     ['minimatch', '11.0.30'],
+    ['semver', '7.8.6'],
     ['lightningcss-win32-x64-msvc', '1.33.0'],
     ['package-json-from-dist', '1.0.1'],
     ['path-scurry', '4.1.5'],
