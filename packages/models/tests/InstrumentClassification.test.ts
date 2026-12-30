@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
     buildBulkInstrumentClassifications,
+    canonicalSectorIdentity,
     resolveInstrumentClassification,
     validateInstrumentClassification,
     validateInstrumentClassifications,
@@ -75,6 +76,23 @@ describe('instrument classification master', () => {
         expect(resolveInstrumentClassification(records, 'inst-equity', '2026-08-01',
             { recordedAtCutoff: '2026-06-15T00:00:00.000Z' }).sector?.value).toBe('Financial Services');
         expect(records.find((record) => record.id === 'cls-2')?.sector).toBe('Unclassified');
+    });
+
+    it('canonicalises sector case/whitespace variants to one identity and label (A01-C04-03)', () => {
+        expect(canonicalSectorIdentity('  Private   Banking ')).toBe('private banking');
+        expect(canonicalSectorIdentity('BANKING')).toBe(canonicalSectorIdentity(' banking '));
+        const records = validateInstrumentClassifications([
+            { id: 'cls-a', instrumentId: 'inst-a', sector: 'banking', provenance: 'user-entered',
+                effectiveFrom: '2026-01-01', recordedAt: '2026-01-02T00:00:00.000Z' },
+            { id: 'cls-b', instrumentId: 'inst-b', sector: ' Banking ', provenance: 'user-entered',
+                effectiveFrom: '2026-01-01', recordedAt: '2026-01-02T00:00:00.000Z' },
+            { id: 'cls-c', instrumentId: 'inst-c', sector: 'Energy', provenance: 'user-entered',
+                effectiveFrom: '2026-01-01', recordedAt: '2026-01-02T00:00:00.000Z' },
+        ]);
+        // One deterministic display label per identity; distinct
+        // sectors and provenance/bitemporal fields are untouched.
+        expect(records.map((record) => record.sector)).toEqual(['Banking', 'Banking', 'Energy']);
+        expect(resolveInstrumentClassification(records, 'inst-a', '2026-06-01').sector?.value).toBe('Banking');
     });
 
     it('rejects duplicate ids and duplicate snapshots', () => {

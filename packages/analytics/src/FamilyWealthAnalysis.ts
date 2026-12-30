@@ -65,6 +65,7 @@ import {
     analyzeInvestmentPerformance,
     type InvestmentCashFlow,
 } from './InvestmentPerformanceAnalysis.js';
+import { preferredSectorLabel, sectorIdentity } from './PortfolioRiskSummary.js';
 
 export const FAMILY_WEALTH_ANALYSIS_VERSION = 'family-wealth-v1';
 export const FAMILY_WEALTH_UNCLASSIFIED_ASSET_CLASS = 'unclassified';
@@ -1648,7 +1649,13 @@ export function analyzeFamilyWealth(input: FamilyWealthAnalysisInput): FamilyWea
     if (familyHoldingsVerifiedValue.value === null) {
         sectorConcentrationUnavailableReason = `Sector concentration is suppressed: ${familyHoldingsVerifiedValue.unavailableReason ?? 'verified holdings are incomplete.'}`;
     } else {
+        // Sector identity is case-folded (A01-C04-03): 'Banking' and
+        // ' banking ' are one sector, grouped under one deterministic
+        // display spelling, so capitalisation cannot split
+        // concentration. The explicit 'unclassified' marker (any
+        // spelling) is unclassified, never a sector of its own.
         const bySector = new Map<string, number>();
+        const sectorLabels = new Map<string, string>();
         const sectorHoldings = new Map<string, FamilyWealthDrillDownHolding[]>();
         let unclassifiedSectorValue = 0;
         let sectorNotApplicableValue = 0;
@@ -1657,8 +1664,11 @@ export function analyzeFamilyWealth(input: FamilyWealthAnalysisInput): FamilyWea
             if (holding.valuationBasis !== 'verified' || holding.valueMinorUnits === null) {
                 continue;
             }
-            if (holding.sector === undefined) {
-                if (holding.sectorNotApplicable === true) {
+            const identity = holding.sector === undefined
+                ? undefined
+                : sectorIdentity(holding.sector);
+            if (identity === undefined || identity === 'unclassified') {
+                if (identity === undefined && holding.sectorNotApplicable === true) {
                     sectorNotApplicableValue += holding.valueMinorUnits;
                 } else {
                     unclassifiedSectorValue += holding.valueMinorUnits;
@@ -1667,18 +1677,24 @@ export function analyzeFamilyWealth(input: FamilyWealthAnalysisInput): FamilyWea
                     }
                 }
             } else {
-                bySector.set(
-                    holding.sector,
-                    (bySector.get(holding.sector) ?? 0) + holding.valueMinorUnits,
+                const label = (holding.sector as string).trim().replace(/\s+/gu, ' ');
+                const prior = sectorLabels.get(identity);
+                sectorLabels.set(
+                    identity,
+                    prior === undefined ? label : preferredSectorLabel(prior, label),
                 );
-                const lines = sectorHoldings.get(holding.sector) ?? [];
+                bySector.set(
+                    identity,
+                    (bySector.get(identity) ?? 0) + holding.valueMinorUnits,
+                );
+                const lines = sectorHoldings.get(identity) ?? [];
                 lines.push(
                     holdingLine(
                         holding,
                         holding.assetClass ?? FAMILY_WEALTH_UNCLASSIFIED_ASSET_CLASS,
                     ),
                 );
-                sectorHoldings.set(holding.sector, lines);
+                sectorHoldings.set(identity, lines);
             }
         }
         if (unclassifiedSectorInstruments.length > 0) {
@@ -1693,8 +1709,9 @@ export function analyzeFamilyWealth(input: FamilyWealthAnalysisInput): FamilyWea
             sectorConcentrationUnavailableReason =
                 'Sector concentration is not computed: no holding carries a sector.';
         } else {
-            const entries = [...bySector.entries()].map(([category, valueMinorUnits]) => ({
-                category,
+            const entries = [...bySector.entries()].map(([identity, valueMinorUnits]) => ({
+                category: sectorLabels.get(identity) ?? identity,
+                identity,
                 valueMinorUnits,
             }));
             const concentration = concentrationFor(currency, entries);
@@ -1708,7 +1725,7 @@ export function analyzeFamilyWealth(input: FamilyWealthAnalysisInput): FamilyWea
                         assetClass: entry.category,
                         valueMinorUnits: entry.valueMinorUnits,
                         weight: entry.valueMinorUnits / total,
-                        holdings: [...(sectorHoldings.get(entry.category) ?? [])].sort(
+                        holdings: [...(sectorHoldings.get(entry.identity) ?? [])].sort(
                             (a, b) =>
                                 b.valueMinorUnits - a.valueMinorUnits || a.id.localeCompare(b.id),
                         ),

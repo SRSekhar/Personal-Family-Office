@@ -47,6 +47,27 @@ function requireTimestamp(value, label) {
     return value;
 }
 
+/**
+ * Canonical sector identity: trimmed, single-spaced and case-folded.
+ * Spelling variants of one sector are one sector for classification,
+ * grouping and allocation targets (A01-C04-03); only one deterministic
+ * display spelling per identity is retained in a validated collection.
+ */
+export function canonicalSectorIdentity(label) {
+    return label.trim().replace(/\s+/gu, ' ').toLowerCase();
+}
+
+/**
+ * Deterministic display spelling for one sector identity: a
+ * mixed-case spelling ('Banking') wins over all-upper/all-lower
+ * variants, then lexicographic order — independent of input order.
+ */
+export function preferredSectorLabel(a, b) {
+    const mixed = (label) => /\p{Lu}/u.test(label) && /\p{Ll}/u.test(label);
+    if (mixed(a) !== mixed(b)) return mixed(a) ? a : b;
+    return a < b ? a : b;
+}
+
 export function validateInstrumentClassification(record, { instruments } = {}) {
     if (!record || typeof record !== 'object' || Array.isArray(record)) {
         throw new TypeError('An instrument classification record is required.');
@@ -120,7 +141,22 @@ export function validateInstrumentClassifications(classifications, context = {})
         }
         snapshots.add(snapshot);
     }
-    return validated;
+    // One deterministic display label per case-folded sector identity;
+    // the missing-sector marker keeps its recorded spelling.
+    const sectorLabels = new Map();
+    for (const item of validated) {
+        if (item.sector === undefined) continue;
+        const identity = canonicalSectorIdentity(item.sector);
+        if (identity === 'unclassified') continue;
+        const prior = sectorLabels.get(identity);
+        sectorLabels.set(identity,
+            prior === undefined ? item.sector : preferredSectorLabel(prior, item.sector));
+    }
+    return validated.map((item) => {
+        if (item.sector === undefined) return item;
+        const label = sectorLabels.get(canonicalSectorIdentity(item.sector));
+        return label === undefined ? item : { ...item, sector: label };
+    });
 }
 
 /** Per-dimension bitemporal resolution; missing dimensions are named, never defaulted. */
@@ -141,7 +177,7 @@ export function resolveInstrumentClassification(classifications, instrumentId, a
             if (record[dimension] === undefined) continue;
             // Resolve the missing-sector marker without reviving an older label
             // or modifying the recorded classification history.
-            if (dimension === 'sector' && record.sector.trim().toLowerCase() === 'unclassified') {
+            if (dimension === 'sector' && canonicalSectorIdentity(record.sector) === 'unclassified') {
                 delete resolved.sector;
                 continue;
             }

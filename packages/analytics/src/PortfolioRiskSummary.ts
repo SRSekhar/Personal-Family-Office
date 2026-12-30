@@ -211,6 +211,18 @@ export function sectorIdentity(label: string): string {
     return label.trim().replace(/\s+/gu, ' ').toLowerCase();
 }
 
+/**
+ * Deterministic display spelling for one sector identity: a
+ * mixed-case spelling ('Banking') wins over all-upper/all-lower
+ * variants, then lexicographic order — independent of input order.
+ */
+export function preferredSectorLabel(a: string, b: string): string {
+    const mixed = (label: string): boolean =>
+        /\p{Lu}/u.test(label) && /\p{Ll}/u.test(label);
+    if (mixed(a) !== mixed(b)) {return mixed(a) ? a : b;}
+    return a < b ? a : b;
+}
+
 export function summarizePortfolioRisk(input: PortfolioRiskInput): PortfolioRiskSummary {
     if (!Array.isArray(input.holdings)) {
         throw new TypeError('Holdings are required.');
@@ -316,9 +328,7 @@ export function summarizePortfolioRisk(input: PortfolioRiskInput): PortfolioRisk
             const label = h.sector.trim().replace(/\s+/gu, ' ');
             const key = sectorIdentity(label);
             const prior = sectorLabels.get(key);
-            if (prior === undefined || label < prior) {
-                sectorLabels.set(key, label);
-            }
+            sectorLabels.set(key, prior === undefined ? label : preferredSectorLabel(prior, label));
             bySector.set(key, (bySector.get(key) ?? 0) + v);
             sectorClassified += v;
         } else if (h.sectorNotApplicable !== true) {
