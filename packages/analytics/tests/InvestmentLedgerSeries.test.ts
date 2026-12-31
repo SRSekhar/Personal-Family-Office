@@ -304,7 +304,7 @@ describe('analyzeInvestmentLedgerSeries exactness vs per-date replay', () => {
     it('conserves exact split basis across two FIFO lots and refuses sub-paise restatements', () => {
         for (const ratio of [2, 3, 5, 10]) {
             const ids = setup();
-            const replay = () => expectSeriesEqualsReplay({
+            const replay = (): ReturnType<typeof expectSeriesEqualsReplay> => expectSeriesEqualsReplay({
                 accounts: [ids.account], instruments: [ids.instrument], valuations: [],
                 transactions: [
                     txn(ids, InvestmentTransactionType.Purchase, '2026-01-05', -1000, 10, 100),
