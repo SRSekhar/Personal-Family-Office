@@ -371,5 +371,18 @@ describe('paper + research server routes (closure P1)', () => {
         });
         expect(summary.status).toBe(200);
         expect((await summary.json()).watchlistSummary.entries[0].status).toBe('fresh');
+        const path = '/api/v1/research/watchlist/entries/watch-1/';
+        const archived = await post(origin, path + 'archive', {
+            archivedAt: '2026-01-22T00:00:00.000Z', archiveReason: 'Synthetic closure',
+        });
+        expect(archived.status).toBe(201);
+        expect((await archived.json()).watchlist.entries[0].thesisRevisions)
+            .toEqual(watchlist.entries[0].thesisRevisions);
+        const refused = await post(origin, path + 'thesis-revisions', {
+            recordedAt: '2026-01-23T00:00:00.000Z', recordedBy: 'owner', changeNote: 'Synthetic edit',
+            thesis: watchlist.entries[0].thesisRevisions[0].thesis,
+        });
+        expect(refused.status).toBe(400);
+
     });
 });

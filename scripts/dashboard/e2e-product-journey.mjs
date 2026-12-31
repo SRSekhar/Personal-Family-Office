@@ -525,6 +525,21 @@ try {
         })) await add.locator('[name=' + key + ']').fill(value);
         await add.locator('button').click();
         await desk.locator('#review-result').getByText(/Synthetic Industries/).waitFor({ timeout: 5000 });
+        const records = desk.locator('#review-result');
+        for (const [action, note] of [['Create thesis', 'Synthetic initial'], ['Revise thesis', 'Synthetic update']]) {
+            await records.getByText(action, { exact: true }).click();
+            await records.getByLabel('Recorded by').fill('Synthetic reviewer');
+            await records.getByLabel(/Assumptions/).fill(note);
+            await records.getByLabel('Change note').fill(note);
+            await records.getByRole('button', { name: 'Save revision' }).click();
+            await records.locator('p').filter({ hasText: note }).first().waitFor({ timeout: 5000 });
+        }
+        assert.equal(await records.locator('p').filter({ hasText: 'no-verified-facts' }).count(), 2);
+        await records.getByText('Archive entry', { exact: true }).click();
+        await records.getByLabel('Archive reason').fill('Synthetic closure');
+        await records.getByRole('button', { name: 'Confirm archive' }).click();
+        await records.getByText('Archived / Synthetic closure', { exact: true }).waitFor({ timeout: 5000 });
+        assert.equal(await records.getByText('Revise thesis', { exact: true }).count(), 0);
         assert.equal(await desk.locator('#review-desk').evaluate(node => node.scrollWidth <= node.clientWidth + 1), true);
         await desk.getByText('Check source provenance', { exact: true }).click();
         const uploaded = await desk.request.post(baseUrl + 'api/v1/research/source-documents', {

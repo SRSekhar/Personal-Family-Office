@@ -77,13 +77,78 @@ async function jobs(parent) {
 }
 byId('review-jobs').onclick = () => show(jobs);
 
+function editor(parent, entry, archive) {
+    const previous = entry.thesisRevisions.at(-1)?.thesis;
+    const panel = document.createElement('details');
+    const title = document.createElement('summary');
+    title.textContent = archive ? 'Archive entry' : previous ? 'Revise thesis' : 'Create thesis';
+    const node = document.createElement('form');
+    node.className = 'backtesting-controls';
+    function field(label, value = '', multiline = false) {
+        const wrapper = document.createElement('label');
+        wrapper.textContent = label;
+        const input = document.createElement(multiline ? 'textarea' : 'input');
+        input.required = true;
+        input.value = value;
+        wrapper.append(input);
+        node.append(wrapper);
+        return input;
+    }
+    const author = archive ? null : field('Recorded by');
+    const assumptions = archive ? null : field('Assumptions (one per line, unverified)',
+        previous?.assumptions.join('\n'), true);
+    const note = field(archive ? 'Archive reason' : 'Change note');
+    const button = document.createElement('button');
+    button.className = 'button button-secondary';
+    button.textContent = archive ? 'Confirm archive' : 'Save revision';
+    const status = document.createElement('p');
+    status.setAttribute('role', 'status');
+    node.append(button, status);
+    panel.append(title, node);
+    parent.append(panel);
+    node.onsubmit = async event => {
+        event.preventDefault();
+        if (button.disabled) return;
+        button.disabled = true;
+        status.textContent = 'Saving...';
+        try {
+            const values = assumptions?.value.split('\n').map(item => item.trim()).filter(Boolean);
+            if (!note.value.trim() || (!archive && (!author.value.trim() || !values.length))) {
+                throw new Error('Complete all fields.');
+            }
+            const now = new Date().toISOString();
+            const body = archive ? { archivedAt: now, archiveReason: note.value.trim() } : {
+                recordedAt: now, recordedBy: author.value.trim(), changeNote: note.value.trim(),
+                thesis: {
+                    subjectName: entry.name, asOf: now, assumptions: values,
+                    strengths: previous?.strengths ?? [], risks: previous?.risks ?? [],
+                    openQuestions: previous?.openQuestions ?? [], missingInformation: previous?.missingInformation ?? [],
+                },
+            };
+            await api('research/watchlist/entries/' + encodeURIComponent(entry.id) +
+                (archive ? '/archive' : '/thesis-revisions'), body);
+            await show(watch);
+        } catch (error) {
+            status.textContent = error.message;
+            button.disabled = false;
+        }
+    };
+}
+
 async function watch(parent) {
     const { watchlist } = await api('research/watchlist');
     if (!watchlist.entries.length) line(parent, 'Watchlist is empty.');
     for (const entry of watchlist.entries) {
         line(parent, [entry.name, entry.instrumentId, entry.reason.statement, entry.nextReviewAt ? 'Review ' + entry.nextReviewAt : 'No review date'].join(' / '));
         for (const revision of entry.thesisRevisions) {
-            line(parent, [revision.recordedAt, revision.thesis.evidenceStrength].join(' / '));
+            line(parent, [revision.recordedAt, revision.recordedBy, revision.changeNote,
+                revision.thesis.evidenceStrength, ...revision.thesis.assumptions].join(' / '));
+        }
+        if (entry.status === 'active') {
+            editor(parent, entry, false);
+            editor(parent, entry, true);
+        } else {
+            line(parent, 'Archived / ' + entry.archiveReason);
         }
     }
 }
