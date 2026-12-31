@@ -39,3 +39,9 @@ A second full Windows run on e1c1f525 passed 4586 of 4589. The 20k case, paper r
 ## Strict coverage
 
 Strict checking covers 11 of 186 inventoried modules. The new boundaries are backup envelope validation, explicit FIRE assumptions, spreadsheet-safe CSV output, sort and filter records, local host authorization and timestamp parsing. The six browser modules passed 43 focused tests. The inventory explicitly tracks the remaining 175. Full persistence, API and UI typing remains incomplete.
+
+## Paper replay follow-up
+
+Head d0792f60 passed all 179 focused tests, including 53 dataset tests. Full Windows regression passed 4588 of 4589. The restart test exceeded 5000 ms. The production path made two synchronous ACL launches for every state publication, including risk refusals. This is an identified source of repeated cost. It does not establish the sole cause of historical timeouts.
+
+The updated Windows writer protects an empty pair together, verifies file identities, claims the normal writer lock exclusively and retains commit checks. The focused selection paper-state-coordination, paper-research-closure and side-store-backup passed 36 tests twice. Coverage includes denial before publishing either file, real lock DACL inspection, stale writes, replacement, process death and failed publication. [Recovery guidance](../../docs/operations/PAPER_LOCK_RECOVERY.md) covers surviving staging artifacts. No automatic recovery, test concurrency or timeout changes.

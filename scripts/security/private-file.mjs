@@ -67,5 +67,7 @@ export function protectEmptyBundle(directory, expected) {
             throw new Error('Expected newly created empty bundle files.');
         }
     }
-    applyAcl(join(directory, '*'));
+    // Paper writers stage only two .tmp files. Keep the wildcard confined
+    // to that suffix when every validated entry shares it.
+    applyAcl(join(directory, names.every(name => name.endsWith('.tmp')) ? '*.tmp' : '*'));
 }

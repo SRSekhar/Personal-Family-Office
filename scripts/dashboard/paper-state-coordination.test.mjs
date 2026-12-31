@@ -220,6 +220,7 @@ it('survives writer death, competing recovery and guard replacement', async () =
         store.persist({ accounts: [] });
         assert.fail('did not exit');
     `);
+    await assertPrivateFilePermissions(path + '.lock', true);
     const { token } = JSON.parse(readFileSync(path + '.lock', 'utf8'));
     runFault(path, `
         const token = JSON.parse(fs.readFileSync(lock)).token;
@@ -297,4 +298,28 @@ it('keeps the lock and original state on a recovery archive ACL failure', () => 
     `);
     expect(readFileSync(path + '.lock', 'utf8')).toBe(marker);
     expect(readFileSync(path)).toEqual(bytes);
+});
+
+it('protects both empty paper files before claiming a Windows lock in one ACL call', () => {
+    runFault(statePath(), `
+        process.env.SystemRoot ||= '/windows';
+        Object.defineProperty(process, 'platform', { value: 'win32' });
+        let calls = 0;
+        cp.execFileSync = (name, args) => {
+            if (name.endsWith('whoami.exe')) return 'S-1-5-18';
+            assert(name.endsWith('icacls.exe'));
+            calls++;
+            assert(args[0].endsWith('*.tmp'));
+            const dir = dirname(args[0]);
+            assert.deepEqual(fs.readdirSync(dir).sort(), ['owner.tmp', 'state.tmp']);
+            for (const item of fs.readdirSync(dir)) assert.equal(fs.statSync(dir + '/' + item).size, 0);
+            assert(!fs.existsSync(lock));
+            assert(!fs.existsSync(path));
+            throw Error('injected pair denial');
+        };
+        syncBuiltinESMExports();
+        assert.throws(() => store.persist({ accounts: [] }), /injected pair denial/);
+        assert.equal(calls, 1);
+        assert.deepEqual(fs.readdirSync(dirname(path)), []);
+    `);
 });
