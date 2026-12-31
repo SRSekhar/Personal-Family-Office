@@ -12,9 +12,9 @@ export function rehearseOfflineCopy(root: string, database: string): string {
         const hashes: Record<string, string> = {};
         for (const item of readdirSync(join(directory, prefix), { withFileTypes: true })) {
             const name = join(prefix, item.name);
-            if (item.isDirectory()) Object.assign(hashes, inventory(directory, name));
+            if (item.isDirectory()) {Object.assign(hashes, inventory(directory, name));}
             else {
-                if (!item.isFile() || /-(wal|shm|journal)$/u.test(name)) throw new Error('Unsafe offline fixture');
+                if (!item.isFile() || /-(wal|shm|journal)$/u.test(name)) {throw new Error('Unsafe offline fixture');}
                 hashes[name] = createHash('sha256').update(readFileSync(join(directory, name))).digest('hex');
             }
         }
