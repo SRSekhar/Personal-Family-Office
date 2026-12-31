@@ -818,7 +818,16 @@ describe('local dashboard preview server', () => {
 
         // A pending record is never applied: the preview shows the
         // unadjusted positions and no resolved actions.
-        const pendingPreview = await (await fetch(`${origin}/api/v1/ledger/corporate-actions/preview?asOf=2026-12-31T00:00:00.000Z`)).json();
+        // Preserve the fixture horizon and include server-side recordings even
+        // when the test runs after that date. Never project before a commit.
+        const previewAtCommit = async (updatedAt) => {
+            const horizon = Math.max(Date.parse('2026-12-31T00:00:00.000Z'), Date.parse(updatedAt));
+            const asOf = new Date(horizon).toISOString();
+            const response = await fetch(`${origin}/api/v1/ledger/corporate-actions/preview?asOf=${asOf}`);
+            expect(response.status).toBe(200);
+            return response.json();
+        };
+        const pendingPreview = await previewAtCommit(version);
         expect(pendingPreview.setReport.valid).toBe(true);
         expect(pendingPreview.resolvedActions).toEqual([]);
         expect(pendingPreview.before).toHaveLength(1);
@@ -857,7 +866,7 @@ describe('local dashboard preview server', () => {
         });
         expect(unknownRecord.status).toBe(404);
 
-        // Confirm both records, then preview at 2026-12-31 (after the
+        // Confirm both records, then preview at or after the latest commit (including the
         // server recording time, so the decision-time projection sees
         // them): the hand-computed acceptance values must reconcile.
         for (const recordId of ['evidence-split-1', 'evidence-dividend-1']) {
@@ -871,7 +880,7 @@ describe('local dashboard preview server', () => {
             expect(confirmedBody.record.history).toHaveLength(2);
             version = confirmedBody.updatedAt;
         }
-        const preview = await (await fetch(`${origin}/api/v1/ledger/corporate-actions/preview?asOf=2026-12-31T00:00:00.000Z`)).json();
+        const preview = await previewAtCommit(version);
         expect(preview.setReport.valid).toBe(true);
         expect(preview.resolvedActions).toHaveLength(2);
         expect(preview.refusal).toBeNull();
@@ -910,7 +919,7 @@ describe('local dashboard preview server', () => {
             body: JSON.stringify({ by: 'reviewer', expectedUpdatedAt: version }),
         });
         expect(confirmedThird.status).toBe(200);
-        const refused = await (await fetch(`${origin}/api/v1/ledger/corporate-actions/preview?asOf=2026-12-31T00:00:00.000Z`)).json();
+        const refused = await previewAtCommit((await confirmedThird.json()).updatedAt);
         expect(refused.after).toBeNull();
         expect(refused.refusal).toMatch(/event-split-3/);
         expect(refused.refusal).toMatch(/residual of .* paise/);
