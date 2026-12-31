@@ -10,6 +10,7 @@ import { parseExactPaiseText } from './exact-paise.js';
  * and therefore bypass the form's required-field validation.
  */
 
+/** @param {string | number | null | undefined} rawValue @param {string} label @returns {number} */
 export function requiredAssumptionNumber(rawValue, label) {
     const text = String(rawValue ?? '').trim();
     if (text === '') {
@@ -23,6 +24,7 @@ export function requiredAssumptionNumber(rawValue, label) {
 }
 
 /** Required percentage field, returned as a decimal (e.g. "8" -> 0.08). */
+/** @param {string | number | null | undefined} rawValue @param {string} label @returns {number} */
 export function requiredAssumptionPercent(rawValue, label) {
     return requiredAssumptionNumber(rawValue, label) / 100;
 }
@@ -31,6 +33,7 @@ export function requiredAssumptionPercent(rawValue, label) {
  * Required money field in rupees, returned as integer paise.
  * Sub-paise input is refused (ruling 5B), never Math.round-ed.
  */
+/** @param {string | number | null | undefined} rawValue @param {string} label @returns {number} */
 export function requiredAssumptionPaise(rawValue, label) {
     const text = String(rawValue ?? '').trim();
     if (text === '') {
@@ -43,6 +46,7 @@ export function requiredAssumptionPaise(rawValue, label) {
  * Optional money field in rupees, returned as integer paise; a
  * blank field is an explicit no-amount (0), sub-paise is refused.
  */
+/** @param {string | number | null | undefined} rawValue @param {string} label @returns {number} */
 export function optionalAssumptionPaise(rawValue, label) {
     const text = String(rawValue ?? '').trim();
     return text === '' ? 0 : parseExactPaiseText(text, label);

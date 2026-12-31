@@ -1,5 +1,7 @@
 const RECORD_TYPES = new Set(['all', 'asset', 'liability']);
 
+/** @template {{name: string, category: string, type: string}} T
+ * @param {T[]} records @param {string} [query] @param {"asset"|"liability"|"all"} [type] @param {string} [category] @returns {T[]} */
 export function filterFinancialRecords(records, query = '', type = 'all', category = 'all') {
     if (!Array.isArray(records)) {
         throw new TypeError('Records must be an array.');
