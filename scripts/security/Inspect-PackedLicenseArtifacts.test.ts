@@ -76,7 +76,7 @@ describe('lockfileIntegrityFor', () => {
 
 describe('pinned license packages', () => {
     it('pins the patched matcher, its helper and Windows license artifact', () => {
-        expect(PINNED_LICENSE_PACKAGE_SPECS.has('minimatch@11.0.30')).toBe(true);
+        expect(PINNED_LICENSE_PACKAGE_SPECS.has('minimatch@11.0.31')).toBe(true);
         expect(PINNED_LICENSE_PACKAGE_SPECS.has('@isaacs/nonrecursive-glob-match@1.1.14')).toBe(true);
         expect(PINNED_LICENSE_PACKAGE_SPECS.has('lightningcss-win32-x64-msvc@1.33.0')).toBe(true);
     });
