@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { closeSync, existsSync, linkSync, lstatSync, openSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, existsSync, linkSync, lstatSync, readdirSync, openSync, unlinkSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import process from 'node:process';
 
 /** @type {string | undefined} */
@@ -20,6 +20,11 @@ function systemTool(name, args) {
 export function protectNewFile(path) {
     if (process.platform !== 'win32') return;
     if (!lstatSync(path).isFile()) throw new Error('Expected a regular private file.');
+    applyAcl(path);
+}
+
+/** @param {string} path */
+function applyAcl(path) {
     sid ??= systemTool('whoami.exe', ['/user', '/fo', 'csv', '/nh']).match(/S-1-[0-9-]+/u)?.[0];
     if (!sid) throw new Error('Cannot identify Windows file owner.');
     systemTool('icacls.exe', [path, '/inheritance:r', '/grant:r', '*' + sid + ':F',
@@ -43,4 +48,24 @@ export function prepareDatabase(path) {
     protectNewFile(staging);
     linkSync(staging, path);
     unlinkSync(staging);
+}
+
+// Only used inside an exclusively created, unpublished staging directory.
+// No recursion. All files are empty and still held by the bundle writer.
+/** @param {string} directory @param {readonly string[]} expected */
+export function protectEmptyBundle(directory, expected) {
+    if (process.platform !== 'win32') return;
+    if (!/^\.bundle-[a-f0-9-]{36}\.tmp$/u.test(basename(directory)) ||
+        !lstatSync(directory).isDirectory()) throw new Error('Expected private bundle staging.');
+    const names = readdirSync(directory);
+    if (!names.length || names.length !== expected.length || names.some(name => !expected.includes(name))) {
+        throw new Error('Unexpected bundle staging contents.');
+    }
+    for (const name of names) {
+        const info = lstatSync(join(directory, name));
+        if (!info.isFile() || info.size !== 0 || info.nlink !== 1) {
+            throw new Error('Expected newly created empty bundle files.');
+        }
+    }
+    applyAcl(join(directory, '*'));
 }

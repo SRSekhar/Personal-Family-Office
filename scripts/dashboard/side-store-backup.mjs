@@ -1,4 +1,4 @@
-import { protectNewFile } from '../security/private-file.mjs';
+import { protectEmptyBundle, protectNewFile } from '../security/private-file.mjs';
 import { Buffer } from 'node:buffer';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import {
@@ -263,21 +263,29 @@ function snapshotStores(storePaths, { allowInvalidStores, hooks }) {
     );
 }
 
-function writeFileAtomic(directory, fileName, bytes) {
-    const temporary = join(directory, `.${randomUUID()}.tmp`);
+// The complete directory is published by one rename. Keep all exclusive
+// descriptors open and protect every file before writing the first byte.
+function writeStagedBundle(directory, entries) {
+    const handles = [];
+    const errors = [];
     try {
-        const handle = openSync(temporary, 'wx', 0o600);
-        try {
-            protectNewFile(temporary);
-            writeFileSync(handle, bytes);
-            fsyncSync(handle);
-        } finally {
-            closeSync(handle);
+        for (const entry of entries) {
+            handles.push(openSync(join(directory, entry.name), 'wx', 0o600));
         }
-        renameSync(temporary, join(directory, fileName));
+        protectEmptyBundle(directory, entries.map(entry => entry.name));
+        for (const [index, entry] of entries.entries()) {
+            writeFileSync(handles[index], entry.bytes);
+            fsyncSync(handles[index]);
+        }
+    } catch (error) {
+        errors.push(error);
     } finally {
-        rmSync(temporary, { force: true });
+        for (const handle of handles) {
+            try { closeSync(handle); } catch (error) { errors.push(error); }
+        }
     }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length) throw new AggregateError(errors, 'Failed to stage bundle files.');
 }
 
 function fsyncDirectory(directory) {
@@ -365,12 +373,10 @@ export function createSideStoreBackup({
     const destination = join(backupDirectory, id);
     mkdirSync(staging, { mode: 0o700 });
     try {
-        for (const entry of snapshot) {
-            if (entry.status === 'present') {
-                writeFileAtomic(staging, entry.definition.fileName, entry.bytes);
-            }
-        }
-        writeFileAtomic(staging, 'manifest.json', Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8'));
+        const entries = snapshot.filter(entry => entry.status === 'present')
+            .map(entry => ({ name: entry.definition.fileName, bytes: entry.bytes }));
+        entries.push({ name: 'manifest.json', bytes: Buffer.from(JSON.stringify(manifest, null, 2) + '\n', 'utf8') });
+        writeStagedBundle(staging, entries);
         fsyncDirectory(staging);
         if (existsSync(destination)) {
             fail(`Side-store bundle ${id} already exists; refusing to overwrite it.`);

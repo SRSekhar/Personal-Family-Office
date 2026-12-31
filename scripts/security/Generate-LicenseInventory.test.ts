@@ -151,9 +151,9 @@ describe('generateLicenseInventory', () => {
         try {
             await mkdir(pnpmStore, { recursive: true });
             // Pinned flagged package: review-required but already inspected.
-            await addPackage(pnpmStore, 'minimatch@11.0.23', 'minimatch', {
+            await addPackage(pnpmStore, 'minimatch@11.0.31', 'minimatch', {
                 name: 'minimatch',
-                version: '11.0.23',
+                version: '11.0.31',
                 license: 'BlueOak-1.0.0'
             }, { 'LICENSE.md': 'Blue Oak license text' });
             // Unpinned flagged package: must fail the CLI gate.
@@ -170,7 +170,7 @@ describe('generateLicenseInventory', () => {
 
             const report = await generateLicenseInventoryReport(pnpmStore);
 
-            expect(report.reviewRequired).toEqual(['minimatch@11.0.23', 'surprise@1.0.0']);
+            expect(report.reviewRequired).toEqual(['minimatch@11.0.31', 'surprise@1.0.0']);
             expect(report.unpinnedFlagged).toEqual(['surprise@1.0.0']);
         } finally {
             await rm(temporaryDirectory, { recursive: true, force: true });

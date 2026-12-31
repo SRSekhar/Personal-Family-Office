@@ -4,18 +4,14 @@ import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import process from 'node:process';
 
 // Pinned versions inspected by this check. Each pin MUST name a version whose
 // packed tarball integrity appears in pnpm-lock.yaml, or the CI step fails.
-// minimatch tracks every version resolved in the tree (the eslint
-// toolchain resolves 11.0.9; glob@15.0.12 and typescript-eslint 8.77
-// resolve 11.0.23): both are pinned, because the inventory flags each
-// installed version separately. The same applies to
-// @isaacs/nonrecursive-glob-match (1.1.0 via minimatch@11.0.9, 1.1.11 via
-// minimatch@11.0.23).
+// Both ESLint paths now resolve one patched minimatch and glob matcher.
+// Include native Lightning CSS packages for both supported CI and Windows hosts.
 // If a future bump
 // moves any pinned version out of the lockfile, update the pin here — the
 // check is deliberately fail-closed and does not derive versions from the
@@ -24,13 +20,13 @@ export const PINNED_LICENSE_PACKAGES = [
     // glob tracks the version resolved by rimraf: 15.0.12 came with the
     // rimraf 6.1.6 bump (Dependabot PR #620), which also moved minimatch
     // 11.0.13 -> 11.0.23 and path-scurry 4.1.2 -> 4.1.5.
-    ['glob', '15.0.12'],
-    ['@isaacs/nonrecursive-glob-match', '1.1.0'],
-    ['@isaacs/nonrecursive-glob-match', '1.1.11'],
-    ['minimatch', '11.0.9'],
-    ['minimatch', '11.0.23'],
+    ['glob', '15.0.20'],
+    ['@isaacs/nonrecursive-glob-match', '1.1.14'],
+    ['minimatch', '11.0.31'],
+    ['semver', '7.8.6'],
+    ['lightningcss-win32-x64-msvc', '1.33.0'],
     ['package-json-from-dist', '1.0.1'],
-    ['path-scurry', '4.1.5'],
+    ['path-scurry', '4.1.8'],
     ['rimraf', '6.1.6'],
     ['lightningcss', '1.33.0'],
     ['lightningcss-linux-x64-gnu', '1.33.0']
@@ -138,7 +134,9 @@ async function main() {
     try {
         for (const [name, version] of PINNED_LICENSE_PACKAGES) {
             const spec = `${name}@${version}`;
-            const packOutput = run('npm', [
+            const windows = process.platform === 'win32';
+            const packOutput = run(windows ? process.execPath : 'npm', [
+                ...(windows ? [join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')] : []),
                 'pack', spec, '--ignore-scripts', '--json', '--pack-destination', tempDirectory
             ], { cwd: tempDirectory });
             const metadata = packMetadata(packOutput);
