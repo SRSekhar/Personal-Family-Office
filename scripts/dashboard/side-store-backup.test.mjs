@@ -266,3 +266,39 @@ it('protects the bundled and restored paper portfolio files', async () => {
     restoreSideStoreBackup({ bundleDirectory: bundle.directory, storePaths, backupDirectory });
     await assertPrivateFilePermissions(storePaths.paperPortfolios, true);
 }, 20000);
+
+it('preserves a newer commit to a published store when a later rename fails', async () => {
+    const { storePaths, backupDirectory } = await fixture();
+    const bundle = createSideStoreBackup({ storePaths, backupDirectory });
+    rewriteAll(storePaths, 'before');
+    const first = SIDE_STORE_DEFINITIONS[0].id;
+    const newer = storeDocument(first, 'independently-committed');
+    expect(() => restoreSideStoreBackup({
+        bundleDirectory: bundle.directory, storePaths, backupDirectory,
+        hooks: {
+            beforeRename(_, index) {
+                if (index === 1) {
+                    writeFileSync(storePaths[first], newer);
+                    throw new Error('interrupted');
+                }
+            },
+        },
+    })).toThrow(/Concurrent change after publication.*pre-restore snapshot/);
+    expect(readFileSync(storePaths[first], 'utf8')).toBe(newer);
+    const snapshot = listSideStoreBackups(backupDirectory).backups.find(item => item.id !== bundle.id);
+    expect(verifySideStoreBackup(snapshot.directory).id).toBe(snapshot.id);
+    expect(readFileSync(join(snapshot.directory, SIDE_STORE_DEFINITIONS[0].fileName), 'utf8'))
+        .toBe(storeDocument(first, 'before-' + first));
+});
+
+it('recovers every configured store into a separate disposable installation', async () => {
+    const source = await fixture();
+    const destination = await fixture({ present: [] });
+    const bundle = createSideStoreBackup(source);
+    const restored = restoreSideStoreBackup({ ...destination, bundleDirectory: bundle.directory });
+    expect(restored.restored.sort()).toEqual(Object.keys(source.storePaths).sort());
+    for (const key of restored.restored) {
+        expect(readFileSync(destination.storePaths[key])).toEqual(readFileSync(source.storePaths[key]));
+    }
+    expect(verifySideStoreBackup(bundle.directory).id).toBe(bundle.id);
+});

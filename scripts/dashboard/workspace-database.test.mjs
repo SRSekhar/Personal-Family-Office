@@ -2,8 +2,8 @@ import { execFileSync } from 'node:child_process';
 import { URL } from 'node:url';
 import { assertPrivateFilePermissions } from '../tests/private-file-permissions.mjs';
 import { DatabaseSync } from 'node:sqlite';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { constants, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { copyFile, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import process from 'node:process';
 import { join, win32 } from 'node:path';
@@ -1355,4 +1355,21 @@ it('does not publish a backup or change committed history after a denied backup 
     } finally {
         db.close();
     }
+}, 20000);
+
+it('reopens an independently copied online backup and refuses to replace committed history', async () => {
+    const source = await createDatabase();
+    source.saveWorkspace(payload(), null);
+    const original = source.getWorkspace();
+    const backup = await source.createOnlineBackup();
+    const target = await mkdtemp(join(tmpdir(), 'pfo-restore-drill-'));
+    directories.push(target);
+    const path = join(target, 'restored.sqlite');
+    await copyFile(backup.path, path, constants.COPYFILE_EXCL);
+    const restored = new WorkspaceDatabase(path);
+    databases.push(restored);
+    expect(restored.getWorkspace()).toEqual(original);
+    await expect(copyFile(backup.path, path, constants.COPYFILE_EXCL)).rejects.toMatchObject({ code: 'EEXIST' });
+    expect(restored.getWorkspace()).toEqual(original);
+    expect(source.getWorkspace()).toEqual(original);
 }, 20000);
