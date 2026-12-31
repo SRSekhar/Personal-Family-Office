@@ -1,3 +1,7 @@
+import { execFileSync } from 'node:child_process';
+import process from 'node:process';
+import { URL } from 'node:url';
+import { readdirSync } from 'node:fs';
 import { assertPrivateFilePermissions } from '../tests/private-file-permissions.mjs';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
@@ -262,6 +266,7 @@ describe('side-store backup bundles', () => {
 it('protects the bundled and restored paper portfolio files', async () => {
     const { storePaths, backupDirectory } = await fixture({ present: ['paperPortfolios'] });
     const bundle = createSideStoreBackup({ storePaths, backupDirectory });
+    await assertPrivateFilePermissions(join(bundle.directory, 'manifest.json'), true);
     await assertPrivateFilePermissions(join(bundle.directory, 'paper-portfolios.json'), true);
     restoreSideStoreBackup({ bundleDirectory: bundle.directory, storePaths, backupDirectory });
     await assertPrivateFilePermissions(storePaths.paperPortfolios, true);
@@ -301,4 +306,30 @@ it('recovers every configured store into a separate disposable installation', as
         expect(readFileSync(destination.storePaths[key])).toEqual(readFileSync(source.storePaths[key]));
     }
     expect(verifySideStoreBackup(bundle.directory).id).toBe(bundle.id);
+});
+
+it('writes no bundle bytes before ACL success and publishes nothing on denial', async () => {
+    const { storePaths, backupDirectory } = await fixture();
+    const url = new URL('./side-store-backup.mjs', import.meta.url).href;
+    execFileSync(process.execPath, ['--input-type=module', '-e', `
+        import { createSideStoreBackup } from ${JSON.stringify(url)};
+        import cp from 'node:child_process';
+        import { syncBuiltinESMExports } from 'node:module';
+        import assert from 'node:assert/strict';
+        import { dirname, join } from 'node:path';
+        import { readdirSync, statSync } from 'node:fs';
+        process.env.SystemRoot ||= '/windows';
+        Object.defineProperty(process, 'platform', { value: 'win32' });
+        cp.execFileSync = (command, args) => {
+            if (command.endsWith('whoami.exe')) return 'S-1-5-18';
+            const stage = dirname(args[0]);
+            const names = readdirSync(stage);
+            assert.equal(names.length, 6);
+            for (const name of names) assert.equal(statSync(join(stage, name)).size, 0);
+            throw Error('denied before write');
+        };
+        syncBuiltinESMExports();
+        assert.throws(() => createSideStoreBackup(JSON.parse(process.argv[1])), /denied before write/);
+    `, JSON.stringify({ storePaths, backupDirectory })]);
+    expect(readdirSync(backupDirectory)).toEqual([]);
 });
