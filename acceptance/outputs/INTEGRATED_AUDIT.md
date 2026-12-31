@@ -1,3 +1,11 @@
+# Sprint 3 assurance
+
+Use the [authoritative current register](REMAINING_GAPS.md). [Test and journey evidence](SPRINT3_ASSURANCE.md) records limits. #667 adds catalog-copy rehearsals. #668 adds split invariants and typed store verification. The review desk appends research revisions and validates automation drafts without activation.
+
+## Archived through Sprint 2
+
+Earlier statuses below describe their respective review dates. The current register supersedes all outstanding-action lists below.
+
 # Integrated audit register and handover
 
 ## Sprint 2 evidence
