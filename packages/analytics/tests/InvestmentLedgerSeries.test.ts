@@ -301,6 +301,31 @@ describe('analyzeInvestmentLedgerSeries exactness vs per-date replay', () => {
             .toEqual([0, 0, 10_000, 10_000]);
     });
 
+    it('conserves exact split basis across two FIFO lots and refuses sub-paise restatements', () => {
+        for (const ratio of [2, 3, 5, 10]) {
+            const ids = setup();
+            const replay = () => expectSeriesEqualsReplay({
+                accounts: [ids.account], instruments: [ids.instrument], valuations: [],
+                transactions: [
+                    txn(ids, InvestmentTransactionType.Purchase, '2026-01-05', -1000, 10, 100),
+                    txn(ids, InvestmentTransactionType.Purchase, '2026-01-06', -1200, 10, 120),
+                    txn(ids, InvestmentTransactionType.Sale, '2026-03-01', 1500, 10 * ratio, 150 / ratio),
+                ],
+                corporateActions: [{
+                    instrumentId: ids.instrumentId, kind: 'split', ratio,
+                    date: d('2026-02-01'), recordedAt: d('2026-01-20'), eventId: 'split-control',
+                }],
+            }, [d('2026-01-31'), d('2026-02-01'), d('2026-03-01')]);
+            if (ratio === 3) {
+                expect(replay).toThrow(/restated unit cost .*residual/);
+                continue;
+            }
+            const series = replay();
+            expect(series.map(row => row[0]?.quantity)).toEqual([20, 20 * ratio, 10 * ratio]);
+            expect(series.map(row => row[0]?.costBasis.amount)).toEqual([2200, 2200, 1200]);
+        }
+    });
+
     it('preserves bonus sub-lot FIFO relief order (zero-cost lots relieve last)', () => {
         const ids = setup();
         const input: InvestmentLedgerSeriesInput = {
