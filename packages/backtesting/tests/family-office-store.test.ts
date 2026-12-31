@@ -1,3 +1,4 @@
+import { rehearseOfflineCopy } from './offline-rehearsal.js';
 import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -1033,6 +1034,18 @@ describe('family-office store restart recovery and concurrency', () => {
         expect(store.verifyIntegrity().ok).toBe(true);
         store.close();
         stores.splice(stores.indexOf(store), 1);
+        const target = rehearseOfflineCopy(root, join('store', 'family-office.sqlite'));
+        const restored = new FamilyOfficeStore({
+            catalogPath: join(target, 'store', 'family-office.sqlite'),
+            artifactDirectory: join(target, 'store-artifacts'),
+            repositoryRoot: join(target, 'repo'),
+        });
+        stores.push(restored);
+        expect(restored.getSchemaVersion()).toBe(3);
+        expect(restored.exportState()).toEqual(before);
+        expect(restored.getCashAccount(fixture.cashAccountId)?.balancePaise).toBe(1_025_000);
+        expect(restored.listTransactions(fixture.accountId)).toHaveLength(1);
+        expect(restored.verifyIntegrity().ok).toBe(true);
         const reopened = new FamilyOfficeStore({
             catalogPath: join(root, 'store', 'family-office.sqlite'),
             artifactDirectory: join(root, 'store-artifacts'),

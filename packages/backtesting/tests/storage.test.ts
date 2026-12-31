@@ -1,3 +1,4 @@
+import { rehearseOfflineCopy } from './offline-rehearsal.js';
 import { assertPrivateFilePermissions } from '../../../scripts/tests/private-file-permissions.mjs';
 import { createHash } from 'node:crypto';
 import { symlinkSync } from 'node:fs';
@@ -1277,4 +1278,21 @@ describe('BacktestDatasetStore', () => {
         await expect(readFile(join(restoreRoot, 'catalog', 'findings-log.json'))).rejects.toThrow();
         await expect(readFile(join(restoreRoot, 'artifacts'))).rejects.toThrow();
     });
+});
+
+it('recovers synthetic datasets and its artifacts from a verified offline transfer', async () => {
+    const { store, root } = await createStore();
+    await store.importDataset(importBacktestDatasetCsv(csv, metadata), Buffer.from(csv));
+    const before = store.listDatasets();
+    expect(before).toHaveLength(1);
+    store.close();
+    stores.splice(stores.indexOf(store), 1);
+    const target = rehearseOfflineCopy(root, join('catalog', 'datasets.sqlite'));
+    const restored = new BacktestDatasetStore({
+        catalogPath: join(target, 'catalog', 'datasets.sqlite'),
+        artifactDirectory: join(target, 'artifacts')
+    });
+    stores.push(restored);
+    expect(restored.listDatasets()).toEqual(before);
+    expect((await restored.checkIntegrity()).ok).toBe(true);
 });
