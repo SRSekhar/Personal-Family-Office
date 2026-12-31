@@ -1,3 +1,4 @@
+import { rehearseOfflineCopy } from './offline-rehearsal.js';
 import { assertPrivateFilePermissions } from '../../../scripts/tests/private-file-permissions.mjs';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, unlink, writeFile } from 'node:fs/promises';
@@ -671,4 +672,21 @@ it('keeps legacy timing records immutable when storing an otherwise identical al
     expect(next.id).not.toBe(previous.id);
     expect((await store.loadRun(previous.id)).result).toEqual(legacy);
     expect((await store.loadRun(next.id)).result.terminalTimingPolicy).toBe('last-decision-v1');
+});
+
+it('recovers synthetic runs and its artifacts from a verified offline transfer', async () => {
+    const { store, root } = await createStore();
+    await store.storeRun(runResult(), configuration(), provenance);
+    const before = store.listRuns();
+    expect(before).toHaveLength(1);
+    store.close();
+    stores.splice(stores.indexOf(store), 1);
+    const target = rehearseOfflineCopy(root, join('catalog', 'runs.sqlite'));
+    const restored = new BacktestRunStore({
+        catalogPath: join(target, 'catalog', 'runs.sqlite'),
+        artifactDirectory: join(target, 'artifacts')
+    });
+    stores.push(restored);
+    expect(restored.listRuns()).toEqual(before);
+    expect((await restored.checkIntegrity()).ok).toBe(true);
 });

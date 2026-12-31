@@ -1,3 +1,4 @@
+import { rehearseOfflineCopy } from './offline-rehearsal.js';
 import { assertPrivateFilePermissions } from '../../../scripts/tests/private-file-permissions.mjs';
 import { mkdtemp, readFile, readdir, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -326,6 +327,15 @@ describe('VersionedUniverseCalendarStore', () => {
         await store.storeCalendarVersion(calendarV1());
         store.close();
         stores = stores.filter((item) => item !== store);
+        const target = rehearseOfflineCopy(root, join('catalog', 'versioned-store.sqlite'));
+        const restored = new VersionedUniverseCalendarStore({
+            catalogPath: join(target, 'catalog', 'versioned-store.sqlite'),
+            artifactDirectory: join(target, 'artifacts'),
+        });
+        stores.push(restored);
+        expect((await restored.loadUniverseSnapshotStore('universe-1')).versions).toEqual([1]);
+        expect((await restored.loadCalendarVersionStore('calendar-1')).versions).toEqual([1]);
+        expect(await restored.checkIntegrity()).toMatchObject({ ok: true });
         const reopened = new VersionedUniverseCalendarStore({
             catalogPath: join(root, 'catalog', 'versioned-store.sqlite'),
             artifactDirectory: join(root, 'artifacts'),
