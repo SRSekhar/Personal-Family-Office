@@ -498,6 +498,18 @@ try {
             await desk.locator('#review-' + control).click();
             await desk.locator('#review-result').getByText(expected).waitFor({ timeout: 5000 });
         }
+        await desk.getByText('Check an automation draft', { exact: true }).click();
+        const jobForm = desk.locator('#review-draft');
+        await jobForm.locator('textarea').fill(JSON.stringify({
+            jobId: 'synthetic.draft', workflowKind: 'freshness',
+            schedule: { kind: 'interval', everyMinutes: 60, anchorAt: '2026-12-28T03:00:00.000Z' },
+            overlapPolicy: 'skip', misfirePolicy: 'run-once',
+            retry: { maxAttempts: 2, baseDelayMs: 60000, maxDelayMs: 600000 }, input: { maxAgeHours: 24 },
+        }));
+        await jobForm.locator('button').click();
+        await jobForm.getByText(/Valid definition for synthetic.draft/).waitFor({ timeout: 5000 });
+        await desk.locator('#review-jobs').click();
+        await desk.locator('#review-result').getByText('No automation jobs configured.').waitFor({ timeout: 5000 });
         await desk.getByText('Submit a committee brief', { exact: true }).click();
         const brief = desk.locator('#review-brief');
         await brief.locator('[name=run]').fill('synthetic_review');
@@ -525,6 +537,21 @@ try {
         })) await add.locator('[name=' + key + ']').fill(value);
         await add.locator('button').click();
         await desk.locator('#review-result').getByText(/Synthetic Industries/).waitFor({ timeout: 5000 });
+        const records = desk.locator('#review-result');
+        for (const [action, note] of [['Create thesis', 'Synthetic initial'], ['Revise thesis', 'Synthetic update']]) {
+            await records.getByText(action, { exact: true }).click();
+            await records.getByLabel('Recorded by').fill('Synthetic reviewer');
+            await records.getByLabel(/Assumptions/).fill(note);
+            await records.getByLabel('Change note').fill(note);
+            await records.getByRole('button', { name: 'Save revision' }).click();
+            await records.locator('p').filter({ hasText: note }).first().waitFor({ timeout: 5000 });
+        }
+        assert.equal(await records.locator('p').filter({ hasText: 'no-verified-facts' }).count(), 2);
+        await records.getByText('Archive entry', { exact: true }).click();
+        await records.getByLabel('Archive reason').fill('Synthetic closure');
+        await records.getByRole('button', { name: 'Confirm archive' }).click();
+        await records.getByText('Archived / Synthetic closure', { exact: true }).waitFor({ timeout: 5000 });
+        assert.equal(await records.getByText('Revise thesis', { exact: true }).count(), 0);
         assert.equal(await desk.locator('#review-desk').evaluate(node => node.scrollWidth <= node.clientWidth + 1), true);
         await desk.getByText('Check source provenance', { exact: true }).click();
         const uploaded = await desk.request.post(baseUrl + 'api/v1/research/source-documents', {

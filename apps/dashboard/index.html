@@ -2378,6 +2378,14 @@
                         <button type="button" class="button button-secondary" id="review-jobs">Automation jobs</button>
                         <button type="button" class="button button-secondary" id="review-watch">Watchlist</button>
                     </div>
+                    <details>
+                        <summary>Check an automation draft</summary>
+                        <form id="review-draft" class="backtesting-controls">
+                            <label>Job definition JSON<textarea name="definition" required rows="6" spellcheck="false"></textarea></label>
+                            <button class="button button-secondary" type="submit">Validate without scheduling</button>
+                            <p role="status"></p>
+                        </form>
+                    </details>
                     <div id="review-result" aria-live="polite" class="financial-health-note"></div>
                     <details><summary>Submit a committee brief</summary>
                         <form class="backtesting-controls" id="review-brief">

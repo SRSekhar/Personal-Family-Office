@@ -1,10 +1,10 @@
 import { hostname } from 'node:os';
 import process from 'node:process';
-import { protectNewFile } from '../security/private-file.mjs';
+import { protectEmptyBundle, protectNewFile } from '../security/private-file.mjs';
 import { Buffer } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
 import {
-    mkdirSync, fstatSync, lstatSync, unlinkSync,
+    mkdirSync, linkSync, rmdirSync, fstatSync, lstatSync, unlinkSync,
     openSync,
     readFileSync,
     renameSync,
@@ -13,7 +13,7 @@ import {
     fsyncSync,
     closeSync,
 } from 'node:fs';
-import { dirname, isAbsolute } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 
 import { canonicalJson } from './backtesting-run.mjs';
 
@@ -162,6 +162,40 @@ function releaseOwned(path, fd, expected) {
     }
 }
 
+// The parent must be private and trusted, as for SQLite backups. Protect
+// both empty files together before writing metadata or portfolio bytes.
+// linkSync claims the normal lock name atomically without replacing it.
+function withPrivatePair(filePath, lockPath, publish) {
+    const directory = join(dirname(filePath), '.bundle-' + randomUUID() + '.tmp');
+    const marker = join(directory, 'owner.tmp');
+    const temporary = join(directory, 'state.tmp');
+    mkdirSync(directory, { mode: 0o700 });
+    let lock;
+    let handle;
+    try {
+        lock = openSync(marker, 'wx', 0o600);
+        handle = openSync(temporary, 'wx', 0o600);
+        protectEmptyBundle(directory, ['owner.tmp', 'state.tmp']);
+        verifyOwner(marker, lock);
+        verifyOwner(temporary, handle);
+        linkSync(marker, lockPath);
+        // publish owns release of the acquired lock, including on failure.
+        const acquired = lock;
+        lock = undefined;
+        publish(acquired, temporary, () => {
+            const owned = handle;
+            handle = undefined;
+            return owned;
+        });
+    } finally {
+        if (lock !== undefined) closeSync(lock);
+        if (handle !== undefined) closeSync(handle);
+        rmSync(marker, { force: true });
+        rmSync(temporary, { force: true });
+        rmdirSync(directory);
+    }
+}
+
 /**
  * File-backed persister for `createPaperPortfolioStore`'s
  * `persist(state)` hook. Synchronous atomic write; any failure
@@ -208,40 +242,43 @@ export function createPaperPortfolioStateFile(filePath) {
         persist(state) {
             const serialized = serializePaperPortfolioState(state);
             mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
-            const temporary = `${filePath}.${randomUUID()}.tmp`;
             const lockPath = `${filePath}.lock`;
-            // Exclusive creation serializes cooperating processes. Never
-            // remove a lock we failed to acquire or break a stale lock.
-            const lock = openSync(lockPath, 'wx', 0o600);
-            let metadata;
-            try {
-                requireNoRecovery(lockPath);
-                protectNewFile(lockPath);
-                metadata = JSON.stringify({ host: hostname(), pid: process.pid,
-                    acquired: new Date().toISOString(), token: randomUUID() });
-                writeFileSync(lock, metadata);
-                fsyncSync(lock);
-                if (fingerprint() !== expected) {
-                    throw new Error('Paper portfolio state changed; restart and reload before continuing.');
-                }
-                const handle = openSync(temporary, 'wx', 0o600);
+            function publish(lock, temporary, takeHandle) {
+                let metadata;
                 try {
-                    protectNewFile(temporary);
-                    writeFileSync(handle, serialized, 'utf8');
-                    fsyncSync(handle);
-                } finally {
-                    closeSync(handle);
-                }
-                requireNoRecovery(lockPath);
-                verifyOwner(lockPath, lock, metadata);
-                if (fingerprint() !== expected) throw new Error('Paper state changed during publication.');
-                renameSync(temporary, filePath);
-                expected = createHash('sha256').update(serialized).digest('hex');
-            } finally {
-                try {
-                    rmSync(temporary, { force: true });
+                    requireNoRecovery(lockPath);
+                    verifyOwner(lockPath, lock);
+                    metadata = JSON.stringify({ host: hostname(), pid: process.pid,
+                        acquired: new Date().toISOString(), token: randomUUID() });
+                    writeFileSync(lock, metadata);
+                    fsyncSync(lock);
+                    if (fingerprint() !== expected) {
+                        throw new Error('Paper portfolio state changed; restart and reload before continuing.');
+                    }
+                    const handle = takeHandle();
+                    try {
+                        writeFileSync(handle, serialized, 'utf8');
+                        fsyncSync(handle);
+                    } finally {
+                        closeSync(handle);
+                    }
+                    requireNoRecovery(lockPath);
+                    verifyOwner(lockPath, lock, metadata);
+                    if (fingerprint() !== expected) throw new Error('Paper state changed during publication.');
+                    renameSync(temporary, filePath);
+                    expected = createHash('sha256').update(serialized).digest('hex');
                 } finally {
                     releaseOwned(lockPath, lock, metadata);
+                }
+            }
+            if (process.platform === 'win32') {
+                withPrivatePair(filePath, lockPath, publish);
+            } else {
+                const temporary = `${filePath}.${randomUUID()}.tmp`;
+                try {
+                    publish(openSync(lockPath, 'wx', 0o600), temporary, () => openSync(temporary, 'wx', 0o600));
+                } finally {
+                    rmSync(temporary, { force: true });
                 }
             }
         },

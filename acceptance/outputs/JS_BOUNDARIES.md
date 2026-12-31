@@ -1,5 +1,7 @@
 # Dashboard and security JavaScript inventory
 
+Sprint 3 counts 11 strict and 175 pending. The envelope parser narrows unknown JSON. The full restore coordinator remains unchecked.
+
 Tracked non-test modules, grouped by filename and fetch usage for triage. Dependencies are literal import specifiers. Generated copies are excluded. Strict checks run in pnpm typecheck. Next priorities are workspace persistence, session parsing and API validation.
 
 | Module | Review area | Check | Direct imports |
@@ -29,13 +31,13 @@ Tracked non-test modules, grouped by filename and fetch usage for triage. Depend
 | apps/dashboard/cagr-export.js | financial logic | pending | ./calculators-runtime/Cagr.js |
 | apps/dashboard/cagr-report.js | financial logic | pending | ./calculators-runtime/Cagr.js |
 | apps/dashboard/cagr.js | financial logic | pending | ./cagr-export.js, ./cagr-report.js, ./calculators-runtime/Cagr.js, ./workspace-security.js |
-| apps/dashboard/canonical-timestamp.js | other | pending | none detected |
+| apps/dashboard/canonical-timestamp.js | other | strict | none detected |
 | apps/dashboard/cashflow-ledger.js | financial logic | pending | ./exact-paise.js, ./workspace-snapshot.js |
 | apps/dashboard/cashflow.js | financial logic | pending | ./cashflow-ledger.js, ./confirm-dialog.js, ./exact-paise.js, ./render-window.js, ./storage.js, ./workspace-snapshot.js |
 | apps/dashboard/confirm-dialog.js | other | pending | none detected |
 | apps/dashboard/consolidated-holdings.js | other | pending | none detected |
 | apps/dashboard/consolidated-performance.js | other | pending | ./analytics-runtime/ConsolidatedPerformance.js, ./investment-corporate-actions.js, ./investment-ledger.js, ./investment-portfolio.js, ./workspace-snapshot.js |
-| apps/dashboard/csv-export.js | other | pending | none detected |
+| apps/dashboard/csv-export.js | other | strict | none detected |
 | apps/dashboard/csv-import.js | other | pending | ./exact-paise.js |
 | apps/dashboard/exact-paise.js | financial logic | strict | none detected |
 | apps/dashboard/family-registry.js | other | pending | none detected |
@@ -52,7 +54,7 @@ Tracked non-test modules, grouped by filename and fetch usage for triage. Depend
 | apps/dashboard/financial-report.js | financial logic | pending | none detected |
 | apps/dashboard/financial-totals.js | financial logic | strict | ./exact-paise.js |
 | apps/dashboard/fire-simulation-records.js | financial logic | pending | ./calculators-runtime/FireSimulator.js, ./storage.js, ./workspace-snapshot.js |
-| apps/dashboard/fire-simulator-input.js | financial logic | pending | ./exact-paise.js |
+| apps/dashboard/fire-simulator-input.js | financial logic | strict | ./exact-paise.js |
 | apps/dashboard/fire-simulator-workspace.js | financial logic | pending | ./calculators-runtime/FireSimulator.js, ./fire-simulation-records.js, ./fire-simulator-input.js, ./workspace-snapshot.js |
 | apps/dashboard/goal-progress-export.js | other | pending | none detected |
 | apps/dashboard/goal-progress-report.js | other | pending | none detected |
@@ -143,8 +145,8 @@ Tracked non-test modules, grouped by filename and fetch usage for triage. Depend
 | apps/dashboard/planning-workspace.js | other | pending | ./analytics-runtime/PlanningAnalysis.js, ./cashflow-ledger.js, ./goals-storage.js, ./storage.js, ./workspace-security.js, ./workspace-snapshot.js |
 | apps/dashboard/portfolio-risk-workspace.js | financial logic | pending | ./investment-corporate-actions.js, ./investment-ledger.js, ./investment-portfolio.js, ./portfolio-risk.js, ./workspace-snapshot.js |
 | apps/dashboard/portfolio-risk.js | financial logic | pending | ./analytics-runtime/PortfolioRiskSummary.js, ./exact-paise.js, ./instrument-classification.js |
-| apps/dashboard/record-filter.js | other | pending | none detected |
-| apps/dashboard/record-sort.js | other | pending | none detected |
+| apps/dashboard/record-filter.js | other | strict | none detected |
+| apps/dashboard/record-sort.js | other | strict | none detected |
 | apps/dashboard/render-window.js | other | pending | none detected |
 | apps/dashboard/restore-drill-record.js | other | pending | ./canonical-timestamp.js |
 | apps/dashboard/restore-preview-dialog.js | other | pending | ./confirm-dialog.js |
@@ -155,7 +157,7 @@ Tracked non-test modules, grouped by filename and fetch usage for triage. Depend
 | apps/dashboard/tax-estimator.js | financial logic | pending | ./calculators-runtime/ProgressiveTaxMath.js, ./tax-estimate-export.js, ./workspace-security.js |
 | apps/dashboard/ux-toolkit.js | other | pending | none detected |
 | apps/dashboard/workforce-command-centre.js | API boundary | pending | none detected |
-| apps/dashboard/workspace-security.js | access and storage | pending | none detected |
+| apps/dashboard/workspace-security.js | access and storage | strict | none detected |
 | apps/dashboard/workspace-snapshot.js | other | pending | none detected |
 | scripts/dashboard/backtesting-backup-browser-smoke.mjs | access and storage | pending | ./serve.mjs, ./smoke-harness.mjs, node:assert/strict, node:events, node:fs/promises, node:module, node:os, node:path |
 | scripts/dashboard/backtesting-run-fixture.mjs | other | pending | none detected |
@@ -180,7 +182,8 @@ Tracked non-test modules, grouped by filename and fetch usage for triage. Depend
 | scripts/dashboard/server-log.mjs | access and storage | pending | node:crypto, node:process |
 | scripts/dashboard/server-metrics.mjs | access and storage | pending | none detected |
 | scripts/dashboard/server-monitoring.mjs | access and storage | pending | node:fs |
-| scripts/dashboard/side-store-backup.mjs | access and storage | pending | ../security/private-file.mjs, ./backtesting-run.mjs, node:buffer, node:crypto, node:fs, node:path, node:process |
+| scripts/dashboard/store-envelope.mjs | persisted backup validation | strict | node:buffer, node:crypto |
+| scripts/dashboard/side-store-backup.mjs | access and storage | pending | ../security/private-file.mjs, ./backtesting-run.mjs, node:buffer, node:crypto, node:fs, node:path, node:process, ./store-envelope.mjs |
 | scripts/dashboard/smoke-harness.mjs | other | pending | node:process |
 | scripts/dashboard/statement-reconciliation-browser-smoke.mjs | API boundary | pending | ./serve.mjs, ./smoke-harness.mjs, node:assert/strict, node:events, node:fs/promises, node:module, node:os, node:path |
 | scripts/dashboard/workforce-service.mjs | other | pending | ../../packages/ai/dist/index.js, node:crypto, node:path, node:process |

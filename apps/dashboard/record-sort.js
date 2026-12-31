@@ -1,5 +1,7 @@
 const SORT_ORDERS = new Set(['default', 'name-asc', 'value-desc', 'value-asc']);
 
+/** @template {{name: string, value: number}} T
+ * @param {T[]} records @param {"default"|"name-asc"|"value-desc"|"value-asc"} [sortOrder] @returns {T[]} */
 export function sortFinancialRecords(records, sortOrder = 'default') {
     if (!Array.isArray(records)) {
         throw new TypeError('Records must be an array.');

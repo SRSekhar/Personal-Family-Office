@@ -9,6 +9,12 @@
     "ignoreDeprecations": "6.0"
   },
   "files": [
+    "apps/dashboard/canonical-timestamp.js",
+    "apps/dashboard/csv-export.js",
+    "apps/dashboard/record-sort.js",
+    "apps/dashboard/record-filter.js",
+    "apps/dashboard/fire-simulator-input.js",
+    "apps/dashboard/workspace-security.js",
     "scripts/dashboard/store-envelope.mjs",
     "apps/dashboard/financial-totals.js",
     "apps/dashboard/exact-paise.js",

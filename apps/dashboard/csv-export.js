@@ -1,16 +1,19 @@
 const FORMULA_PREFIX = /^\s*[=+@-]/u;
 
+/** @param {unknown} value @returns {string} */
 function escapeSpreadsheetText(value) {
     const text = String(value ?? '');
     const safeText = FORMULA_PREFIX.test(text) ? `'${text}` : text;
     return `"${safeText.replaceAll('"', '""')}"`;
 }
 
+/** @param {unknown} value @param {{text?: boolean}} [options] @returns {string} */
 function escapeCsvCell(value, { text = false } = {}) {
     if (text) return escapeSpreadsheetText(value);
     return String(value ?? '');
 }
 
+/** @param {{name: string, category: string, type: "asset"|"liability", value: number}[]} records @param {string} [currency] @returns {string} */
 export function recordsToCsv(records, currency = 'INR') {
     if (!Array.isArray(records)) {
         throw new TypeError('Records must be an array.');

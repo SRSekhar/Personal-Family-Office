@@ -23,11 +23,13 @@
 
 const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
+/** @param {number} year @returns {boolean} */
 function isLeapYear(year) {
     return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
 }
 
 /** Two-digit number at `index`, or -1 when either char is not a digit. */
+/** @param {string} value @param {number} index @returns {number} */
 function twoDigits(value, index) {
     const tens = value.charCodeAt(index) - 48;
     const ones = value.charCodeAt(index + 1) - 48;
@@ -36,6 +38,7 @@ function twoDigits(value, index) {
 }
 
 /** True when `value` is a canonical ISO-8601 UTC timestamp string. */
+/** @param {unknown} value @returns {boolean} */
 export function isCanonicalTimestamp(value) {
     if (typeof value !== 'string') return false;
     if (value.length !== 24
@@ -66,5 +69,5 @@ export function isCanonicalTimestamp(value) {
     }
     const year = yearHigh * 100 + yearLow;
     const maxDay = month === 2 && isLeapYear(year) ? 29 : DAYS_IN_MONTH[month - 1];
-    return day <= maxDay;
+    return maxDay !== undefined && day <= maxDay;
 }
