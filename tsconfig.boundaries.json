@@ -9,6 +9,7 @@
     "ignoreDeprecations": "6.0"
   },
   "files": [
+    "scripts/dashboard/store-envelope.mjs",
     "apps/dashboard/financial-totals.js",
     "apps/dashboard/exact-paise.js",
     "scripts/dashboard/operator-auth.mjs",
