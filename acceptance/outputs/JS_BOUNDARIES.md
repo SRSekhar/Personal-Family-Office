@@ -188,3 +188,4 @@ Tracked non-test modules, grouped by filename and fetch usage for triage. Depend
 | scripts/security/Generate-LicenseInventory.mjs | access and storage | pending | ./Inspect-PackedLicenseArtifacts.mjs, node:crypto, node:fs/promises, node:path, node:process, node:url |
 | scripts/security/Inspect-PackedLicenseArtifacts.mjs | access and storage | pending | node:child_process, node:crypto, node:fs/promises, node:os, node:path, node:process, node:url |
 | scripts/security/private-file.mjs | access and storage | strict | node:child_process, node:crypto, node:fs, node:path, node:process |
+| apps/dashboard/review-desk.js | API boundary | pending | browser fetch, FormData and local file input |

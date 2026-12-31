@@ -1,5 +1,11 @@
 # Integrated audit register and handover
 
+## Sprint 2 evidence
+
+The [traceability register](TRACEABILITY.md) records current PRs. The original four CODEX reports and Sprint 1 results below are historical. The owner accepted OD-05 A and OD-06 A in the Sprint 2 request. The acceptance scope is local simulation and configured paper pre-trade checks only.
+
+The [independent recovery procedure](../../docs/operations/SECOND_DEVICE_RECOVERY.md) distinguishes an automated directory rehearsal from a device drill. The [corporate-action contract](../../docs/audit/CORPORATE_ACTION_BOUNDARY.md) documents evidence-only treatment of unsupported events. Never infer authority to execute trades, start external integrations or enable workers.
+
 ## Verified baseline and integration
 
 The four CODEX reports in this directory record the original assessment of 69198be24636315e3bd3a2e07ea219b3988f807d. They remain historical evidence. The earlier statement that those files were missing is superseded.
@@ -16,10 +22,10 @@ PR #658 integrated #650 through #657 at fb7435d861b2c4faf137840d52de8cfcefa75e02
 
 | ID | Disposition and next evidence |
 | --- | --- |
-| A01-C01-01 | Partial. TypeScript package checks pass. Browser and server JavaScript still lack complete static coverage. |
+| A01-C01-01 | Partial. TypeScript package checks pass. Strict JS checks cover four high-risk modules. See JS_BOUNDARIES.md for pending modules. |
 | A01-C01-02 | Partial. The root dashboard:serve command builds dependencies and prepares the generated runtime. Direct imports require that preparation. No separate server manifest. |
 | A01-C02-01 | Baseline XIRR probe and regression suite passed. |
-| A01-C03-01 | Unsupported mergers remain unapplied in InvestmentLedgerSeries and rejected by CORP-006 in simulation. A successor-lot economics contract and independent golden fixture remain open. |
+| A01-C03-01 | Unsupported mergers remain unapplied in InvestmentLedgerSeries and rejected by CORP-006 in simulation. The evidence-only contract and FIFO golden fixture are in #661. Actual conversion remains unsupported. |
 | A01-C03-02 | Dividend and rights regressions plus #655 one-to-one duplicate matching integrated. |
 | A01-C04-01 | Account ordering probe and package regressions passed. |
 | A01-C04-03 | #652 integrates sector case folding across classification, aggregation and targets. |
@@ -31,9 +37,9 @@ PR #658 integrated #650 through #657 at fb7435d861b2c4faf137840d52de8cfcefa75e02
 | A01-C09-02 | Explicit ticks only. No authorization to activate unattended jobs or paid services. |
 | A01-C09-03 | Keep parallel engineering workers paused. Scheduler changes require an intentional main-branch dispatch. Verify repository-level permissions separately without running workers. |
 | A01-C10-01 | #653 restores mobile disclosure navigation. |
-| A01-C10-02 | Browser and HTTP journeys pass. Full committee, automation, watchlist and provenance UI parity remains open. |
-| A01-C10-03 | Guided paper creation remains open. Existing JSON controls remain available. |
+| A01-C10-02 | Research now exposes local committee review, job inspection and pause, watchlist entries and source assessment. See Sprint 2 evidence for limits. |
+| A01-C10-03 | The configuration file guide edits account ID and capital and requires review before submission. Authoring datasets and tax assumptions from scratch remains advanced. |
 
 ## Next owner actions
 
-Supply the historical AUD-001 through AUD-086 register for cross-checking. Confirm second-device recovery, package advisory upgrades and remaining UI journeys. Do not infer production readiness, paid integration permission or live trading authorization from CI. Financial assertions use repository fixtures. Production history was never accessed.
+Supply the historical AUD-001 through AUD-086 register for cross-checking. Confirm second-device recovery and remaining advanced UI journeys. Do not infer production readiness, paid integration permission or live trading authorization from CI. Financial assertions use repository fixtures. Production history was never accessed.

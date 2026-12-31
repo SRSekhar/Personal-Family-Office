@@ -196,7 +196,11 @@ describe('committee/automation HTTP wiring', () => {
         expect((await runNow.json()).run.output.status).toBe('evidence-missing');
 
         const restarted = await startServer(configured(directory), directory);
+        const paused = await postJson(restarted.origin, '/api/v1/automation/jobs/risk.monitor/pause', {});
+        expect(paused.status).toBe(200);
+        expect((await paused.json()).job.status).toBe('paused');
         const jobs = await (await fetch(`${restarted.origin}/api/v1/automation/jobs`)).json();
+        expect(jobs.jobs.find(job => job.definition.jobId === 'risk.monitor').status).toBe('paused');
         expect(jobs.jobs.map((job) => job.definition.jobId).sort())
             .toEqual(['data.freshness', 'risk.monitor']);
         const audit = await (await fetch(`${restarted.origin}/api/v1/automation/audit`)).json();

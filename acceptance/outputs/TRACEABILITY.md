@@ -1,3 +1,17 @@
+# Sprint 2 traceability
+
+| Work | PR | Evidence and limitations |
+| --- | --- | --- |
+| OD-05 and OD-06 | #660 | simulation, walk-forward, run-storage and paper-risk tests check timing, execution audit, legacy records and contingent sales. |
+| Corporate actions | #661 | CorporateActionCollection and InvestmentLedgerSeries reject unsupported terms and preserve predecessor lot economics. |
+| Recovery | #663 | Side-store restore verifies input bytes again and refuses rollback over a competing commit. Separate directories and SQLite copy validated. |
+| Dependency advisories | #662 | ESLint and config-array minimatch 11.0.9 and 11.0.23 consolidated to 11.0.31. TypeScript ESLint typescript-estree semver 7.8.5 upgraded to 7.8.6. rimraf now resolves glob 15.0.20 and path-scurry 4.1.8 ([glob advisory](https://github.com/advisories/GHSA-w4g8-mp59-hhc3)). Frozen install and packed license pin checks retained. |
+| Windows backup | #665 | All staged files must be empty and protected before writing. Tests inspect Windows permissions and inject ACL failure. Requires a trusted staging parent. |
+| Strict JS | #664 | tsconfig.boundaries.json runs with pnpm typecheck. JS_BOUNDARIES.md lists untyped modules. |
+| Review desk | Sprint 2 dashboard | e2e-product-journey.mjs exercises committee decisions, job pause, permission errors, watchlist, source assessment and reviewed paper request preparation. Existing portfolio and report navigation retained. |
+
+Advisories tracked through [minimatch cache accounting](https://github.com/advisories/GHSA-3924-r96c-gp9w), [minimatch compilation](https://github.com/advisories/GHSA-p9q2-3w37-w9wr) and [semver parsing](https://github.com/advisories/GHSA-rfgr-cjwv-66j6). The inventory checks the exact tarballs for the patched tools. No audit severity threshold changed.
+
 > Historical baseline. See [integrated audit register and handover](INTEGRATED_AUDIT.md) for later verification.
 
 # Traceability — finding → Sprint 1 PR → main → evidence owed

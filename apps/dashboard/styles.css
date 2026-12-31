@@ -565,3 +565,12 @@ body{background:linear-gradient(180deg,#f7f9f6 0,#f3f6f2 340px,#f5f7f4 100%)}
 @media(forced-colors:active){
   .mobile-nav-toggle{border:1px solid ButtonText}
 }
+
+.review-desk { margin-block: 1rem; padding: 1rem; border: 1px solid currentColor; border-radius: 12px; overflow-wrap: anywhere; }
+.review-desk summary { cursor: pointer; font-weight: 600; padding-block: .6rem; }
+.review-desk .button-row { flex-wrap: wrap; }
+.review-desk input, .review-desk textarea, .review-desk button { min-width: 0; max-width: 100%; }
+.review-desk button { white-space: normal; }
+@media (max-width: 680px) {
+    .review-desk .backtesting-controls { display: grid; grid-template-columns: minmax(0,1fr); }
+}

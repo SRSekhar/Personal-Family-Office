@@ -1,3 +1,14 @@
+# Sprint 2 remaining gaps
+
+- No settlement or conversion modelling for merger, spin-off, delisting or exchange suspension. CORP-006 stays enforced. Independent economic terms and owner-approved lot, tax, fraction and cash rules are prerequisites.
+- A real second-device recovery drill and independent coverage of separately archived SQLite catalogs remain open. Automated tests use disposable directories. Rollback preserves concurrent changes for manual reconciliation.
+- Windows process and storage timing can intermittently exceed the default five-second test limit. Keep normal concurrency in release validation and capture setup timing when failures recur.
+- Strict JavaScript checks cover financial totals, paise input, operator authentication and private file setup. Remaining modules require incremental coverage.
+- Committee briefs, provenance and paper configurations require operator-supplied structured evidence. Job pause and inspection are available. No unattended activation, provider use or live trading is authorized. Additional thesis editing and full configuration authoring remain open.
+- The historical AUD-001 through AUD-086 corpus has not been supplied for independent cross-checking.
+
+## Historical Sprint 1 snapshot
+
 > Historical baseline. See [integrated audit register and handover](INTEGRATED_AUDIT.md) for later verification.
 
 # Remaining gaps — remediation slice 1

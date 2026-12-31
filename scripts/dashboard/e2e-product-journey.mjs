@@ -110,6 +110,7 @@
  */
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
+import { URL } from 'node:url';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -117,6 +118,7 @@ import { randomUUID } from 'node:crypto';
 import process from 'node:process';
 import { createRequire } from 'node:module';
 import { once } from 'node:events';
+import { createResearchWatchlistStore } from './research-provenance.mjs';
 import { createDashboardServer } from './serve.mjs';
 import { armConfirmDialog, armRestorePreview, createSmokeTracker, expectElementText, expectToast } from './smoke-harness.mjs';
 
@@ -451,7 +453,13 @@ try {
         };
     }
 
-    let baseUrl = await startServer(databasePath, backtestOptions);
+    let baseUrl = await startServer(databasePath, {
+        ...backtestOptions,
+        workforceStorePath: join(temporaryDirectory, 'workforce.json'),
+        committeeStorePath: join(temporaryDirectory, 'committee.json'),
+        automationStorePath: join(temporaryDirectory, 'automation.json'),
+        researchWatchlistStore: createResearchWatchlistStore(join(temporaryDirectory, 'watchlist.json')),
+    });
     browser = await chromium.launch({ headless: true });
     const context = await browser.newContext({ acceptDownloads: true });
     page = await context.newPage();
@@ -476,6 +484,98 @@ try {
     await page.locator('#operator-auth-login').waitFor({ state: 'attached' });
     assert.equal(await page.locator('#operator-auth-login').isHidden(), true,
         'with the gate off there is no login form');
+    // Synthetic fixtures in a separate browser page, same disposable local API.
+    const desk = await context.newPage();
+    try {
+        await desk.setViewportSize({ width: 375, height: 800 });
+        await desk.goto(baseUrl + '#research');
+        await desk.locator('#review-desk > summary').click();
+        for (const [control, expected] of [
+            ['committee', 'No committee runs recorded.'],
+            ['jobs', 'No automation jobs configured.'],
+            ['watch', 'Watchlist is empty.'],
+        ]) {
+            await desk.locator('#review-' + control).click();
+            await desk.locator('#review-result').getByText(expected).waitFor({ timeout: 5000 });
+        }
+        await desk.getByText('Submit a committee brief', { exact: true }).click();
+        const brief = desk.locator('#review-brief');
+        await brief.locator('[name=run]').fill('synthetic_review');
+        await brief.locator('[name=brief]').setInputFiles({
+            name: 'synthetic-brief.json', mimeType: 'application/json',
+            buffer: Buffer.from(JSON.stringify({
+                subject: { instrumentId: 'example-ltd', label: 'Example Ltd' },
+                question: 'Is the synthetic evidence sufficient?',
+                asOf: '2026-12-28T03:00:00.000Z',
+                evidence: [{ id: 'ev-1', kind: 'fact', label: 'Synthetic results',
+                    sourceRef: 'annual-report', asOf: '2026-12-01T00:00:00.000Z' }],
+                assumptions: [],
+            })),
+        });
+        await brief.locator('button').click();
+        await desk.getByText(/defer-insufficient-data/).first().waitFor({ timeout: 5000 });
+        await desk.locator('#review-committee').click();
+        await desk.getByText('Review tasks', { exact: true }).click();
+        await desk.getByText('Committee run synthetic_review').waitFor({ timeout: 5000 });
+        await desk.getByText('Add a watchlist entry', { exact: true }).click();
+        const add = desk.locator('#review-add');
+        for (const [key, value] of Object.entries({
+            instrument: 'instrument-1', company: 'Synthetic Industries', author: 'Test operator',
+            reason: 'Synthetic review only', review: '2099-01-01T12:00',
+        })) await add.locator('[name=' + key + ']').fill(value);
+        await add.locator('button').click();
+        await desk.locator('#review-result').getByText(/Synthetic Industries/).waitFor({ timeout: 5000 });
+        assert.equal(await desk.locator('#review-desk').evaluate(node => node.scrollWidth <= node.clientWidth + 1), true);
+        await desk.getByText('Check source provenance', { exact: true }).click();
+        const uploaded = await desk.request.post(baseUrl + 'api/v1/research/source-documents', {
+            headers: { Origin: new URL(baseUrl).origin },
+            data: { adapter: 'owner-document', document: {
+                id: 'doc-1', sourceLabel: 'Owner upload', publishedAt: '2026-01-15T00:00:00.000Z',
+                title: 'Synthetic Industries update', body: 'Synthetic Industries review.',
+            } },
+        });
+        assert.equal(uploaded.status(), 201);
+        const assessment = {
+            documents: (await uploaded.json()).documents,
+            instrumentMappings: [{ instrumentId: 'instrument-1', ticker: 'SYN', companyName: 'Synthetic Industries', aliases: [] }],
+            policy: { asOf: '2026-01-20T00:00:00.000Z', maxAgeDays: 30, expectedCurrency: 'INR' },
+        };
+        const source = desk.locator('#review-source');
+        await source.locator('input').setInputFiles({
+            name: 'assessment.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(assessment)),
+        });
+        await source.locator('button').click();
+        await source.getByText(/Owner upload.*fresh/).waitFor({ timeout: 5000 });
+        // Exercise the pause UI with a synthetic job, without scheduling work.
+        let paused = false;
+        await desk.route('**/api/v1/automation/jobs', route => route.fulfill({ json: {
+            jobs: [{ definition: { jobId: 'fixture', workflowKind: 'freshness' }, status: paused ? 'paused' : 'active' }],
+        } }));
+        await desk.route('**/api/v1/automation/jobs/fixture/pause', route => {
+            paused = route.request().method() === 'POST';
+            return route.fulfill({ json: { job: { status: 'paused' } } });
+        });
+        await desk.locator('#review-jobs').click();
+        await desk.getByText('Pause job', { exact: true }).click();
+        await desk.getByText('Paused fixture', { exact: true }).waitFor({ timeout: 5000 });
+        assert.equal(paused, true);
+        await desk.route('**/api/v1/automation/jobs', route => route.fulfill({ status: 401, json: {} }));
+        await desk.locator('#review-jobs').click();
+        await desk.locator('#review-result').getByText(/Sign in/).waitFor({ timeout: 5000 });
+        await desk.locator('#paper-guide > summary').click();
+        const guide = desk.locator('#paper-guide-form');
+        const draft = desk.locator('#paper-portfolio-create-request');
+        await guide.locator('input[type=file]').setInputFiles({
+            name: 'synthetic.json', mimeType: 'application/json', buffer: Buffer.from(await draft.inputValue()),
+        });
+        await guide.locator('[name=account]').fill('synthetic-guide');
+        await guide.locator('[name=capital]').fill('1000000');
+        await guide.locator('button').click();
+        await guide.getByText(/Prepared synthetic-guide/).waitFor({ timeout: 5000 });
+        assert.equal(JSON.parse(await draft.inputValue()).paperAccountId, 'synthetic-guide');
+    } finally {
+        await desk.close();
+    }
     for (const target of NAV_TARGETS) {
         const section = page.locator(target);
         assert.equal(await section.count(), 1, 'section ' + target + ' must exist');

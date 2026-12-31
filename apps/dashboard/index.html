@@ -22,6 +22,7 @@
     <script type="module" src="./backtesting-run.js"></script>
     <script type="module" src="./backtesting-run-history.js"></script>
     <script type="module" src="./paper-portfolio.js"></script>
+    <script type="module" src="./review-desk.js"></script>
     <script type="module" src="./budget-overrun-insights.js"></script>
     <script type="module" src="./planning-workspace.js"></script>
     <script type="module" src="./investment-csv-workspace.js"></script>
@@ -2024,6 +2025,17 @@
                 <div class="panel-header"><div><p class="eyebrow">SIMULATED ACCOUNT</p><h2 id="paper-portfolio-heading">Paper portfolio</h2></div><span class="panel-tag" id="paper-portfolio-status" role="status" aria-live="polite">Not created yet</span></div>
                 <p class="financial-health-intro">A separate, isolated paper account with virtual cash, simulated orders and fills, costs, taxes and event history — built on the same deterministic simulator as <a href="#backtesting-runs">Simulation runs</a>. It never reads or writes your real investment ledger, cash ledger or valuations, never connects to a broker and never places a live order. Paper portfolios are separate from the <a href="#investment-portfolio-overview">Portfolio overview</a>, which reports your real recorded holdings.</p>
                 <p class="financial-health-note" id="paper-portfolio-detail" role="status" aria-live="polite">Paper portfolios are available only when the server was started with PFO_BACKTESTING_ENABLED=true. Paper accounts persist in a checksummed local state file and are restored by replay after a server restart (PFO_PAPER_PORTFOLIO_STATE_PATH overrides its location). Optional explicit riskLimits in the create request cap order value, exposure, positions, daily loss and drawdown; pause, kill-switch, risk assessment and strategy-signal evaluation are below. Live trading is disabled: paper orders never reach a broker. The dashboard binds to this computer only (127.0.0.1) — do not expose it on a LAN or publicly. By default it has no login; when the optional operator-token gate for the local API is enabled with PFO_DASHBOARD_OPERATOR_AUTH_ENABLED=true, sign in with the operator token in the local-database panel above to use the dashboard (see docs/architecture/IPM-08-AUTHENTICATED-DASHBOARD.md).</p>
+                <details class="review-desk" id="paper-guide">
+                    <summary>Prepare a simulated account from a reviewed configuration</summary>
+                    <p class="form-note">Use your own JSON configuration file with verified dataset versions, decision dates, costs and tax assumptions. This prepares the request below for review. Only Create paper account submits it.</p>
+                    <form id="paper-guide-form" class="backtesting-controls">
+                        <label class="field-label">Configuration file<input name="configurationFile" type="file" accept=".json" required></label>
+                        <label class="field-label">Account ID<input name="account" required></label>
+                        <label class="field-label">Virtual capital in whole paise<input name="capital" type="number" min="1" step="1" required></label>
+                        <button class="button button-secondary" type="submit">Prepare request</button>
+                        <p role="status" class="form-note"></p>
+                    </form>
+                </details>
                 <div class="backtesting-controls"><label class="field-label" for="paper-portfolio-create-request">Create paper account (JSON)<textarea id="paper-portfolio-create-request" rows="14" spellcheck="false" placeholder="Enter a paper portfolio request: paperAccountId, initialCapitalMinorUnits, configuration (without strategy), universe, calendar, datasetSelections, decisionTimes, executionAssumptions, taxConfiguration."></textarea></label><div class="button-row"><button class="button button-primary" id="paper-portfolio-create-button" type="button">Create paper account</button></div></div>
                 <div class="backtesting-controls">
                     <label class="field-label" for="paper-portfolio-account">Paper account<input id="paper-portfolio-account" type="text" placeholder="paper-1"></label>
@@ -2358,6 +2370,44 @@
                 <div class="panel-header"><div><p class="eyebrow">EVIDENCE-BACKED RESEARCH</p><h2 id="research-heading">Research</h2></div><span class="panel-tag" id="research-status" aria-live="polite">Loading datasets…</span></div>
                 <p class="financial-health-intro">Research in PFO OS runs only on historical datasets you have imported yourself: NSE daily (1d) OHLCV, INR only. There is no live market data feed, no price is fetched or inferred, and no market data is fabricated. A dataset that has not been imported does not exist here.</p>
                 <p class="financial-health-note" id="research-detail" role="status" aria-live="polite">Checking the local historical dataset catalog.</p>
+                <details class="review-desk" id="review-desk">
+                    <summary>Investment committee, automation and watchlist</summary>
+                    <p class="form-note">Local review only. No live orders, scheduled runs or external feeds. <a href="#investment-portfolio-overview">Portfolio</a> / <a href="#monthly-report">Monthly report</a></p>
+                    <div class="button-row">
+                        <button type="button" class="button button-secondary" id="review-committee">Committee history</button>
+                        <button type="button" class="button button-secondary" id="review-jobs">Automation jobs</button>
+                        <button type="button" class="button button-secondary" id="review-watch">Watchlist</button>
+                    </div>
+                    <div id="review-result" aria-live="polite" class="financial-health-note"></div>
+                    <details><summary>Submit a committee brief</summary>
+                        <form class="backtesting-controls" id="review-brief">
+                            <p class="form-note">Seven local roles review the evidence you provide. The recommendation is advisory and requires owner approval. No trade is placed.</p>
+                            <label class="field-label">Unique review ID<input name="run" required pattern="[A-Za-z0-9_]+"></label>
+                            <label class="field-label">Structured brief (JSON)<input name="brief" type="file" accept=".json" required></label>
+                            <button class="button button-primary" type="submit">Review evidence locally</button>
+                            <p role="status" class="form-note"></p>
+                        </form>
+                    </details>
+                    <details><summary>Add a watchlist entry</summary>
+                        <form class="backtesting-controls" id="review-add">
+                            <label class="field-label">Instrument ID<input name="instrument" required></label>
+                            <label class="field-label">Name<input name="company" required></label>
+                            <label class="field-label">Your name<input name="author" required></label>
+                            <label class="field-label">Reason for review<textarea name="reason" required></textarea></label>
+                            <label class="field-label">Next review (local time)<input type="datetime-local" name="review" required></label>
+                            <button class="button button-primary" type="submit">Save to watchlist</button>
+                            <p role="status" class="form-note"></p>
+                        </form>
+                    </details>
+                    <details><summary>Check source provenance</summary>
+                        <form class="backtesting-controls" id="review-source">
+                            <p class="form-note">Select a local assessment JSON containing documents, instrumentMappings and policy. Only the local assessment API receives this file.</p>
+                            <label class="field-label">Assessment file<input name="assessment" type="file" accept=".json" required></label>
+                            <button class="button button-secondary" type="submit">Check sources</button>
+                            <p role="status" class="form-note"></p>
+                        </form>
+                    </details>
+                </details>
                 <div id="research-datasets" aria-live="polite"></div>
                 <p class="empty-state" id="research-empty" hidden>No datasets catalogued yet. Import an NSE daily OHLCV CSV in the <a href="#backtesting-datasets">Backtesting data</a> section.</p>
                 <div class="button-row"><button class="button button-secondary button-small" id="research-integrity" type="button">Check storage integrity</button></div>

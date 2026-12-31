@@ -75,9 +75,10 @@ describe('lockfileIntegrityFor', () => {
 });
 
 describe('pinned license packages', () => {
-    it('pins both resolved minimatch versions', () => {
-        expect(PINNED_LICENSE_PACKAGE_SPECS.has('minimatch@11.0.9')).toBe(true);
-        expect(PINNED_LICENSE_PACKAGE_SPECS.has('minimatch@11.0.23')).toBe(true);
+    it('pins the patched matcher, its helper and Windows license artifact', () => {
+        expect(PINNED_LICENSE_PACKAGE_SPECS.has('minimatch@11.0.31')).toBe(true);
+        expect(PINNED_LICENSE_PACKAGE_SPECS.has('@isaacs/nonrecursive-glob-match@1.1.14')).toBe(true);
+        expect(PINNED_LICENSE_PACKAGE_SPECS.has('lightningcss-win32-x64-msvc@1.33.0')).toBe(true);
     });
 
     it('every pin resolves to an integrity in the repository lockfile', async () => {
