@@ -66,6 +66,11 @@ export const MIN_OPERATOR_TOKEN_DISTINCT_CHARACTERS = 8;
  * resolving it to disabled would fail open. An absent/`undefined`
  * `enabled` keeps the documented disabled-by-default meaning.
  */
+/**
+ * @typedef {{enabled?: unknown, token?: unknown}} AuthInput
+ * @param {AuthInput | null} [value]
+ * @returns {{enabled: true, token: string} | {enabled: false, token: null}}
+ */
 export function resolveOperatorAuthConfig(value = {}) {
     const enabled = value?.enabled;
     if (enabled !== undefined && typeof enabled !== 'boolean') {
@@ -117,6 +122,7 @@ export function parseOperatorAuthConfig(env = process.env) {
     });
 }
 
+/** @param {string} value */
 function sha256(value) {
     return createHash('sha256').update(value, 'utf8').digest();
 }
@@ -128,6 +134,7 @@ function sha256(value) {
  * disabled — a login form must not accept anything while the gate is
  * off. The bearer check and the session login both use this.
  */
+/** @param {unknown} presented @param {AuthInput} config */
 export function verifyOperatorToken(presented, config) {
     // A malformed config must fail closed as "not verified", never throw:
     // this check runs on the request path, where an exception would turn
@@ -152,6 +159,7 @@ export function verifyOperatorToken(presented, config) {
  * malformed or wrong credential. When the gate is disabled every
  * request is authorized — the loopback-only check still applies.
  */
+/** @param {{headers?: {authorization?: unknown}}} request @param {AuthInput} config */
 export function isOperatorAuthorized(request, config) {
     // Same fail-closed rule as verifyOperatorToken: a malformed config
     // denies access instead of throwing on the request path.
@@ -169,6 +177,7 @@ export function isOperatorAuthorized(request, config) {
 }
 
 /** Public status payload: reveals only whether the gate is on, never the token. */
+/** @param {AuthInput} config */
 export function operatorAuthStatus(config) {
     return { operatorAuthEnabled: resolveOperatorAuthConfig(config ?? {}).enabled };
 }
