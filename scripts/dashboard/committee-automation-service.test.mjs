@@ -176,6 +176,12 @@ describe('committee/automation HTTP wiring', () => {
             retry: { maxAttempts: 2, baseDelayMs: 60_000, maxDelayMs: 600_000 },
             input: { maxAgeHours: 24 },
         };
+        const validate = '/api/v1/automation/validate';
+        const draft = await postJson(origin, validate, { definition });
+        expect(draft.status).toBe(200);
+        expect(await draft.json()).toMatchObject({ registered: false, definition: { jobId: definition.jobId } });
+        expect((await postJson(origin, validate, { definition: {} })).status).toBe(400);
+        expect((await (await fetch(origin + '/api/v1/automation/jobs')).json()).jobs).toEqual([]);
         const defined = await postJson(origin, '/api/v1/automation/jobs', { definition });
         expect(defined.status).toBe(201);
         const ticked = await postJson(origin, '/api/v1/automation/tick', { asOf: NOW });

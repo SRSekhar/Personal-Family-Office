@@ -498,6 +498,18 @@ try {
             await desk.locator('#review-' + control).click();
             await desk.locator('#review-result').getByText(expected).waitFor({ timeout: 5000 });
         }
+        await desk.getByText('Check an automation draft', { exact: true }).click();
+        const jobForm = desk.locator('#review-draft');
+        await jobForm.locator('textarea').fill(JSON.stringify({
+            jobId: 'synthetic.draft', workflowKind: 'freshness',
+            schedule: { kind: 'interval', everyMinutes: 60, anchorAt: '2026-12-28T03:00:00.000Z' },
+            overlapPolicy: 'skip', misfirePolicy: 'run-once',
+            retry: { maxAttempts: 2, baseDelayMs: 60000, maxDelayMs: 600000 }, input: { maxAgeHours: 24 },
+        }));
+        await jobForm.locator('button').click();
+        await jobForm.getByText(/Valid definition for synthetic.draft/).waitFor({ timeout: 5000 });
+        await desk.locator('#review-jobs').click();
+        await desk.locator('#review-result').getByText('No automation jobs configured.').waitFor({ timeout: 5000 });
         await desk.getByText('Submit a committee brief', { exact: true }).click();
         const brief = desk.locator('#review-brief');
         await brief.locator('[name=run]').fill('synthetic_review');

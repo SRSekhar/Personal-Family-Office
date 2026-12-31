@@ -2011,6 +2011,7 @@ export interface AutomationRouteResponse {
 
 /**
  * Pure route handler for mounting in the dashboard server:
+ * - `POST /api/v1/automation/validate` checks a draft without registering it.
  * - `GET  /api/v1/automation/jobs` · `POST /api/v1/automation/jobs`
  * - `POST /api/v1/automation/jobs/:jobId/pause|resume|cancel|run`
  * - `POST /api/v1/automation/tick` `{asOf?}`
@@ -2043,6 +2044,10 @@ export function createAutomationRouteHandler(
                 ...(actor === undefined ? {} : { actor }),
             };
 
+            if (segments[3] === 'validate' && segments.length === 4 && request.method === 'POST') {
+                const definition = validateDurableJobDefinition(body['definition']);
+                return { status: 200, body: { definition, registered: false } };
+            }
             if (segments[3] === 'jobs' && segments.length === 4) {
                 if (request.method === 'GET') {
                     return { status: 200, body: { jobs: automation.listJobs() } };

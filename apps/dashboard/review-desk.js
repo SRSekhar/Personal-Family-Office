@@ -235,3 +235,11 @@ form('review-brief', async ({ run: runId, brief }) => {
     await show(parent => decision(parent, run));
     return 'Recorded ' + run.runId + '. View Committee history for task details.';
 });
+
+form('review-draft', async ({ definition }) => {
+    const checked = await api('automation/validate', { definition: JSON.parse(definition) });
+    if (checked.registered !== false || typeof checked.definition?.jobId !== 'string') {
+        throw new Error('Unexpected job validation response.');
+    }
+    return 'Valid definition for ' + checked.definition.jobId + '. No job registered.';
+});
