@@ -36,6 +36,36 @@ describe('WP30-05 design tokens', () => {
         ).toBeGreaterThanOrEqual(4.5);
     });
 
+    it('focus ring meets the 3:1 non-text floor on every adjacent surface', () => {
+        // #7cb8a0 (2.28:1 on white) was the pre-review value.
+        expect(contrastRatio('#7cb8a0', '#ffffff')).toBeLessThan(3);
+        for (const background of ['panel', 'background', 'accentSoft']) {
+            expect(
+                contrastRatio(DESIGN_TOKENS.color.focusRing, DESIGN_TOKENS.color[background]),
+                `focusRing on ${background}`,
+            ).toBeGreaterThanOrEqual(3);
+        }
+        const tampered = structuredClone(DESIGN_TOKENS);
+        tampered.color.focusRing = '#7cb8a0';
+        expect(validateDesignTokens(tampered).join('\n')).toMatch(/focusRing on panel/);
+    });
+
+    it('validator rejects tampered touch target, breakpoints, fonts and radius', () => {
+        const smallTarget = structuredClone(DESIGN_TOKENS);
+        smallTarget.layout.touchTargetMinPx = 10;
+        expect(validateDesignTokens(smallTarget).join('\n')).toMatch(/touchTargetMinPx/);
+        const unordered = structuredClone(DESIGN_TOKENS);
+        unordered.breakpointPx.tablet = 600;
+        expect(validateDesignTokens(unordered).join('\n')).toMatch(/strictly increasing/);
+        const badFont = structuredClone(DESIGN_TOKENS);
+        badFont.font.sizeBasePx = 10;
+        expect(validateDesignTokens(badFont).join('\n')).toMatch(/font sizes/);
+        const badRadius = structuredClone(DESIGN_TOKENS);
+        badRadius.radiusPx.small = -1;
+        expect(validateDesignTokens(badRadius).join('\n')).toMatch(/radiusPx\.small/);
+        expect(() => renderDesignTokenCss(':root } body { display:none')).toThrow(/selector/);
+    });
+
     it('computes known WCAG contrast ratios and rejects malformed colours', () => {
         expect(contrastRatio('#000000', '#ffffff')).toBeCloseTo(21, 5);
         expect(contrastRatio('#ffffff', '#ffffff')).toBeCloseTo(1, 5);

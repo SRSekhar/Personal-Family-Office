@@ -28,15 +28,18 @@ no-visual-change refactor:
 
 - **Colour:** ink `#172b24`, muted `#5f6f65`, background `#f5f7f4`,
   panel `#ffffff`, line `#dde5dd`, accent `#176b4d` / accent-dark `#104d39`,
-  accent-soft `#eaf3ed`, focus ring `#7cb8a0`; semantic success / warning /
+  accent-soft `#eaf3ed`, focus ring `#2e7d5b` (corrected after independent review: `#7cb8a0` was 2.28:1 on white, below the 3:1 WCAG 1.4.11 focus-indicator floor; `#2e7d5b` is 5.00:1 on white / 4.64:1 on the app background and is pinned by 3:1 non-text contrast pairs); semantic success / warning /
   danger / restricted pairs for the view states below.
-- **Contrast correction (the one visual change):** the legacy muted text
+- **Contrast corrections (the deliberate visual changes):** the legacy muted text
   colour `#78857e`, hard-coded ~30 times in `styles.css`, measures 3.85:1 on
   white and fails WCAG AA for normal text. The canonical muted token is
   `#5f6f65` (5.32:1 on white, 4.94:1 on the app background) — the value the
   later `:root` block in `styles.css` already declares as `--muted`. Every
-  text foreground/background pair in `CONTRAST_PAIRS` must meet 4.5:1; the
-  test suite enforces it.
+  text foreground/background pair in `CONTRAST_PAIRS` must meet 4.5:1 and the
+  focus ring must meet 3:1 (WCAG 1.4.11) on panel/background/accent-soft; the
+  test suite enforces both. Note: until shell adoption, `styles.css` still
+  hard-codes the legacy values, so no rendered pixel changes from this slice;
+  320px here is a pinned token, not a rendered-overflow result.
 - **Type:** Inter/system stack, 14px base, 12px small, 11px caption,
   17px heading, 30px page title; weights 550 / 700 / 750.
 - **Space:** 4px base scale `0,4,8,12,16,20,24,32,40,48` (strictly

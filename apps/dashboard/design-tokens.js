@@ -4,11 +4,17 @@
  * Quiet institutional identity, codified from the palette the shell
  * already ships in `styles.css` so adopting these tokens is a
  * no-visual-change refactor for the shell, with one deliberate
- * correction: the legacy muted text colour `#78857e` (used ~30 times
+ * corrections: the legacy muted text colour `#78857e` (used ~30 times
  * in `styles.css`) measures only 3.85:1 on white and fails WCAG AA
  * for normal text. The canonical muted token is `#5f6f65` (5.32:1 on
  * white, 4.94:1 on the app background), which the later `:root`
- * block in `styles.css` already declares as `--muted`.
+ * block in `styles.css` already declares as `--muted`. Second
+ * correction (independent review of PR #684): the earlier focus
+ * ring `#7cb8a0` measured only 2.28:1 on white / 2.11:1 on the app
+ * background, below the 3:1 WCAG 1.4.11 floor for focus
+ * indicators; the canonical focus ring is `#2e7d5b` (5.00:1 on
+ * white, 4.64:1 on the app background), pinned by non-text
+ * contrast pairs below so the suite catches a regression.
  *
  * This module deliberately touches no shell file (`index.html`,
  * `app.js`, `styles.css`): the shell is owned by the open mobile-nav
@@ -48,7 +54,7 @@ export const DESIGN_TOKENS = deepFreeze({
         accentDark: '#104d39',
         accentSoft: '#eaf3ed',
         onAccent: '#ffffff',
-        focusRing: '#7cb8a0',
+        focusRing: '#2e7d5b',
         // Semantic states (see VIEW_STATES)
         success: '#236d49',
         successSoft: '#eaf5ed',
@@ -140,8 +146,9 @@ export const VIEW_STATES = deepFreeze([
 ]);
 
 /**
- * Foreground/background token pairs that carry text, with the WCAG
- * contrast floor each must meet (4.5:1 normal text, AA).
+ * Foreground/background token pairs that carry text or a focus
+ * indicator, with the WCAG contrast floor each must meet (4.5:1
+ * normal text AA; 3:1 non-text focus indicator, 1.4.11).
  */
 export const CONTRAST_PAIRS = deepFreeze([
     { foreground: 'ink', background: 'panel', minimum: 4.5, usage: 'body text on panels' },
@@ -175,6 +182,41 @@ export const CONTRAST_PAIRS = deepFreeze([
         usage: 'restricted-state text',
     },
     { foreground: 'success', background: 'successSoft', minimum: 4.5, usage: 'success text' },
+    // Coverage added after independent review: pairs that passed but
+    // were unpinned, so a token edit could break them silently.
+    { foreground: 'inkSoft', background: 'panel', minimum: 4.5, usage: 'secondary headings' },
+    {
+        foreground: 'inkSoft',
+        background: 'background',
+        minimum: 4.5,
+        usage: 'secondary headings on app background',
+    },
+    { foreground: 'accentDark', background: 'panel', minimum: 4.5, usage: 'emphasised links' },
+    { foreground: 'muted', background: 'panelSoft', minimum: 4.5, usage: 'secondary text on soft panels' },
+    { foreground: 'muted', background: 'accentSoft', minimum: 4.5, usage: 'secondary text on active nav' },
+    { foreground: 'success', background: 'panel', minimum: 4.5, usage: 'success text on panels' },
+    { foreground: 'warning', background: 'panel', minimum: 4.5, usage: 'warning text on panels' },
+    { foreground: 'danger', background: 'panel', minimum: 4.5, usage: 'error text on panels' },
+    {
+        foreground: 'restricted',
+        background: 'panel',
+        minimum: 4.5,
+        usage: 'restricted-state text on panels',
+    },
+    // Non-text (WCAG 1.4.11): focus indicator against adjacent surfaces.
+    { foreground: 'focusRing', background: 'panel', minimum: 3, usage: 'keyboard focus ring on panels' },
+    {
+        foreground: 'focusRing',
+        background: 'background',
+        minimum: 3,
+        usage: 'keyboard focus ring on app background',
+    },
+    {
+        foreground: 'focusRing',
+        background: 'accentSoft',
+        minimum: 3,
+        usage: 'keyboard focus ring on active nav',
+    },
 ]);
 
 const HEX_PATTERN = /^#[0-9a-f]{6}$/i;
@@ -243,6 +285,33 @@ export function validateDesignTokens(tokens = DESIGN_TOKENS) {
         problems.push('breakpointPx.minimum must stay 320 (containment floor)');
     if (breakpoints.mobile !== 680)
         problems.push('breakpointPx.mobile must stay 680 (mobile nav switch)');
+    const breakpointsOrdered =
+        breakpoints.minimum < breakpoints.mobile &&
+        breakpoints.mobile < breakpoints.tablet &&
+        breakpoints.tablet < breakpoints.desktop;
+    if (!breakpointsOrdered)
+        problems.push('breakpointPx must be strictly increasing: minimum < mobile < tablet < desktop');
+    const touchTarget = tokens?.layout?.touchTargetMinPx;
+    if (!(typeof touchTarget === 'number' && touchTarget >= 40))
+        problems.push('layout.touchTargetMinPx must be at least 40');
+    const font = tokens?.font ?? {};
+    for (const key of ['sizeCaptionPx', 'sizeSmallPx', 'sizeBasePx', 'sizeHeadingPx', 'sizeTitlePx']) {
+        if (!(typeof font[key] === 'number' && font[key] > 0))
+            problems.push(`font.${key} must be a positive number`);
+    }
+    if (
+        !(
+            font.sizeCaptionPx < font.sizeSmallPx &&
+            font.sizeSmallPx < font.sizeBasePx &&
+            font.sizeBasePx < font.sizeHeadingPx &&
+            font.sizeHeadingPx < font.sizeTitlePx
+        )
+    )
+        problems.push('font sizes must increase: caption < small < base < heading < title');
+    for (const [name, value] of Object.entries(tokens?.radiusPx ?? {})) {
+        if (!(typeof value === 'number' && value >= 0))
+            problems.push(`radiusPx.${name} must be a non-negative number`);
+    }
     for (const state of VIEW_STATES) {
         if (!colors[state.tone])
             problems.push(`view state ${state.id} references missing tone ${state.tone}`);
@@ -286,8 +355,18 @@ export function designTokenCssVariables(tokens = DESIGN_TOKENS) {
     return variables;
 }
 
-/** Render the token variables as a CSS rule the shell can adopt verbatim. */
+/**
+ * Render the token variables as a CSS rule the shell can adopt verbatim.
+ * Selector and token values are interpolated, so this must only ever
+ * be fed the frozen internal registry (or a set that passed
+ * validateDesignTokens) — never caller/user data. The selector is
+ * restricted to a plain element/class/id/:root form and anything
+ * else is refused rather than emitted into a stylesheet.
+ */
 export function renderDesignTokenCss(selector = ':root', tokens = DESIGN_TOKENS) {
+    if (typeof selector !== 'string' || !/^[:.#]?[a-zA-Z][a-zA-Z0-9_-]*$/.test(selector)) {
+        throw new RangeError('Design-token CSS selector must be a plain selector such as :root.');
+    }
     const lines = Object.entries(designTokenCssVariables(tokens)).map(
         ([name, value]) => `    ${name}: ${value};`,
     );
