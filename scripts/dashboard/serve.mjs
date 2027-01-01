@@ -84,6 +84,7 @@ import {
     createResearchWatchlistStore,
     ingestResearchSourceDocuments,
 } from './research-provenance.mjs';
+import { explainResearchScreen } from './research-screening.mjs';
 import { REQUEST_ID_HEADER, createServerLogger, logRequest, newRequestId } from './server-log.mjs';
 import { createGracefulShutdown } from './graceful-shutdown.mjs';
 import { HEALTH_PATH, READINESS_PATH, buildHealthProbeStatus, buildHealthStatus, buildReadinessProbeStatus, buildReadinessStatus, verifyDatabaseStartup } from './server-health.mjs';
@@ -1483,6 +1484,14 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                     const body = await readJsonRequest(request, RESEARCH_BODY_LIMIT_BYTES);
                     sendJson(response, 200, { provenanceAssessment: await assessResearchProvenance(body) });
                 } catch (error) { sendResearchError(error, 'Research provenance could not be assessed.'); }
+                return;
+            }
+            if (pathname === '/api/v1/research/screen-explainability' && request.method === 'POST') {
+                if (!hasJsonContentType(request)) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
+                try {
+                    const body = await readJsonRequest(request, RESEARCH_BODY_LIMIT_BYTES);
+                    sendJson(response, 200, await explainResearchScreen(body));
+                } catch (error) { sendResearchError(error, 'Research screen could not be explained.'); }
                 return;
             }
             if (pathname === '/api/v1/research/watchlist' && request.method === 'GET') {
