@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+    MAX_SCENARIO_LAB_CHANGES_PER_SCENARIO,
     applyScenarioLabChanges,
     compareDebtVsInvesting,
     compareScenarioLabScenarios,
@@ -606,5 +607,36 @@ describe('compareScenarioLabScenarios', () => {
         ],
     ])('refuses %s', (_description, run) => {
         expect(run).toThrow(RangeError);
+    });
+    it('summary carries simulatedToAgeYears so ending balance is not mislabelled', () => {
+        const result = compareScenarioLabScenarios(
+            requestWith([
+                unchanged,
+                { id: 'copy', name: 'Identical copy', changes: [{ kind: 'unchanged' }] },
+            ]),
+        );
+        const column = fireColumn(result, 'reference');
+        expect(column.summary.lifeExpectancyAgeYears).toBe(base.lifeExpectancyAgeYears);
+        expect(column.summary.simulatedToAgeYears).toBe(column.result.simulationEndAgeYears);
+        expect(column.summary.simulatedToAgeYears).toBeLessThanOrEqual(
+            column.summary.lifeExpectancyAgeYears,
+        );
+        expect(result.disclosures.join(' ')).toMatch(/never be colour-coded/);
+    });
+
+    it('caps changes per scenario', () => {
+        const changes = Array.from(
+            { length: MAX_SCENARIO_LAB_CHANGES_PER_SCENARIO + 1 },
+            (_, i) => ({
+                kind: 'major-expense' as const,
+                startMonth: i + 1,
+                amountPaise: 100_000,
+            }),
+        );
+        expect(() =>
+            compareScenarioLabScenarios(
+                requestWith([unchanged, { id: 'many', name: 'Many', changes }]),
+            ),
+        ).toThrow(/at most 20 changes/);
     });
 });

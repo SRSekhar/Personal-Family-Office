@@ -34,7 +34,13 @@ exists.
    simulator input controls, a scenario list (add/remove, 2–12), a reference
    selector, and a side-by-side table rendering summary + delta columns.
    Render `null` as "not reached / unknown", never as 0, and render
-   `callerLabel` verbatim without colour-coding it as good/bad.
+   `callerLabel` verbatim without colour-coding it as good/bad. Likewise
+   never colour-code, rank or order by the sign of
+   `investedGrowthMinusInterestSavedPaise`: it is a signed difference
+   between different-basis figures, not a verdict. Label
+   `balanceAtLifeExpectancyPaise` with its `simulatedToAgeYears`
+   companion (the ending balance is at life expectancy only when
+   `simulatedToAgeYears` reaches `lifeExpectancyAgeYears`).
 3. Always render `disclosures`, per-column `warnings` and the disclaimer with
    the figures; figures must not be exportable without them.
 4. Loan column: render its own basis/horizon and `deltaUnavailableReason`

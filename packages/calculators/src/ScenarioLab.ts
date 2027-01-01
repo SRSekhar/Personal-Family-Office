@@ -66,6 +66,9 @@ export const SCENARIO_LAB_DISCLAIMER =
 
 export const MAX_SCENARIO_LAB_SCENARIOS = 12;
 
+/** Cap on changes per scenario (bounds generated interruption events). */
+export const MAX_SCENARIO_LAB_CHANGES_PER_SCENARIO = 20;
+
 /** Leave the base assumptions unchanged (the usual reference column). */
 export interface ScenarioLabUnchangedChange {
     readonly kind: 'unchanged';
@@ -192,6 +195,10 @@ export interface ScenarioLabFireSummary {
     readonly surplusOrShortfallAtTargetAgePaise: number;
     /** Ending corpus; at life expectancy only if the full horizon simulated. */
     readonly balanceAtLifeExpectancyPaise: number;
+    /** Age the simulation actually reached (depletion/month cap may end it early). */
+    readonly simulatedToAgeYears: number;
+    /** Life-expectancy horizon age from the effective assumptions. */
+    readonly lifeExpectancyAgeYears: number;
     readonly monthsToFinancialIndependence: number | null;
     readonly financialIndependenceAgeYears: number | null;
     readonly financialIndependenceDate: string | null;
@@ -279,6 +286,9 @@ const DISCLOSURES: readonly string[] = Object.freeze([
         "the lifecycle engine's event inputs: netted against contributions while " +
         'accumulating and a draw on the portfolio thereafter. Gross contributions and the ' +
         'shortfall outflow are reported separately.',
+    'The loan column investedGrowthMinusInterestSavedPaise is a signed arithmetic difference ' +
+        'between different-basis figures; its sign is not a verdict and must never be colour-coded, ' +
+        'ranked or ordered by sign in any presentation.',
     'Loan-prepayment-vs-invest figures exclude prepayment penalties, tax effects, liquidity ' +
         'and investment risk, and the invested side is a hypothetical scenario at the ' +
         'caller-supplied assumed return over the baseline payoff horizon, not a forecast.',
@@ -433,6 +443,11 @@ function validateScenarioShape(scenario: ScenarioLabScenario): void {
         throw new RangeError(
             `Scenario ${scenario.id}: changes must be a non-empty list; use ` +
                 '{ kind: "unchanged" } for a scenario that keeps the base assumptions.',
+        );
+    }
+    if (scenario.changes.length > MAX_SCENARIO_LAB_CHANGES_PER_SCENARIO) {
+        throw new RangeError(
+            `Scenario ${scenario.id}: at most ${String(MAX_SCENARIO_LAB_CHANGES_PER_SCENARIO)} changes per scenario are supported.`,
         );
     }
     const seenSingletons = new Set<string>();
@@ -684,23 +699,32 @@ function deriveInput(base: FireSimulationInput, scenario: ScenarioLabScenario): 
     }
 }
 
+function assertSafePaise(value: number, label: string): number {
+    if (!Number.isSafeInteger(value)) {
+        throw new RangeError(`Scenario ${label} is outside the supported numeric range.`);
+    }
+    return value;
+}
+
 function summarize(result: FireSimulationResult): ScenarioLabFireSummary {
     let totalEventNetPaise = 0;
     for (const row of result.rows) {
         totalEventNetPaise += row.eventNetPaise;
     }
-    if (!Number.isSafeInteger(totalEventNetPaise)) {
-        throw new RangeError('Scenario cashflow totals are outside the supported numeric range.');
-    }
+    assertSafePaise(totalEventNetPaise, 'cashflow totals');
     return {
         targetAgeYears: result.assumptions.targetAgeYears,
         openingBalancePaise: result.openingBalancePaise,
         netWorthPaise: result.netWorthPaise,
         balanceAtTargetAgePaise: result.balanceAtTargetAgePaise,
         targetCorpusAtTargetAgePaise: result.targetCorpusAtTargetAgePaise,
-        surplusOrShortfallAtTargetAgePaise:
+        surplusOrShortfallAtTargetAgePaise: assertSafePaise(
             result.balanceAtTargetAgePaise - result.targetCorpusAtTargetAgePaise,
+            'surplus/shortfall at target age',
+        ),
         balanceAtLifeExpectancyPaise: result.balanceAtLifeExpectancyPaise,
+        simulatedToAgeYears: result.simulationEndAgeYears,
+        lifeExpectancyAgeYears: result.assumptions.lifeExpectancyAgeYears,
         monthsToFinancialIndependence: result.monthsToFinancialIndependence,
         financialIndependenceAgeYears: result.financialIndependenceAgeYears,
         financialIndependenceDate: result.financialIndependenceDate,
@@ -710,8 +734,10 @@ function summarize(result: FireSimulationResult): ScenarioLabFireSummary {
             totalContributionsPaise: result.totalContributionsPaise,
             totalWithdrawalsPaise: result.totalWithdrawalsPaise,
             totalEventNetPaise,
-            netCashflowPaise:
+            netCashflowPaise: assertSafePaise(
                 result.totalContributionsPaise - result.totalWithdrawalsPaise + totalEventNetPaise,
+                'net cashflow',
+            ),
         },
     };
 }
@@ -731,18 +757,13 @@ function deltaAgainst(
             ? null
             : summary.financialIndependenceAgeYears - reference.financialIndependenceAgeYears;
     return {
-        balanceAtTargetAgePaise:
-            summary.balanceAtTargetAgePaise - reference.balanceAtTargetAgePaise,
-        targetCorpusAtTargetAgePaise:
-            summary.targetCorpusAtTargetAgePaise - reference.targetCorpusAtTargetAgePaise,
-        balanceAtLifeExpectancyPaise:
-            summary.balanceAtLifeExpectancyPaise - reference.balanceAtLifeExpectancyPaise,
+        balanceAtTargetAgePaise: assertSafePaise(summary.balanceAtTargetAgePaise - reference.balanceAtTargetAgePaise, 'delta balanceAtTargetAgePaise'),
+        targetCorpusAtTargetAgePaise: assertSafePaise(summary.targetCorpusAtTargetAgePaise - reference.targetCorpusAtTargetAgePaise, 'delta targetCorpusAtTargetAgePaise'),
+        balanceAtLifeExpectancyPaise: assertSafePaise(summary.balanceAtLifeExpectancyPaise - reference.balanceAtLifeExpectancyPaise, 'delta balanceAtLifeExpectancyPaise'),
         monthsToFinancialIndependence: monthsDelta,
         financialIndependenceAgeYears: ageDelta,
-        totalContributionsPaise:
-            summary.cashflow.totalContributionsPaise - reference.cashflow.totalContributionsPaise,
-        totalWithdrawalsPaise:
-            summary.cashflow.totalWithdrawalsPaise - reference.cashflow.totalWithdrawalsPaise,
+        totalContributionsPaise: assertSafePaise(summary.cashflow.totalContributionsPaise - reference.cashflow.totalContributionsPaise, 'delta totalContributionsPaise'),
+        totalWithdrawalsPaise: assertSafePaise(summary.cashflow.totalWithdrawalsPaise - reference.cashflow.totalWithdrawalsPaise, 'delta totalWithdrawalsPaise'),
         netCashflowPaise: summary.cashflow.netCashflowPaise - reference.cashflow.netCashflowPaise,
     };
 }
@@ -833,8 +854,10 @@ function loanColumn(scenario: ScenarioLabScenario): ScenarioLabLoanColumn {
         changes: Object.freeze(scenario.changes.map((entry) => Object.freeze({ ...entry }))),
         assumptions,
         comparison,
-        investedGrowthMinusInterestSavedPaise:
+        investedGrowthMinusInterestSavedPaise: assertSafePaise(
             comparison.investedGrowthPaise - comparison.interestSavedPaise,
+            'invested-growth-minus-interest-saved',
+        ),
         deltaVsReference: null,
         deltaUnavailableReason:
             'Loan-prepayment-vs-invest figures use a loan-payoff basis and horizon, not the ' +

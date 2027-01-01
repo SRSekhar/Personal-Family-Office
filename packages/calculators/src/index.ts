@@ -57,6 +57,7 @@ export type {
 } from './FireSimulator.js';
 
 export {
+    MAX_SCENARIO_LAB_CHANGES_PER_SCENARIO,
     MAX_SCENARIO_LAB_SCENARIOS,
     SCENARIO_LAB_DISCLAIMER,
     applyScenarioLabChanges,
