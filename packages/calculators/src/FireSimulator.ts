@@ -53,7 +53,10 @@ export interface FireSimulationInput {
     readonly liabilitiesPaise: number;
     readonly monthlyContributionPaise: number;
     readonly annualContributionGrowthRate: number;
-    /** Caller-selected nominal annual return assumption. No default exists. */
+    /**
+     * Caller-selected effective annual return assumption (monthly rate
+     * is (1 + r)^(1/12) - 1, not r/12). No default exists.
+     */
     readonly expectedAnnualReturn: number;
     readonly annualInflationRate: number;
     readonly monthlyExpensesTodayPaise: number;
@@ -132,6 +135,11 @@ export interface FireSimulationResult {
     readonly disclaimer: string;
 }
 
+// NOTE: this exact string is part of every persisted FIRE run summary
+// (fire-simulation-records re-runs the simulator and compares), so
+// changing it would invalidate previously saved runs as stale-engine
+// records. Additional disclosure (effective-annual conversion,
+// sensitivity/MC model) travels in result fields and UI text instead.
 export const FIRE_SIMULATION_DISCLAIMER =
     'Simulation under caller-supplied assumptions only — not a forecast, recommendation or guarantee. ' +
     'Liabilities are deducted from investable assets at the start; illiquid assets are excluded from the simulated balance. ' +
@@ -474,16 +482,54 @@ export function requiredMonthlyContributionForFire(rawInput: FireSimulationInput
 }
 
 export interface FireSensitivityRow {
+    /** Directional label with the absolute assumption it produces; never "adverse"/"best". */
     readonly label: string;
     readonly expectedAnnualReturn: number;
     readonly annualInflationRate: number;
     readonly monthlyContributionPaise: number;
     readonly financialIndependenceAgeYears: number | null;
     readonly balanceAtTargetAgePaise: number;
+    /**
+     * True when the run ended before the target age, so
+     * `balanceAtTargetAgePaise` is the ending balance at
+     * `simulationEndAgeYears`, not a balance at the target age.
+     */
+    readonly balanceAtTargetAgeIsEndingBalance: boolean;
+    readonly simulationEndAgeYears: number;
     readonly depletionAgeYears: number | null;
+    /**
+     * True when this row's run hit the 1200-month cap before life
+     * expectancy: a null `depletionAgeYears` then means "not depleted
+     * by `simulationEndAgeYears`", not "not depleted", and a null
+     * `financialIndependenceAgeYears` means "not reached by
+     * `simulationEndAgeYears`", with survival/reach beyond the cap
+     * unknown.
+     */
+    readonly simulationTruncated: boolean;
+    /**
+     * Variations omitted from this table because they would leave the
+     * valid assumption range (return at or below -100%, inflation
+     * below 0%), each named with the value it would have taken. The
+     * same list on every row; empty when the table is symmetric.
+     * Omitted rows are never clamped to a substituted value, so a
+     * consumer must not read an asymmetric table as symmetric.
+     */
+    readonly omittedVariations: readonly string[];
 }
 
-/** One-at-a-time sensitivity around the caller's base assumptions. Deltas are caller-supplied. */
+/**
+ * One-at-a-time sensitivity around the caller's base assumptions.
+ * Deltas are caller-supplied and every row carries the absolute
+ * return/inflation/contribution it used. Rows are directional
+ * variations only: they are not adverse/base/best cases, not bounds
+ * on outcomes, and not a combined stress (no row moves two
+ * assumptions at once). A variation that would leave the valid
+ * assumption range (return at or below -100%, inflation below 0%) is
+ * omitted rather than clamped to a substituted value, so the table
+ * may be asymmetric near those bounds; every omitted variation is
+ * named in each row's `omittedVariations` so the asymmetry is
+ * disclosed in the result, not only inferable from the label set.
+ */
 export function fireSensitivityTable(
     rawInput: FireSimulationInput,
     deltas: { returnDelta: number; inflationDelta: number; contributionDeltaRate: number },
@@ -492,20 +538,55 @@ export function fireSensitivityTable(
     for (const [name, value] of Object.entries(deltas)) {
         if (!Number.isFinite(value) || value < 0) {throw new RangeError(`${name} must be a non-negative decimal.`);}
     }
-    const variants: Array<[string, Partial<FireSimulationInput>]> = [
-        ['Base assumptions (yours)', {}],
-        [`Return +${(deltas.returnDelta * 100).toFixed(1)}pp`, { expectedAnnualReturn: input.expectedAnnualReturn + deltas.returnDelta }],
-        [`Inflation +${(deltas.inflationDelta * 100).toFixed(1)}pp`, { annualInflationRate: input.annualInflationRate + deltas.inflationDelta }],
-        [`Contribution +${String(Math.round(deltas.contributionDeltaRate * 100))}%`, { monthlyContributionPaise: Math.round(input.monthlyContributionPaise * (1 + deltas.contributionDeltaRate)) }],
-        [`Contribution -${String(Math.round(deltas.contributionDeltaRate * 100))}%`, { monthlyContributionPaise: Math.round(input.monthlyContributionPaise * (1 - deltas.contributionDeltaRate)) }],
-    ];
-    if (input.expectedAnnualReturn - deltas.returnDelta > -1) {
-        variants.splice(2, 0, [`Return -${(deltas.returnDelta * 100).toFixed(1)}pp`,
-            { expectedAnnualReturn: input.expectedAnnualReturn - deltas.returnDelta }]);
+    if (deltas.contributionDeltaRate > 1) {
+        throw new RangeError(
+            'contributionDeltaRate must be at most 1: a larger delta would make the lowered ' +
+            'contribution negative, which is not a sensitivity scenario.',
+        );
     }
+    const pct = (rate: number): string => `${(rate * 100).toFixed(2)}%`;
+    const pp = (delta: number): string => `${(delta * 100).toFixed(2)}pp`;
+    const variants: Array<[string, Partial<FireSimulationInput>]> = [
+        [`Base assumptions (yours): return ${pct(input.expectedAnnualReturn)}, ` +
+            `inflation ${pct(input.annualInflationRate)}`, {}],
+        [`Return +${pp(deltas.returnDelta)} (to ${pct(input.expectedAnnualReturn + deltas.returnDelta)})`,
+            { expectedAnnualReturn: input.expectedAnnualReturn + deltas.returnDelta }],
+    ];
+    const omittedVariations: string[] = [];
+    if (input.expectedAnnualReturn - deltas.returnDelta > -1) {
+        variants.push([`Return -${pp(deltas.returnDelta)} (to ${pct(input.expectedAnnualReturn - deltas.returnDelta)})`,
+            { expectedAnnualReturn: input.expectedAnnualReturn - deltas.returnDelta }]);
+    } else {
+        omittedVariations.push(
+            `Return -${pp(deltas.returnDelta)} omitted: it would be ` +
+            `${pct(input.expectedAnnualReturn - deltas.returnDelta)} (at or below -100%), ` +
+            'which is not a scenario; it was not clamped.',
+        );
+    }
+    variants.push([`Inflation +${pp(deltas.inflationDelta)} (to ${pct(input.annualInflationRate + deltas.inflationDelta)})`,
+        { annualInflationRate: input.annualInflationRate + deltas.inflationDelta }]);
+    if (input.annualInflationRate - deltas.inflationDelta >= 0) {
+        variants.push([`Inflation -${pp(deltas.inflationDelta)} (to ${pct(input.annualInflationRate - deltas.inflationDelta)})`,
+            { annualInflationRate: input.annualInflationRate - deltas.inflationDelta }]);
+    } else {
+        omittedVariations.push(
+            `Inflation -${pp(deltas.inflationDelta)} omitted: it would be ` +
+            `${pct(input.annualInflationRate - deltas.inflationDelta)} (below 0%); ` +
+            'it was not clamped to 0%.',
+        );
+    }
+    const contributionUp = Math.round(input.monthlyContributionPaise * (1 + deltas.contributionDeltaRate));
+    const contributionDown = Math.round(input.monthlyContributionPaise * (1 - deltas.contributionDeltaRate));
+    variants.push(
+        [`Contribution +${pct(deltas.contributionDeltaRate)} (to ${String(contributionUp)} paise/month)`,
+            { monthlyContributionPaise: contributionUp }],
+        [`Contribution -${pct(deltas.contributionDeltaRate)} (to ${String(contributionDown)} paise/month)`,
+            { monthlyContributionPaise: contributionDown }],
+    );
     return variants.map(([label, patch]) => {
         const merged = { ...input, ...patch };
         const result = simulateFireLifecycle(merged);
+        const targetMonth = (input.targetAgeYears - input.currentAgeYears) * 12;
         return {
             label,
             expectedAnnualReturn: merged.expectedAnnualReturn,
@@ -513,7 +594,11 @@ export function fireSensitivityTable(
             monthlyContributionPaise: merged.monthlyContributionPaise,
             financialIndependenceAgeYears: result.financialIndependenceAgeYears,
             balanceAtTargetAgePaise: result.balanceAtTargetAgePaise,
+            balanceAtTargetAgeIsEndingBalance: result.simulatedMonths < targetMonth,
+            simulationEndAgeYears: result.simulationEndAgeYears,
             depletionAgeYears: result.depletionAgeYears,
+            simulationTruncated: result.truncated,
+            omittedVariations,
         };
     });
 }
@@ -540,6 +625,22 @@ export interface FireMonteCarloResult {
     readonly seed: number;
     readonly annualVolatility: number;
     /**
+     * Caller-supplied effective annual return. The monthly draws use
+     * it as an arithmetic mean (see `returnModel`), not as a
+     * geometric/compound (CAGR-style) growth rate.
+     */
+    readonly expectedAnnualReturn: number;
+    /** Caller-supplied inflation; expenses/target follow it deterministically in every path. */
+    readonly annualInflationRate: number;
+    /** Exact return model, including the -99%/month floor and its bias. */
+    readonly returnModel: string;
+    /** Exact definition of the median / 10th-percentile fields below. */
+    readonly percentileMethod: string;
+    /** Monthly return draws actually made (paths stop early on depletion). */
+    readonly totalMonthlyDraws: number;
+    /** Draws truncated by the -99%/month floor; > 0 also raises a warning. */
+    readonly flooredMonthlyDraws: number;
+    /**
      * Share of simulated paths not depleted by the simulation end.
      * That end is life expectancy only when `truncated` is false; when
      * the 1200-month cap binds it is the cap age, and survival to life
@@ -553,6 +654,7 @@ export interface FireMonteCarloResult {
      * expectancy only for paths that simulated the full horizon.
      */
     readonly medianBalanceAtLifeExpectancyPaise: number;
+    /** Nearest-rank 10th percentile of ending balances (see `percentileMethod`). */
     readonly tenthPercentileBalancePaise: number;
     /** Months from current age to life expectancy. */
     readonly horizonMonths: number;
@@ -581,6 +683,20 @@ function mulberry32(seed: number): () => number {
 /**
  * Deterministic-seeded Monte Carlo. Volatility is caller-supplied (no
  * default); same seed + inputs always reproduce the same result.
+ * Monthly returns are independent normal draws whose arithmetic
+ * mean is the monthly rate from the effective-annual return
+ * assumption — an arithmetic mean, not a geometric/compound
+ * (CAGR-style) rate, so with volatility above zero the median path
+ * is expected to lag the deterministic path at the same return
+ * (volatility drag); inflation, expenses and
+ * contributions are deterministic (not stochastic) in every path.
+ * Draws are floored at -99%/month, which truncates the left tail and
+ * raises the effective mean above the assumed return whenever the
+ * floor binds — that is counted (`flooredMonthlyDraws`) and warned,
+ * never hidden. Percentiles are nearest-rank over sorted ending
+ * balances; the median averages the two middle balances for an even
+ * trial count. A share of simulated paths is not a probability of
+ * real outcomes.
  */
 export function simulateFireMonteCarlo(
     rawInput: FireSimulationInput,
@@ -598,6 +714,8 @@ export function simulateFireMonteCarlo(
     const monthlyVol = options.annualVolatility / Math.sqrt(12);
     const finals: number[] = [];
     let survived = 0;
+    let totalMonthlyDraws = 0;
+    let flooredMonthlyDraws = 0;
     for (let trial = 0; trial < options.trials; trial += 1) {
         const random = mulberry32(options.seed + trial);
         let spare: number | null = null;
@@ -609,7 +727,12 @@ export function simulateFireMonteCarlo(
             spare = v * mul;
             return u * mul;
         };
-        const result = runLifecycle(input, () => Math.max(-0.99, monthlyMean + monthlyVol * normal()));
+        const result = runLifecycle(input, () => {
+            const drawn = monthlyMean + monthlyVol * normal();
+            totalMonthlyDraws += 1;
+            if (drawn < -0.99) {flooredMonthlyDraws += 1;}
+            return Math.max(-0.99, drawn);
+        });
         finals.push(result.balanceAtLifeExpectancyPaise);
         // Survival requires both no depletion and a non-negative ending
         // balance; a negative balance must never count as survived even
@@ -629,13 +752,44 @@ export function simulateFireMonteCarlo(
             'survivedShare is the share of paths not depleted by the simulation cap, not by life expectancy.',
         );
     }
+    if (flooredMonthlyDraws > 0) {
+        warnings.push(
+            `${String(flooredMonthlyDraws)} of ${String(totalMonthlyDraws)} monthly return draws hit the ` +
+            '-99%/month floor: the left tail was truncated, so the effective mean return of the ' +
+            'simulated paths is higher than the assumed return. Lower the volatility assumption ' +
+            'or treat these results as optimistic-biased.',
+        );
+    }
+    const middle = Math.floor(finals.length / 2);
+    const median = finals.length % 2 === 1
+        ? (finals[middle] ?? 0)
+        : Math.round(((finals[middle - 1] ?? 0) + (finals[middle] ?? 0)) / 2);
+    // Nearest-rank: the ceil(0.10 * trials)-th smallest ending balance.
+    const tenthPercentile = finals[Math.max(0, Math.ceil(finals.length * 0.1) - 1)] ?? 0;
     return {
         trials: options.trials,
         seed: options.seed,
         annualVolatility: options.annualVolatility,
+        expectedAnnualReturn: input.expectedAnnualReturn,
+        annualInflationRate: input.annualInflationRate,
+        returnModel:
+            'Independent normal monthly returns: arithmetic mean ' +
+            '(1 + expectedAnnualReturn)^(1/12) - 1 (effective annual conversion), ' +
+            'standard deviation annualVolatility/sqrt(12), floored at -99% per month. ' +
+            'The mean is arithmetic, not geometric/compound: if expectedAnnualReturn ' +
+            'is a CAGR-style assumption, volatility drag means the median simulated ' +
+            'path is expected to lag the deterministic path at the same return. ' +
+            'Inflation, expenses and contributions are deterministic in every path; ' +
+            'taxes and fees are excluded.',
+        percentileMethod:
+            'Ending balances sorted ascending; median is the middle balance (mean of the ' +
+            'two middle balances, rounded to paise, for an even trial count); 10th ' +
+            'percentile is the nearest-rank ceil(0.10 * trials)-th smallest balance.',
+        totalMonthlyDraws,
+        flooredMonthlyDraws,
         survivedShare: survived / options.trials,
-        medianBalanceAtLifeExpectancyPaise: finals[Math.floor(finals.length / 2)] ?? 0,
-        tenthPercentileBalancePaise: finals[Math.floor(finals.length * 0.1)] ?? 0,
+        medianBalanceAtLifeExpectancyPaise: median,
+        tenthPercentileBalancePaise: tenthPercentile,
         horizonMonths,
         simulatedMonths,
         simulationEndAgeYears: input.currentAgeYears + simulatedMonths / 12,

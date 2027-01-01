@@ -84,6 +84,7 @@ import {
     createResearchWatchlistStore,
     ingestResearchSourceDocuments,
 } from './research-provenance.mjs';
+import { explainResearchScreen } from './research-screening.mjs';
 import { REQUEST_ID_HEADER, createServerLogger, logRequest, newRequestId } from './server-log.mjs';
 import { createGracefulShutdown } from './graceful-shutdown.mjs';
 import { HEALTH_PATH, READINESS_PATH, buildHealthProbeStatus, buildHealthStatus, buildReadinessProbeStatus, buildReadinessStatus, verifyDatabaseStartup } from './server-health.mjs';
@@ -1485,6 +1486,14 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 } catch (error) { sendResearchError(error, 'Research provenance could not be assessed.'); }
                 return;
             }
+            if (pathname === '/api/v1/research/screen-explainability' && request.method === 'POST') {
+                if (!hasJsonContentType(request)) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
+                try {
+                    const body = await readJsonRequest(request, RESEARCH_BODY_LIMIT_BYTES);
+                    sendJson(response, 200, await explainResearchScreen(body));
+                } catch (error) { sendResearchError(error, 'Research screen could not be explained.'); }
+                return;
+            }
             if (pathname === '/api/v1/research/watchlist' && request.method === 'GET') {
                 if (!researchWatchlistStore) { sendJson(response, 503, { error: 'Research watchlist storage is not configured for this server instance.' }); return; }
                 try { sendJson(response, 200, { watchlist: await researchWatchlistStore.get(), advisoryOnly: true }); }
@@ -2787,13 +2796,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     // drain timeout) force-closes the rest so the database close on
     // the server 'close' event still runs. A forced drain is named
     // on stderr and exits non-zero — it is not a clean stop.
-    const shutdown = createGracefulShutdown(server, {
+    // signalTarget installs the SIGINT/SIGTERM handlers and removes
+    // exactly those handlers when the server closes or shutdown
+    // completes, so a later Ctrl+C is not swallowed by a finished
+    // shutdown if this process stays alive for other work.
+    createGracefulShutdown(server, {
+        signalTarget: process,
         onDrained: () => { process.exitCode = 0; },
         onForced: (reason) => {
             process.stderr.write(`PFO dashboard shutdown forced (${reason}): remaining connections were closed without draining.\n`);
             process.exitCode = 1;
         },
     });
-    process.on('SIGINT', shutdown.stop);
-    process.on('SIGTERM', shutdown.stop);
 }

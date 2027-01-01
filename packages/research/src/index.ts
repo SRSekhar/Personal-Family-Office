@@ -14,3 +14,4 @@ export * from './advisory-recommendation.js';
 export * from './research-records.js';
 export * from './watchlist.js';
 export * from './source-provenance.js';
+export * from './screening-explainability.js';

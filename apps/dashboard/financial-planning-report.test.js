@@ -87,16 +87,20 @@ describe('financial planning report adapter', () => {
         expect(goal.shortfallPaise).toBe(1536);
         expect(goal.requiredMonthlyContributionPaise).toBe(10122);
         expect(goal.isOnTrack).toBe(false);
-        expect(goal.scenariosOnTrack).toBe(1);
-        expect(goal.scenarioCount).toBe(6);
+        // 7 one-at-a-time rows (incl. symmetric inflation -1pp); on
+        // track: contribution +10% and inflation -1pp. Inflation rows
+        // move the nominal target by the delta only (242,264), not the
+        // old double-counted absolute-rate target (256,800).
+        expect(goal.scenariosOnTrack).toBe(2);
+        expect(goal.scenarioCount).toBe(7);
         expect(report.sensitivityGoalId).toBe('goal-1');
-        expect(report.sensitivity).toHaveLength(6);
+        expect(report.sensitivity).toHaveLength(7);
         expect(
-            report.sensitivity.find((row) => row.label === 'Contribution +10%').projectedPaise,
+            report.sensitivity.find((row) => row.label.startsWith('Contribution +10.00%')).projectedPaise,
         ).toBe(251113);
         expect(
-            report.sensitivity.find((row) => row.label === 'Inflation +1pp on target').targetPaise,
-        ).toBe(256800);
+            report.sensitivity.find((row) => row.label.startsWith('Inflation +1.00pp')).targetPaise,
+        ).toBe(242264);
         expect(report.emergencyReserve.monthsCovered).toBe(3);
         expect(report.emergencyReserve.shortfallPaise).toBe(900000);
         expect(report.emergencyReserve.isAdequate).toBe(false);
