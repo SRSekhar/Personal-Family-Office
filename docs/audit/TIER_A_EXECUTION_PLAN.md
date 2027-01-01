@@ -1,3 +1,14 @@
+> **Refresh head (2027-01-01, WP30-04): dated plan, superseded as
+> current status.** "Development remains paused" and the
+> `eea0de6e` baseline below describe 2026-12-29. Baseline main is
+> now `4649cbaa8a7dd53b98404a1261dfa7c584269e60` (merge of PR #671) (Sprint 2/3 through #658/#666/#671; zero open PRs at
+> 2026-12-31 discovery, scoped to that check), the Codex originals
+> are in `acceptance/outputs/`, OD-05/OD-06 were ruled A/A and
+> applied (#660), and the 30-Day Transformation Programme governs
+> sequencing. Package definitions and dependencies below are
+> preserved; no package is marked done or open by this head —
+> current summary: `acceptance/outputs/REMAINING_GAPS.md`.
+
 # Post-Sprint 1 Review — Slice C: Tier A Remediation Packages (Dependency-Aware)
 
 Docs-only slice, 2026-12-29 (Asia/Calcutta). **No implementation, no repo

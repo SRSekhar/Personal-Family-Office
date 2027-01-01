@@ -1,3 +1,29 @@
+# Parallel register — refresh head (2027-01-01, WP30-04)
+
+**Read this head first; the 2026-12-29 register below is dated
+history.** Baseline main `4649cbaa8a7dd53b98404a1261dfa7c584269e60` (merge of PR #671); zero open PRs at programme
+discovery (2026-12-31), scoped to that check — the baseline and
+slice states below (main `69198be2`, clone-flag blocks, Codex
+strategy-exposure ownership) are superseded: Sprint 2/3 integration
+landed through #658/#666/#671, the Codex originals are in this
+directory preserved verbatim, and OD-05/OD-06 were ruled A/A and
+applied (#660).
+
+Standing ownership now: one owner per shared-file hotspot per work
+package, coordinated before editing and re-checked on reassignment.
+Hotspots: `apps/dashboard/app.js`, `apps/dashboard/index.html`,
+`apps/dashboard/styles.css`,
+`scripts/dashboard/e2e-product-journey.mjs`,
+`scripts/dashboard/serve.mjs`, workspace storage/snapshot modules,
+each `packages/*/src` public surface, and the status registers
+(`.ai/PROJECT_STATE.md`, `.ai/HANDOFF.md`, `.ai/CURRENT_SPRINT.md`,
+`.ai/BACKLOG.md`, `acceptance/outputs/REMAINING_GAPS.md`).
+Programme rule: implementation and PR opening proceed without
+waiting for the owner; PR completion/merging waits for the owner.
+Clone safeguards below remain in force for flagged copies.
+
+---
+
 # Parallel register — ownership, slices, clone safeguards
 
 Date: 2026-12-29 (Asia/Calcutta). Baseline `main`

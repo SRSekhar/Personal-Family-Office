@@ -1,3 +1,11 @@
+> **Refresh head (2027-01-01, WP30-04):** inventory snapshot as of
+> the Sprint 3 baseline integrated through #671 (main
+> `4649cbaa8a7dd53b98404a1261dfa7c584269e60`). Counts and per-module
+> rows below were not regenerated in this docs-only refresh; treat
+> them as the snapshot they state, and regenerate before citing
+> them against a later main. No module's check status is changed
+> by this head.
+
 # Dashboard and security JavaScript inventory
 
 Sprint 3 counts 11 strict and 175 pending. The envelope parser narrows unknown JSON. The full restore coordinator remains unchecked.

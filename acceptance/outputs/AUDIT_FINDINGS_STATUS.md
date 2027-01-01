@@ -1,3 +1,16 @@
+> **Refresh head (2027-01-01, WP30-04): superseded in part.** The
+> "Codex acceptance documents — NOT FOUND" result below was accurate
+> for its stated 2026-12-29 search scope, but the documents have
+> since landed on main in this directory (`CODEX_INDEPENDENT_REVIEW.md`,
+> `CODEX_FINDINGS_REGISTER.md`, `CODEX_16_S1_RETEST_RESULTS.md`,
+> `CODEX_RECOMMENDED_REMEDIATION_PLAN.md`; historical pin
+> `69198be2`, preserved verbatim) via the #658/#666/#671 integration
+> chain. Baseline main is now `4649cbaa8a7dd53b98404a1261dfa7c584269e60` (merge of PR #671) (zero open PRs at 2026-12-31
+> discovery, scoped to that check). OD-05/OD-06 were ruled A/A and
+> applied (#660). Sole current acceptance summary:
+> [REMAINING_GAPS.md](REMAINING_GAPS.md). History below is preserved
+> unchanged; no finding verdict below is altered by this head.
+
 > Historical baseline. See [integrated audit register and handover](INTEGRATED_AUDIT.md) for later verification.
 
 # Audit findings status — remediation slice 1 (docs/registers)

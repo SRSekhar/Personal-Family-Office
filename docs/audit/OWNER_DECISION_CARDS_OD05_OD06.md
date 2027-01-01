@@ -1,3 +1,10 @@
+> **Refresh head (2027-01-01, WP30-04):** the acceptance recorded
+> immediately below stands — OD-05 A and OD-06 A, applied in #660
+> and carried in `acceptance/outputs/REMAINING_GAPS.md` at baseline
+> main `4649cbaa8a7dd53b98404a1261dfa7c584269e60` (#671). No
+> "pending decision" reading of the original cards below is
+> current. This head changes no decision content.
+
 # PFO paused docs â€” Slice B: OD-05 / OD-06 decision cards
 
 **Accepted by the owner for Sprint 2.** The alternatives and unresolved language below are preserved as the original decision record.
