@@ -27,6 +27,7 @@ import {
     provenanceWorkspaceCss,
     readProvenancedFigurePayload,
     renderNetWorthProvenanceCards,
+    renderProvenanceBadge,
 } from './provenance-workspace.js';
 
 const AS_OF = new Date('2026-11-30T00:00:00.000Z');
@@ -152,6 +153,14 @@ class FakeElement {
 }
 
 const fakeDocument = { createElement: (tag) => new FakeElement(tag) };
+
+/** Text a reader sees without expanding any collapsed drill-down. */
+function textOutsideDetails(node) {
+    if (node.tagName === 'DETAILS') {
+        return '';
+    }
+    return node.ownText + node.children.map((child) => textOutsideDetails(child)).join('');
+}
 
 describe('provenance workspace (WP30-08 UI)', () => {
     it('mirrors the canonical schema vocabulary exactly', () => {
@@ -394,6 +403,34 @@ describe('provenance workspace (WP30-08 UI)', () => {
         expect(source).not.toContain('innerHTML');
     });
 
+    it('renders every warning visibly outside the collapsed drill-down', () => {
+        const section = renderNetWorthProvenanceCards(fakeDocument, goldenPayload());
+        const visible = textOutsideDetails(section);
+        // Incomplete-provenance (verified card) and estimated-input
+        // (including-estimates card) warnings are seen without
+        // expanding either <details>.
+        expect(visible).toMatch(/Input provenance is incomplete/);
+        expect(visible).toMatch(/Includes estimated input/);
+        expect(visible).toMatch(/manual:manual-home/);
+        // And they are not duplicated inside the drill-downs.
+        for (const details of section.findAll('DETAILS')) {
+            expect(details.textContent).not.toMatch(/Input provenance is incomplete/);
+            expect(details.textContent).not.toMatch(/Includes estimated input/);
+        }
+        // Synthetic-chain and legacy warnings are visible on the badge itself.
+        const synthetic = renderProvenanceBadge(
+            fakeDocument,
+            derivedFigure({ inputs: [{ refId: 'a', role: 'cash', origin: 'fixture' }] }),
+        );
+        expect(synthetic.findAll('DETAILS')).toHaveLength(0);
+        expect(textOutsideDetails(synthetic)).toMatch(/Untrusted: demo\/fixture/);
+        const legacy = renderProvenanceBadge(fakeDocument, {
+            value: 0,
+            unavailableReason: null,
+        });
+        expect(textOutsideDetails(legacy)).toMatch(/predates provenance recording/);
+    });
+
     it('mounts into a host and renders a refusal instead of a zeroed card', () => {
         const host = new FakeElement('div');
         mountProvenanceWorkspace(host, goldenPayload());
@@ -413,5 +450,16 @@ describe('provenance workspace (WP30-08 UI)', () => {
         // No hard-coded colours in the scoped rules (token definitions aside).
         const scoped = css.slice(css.indexOf('.provenance-workspace { color'));
         expect(scoped).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+        // Every selector is scoped under the workspace root, so no
+        // rule can leak or collide once shell-mounted.
+        const selectors = scoped
+            .split('}')
+            .map((rule) => rule.split('{')[0].trim())
+            .filter((selector) => selector !== '')
+            .flatMap((selector) => selector.split(',').map((part) => part.trim()));
+        expect(selectors.length).toBeGreaterThan(10);
+        for (const selector of selectors) {
+            expect(selector.startsWith('.provenance-workspace')).toBe(true);
+        }
     });
 });

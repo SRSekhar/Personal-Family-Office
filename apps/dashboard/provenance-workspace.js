@@ -17,10 +17,13 @@
  *   "cannot compute" with its reason, never ₹0; an explicit zero
  *   renders as a present ₹0.00 and is distinguishable in the model.
  * - Provenance is visible, not tooltip-only: origin + confidence
- *   badge beside the figure, and a keyboard-focusable drill-down
- *   (`<details>`) listing source, as-of, inputs with per-input
- *   origin, excluded estimates named as excluded, and the
- *   calculation path in order.
+ *   badge beside the figure, every warning (estimated inputs,
+ *   incomplete input provenance, demo/fixture chain, legacy
+ *   not-recorded) rendered visibly with the badge — never only
+ *   inside the collapsed drill-down — and a keyboard-focusable
+ *   drill-down (`<details>`) listing source, as-of, inputs with
+ *   per-input origin, excluded estimates named as excluded, and
+ *   the calculation path in order.
  * - Demo/fixture data anywhere in the chain renders the figure
  *   untrusted-labelled; it can never carry declared confidence
  *   (the #677 laundering rule is re-checked here, fail-closed, so a
@@ -709,20 +712,20 @@ export function provenanceWorkspaceCss() {
         `
 .provenance-workspace { color: var(--pfo-color-ink); font-family: var(--pfo-font-family); max-width: 100%; box-sizing: border-box; }
 .provenance-workspace *, .provenance-workspace *::before, .provenance-workspace *::after { box-sizing: border-box; }
-.provenance-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; }
-.provenance-card { background: var(--pfo-color-panel); border: 1px solid var(--pfo-color-line); border-radius: var(--pfo-radius-large); padding: 16px; min-width: 0; overflow-wrap: anywhere; }
-.provenance-card h3 { margin: 0 0 8px; }
-.provenance-value { font-size: 1.4rem; font-weight: 700; margin: 0 0 8px; }
-.provenance-value-missing { color: var(--pfo-color-warning); }
-.provenance-badge { display: inline-block; border: 1px solid var(--pfo-color-line-strong); border-radius: var(--pfo-radius-pill); padding: 2px 10px; margin: 0 6px 6px 0; background: var(--pfo-color-accent-soft); color: var(--pfo-color-ink); }
-.provenance-badge-untrusted { background: var(--pfo-color-danger-soft); color: var(--pfo-color-danger); border-color: var(--pfo-color-danger); }
-.provenance-badge-not-recorded { background: var(--pfo-color-warning-soft); color: var(--pfo-color-warning); border-color: var(--pfo-color-warning); }
-.provenance-warnings { color: var(--pfo-color-warning); margin: 8px 0; padding-left: 20px; }
-.provenance-drilldown summary { cursor: pointer; min-height: 40px; padding: 8px 0; }
-.provenance-drilldown summary:focus-visible, .provenance-workspace :focus-visible { outline: 3px solid var(--pfo-color-focus-ring); outline-offset: 2px; }
-.provenance-inputs { margin: 8px 0; padding-left: 20px; }
-.provenance-input-excluded { color: var(--pfo-color-muted); }
-.provenance-steps { margin: 8px 0; padding-left: 20px; }
+.provenance-workspace .provenance-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; }
+.provenance-workspace .provenance-card { background: var(--pfo-color-panel); border: 1px solid var(--pfo-color-line); border-radius: var(--pfo-radius-large); padding: 16px; min-width: 0; overflow-wrap: anywhere; }
+.provenance-workspace .provenance-card h3 { margin: 0 0 8px; }
+.provenance-workspace .provenance-value { font-size: 1.4rem; font-weight: 700; margin: 0 0 8px; }
+.provenance-workspace .provenance-value-missing { color: var(--pfo-color-warning); }
+.provenance-workspace .provenance-badge { display: inline-block; border: 1px solid var(--pfo-color-line-strong); border-radius: var(--pfo-radius-pill); padding: 2px 10px; margin: 0 6px 6px 0; background: var(--pfo-color-accent-soft); color: var(--pfo-color-ink); }
+.provenance-workspace .provenance-badge-untrusted { background: var(--pfo-color-danger-soft); color: var(--pfo-color-danger); border-color: var(--pfo-color-danger); }
+.provenance-workspace .provenance-badge-not-recorded { background: var(--pfo-color-warning-soft); color: var(--pfo-color-warning); border-color: var(--pfo-color-warning); }
+.provenance-workspace .provenance-warnings { color: var(--pfo-color-warning); margin: 8px 0; padding-left: 20px; }
+.provenance-workspace .provenance-drilldown summary { cursor: pointer; min-height: 40px; padding: 8px 0; }
+.provenance-workspace .provenance-drilldown summary:focus-visible, .provenance-workspace :focus-visible { outline: 3px solid var(--pfo-color-focus-ring); outline-offset: 2px; }
+.provenance-workspace .provenance-inputs { margin: 8px 0; padding-left: 20px; }
+.provenance-workspace .provenance-input-excluded { color: var(--pfo-color-muted); }
+.provenance-workspace .provenance-steps { margin: 8px 0; padding-left: 20px; }
 `
     );
 }
@@ -738,10 +741,16 @@ function element(documentRef, tag, className, text) {
     return node;
 }
 
-/** Render the origin + confidence badge for one figure. */
+/**
+ * Render the origin + confidence badge for one figure, with every
+ * warning visible beside the figure. Warnings (estimated inputs,
+ * incomplete input provenance, demo/fixture chain, legacy
+ * not-recorded) must never live only inside the collapsed
+ * drill-down: a reader who never expands it still sees them.
+ */
 export function renderProvenanceBadge(documentRef, figurePayload) {
     const badge = provenanceBadgeViewModel(figurePayload);
-    const wrap = element(documentRef, 'p', 'provenance-badges');
+    const wrap = element(documentRef, 'div', 'provenance-badges');
     const originClass =
         badge.trust === 'untrusted-synthetic'
             ? 'provenance-badge provenance-badge-untrusted'
@@ -753,10 +762,22 @@ export function renderProvenanceBadge(documentRef, figurePayload) {
     if (badge.asOf !== null) {
         wrap.append(element(documentRef, 'span', 'provenance-badge', `As of ${badge.asOf}`));
     }
+    if (badge.warnings.length > 0) {
+        const list = element(documentRef, 'ul', 'provenance-warnings');
+        for (const warning of badge.warnings) {
+            list.append(element(documentRef, 'li', undefined, warning));
+        }
+        wrap.append(list);
+    }
     return wrap;
 }
 
-/** Render the drill-down (`<details>`, natively keyboard-focusable). */
+/**
+ * Render the drill-down (`<details>`, natively keyboard-focusable).
+ * Warnings are deliberately not repeated here: they render visibly
+ * with the badge (`renderProvenanceBadge`), outside this collapsed
+ * element, so they are seen without expanding it.
+ */
 export function renderProvenanceDrillDown(documentRef, figurePayload) {
     const model = provenanceDrillDownViewModel(figurePayload);
     const details = element(documentRef, 'details', 'provenance-drilldown');
@@ -784,13 +805,6 @@ export function renderProvenanceDrillDown(documentRef, figurePayload) {
     }
     if (model.basisNote !== null) {
         details.append(element(documentRef, 'p', undefined, `Basis: ${model.basisNote}`));
-    }
-    if (model.warnings.length > 0) {
-        const list = element(documentRef, 'ul', 'provenance-warnings');
-        for (const warning of model.warnings) {
-            list.append(element(documentRef, 'li', undefined, warning));
-        }
-        details.append(list);
     }
     if (model.inputs.length > 0) {
         details.append(element(documentRef, 'h4', undefined, 'Inputs'));
