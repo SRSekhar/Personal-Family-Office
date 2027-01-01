@@ -1,3 +1,14 @@
+> **Refresh head (2027-01-01, WP30-04): dated snapshot, superseded
+> as current status.** The matrix below is the 2026-12-29 evidence
+> snapshot at baseline `eea0de6e`. Baseline main is now `4649cbaa8a7dd53b98404a1261dfa7c584269e60` (merge of PR #671)
+> (Sprint 2/3 integrated through #658/#666/#671; zero open PRs at
+> 2026-12-31 discovery, scoped to that check), OD-05/OD-06 were
+> ruled A/A and applied (#660), and the Codex originals are in
+> `acceptance/outputs/`. Capability statuses below were **not**
+> re-verified in this docs-only refresh and must not be cited as
+> current; the sole current summary is
+> `acceptance/outputs/REMAINING_GAPS.md`.
+
 # PFO Capability Evidence Matrix — 2026-12-29
 
 Baseline main `eea0de6e`, zero open PRs. Statuses evidence-based;

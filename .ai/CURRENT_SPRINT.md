@@ -1,3 +1,37 @@
+## Current sprint — 30-Day Transformation Programme (2027-01-01, WP30-04)
+
+**Read this section first. Everything below is dated history; where a
+dated section below contradicts this head, this head governs.**
+
+- Baseline main `4649cbaa8a7dd53b98404a1261dfa7c584269e60` (merge of PR #671); zero open PRs at programme discovery
+  (2026-12-31), scoped to that check. In particular the
+  2026-12-28 head below ("only Dependabot #620 open", main
+  `71b6e30b`, development paused) is superseded: #620 was closed
+  superseded by #634, Sprint 1–3 integration landed through
+  #658/#666/#671, and the owner launched the 30-Day Transformation
+  Programme on 2026-12-31.
+- Programme shape: one integrated family-office platform; success
+  measured by complete journeys, correctness and evidence, not PR
+  volume. Implementation and PR opening proceed without waiting
+  for the owner; PR completion/merging waits for the owner.
+  Classify packages honestly (implemented+tested / awaiting
+  validation / designed / blocked / awaiting owner); do not claim
+  every advanced capability fits in 30 days.
+- Evidence limits: #671's 4,590 tests are PR-body evidence
+  (Windows and Linux CI), reported not re-run in this refresh;
+  physical two-device drill not performed; AUD-001…AUD-086
+  register unavailable within the searched scope in
+  `acceptance/outputs/SPRINT3_ASSURANCE.md`. Current acceptance
+  summary: `acceptance/outputs/REMAINING_GAPS.md`. OD-05/OD-06
+  ruled A/A and applied (#660).
+- Owner gates fail-closed: tax, paid AI, licensed market data,
+  broker/live trading (prohibited), external accounts, RSS
+  consent, production policy, transfers/irreversible actions.
+  Shared-file hotspot ownership: `.ai/PROJECT_STATE.md`
+  (2027-01-01 head).
+
+---
+
 ## PAUSED - autonomous development halted (2026-12-28)
 
 **Read this section first. Everything below it is dated history.**

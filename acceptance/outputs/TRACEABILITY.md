@@ -1,3 +1,16 @@
+# Traceability — refresh head (2027-01-01, WP30-04)
+
+Baseline main `4649cbaa8a7dd53b98404a1261dfa7c584269e60` (merge of PR #671) (zero open PRs at 2026-12-31 discovery, scoped
+to that check). The Sprint 3 head and archived Sprint 2 table below
+remain accurate for their dates; add #671 as the Sprint 3
+integration merge (containing #667/#668 and the journey/paper
+work) and #658/#666 as the earlier integration merges. #671's
+4,590 tests are PR-body evidence (Windows and Linux CI), reported
+not re-run in this refresh. OD-05/OD-06: ruled A/A, applied #660.
+Sole current summary: [REMAINING_GAPS.md](REMAINING_GAPS.md).
+
+---
+
 # Sprint 3 assurance
 
 WP30-06 delta retest vs main `4649cbaa` (2027-01-01):

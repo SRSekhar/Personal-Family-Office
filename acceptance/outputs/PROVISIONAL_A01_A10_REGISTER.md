@@ -1,3 +1,16 @@
+> **Refresh head (2027-01-01, WP30-04): this provisional register
+> is void.** The Codex documents whose absence (within the stated
+> 2026-12-29 search scope) justified these placeholders have since
+> landed in this directory — `CODEX_INDEPENDENT_REVIEW.md`,
+> `CODEX_FINDINGS_REGISTER.md`, `CODEX_16_S1_RETEST_RESULTS.md`,
+> `CODEX_RECOMMENDED_REMEDIATION_PLAN.md` — preserved verbatim at
+> historical pin `69198be2`, integrated through #658/#666/#671 to
+> baseline main `4649cbaa8a7dd53b98404a1261dfa7c584269e60`. The
+> empty A01–A10 slots below must not be filled or cited; use the
+> Codex originals for findings and
+> [REMAINING_GAPS.md](REMAINING_GAPS.md) for current status. The
+> placeholder table is preserved below as history only.
+
 # Provisional A01–A10 register — placeholders pending Codex documents
 
 Status: PROVISIONAL. The four expected Codex acceptance documents

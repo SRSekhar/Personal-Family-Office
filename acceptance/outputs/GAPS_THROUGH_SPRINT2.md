@@ -1,3 +1,11 @@
+> **Refresh head (2027-01-01, WP30-04):** still archived history.
+> Baseline main is now `4649cbaa8a7dd53b98404a1261dfa7c584269e60` (merge of PR #671); Sprint 3 integrated through #671
+> after the Sprint 2 snapshot below. The sole current register
+> remains [REMAINING_GAPS.md](REMAINING_GAPS.md); nothing below is
+> a current outstanding-action list. The "Codex documents absent"
+> statements in the historical snapshot are superseded — the
+> originals are in this directory, preserved verbatim.
+
 > Archived verbatim. Superseded by [current register](REMAINING_GAPS.md).
 
 # Sprint 2 remaining gaps

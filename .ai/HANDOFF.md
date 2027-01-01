@@ -1,3 +1,35 @@
+## Current handoff — 30-Day Programme baseline (2027-01-01, WP30-04)
+
+**Read this section first. Everything below is dated history; where a
+dated section below contradicts this head, this head governs.**
+
+- Baseline main `4649cbaa8a7dd53b98404a1261dfa7c584269e60` (merge of PR #671); zero open PRs at 30-Day Programme discovery
+  (2026-12-31), scoped to that check — this docs-only refresh did
+  not re-verify live PR state.
+- The Codex independent review is no longer "pending/unavailable":
+  the original Codex documents are on main in `acceptance/outputs/`
+  (historical pin `69198be2`, preserved verbatim), Sprint 2/3
+  integration landed through #658/#666/#671, and the sole current
+  acceptance summary is `acceptance/outputs/REMAINING_GAPS.md`.
+  Muse's own audit/review is still not independent acceptance.
+- OD-05/OD-06 are no longer pending: the owner ruled A/A and the
+  rulings were applied (#660; see
+  `docs/audit/OWNER_DECISION_CARDS_OD05_OD06.md` head and
+  `REMAINING_GAPS.md`). Safe defaults elsewhere remain
+  fail-closed/labelled.
+- Evidence limits carried forward: #671's 4,590 tests are PR-body
+  evidence (Windows and Linux CI), reported not re-run in this
+  refresh; the physical two-device drill was not performed; the
+  AUD-001…AUD-086 register remains unavailable within the searched
+  scope in `acceptance/outputs/SPRINT3_ASSURANCE.md`.
+- Operating mode: 30-Day Transformation Programme (launched
+  2026-12-31). Implementation and PR opening proceed without
+  waiting; PR completion/merging waits for the owner. Shared-file
+  hotspot ownership is recorded in `.ai/PROJECT_STATE.md`
+  (2027-01-01 head) and `acceptance/outputs/PARALLEL_REGISTER.md`.
+
+---
+
 ## Current handoff — independent review / owner decisions (2026-12-29)
 
 **Read this section first. Everything below is dated history.**
@@ -588,3 +620,7 @@ Branch `feature/ipm-08-backtesting-contracts`, PR #458 remains draft/open/unmerg
 - Loopback/local-origin checks are not authentication. Do not expose the dashboard beyond loopback without a separately reviewed security design.
 - Next: approve retention/licensing/pruning policy before deletion; separately design crash-safe restore activation and obtain the remaining simulator assumptions.
 - Keep PR #458 draft/open/unmerged absent explicit owner approval.
+
+## Merge-sequence addendum (2027-01-01)
+
+Owner-authorized merge sequence completed for code PRs #674, #672, #675, #677, #679, #680, #682, #681, #678, #684 and #685, each refreshed onto then-current main with Build + Secret Scan success on its exact head and read back on main; main reached eae85edc7aa111bfe1448cdfb50cd238f3cc9a37 before docs PRs #673/#676. Registers in this PR describe the 4649cbaa baseline; this addendum supersedes stale open-PR counts. Next programme work: shell/UI wiring specs in workspace pfo-30day (next-shell-wiring-spec.md, next-ui-wiring-spec.md); gated WP30-07/12/15/17/18 remain fail-closed pending owner rulings.

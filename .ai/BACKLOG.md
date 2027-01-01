@@ -1,3 +1,32 @@
+## Backlog status head — 30-Day Programme baseline (2027-01-01, WP30-04)
+
+**Read this section first. Everything below is dated history; where a
+dated section below contradicts this head, this head governs. This
+refresh re-states status only; it does not re-triage backlog items
+below, and an item's presence below is not evidence it is still
+open — check `acceptance/outputs/REMAINING_GAPS.md` (sole current
+acceptance summary) before treating any item as outstanding.**
+
+- Baseline main `4649cbaa8a7dd53b98404a1261dfa7c584269e60` (merge of PR #671); zero open PRs at programme discovery
+  (2026-12-31), scoped to that check. The 2026-12-19 head below
+  (main `0e6dfab6`, PR #566) and all later dated heads below it are
+  superseded as status statements.
+- Since then: Mission R, AUDIT-01, Sprint 1 remediation, and
+  Sprint 2/3 integration through #658/#666/#671 landed; Codex
+  originals are in `acceptance/outputs/` (historical pin
+  `69198be2`, verbatim); OD-05/OD-06 ruled A/A and applied (#660).
+- #671's 4,590 tests are PR-body evidence (Windows and Linux CI),
+  reported not re-run here; physical two-device drill not
+  performed; AUD-001…AUD-086 unavailable within the searched scope
+  in `acceptance/outputs/SPRINT3_ASSURANCE.md` — no backlog closure
+  is claimed from that corpus.
+- Current programme: 30-Day Transformation (launched 2026-12-31);
+  implementation/PR opening without waiting, PR completion/merging
+  waits for the owner. Hotspot ownership: `.ai/PROJECT_STATE.md`
+  (2027-01-01 head).
+
+---
+
 ## Mission 10 + maximum-execution next wave — current state (2026-12-19)
 
 **Read this section first. Everything below it is dated history.**

@@ -206,17 +206,30 @@ const BUCKETS: readonly RiskAssetBucket[] = [
     'unclassified',
 ];
 
-/** Use one identity for sector comparisons while retaining the supplied display spelling. */
+function requireSectorLabel(label: unknown): string {
+    if (typeof label !== 'string' || label.trim() === '') {
+        throw new TypeError('Sector must be a non-empty string.');
+    }
+    return label;
+}
+
+/**
+ * Use one identity for sector comparisons/grouping only; the
+ * supplied label itself is never rewritten (WP30-02).
+ */
 export function sectorIdentity(label: string): string {
-    return label.trim().replace(/\s+/gu, ' ').toLowerCase();
+    return requireSectorLabel(label).trim().replace(/\s+/gu, ' ').toLowerCase();
 }
 
 /**
  * Deterministic display spelling for one sector identity: a
  * mixed-case spelling ('Banking') wins over all-upper/all-lower
  * variants, then lexicographic order — independent of input order.
+ * Aggregation/display use only; never persisted back over a label.
  */
 export function preferredSectorLabel(a: string, b: string): string {
+    requireSectorLabel(a);
+    requireSectorLabel(b);
     const mixed = (label: string): boolean =>
         /\p{Lu}/u.test(label) && /\p{Ll}/u.test(label);
     if (mixed(a) !== mixed(b)) {return mixed(a) ? a : b;}

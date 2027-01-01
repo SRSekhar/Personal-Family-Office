@@ -327,56 +327,128 @@ describe('analyzePlanningSensitivity', () => {
         // Base projection 238,464 against a 240,000 target: short by 1,536.
         // Return 13%: 239,994. Return 11%: 236,935.
         // Contribution +10%: 251,113 (on track). Contribution -10%: 225,819.
-        // Inflation +1pp on the target: 256,800 target against 238,464.
+        // Inflation rows move the nominal target by the delta only
+        // (A01-C02-04): +1pp target 240,000 x 1.07/1.06 = 242,264;
+        // -1pp target 240,000 x 1.05/1.06 = 237,736 (on track). The old
+        // absolute-rate row double-counted base inflation (256,800).
         const analysis = analyzePlanningSensitivity(GOAL, {
             asOfDate: AS_OF,
             expectedAnnualReturn: 0.12,
             annualInflationRate: 0.06,
         });
-        expect(analysis.scenarioCount).toBe(6);
-        expect(analysis.onTrackCount).toBe(1);
+        expect(analysis.scenarioCount).toBe(7);
+        expect(analysis.onTrackCount).toBe(2);
         expect(analysis.scenarios[0]).toEqual({
-            label: 'Base assumptions',
+            label: 'Base assumptions (return 12.00%, inflation 6.00%)',
             projectedPaise: 238_464,
             targetPaise: 240_000,
             shortfallPaise: 1_536,
             isOnTrack: false,
         });
         expect(analysis.scenarios[1]).toEqual({
-            label: 'Return 13.00%',
+            label: 'Return +1.00pp (to 13.00%)',
             projectedPaise: 239_994,
             targetPaise: 240_000,
             shortfallPaise: 6,
             isOnTrack: false,
         });
         expect(analysis.scenarios[2]).toEqual({
-            label: 'Return 11.00%',
+            label: 'Return -1.00pp (to 11.00%)',
             projectedPaise: 236_935,
             targetPaise: 240_000,
             shortfallPaise: 3_065,
             isOnTrack: false,
         });
         expect(analysis.scenarios[3]).toEqual({
-            label: 'Contribution +10%',
+            label: 'Contribution +10.00% (to 11000 paise/month)',
             projectedPaise: 251_113,
             targetPaise: 240_000,
             shortfallPaise: 0,
             isOnTrack: true,
         });
         expect(analysis.scenarios[4]).toEqual({
-            label: 'Contribution -10%',
+            label: 'Contribution -10.00% (to 9000 paise/month)',
             projectedPaise: 225_819,
             targetPaise: 240_000,
             shortfallPaise: 14_181,
             isOnTrack: false,
         });
         expect(analysis.scenarios[5]).toEqual({
-            label: 'Inflation +1pp on target',
+            label: 'Inflation +1.00pp on target (6.00% to 7.00%; delta only)',
             projectedPaise: 238_464,
-            targetPaise: 256_800,
-            shortfallPaise: 18_336,
+            targetPaise: 242_264,
+            shortfallPaise: 3_800,
             isOnTrack: false,
         });
+        expect(analysis.scenarios[6]).toEqual({
+            label: 'Inflation -1.00pp on target (6.00% to 5.00%; delta only)',
+            projectedPaise: 238_464,
+            targetPaise: 237_736,
+            shortfallPaise: 0,
+            isOnTrack: true,
+        });
+        // Defaults are echoed, never silent; rows are not bounds.
+        expect(analysis.assumptions).toEqual({
+            expectedAnnualReturn: 0.12,
+            annualInflationRate: 0.06,
+            returnDelta: 0.01,
+            contributionDelta: 0.1,
+            inflationDelta: 0.01,
+        });
+        expect(analysis.disclosure).toMatch(/not.*adverse\/best-case bounds/);
+        expect(analysis.disclosure).toMatch(/not a forecast/);
+        expect(analysis.omittedScenarios).toEqual([]);
+        expect(analysis.disclosure).toMatch(/No variation was omitted/);
+    });
+
+    it('names omitted variations and the shrunken denominator instead of clamping', () => {
+        // Inflation 0.50% - 1.00pp would be -0.50%: omitted, named,
+        // and scenarioCount counts only the 6 evaluated rows.
+        const lowInflation = analyzePlanningSensitivity(GOAL, {
+            asOfDate: AS_OF,
+            expectedAnnualReturn: 0.12,
+            annualInflationRate: 0.005,
+        });
+        expect(lowInflation.scenarios.some((row) => row.label.startsWith('Inflation -'))).toBe(false);
+        expect(lowInflation.omittedScenarios).toEqual([
+            'Inflation -1.00pp omitted: it would be -0.50% (below 0%); it was not clamped to 0%.',
+        ]);
+        expect(lowInflation.scenarioCount).toBe(6);
+        expect(lowInflation.disclosure).toMatch(/Omitted, not clamped: Inflation -1\.00pp omitted/);
+        expect(lowInflation.disclosure).toMatch(/denominator excludes the omitted/);
+        // Return -99.50% - 1.00pp would be -100.50%: same treatment.
+        const lowReturn = analyzePlanningSensitivity(GOAL, {
+            asOfDate: AS_OF,
+            expectedAnnualReturn: -0.995,
+            annualInflationRate: 0.06,
+        });
+        expect(lowReturn.scenarios.some((row) => row.label.startsWith('Return -'))).toBe(false);
+        expect(lowReturn.omittedScenarios.join(' '))
+            .toMatch(/Return -1\.00pp omitted: it would be -100\.50% \(at or below -100%\)/);
+        expect(lowReturn.scenarioCount).toBe(6);
+    });
+
+    it('inflation sensitivity does not double-count base inflation (A01-C02-04 repro)', () => {
+        // Audit repro shape: 100,000 target, 12 months, 6% base, +1pp.
+        // Delta-only target is 100,000 x 1.07/1.06 = 100,943, not the
+        // old absolute-rate 107,000 and not the base 100,000.
+        const analysis = analyzePlanningSensitivity(
+            { ...GOAL, targetAmountPaise: 100_000 },
+            { asOfDate: AS_OF, expectedAnnualReturn: 0.12, annualInflationRate: 0.06 },
+        );
+        const up = analysis.scenarios.find((row) => row.label.startsWith('Inflation +'));
+        expect(up?.targetPaise).toBe(100_943);
+    });
+
+    it('refuses a contribution delta above 100% instead of a negative contribution', () => {
+        expect(() =>
+            analyzePlanningSensitivity(GOAL, {
+                asOfDate: AS_OF,
+                expectedAnnualReturn: 0.12,
+                annualInflationRate: 0.06,
+                contributionDelta: 1.5,
+            }),
+        ).toThrow(/contributionDelta must be at most 1/);
     });
 });
 
