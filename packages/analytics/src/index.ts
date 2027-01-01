@@ -120,6 +120,8 @@ export type {
     FamilyWealthPriorSnapshot,
     FamilyWealthSectorConcentration,
 } from './FamilyWealthAnalysis.js';
+export { annotateFamilyNetWorth } from './FamilyWealthProvenance.js';
+export type { FamilyNetWorthProvenance } from './FamilyWealthProvenance.js';
 export {
     analyzeConsolidatedFamilyWealth,
     summarizeLoanRepayment,
