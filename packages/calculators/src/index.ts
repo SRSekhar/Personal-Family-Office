@@ -56,6 +56,33 @@ export type {
     FireMonteCarloResult,
 } from './FireSimulator.js';
 
+export {
+    MAX_SCENARIO_LAB_CHANGES_PER_SCENARIO,
+    MAX_SCENARIO_LAB_SCENARIOS,
+    SCENARIO_LAB_DISCLAIMER,
+    applyScenarioLabChanges,
+    compareScenarioLabScenarios,
+} from './ScenarioLab.js';
+export type {
+    ScenarioLabAssumptionChange,
+    ScenarioLabCashflowSummary,
+    ScenarioLabChange,
+    ScenarioLabColumn,
+    ScenarioLabContributionChange,
+    ScenarioLabDelta,
+    ScenarioLabFireColumn,
+    ScenarioLabFireSummary,
+    ScenarioLabIncomeInterruptionChange,
+    ScenarioLabLoanColumn,
+    ScenarioLabLoanPrepaymentVsInvestChange,
+    ScenarioLabMajorExpenseChange,
+    ScenarioLabRequest,
+    ScenarioLabResult,
+    ScenarioLabRetirementAgeChange,
+    ScenarioLabScenario,
+    ScenarioLabUnchangedChange,
+} from './ScenarioLab.js';
+
 export { calculateXirr } from './Xirr.js';
 export { analyzeInvestmentPerformanceMath } from './InvestmentPerformanceMath.js';
 export type {
@@ -78,6 +105,23 @@ export type { FinancialPosition, FinancialPositionContext } from './FinancialPos
 
 export { calculateGoalProgress } from './GoalProgress.js';
 export type { GoalProgressInput, GoalProgressResult } from './GoalProgress.js';
+
+export { GOAL_EARMARKING_ASSUMPTIONS, analyzeGoalEarmarking } from './GoalEarmarking.js';
+export type {
+    AssetEarmark,
+    AssetEarmarkingAnalysis,
+    CashflowAllocation,
+    ContributionEarmark,
+    EarmarkableAsset,
+    EarmarkingGoal,
+    GoalEarmarkDetail,
+    GoalEarmarkingAnalysis,
+    GoalEarmarkingConflict,
+    GoalEarmarkingConflictKind,
+    GoalEarmarkingInput,
+    GoalFundingAnalysis,
+    GoalFundingStatus,
+} from './GoalEarmarking.js';
 
 export {
     MAX_PLANNING_MONTHS,
