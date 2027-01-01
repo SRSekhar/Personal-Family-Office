@@ -40,6 +40,22 @@ describe('classification → risk holding adapter', () => {
         expect(result.unclassifiedInstrumentIds).toEqual(['mystery']);
         expect(result.resolvedByInstrumentId.get('eq-1')?.sector?.provenance).toBe('user-entered');
     });
+
+    it('treats sector spelling variants as one sector, preserving the caller label (WP30-02)', () => {
+        const result = applyInstrumentClassificationsToRiskHoldings([
+            { instrumentId: 'eq-1', label: 'Equity', sector: '  banking ', valueMinorUnits: 100 },
+        ], classifications, '2026-06-01');
+        expect(result.conflicts).toEqual([]);
+        expect(result.holdings[0]?.sector).toBe('  banking ');
+        // A genuinely different sector still conflicts, with both
+        // recorded spellings reported exactly.
+        const conflicting = applyInstrumentClassificationsToRiskHoldings([
+            { instrumentId: 'eq-1', label: 'Equity', sector: 'Energy', valueMinorUnits: 100 },
+        ], classifications, '2026-06-01');
+        expect(conflicting.conflicts).toEqual([
+            { instrumentId: 'eq-1', field: 'sector', holdingValue: 'Energy', classificationValue: 'Banking' },
+        ]);
+    });
 });
 
 describe('classification coverage/staleness', () => {

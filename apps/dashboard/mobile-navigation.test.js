@@ -29,6 +29,10 @@ describe('mobile navigation disclosure (A01-C10-01)', () => {
         expect(mobile).toContain('@media(max-width:680px)');
         expect(mobile).toContain('.mobile-nav-toggle{display:inline-flex');
         expect(mobile).toContain('.sidebar.mobile-nav-open nav{display:grid');
+        // The single grid column must be allowed to shrink below the
+        // longest label's min-content, or the open list overflows a
+        // 320px viewport horizontally (WP30-03).
+        expect(mobile).toContain('grid-template-columns:minmax(0,1fr)');
         expect(mobile).toContain('overflow-y:auto');
     });
 
@@ -43,5 +47,54 @@ describe('mobile navigation disclosure (A01-C10-01)', () => {
         expect(app.match(/mobileNavToggle\?\.focus\(\)/g)?.length).toBeGreaterThanOrEqual(2);
         // Crossing to desktop resets the disclosure state.
         expect(app).toContain("mobileNavQuery.addEventListener('change'");
+    });
+
+    // WP30-03: the behavioural journey (e2e-product-journey step 1M,
+    // 320px/375px, CI-only) is the real proof; these pins keep the
+    // focus rules it exercises from being simplified away.
+    it('scopes Escape to the disclosure and yields to modal dialogs', async () => {
+        const app = await readFile(new URL('./app.js', import.meta.url), 'utf8');
+        // Escape elsewhere on the page must not close the disclosure
+        // or steal focus to the toggle.
+        expect(app).toContain('active !== mobileNavToggle');
+        expect(app).toContain('primaryNavigation?.contains(active)');
+        // An open modal dialog owns Escape; an already-handled
+        // Escape is not re-handled here.
+        expect(app).toContain("document.querySelector('dialog[open]')");
+        expect(app).toContain('event.defaultPrevented');
+    });
+
+    it('rescues focus when a breakpoint crossing hides the focused control', async () => {
+        const app = await readFile(new URL('./app.js', import.meta.url), 'utf8');
+        // To desktop: the toggle hides, focus lands on the current
+        // destination in the always-visible nav.
+        expect(app).toContain('querySelector(\'[aria-current="page"]\')');
+        // To mobile: a focused link inside the now-hidden list
+        // hands focus to the toggle.
+        expect(app).toContain('else if (primaryNavigation?.contains(active))');
+        // The rescue must survive the browser dropping focus to
+        // <body> before the change event fires.
+        expect(app).toContain('lastMobileNavFocus');
+    });
+
+    it('restores toggle focus after destination navigation, not during it', async () => {
+        const app = await readFile(new URL('./app.js', import.meta.url), 'utf8');
+        // Fragment navigation runs after the click handler and
+        // resets focus to <body>; a synchronous toggle focus in
+        // the handler is undone (first CI run of journey step 1M).
+        // The restore must be deferred past navigation and must
+        // not scroll away from the destination section.
+        expect(app).toContain('requestAnimationFrame(() => {');
+        expect(app).toContain('mobileNavToggle?.focus({ preventScroll: true })');
+    });
+
+    it('forgets a stale rescue target instead of stealing focus later', async () => {
+        const app = await readFile(new URL('./app.js', import.meta.url), 'utf8');
+        // Clicking a non-focusable area outside drops focus to
+        // <body> with no focusin; the recorded control must be
+        // forgotten then, and a dropped-focus record that did not
+        // move focus is consumed by the crossing that read it.
+        expect(app).toContain("document.addEventListener('pointerdown'");
+        expect(app).toContain('if (focusDropped && lastMobileNavFocus === active)');
     });
 });
