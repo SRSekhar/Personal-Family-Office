@@ -120,6 +120,16 @@ The solver calculates the inflation-adjusted target corpus and solves for the co
 
 This is deterministic scenario math, not a recommendation or guarantee. It excludes taxes, fees, volatility, sequence-of-returns risk, changing contributions, pension/benefit income, and longevity adjustments. The contribution is held constant in nominal terms; assumptions should be disclosed and tested for sensitivity.
 
+### FIRE lifecycle simulation, sensitivity and Monte Carlo
+
+`simulateFireLifecycle`, `fireSensitivityTable`, `compareFireSimulationScenarios` and `simulateFireMonteCarlo` (in `FireSimulator.ts`) are simulations under caller-supplied assumptions only — never forecasts, recommendations or guarantees. No return, inflation, withdrawal-rate or volatility default exists in the module; every assumption must be supplied and is echoed in the result. The return assumption is an **effective** annual rate (monthly rate `(1 + r)^(1/12) - 1`, not `r/12`); inflation, expenses and contributions follow deterministic stated paths, and taxes/fees are excluded.
+
+Sensitivity rows vary **one assumption at a time** around the caller's base (deltas are caller-supplied) and carry the absolute return/inflation/contribution each row used. They are directional variations, not adverse/base/best cases, not bounds on outcomes and not a combined stress. A variation that would leave the valid range (return ≤ −100%, inflation < 0%) is omitted rather than clamped, so a table can be asymmetric near those bounds; a contribution delta above 100% is refused. Rows whose run ended before the target age flag `balanceAtTargetAgeIsEndingBalance` instead of presenting an ending balance as a target-age balance.
+
+Monte Carlo requires caller-supplied trials, seed and volatility, and echoes all three plus the return/inflation assumptions. Monthly returns are independent normal draws (mean from the effective annual return, standard deviation `annualVolatility/sqrt(12)`) floored at −99%/month; the floor truncates the left tail and raises the effective mean whenever it binds, so floored draws are counted (`flooredMonthlyDraws`) and warned. Percentiles are nearest-rank over sorted ending balances (median averages the two middle balances for an even trial count); the exact model and percentile definitions travel in `returnModel`/`percentileMethod`. `survivedShare` is a share of simulated paths, not a probability of real outcomes, and is explicitly "not depleted by the cap" when the 1200-month truncation binds.
+
+Persisted runs are stale for the monthly report after the existing 45-day limit; that threshold is implemented policy still pending owner ruling (AUDIT-01 OD-04) and is disclosed wherever it applies rather than treated as settled.
+
 ### XIRR (irregular cash-flow return)
 
 ```typescript

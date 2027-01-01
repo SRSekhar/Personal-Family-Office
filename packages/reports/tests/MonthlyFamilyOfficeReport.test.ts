@@ -307,7 +307,8 @@ describe('renderers', () => {
         expect(html).toContain('2026-11-30T00:00:00.000Z');
         expect(html).not.toContain('<script>alert(1)</script>');
         expect(html).toContain('&lt;script&gt;');
-        expect(html).toContain('not a guaranteed outcome');
+        expect(html).toContain('not a forecast or guaranteed outcome');
+        expect(html).toContain('threshold pending owner ruling');
     });
 
     it('CSV is spreadsheet-safe with integer paise and missing-data rows', () => {

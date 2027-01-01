@@ -151,6 +151,79 @@ describe('simulateFireLifecycle', () => {
             .toBeGreaterThan(scenarios[0].result.balanceAtTargetAgePaise);
     });
 
+    it('sensitivity rows carry absolute assumptions, symmetric inflation, no adverse/best labels', () => {
+        const rows = fireSensitivityTable(
+            { ...base, expectedAnnualReturn: 0.08, annualInflationRate: 0.05 },
+            { returnDelta: 0.01, inflationDelta: 0.01, contributionDeltaRate: 0.1 },
+        );
+        expect(rows.map((r) => r.label)).toEqual([
+            'Base assumptions (yours): return 8.00%, inflation 5.00%',
+            'Return +1.00pp (to 9.00%)',
+            'Return -1.00pp (to 7.00%)',
+            'Inflation +1.00pp (to 6.00%)',
+            'Inflation -1.00pp (to 4.00%)',
+            'Contribution +10.00% (to 11000000 paise/month)',
+            'Contribution -10.00% (to 9000000 paise/month)',
+        ]);
+        expect(rows.map((r) => r.label).join(' ')).not.toMatch(/adverse|best|worst/i);
+        // One-at-a-time: each row moves exactly one assumption from base.
+        for (const row of rows.slice(1)) {
+            const moved = [
+                row.expectedAnnualReturn !== 0.08,
+                row.annualInflationRate !== 0.05,
+                row.monthlyContributionPaise !== base.monthlyContributionPaise,
+            ].filter(Boolean).length;
+            expect(moved).toBe(1);
+        }
+        // Inflation below 0% is omitted, never clamped: asymmetry disclosed by absence + label set.
+        const lowInflation = fireSensitivityTable(
+            { ...base, annualInflationRate: 0.005 },
+            { returnDelta: 0.01, inflationDelta: 0.01, contributionDeltaRate: 0.1 },
+        );
+        expect(lowInflation.some((r) => r.label.startsWith('Inflation -'))).toBe(false);
+        expect(lowInflation.some((r) => r.label.startsWith('Inflation +'))).toBe(true);
+        expect(() => fireSensitivityTable(base,
+            { returnDelta: 0.01, inflationDelta: 0.01, contributionDeltaRate: 1.5 }))
+            .toThrow(/contributionDeltaRate must be at most 1/);
+        // Ending balance is flagged, not presented as a target-age balance:
+        // age 0, target 110 (1320 months) exceeds the 1200-month cap.
+        const capped = fireSensitivityTable(
+            { ...base, currentAgeYears: 0, targetAgeYears: 110, lifeExpectancyAgeYears: 120,
+                investableAssetsPaise: 1_50_00_000_00, illiquidAssetsPaise: 0, liabilitiesPaise: 0,
+                monthlyContributionPaise: 0, monthlyExpensesTodayPaise: 100_00 },
+            { returnDelta: 0.01, inflationDelta: 0.01, contributionDeltaRate: 0.1 },
+        );
+        expect(capped.every((r) => r.balanceAtTargetAgeIsEndingBalance)).toBe(true);
+        expect(capped[0].simulationEndAgeYears).toBe(100);
+        expect(rows.every((r) => !r.balanceAtTargetAgeIsEndingBalance)).toBe(true);
+    });
+
+    it('Monte Carlo discloses model, seed inputs, percentile method and floor bias', () => {
+        const input = { ...base, expectedAnnualReturn: 0.09, annualInflationRate: 0.05 };
+        const mc = simulateFireMonteCarlo(input, { trials: 100, seed: 42, annualVolatility: 0.15 });
+        expect(mc.seed).toBe(42);
+        expect(mc.expectedAnnualReturn).toBe(0.09);
+        expect(mc.annualInflationRate).toBe(0.05);
+        expect(mc.returnModel).toMatch(/normal monthly returns/);
+        expect(mc.returnModel).toMatch(/floored at -99% per month/);
+        expect(mc.returnModel).toMatch(/deterministic in every path/);
+        expect(mc.percentileMethod).toMatch(/nearest-rank ceil\(0\.10 \* trials\)-th smallest/);
+        expect(mc.tenthPercentileBalancePaise).toBeLessThanOrEqual(mc.medianBalanceAtLifeExpectancyPaise);
+        expect(mc.totalMonthlyDraws).toBeGreaterThan(0);
+        expect(mc.flooredMonthlyDraws).toBeLessThanOrEqual(mc.totalMonthlyDraws);
+        // Extreme volatility (audit probe): the -99% floor binds and must
+        // be counted and warned, not silently raise the effective mean.
+        const extreme = simulateFireMonteCarlo(input, { trials: 50, seed: 7, annualVolatility: 3 });
+        expect(extreme.flooredMonthlyDraws).toBeGreaterThan(0);
+        expect(extreme.warnings.join(' ')).toMatch(/hit the -99%\/month floor/);
+        expect(extreme.warnings.join(' ')).toMatch(/effective mean return/);
+        // Single trial: median and 10th percentile are that path's ending balance.
+        const single = simulateFireMonteCarlo(input, { trials: 1, seed: 5, annualVolatility: 0 });
+        expect(single.medianBalanceAtLifeExpectancyPaise)
+            .toBe(single.tenthPercentileBalancePaise);
+        expect(single.flooredMonthlyDraws).toBe(0);
+    });
+
     it('Monte Carlo is deterministic for a seed and needs explicit volatility', () => {
         const input = { ...base, expectedAnnualReturn: 0.09, annualInflationRate: 0.05 };
         const a = simulateFireMonteCarlo(input, { trials: 100, seed: 42, annualVolatility: 0.15 });
