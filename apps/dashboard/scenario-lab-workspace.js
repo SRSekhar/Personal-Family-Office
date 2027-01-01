@@ -271,8 +271,9 @@ export const SCENARIO_LAB_COPY = Object.freeze({
     heading: 'Scenario lab',
     emptyState:
         'Define your own base assumptions and at least two scenarios to compare side by ' +
-        'side. Nothing is prefilled — no return, inflation or contribution is assumed for ' +
-        'you — and nothing you enter here is saved. Scenario names and labels are your ' +
+        'side. Nothing is prefilled by this workspace — no return, inflation or ' +
+        'contribution is assumed for you — and nothing you enter here is saved. ' +
+        'Scenario names and labels are your ' +
         'words; a column is only “adverse” or “best” if you named and set it that way.',
     missingNote:
         'Every base field is required: a blank field blocks the run and is named, never ' +
@@ -331,6 +332,23 @@ function isBlank(value) {
     return value === undefined || value === null || String(value).trim() === '';
 }
 
+/** True only for a real calendar date in YYYY-MM-DD form (2027-02-31 is not). */
+function isRealCalendarDate(text) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+    if (match === null) {
+        return false;
+    }
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    if (month < 1 || month > 12 || day < 1) {
+        return false;
+    }
+    const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    return day <= daysInMonth[month - 1];
+}
+
 function convertField(rawValue, field, problems, context) {
     const label = `${context}: ${field.label}`;
     try {
@@ -350,8 +368,8 @@ function convertField(rawValue, field, problems, context) {
             }
             case 'date': {
                 const text = String(rawValue ?? '').trim();
-                if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) {
-                    throw new Error(`${label} must be a YYYY-MM-DD date.`);
+                if (!isRealCalendarDate(text)) {
+                    throw new Error(`${label} must be a real calendar date (YYYY-MM-DD).`);
                 }
                 return text;
             }
@@ -562,95 +580,206 @@ export function formatScenarioLabDeltaPaise(paise) {
     return paise > 0 ? `+${formatScenarioLabPaise(paise)}` : formatScenarioLabPaise(paise);
 }
 
+/**
+ * Exact percent echo of a decimal assumption: the entered value, never
+ * rounded to a display precision (8.123% stays 8.123%, 0.001% stays
+ * 0.001%, neither becomes 8.12% / 0.00%). Binary floating-point noise
+ * beyond 15 significant digits is trimmed so 0.08123 echoes as the
+ * 8.123% that was entered, and exponent notation is expanded so the
+ * echo is always a plain decimal.
+ */
 function formatPercent(decimal) {
-    return `${(decimal * 100).toFixed(2)}%`;
+    requireFiniteNumber(decimal, 'percent assumption');
+    const percent = decimal * 100;
+    if (percent === 0) {
+        return '0%';
+    }
+    let text = percent.toPrecision(15);
+    if (text.includes('e') || text.includes('E')) {
+        const [mantissa, exponentText] = text.split(/[eE]/);
+        const exponent = Number(exponentText);
+        const sign = mantissa.startsWith('-') ? '-' : '';
+        const digits = mantissa.replace('-', '').replace('.', '');
+        const point = mantissa.replace('-', '').indexOf('.');
+        const integerDigits = point === -1 ? digits.length : point;
+        const newPoint = integerDigits + exponent;
+        if (newPoint <= 0) {
+            text = `${sign}0.${'0'.repeat(-newPoint)}${digits}`;
+        } else if (newPoint >= digits.length) {
+            text = `${sign}${digits}${'0'.repeat(newPoint - digits.length)}`;
+        } else {
+            text = `${sign}${digits.slice(0, newPoint)}.${digits.slice(newPoint)}`;
+        }
+    }
+    if (text.includes('.')) {
+        text = text.replace(/0+$/, '').replace(/\.$/, '');
+    }
+    return `${text}%`;
 }
 
 function formatAgeYears(ageYears) {
     return Number.isInteger(ageYears) ? String(ageYears) : ageYears.toFixed(1);
 }
 
-function requireFiniteNumber(value, what) {
-    if (typeof value !== 'number' || !Number.isFinite(value)) {
-        throw new Error(`Scenario lab result is malformed: ${what} must be a number.`);
+function malformed(what) {
+    return new Error(`Scenario lab result is malformed: ${what}.`);
+}
+
+function requireRecord(value, what) {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+        throw malformed(`${what} must be an object`);
     }
     return value;
 }
 
-function requirePaiseOrNull(value, what) {
-    if (value === null) {
-        return null;
+function requireFiniteNumber(value, what) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+        throw malformed(`${what} must be a number`);
     }
+    return value;
+}
+
+function requireInteger(value, what) {
     if (typeof value !== 'number' || !Number.isSafeInteger(value)) {
-        throw new Error(`Scenario lab result is malformed: ${what} must be integer paise or null.`);
+        throw malformed(`${what} must be a whole number`);
+    }
+    return value;
+}
+
+function requireNonNegativeInteger(value, what) {
+    const integer = requireInteger(value, what);
+    if (integer < 0) {
+        throw malformed(`${what} must not be negative`);
+    }
+    return integer;
+}
+
+/** Integer paise, never null: a missing figure is refused, not rendered. */
+function requirePaise(value, what) {
+    if (typeof value !== 'number' || !Number.isSafeInteger(value)) {
+        throw malformed(`${what} must be integer paise`);
+    }
+    return value;
+}
+
+function requireNonEmptyString(value, what) {
+    if (typeof value !== 'string' || value.trim() === '') {
+        throw malformed(`${what} must be a non-empty string`);
+    }
+    return value;
+}
+
+function requireStringArray(value, what, { nonEmpty = false } = {}) {
+    if (!Array.isArray(value) || (nonEmpty && value.length === 0)) {
+        throw malformed(
+            nonEmpty ? `${what} must be a non-empty array` : `${what} must be an array`,
+        );
+    }
+    for (const entry of value) {
+        requireNonEmptyString(entry, `${what} entry`);
+    }
+    return value;
+}
+
+function requireDateString(value, what) {
+    if (typeof value !== 'string' || !isRealCalendarDate(value)) {
+        throw malformed(`${what} must be a real calendar date (YYYY-MM-DD)`);
     }
     return value;
 }
 
 function effectiveInputLines(input) {
-    if (input === null || typeof input !== 'object') {
-        throw new Error('Scenario lab result is malformed: effective assumptions are missing.');
-    }
+    requireRecord(input, 'effective assumptions');
     const lines = [
-        `As of ${String(input.asOfDate)}; age ${formatAgeYears(requireFiniteNumber(input.currentAgeYears, 'currentAgeYears'))} ` +
+        `As of ${requireDateString(input.asOfDate, 'asOfDate')}; age ${formatAgeYears(requireFiniteNumber(input.currentAgeYears, 'currentAgeYears'))} ` +
             `→ target ${formatAgeYears(requireFiniteNumber(input.targetAgeYears, 'targetAgeYears'))} ` +
             `→ life expectancy ${formatAgeYears(requireFiniteNumber(input.lifeExpectancyAgeYears, 'lifeExpectancyAgeYears'))}`,
-        `Investable ${formatScenarioLabPaise(requirePaiseOrNull(input.investableAssetsPaise, 'investableAssetsPaise'))} · ` +
-            `illiquid ${formatScenarioLabPaise(requirePaiseOrNull(input.illiquidAssetsPaise, 'illiquidAssetsPaise'))} · ` +
-            `liabilities ${formatScenarioLabPaise(requirePaiseOrNull(input.liabilitiesPaise, 'liabilitiesPaise'))}`,
-        `Contribution ${formatScenarioLabPaise(requirePaiseOrNull(input.monthlyContributionPaise, 'monthlyContributionPaise'))}/month ` +
+        `Investable ${formatScenarioLabPaise(requirePaise(input.investableAssetsPaise, 'investableAssetsPaise'))} · ` +
+            `illiquid ${formatScenarioLabPaise(requirePaise(input.illiquidAssetsPaise, 'illiquidAssetsPaise'))} · ` +
+            `liabilities ${formatScenarioLabPaise(requirePaise(input.liabilitiesPaise, 'liabilitiesPaise'))}`,
+        `Contribution ${formatScenarioLabPaise(requirePaise(input.monthlyContributionPaise, 'monthlyContributionPaise'))}/month ` +
             `growing ${formatPercent(requireFiniteNumber(input.annualContributionGrowthRate, 'annualContributionGrowthRate'))}/yr`,
         `Return ${formatPercent(requireFiniteNumber(input.expectedAnnualReturn, 'expectedAnnualReturn'))} · ` +
             `inflation ${formatPercent(requireFiniteNumber(input.annualInflationRate, 'annualInflationRate'))} · ` +
-            `expenses today ${formatScenarioLabPaise(requirePaiseOrNull(input.monthlyExpensesTodayPaise, 'monthlyExpensesTodayPaise'))}/month · ` +
+            `expenses today ${formatScenarioLabPaise(requirePaise(input.monthlyExpensesTodayPaise, 'monthlyExpensesTodayPaise'))}/month · ` +
             `withdrawal rate ${formatPercent(requireFiniteNumber(input.withdrawalRate, 'withdrawalRate'))} ` +
             '(all caller-supplied assumptions)',
     ];
-    const events = Array.isArray(input.events) ? input.events : [];
+    const events = input.events === undefined ? [] : input.events;
+    if (!Array.isArray(events)) {
+        throw malformed('effectiveInput.events must be an array');
+    }
     if (events.length > 0) {
         lines.push(
             `Events in the effective input: ${events
-                .map((event) => `${String(event.label)} from month ${String(event.startMonth)}`)
+                .map((event) => {
+                    requireRecord(event, 'effectiveInput event');
+                    const label = requireNonEmptyString(event.label, 'event label');
+                    const startMonth = requireNonNegativeInteger(
+                        event.startMonth,
+                        'event startMonth',
+                    );
+                    return `${label} from month ${startMonth}`;
+                })
                 .join('; ')}`,
         );
     }
     return lines;
 }
 
-function fireColumnViewModel(column, referenceScenarioId) {
-    const summary = column.summary;
-    if (summary === null || typeof summary !== 'object') {
-        throw new Error(`Scenario lab result is malformed: column ${column.id} has no summary.`);
+function callerLabelText(column) {
+    if (column.callerLabel === null) {
+        return 'no caller label';
     }
-    const delta = column.deltaVsReference;
-    if (delta === null || typeof delta !== 'object') {
-        throw new Error(`Scenario lab result is malformed: column ${column.id} has no delta.`);
+    return `caller label: ${requireNonEmptyString(column.callerLabel, 'callerLabel')}`;
+}
+
+function fireColumnViewModel(column, referenceScenarioId) {
+    const summary = requireRecord(column.summary, `column ${column.id} summary`);
+    const delta = requireRecord(column.deltaVsReference, `column ${column.id} deltaVsReference`);
+    requireRecord(summary.cashflow, `column ${column.id} summary.cashflow`);
+    const targetAgeYears = requireFiniteNumber(summary.targetAgeYears, 'targetAgeYears');
+    if (typeof summary.reachedByTargetAge !== 'boolean') {
+        throw malformed('reachedByTargetAge must be a boolean');
     }
     const fiAge = summary.financialIndependenceAgeYears;
     const fiDate = summary.financialIndependenceDate;
+    if ((fiAge === null) !== (fiDate === null)) {
+        throw malformed(
+            'financialIndependenceAgeYears and financialIndependenceDate must both be ' +
+                'null (unknown) or both be present',
+        );
+    }
+    if (fiAge !== null) {
+        requireFiniteNumber(fiAge, 'financialIndependenceAgeYears');
+        requireDateString(fiDate, 'financialIndependenceDate');
+    }
+    if (summary.depletionAgeYears !== null) {
+        requireFiniteNumber(summary.depletionAgeYears, 'depletionAgeYears');
+    }
     const rows = [
         {
             label: 'Financial independence (simulated)',
             value:
                 fiAge === null || fiDate === null
                     ? SCENARIO_LAB_COPY.unknownText
-                    : `age ${formatAgeYears(requireFiniteNumber(fiAge, 'financialIndependenceAgeYears'))} on ${String(fiDate)}` +
-                      ` (${summary.reachedByTargetAge ? 'by' : 'after'} target age ${formatAgeYears(summary.targetAgeYears)}; not a forecast)`,
+                    : `age ${formatAgeYears(requireFiniteNumber(fiAge, 'financialIndependenceAgeYears'))} on ${fiDate}` +
+                      ` (${summary.reachedByTargetAge ? 'by' : 'after'} target age ${formatAgeYears(targetAgeYears)}; not a forecast)`,
         },
         {
             label: "Corpus at this scenario's own target age",
             value:
-                `(age ${formatAgeYears(summary.targetAgeYears)}) ` +
+                `(age ${formatAgeYears(targetAgeYears)}) ` +
                 formatScenarioLabPaise(
-                    requirePaiseOrNull(summary.balanceAtTargetAgePaise, 'balanceAtTargetAgePaise'),
+                    requirePaise(summary.balanceAtTargetAgePaise, 'balanceAtTargetAgePaise'),
                 ),
         },
         {
             label: "Target corpus at this scenario's own target age",
             value:
-                `(age ${formatAgeYears(summary.targetAgeYears)}) ` +
+                `(age ${formatAgeYears(targetAgeYears)}) ` +
                 formatScenarioLabPaise(
-                    requirePaiseOrNull(
+                    requirePaise(
                         summary.targetCorpusAtTargetAgePaise,
                         'targetCorpusAtTargetAgePaise',
                     ),
@@ -659,7 +788,7 @@ function fireColumnViewModel(column, referenceScenarioId) {
         {
             label: 'Surplus / shortfall at target age (corpus − target corpus)',
             value: formatScenarioLabDeltaPaise(
-                requirePaiseOrNull(
+                requirePaise(
                     summary.surplusOrShortfallAtTargetAgePaise,
                     'surplusOrShortfallAtTargetAgePaise',
                 ),
@@ -669,7 +798,7 @@ function fireColumnViewModel(column, referenceScenarioId) {
             label: 'Ending corpus (with the age actually simulated to)',
             value:
                 formatScenarioLabPaise(
-                    requirePaiseOrNull(
+                    requirePaise(
                         summary.balanceAtLifeExpectancyPaise,
                         'balanceAtLifeExpectancyPaise',
                     ),
@@ -687,41 +816,44 @@ function fireColumnViewModel(column, referenceScenarioId) {
         {
             label: 'Total contributions (gross, simulated months)',
             value: formatScenarioLabPaise(
-                requirePaiseOrNull(
-                    summary.cashflow?.totalContributionsPaise,
-                    'totalContributionsPaise',
-                ),
+                requirePaise(summary.cashflow.totalContributionsPaise, 'totalContributionsPaise'),
             ),
         },
         {
             label: 'Total withdrawals (simulated months)',
             value: formatScenarioLabPaise(
-                requirePaiseOrNull(
-                    summary.cashflow?.totalWithdrawalsPaise,
-                    'totalWithdrawalsPaise',
-                ),
+                requirePaise(summary.cashflow.totalWithdrawalsPaise, 'totalWithdrawalsPaise'),
             ),
         },
         {
             label: 'Events net (expenses, interruptions and other events actually reached)',
             value: formatScenarioLabDeltaPaise(
-                requirePaiseOrNull(summary.cashflow?.totalEventNetPaise, 'totalEventNetPaise'),
+                requirePaise(summary.cashflow.totalEventNetPaise, 'totalEventNetPaise'),
             ),
         },
         {
             label: 'Net cashflow (contributions − withdrawals + events net)',
             value: formatScenarioLabDeltaPaise(
-                requirePaiseOrNull(summary.cashflow?.netCashflowPaise, 'netCashflowPaise'),
+                requirePaise(summary.cashflow.netCashflowPaise, 'netCashflowPaise'),
             ),
         },
     ];
+    // Paise deltas are always computable in the canonical result; a
+    // null here is malformed, not unknown. Only the FI months/age
+    // deltas below may be null (unknown, never zero).
     const deltaPaiseRow = (label, value) => ({
         label,
-        value:
-            value === null
-                ? SCENARIO_LAB_COPY.unknownText
-                : formatScenarioLabDeltaPaise(requirePaiseOrNull(value, label)),
+        value: formatScenarioLabDeltaPaise(requirePaise(value, label)),
     });
+    if (delta.monthsToFinancialIndependence !== null) {
+        requireInteger(delta.monthsToFinancialIndependence, 'monthsToFinancialIndependence delta');
+    }
+    if (delta.financialIndependenceAgeYears !== null) {
+        requireFiniteNumber(
+            delta.financialIndependenceAgeYears,
+            'financialIndependenceAgeYears delta',
+        );
+    }
     const deltaRows = [
         deltaPaiseRow('Corpus at target age vs reference', delta.balanceAtTargetAgePaise),
         deltaPaiseRow(
@@ -754,84 +886,136 @@ function fireColumnViewModel(column, referenceScenarioId) {
     return {
         id: column.id,
         name: column.name,
-        callerLabelText:
-            column.callerLabel === null || column.callerLabel === undefined
-                ? 'no caller label'
-                : `caller label: ${String(column.callerLabel)}`,
+        callerLabelText: callerLabelText(column),
         kind: 'fire-lifecycle',
         isReference: column.id === referenceScenarioId,
         assumptionLines: effectiveInputLines(column.effectiveInput),
         rows,
         deltaRows,
         deltaUnavailableReason: null,
-        warnings: Array.isArray(column.warnings) ? column.warnings.map(String) : [],
+        warnings: [...requireStringArray(column.warnings, `column ${column.id} warnings`)],
     };
 }
 
 function loanColumnViewModel(column, referenceScenarioId) {
-    const assumptions = column.assumptions ?? {};
-    const comparison = column.comparison ?? {};
-    const paise = (value, what) => formatScenarioLabPaise(requirePaiseOrNull(value, what));
+    const assumptions = requireRecord(column.assumptions, `column ${column.id} assumptions`);
+    const comparison = requireRecord(column.comparison, `column ${column.id} comparison`);
+    if (assumptions.kind !== 'loan-prepayment-vs-invest') {
+        throw malformed(`column ${column.id} assumptions.kind must be "loan-prepayment-vs-invest"`);
+    }
+    if (column.deltaVsReference !== null) {
+        throw malformed(`column ${column.id} deltaVsReference must be null for a loan column`);
+    }
+    const deltaUnavailableReason = requireNonEmptyString(
+        column.deltaUnavailableReason,
+        'deltaUnavailableReason',
+    );
+    const firstPaymentDate = requireDateString(assumptions.firstPaymentDate, 'firstPaymentDate');
+    const baselinePayments = requireNonNegativeInteger(
+        comparison.baselinePayments,
+        'baselinePayments',
+    );
+    const withExtraPayments = requireNonNegativeInteger(
+        comparison.withExtraPayments,
+        'withExtraPayments',
+    );
+    const monthsSaved = requireInteger(comparison.monthsSaved, 'monthsSaved');
+    const investmentHorizonMonths = requireNonNegativeInteger(
+        comparison.investmentHorizonMonths,
+        'investmentHorizonMonths',
+    );
+    const baselineTotalInterestPaise = requirePaise(
+        comparison.baselineTotalInterestPaise,
+        'baselineTotalInterestPaise',
+    );
+    const withExtraTotalInterestPaise = requirePaise(
+        comparison.withExtraTotalInterestPaise,
+        'withExtraTotalInterestPaise',
+    );
+    const interestSavedPaise = requirePaise(comparison.interestSavedPaise, 'interestSavedPaise');
+    const investedContributionsPaise = requirePaise(
+        comparison.investedContributionsPaise,
+        'investedContributionsPaise',
+    );
+    const investedGrowthPaise = requirePaise(comparison.investedGrowthPaise, 'investedGrowthPaise');
+    const investedValuePaise = requirePaise(comparison.investedValuePaise, 'investedValuePaise');
+    const investedGrowthMinusInterestSavedPaise = requirePaise(
+        column.investedGrowthMinusInterestSavedPaise,
+        'investedGrowthMinusInterestSavedPaise',
+    );
+    const extraMonthlyPaise = requirePaise(assumptions.extraMonthlyPaise, 'extraMonthlyPaise');
+    // Cross-check the canonical arithmetic; an inconsistent figure is
+    // refused rather than rendered as if it were computed.
+    const inconsistent = (what) => {
+        throw malformed(`column ${column.id} ${what} is inconsistent with the loan figures`);
+    };
+    if (monthsSaved !== baselinePayments - withExtraPayments) {
+        inconsistent('monthsSaved');
+    }
+    if (investmentHorizonMonths !== baselinePayments) {
+        inconsistent('investmentHorizonMonths');
+    }
+    if (interestSavedPaise !== baselineTotalInterestPaise - withExtraTotalInterestPaise) {
+        inconsistent('interestSavedPaise');
+    }
+    if (investedContributionsPaise !== extraMonthlyPaise * investmentHorizonMonths) {
+        inconsistent('investedContributionsPaise');
+    }
+    if (investedGrowthPaise !== investedValuePaise - investedContributionsPaise) {
+        inconsistent('investedGrowthPaise');
+    }
+    if (investedGrowthMinusInterestSavedPaise !== investedGrowthPaise - interestSavedPaise) {
+        inconsistent('investedGrowthMinusInterestSavedPaise');
+    }
+    const paise = (value, what) => formatScenarioLabPaise(requirePaise(value, what));
     return {
         id: column.id,
         name: column.name,
-        callerLabelText:
-            column.callerLabel === null || column.callerLabel === undefined
-                ? 'no caller label'
-                : `caller label: ${String(column.callerLabel)}`,
+        callerLabelText: callerLabelText(column),
         kind: 'loan-prepayment-vs-invest',
         isReference: column.id === referenceScenarioId,
         assumptionLines: [
             `Outstanding principal ${paise(assumptions.outstandingPrincipalPaise, 'outstandingPrincipalPaise')} · ` +
                 `interest rate ${requireFiniteNumber(assumptions.annualInterestRatePercent, 'annualInterestRatePercent')}%/yr · ` +
                 `current payment ${paise(assumptions.currentMonthlyPaymentPaise, 'currentMonthlyPaymentPaise')}/month`,
-            `Extra amount ${paise(assumptions.extraMonthlyPaise, 'extraMonthlyPaise')}/month · ` +
+            `Extra amount ${formatScenarioLabPaise(extraMonthlyPaise)}/month · ` +
                 `assumed return if invested ${formatPercent(requireFiniteNumber(assumptions.assumedAnnualReturn, 'assumedAnnualReturn'))} ` +
-                `(caller-supplied) · first payment ${String(assumptions.firstPaymentDate)}`,
+                `(caller-supplied) · first payment ${firstPaymentDate}`,
         ],
         rows: [
             {
                 label: 'Baseline payoff (payments / total interest)',
-                value: `${String(comparison.baselinePayments)} payments · ${paise(comparison.baselineTotalInterestPaise, 'baselineTotalInterestPaise')}`,
+                value: `${baselinePayments} payments · ${formatScenarioLabPaise(baselineTotalInterestPaise)}`,
             },
             {
                 label: 'With the extra amount prepaid (payments / total interest)',
-                value: `${String(comparison.withExtraPayments)} payments · ${paise(comparison.withExtraTotalInterestPaise, 'withExtraTotalInterestPaise')}`,
+                value: `${withExtraPayments} payments · ${formatScenarioLabPaise(withExtraTotalInterestPaise)}`,
             },
             {
                 label: 'Interest saved by prepaying (excludes penalties and tax)',
-                value: paise(comparison.interestSavedPaise, 'interestSavedPaise'),
+                value: formatScenarioLabPaise(interestSavedPaise),
             },
             {
                 label: 'Months saved by prepaying',
-                value: `${String(comparison.monthsSaved)} months`,
+                value: `${monthsSaved} months`,
             },
             {
                 label:
-                    `Invested instead over the baseline horizon (${String(comparison.investmentHorizonMonths)} months): ` +
+                    `Invested instead over the baseline horizon (${investmentHorizonMonths} months): ` +
                     'contributions / growth / value (hypothetical, at the assumed return)',
                 value:
-                    `${paise(comparison.investedContributionsPaise, 'investedContributionsPaise')} / ` +
-                    `${paise(comparison.investedGrowthPaise, 'investedGrowthPaise')} / ` +
-                    `${paise(comparison.investedValuePaise, 'investedValuePaise')}`,
+                    `${formatScenarioLabPaise(investedContributionsPaise)} / ` +
+                    `${formatScenarioLabPaise(investedGrowthPaise)} / ` +
+                    `${formatScenarioLabPaise(investedValuePaise)}`,
             },
             {
                 label: `Invested growth − interest saved (${SCENARIO_LAB_COPY.arithmeticOnlyNote})`,
-                value: formatScenarioLabDeltaPaise(
-                    requirePaiseOrNull(
-                        column.investedGrowthMinusInterestSavedPaise,
-                        'investedGrowthMinusInterestSavedPaise',
-                    ),
-                ),
+                value: formatScenarioLabDeltaPaise(investedGrowthMinusInterestSavedPaise),
             },
         ],
         deltaRows: null,
-        deltaUnavailableReason:
-            typeof column.deltaUnavailableReason === 'string' &&
-            column.deltaUnavailableReason !== ''
-                ? column.deltaUnavailableReason
-                : SCENARIO_LAB_COPY.loanDeltaNote,
-        warnings: Array.isArray(column.warnings) ? column.warnings.map(String) : [],
+        deltaUnavailableReason,
+        warnings: [...requireStringArray(column.warnings, `column ${column.id} warnings`)],
     };
 }
 
@@ -843,62 +1027,70 @@ function loanColumnViewModel(column, referenceScenarioId) {
  * result is refused rather than partially rendered.
  */
 export function scenarioLabViewModel(result) {
-    if (result === null || typeof result !== 'object' || Array.isArray(result)) {
-        throw new Error('Scenario lab result is malformed: an object is required.');
-    }
+    requireRecord(result, 'result');
     if ('advisoryOnly' in result && result.advisoryOnly !== true) {
-        throw new Error('Scenario lab result is malformed: advisoryOnly must be true.');
+        throw malformed('advisoryOnly must be true');
     }
     for (const forbidden of ['rank', 'ranking', 'recommended', 'recommendation', 'verdict']) {
         if (forbidden in result) {
-            throw new Error(
-                `Scenario lab result is malformed: a "${forbidden}" field must never be present.`,
-            );
+            throw malformed(`a "${forbidden}" field must never be present`);
         }
-    }
-    if (!Array.isArray(result.columns) || result.columns.length < 2) {
-        throw new Error('Scenario lab result is malformed: at least two columns are required.');
-    }
-    if (typeof result.disclaimer !== 'string' || result.disclaimer === '') {
-        throw new Error('Scenario lab result is malformed: the disclaimer is missing.');
     }
     if (
-        !Array.isArray(result.disclosures) ||
-        result.disclosures.some((entry) => typeof entry !== 'string')
+        !Array.isArray(result.columns) ||
+        result.columns.length < 2 ||
+        result.columns.length > MAX_SCENARIO_LAB_SCENARIOS
     ) {
-        throw new Error('Scenario lab result is malformed: disclosures are missing.');
+        throw malformed(`between two and ${MAX_SCENARIO_LAB_SCENARIOS} columns are required`);
     }
-    const referenceScenarioId = String(result.referenceScenarioId ?? '');
+    const disclaimer = requireNonEmptyString(result.disclaimer, 'disclaimer');
+    const disclosures = requireStringArray(result.disclosures, 'disclosures', {
+        nonEmpty: true,
+    });
+    const referenceScenarioId = requireNonEmptyString(
+        result.referenceScenarioId,
+        'referenceScenarioId',
+    );
+    const seenIds = new Set();
     const columns = result.columns.map((column) => {
-        if (column === null || typeof column !== 'object') {
-            throw new Error('Scenario lab result is malformed: a column is not an object.');
-        }
+        requireRecord(column, 'column');
         for (const forbidden of ['rank', 'ranking', 'recommended', 'recommendation', 'verdict']) {
             if (forbidden in column) {
-                throw new Error(
-                    `Scenario lab result is malformed: column ${String(column.id)} carries a ` +
-                        `"${forbidden}" field, which must never be present.`,
+                throw malformed(
+                    `column ${String(column.id)} carries a "${forbidden}" field, ` +
+                        'which must never be present',
                 );
             }
         }
+        requireNonEmptyString(column.id, 'column id');
+        requireNonEmptyString(column.name, `column ${column.id} name`);
+        if (seenIds.has(column.id)) {
+            throw malformed(`duplicate column id "${column.id}"`);
+        }
+        seenIds.add(column.id);
         if (column.kind === 'fire-lifecycle') {
             return fireColumnViewModel(column, referenceScenarioId);
         }
         if (column.kind === 'loan-prepayment-vs-invest') {
             return loanColumnViewModel(column, referenceScenarioId);
         }
-        throw new Error(
-            `Scenario lab result is malformed: unknown column kind "${String(column.kind)}".`,
-        );
+        throw malformed(`unknown column kind "${String(column.kind)}"`);
     });
-    if (!columns.some((column) => column.isReference)) {
-        throw new Error('Scenario lab result is malformed: the reference column is missing.');
+    const reference = columns.find((column) => column.isReference);
+    if (reference === undefined) {
+        throw malformed('the reference column is missing');
+    }
+    if (reference.kind !== 'fire-lifecycle') {
+        throw malformed(
+            'the reference column must be a lifecycle column; a loan column ' +
+                'cannot anchor lifecycle deltas',
+        );
     }
     return {
         referenceScenarioId,
         advisoryOnly: true,
-        disclaimer: result.disclaimer,
-        disclosures: [...result.disclosures],
+        disclaimer,
+        disclosures: [...disclosures],
         baseAssumptionLines: effectiveInputLines(result.baseAssumptions),
         columns,
     };
@@ -946,6 +1138,7 @@ const SCENARIO_LAB_CSS = `
 .scenario-lab-workspace input, .scenario-lab-workspace select { display: block; width: 100%; max-width: 100%; margin-top: 4px; padding: 8px; min-height: 40px; border: 1px solid var(--pfo-color-line-strong); border-radius: var(--pfo-radius-small); background: var(--pfo-color-panel); color: var(--pfo-color-ink); }
 .scenario-lab-workspace input[type="radio"] { display: inline-block; width: auto; min-height: 0; margin: 0 6px 0 0; }
 .scenario-lab-workspace button { min-height: 40px; padding: 8px 14px; margin: 0 8px 8px 0; border: 1px solid var(--pfo-color-line-strong); border-radius: var(--pfo-radius-small); background: var(--pfo-color-panel); color: var(--pfo-color-ink); cursor: pointer; }
+.scenario-lab-workspace button:disabled { opacity: 0.55; cursor: not-allowed; }
 .scenario-lab-workspace button.scenario-lab-run { background: var(--pfo-color-accent); border-color: var(--pfo-color-accent-dark); color: var(--pfo-color-on-accent); font-weight: 700; }
 .scenario-lab-workspace :focus-visible { outline: 3px solid var(--pfo-color-focus-ring); outline-offset: 2px; }
 .scenario-lab-workspace .scenario-lab-note { color: var(--pfo-color-muted); overflow-wrap: anywhere; }
@@ -982,12 +1175,12 @@ function labelledInput(doc, labelText, value, inputType = 'text') {
     return { label, input };
 }
 
-function blankScenario(index) {
+function blankScenario(idNumber, kind = 'assumption-change') {
     return {
-        id: `scenario-${index + 1}`,
+        id: `scenario-${idNumber}`,
         name: '',
         callerLabel: '',
-        changes: [{ kind: index === 0 ? 'unchanged' : 'assumption-change' }],
+        changes: [{ kind }],
     };
 }
 
@@ -1022,11 +1215,15 @@ export function mountScenarioLabWorkspace(root, options = {}) {
     const state = {
         base: { ...(options.initialBase ?? {}) },
         referenceScenarioId: 'scenario-1',
-        scenarios: [blankScenario(0), blankScenario(1)],
+        scenarios: [blankScenario(1, 'unchanged'), blankScenario(2)],
+        // Monotonic id source: ids are never reused within a mount, so
+        // remove-then-add can never duplicate a surviving scenario id
+        // (ids are not editable in the UI).
+        nextScenarioIdNumber: 3,
     };
 
     const baseFieldset = element(doc, 'fieldset');
-    baseFieldset.append(element(doc, 'legend', 'Base assumptions (all required, none prefilled)'));
+    baseFieldset.append(element(doc, 'legend', 'Base assumptions (all required)'));
     const baseInputs = new Map();
     for (const field of SCENARIO_LAB_BASE_FIELDS) {
         const { label, input } = labelledInput(
@@ -1329,11 +1526,16 @@ export function mountScenarioLabWorkspace(root, options = {}) {
 
     addScenarioButton.addEventListener('click', () => {
         syncFromDom();
-        state.scenarios.push(blankScenario(state.scenarios.length));
+        state.scenarios.push(blankScenario(state.nextScenarioIdNumber));
+        state.nextScenarioIdNumber += 1;
         renderScenarios();
     });
 
     runButton.addEventListener('click', async () => {
+        if (runButton.disabled) {
+            return;
+        }
+        runButton.disabled = true;
         errorBox.hidden = true;
         results.hidden = true;
         try {
@@ -1344,6 +1546,8 @@ export function mountScenarioLabWorkspace(root, options = {}) {
         } catch (error) {
             errorBox.textContent = error instanceof Error ? error.message : String(error);
             errorBox.hidden = false;
+        } finally {
+            runButton.disabled = false;
         }
     });
 

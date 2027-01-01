@@ -17,6 +17,7 @@ import {
     buildScenarioLabRequest,
     formatScenarioLabDeltaPaise,
     formatScenarioLabPaise,
+    mountScenarioLabWorkspace,
     scenarioLabViewModel,
     scenarioLabWorkspaceCss,
     submitScenarioLabComparison,
@@ -460,6 +461,223 @@ describe('scenario lab workspace submission and styling', () => {
         expect(source).not.toMatch(/\.sort\(/);
         expect(source).not.toMatch(/callerLabel:\s*'(adverse|base|best)'/);
         expect(source).not.toMatch(/expectedAnnualReturnPercent:\s*'\d/);
-        expect(SCENARIO_LAB_COPY.emptyState).toContain('Nothing is prefilled');
+        expect(SCENARIO_LAB_COPY.emptyState).toContain('Nothing is prefilled by this workspace');
+    });
+});
+
+describe('scenario lab workspace review fixes (#694)', () => {
+    const loanScenario = {
+        id: 'loan',
+        name: 'Prepay or invest',
+        changes: [
+            {
+                kind: 'loan-prepayment-vs-invest',
+                outstandingPrincipalRupees: '2000000',
+                annualInterestRatePercent: '9.125',
+                currentMonthlyPaymentRupees: '25000',
+                extraMonthlyRupees: '10000',
+                assumedAnnualReturnPercent: '8.123',
+                firstPaymentDate: '2027-02-01',
+            },
+        ],
+    };
+
+    function loanResult() {
+        const request = buildScenarioLabRequest(formWith([unchanged, loanScenario]));
+        return structuredClone(compareScenarioLabScenarios(request));
+    }
+
+    it('echoes percent assumptions exactly, never rounded to two decimals', () => {
+        const form = formWith([unchanged, loanScenario]);
+        form.base.expectedAnnualReturnPercent = '8.123';
+        form.base.annualInflationPercent = '0.001';
+        form.base.annualContributionGrowthPercent = '0.00001';
+        form.base.withdrawalRatePercent = '4.125';
+        const request = buildScenarioLabRequest(form);
+        const viewModel = scenarioLabViewModel(compareScenarioLabScenarios(request));
+        const base = viewModel.baseAssumptionLines.join(' ');
+        expect(base).toContain('Return 8.123%');
+        expect(base).toContain('inflation 0.001%');
+        expect(base).toContain('growing 0.00001%/yr');
+        expect(base).toContain('withdrawal rate 4.125%');
+        expect(base).not.toContain('8.12%');
+        expect(base).not.toContain('0.00%');
+        const loan = viewModel.columns[1].assumptionLines.join(' ');
+        expect(loan).toContain('interest rate 9.125%/yr');
+        expect(loan).toContain('assumed return if invested 8.123%');
+        expect(loan).toContain('first payment 2027-02-01');
+    });
+
+    it('refuses malformed loan figures instead of coercing them to text', () => {
+        const mutations = [
+            (result) => delete result.columns[1].comparison.baselinePayments,
+            (result) => {
+                result.columns[1].comparison.withExtraPayments = 'many';
+            },
+            (result) => {
+                result.columns[1].comparison.monthsSaved = 1.5;
+            },
+            (result) => delete result.columns[1].comparison.investmentHorizonMonths,
+            (result) => delete result.columns[1].assumptions.firstPaymentDate,
+            (result) => {
+                result.columns[1].assumptions.firstPaymentDate = '2027-02-31';
+            },
+            (result) => {
+                result.columns[1].comparison.monthsSaved += 1;
+            },
+            (result) => {
+                result.columns[1].comparison.interestSavedPaise += 100;
+            },
+            (result) => {
+                result.columns[1].deltaVsReference = {};
+            },
+            (result) => {
+                result.columns[1].deltaUnavailableReason = '';
+            },
+            (result) => {
+                result.columns[1].warnings = [42];
+            },
+            (result) => {
+                result.columns[1].warnings = 'a warning';
+            },
+        ];
+        for (const mutate of mutations) {
+            const result = loanResult();
+            mutate(result);
+            expect(() => scenarioLabViewModel(result)).toThrow(/malformed/);
+        }
+        // The unmutated canonical result still renders.
+        expect(() => scenarioLabViewModel(loanResult())).not.toThrow();
+    });
+
+    it('refuses duplicate column ids, a loan reference and empty disclosures', () => {
+        const duplicate = loanResult();
+        duplicate.columns[1].id = 'reference';
+        expect(() => scenarioLabViewModel(duplicate)).toThrow(/duplicate column id/);
+
+        const loanReference = loanResult();
+        loanReference.referenceScenarioId = 'loan';
+        expect(() => scenarioLabViewModel(loanReference)).toThrow(/reference column must be/);
+
+        const noDisclosures = loanResult();
+        noDisclosures.disclosures = [];
+        expect(() => scenarioLabViewModel(noDisclosures)).toThrow(/disclosures/);
+
+        const blankDisclosure = loanResult();
+        blankDisclosure.disclosures = [''];
+        expect(() => scenarioLabViewModel(blankDisclosure)).toThrow(/disclosures/);
+
+        const badLabel = loanResult();
+        badLabel.columns[0].callerLabel = 42;
+        expect(() => scenarioLabViewModel(badLabel)).toThrow(/callerLabel/);
+
+        const badName = loanResult();
+        badName.columns[0].name = '  ';
+        expect(() => scenarioLabViewModel(badName)).toThrow(/name/);
+    });
+
+    it('refuses malformed lifecycle figures instead of rendering them', () => {
+        const request = buildScenarioLabRequest(
+            formWith([unchanged, { ...unchanged, id: 'copy', name: 'Copy' }]),
+        );
+        const mutations = [
+            (result) => delete result.columns[0].summary.targetAgeYears,
+            (result) => {
+                result.columns[0].summary.financialIndependenceDate = '2027-02-31';
+            },
+            (result) => {
+                result.columns[0].summary.financialIndependenceAgeYears = null;
+            },
+            (result) => {
+                result.columns[0].deltaVsReference.balanceAtTargetAgePaise = null;
+            },
+            (result) => {
+                result.columns[0].deltaVsReference.monthsToFinancialIndependence = 'soon';
+            },
+            (result) => {
+                result.columns[0].effectiveInput.asOfDate = 'not-a-date';
+            },
+            (result) => {
+                result.columns[0].summary.cashflow = null;
+            },
+        ];
+        for (const mutate of mutations) {
+            const result = structuredClone(compareScenarioLabScenarios(request));
+            mutate(result);
+            expect(() => scenarioLabViewModel(result)).toThrow(/malformed/);
+        }
+    });
+
+    it('refuses unreal calendar dates in the builder', () => {
+        const form = formWith([unchanged, { ...unchanged, id: 'copy', name: 'Copy' }]);
+        form.base.asOfDate = '2027-02-31';
+        expect(() => buildScenarioLabRequest(form)).toThrow(/real calendar date/);
+        const loanForm = formWith([
+            unchanged,
+            {
+                ...loanScenario,
+                changes: [{ ...loanScenario.changes[0], firstPaymentDate: '2027-04-31' }],
+            },
+        ]);
+        expect(() => buildScenarioLabRequest(loanForm)).toThrow(/real calendar date/);
+    });
+
+    it('never reuses a scenario id after remove-then-add in the mount', () => {
+        const makeElement = (tag) => ({
+            tag,
+            children: [],
+            dataset: {},
+            classList: { add() {} },
+            listeners: {},
+            textContent: '',
+            value: '',
+            append(...nodes) {
+                this.children.push(...nodes);
+            },
+            replaceChildren() {
+                this.children = [];
+            },
+            addEventListener(type, handler) {
+                this.listeners[type] = handler;
+            },
+            setAttribute() {},
+            click() {
+                this.listeners.click?.();
+            },
+        });
+        const doc = {
+            createElement: (tag) => makeElement(tag),
+            createTextNode: (text) => ({ textContent: text, children: [] }),
+        };
+        const root = makeElement('div');
+        root.ownerDocument = doc;
+        const handle = mountScenarioLabWorkspace(root);
+        const buttons = (label) => {
+            const found = [];
+            const walk = (node) => {
+                if (node.tag === 'button' && node.textContent === label) {
+                    found.push(node);
+                }
+                for (const child of node.children ?? []) {
+                    walk(child);
+                }
+            };
+            walk(root);
+            return found;
+        };
+        const ids = () => handle.readFormState().scenarios.map((scenario) => scenario.id);
+        expect(ids()).toEqual(['scenario-1', 'scenario-2']);
+        buttons('Add scenario')[0].click();
+        expect(ids()).toEqual(['scenario-1', 'scenario-2', 'scenario-3']);
+        // Remove the middle scenario, then add: the new id must not
+        // collide with the surviving scenario-3.
+        buttons('Remove scenario')[1].click();
+        expect(ids()).toEqual(['scenario-1', 'scenario-3']);
+        buttons('Add scenario')[0].click();
+        expect(ids()).toEqual(['scenario-1', 'scenario-3', 'scenario-4']);
+        buttons('Remove scenario')[0].click();
+        buttons('Add scenario')[0].click();
+        expect(ids()).toEqual(['scenario-3', 'scenario-4', 'scenario-5']);
+        expect(new Set(ids()).size).toBe(ids().length);
     });
 });
