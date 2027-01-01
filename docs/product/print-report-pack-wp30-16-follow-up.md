@@ -4,13 +4,16 @@ Status: package-level v1 implemented in
 `packages/reports/src/PrintReportPack.ts`
 (`createPrintReportPack`, `renderPrintReportPackHtml`,
 `createPrintReportPackManifest`, `PRINT_REPORT_PACK_CSS`), with tests in
-`packages/reports/tests/PrintReportPack.test.ts`. Dashboard wiring is a
-follow-up, deliberately not done in this slice: the dashboard shell
-(`apps/dashboard/app.js`, `index.html`, `styles.css`) is owned by open
-PR #672 (WP30-03), `packages/reports/src/index.ts` by open PR #678
-(WP30-09), and the monthly report renderer by open PR #679 (WP30-10),
-so no file-disjoint UI surface was available. This note is the handoff
-for that wiring; it does not claim any UI exists.
+`packages/reports/tests/PrintReportPack.test.ts`, exported from
+`packages/reports/src/index.ts`. WP30-16A wires the API:
+`POST /api/v1/reports/print-pack`
+(`scripts/dashboard/print-report-pack.mjs`, route in
+`scripts/dashboard/serve.mjs`) accepts exactly
+`{ title, householdLabel, asOfDate, sections, disclosures }`, stamps
+`generatedAt` server-side (caller-supplied values are refused),
+returns `{ manifest, html, persisted: false }`, and persists nothing.
+Dashboard UI wiring remains a follow-up; this note does not claim any
+UI exists.
 
 ## What v1 provides
 
@@ -55,9 +58,9 @@ for that wiring; it does not claim any UI exists.
   pass WCAG AA as shipped; adopting the WP30-05 design tokens for
   print is queued with that slice.
 
-## Wiring checklist (follow-up slice, after #672/#678 land)
+## Wiring checklist (UI follow-up slice)
 
-1. Export the module from `packages/reports/src/index.ts`.
+1. ~~Export the module from `packages/reports/src/index.ts`~~ — done in WP30-16A, with the print-pack API above.
 2. Dashboard action (e.g. beside the existing `#print-report-button`):
    let the user pick sections (monthly report, family wealth, FIRE,
    reconciliation, …), render each through its existing renderer, and
