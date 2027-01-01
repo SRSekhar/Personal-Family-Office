@@ -84,7 +84,8 @@ export type AutomationWorkflowKind =
     | 'risk-monitor'
     | 'report'
     | 'backup-verification'
-    | 'reconciliation-exceptions';
+    | 'reconciliation-exceptions'
+    | 'renewal-lookahead';
 
 export const AUTOMATION_WORKFLOW_KINDS: readonly AutomationWorkflowKind[] = [
     'freshness',
@@ -94,6 +95,7 @@ export const AUTOMATION_WORKFLOW_KINDS: readonly AutomationWorkflowKind[] = [
     'report',
     'backup-verification',
     'reconciliation-exceptions',
+    'renewal-lookahead',
 ];
 
 /** Handler output: flat payload; `alert: true` raises a local alert. */
@@ -349,6 +351,116 @@ export function evaluateReconciliationExceptions(
     });
 }
 
+export interface RenewalLookaheadEvent {
+    /** Calendar date (YYYY-MM-DD) in the caller's local calendar. */
+    readonly date: string;
+    readonly label: string;
+    readonly kind?: string;
+}
+
+export interface RenewalLookaheadObservation {
+    /**
+     * Caller's local calendar date (YYYY-MM-DD), e.g. the IST date.
+     * Date-only arithmetic: no timezone is assumed by this package,
+     * so the caller owns the local-date derivation.
+     */
+    readonly asOfDate: string;
+    /** Owner-entered lookahead window in days; never defaulted here. */
+    readonly windowDays: number;
+    readonly events: readonly RenewalLookaheadEvent[];
+}
+
+const CALENDAR_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const MAX_RENEWAL_EVENTS = 5_000;
+
+function calendarDateMs(value: string, label: string): number {
+    const match = CALENDAR_DATE.exec(value);
+    if (match === null) {
+        throw new AutomationError(
+            'invalid-definition',
+            `${label} must be a calendar date (YYYY-MM-DD), got ${JSON.stringify(value)}.`,
+        );
+    }
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const ms = Date.UTC(year, month - 1, day);
+    const roundTrip = new Date(ms);
+    if (
+        roundTrip.getUTCFullYear() !== year ||
+        roundTrip.getUTCMonth() !== month - 1 ||
+        roundTrip.getUTCDate() !== day
+    ) {
+        throw new AutomationError(
+            'invalid-definition',
+            `${label} must be a real calendar date, got ${JSON.stringify(value)}.`,
+        );
+    }
+    return ms;
+}
+
+/**
+ * Renewal lookahead (WP30-17 allowlisted template): a local report
+ * over caller-supplied calendar events (e.g. derived from the
+ * obligations calendar by the host). Reads only; sends nothing and
+ * mutates no record beyond the run outcome the scheduler stores.
+ */
+export function evaluateRenewalLookahead(
+    observation: RenewalLookaheadObservation,
+    asOf: string,
+): AutomationOutcome {
+    requireCanonicalTimestamp(asOf, 'asOf');
+    const asOfMs = calendarDateMs(observation.asOfDate, 'asOfDate');
+    if (
+        !Number.isSafeInteger(observation.windowDays) ||
+        observation.windowDays < 1 ||
+        observation.windowDays > 3_660
+    ) {
+        throw new AutomationError(
+            'invalid-definition',
+            'windowDays must be an owner-entered integer between 1 and 3660.',
+        );
+    }
+    const rawEvents: unknown = observation.events;
+    if (!Array.isArray(rawEvents) || rawEvents.length > MAX_RENEWAL_EVENTS) {
+        throw new AutomationError(
+            'invalid-definition',
+            `events must be an array of at most ${String(MAX_RENEWAL_EVENTS)} entries.`,
+        );
+    }
+    const windowEndMs = asOfMs + observation.windowDays * 86_400_000;
+    const dated = (rawEvents as readonly RenewalLookaheadEvent[]).map((event, index) => {
+        if (typeof event.label !== 'string' || event.label.trim().length === 0) {
+            throw new AutomationError(
+                'invalid-definition',
+                `events[${String(index)}].label must be a non-empty string.`,
+            );
+        }
+        return {
+            date: event.date,
+            label: event.label.trim(),
+            ms: calendarDateMs(event.date, `events[${String(index)}].date`),
+        };
+    });
+    dated.sort((a, b) => a.ms - b.ms || a.label.localeCompare(b.label));
+    const overdue = dated.filter((event) => event.ms < asOfMs);
+    const due = dated.filter((event) => event.ms >= asOfMs && event.ms <= windowEndMs);
+    const next = due[0];
+    const status = overdue.length > 0 ? 'overdue' : due.length > 0 ? 'renewals-due' : 'none-due';
+    return outcome({
+        workflow: 'renewal-lookahead',
+        status,
+        alert: status !== 'none-due',
+        asOfDate: observation.asOfDate,
+        windowDays: observation.windowDays,
+        windowEndDate: new Date(windowEndMs).toISOString().slice(0, 10),
+        overdueCount: overdue.length,
+        dueWithinWindowCount: due.length,
+        nextDueDate: next?.date ?? null,
+        nextDueLabel: next === undefined ? null : next.label.slice(0, 512),
+    });
+}
+
 /* ------------------------------------------------------------------ */
 /* Job definitions, runs, audit, notifications                         */
 /* ------------------------------------------------------------------ */
@@ -535,6 +647,9 @@ export interface BuiltinObservationProviders {
         | Promise<ReconciliationExceptionsObservation | null>
         | ReconciliationExceptionsObservation
         | null;
+    readonly 'renewal-lookahead'?: (
+        context: AutomationHandlerContext,
+    ) => Promise<RenewalLookaheadObservation | null> | RenewalLookaheadObservation | null;
 }
 
 /**
@@ -592,6 +707,12 @@ export function createBuiltinAutomationHandlers(
             return observation === null || observation === undefined
                 ? missing('reconciliation-exceptions')
                 : evaluateReconciliationExceptions(observation, context.asOf);
+        },
+        'renewal-lookahead': async (context): Promise<AutomationOutcome> => {
+            const observation = await providers['renewal-lookahead']?.(context);
+            return observation === null || observation === undefined
+                ? missing('renewal-lookahead')
+                : evaluateRenewalLookahead(observation, context.asOf);
         },
     };
 }
@@ -1030,7 +1151,17 @@ export interface DurableAutomation {
      * Callers drive this from their own timer/cron; the tick itself
      * is deterministic given `asOf`. A concurrent dispatch returns a conflict.
      */
-    tick(options?: { asOf?: string; actor?: string }): Promise<TickResult>;
+    tick(options?: {
+        asOf?: string;
+        actor?: string;
+        /**
+         * Scope this tick to exactly these jobs (WP30-17 timer
+         * allowlist): due retries, scheduled firing and orphan
+         * recovery for every other job are left untouched. Absent =
+         * all jobs (manual tick, unchanged). Unknown ids are refused.
+         */
+        onlyJobIds?: readonly string[];
+    }): Promise<TickResult>;
     /** Suppress pending results and retries. Effects already started by a handler cannot be undone. */
     cancelRun(runId: string, reason: string, options?: { at?: string; actor?: string }): DurableRun;
     /** Requeue a dead-letter/failed run as a new linked run. */
@@ -1468,15 +1599,25 @@ export function createDurableAutomation(options: DurableAutomationOptions): Dura
         return settled.snapshot;
     }
 
-    function recoverOrphanedRunning(at: string, actor: string): string[] {
-        const orphaned = state.runs.filter((run) => run.status === 'running');
+    function recoverOrphanedRunning(
+        at: string,
+        actor: string,
+        onlyJobIds?: ReadonlySet<string>,
+    ): string[] {
+        const orphaned = state.runs.filter(
+            (run) =>
+                run.status === 'running' && (onlyJobIds === undefined || onlyJobIds.has(run.jobId)),
+        );
         if (orphaned.length === 0) {
             return [];
         }
         return transact(() => {
             const recovered: string[] = [];
             for (const run of state.runs) {
-                if (run.status !== 'running') {
+                if (
+                    run.status !== 'running' ||
+                    (onlyJobIds !== undefined && !onlyJobIds.has(run.jobId))
+                ) {
                     continue;
                 }
                 const job = requireJob(run.jobId);
@@ -1695,7 +1836,10 @@ export function createDurableAutomation(options: DurableAutomationOptions): Dura
                         detail: `Job ${jobId} cancelled; queued and running runs are cancelled with it.`,
                     });
                     for (const run of state.runs) {
-                        if (run.jobId === jobId && (run.status === 'queued' || run.status === 'running')) {
+                        if (
+                            run.jobId === jobId &&
+                            (run.status === 'queued' || run.status === 'running')
+                        ) {
                             markCancelled(run, 'job cancelled', at);
                             appendAudit({
                                 at,
@@ -1743,19 +1887,42 @@ export function createDurableAutomation(options: DurableAutomationOptions): Dura
         async tick(tickOptions = {}): Promise<TickResult> {
             const asOf = timestamp(tickOptions.asOf);
             const actor = tickOptions.actor ?? defaultActor;
-            const recoveredRunIds = recoverOrphanedRunning(asOf, actor);
+            let onlyJobIds: ReadonlySet<string> | undefined;
+            if (tickOptions.onlyJobIds !== undefined) {
+                if (
+                    !Array.isArray(tickOptions.onlyJobIds) ||
+                    tickOptions.onlyJobIds.some(
+                        (jobId) => typeof jobId !== 'string' || jobId.length === 0,
+                    )
+                ) {
+                    fail('invalid-definition', 'onlyJobIds must be an array of job ids.');
+                }
+                onlyJobIds = new Set(tickOptions.onlyJobIds);
+                for (const jobId of onlyJobIds) {
+                    requireJob(jobId);
+                }
+            }
+            const recoveredRunIds = recoverOrphanedRunning(asOf, actor, onlyJobIds);
             const executedRunIds: string[] = [];
             const skippedRunIds: string[] = [];
 
             // 1) Due retries / queued runs of active jobs, oldest first.
             const dueQueued = state.runs
-                .filter((run) => run.status === 'queued' && run.availableAt <= asOf)
+                .filter(
+                    (run) =>
+                        run.status === 'queued' &&
+                        run.availableAt <= asOf &&
+                        (onlyJobIds === undefined || onlyJobIds.has(run.jobId)),
+                )
                 .filter((run) => requireJob(run.jobId).status === 'active')
                 .map((run) => run.runId);
             for (const runId of dueQueued) {
                 const run = requireRun(runId);
-                if (run.status !== 'queued' || run.availableAt > asOf ||
-                    requireJob(run.jobId).status !== 'active') {
+                if (
+                    run.status !== 'queued' ||
+                    run.availableAt > asOf ||
+                    requireJob(run.jobId).status !== 'active'
+                ) {
                     continue;
                 }
                 await executeRun(runId, asOf, actor);
@@ -1766,6 +1933,9 @@ export function createDurableAutomation(options: DurableAutomationOptions): Dura
             // Re-read each job after earlier handlers yield, including when
             // a concurrent cancellation or pause followed a rolled-back edit.
             for (const jobId of state.jobs.map((job) => job.definition.jobId)) {
+                if (onlyJobIds !== undefined && !onlyJobIds.has(jobId)) {
+                    continue;
+                }
                 const job = requireJob(jobId);
                 if (job.status !== 'active') {
                     continue;
