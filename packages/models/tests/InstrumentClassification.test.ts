@@ -134,6 +134,11 @@ describe('instrument classification master', () => {
         })).toThrow(new TypeError('Sector must be a non-empty string.'));
     });
 
+    it('bounds the raw recorded sector label (review fix)', () => {
+        expect(() => validateInstrumentClassification({ ...base, sector: `${' '.repeat(300)}Banking` }))
+            .toThrow(new RangeError('Sector must be at most 256 characters as recorded.'));
+    });
+
     it('rejects duplicate ids and duplicate snapshots', () => {
         expect(() => validateInstrumentClassifications([base, base])).toThrow(/unique/);
         expect(() => validateInstrumentClassifications([base, { ...base, id: 'cls-9' }])).toThrow(/Duplicate classification snapshot/);

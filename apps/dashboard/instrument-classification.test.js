@@ -56,6 +56,13 @@ describe('dashboard instrument classification mirror', () => {
         }
     });
 
+    it('bounds the raw recorded sector label (review fix)', () => {
+        expect(() => validateInstrumentClassifications([
+            { id: 'c1', instrumentId: 'eq-1', sector: ' '.repeat(300) + 'Banking', provenance: 'user-entered',
+                effectiveFrom: '2026-01-01', recordedAt: '2026-01-02T00:00:00.000Z' },
+        ], { instruments })).toThrow(new RangeError('Sector must be at most 256 characters as recorded.'));
+    });
+
     it('uses an explicit missing-sector update only from its recorded cutoff', () => {
         const records = validateInstrumentClassifications([
             { id: 'first', instrumentId: 'eq-1', sector: 'Banking', provenance: 'user-entered',

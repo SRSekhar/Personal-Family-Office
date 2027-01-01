@@ -208,6 +208,11 @@ export function validateInstrumentClassification(
         && sector.trim().replace(/\s+/gu, ' ').length > 100) {
         throw new RangeError('Sector must be at most 100 characters.');
     }
+    // Raw recorded label is also bounded (review fix): preserving
+    // history does not require unbounded whitespace padding.
+    if (sector !== undefined && sector.length > 256) {
+        throw new RangeError('Sector must be at most 256 characters as recorded.');
+    }
     const capBand = optionalEnum(record['capBand'], INSTRUMENT_CAP_BANDS, 'Cap band');
     const fundCategory = optionalEnum(record['fundCategory'], INSTRUMENT_FUND_CATEGORIES, 'Fund category');
     const geography = optionalEnum(record['geography'], INSTRUMENT_GEOGRAPHIES, 'Geography');
