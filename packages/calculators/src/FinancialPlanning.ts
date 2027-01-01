@@ -478,6 +478,15 @@ export interface PlanningSensitivityAnalysis {
         readonly contributionDelta: number;
         readonly inflationDelta: number;
     };
+    /**
+     * Variations omitted because they would leave the valid range
+     * (return at or below -100%, inflation below 0%), each named with
+     * the value it would have taken; empty when the table is
+     * symmetric. Omitted rows are never clamped, and
+     * `onTrackCount`/`scenarioCount` count only evaluated rows, so
+     * the denominator shrinks when this list is non-empty.
+     */
+    readonly omittedScenarios: readonly string[];
     /** How to read the rows: one-at-a-time variations, not bounds or probabilities. */
     readonly disclosure: string;
 }
@@ -582,8 +591,10 @@ export function analyzePlanningSensitivity(
             validated.targetAmountPaise,
         ),
     ];
+    const omittedScenarios: string[] = [];
     // A lowered return below -100% is not a scenario at all: it is omitted
-    // rather than reported with a substituted value.
+    // rather than reported with a substituted value, and named in
+    // `omittedScenarios` so the asymmetry is disclosed in the result.
     if (expectedAnnualReturn - returnDelta > -1) {
         scenarios.push(
             scenario(
@@ -594,6 +605,12 @@ export function analyzePlanningSensitivity(
                 }).projectedPaise,
                 validated.targetAmountPaise,
             ),
+        );
+    } else {
+        omittedScenarios.push(
+            `Return -${(returnDelta * 100).toFixed(2)}pp omitted: it would be ` +
+                `${formatDeltaPercent(expectedAnnualReturn - returnDelta)} (at or below -100%), ` +
+                'which is not a scenario; it was not clamped.',
         );
     }
     scenarios.push(
@@ -637,7 +654,8 @@ export function analyzePlanningSensitivity(
         ),
     );
     // Symmetric lowered-inflation row when it stays within the valid
-    // non-negative range; omitted (never clamped) below 0%.
+    // non-negative range; omitted (never clamped) below 0% and named
+    // in `omittedScenarios`.
     if (options.annualInflationRate - inflationDelta >= 0) {
         scenarios.push(
             scenario(
@@ -653,6 +671,12 @@ export function analyzePlanningSensitivity(
                 ),
             ),
         );
+    } else {
+        omittedScenarios.push(
+            `Inflation -${(inflationDelta * 100).toFixed(2)}pp omitted: it would be ` +
+                `${formatDeltaPercent(options.annualInflationRate - inflationDelta)} (below 0%); ` +
+                'it was not clamped to 0%.',
+        );
     }
     return {
         scenarios,
@@ -665,12 +689,18 @@ export function analyzePlanningSensitivity(
             contributionDelta,
             inflationDelta,
         },
+        omittedScenarios,
         disclosure:
             'One assumption varied at a time around the stated base; rows are not ' +
             'adverse/best-case bounds, a combined stress, or probabilities. Inflation ' +
             'rows move the nominal target by the delta only (base inflation is treated ' +
-            'as already embedded in the target). Simulation under stated assumptions, ' +
-            'not a forecast or guarantee.',
+            'as already embedded in the target). ' +
+            (omittedScenarios.length === 0
+                ? 'No variation was omitted. '
+                : `Omitted, not clamped: ${omittedScenarios.join(' ')} ` +
+                  'onTrackCount/scenarioCount count only the evaluated rows, so the ' +
+                  'denominator excludes the omitted variation(s). ') +
+            'Simulation under stated assumptions, not a forecast or guarantee.',
     };
 }
 

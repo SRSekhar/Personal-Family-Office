@@ -136,12 +136,12 @@ function run(mode) {
     try {
         const input = readInput();
         const result = simulateFireLifecycle(input);
-        line(results, `Simulation as of ${input.asOfDate} under your assumptions (not a forecast): ` +
-            `effective annual return ${(input.expectedAnnualReturn * 100).toFixed(2)}% ` +
-            `(monthly rate (1 + r)^(1/12) - 1, not r/12), inflation ${(input.annualInflationRate * 100).toFixed(2)}%, ` +
+        line(results, `Simulation as of ${input.asOfDate} (not a forecast). ` +
+            `Your assumptions: return ${(input.expectedAnnualReturn * 100).toFixed(2)}%, inflation ${(input.annualInflationRate * 100).toFixed(2)}% ` +
+            `(return is an effective annual rate; monthly rate (1 + r)^(1/12) - 1, not r/12), ` +
             `contribution ${rupees(input.monthlyContributionPaise)}/month growing ${(input.annualContributionGrowthRate * 100).toFixed(2)}%/yr, ` +
             `expenses ${rupees(input.monthlyExpensesTodayPaise)}/month today, withdrawal rate ${(input.withdrawalRate * 100).toFixed(2)}%, ` +
-            `age ${input.currentAgeYears} → target ${input.targetAgeYears} → life expectancy ${input.lifeExpectancyAgeYears}.`);
+            `age ${input.currentAgeYears} → target ${input.targetAgeYears} → life expectancy ${input.lifeExpectancyAgeYears}. Simulation only.`);
         line(results, `Net worth ${rupees(result.netWorthPaise)} · investable ${rupees(result.investableAssetsPaise)} · ` +
             `liabilities deducted ${rupees(result.liabilitiesPaise)} · opening simulated balance ` +
             `${rupees(result.openingBalancePaise)} (investable − liabilities; illiquid excluded) · ` +
@@ -166,22 +166,32 @@ function run(mode) {
             // Deltas are fixed by this view, so they are stated before
             // the table rather than hidden in the code: return and
             // inflation ±1.00pp, contribution ±10.00%, one at a time.
-            line(results, 'Sensitivity: one assumption varied at a time around your base — ' +
-                'return ±1.00pp, inflation ±1.00pp (lower row omitted if it would go below 0%), ' +
-                'contribution ±10.00%. These are directional variations, not adverse/best-case ' +
-                'bounds and not a combined stress; no row moves two assumptions at once.');
             const rows = fireSensitivityTable(input, { returnDelta: 0.01, inflationDelta: 0.01, contributionDeltaRate: 0.1 });
+            const omitted = rows[0]?.omittedVariations ?? [];
+            line(results, 'Sensitivity: one assumption varied at a time around your base — ' +
+                'return ±1.00pp, inflation ±1.00pp, contribution ±10.00%. These are directional ' +
+                'variations, not adverse/best-case bounds and not a combined stress; no row ' +
+                'moves two assumptions at once.' +
+                (omitted.length === 0
+                    ? ' No variation was omitted.'
+                    : ` Omitted, not clamped: ${omitted.join(' ')} The table is asymmetric.`));
             renderTable(results,
                 ['Variation (absolute assumption)', 'Return', 'Inflation', 'Contribution/month', 'Simulated FI age', 'Balance at target age', 'Depletion age'],
                 rows.map((r) => [r.label,
                     `${(r.expectedAnnualReturn * 100).toFixed(2)}%`,
                     `${(r.annualInflationRate * 100).toFixed(2)}%`,
                     rupees(r.monthlyContributionPaise),
-                    r.financialIndependenceAgeYears?.toFixed(1) ?? 'not reached',
+                    r.financialIndependenceAgeYears?.toFixed(1) ??
+                        (r.simulationTruncated
+                            ? `not reached by age ${r.simulationEndAgeYears.toFixed(1)} (simulation cap; beyond it unknown)`
+                            : `not reached by life expectancy age ${input.lifeExpectancyAgeYears}`),
                     r.balanceAtTargetAgeIsEndingBalance
                         ? `${rupees(r.balanceAtTargetAgePaise)} (ending balance at age ${r.simulationEndAgeYears.toFixed(1)}; run ended before target age)`
                         : rupees(r.balanceAtTargetAgePaise),
-                    r.depletionAgeYears?.toFixed(1) ?? 'not depleted']));
+                    r.depletionAgeYears?.toFixed(1) ??
+                        (r.simulationTruncated
+                            ? `not depleted by age ${r.simulationEndAgeYears.toFixed(1)} (simulation cap; survival to life expectancy age ${input.lifeExpectancyAgeYears} unknown)`
+                            : 'not depleted')]));
         }
         if (mode === 'compare') {
             const scenarios = [['a', 'Scenario A'], ['b', 'Scenario B']]
@@ -202,9 +212,15 @@ function run(mode) {
                 compared.map(({ name, result: r }, i) => [name,
                     `${(scenarios[i].expectedAnnualReturn * 100).toFixed(2)}%`,
                     `${(scenarios[i].annualInflationRate * 100).toFixed(2)}%`,
-                    r.financialIndependenceAgeYears?.toFixed(1) ?? 'not reached',
+                    r.financialIndependenceAgeYears?.toFixed(1) ??
+                        (r.truncated
+                            ? `not reached by age ${r.simulationEndAgeYears.toFixed(1)} (simulation cap; beyond it unknown)`
+                            : `not reached by life expectancy age ${input.lifeExpectancyAgeYears}`),
                     rupees(r.balanceAtTargetAgePaise),
-                    r.depletionAgeYears?.toFixed(1) ?? 'not depleted']));
+                    r.depletionAgeYears?.toFixed(1) ??
+                        (r.truncated
+                            ? `not depleted by age ${r.simulationEndAgeYears.toFixed(1)} (simulation cap; survival to life expectancy age ${input.lifeExpectancyAgeYears} unknown)`
+                            : 'not depleted')]));
         }
         if (mode === 'montecarlo') {
             const mc = simulateFireMonteCarlo(input, {
@@ -214,7 +230,9 @@ function run(mode) {
             });
             line(results, `Monte Carlo (${mc.trials} seeded paths, volatility ${(mc.annualVolatility * 100).toFixed(1)}% supplied by you): ` +
                 `seed ${mc.seed} (form value — same seed and assumptions reproduce this result), ` +
-                `centred on your effective annual return ${(mc.expectedAnnualReturn * 100).toFixed(2)}% with ` +
+                `monthly draws with arithmetic mean from your effective annual return ${(mc.expectedAnnualReturn * 100).toFixed(2)}% ` +
+                '(arithmetic, not geometric/compound: if that return is a CAGR-style assumption, ' +
+                'volatility drag means the median path is expected to lag the deterministic path) with ' +
                 `deterministic inflation ${(mc.annualInflationRate * 100).toFixed(2)}% in every path; ` +
                 `${(mc.survivedShare * 100).toFixed(1)}% of simulated paths not depleted ` +
                 (mc.truncated

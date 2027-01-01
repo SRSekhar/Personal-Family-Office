@@ -497,6 +497,24 @@ export interface FireSensitivityRow {
     readonly balanceAtTargetAgeIsEndingBalance: boolean;
     readonly simulationEndAgeYears: number;
     readonly depletionAgeYears: number | null;
+    /**
+     * True when this row's run hit the 1200-month cap before life
+     * expectancy: a null `depletionAgeYears` then means "not depleted
+     * by `simulationEndAgeYears`", not "not depleted", and a null
+     * `financialIndependenceAgeYears` means "not reached by
+     * `simulationEndAgeYears`", with survival/reach beyond the cap
+     * unknown.
+     */
+    readonly simulationTruncated: boolean;
+    /**
+     * Variations omitted from this table because they would leave the
+     * valid assumption range (return at or below -100%, inflation
+     * below 0%), each named with the value it would have taken. The
+     * same list on every row; empty when the table is symmetric.
+     * Omitted rows are never clamped to a substituted value, so a
+     * consumer must not read an asymmetric table as symmetric.
+     */
+    readonly omittedVariations: readonly string[];
 }
 
 /**
@@ -508,7 +526,9 @@ export interface FireSensitivityRow {
  * assumptions at once). A variation that would leave the valid
  * assumption range (return at or below -100%, inflation below 0%) is
  * omitted rather than clamped to a substituted value, so the table
- * may be asymmetric near those bounds.
+ * may be asymmetric near those bounds; every omitted variation is
+ * named in each row's `omittedVariations` so the asymmetry is
+ * disclosed in the result, not only inferable from the label set.
  */
 export function fireSensitivityTable(
     rawInput: FireSimulationInput,
@@ -532,15 +552,28 @@ export function fireSensitivityTable(
         [`Return +${pp(deltas.returnDelta)} (to ${pct(input.expectedAnnualReturn + deltas.returnDelta)})`,
             { expectedAnnualReturn: input.expectedAnnualReturn + deltas.returnDelta }],
     ];
+    const omittedVariations: string[] = [];
     if (input.expectedAnnualReturn - deltas.returnDelta > -1) {
         variants.push([`Return -${pp(deltas.returnDelta)} (to ${pct(input.expectedAnnualReturn - deltas.returnDelta)})`,
             { expectedAnnualReturn: input.expectedAnnualReturn - deltas.returnDelta }]);
+    } else {
+        omittedVariations.push(
+            `Return -${pp(deltas.returnDelta)} omitted: it would be ` +
+            `${pct(input.expectedAnnualReturn - deltas.returnDelta)} (at or below -100%), ` +
+            'which is not a scenario; it was not clamped.',
+        );
     }
     variants.push([`Inflation +${pp(deltas.inflationDelta)} (to ${pct(input.annualInflationRate + deltas.inflationDelta)})`,
         { annualInflationRate: input.annualInflationRate + deltas.inflationDelta }]);
     if (input.annualInflationRate - deltas.inflationDelta >= 0) {
         variants.push([`Inflation -${pp(deltas.inflationDelta)} (to ${pct(input.annualInflationRate - deltas.inflationDelta)})`,
             { annualInflationRate: input.annualInflationRate - deltas.inflationDelta }]);
+    } else {
+        omittedVariations.push(
+            `Inflation -${pp(deltas.inflationDelta)} omitted: it would be ` +
+            `${pct(input.annualInflationRate - deltas.inflationDelta)} (below 0%); ` +
+            'it was not clamped to 0%.',
+        );
     }
     const contributionUp = Math.round(input.monthlyContributionPaise * (1 + deltas.contributionDeltaRate));
     const contributionDown = Math.round(input.monthlyContributionPaise * (1 - deltas.contributionDeltaRate));
@@ -564,6 +597,8 @@ export function fireSensitivityTable(
             balanceAtTargetAgeIsEndingBalance: result.simulatedMonths < targetMonth,
             simulationEndAgeYears: result.simulationEndAgeYears,
             depletionAgeYears: result.depletionAgeYears,
+            simulationTruncated: result.truncated,
+            omittedVariations,
         };
     });
 }
@@ -589,7 +624,11 @@ export interface FireMonteCarloResult {
     readonly trials: number;
     readonly seed: number;
     readonly annualVolatility: number;
-    /** Caller-supplied effective annual return the paths were centred on. */
+    /**
+     * Caller-supplied effective annual return. The monthly draws use
+     * it as an arithmetic mean (see `returnModel`), not as a
+     * geometric/compound (CAGR-style) growth rate.
+     */
     readonly expectedAnnualReturn: number;
     /** Caller-supplied inflation; expenses/target follow it deterministically in every path. */
     readonly annualInflationRate: number;
@@ -644,8 +683,12 @@ function mulberry32(seed: number): () => number {
 /**
  * Deterministic-seeded Monte Carlo. Volatility is caller-supplied (no
  * default); same seed + inputs always reproduce the same result.
- * Monthly returns are independent normal draws centred on the
- * effective-annual return assumption; inflation, expenses and
+ * Monthly returns are independent normal draws whose arithmetic
+ * mean is the monthly rate from the effective-annual return
+ * assumption — an arithmetic mean, not a geometric/compound
+ * (CAGR-style) rate, so with volatility above zero the median path
+ * is expected to lag the deterministic path at the same return
+ * (volatility drag); inflation, expenses and
  * contributions are deterministic (not stochastic) in every path.
  * Draws are floored at -99%/month, which truncates the left tail and
  * raises the effective mean above the assumed return whenever the
@@ -730,10 +773,14 @@ export function simulateFireMonteCarlo(
         expectedAnnualReturn: input.expectedAnnualReturn,
         annualInflationRate: input.annualInflationRate,
         returnModel:
-            'Independent normal monthly returns: mean (1 + expectedAnnualReturn)^(1/12) - 1 ' +
-            '(effective annual conversion), standard deviation annualVolatility/sqrt(12), ' +
-            'floored at -99% per month. Inflation, expenses and contributions are ' +
-            'deterministic in every path; taxes and fees are excluded.',
+            'Independent normal monthly returns: arithmetic mean ' +
+            '(1 + expectedAnnualReturn)^(1/12) - 1 (effective annual conversion), ' +
+            'standard deviation annualVolatility/sqrt(12), floored at -99% per month. ' +
+            'The mean is arithmetic, not geometric/compound: if expectedAnnualReturn ' +
+            'is a CAGR-style assumption, volatility drag means the median simulated ' +
+            'path is expected to lag the deterministic path at the same return. ' +
+            'Inflation, expenses and contributions are deterministic in every path; ' +
+            'taxes and fees are excluded.',
         percentileMethod:
             'Ending balances sorted ascending; median is the middle balance (mean of the ' +
             'two middle balances, rounded to paise, for an even trial count); 10th ' +

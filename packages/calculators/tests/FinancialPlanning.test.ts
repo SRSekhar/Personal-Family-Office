@@ -397,6 +397,35 @@ describe('analyzePlanningSensitivity', () => {
         });
         expect(analysis.disclosure).toMatch(/not.*adverse\/best-case bounds/);
         expect(analysis.disclosure).toMatch(/not a forecast/);
+        expect(analysis.omittedScenarios).toEqual([]);
+        expect(analysis.disclosure).toMatch(/No variation was omitted/);
+    });
+
+    it('names omitted variations and the shrunken denominator instead of clamping', () => {
+        // Inflation 0.50% - 1.00pp would be -0.50%: omitted, named,
+        // and scenarioCount counts only the 6 evaluated rows.
+        const lowInflation = analyzePlanningSensitivity(GOAL, {
+            asOfDate: AS_OF,
+            expectedAnnualReturn: 0.12,
+            annualInflationRate: 0.005,
+        });
+        expect(lowInflation.scenarios.some((row) => row.label.startsWith('Inflation -'))).toBe(false);
+        expect(lowInflation.omittedScenarios).toEqual([
+            'Inflation -1.00pp omitted: it would be -0.50% (below 0%); it was not clamped to 0%.',
+        ]);
+        expect(lowInflation.scenarioCount).toBe(6);
+        expect(lowInflation.disclosure).toMatch(/Omitted, not clamped: Inflation -1\.00pp omitted/);
+        expect(lowInflation.disclosure).toMatch(/denominator excludes the omitted/);
+        // Return -99.50% - 1.00pp would be -100.50%: same treatment.
+        const lowReturn = analyzePlanningSensitivity(GOAL, {
+            asOfDate: AS_OF,
+            expectedAnnualReturn: -0.995,
+            annualInflationRate: 0.06,
+        });
+        expect(lowReturn.scenarios.some((row) => row.label.startsWith('Return -'))).toBe(false);
+        expect(lowReturn.omittedScenarios.join(' '))
+            .toMatch(/Return -1\.00pp omitted: it would be -100\.50% \(at or below -100%\)/);
+        expect(lowReturn.scenarioCount).toBe(6);
     });
 
     it('inflation sensitivity does not double-count base inflation (A01-C02-04 repro)', () => {

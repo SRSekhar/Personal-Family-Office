@@ -182,6 +182,22 @@ describe('simulateFireLifecycle', () => {
         );
         expect(lowInflation.some((r) => r.label.startsWith('Inflation -'))).toBe(false);
         expect(lowInflation.some((r) => r.label.startsWith('Inflation +'))).toBe(true);
+        // Omission is disclosed in the result, not only by absence:
+        // every row names the omitted variation and its would-be value.
+        for (const row of lowInflation) {
+            expect(row.omittedVariations).toEqual([
+                'Inflation -1.00pp omitted: it would be -0.50% (below 0%); it was not clamped to 0%.',
+            ]);
+        }
+        expect(rows.every((r) => r.omittedVariations.length === 0)).toBe(true);
+        // A lowered return at/below -100% is likewise named, not clamped.
+        const lowReturn = fireSensitivityTable(
+            { ...base, expectedAnnualReturn: -0.995 },
+            { returnDelta: 0.01, inflationDelta: 0.01, contributionDeltaRate: 0.1 },
+        );
+        expect(lowReturn.some((r) => r.label.startsWith('Return -'))).toBe(false);
+        expect(lowReturn[0].omittedVariations.join(' '))
+            .toMatch(/Return -1\.00pp omitted: it would be -100\.50% \(at or below -100%\)/);
         expect(() => fireSensitivityTable(base,
             { returnDelta: 0.01, inflationDelta: 0.01, contributionDeltaRate: 1.5 }))
             .toThrow(/contributionDeltaRate must be at most 1/);
@@ -196,6 +212,11 @@ describe('simulateFireLifecycle', () => {
         expect(capped.every((r) => r.balanceAtTargetAgeIsEndingBalance)).toBe(true);
         expect(capped[0].simulationEndAgeYears).toBe(100);
         expect(rows.every((r) => !r.balanceAtTargetAgeIsEndingBalance)).toBe(true);
+        // Truncation is flagged per row so a null depletion/FI age is
+        // labelled "not depleted/reached by the cap age", never plain
+        // "not depleted" (survival to life expectancy is unknown).
+        expect(capped.every((r) => r.simulationTruncated)).toBe(true);
+        expect(rows.every((r) => !r.simulationTruncated)).toBe(true);
     });
 
     it('Monte Carlo discloses model, seed inputs, percentile method and floor bias', () => {
@@ -205,6 +226,12 @@ describe('simulateFireLifecycle', () => {
         expect(mc.expectedAnnualReturn).toBe(0.09);
         expect(mc.annualInflationRate).toBe(0.05);
         expect(mc.returnModel).toMatch(/normal monthly returns/);
+        // Arithmetic-vs-geometric is explicit: a CAGR-style return
+        // assumption does not make the median path compound at it.
+        expect(mc.returnModel).toMatch(/arithmetic mean/);
+        expect(mc.returnModel).toMatch(/not geometric\/compound/);
+        expect(mc.returnModel).toMatch(/volatility drag/);
+        expect(mc.returnModel).toMatch(/median simulated path is expected to lag/);
         expect(mc.returnModel).toMatch(/floored at -99% per month/);
         expect(mc.returnModel).toMatch(/deterministic in every path/);
         expect(mc.percentileMethod).toMatch(/nearest-rank ceil\(0\.10 \* trials\)-th smallest/);
