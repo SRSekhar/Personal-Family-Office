@@ -30,6 +30,7 @@ import { parseAiProviderSelection, parseAiProviderSelectionForRestore } from './
 import { labRecordCount, parseLabRecords, parseLabRecordsForRestore } from './market-intelligence-lab.js';
 import { parseFireSimulationRecords } from './fire-simulation-records.js';
 import { parseRestoreDrillRecord } from './restore-drill-record.js';
+import { validateSmallcasePpfNpsRecords } from './smallcase-ppf-nps.js';
 
 /**
  * Collections a workspace backup deliberately does not carry, with the
@@ -91,7 +92,7 @@ const BACKUP_VERSION_KEYS = {
         'accountConnections', 'accountSyncHistory', 'dashboardImportHistory', 'ledgerFindingEvidence',
         'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets',
         'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords', 'aiProviderSelection',
-        'marketIntelligenceRecords', 'fireSimulationRecords', 'restoreDrillRecord']
+        'marketIntelligenceRecords', 'fireSimulationRecords', 'restoreDrillRecord', 'smallcasePpfNpsRecords']
 };
 
 function knownBackupKeys(schemaVersion) {
@@ -218,6 +219,21 @@ function validateOptionalRestoreDrillRecord(value) {
         return parseRestoreDrillRecord(value);
     } catch (error) {
         throw new Error(`The backup restore drill record is invalid: ${error instanceof Error ? error.message : String(error)} No records were imported.`, { cause: error });
+    }
+}
+
+function validateOptionalSmallcasePpfNpsRecords(value) {
+    // Present-but-null/empty must not silently wipe baskets, account
+    // records, or saved what-if runs on restore; absent preserves
+    // them. Present is strict-validated, including recomputing every
+    // saved what-if result from its verbatim owner assumptions.
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw new Error('The backup smallcase/PPF/NPS records are invalid: a present collection must be an object. No records were imported.');
+    }
+    try {
+        return validateSmallcasePpfNpsRecords(value);
+    } catch (error) {
+        throw new Error(`The backup smallcase/PPF/NPS records are invalid: ${error instanceof Error ? error.message : String(error)} No records were imported.`, { cause: error });
     }
 }
 
@@ -393,6 +409,13 @@ export function validateBackupPayload(payload, expectedCurrency, options = {}) {
     const restoreDrillRecord = payload.schemaVersion === 16 && payload.restoreDrillRecord !== undefined
         ? validateOptionalRestoreDrillRecord(payload.restoreDrillRecord)
         : undefined;
+    // WP30-07: smallcase baskets, PPF/NPS account records, and saved
+    // owner-assumption what-if runs are an optional v16 collection.
+    // Absent preserves existing records; present is strict-validated.
+    // Shell export/restore wiring in app.js is WP30-07-C.
+    const smallcasePpfNpsRecords = payload.schemaVersion === 16 && payload.smallcasePpfNpsRecords !== undefined
+        ? validateOptionalSmallcasePpfNpsRecords(payload.smallcasePpfNpsRecords)
+        : undefined;
     return {
         // Provenance for the restore preview/drill: which schema and
         // currency this file carries and when it was exported. A
@@ -418,6 +441,7 @@ export function validateBackupPayload(payload, expectedCurrency, options = {}) {
         ...(marketIntelligenceRecords === undefined ? {} : { marketIntelligenceRecords }),
         ...(fireSimulationRecords === undefined ? {} : { fireSimulationRecords }),
         ...(restoreDrillRecord === undefined ? {} : { restoreDrillRecord }),
+        ...(smallcasePpfNpsRecords === undefined ? {} : { smallcasePpfNpsRecords }),
         records, goals, cashFlowEntries, budgets, historicalSnapshots, ...(investmentLedger ?? {}), ...(cashLedger ?? {}), ...(allocationPolicies ?? {}), ...(concentrationPolicies ?? {}), ...(exposureClassifications ?? {}), ...(exposurePolicies ?? {}), ...(drawdownSnapshots ?? {}), ...(drawdownCalendars ?? {}), ...(statementEvidence ?? {}), ...(familyRegistry ?? {}), ...(ledgerTemplates ?? {}), ...(ledgerPendingReview ?? {}), ...(ledgerReconciliationHistory ?? {}), ...(v16Collections ?? {}),
         includesGoals: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16].includes(payload.schemaVersion), includesCashFlow, includesHistoricalSnapshots,
         ...(investmentLedger ? { includesInvestmentLedger: true } : {}),
@@ -453,7 +477,8 @@ export function validateBackupPayload(payload, expectedCurrency, options = {}) {
         ...(aiProviderSelection !== undefined ? { includesAiProviderSelection: true } : {}),
         ...(marketIntelligenceRecords !== undefined ? { includesMarketIntelligenceRecords: true } : {}),
         ...(fireSimulationRecords !== undefined ? { includesFireSimulationRecords: true } : {}),
-        ...(restoreDrillRecord !== undefined ? { includesRestoreDrillRecord: true } : {})
+        ...(restoreDrillRecord !== undefined ? { includesRestoreDrillRecord: true } : {}),
+        ...(smallcasePpfNpsRecords !== undefined ? { includesSmallcasePpfNpsRecords: true } : {})
     };
 }
 
@@ -605,6 +630,11 @@ export function summarizeValidatedBackup(backup) {
         ...(backup.includesRestoreDrillRecord === true ? { includesRestoreDrillRecord: true,
             restoreDrillRestoredAt: backup.restoreDrillRecord.restoredAt,
             restoreDrillSource: backup.restoreDrillRecord.source
+        } : {}),
+        ...(backup.includesSmallcasePpfNpsRecords === true ? { includesSmallcasePpfNpsRecords: true,
+            smallcaseBasketCount: backup.smallcasePpfNpsRecords.baskets.length,
+            ppfNpsAccountRecordCount: backup.smallcasePpfNpsRecords.accountRecords.length,
+            savedWhatIfRunCount: backup.smallcasePpfNpsRecords.savedWhatIfRuns.length
         } : {}),
         ...(Array.isArray(backup.excludedCollections) ? { excludedCollections: backup.excludedCollections } : {}),
         ...(backup.includesInvestmentLedger === true ? {
