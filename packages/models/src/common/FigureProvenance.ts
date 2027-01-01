@@ -38,8 +38,16 @@
  *   records it was computed from. A `verified` figure must name its
  *   evidence; an `external` figure must name where it came from
  *   (`source.locator`); an `estimated` figure must state its basis.
- * - `demo` and `fixture` figures may not carry declared confidence:
- *   synthetic data must never be presented as trustworthy.
+ * - `demo` and `fixture` figures may not carry declared confidence,
+ *   and neither may a figure resting on a demo/fixture input:
+ *   synthetic data must never be presented as trustworthy, including
+ *   laundered through a derived total. Full (10000 bp) declared
+ *   confidence is likewise refused when the figure or any input is
+ *   `estimated`.
+ * - A calculation path must account for its inputs exactly: every
+ *   input is consumed exactly once, every non-final step is consumed
+ *   exactly once, and the final step is the result. An unconsumed
+ *   input or a double-counted reference is refused.
  * - If any input reference has no recorded origin, the record is
  *   marked `inputProvenanceComplete: false` and confidence must be
  *   `unknown` — partial provenance cannot support a confidence claim.
@@ -381,6 +389,35 @@ function validateCalculationPath(
             inputRefIds: Object.freeze(refs),
         });
     });
+    // Exact accounting (review fix): the path must consume every
+    // input exactly once and every non-final step exactly once, so
+    // the described arithmetic neither omits nor double-counts a
+    // component. The final step is the figure itself.
+    const consumption = new Map<string, number>();
+    for (const step of steps) {
+        for (const refId of step.inputRefIds) {
+            consumption.set(refId, (consumption.get(refId) ?? 0) + 1);
+        }
+    }
+    for (const refId of inputRefIds) {
+        const count = consumption.get(refId) ?? 0;
+        if (count !== 1) {
+            throw new RangeError(
+                `Figure provenance calculation path must consume input "${refId}" exactly once; ` +
+                    `it is consumed ${String(count)} times.`,
+            );
+        }
+    }
+    steps.forEach((step, index) => {
+        const count = consumption.get(step.stepId) ?? 0;
+        const expected = index === steps.length - 1 ? 0 : 1;
+        if (count !== expected) {
+            throw new RangeError(
+                `Figure provenance calculation path must consume step "${step.stepId}" ` +
+                    `exactly ${String(expected)} time(s); it is consumed ${String(count)} times.`,
+            );
+        }
+    });
     return Object.freeze(steps);
 }
 
@@ -437,6 +474,29 @@ export function validateFigureProvenance(value: unknown): FigureProvenance {
     }
     if ((origin === 'demo' || origin === 'fixture') && confidence.kind === 'declared') {
         throw new RangeError(`A ${origin} figure may not carry declared confidence.`);
+    }
+    // Synthetic inputs cannot be laundered into a confident derived
+    // figure (review P1): any demo/fixture input forces unknown
+    // confidence, exactly as a demo/fixture figure itself does.
+    const syntheticInput = (inputs ?? []).find(
+        (input) => input.origin === 'demo' || input.origin === 'fixture',
+    );
+    if (syntheticInput !== undefined && confidence.kind === 'declared') {
+        throw new RangeError(
+            `A figure resting on a ${String(syntheticInput.origin)} input ` +
+                `("${syntheticInput.refId}") may not carry declared confidence; ` +
+                'synthetic data must never be presented as trustworthy.',
+        );
+    }
+    if (
+        confidence.kind === 'declared' &&
+        confidence.basisPoints === 10_000 &&
+        (origin === 'estimated' || (inputs ?? []).some((input) => input.origin === 'estimated'))
+    ) {
+        throw new RangeError(
+            'Full declared confidence (10000 basis points) is refused when the figure ' +
+                'or any input is estimated.',
+        );
     }
 
     const inputProvenanceComplete = (inputs ?? []).every((input) => input.origin !== undefined);

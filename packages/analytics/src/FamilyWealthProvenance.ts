@@ -24,9 +24,21 @@
  * - A suppressed total (`value: null` with a reason) stays missing
  *   with its reason; it is never rendered as zero.
  * - The caller must supply `recordedAt`; this module reads no clock.
- * - The analysis must correspond to the input (version, currency and
- *   as-of are checked); a mismatched pair is refused rather than
- *   annotated with the wrong inputs.
+ * - The analysis must correspond to the input: version, currency and
+ *   as-of are checked, member/account id sets must match, and the
+ *   input's component sums (verified/estimated holdings, manual
+ *   assets, cash, liabilities) must reconcile exactly with the
+ *   analysis family totals, including suppressed (null) totals. A
+ *   mismatched pair is refused rather than annotated with the wrong
+ *   inputs. Residual limit, stated plainly: two different households
+ *   with identical member/account ids and identical component sums
+ *   are indistinguishable to this check; record-level identity beyond
+ *   those ids and sums remains the caller's responsibility.
+ * - An empty side is explicit, never omitted and never mislabelled:
+ *   a verified view with only estimated components records
+ *   `no-verified-assets-estimates-excluded` (not "empty household"),
+ *   and a side with nothing recorded records that stated zero side
+ *   in the calculation path.
  *
  * Follow-up (not in this slice, to avoid overlapping the dashboard
  * shell work): surface these records in the dashboard/API payloads
@@ -123,18 +135,40 @@ function netWorthProvenance(
     includeEstimates: boolean,
 ): FigureProvenance {
     const { assets, liabilities } = componentRefs(input, includeEstimates);
-    const inputs: FigureInputReference[] = [...assets, ...liabilities];
-    if (inputs.length === 0) {
-        // An empty household still derives its (zero) total from the
-        // analysis input set; reference that set explicitly instead
-        // of fabricating a component.
-        inputs.push({
-            refId: 'family-wealth-input-set',
-            role: 'empty-household-input-set',
+    // Empty sides are explicit stated zeros with the actual reason
+    // (review fix): only-estimated components excluded from the
+    // verified view are not an "empty household", and a zero side is
+    // never omitted from the calculation path.
+    const householdEmpty =
+        input.holdings.length === 0 &&
+        input.manualHoldings.length === 0 &&
+        input.cash.length === 0 &&
+        (input.liabilities ?? []).length === 0;
+    if (assets.length === 0) {
+        assets.push({
+            refId: 'no-assets-included',
+            role: householdEmpty
+                ? 'empty-household-input-set'
+                : includeEstimates
+                  ? 'no-assets-recorded'
+                  : 'no-verified-assets-estimates-excluded',
             origin: 'derived',
             sourceLabel: FAMILY_WEALTH_ANALYSIS_VERSION,
         });
     }
+    if (liabilities.length === 0) {
+        liabilities.push({
+            refId: 'no-liabilities-included',
+            role: householdEmpty
+                ? 'empty-household-liabilities'
+                : includeEstimates
+                  ? 'no-liabilities-recorded'
+                  : 'no-verified-liabilities-estimates-excluded',
+            origin: 'derived',
+            sourceLabel: FAMILY_WEALTH_ANALYSIS_VERSION,
+        });
+    }
+    const inputs: FigureInputReference[] = [...assets, ...liabilities];
     const steps: FigureCalculationStep[] = [];
     if (assets.length > 0) {
         steps.push({
@@ -157,8 +191,7 @@ function netWorthProvenance(
     steps.push({
         stepId: 'net-worth',
         label: 'Total assets minus total liabilities',
-        inputRefIds:
-            steps.length > 0 ? steps.map((step) => step.stepId) : inputs.map((ref) => ref.refId),
+        inputRefIds: steps.map((step) => step.stepId),
     });
     return validateFigureProvenance({
         schemaVersion: FIGURE_PROVENANCE_SCHEMA_VERSION,
@@ -197,6 +230,127 @@ function annotateMetric(
     });
 }
 
+function refuseMismatch(detail: string): never {
+    throw new RangeError(
+        `Family net-worth provenance input does not correspond to the analysis: ${detail}.`,
+    );
+}
+
+/**
+ * Stronger correspondence (review fix): member/account id sets and
+ * every family component sum recomputed from the input must match
+ * the analysis exactly, including which totals are suppressed.
+ */
+function verifyCorrespondence(
+    analysis: FamilyWealthAnalysis,
+    input: FamilyWealthAnalysisInput,
+): void {
+    const sorted = (values: readonly string[]): string[] => [...values].sort();
+    const sameIds = (left: readonly string[], right: readonly string[]): boolean =>
+        JSON.stringify(sorted(left)) === JSON.stringify(sorted(right));
+    if (
+        !sameIds(
+            input.members.map((member) => member.id.toString()),
+            analysis.members.map((member) => member.memberId),
+        )
+    ) {
+        refuseMismatch('member id sets differ');
+    }
+    if (
+        !sameIds(
+            input.accounts.map((account) => account.id.toString()),
+            analysis.accounts.map((account) => account.accountId),
+        )
+    ) {
+        refuseMismatch('account id sets differ');
+    }
+    const family = analysis.family;
+    const sumOrNull = (
+        values: readonly (number | null)[],
+    ): number | null =>
+        values.some((value) => value === null)
+            ? null
+            : values.reduce<number>((sum, value) => sum + (value ?? 0), 0);
+    const checkMetric = (
+        label: string,
+        expected: number | null,
+        actual: number | null,
+    ): void => {
+        if (expected !== actual) {
+            refuseMismatch(
+                `${label} is ${String(actual)} in the analysis but ` +
+                    `${String(expected)} from the input`,
+            );
+        }
+    };
+    const checkValue = (label: string, expected: number, actual: number): void =>
+        checkMetric(label, expected, actual);
+
+    checkMetric(
+        'verified holdings value',
+        sumOrNull(
+            input.holdings
+                .filter((holding) => holding.valuationBasis === 'verified')
+                .map((holding) => holding.valueMinorUnits),
+        ),
+        family.holdingsVerifiedValue.value,
+    );
+    const estimatedHoldings = input.holdings.filter(
+        (holding) => holding.valuationBasis !== 'verified',
+    );
+    checkValue(
+        'estimated holdings value',
+        estimatedHoldings.reduce((sum, holding) => sum + (holding.valueMinorUnits ?? 0), 0),
+        family.holdingsEstimatedValueMinorUnits,
+    );
+    if (
+        estimatedHoldings.every((holding) => holding.valueMinorUnits !== null) !==
+        family.holdingsEstimatedComplete
+    ) {
+        refuseMismatch('estimated holdings completeness differs');
+    }
+    checkValue(
+        'verified manual assets',
+        input.manualHoldings
+            .filter((holding) => holding.valuationBasis === 'verified')
+            .reduce((sum, holding) => sum + holding.valueMinorUnits, 0),
+        family.manualAssetsVerifiedValueMinorUnits,
+    );
+    checkValue(
+        'estimated manual assets',
+        input.manualHoldings
+            .filter((holding) => holding.valuationBasis !== 'verified')
+            .reduce((sum, holding) => sum + holding.valueMinorUnits, 0),
+        family.manualAssetsEstimatedValueMinorUnits,
+    );
+    const cashByAccount = new Map(input.cash.map((cash) => [cash.accountId, cash.cashMinorUnits]));
+    checkMetric(
+        'cash',
+        sumOrNull(
+            input.accounts.map((account) =>
+                cashByAccount.has(account.id.toString())
+                    ? (cashByAccount.get(account.id.toString()) ?? null)
+                    : null,
+            ),
+        ),
+        family.cash.value,
+    );
+    checkValue(
+        'verified liabilities',
+        (input.liabilities ?? [])
+            .filter((liability) => liability.basis === 'verified')
+            .reduce((sum, liability) => sum + liability.amountMinorUnits, 0),
+        family.liabilitiesVerifiedMinorUnits,
+    );
+    checkValue(
+        'estimated liabilities',
+        (input.liabilities ?? [])
+            .filter((liability) => liability.basis !== 'verified')
+            .reduce((sum, liability) => sum + liability.amountMinorUnits, 0),
+        family.liabilitiesEstimatedMinorUnits,
+    );
+}
+
 /**
  * Annotate the family net-worth totals of an analysis with canonical
  * provenance. Figures are unchanged; only origin metadata is added.
@@ -221,6 +375,7 @@ export function annotateFamilyNetWorth(
             'Family net-worth provenance input as-of does not match the analysis.',
         );
     }
+    verifyCorrespondence(analysis, input);
     return Object.freeze({
         currency: analysis.currency,
         asOf: analysis.asOf,

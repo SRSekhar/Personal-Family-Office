@@ -148,6 +148,85 @@ describe('figure provenance schema (WP30-08)', () => {
         ).toThrow(/complete input provenance/);
     });
 
+    it('refuses synthetic-input laundering and full confidence over estimates (review P1)', () => {
+        const declared = { kind: 'declared', basisPoints: 9000, basis: 'stated' };
+        for (const origin of ['demo', 'fixture']) {
+            expect(() =>
+                validateFigureProvenance(
+                    provenance({
+                        origin: 'derived',
+                        confidence: declared,
+                        inputs: [
+                            { refId: 'a', role: 'holding', origin: 'verified' },
+                            { refId: 'b', role: 'seed', origin },
+                        ],
+                        calculationPath: [{ stepId: 's1', label: 'Sum', inputRefIds: ['a', 'b'] }],
+                    }),
+                ),
+            ).toThrow(/may not carry declared confidence/);
+        }
+        // Unknown confidence over a synthetic input remains honest.
+        expect(
+            validateFigureProvenance(
+                provenance({
+                    origin: 'derived',
+                    inputs: [{ refId: 'b', role: 'seed', origin: 'demo' }],
+                    calculationPath: [{ stepId: 's1', label: 'Sum', inputRefIds: ['b'] }],
+                }),
+            ).confidence,
+        ).toEqual({ kind: 'unknown' });
+        expect(() =>
+            validateFigureProvenance(
+                provenance({
+                    origin: 'derived',
+                    confidence: { kind: 'declared', basisPoints: 10_000, basis: 'certain' },
+                    inputs: [{ refId: 'a', role: 'holding', origin: 'estimated' }],
+                    calculationPath: [{ stepId: 's1', label: 'Sum', inputRefIds: ['a'] }],
+                }),
+            ),
+        ).toThrow(/Full declared confidence/);
+    });
+
+    it('requires the calculation path to consume every input and step exactly once (review fix)', () => {
+        const inputs = [
+            { refId: 'a', role: 'holding', origin: 'verified' },
+            { refId: 'b', role: 'cash', origin: 'manual' },
+        ];
+        // Unconsumed input.
+        expect(() =>
+            validateFigureProvenance(
+                provenance({
+                    origin: 'derived',
+                    inputs,
+                    calculationPath: [{ stepId: 's1', label: 'Sum', inputRefIds: ['a'] }],
+                }),
+            ),
+        ).toThrow(/consume input "b" exactly once/);
+        // Double-counted input.
+        expect(() =>
+            validateFigureProvenance(
+                provenance({
+                    origin: 'derived',
+                    inputs,
+                    calculationPath: [{ stepId: 's1', label: 'Sum', inputRefIds: ['a', 'b', 'b'] }],
+                }),
+            ),
+        ).toThrow(/consume input "b" exactly once/);
+        // Non-final step never consumed.
+        expect(() =>
+            validateFigureProvenance(
+                provenance({
+                    origin: 'derived',
+                    inputs,
+                    calculationPath: [
+                        { stepId: 's1', label: 'Sum', inputRefIds: ['a'] },
+                        { stepId: 's2', label: 'Total', inputRefIds: ['b'] },
+                    ],
+                }),
+            ),
+        ).toThrow(/consume step "s1"/);
+    });
+
     it('enforces per-origin requirements fail-closed', () => {
         expect(() => validateFigureProvenance(provenance({ origin: 'derived' }))).toThrow(
             /reference the inputs/,

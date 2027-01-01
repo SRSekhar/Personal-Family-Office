@@ -141,6 +141,57 @@ describe('family net-worth provenance adapter (WP30-08)', () => {
         expect(annotated.netWorthVerified.provenanceStatus).toBe('recorded');
     });
 
+    it('labels only-estimated verified view honestly, never empty household (review fix)', () => {
+        const analysisInput = input({ holdings: [], cash: [], liabilities: [] });
+        const annotated = annotateFamilyNetWorth(
+            analyzeFamilyWealth(analysisInput),
+            analysisInput,
+            { recordedAt: RECORDED_AT },
+        );
+        const verified = annotated.netWorthVerified.provenance;
+        expect(verified?.inputs?.map((ref) => ref.role)).toEqual([
+            'no-verified-assets-estimates-excluded',
+            'no-verified-liabilities-estimates-excluded',
+        ]);
+        expect(verified?.calculationPath?.map((step) => step.stepId)).toEqual([
+            'total-assets',
+            'total-liabilities',
+            'net-worth',
+        ]);
+        // Including-estimates view still carries the estimated home.
+        expect(
+            annotated.netWorthIncludingEstimates.provenance?.inputs?.map((ref) => ref.role),
+        ).toContain('estimated-manual-asset');
+    });
+
+    it('records an explicit zero liabilities side (review fix)', () => {
+        const analysisInput = input({ liabilities: [] });
+        const annotated = annotateFamilyNetWorth(
+            analyzeFamilyWealth(analysisInput),
+            analysisInput,
+            { recordedAt: RECORDED_AT },
+        );
+        expect(annotated.netWorthVerified.provenance?.inputs?.map((ref) => ref.role)).toContain(
+            'no-verified-liabilities-estimates-excluded',
+        );
+        expect(
+            annotated.netWorthVerified.provenance?.calculationPath?.map((step) => step.stepId),
+        ).toEqual(['total-assets', 'total-liabilities', 'net-worth']);
+    });
+
+    it('refuses a different household with same currency and as-of (review fix)', () => {
+        const analysisInput = input();
+        const analysis = analyzeFamilyWealth(analysisInput);
+        const other = input({
+            holdings: [
+                { ...analysisInput.holdings[0]!, valueMinorUnits: 2_000_000 },
+            ],
+        });
+        expect(() => annotateFamilyNetWorth(analysis, other, { recordedAt: RECORDED_AT })).toThrow(
+            /does not correspond to the analysis/,
+        );
+    });
+
     it('refuses a mismatched analysis/input pair and non-canonical recordedAt', () => {
         const analysisInput = input();
         const analysis = analyzeFamilyWealth(analysisInput);
