@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import type { ScreenCriteriaSet, ScreenInstrumentInput } from '../src/screening-explainability.js';
-import { explainScreen, explainScreenForInstruments } from '../src/screening-explainability.js';
+import {
+    MAX_SCREEN_CRITERIA,
+    MAX_SCREEN_INSTRUMENTS,
+    explainScreen,
+    explainScreenForInstruments,
+} from '../src/screening-explainability.js';
 
 // Synthetic caller-supplied fixtures only; no market data, no
 // universe, no recommendation. Hand-checked ratios:
@@ -335,5 +340,54 @@ describe('screening explainability (WP30-13)', () => {
         expect(() =>
             explainScreenForInstruments(criteriaSet(), [instrument(), instrument()]),
         ).toThrow(/duplicate instrument/i);
+    });
+    it('growth series present but unusable: missing names the series, never empty', () => {
+        const onePoint = explainScreen(
+            criteriaSet(),
+            instrument({
+                financials: {
+                    revenueSeries: [{ period: 'FY26', value: 121 }],
+                    revenueSeriesYears: 2,
+                },
+            }),
+        );
+        const growth = onePoint.criteria.find((c) => c.metric === 'revenue-growth-cagr');
+        expect(growth?.status).toBe('missing');
+        expect(growth?.actualValue).toBeNull();
+        expect(growth?.missingInputs).toEqual(['revenueSeries']);
+        expect(growth?.unavailableReason).toMatch(/at least two series points/);
+        expect(growth?.explanation).not.toContain('Cannot compute:  not supplied');
+    });
+
+    it('explanation never prints actual as equal to threshold when they differ', () => {
+        // ROE = 100000/500000 = 0.2 exactly; threshold a hair above it
+        // rounds to the same 6-significant-digit text but must fail.
+        const report = explainScreen(
+            criteriaSet({
+                criteria: [
+                    { id: 'roe', metric: 'return-on-equity', operator: 'at-least', threshold: 0.2000001 },
+                ],
+            }),
+            instrument(),
+        );
+        expect(report.criteria[0]?.status).toBe('fail');
+        expect(report.criteria[0]?.explanation).toContain('actual 0.2,');
+        expect(report.criteria[0]?.explanation).toContain('0.2000001');
+    });
+
+    it('caps criteria and instruments at package level', () => {
+        const manyCriteria = Array.from({ length: MAX_SCREEN_CRITERIA + 1 }, (_, i) => ({
+            id: `c${String(i)}`,
+            metric: 'return-on-equity' as const,
+            operator: 'at-least' as const,
+            threshold: 0,
+        }));
+        expect(() => explainScreen(criteriaSet({ criteria: manyCriteria }), instrument())).toThrow(
+            /at most 50/,
+        );
+        const many = Array.from({ length: MAX_SCREEN_INSTRUMENTS + 1 }, (_, i) =>
+            instrument({ instrumentId: `synthetic-${String(i)}` }),
+        );
+        expect(() => explainScreenForInstruments(criteriaSet(), many)).toThrow(/at most 100/);
     });
 });

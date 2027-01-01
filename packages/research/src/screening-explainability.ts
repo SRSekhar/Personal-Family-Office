@@ -80,6 +80,10 @@ export const SCREEN_METRIC_LABELS: Readonly<Record<ScreenMetric, string>> = {
 /** Inclusive comparisons: equality with the threshold passes. */
 export type ScreenOperator = 'at-least' | 'at-most';
 
+/** Package-level count caps (the API body limit also bounds requests). */
+export const MAX_SCREEN_CRITERIA = 50;
+export const MAX_SCREEN_INSTRUMENTS = 100;
+
 export interface ScreenCriterion {
     readonly id: string;
     readonly metric: ScreenMetric;
@@ -173,6 +177,7 @@ const LIMITATIONS: readonly string[] = [
     'Descriptive screen explanation only: passing every criterion is not a recommendation, rating, ranking or price target.',
     'Figures are caller-supplied and are not verified against filings or any licensed data source by this module.',
     'Missing inputs stay missing: a missing criterion is neither a pass nor a fail and is never treated as zero.',
+    'A batch is all-or-nothing: if the canonical model rejects one instrument, the whole request fails closed with its reason and no partial explanation is returned.',
     'Promoter pledge and governance criteria are unsupported: the existing financial-statement model has no field for them, so they are refused rather than estimated.',
 ];
 
@@ -254,6 +259,11 @@ function validateCriteriaSet(value: unknown): ScreenCriteriaSet {
     const rawCriteria = value['criteria'];
     if (!Array.isArray(rawCriteria) || rawCriteria.length === 0) {
         throw new RangeError('Screen criteria set must contain at least one criterion.');
+    }
+    if (rawCriteria.length > MAX_SCREEN_CRITERIA) {
+        throw new RangeError(
+            `Screen criteria set has ${String(rawCriteria.length)} criteria; at most ${String(MAX_SCREEN_CRITERIA)} are supported per set.`,
+        );
     }
     const seenIds = new Set<string>();
     const criteria: ScreenCriterion[] = rawCriteria.map((raw, index) => {
@@ -414,6 +424,13 @@ function growthMetric(
 ): MetricResult {
     const growth = seriesField === 'revenueSeries' ? metrics.revenueGrowth : metrics.epsGrowth;
     if (growth !== undefined) {
+        // Series supplied but unusable (e.g. fewer than two points, or a
+        // non-positive start): the canonical result names no missing
+        // input, so name the insufficient series here rather than
+        // reporting an empty missingInputs list.
+        if (growth.cagr.value === null && growth.cagr.missingInputs.length === 0) {
+            return { ...growth.cagr, missingInputs: [seriesField] };
+        }
         return growth.cagr;
     }
     const missingInputs: string[] = [];
@@ -422,6 +439,15 @@ function growthMetric(
     }
     if (financials[yearsField] === undefined) {
         missingInputs.push(yearsField);
+    }
+    if (missingInputs.length === 0) {
+        // Defensive: canonical engine currently defines growth whenever
+        // both inputs are present; never emit an empty reason.
+        return {
+            value: null,
+            missingInputs: [seriesField, yearsField],
+            reason: `Cannot compute: ${seriesField} and ${yearsField} were supplied but are not usable by the canonical model.`,
+        };
     }
     return {
         value: null,
@@ -463,6 +489,20 @@ function formatNumber(value: number): string {
     return String(Number(value.toPrecision(6)));
 }
 
+/**
+ * Format actual/threshold so the prose can never show them as equal
+ * when they differ: if 6-significant-digit rounding would print the
+ * same text for two different values, fall back to full precision.
+ */
+function formatPair(actual: number, threshold: number): [string, string] {
+    const actualText = formatNumber(actual);
+    const thresholdText = formatNumber(threshold);
+    if (actual !== threshold && actualText === thresholdText) {
+        return [String(actual), String(threshold)];
+    }
+    return [actualText, thresholdText];
+}
+
 function explainCriterion(
     criterion: ScreenCriterion,
     instrument: ValidatedInstrument,
@@ -501,14 +541,15 @@ function explainCriterion(
         criterion.operator === 'at-least'
             ? actualValue >= criterion.threshold
             : actualValue <= criterion.threshold;
+    const [actualText, thresholdText] = formatPair(actualValue, criterion.threshold);
     return {
         ...base,
         actualValue,
         status: passes ? 'pass' : 'fail',
         missingInputs: [],
         explanation:
-            `${label}: actual ${formatNumber(actualValue)}, criterion ${operatorText} ` +
-            `${formatNumber(criterion.threshold)} — ${passes ? 'pass' : 'fail'} ` +
+            `${label}: actual ${actualText}, criterion ${operatorText} ` +
+            `${thresholdText} — ${passes ? 'pass' : 'fail'} ` +
             `(source: ${source.sourceName}, ${source.sourceTimestamp}).`,
     };
 }
@@ -564,6 +605,11 @@ export function explainScreenForInstruments(
     criteriaSet: ScreenCriteriaSet,
     instruments: readonly ScreenInstrumentInput[],
 ): readonly ScreenExplanationReport[] {
+    if (Array.isArray(instruments) && instruments.length > MAX_SCREEN_INSTRUMENTS) {
+        throw new RangeError(
+            `Screen explainability received ${String(instruments.length)} instruments; at most ${String(MAX_SCREEN_INSTRUMENTS)} are supported per batch.`,
+        );
+    }
     if (!Array.isArray(instruments) || instruments.length === 0) {
         throw new RangeError(
             'Screen explainability requires at least one caller-supplied instrument; no universe is invented.',
