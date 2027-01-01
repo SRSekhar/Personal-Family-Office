@@ -69,3 +69,35 @@ The local JSON repository is not encrypted and is intended for a single host pro
   facts, assumptions, risks, expiry, draft → pending-review →
   approved/rejected). Advisory only: there is no order/execution
   field and parsing rejects records that smuggle one in.
+
+## 30-Day Programme addition (WP30-13)
+
+- Fundamental-screen explainability (`screening-explainability.ts`):
+  a caller-owned, versioned criteria set (id + positive-integer
+  version; no default set or threshold is invented) evaluated
+  against caller-supplied instrument financials only — no universe,
+  price or fundamental figure is fetched or synthesised. Supported
+  metrics are exactly those the existing `metrics.ts` model
+  computes: debt/equity, ROCE, ROE, cash-flow quality (operating
+  cash flow / net profit), revenue/EPS growth CAGR, P/E, P/B,
+  EV/EBITDA and dividend yield, in ratio units (0.15 = 15%).
+  Promoter-pledge and governance criteria are refused as
+  unsupported — the model has no field for them — rather than
+  estimated. Each criterion reports pass/fail/missing with actual
+  value (`null` when missing; missing is never zero), threshold,
+  operator (boundary equality passes), named missing inputs, and
+  the caller's source name/timestamp/reference passed through
+  (per-metric source override supported; future-dated sources are
+  refused as lookahead). Ratios come only from canonical
+  `analyzeFinancialStatements()`; inputs it rejects (e.g. negative
+  net profit) fail closed. The outcome
+  (`all-criteria-pass` / `criteria-not-met` /
+  `incomplete-missing-data`) is descriptive only — not a
+  recommendation, rating or ranking, and instruments are reported
+  in caller order. Reachable locally as
+  `POST /api/v1/research/screen-explainability`
+  (`{ criteriaSet, instruments }`, advisory only, nothing
+  persisted). Dashboard UI wiring is a follow-up: mounting a screen
+  needs the dashboard shell files (`app.js`/`index.html`/
+  `styles.css`), which are owned by the open WP30-03 PR #672, so
+  this slice deliberately does not touch them.
