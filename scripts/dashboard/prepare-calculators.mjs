@@ -141,6 +141,17 @@ const copies = [
         resolve(reportSource, 'FinancialPlanningReport.js'),
         resolve(reportDestination, 'FinancialPlanningReport.js'),
     ],
+    // WP30-15 context-pack bridge: canonical L1 pack logic for the
+    // dashboard consent surface; its only package dependency is the
+    // FigureProvenance vocabulary copied below.
+    [
+        resolve(reportSource, 'ContextPackBridge.js'),
+        resolve(reportDestination, 'ContextPackBridge.js'),
+    ],
+    [
+        resolve(modelsSource, 'common/FigureProvenance.js'),
+        resolve(modelsDestination, 'common/FigureProvenance.js'),
+    ],
 ];
 
 // Generated shims: the dashboard import map points `@pfo/models` and
@@ -150,7 +161,12 @@ const copies = [
 const shims = [
     [
         resolve(modelsDestination, 'index.js'),
-        `export { Currency } from './common/Currency.js';\nexport { Money } from './common/Money.js';\nexport { InvestmentTransactionType } from './investments/InvestmentTransactionType.js';\nexport { InvestmentAccountType } from './investments/InvestmentAccountType.js';\nexport { InvestmentTransaction, validateInvestmentTransactionProvenance } from './investments/InvestmentTransaction.js';
+        `export { Currency } from './common/Currency.js';
+export {
+    FIGURE_ORIGIN_CHANNELS,
+    FIGURE_PROVENANCE_SCHEMA_VERSION,
+    isFigureOriginChannel,
+} from './common/FigureProvenance.js';\nexport { Money } from './common/Money.js';\nexport { InvestmentTransactionType } from './investments/InvestmentTransactionType.js';\nexport { InvestmentAccountType } from './investments/InvestmentAccountType.js';\nexport { InvestmentTransaction, validateInvestmentTransactionProvenance } from './investments/InvestmentTransaction.js';
 export {
     APPLICABLE_CORPORATE_ACTION_TYPES,
     corporateActionApplicationState,
