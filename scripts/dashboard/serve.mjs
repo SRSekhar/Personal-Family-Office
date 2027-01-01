@@ -85,6 +85,7 @@ import {
     ingestResearchSourceDocuments,
 } from './research-provenance.mjs';
 import { explainResearchScreen } from './research-screening.mjs';
+import { PRINT_REPORT_PACK_BODY_LIMIT_BYTES, composePrintReportPack } from './print-report-pack.mjs';
 import { REQUEST_ID_HEADER, createServerLogger, logRequest, newRequestId } from './server-log.mjs';
 import { createGracefulShutdown } from './graceful-shutdown.mjs';
 import { HEALTH_PATH, READINESS_PATH, buildHealthProbeStatus, buildHealthStatus, buildReadinessProbeStatus, buildReadinessStatus, verifyDatabaseStartup } from './server-health.mjs';
@@ -1462,6 +1463,22 @@ export function createDashboardServer(rootDirectory = dashboardRoot, options = {
                 return;
             }
             sendJson(response, 404, { error: 'Unknown local backtesting endpoint.' }); return;
+        }
+
+        if (pathname.startsWith('/api/v1/reports/')) {
+            if (!isSafeLocalApiRequest(request)) { sendJson(response, 403, { error: 'Reports API accepts requests only from this local dashboard origin.' }); return; }
+            if (pathname === '/api/v1/reports/print-pack' && request.method === 'POST') {
+                if (!hasJsonContentType(request)) { sendJson(response, 415, { error: 'Content-Type must be application/json.' }); return; }
+                try {
+                    const body = await readJsonRequest(request, PRINT_REPORT_PACK_BODY_LIMIT_BYTES);
+                    sendJson(response, 200, await composePrintReportPack(body));
+                } catch (error) {
+                    const status = Number.isInteger(error?.statusCode) ? error.statusCode : 400;
+                    sendJson(response, status, { error: error instanceof Error ? error.message : 'Print report pack could not be composed.' });
+                }
+                return;
+            }
+            sendJson(response, 404, { error: 'Unknown local reports endpoint.' }); return;
         }
 
         if (pathname.startsWith('/api/v1/research/')) {

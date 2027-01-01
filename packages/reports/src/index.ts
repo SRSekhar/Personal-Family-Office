@@ -212,3 +212,21 @@ export type {
     ReconciliationViewSummary,
     StatementSectionStatus,
 } from './ReconciliationViewModel.js';
+
+export {
+    PRINT_REPORT_DATA_LABELS,
+    PRINT_REPORT_PACK_CSS,
+    PRINT_REPORT_PACK_VERSION,
+    createPrintReportPack,
+    createPrintReportPackManifest,
+    renderPrintReportPackHtml,
+    validatePrintReportPack,
+} from './PrintReportPack.js';
+export type {
+    PrintReportDataLabel,
+    PrintReportPack,
+    PrintReportPackInput,
+    PrintReportPackManifest,
+    PrintReportPackSection,
+    PrintReportPackSectionInput,
+} from './PrintReportPack.js';
