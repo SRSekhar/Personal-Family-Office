@@ -2178,9 +2178,12 @@ describe('amount discrepancy correction proposals (owner ruling 1C)', () => {
             ...(item.correctionOfTransactionId === undefined
                 ? {} : { correctionOfTransactionId: item.correctionOfTransactionId }),
         }));
+        // recordedAtCutoff must be wall-clock now: the correction's
+        // recordedAt is stamped at apply time, so a hardcoded cutoff
+        // becomes a calendar time bomb once real time passes it.
         const folded = analytics.resolveTradeCorrections(
             ledgerTransactions, new Date('2026-12-31T00:00:00.000Z'),
-            new Date('2027-01-01T00:00:00.000Z'),
+            new Date(),
         );
         expect(folded.byBasisId.get('tx-buy')?.correctedQuantity).toBe(1);
         expect(folded.correctionTransactionIds.has(applied.appliedTransactionId)).toBe(true);
