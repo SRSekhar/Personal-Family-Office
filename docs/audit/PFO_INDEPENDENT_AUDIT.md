@@ -1,3 +1,16 @@
+> **Refresh head (2027-01-01, WP30-04): dated evidence package,
+> superseded as current status.** "Codex independent review is
+> pending/unavailable" below described 2026-12-29; the Codex
+> originals have since landed in `acceptance/outputs/` (historical
+> pin `69198be2`, preserved verbatim), Sprint 2/3 integrated
+> through #658/#666/#671, and baseline main is `4649cbaa8a7dd53b98404a1261dfa7c584269e60` (merge of PR #671). OD-05/OD-06
+> were ruled A/A and applied (#660). Findings and counts below are
+> preserved unchanged as the AUDIT-01 record; no verdict is altered
+> or closed by this head, and the AUD-001…AUD-086 register remains
+> unavailable within the searched scope in
+> `acceptance/outputs/SPRINT3_ASSURANCE.md`. Current summary:
+> `acceptance/outputs/REMAINING_GAPS.md`.
+
 # PFO Independent Audit — Post-Sprint 1 Evidence Package
 
 Date: 2026-12-29. Baseline verified live: main

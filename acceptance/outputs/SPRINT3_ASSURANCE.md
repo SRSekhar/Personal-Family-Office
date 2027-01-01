@@ -1,3 +1,16 @@
+> **Refresh head (2027-01-01, WP30-04):** evidence below stands as
+> recorded for Sprint 3, integrated through #671 to baseline main
+> `4649cbaa8a7dd53b98404a1261dfa7c584269e60` (merge of PR #671). Two limits are restated so they are not lost: #671's
+> 4,590 tests are PR-body evidence (Windows and Linux CI),
+> reported not re-run in this refresh; and no physical two-device
+> drill was performed. The "Reporting and mobile" row's limit also
+> stands at this baseline — Chromium at 375px exercised the review
+> desk, but the ≤680px navigation disclosure has no behavioural
+> journey test at 320/375px in this baseline (WP30-03 prepares it
+> separately). The AUD-001…AUD-086 absence claim below remains
+> scoped to the searches it lists. Current summary:
+> [REMAINING_GAPS.md](REMAINING_GAPS.md).
+
 # Sprint 3 assurance evidence
 
 ## Dashboard journeys

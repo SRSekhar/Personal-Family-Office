@@ -1,3 +1,24 @@
+# Current acceptance register — refresh head (2027-01-01, WP30-04)
+
+This remains the sole current status summary. Baseline updated from
+`62128be4` (#666) to main `4649cbaa8a7dd53b98404a1261dfa7c584269e60` (merge of PR #671): Sprint 3 (#667 catalog-copy
+rehearsals, #668 split invariants/typed store verification, and the
+journey/paper work) integrated through #671 after the table below
+was written. Zero open PRs at programme discovery (2026-12-31),
+scoped to that check; this docs-only refresh did not re-verify live
+PR state. #671's 4,590 tests are PR-body evidence (Windows and
+Linux CI), **reported, not re-run** in this refresh; the physical
+two-device drill was not performed, so the Recovery row's
+"Automated only" status stands. OD-05 A / OD-06 A stand as ruled
+and applied (#660). At this baseline the mobile-navigation
+disclosure (≤680px, via #653/#658) still has no behavioural
+browser-journey test at 320/375px; WP30-03 prepares that coverage
+separately — it is not part of this baseline and the Dashboard row
+is not upgraded here. No row status below is changed by this head;
+rows are re-verified only by their own evidence.
+
+---
+
 # Current acceptance register
 
 This is the sole current status summary. [Historical snapshots](GAPS_THROUGH_SPRINT2.md) preserve all previous entries. Baseline 62128be47c0613ca1a94c28ccb461e3f75032670. A pass here is limited to the stated behavior with synthetic inputs.

@@ -1,3 +1,15 @@
+> **Refresh head (2027-01-01, WP30-04): historical handoff,
+> superseded as status.** The review this document prepared has
+> since been delivered: the Codex originals are on main in
+> `acceptance/outputs/` (historical pin `69198be2`, preserved
+> verbatim), Sprint 2/3 integration landed through #658/#666/#671,
+> and baseline main is `4649cbaa8a7dd53b98404a1261dfa7c584269e60` (merge of PR #671) (zero open PRs at 2026-12-31
+> discovery, scoped to that check). "Development remains paused"
+> and the exact-SHA pin below describe 2026-12-29 only; the
+> 30-Day Transformation Programme launched 2026-12-31 governs now.
+> Current summary: `acceptance/outputs/REMAINING_GAPS.md`. The
+> protocol and 16-S1 checklist below are preserved as history.
+
 # Slice A — Live-main refresh, audit-docs comparison, Codex exact-SHA handoff + 16-S1 delta retest protocol
 
 Read-only slice. No repository changes, no approval cards. Prepared 2026-12-29

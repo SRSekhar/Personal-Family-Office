@@ -1,3 +1,15 @@
+> **Refresh head (2027-01-01, WP30-04): dated roadmap, superseded
+> as current status.** Baseline `eea0de6e` and "development paused
+> pending owner review and independent Codex review" below describe
+> 2026-12-29. Since then the Codex originals landed in
+> `acceptance/outputs/`, Sprint 2/3 integrated through
+> #658/#666/#671 to baseline main `4649cbaa8a7dd53b98404a1261dfa7c584269e60` (merge of PR #671), OD-05/OD-06 were ruled
+> A/A and applied (#660), and the owner launched the 30-Day
+> Transformation Programme (2026-12-31), which governs sequencing
+> now. Work-package definitions below are preserved as the
+> AUDIT-01 record; their completion state is **not** re-stated
+> here — see `acceptance/outputs/REMAINING_GAPS.md`.
+
 # PFO Master Remediation Roadmap — 2026-12-29
 
 Baseline main `eea0de6e`, zero open PRs. Source: AUDIT-01 143 findings /

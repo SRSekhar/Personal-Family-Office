@@ -1,3 +1,20 @@
+# Integrated audit — refresh head (2027-01-01, WP30-04)
+
+Baseline main `4649cbaa8a7dd53b98404a1261dfa7c584269e60` (merge of PR #671) (zero open PRs at 2026-12-31 discovery, scoped
+to that check). Since the Sprint 3 head below was written, #667 and
+#668 and the journey/paper work integrated through #671; the
+Sprint 2 evidence and archived history below remain accurate for
+their dates. #671's 4,590 tests are PR-body evidence (Windows and
+Linux CI), reported not re-run in this refresh, and the physical
+two-device drill was not performed — neither is upgraded to a
+verified claim here. OD-05/OD-06 stand ruled A/A and applied
+(#660). The Codex originals in this directory remain historical
+evidence at pin `69198be2`, preserved verbatim; no finding verdict
+is changed by this head. Sole current summary:
+[REMAINING_GAPS.md](REMAINING_GAPS.md).
+
+---
+
 # Sprint 3 assurance
 
 Use the [authoritative current register](REMAINING_GAPS.md). [Test and journey evidence](SPRINT3_ASSURANCE.md) records limits. #667 adds catalog-copy rehearsals. #668 adds split invariants and typed store verification. The review desk appends research revisions and validates automation drafts without activation.

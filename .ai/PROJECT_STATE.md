@@ -1,3 +1,62 @@
+## Current state — 30-Day Programme baseline (2027-01-01, WP30-04)
+
+**Read this section first. Everything below is dated history; where a
+dated section below contradicts this head, this head governs.**
+
+- Baseline main `4649cbaa8a7dd53b98404a1261dfa7c584269e60` (merge of PR #671); zero open PRs at 30-Day Programme discovery
+  (2026-12-31). That zero-open-PRs statement is scoped to the
+  discovery check; this docs-only refresh did not re-verify live PR
+  state and makes no claim about PRs opened since.
+- Integration since the 2026-12-29 head below: #658 integrated
+  #650–#657, then #659–#661/#663/#664 merged, #666 integrated
+  #662/#665, and Sprint 3 (#667/#668 and the journey/paper work)
+  integrated through #671. The 4,590-test figure for #671 is PR-body
+  evidence (Windows and Linux CI) reported to this refresh, **not
+  re-run** here; the physical two-device recovery drill was not
+  performed.
+- The Codex original acceptance documents are now on main in
+  `acceptance/outputs/` (`CODEX_INDEPENDENT_REVIEW.md`,
+  `CODEX_FINDINGS_REGISTER.md`, `CODEX_16_S1_RETEST_RESULTS.md`,
+  `CODEX_RECOMMENDED_REMEDIATION_PLAN.md`), pinned to historical
+  baseline `69198be2` and preserved verbatim. Earlier "not found" /
+  provisional-register statements below are superseded. The sole
+  current acceptance summary is `acceptance/outputs/REMAINING_GAPS.md`.
+- OD-05 and OD-06 were ruled A/A by the owner and applied (#660);
+  the "pending" wording below is superseded. The historical
+  AUD-001…AUD-086 register remains unavailable within the searched
+  scope recorded in `acceptance/outputs/SPRINT3_ASSURANCE.md`; no
+  closure claim is made for it.
+- Operating mode: the 30-Day Personal Family Office Transformation
+  Programme launched 2026-12-31 from this baseline. Implementation
+  and PR opening proceed without waiting for the owner; PR
+  completion/merging waits for the owner. The 2026-12-28 pause
+  sections below are superseded for this programme. Owner gates
+  remain fail-closed: tax rules, paid AI activation, licensed
+  market data, broker/live trading (prohibited), external accounts,
+  RSS/external-source consent, production policy, and
+  transfers/irreversible actions.
+- Mobile navigation (A01-C10-01): the ≤680px disclosure is in this
+  baseline (via #653/#658), but at this baseline it has no
+  behavioural browser-journey test at 320/375px; WP30-03 adds that
+  coverage separately and is not part of this baseline.
+
+### Shared-file hotspot ownership (standing)
+
+One owner per hotspot per work package; coordinate before editing,
+never edit another package's hotspot concurrently, and re-check
+ownership when a package is reassigned. Hotspots:
+`apps/dashboard/app.js`, `apps/dashboard/index.html`,
+`apps/dashboard/styles.css`,
+`scripts/dashboard/e2e-product-journey.mjs`,
+`scripts/dashboard/serve.mjs`, the workspace storage/snapshot
+modules, each `packages/*/src` public surface, and the status
+registers themselves (`.ai/PROJECT_STATE.md`, `.ai/HANDOFF.md`,
+`.ai/CURRENT_SPRINT.md`, `.ai/BACKLOG.md`,
+`acceptance/outputs/REMAINING_GAPS.md`). Register heads are updated
+in a docs-only change, preserving the dated history below them.
+
+---
+
 ## Current state — post-Sprint 1 audit preparation (2026-12-29)
 
 **Read this section first. Everything below is dated history.**
