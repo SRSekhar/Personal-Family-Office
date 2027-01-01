@@ -1,3 +1,7 @@
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -25,7 +29,8 @@ describe('WP30-05 design tokens', () => {
     });
 
     it('fixes the legacy muted colour that failed WCAG AA on white', () => {
-        // #78857e is the value styles.css still hard-codes in ~30 places.
+        // #78857e is the legacy value styles.css hard-coded in ~30 places
+        // before WP30-05A shell adoption replaced it with var(--muted).
         expect(contrastRatio('#78857e', '#ffffff')).toBeLessThan(4.5);
         expect(DESIGN_TOKENS.color.muted).toBe('#5f6f65');
         expect(
@@ -141,5 +146,50 @@ describe('WP30-05 design tokens', () => {
         expect(Object.isFrozen(DESIGN_TOKENS)).toBe(true);
         expect(Object.isFrozen(DESIGN_TOKENS.color)).toBe(true);
         expect(Object.isFrozen(VIEW_STATES)).toBe(true);
+    });
+});
+
+// WP30-05A: the shell (styles.css) adopts the registry as checked-in
+// static CSS. These pins keep the adopted block, the contrast
+// corrections and the focus ring from drifting back to the legacy
+// hard-coded values. The mobile-nav journey (step 1M, CI-only) remains
+// the behavioural proof; these are source pins, labelled as such.
+describe('WP30-05A shell token adoption', () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const styles = readFileSync(join(here, 'styles.css'), 'utf8');
+    const indexHtml = readFileSync(join(here, 'index.html'), 'utf8');
+    const appJs = readFileSync(join(here, 'app.js'), 'utf8');
+
+    it('checked-in token block byte-equals renderDesignTokenCss() output', () => {
+        const startMarker = '/* wp30-05a:design-tokens:start */\n';
+        const endMarker = '/* wp30-05a:design-tokens:end */';
+        const start = styles.indexOf(startMarker);
+        const end = styles.indexOf(endMarker);
+        expect(start).toBeGreaterThanOrEqual(0);
+        expect(end).toBeGreaterThan(start);
+        const block = styles.slice(start + startMarker.length, end);
+        expect(block).toBe(renderDesignTokenCss());
+        // The token block is declared before any shell rule consumes it.
+        expect(start).toBeLessThan(styles.indexOf('*{box-sizing:border-box}'));
+    });
+
+    it('legacy muted and focus-ring hexes no longer appear in shell files', () => {
+        for (const [name, source] of [
+            ['styles.css', styles],
+            ['index.html', indexHtml],
+            ['app.js', appJs],
+        ]) {
+            expect(source.toLowerCase(), name).not.toContain('#78857e');
+            expect(source.toLowerCase(), name).not.toContain('#7cb8a0');
+        }
+        // Muted text and the keyboard focus ring resolve through tokens.
+        expect(styles).toContain('color:var(--muted)');
+        expect(styles).toContain('outline:3px solid var(--pfo-color-focus-ring)');
+    });
+
+    it('theme-color meta (which cannot use CSS variables) equals the background token', () => {
+        expect(indexHtml).toContain(
+            `<meta name="theme-color" content="${DESIGN_TOKENS.color.background}">`,
+        );
     });
 });
