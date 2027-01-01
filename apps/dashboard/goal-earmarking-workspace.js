@@ -378,22 +378,39 @@ export function buildGoalEarmarkingRequest(form) {
     return { ok: true, body };
 }
 
-const INR_FORMAT = new Intl.NumberFormat('en-IN', {
+const INR_WHOLE_RUPEES_FORMAT = new Intl.NumberFormat('en-IN', {
     style: 'currency',
     currency: 'INR',
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0,
 });
 
 /**
- * Format integer paise, or name what is missing. `null` never
- * renders as ₹0; an explicit zero renders as ₹0.00.
+ * Format integer paise exactly, or name what is missing. `null`
+ * never renders as ₹0; an explicit zero renders as ₹0.00.
+ * Sub-paise, non-finite and unsafe-integer values are refused
+ * rather than rounded. The rupee/paise split is BigInt arithmetic,
+ * so values at Number.MAX_SAFE_INTEGER paise render to the paise
+ * (a float `paise / 100` silently moves the last paise there).
  */
 export function formatEarmarkingPaise(paise, missingReason = 'value not recorded') {
     if (paise === null || paise === undefined) {
         return `Cannot compute — missing ${missingReason}`;
     }
-    return INR_FORMAT.format(paise / 100);
+    if (!Number.isSafeInteger(paise)) {
+        throw new RangeError(
+            'Earmarking amount must be a safe integer number of paise; ' +
+                'sub-paise, non-finite or unsafe values are refused, not rounded.',
+        );
+    }
+    const negative = paise < 0;
+    const magnitude = BigInt(negative ? -paise : paise);
+    const rupees = magnitude / 100n;
+    const remainder = magnitude % 100n;
+    return (
+        `${negative ? '-' : ''}${INR_WHOLE_RUPEES_FORMAT.format(rupees)}` +
+        `.${String(remainder).padStart(2, '0')}`
+    );
 }
 
 const STATUS_LABELS = Object.freeze({
@@ -446,6 +463,15 @@ function conflictView(conflict) {
  * in full; every null figure renders as a named cannot-compute.
  */
 export function goalEarmarkingAnalysisView(payload) {
+    // The mode decides whether capped figures are labelled capped;
+    // a missing or unknown mode is refused, never defaulted, so a
+    // capped result can never render without its capped label.
+    if (payload?.onOverAllocation !== 'refuse' && payload?.onOverAllocation !== 'report') {
+        throw new Error(
+            'Goal earmarking response did not state a valid onOverAllocation mode ' +
+                '("refuse" or "report") and was not rendered.',
+        );
+    }
     const analysis = payload.analysis;
     const conflicts = analysis.conflicts.map(conflictView);
     const cashflowByGoal = new Map(
@@ -453,7 +479,7 @@ export function goalEarmarkingAnalysisView(payload) {
     );
     return {
         asOfDate: analysis.asOfDate,
-        onOverAllocation: payload.onOverAllocation ?? 'refuse',
+        onOverAllocation: payload.onOverAllocation,
         capped: payload.onOverAllocation === 'report',
         assumptions: [...analysis.assumptions],
         goals: analysis.goals.map((goal) => {
@@ -478,7 +504,8 @@ export function goalEarmarkingAnalysisView(payload) {
                 progressText:
                     goal.progressPercent === null || goal.progressPercent === undefined
                         ? 'Cannot compute — missing asset valuation'
-                        : `${goal.progressPercent.toLocaleString('en-IN', { maximumFractionDigits: 2 })}% of target earmarked`,
+                        : // Truncate, never round up: 99.999% must not render as 100%.
+                          `${(Math.trunc(goal.progressPercent * 100) / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })}% of target earmarked`,
                 remainingText: formatEarmarkingPaise(goal.remainingPaise, 'asset valuation'),
                 scheduledText: formatEarmarkingPaise(
                     goal.scheduledContributionsPaise,
@@ -563,30 +590,127 @@ function isPaiseOrNull(value) {
     return value === null || Number.isSafeInteger(value);
 }
 
+function isStringArray(value) {
+    return Array.isArray(value) && value.every((entry) => typeof entry === 'string');
+}
+
+/**
+ * Every field the view reads is validated here, so a malformed
+ * payload is refused with the shape error rather than throwing a
+ * TypeError (or rendering a rounded figure) inside the view.
+ * Duplicate cash-flow allocations are refused, never last-wins.
+ */
 function hasAnalysisShape(payload) {
     const analysis = payload?.analysis;
     if (
         payload?.advisoryOnly !== true ||
+        (payload?.onOverAllocation !== 'refuse' && payload?.onOverAllocation !== 'report') ||
         analysis === null ||
         typeof analysis !== 'object' ||
         typeof analysis.asOfDate !== 'string' ||
         !Array.isArray(analysis.goals) ||
         !Array.isArray(analysis.assets) ||
         !Array.isArray(analysis.conflicts) ||
-        !Array.isArray(analysis.assumptions) ||
+        !Array.isArray(analysis.cashflowAllocations) ||
+        !isStringArray(analysis.assumptions) ||
         analysis.totals === null ||
         typeof analysis.totals !== 'object'
     ) {
         return false;
     }
-    return analysis.goals.every(
-        (goal) =>
-            typeof goal?.goalId === 'string' &&
-            typeof goal?.status === 'string' &&
-            Number.isSafeInteger(goal?.targetAmountPaise) &&
-            isPaiseOrNull(goal?.earmarkedPaise) &&
-            isPaiseOrNull(goal?.projectedPaise) &&
-            Array.isArray(goal?.earmarks),
+    const totals = analysis.totals;
+    if (
+        !Number.isSafeInteger(totals.targetAmountPaise) ||
+        !Number.isSafeInteger(totals.knownEarmarkedPaise) ||
+        !Number.isSafeInteger(totals.knownUnearmarkedPaise) ||
+        !isPaiseOrNull(totals.earmarkedPaise) ||
+        !isPaiseOrNull(totals.activeMonthlyContributionsPaise) ||
+        !isPaiseOrNull(totals.monthlyCashflowPaise) ||
+        !Number.isSafeInteger(totals.unknownValuationAssetCount) ||
+        totals.unknownValuationAssetCount < 0
+    ) {
+        return false;
+    }
+    const cashflowGoalIds = new Set();
+    for (const entry of analysis.cashflowAllocations) {
+        if (
+            typeof entry?.goalId !== 'string' ||
+            cashflowGoalIds.has(entry.goalId) ||
+            !Number.isSafeInteger(entry?.requestedMonthlyPaise) ||
+            !isPaiseOrNull(entry?.fundedMonthlyPaise) ||
+            !isPaiseOrNull(entry?.unfundedMonthlyPaise)
+        ) {
+            return false;
+        }
+        cashflowGoalIds.add(entry.goalId);
+    }
+    return (
+        analysis.goals.every(
+            (goal) =>
+                typeof goal?.goalId === 'string' &&
+                typeof goal?.goalName === 'string' &&
+                typeof goal?.priority === 'string' &&
+                typeof goal?.targetDate === 'string' &&
+                Number.isSafeInteger(goal?.monthsToTarget) &&
+                typeof goal?.isOverdue === 'boolean' &&
+                typeof goal?.status === 'string' &&
+                Number.isSafeInteger(goal?.targetAmountPaise) &&
+                Number.isSafeInteger(goal?.knownEarmarkedPaise) &&
+                isPaiseOrNull(goal?.earmarkedPaise) &&
+                isPaiseOrNull(goal?.remainingPaise) &&
+                isPaiseOrNull(goal?.scheduledContributionsPaise) &&
+                isPaiseOrNull(goal?.projectedPaise) &&
+                isPaiseOrNull(goal?.shortfallAtTargetPaise) &&
+                isPaiseOrNull(goal?.monthlyPaceNeededPaise) &&
+                (goal?.progressPercent === null ||
+                    (typeof goal?.progressPercent === 'number' &&
+                        Number.isFinite(goal.progressPercent))) &&
+                Array.isArray(goal?.earmarks) &&
+                goal.earmarks.every(
+                    (detail) =>
+                        typeof detail?.assetId === 'string' &&
+                        (detail?.allocationBasisPoints === null ||
+                            Number.isSafeInteger(detail?.allocationBasisPoints)) &&
+                        isPaiseOrNull(detail?.claimedPaise) &&
+                        isPaiseOrNull(detail?.recognisedPaise) &&
+                        isPaiseOrNull(detail?.excessPaise),
+                ),
+        ) &&
+        analysis.assets.every(
+            (asset) =>
+                typeof asset?.assetId === 'string' &&
+                (asset?.label === null ||
+                    asset?.label === undefined ||
+                    typeof asset?.label === 'string') &&
+                isPaiseOrNull(asset?.valuePaise) &&
+                isPaiseOrNull(asset?.recognisedPaise) &&
+                isPaiseOrNull(asset?.unearmarkedPaise) &&
+                Number.isSafeInteger(asset?.claimedBasisPoints) &&
+                isStringArray(asset?.goalIds) &&
+                (asset?.valuationProvenance === null ||
+                    asset?.valuationProvenance === undefined ||
+                    (typeof asset.valuationProvenance?.basis === 'string' &&
+                        typeof asset.valuationProvenance?.asOfDate === 'string')),
+        ) &&
+        analysis.conflicts.every(
+            (conflict) =>
+                typeof conflict?.kind === 'string' &&
+                (conflict?.assetId === null ||
+                    conflict?.assetId === undefined ||
+                    typeof conflict?.assetId === 'string') &&
+                isStringArray(conflict?.goalIds) &&
+                typeof conflict?.detail === 'string' &&
+                (conflict?.excessPaise === undefined || isPaiseOrNull(conflict?.excessPaise)) &&
+                (conflict?.excessBasisPoints === null ||
+                    conflict?.excessBasisPoints === undefined ||
+                    Number.isSafeInteger(conflict?.excessBasisPoints)) &&
+                (conflict?.periodStart === null ||
+                    conflict?.periodStart === undefined ||
+                    typeof conflict?.periodStart === 'string') &&
+                (conflict?.periodEnd === null ||
+                    conflict?.periodEnd === undefined ||
+                    typeof conflict?.periodEnd === 'string'),
+        )
     );
 }
 

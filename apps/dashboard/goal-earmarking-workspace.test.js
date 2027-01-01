@@ -634,6 +634,33 @@ describe('goalEarmarkingAnalysisView over a direct package call', () => {
         );
         expect(formatEarmarkingPaise(0)).toBe('₹0.00');
         expect(formatEarmarkingPaise(123_456_789)).toBe('₹12,34,567.89');
+        expect(formatEarmarkingPaise(-5)).toBe('-₹0.05');
+        expect(formatEarmarkingPaise(-123_456)).toBe('-₹1,234.56');
+    });
+
+    it('formatEarmarkingPaise is exact at the safe-integer limit and refuses sub-paise', () => {
+        // Float paise / 100 renders ...409.90 here; exact is ...409.91.
+        expect(formatEarmarkingPaise(Number.MAX_SAFE_INTEGER)).toBe('₹9,00,71,99,25,47,409.91');
+        expect(formatEarmarkingPaise(-Number.MAX_SAFE_INTEGER)).toBe('-₹9,00,71,99,25,47,409.91');
+        for (const bad of [1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53, '100']) {
+            expect(() => formatEarmarkingPaise(bad)).toThrow(/safe integer number of paise/);
+        }
+    });
+
+    it('a missing or unknown over-allocation mode is refused, never defaulted', () => {
+        const missing = analyzeBody(builtBody({ onOverAllocation: 'report' }));
+        delete missing.onOverAllocation;
+        expect(() => goalEarmarkingAnalysisView(missing)).toThrow(/onOverAllocation mode/);
+        const unknown = analyzeBody(builtBody());
+        unknown.onOverAllocation = 'cap-silently';
+        expect(() => goalEarmarkingAnalysisView(unknown)).toThrow(/onOverAllocation mode/);
+    });
+
+    it('progress below 100% never renders as 100%', () => {
+        const payload = analyzeBody(builtBody());
+        payload.analysis.goals[0].progressPercent = 99.999;
+        const view = goalEarmarkingAnalysisView(payload);
+        expect(view.goals[0].progressText).toBe('99.99% of target earmarked');
     });
 });
 
@@ -697,6 +724,47 @@ describe('runGoalEarmarking', () => {
                     },
                 }),
             })),
+        ).rejects.toThrow(/advisory analysis shape/);
+    });
+
+    it('refuses missing/unknown mode, duplicate cash-flow rows and sub-paise totals', async () => {
+        const body = builtBody();
+        const respond = (mutate) => async () => {
+            const payload = analyzeBody(body);
+            mutate(payload);
+            return { ok: true, status: 200, json: async () => payload };
+        };
+        await expect(
+            runGoalEarmarking(
+                body,
+                respond((payload) => delete payload.onOverAllocation),
+            ),
+        ).rejects.toThrow(/advisory analysis shape/);
+        await expect(
+            runGoalEarmarking(
+                body,
+                respond((payload) => {
+                    payload.onOverAllocation = 'cap-silently';
+                }),
+            ),
+        ).rejects.toThrow(/advisory analysis shape/);
+        await expect(
+            runGoalEarmarking(
+                body,
+                respond((payload) => {
+                    payload.analysis.cashflowAllocations.push(
+                        payload.analysis.cashflowAllocations[0],
+                    );
+                }),
+            ),
+        ).rejects.toThrow(/advisory analysis shape/);
+        await expect(
+            runGoalEarmarking(
+                body,
+                respond((payload) => {
+                    payload.analysis.totals.targetAmountPaise = 1.5;
+                }),
+            ),
         ).rejects.toThrow(/advisory analysis shape/);
     });
 });
