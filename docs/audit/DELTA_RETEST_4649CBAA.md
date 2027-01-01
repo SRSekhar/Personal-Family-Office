@@ -92,3 +92,7 @@ not re-verified here.
 
 No production certification is claimed. PARTIAL/OWNER-GATED items
 above remain open exactly as stated.
+
+## Merge-sequence addendum (2027-01-01)
+
+Delta retest verdicts above were measured against main 4649cbaa and are unchanged by later merges. Owner-authorized merge sequence subsequently landed code PRs #674, #672, #675, #677, #679, #680, #682, #681, #678, #684, #685 and docs #673, each refreshed with Build + Secret Scan success on its exact head and read back on main; main reached c06aedc6e0c787589bbf431679a4ff919d5ffa5e before this PR. TRACEABILITY reconciliation: this PR is the second docs merge and reconciles against #673 on current main.
