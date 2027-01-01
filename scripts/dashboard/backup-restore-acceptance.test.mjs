@@ -638,3 +638,76 @@ describe('restoreDrillRecord threading (Wave J3)', () => {
         expect(backup.collectionCounts.restoreDrillRecord).toBeUndefined();
     });
 });
+
+describe('smallcasePpfNpsRecords threading (WP30-07)', () => {
+    const records = {
+        schemaVersion: 1,
+        baskets: [{
+            id: 'basket-1', name: 'Synthetic basket',
+            constituents: [{
+                id: 'c-a', label: 'Synthetic A', targetWeightBasisPoints: 10000,
+                sourceKind: 'manual', currentValuePaise: 10000,
+                valueAsOf: '2027-01-01', valuationBasis: 'manual-estimate',
+            }],
+        }],
+        accountRecords: [{
+            id: 'ppf-1', schemeLabel: 'ppf', linkedHoldingId: 'holding-ppf',
+            statementAsOf: null, contributions: [],
+        }],
+        savedWhatIfRuns: [],
+    };
+
+    it('validates, stores, counts, backs up, previews and preserve-restores the collection', async () => {
+        const { database } = await createDatabase();
+        const payload = richPayload({ smallcasePpfNpsRecords: records });
+        const validated = validateBackupPayload(payload, 'INR');
+        expect(validated.includesSmallcasePpfNpsRecords).toBe(true);
+        expect(validated.smallcasePpfNpsRecords).toEqual(records);
+        const summary = summarizeValidatedBackup(validated);
+        expect(summary.smallcaseBasketCount).toBe(1);
+        expect(summary.ppfNpsAccountRecordCount).toBe(1);
+        expect(summary.savedWhatIfRunCount).toBe(0);
+
+        database.saveWorkspace(payload, null);
+        expect(database.getWorkspace().payload.smallcasePpfNpsRecords).toEqual(records);
+        expect(workspaceCollectionCounts(database.getWorkspace().payload).smallcasePpfNpsRecords).toBe(2);
+        const candidate = validateRestoreCandidate(payload);
+        expect(candidate.ok).toBe(true);
+        expect(candidate.collectionCounts.smallcasePpfNpsRecords).toBe(2);
+
+        const backup = await database.createOnlineBackup();
+        expect(backup.collectionCounts.smallcasePpfNpsRecords).toBe(2);
+
+        const older = richPayload();
+        const before = database.getWorkspace();
+        const restored = database.restoreWorkspace(
+            older, familyRecordFor(database, older), before.updatedAt);
+        expect(restored.collectionCounts.smallcasePpfNpsRecords).toBe(2);
+        expect(database.getWorkspace().payload.smallcasePpfNpsRecords).toEqual(records);
+    });
+
+    it('fails closed on present-but-invalid collections and preserves the stored one', async () => {
+        const { database } = await createDatabase();
+        database.saveWorkspace(richPayload({ smallcasePpfNpsRecords: records }), null);
+        const current = database.getWorkspace();
+        for (const bad of [null, { ...records, schemaVersion: 2 },
+            { ...records, extra: true },
+            { ...records, baskets: [{ id: 'b', name: 'B', constituents: [] }] }]) {
+            expect(() => database.saveWorkspace(
+                richPayload({ smallcasePpfNpsRecords: bad }), current.updatedAt))
+                .toThrow(/smallcase\/PPF\/NPS/);
+        }
+        expect(database.getWorkspace().payload.smallcasePpfNpsRecords).toEqual(records);
+    });
+
+    it('absent collection stays absent (older payloads round-trip unchanged)', async () => {
+        const { database } = await createDatabase();
+        const payload = richPayload();
+        expect(validateBackupPayload(payload, 'INR').includesSmallcasePpfNpsRecords).toBeUndefined();
+        database.saveWorkspace(payload, null);
+        expect(database.getWorkspace().payload.smallcasePpfNpsRecords).toBeUndefined();
+        expect(workspaceCollectionCounts(database.getWorkspace().payload).smallcasePpfNpsRecords).toBeNull();
+        const backup = await database.createOnlineBackup();
+        expect(backup.collectionCounts.smallcasePpfNpsRecords).toBeUndefined();
+    });
+});

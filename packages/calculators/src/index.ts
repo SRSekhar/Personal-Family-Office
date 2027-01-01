@@ -208,3 +208,20 @@ export type {
     RetirementWithdrawalTiming,
     RetirementWithdrawalYearRow,
 } from './FireWithdrawalSimulation.js';
+
+export {
+    MAX_OWNER_ASSUMPTION_HORIZON_MONTHS,
+    MAX_OWNER_ASSUMPTION_RATE_BASIS_POINTS,
+    OWNER_ASSUMPTION_LABEL,
+    projectOwnerAssumptionWhatIf,
+    validateOwnerAssumptionProjectionInput,
+} from './OwnerAssumptionProjection.js';
+export type {
+    OwnerAssumptionContributionFrequency,
+    OwnerAssumptionContributionTiming,
+    OwnerAssumptionCreditingConvention,
+    OwnerAssumptionOpeningBasis,
+    OwnerAssumptionProjectionInput,
+    OwnerAssumptionProjectionResult,
+    OwnerAssumptionProjectionRow,
+} from './OwnerAssumptionProjection.js';

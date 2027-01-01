@@ -202,6 +202,14 @@ export function validateWorkspacePayload(payload, options = {}) {
             ...(validated.restoreDrillRecord === undefined
                 ? {}
                 : { restoreDrillRecord: validated.restoreDrillRecord }),
+            // Optional v16 collection (WP30-07): smallcase baskets,
+            // PPF/NPS account records, saved owner-assumption what-if
+            // runs; absence preserved, presence was strict-validated
+            // (saved results recomputed) by validateBackupPayload, so
+            // it must be stored, not silently dropped on save/restore.
+            ...(validated.smallcasePpfNpsRecords === undefined
+                ? {}
+                : { smallcasePpfNpsRecords: validated.smallcasePpfNpsRecords }),
             ...(validated.excludedCollections === undefined
                 ? {}
                 : { excludedCollections: validated.excludedCollections }),
@@ -935,7 +943,7 @@ export const WORKSPACE_OPTIONAL_COLLECTION_KEYS = ['investmentLedgerImportSessio
     'insurancePolicies', 'estateNominations', 'familyObligations', 'illiquidAssets',
     'instrumentClassifications', 'consolidatedFamilyWealthRecords', 'aiResearchRecords',
     'aiProviderSelection', 'marketIntelligenceRecords', 'fireSimulationRecords', 'restoreDrillRecord',
-    'excludedCollections'];
+    'smallcasePpfNpsRecords', 'excludedCollections'];
 
 /** Per-collection record counts; null when a collection is absent. */
 export function workspaceCollectionCounts(payload) {
@@ -964,7 +972,14 @@ export function workspaceCollectionCounts(payload) {
                                 // document, counted as 1 when present.
                                 : value?.outcome === 'success'
                                     ? 1
-                                    : null;
+                                    // smallcasePpfNpsRecords is one
+                                    // collection document holding three
+                                    // arrays; count all of its records.
+                                    : Array.isArray(value?.baskets)
+                                        ? value.baskets.length
+                                            + (value.accountRecords?.length ?? 0)
+                                            + (value.savedWhatIfRuns?.length ?? 0)
+                                        : null;
     }
     return counts;
 }
@@ -1692,7 +1707,12 @@ export class WorkspaceDatabase {
                     // tripwire stays 37 otherwise.
                     ...(payload.restoreDrillRecord === undefined
                         ? {}
-                        : { restoreDrillRecord: 1 })
+                        : { restoreDrillRecord: 1 }),
+                    // Optional, absent-preserved: only counted when
+                    // present, so the tripwire is unchanged otherwise.
+                    ...(payload.smallcasePpfNpsRecords === undefined
+                        ? {}
+                        : { smallcasePpfNpsRecords: workspaceCollectionCounts(payload).smallcasePpfNpsRecords })
                 }
             };
         } catch (error) {
