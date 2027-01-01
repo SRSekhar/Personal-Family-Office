@@ -77,9 +77,21 @@ export function validateInvestmentAllocationPolicy(policy, { accounts, instrumen
     const seen = new Set();
     const targets = policy.targets.map((target) => {
         if (!target || typeof target !== 'object' || Array.isArray(target)) throw new TypeError('Each allocation target must be an object.');
-        const key = requireText(target.key, 'Allocation target key');
-        if (seen.has(key)) throw new RangeError('Allocation target keys must be unique within a policy.');
-        seen.add(key);
+        // Sector target keys are recorded sector labels in immutable
+        // policy history: preserve them exactly (WP30-02) and match
+        // canonically at analysis time. Other groupings name enum or
+        // instrument keys and keep the existing trimmed form.
+        const key = policy.groupBy === 'sector'
+            ? (typeof target.key === 'string' && target.key.trim() !== ''
+                ? target.key
+                : (() => { throw new TypeError('Allocation target key must be a non-empty string.'); })())
+            : requireText(target.key, 'Allocation target key');
+        // Sector uniqueness is canonical (review fix): 'Banking' and
+        // ' Banking ' are one sector and must not both be targeted,
+        // even though the recorded key itself is preserved exactly.
+        const seenKey = policy.groupBy === 'sector' ? canonicalSectorIdentity(key) : key;
+        if (seen.has(seenKey)) throw new RangeError('Allocation target keys must be unique within a policy.');
+        seen.add(seenKey);
         if (!Number.isFinite(target.weightPercent) || target.weightPercent < 0 || target.weightPercent > 100) throw new RangeError('Allocation target weights must be finite percentages from 0 to 100.');
         if (policy.groupBy === 'instrumentType') {
             if (!INSTRUMENT_TYPES.has(key)) throw new RangeError('Allocation target contains an unsupported instrument type: ' + key);
@@ -91,7 +103,14 @@ export function validateInvestmentAllocationPolicy(policy, { accounts, instrumen
             if (key !== UNCLASSIFIED_KEY && allowed && !allowed.includes(key)) {
                 throw new RangeError('Allocation target contains an unsupported ' + policy.groupBy + ' value: ' + key);
             }
-            if (key.length > 100) throw new RangeError('Allocation target keys must be at most 100 characters.');
+            const keyLength = policy.groupBy === 'sector'
+                ? key.trim().replace(/\s+/gu, ' ').length : key.length;
+            if (keyLength > 100) throw new RangeError('Allocation target keys must be at most 100 characters.');
+            // Raw recorded label is also bounded (review fix): preserving
+            // history does not require unbounded whitespace padding.
+            if (policy.groupBy === 'sector' && key.length > 256) {
+                throw new RangeError('Sector target keys must be at most 256 characters as recorded.');
+            }
         } else {
             const instrument = instruments.find((item) => item.id === key);
             if (!instrument || instrument.currency !== policy.currency) throw new RangeError('Instrument allocation targets must reference an existing instrument in the policy currency.');
@@ -184,15 +203,17 @@ export function analyzeInvestmentAllocation({ positions, instruments, accounts, 
     // Bitemporal discipline: a classification recorded after the
     // recorded-at cutoff must not leak into a historical analysis.
     const recordedAtCutoffIso = recordedAtCutoff.toISOString();
-    // Preserve immutable historical targets exactly as recorded. Distinct spelling
-    // variants contribute their combined weight to the same economic sector.
+    // Preserve immutable historical targets exactly as recorded; each
+    // canonical sector appears at most once (validated above).
     const identity = validated.groupBy === 'sector' ? sectorIdentity : (key) => key;
     const targetMap = new Map();
     const targetLabels = new Map();
     for (const target of validated.targets) {
         const id = identity(target.key);
         targetMap.set(id, (targetMap.get(id) ?? 0) + target.weightPercent);
-        const label = validated.groupBy === 'sector' ? target.key.replace(/\s+/gu, ' ') : target.key;
+        // Display label only; the recorded target key is unchanged.
+        const label = validated.groupBy === 'sector'
+            ? target.key.trim().replace(/\s+/gu, ' ') : target.key;
         targetLabels.set(id, targetLabels.has(id)
             ? (validated.groupBy === 'sector' ? preferredSectorLabel(targetLabels.get(id), label) : targetLabels.get(id))
             : label);
@@ -211,9 +232,14 @@ export function analyzeInvestmentAllocation({ positions, instruments, accounts, 
             key = resolved[validated.groupBy]?.value ?? UNCLASSIFIED_KEY;
         }
         const id = identity(key);
-        const bucket = buckets.get(id) ?? { key, actualValue: 0, holdings: [] };
+        // Bucket key is a display label derived from the recorded
+        // sector spelling; the classification record itself and the
+        // drill-down below keep the exact recorded label.
+        const displayKey = validated.groupBy === 'sector'
+            ? key.trim().replace(/\s+/gu, ' ') : key;
+        const bucket = buckets.get(id) ?? { key: displayKey, actualValue: 0, holdings: [] };
         bucket.key = validated.groupBy === 'sector'
-            ? preferredSectorLabel(bucket.key, key)
+            ? preferredSectorLabel(bucket.key, displayKey)
             : (key < bucket.key ? key : bucket.key);
         bucket.actualValue += position.marketValue;
         bucket.holdings.push({
