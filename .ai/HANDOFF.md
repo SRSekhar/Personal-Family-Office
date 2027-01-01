@@ -620,3 +620,7 @@ Branch `feature/ipm-08-backtesting-contracts`, PR #458 remains draft/open/unmerg
 - Loopback/local-origin checks are not authentication. Do not expose the dashboard beyond loopback without a separately reviewed security design.
 - Next: approve retention/licensing/pruning policy before deletion; separately design crash-safe restore activation and obtain the remaining simulator assumptions.
 - Keep PR #458 draft/open/unmerged absent explicit owner approval.
+
+## Merge-sequence addendum (2027-01-01)
+
+Owner-authorized merge sequence completed for code PRs #674, #672, #675, #677, #679, #680, #682, #681, #678, #684 and #685, each refreshed onto then-current main with Build + Secret Scan success on its exact head and read back on main; main reached eae85edc7aa111bfe1448cdfb50cd238f3cc9a37 before docs PRs #673/#676. Registers in this PR describe the 4649cbaa baseline; this addendum supersedes stale open-PR counts. Next programme work: shell/UI wiring specs in workspace pfo-30day (next-shell-wiring-spec.md, next-ui-wiring-spec.md); gated WP30-07/12/15/17/18 remain fail-closed pending owner rulings.
