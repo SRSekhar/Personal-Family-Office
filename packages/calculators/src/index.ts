@@ -79,6 +79,23 @@ export type { FinancialPosition, FinancialPositionContext } from './FinancialPos
 export { calculateGoalProgress } from './GoalProgress.js';
 export type { GoalProgressInput, GoalProgressResult } from './GoalProgress.js';
 
+export { GOAL_EARMARKING_ASSUMPTIONS, analyzeGoalEarmarking } from './GoalEarmarking.js';
+export type {
+    AssetEarmark,
+    AssetEarmarkingAnalysis,
+    CashflowAllocation,
+    ContributionEarmark,
+    EarmarkableAsset,
+    EarmarkingGoal,
+    GoalEarmarkDetail,
+    GoalEarmarkingAnalysis,
+    GoalEarmarkingConflict,
+    GoalEarmarkingConflictKind,
+    GoalEarmarkingInput,
+    GoalFundingAnalysis,
+    GoalFundingStatus,
+} from './GoalEarmarking.js';
+
 export {
     MAX_PLANNING_MONTHS,
     PLANNING_GOAL_PRIORITIES,
