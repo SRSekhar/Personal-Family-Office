@@ -25,7 +25,10 @@ export const FIRE_SIMULATION_RECORDS_VERSION = 1;
  * report valuation date — the same 45-day staleness horizon the
  * monthly report already applies to the valuation snapshot.
  * Older (or future-dated) runs are disclosed unavailable, never
- * shown as current progress.
+ * shown as current progress. This 45-day threshold is the existing
+ * implemented policy; the owner ruling on it is still pending
+ * (AUDIT-01 OD-04), so it is disclosed wherever it bites and is not
+ * changed by disclosure work.
  */
 export const FIRE_RUN_MAX_AGE_DAYS = 45;
 const MAX_RUNS = 1000;
@@ -234,7 +237,8 @@ export function latestUsableFireRun(records, valuationDate) {
         return {
             run: null,
             unavailableReason: `The latest saved FIRE run is stale: valued ${run.input.asOfDate}, `
-                + `${ageDays} days before the report valuation date (limit ${FIRE_RUN_MAX_AGE_DAYS} days). `
+                + `${ageDays} days before the report valuation date (existing limit ${FIRE_RUN_MAX_AGE_DAYS} days; `
+                + 'threshold pending owner ruling). '
                 + 'Re-run the FIRE simulator with current figures and your own assumptions.',
         };
     }
