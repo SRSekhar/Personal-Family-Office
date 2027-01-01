@@ -351,6 +351,81 @@ describe('buildResearchScreenRequest', () => {
         expect(built.errors.join(' ')).toMatch(/as-of timestamp is required/);
         expect(built.errors.join(' ')).toMatch(/source timestamp is required/);
     });
+
+    it('refuses impossible timestamps instead of rolling them over to another day', () => {
+        // `new Date('2027-02-30T10:00')` silently becomes 2 March;
+        // a provenance timestamp must never move like that.
+        for (const impossible of [
+            '2027-02-30T10:00',
+            '2027-02-29T10:00:00.000Z',
+            '2026-04-31T10:00',
+            '2026-13-01T10:00',
+            '2026-12-31T24:00',
+            '2026-12-31T10:60',
+            '2026-12-31',
+            '31 Dec 2026 10:00',
+            'not-a-date',
+        ]) {
+            expect(toCanonicalTimestamp(impossible)).toBe(impossible);
+        }
+        // Real dates still convert: leap day, local wall time, offset.
+        expect(toCanonicalTimestamp('2028-02-29T10:00:00.000Z')).toBe('2028-02-29T10:00:00.000Z');
+        expect(toCanonicalTimestamp('2026-12-31T10:00')).toBe(
+            new Date(2026, 11, 31, 10, 0).toISOString(),
+        );
+        expect(toCanonicalTimestamp('2026-12-31T10:00:00+05:30')).toBe('2026-12-31T04:30:00.000Z');
+        const built = buildResearchScreenRequest(
+            form({
+                instruments: [
+                    {
+                        instrumentId: 'synthetic-impossible-date',
+                        asOf: '2027-02-30T10:00',
+                        sourceName: 'Owner notes',
+                        sourceTimestamp: '2027-02-29T10:00',
+                        financials: {},
+                        metricSources: [],
+                    },
+                ],
+            }),
+        );
+        expect(built.ok).toBe(false);
+        expect(built.errors.join(' ')).toMatch(/as-of timestamp must be a valid date and time/);
+        expect(built.errors.join(' ')).toMatch(/source timestamp must be a valid date and time/);
+    });
+
+    it('refuses a duplicate per-metric source override instead of overwriting the first', () => {
+        const built = buildResearchScreenRequest(
+            form({
+                instruments: [
+                    {
+                        instrumentId: 'synthetic-duplicate-override',
+                        asOf: AS_OF,
+                        sourceName: 'Filing',
+                        sourceTimestamp: SOURCE_AT,
+                        financials: { marketPricePaise: '1000' },
+                        metricSources: [
+                            {
+                                metric: 'price-to-earnings',
+                                sourceName: 'First price note',
+                                sourceTimestamp: SOURCE_AT,
+                                sourceReference: '',
+                            },
+                            {
+                                metric: 'price-to-earnings',
+                                sourceName: 'Second price note',
+                                sourceTimestamp: AS_OF,
+                                sourceReference: '',
+                            },
+                        ],
+                    },
+                ],
+            }),
+        );
+        expect(built.ok).toBe(false);
+        expect(built.errors.join(' ')).toMatch(
+            /per-metric source override for "price-to-earnings" is duplicated/,
+        );
+    });
 });
 
 describe('results view model over a direct package call', () => {

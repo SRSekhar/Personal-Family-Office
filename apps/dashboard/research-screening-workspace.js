@@ -159,18 +159,86 @@ function parseFiniteNumber(raw, label, errors) {
     return value;
 }
 
+const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+/**
+ * Strict timestamp shape: a `datetime-local` value
+ * (`YYYY-MM-DDTHH:mm`, optional `:ss` and fractional seconds) read
+ * in the owner's local timezone, or the same with an explicit `Z`
+ * / `±HH:mm` offset (the canonical form the API requires). Nothing
+ * else is accepted — in particular no date-only or free-text
+ * strings for `Date` to reinterpret.
+ */
+const TIMESTAMP_PATTERN =
+    /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-]\d{2}:\d{2})?$/;
+
 /**
  * Convert an owner-entered timestamp to the canonical ISO-8601 form
  * the API requires. A `datetime-local` value is read in the owner's
  * local timezone; an already-canonical value passes through. Blank
  * stays blank so the builder can name it as missing — no timestamp
  * is ever defaulted to "now".
+ *
+ * Fail-closed on impossible dates: components are validated against
+ * the real calendar (leap years included) before any `Date` is
+ * built, because `new Date('2027-02-30T10:00')` silently rolls
+ * over to 2 March — moving a source/as-of provenance timestamp by
+ * days. An invalid value is returned unchanged so the builder's
+ * canonical check refuses it by name instead of sending a moved
+ * date. A local wall time that does not exist (a daylight-saving
+ * gap) is refused the same way rather than shifted.
  */
 export function toCanonicalTimestamp(raw) {
     const trimmed = text(raw);
     if (trimmed === '') return '';
-    const parsed = new Date(trimmed);
-    if (Number.isNaN(parsed.getTime())) return trimmed;
+    const match = TIMESTAMP_PATTERN.exec(trimmed);
+    if (match === null) return trimmed;
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const hour = Number(match[4]);
+    const minute = Number(match[5]);
+    const second = match[6] === undefined ? 0 : Number(match[6]);
+    const millisecond = match[7] === undefined ? 0 : Number(match[7].padEnd(3, '0'));
+    const zone = match[8];
+    const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    const maxDay = month === 2 && leapYear ? 29 : DAYS_IN_MONTH[month - 1];
+    if (
+        month < 1 ||
+        month > 12 ||
+        day < 1 ||
+        maxDay === undefined ||
+        day > maxDay ||
+        hour > 23 ||
+        minute > 59 ||
+        second > 59
+    ) {
+        return trimmed;
+    }
+    if (zone !== undefined && zone !== 'Z') {
+        const offsetHour = Number(zone.slice(1, 3));
+        const offsetMinute = Number(zone.slice(4, 6));
+        if (offsetHour > 23 || offsetMinute > 59) return trimmed;
+    }
+    if (zone !== undefined) {
+        // Components are real, so parsing cannot roll over.
+        const parsed = new Date(trimmed);
+        if (Number.isNaN(parsed.getTime())) return trimmed;
+        return parsed.toISOString();
+    }
+    const parsed = new Date(year, month - 1, day, hour, minute, second, millisecond);
+    if (year < 100) parsed.setFullYear(year);
+    if (
+        parsed.getFullYear() !== year ||
+        parsed.getMonth() !== month - 1 ||
+        parsed.getDate() !== day ||
+        parsed.getHours() !== hour ||
+        parsed.getMinutes() !== minute ||
+        parsed.getSeconds() !== second ||
+        parsed.getMilliseconds() !== millisecond
+    ) {
+        return trimmed;
+    }
     return parsed.toISOString();
 }
 
@@ -317,6 +385,7 @@ export function buildResearchScreenRequest(form) {
             if (parsed !== undefined) financials[field] = parsed;
         }
         const metricSources = {};
+        const seenOverrideMetrics = new Set();
         const rawOverrides = Array.isArray(raw?.metricSources) ? raw.metricSources : [];
         for (const override of rawOverrides) {
             const metric = text(override?.metric);
@@ -332,6 +401,14 @@ export function buildResearchScreenRequest(form) {
                 );
                 continue;
             }
+            if (seenOverrideMetrics.has(metric)) {
+                errors.push(
+                    `${label}: per-metric source override for "${metric}" is duplicated; ` +
+                        'keep one override per metric so no source is silently dropped.',
+                );
+                continue;
+            }
+            seenOverrideMetrics.add(metric);
             const overrideSource = buildSource(
                 override,
                 `${label} source override for ${metric}`,
