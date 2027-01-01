@@ -71,3 +71,5 @@ export * from './family-wealth/IlliquidAssetRegistry.js';
 
 export * from './snapshot/FinancialSnapshot.js';
 export * from './investments/InvestmentLedgerImportOutcomeCollection.js';
+export * from './family-wealth/SmallcaseBasket.js';
+export * from './family-wealth/PpfNpsAccountRecord.js';

@@ -173,7 +173,7 @@ const ALLOWLIST = [
 // 75 on the K base (fd955b45); 77 after Mission 9 seq-2..8 added the
 // transfer-destination select and one further reviewed sink — every
 // fragment in both is escaped or allowlisted above.
-const EXPECTED_SINK_COUNT = 80; // +3 Mission 10 E portfolio-risk workspace sinks, reviewed
+const EXPECTED_SINK_COUNT = 82; // +3 Mission 10 E portfolio-risk workspace sinks, reviewed; +2 WP30-07 smallcase/PPF/NPS workspace sinks (renderers escape every interpolated value), reviewed
 
 function isQuote(ch) {
     return ch === "'" || ch === '"' || ch === '`';
