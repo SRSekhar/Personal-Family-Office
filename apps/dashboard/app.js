@@ -5256,9 +5256,16 @@ window.addEventListener('hashchange', syncActiveNavigation);
 // Mobile navigation disclosure (A01-C10-01): at <=680px the toggle
 // shows/hides the existing primary anchor list. Selecting a
 // destination (including dynamically injected items, via delegation)
-// closes it and returns focus to the toggle; Escape does the same.
-// Above 680px the toggle is hidden and the nav is always visible, so
-// any open state is reset when the viewport crosses the breakpoint.
+// closes it and returns focus to the toggle, because the selected
+// link itself becomes hidden. Escape does the same, but only when
+// focus is on the toggle or inside the disclosed list: a document-
+// wide Escape handler would steal focus from unrelated controls
+// (and from an open modal dialog, which owns Escape) merely
+// because the disclosure happens to be open. Above 680px the
+// toggle is hidden and the nav is always visible, so any open
+// state is reset when the viewport crosses the breakpoint, and
+// focus is moved off whichever control the crossing hides instead
+// of being dropped to <body>.
 const mobileNavToggle = document.querySelector('#mobile-nav-toggle');
 const primaryNavigation = document.querySelector('#primary-navigation');
 const mobileNavQuery = window.matchMedia('(max-width: 680px)');
@@ -5270,18 +5277,46 @@ mobileNavToggle?.addEventListener('click', () => {
     setMobileNavigationOpen(mobileNavToggle.getAttribute('aria-expanded') !== 'true');
 });
 primaryNavigation?.addEventListener('click', (event) => {
-    if (!mobileNavQuery.matches || !event.target.closest('a')) return;
+    if (!mobileNavQuery.matches
+        || mobileNavToggle?.getAttribute('aria-expanded') !== 'true'
+        || !event.target.closest?.('a')) return;
     setMobileNavigationOpen(false);
     mobileNavToggle?.focus();
 });
 document.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape' || !mobileNavQuery.matches
+    if (event.key !== 'Escape' || event.defaultPrevented || !mobileNavQuery.matches
         || mobileNavToggle?.getAttribute('aria-expanded') !== 'true') return;
+    if (document.querySelector('dialog[open]')) return;
+    const active = document.activeElement;
+    if (active !== mobileNavToggle && !primaryNavigation?.contains(active)) return;
     setMobileNavigationOpen(false);
     mobileNavToggle?.focus();
 });
+// The browser may drop focus to <body> when the crossing hides the
+// focused control, before the matchMedia change event fires, so the
+// rescue below keys on the last control focused inside the
+// disclosure, not only on document.activeElement at event time.
+let lastMobileNavFocus = null;
+document.addEventListener('focusin', (event) => {
+    lastMobileNavFocus = (event.target === mobileNavToggle
+        || primaryNavigation?.contains(event.target)) ? event.target : null;
+});
 mobileNavQuery.addEventListener('change', (event) => {
-    if (!event.matches) setMobileNavigationOpen(false);
+    const active = document.activeElement === document.body
+        ? lastMobileNavFocus : document.activeElement;
+    setMobileNavigationOpen(false);
+    if (!event.matches) {
+        // Crossing to desktop hides the toggle; keep focus in the
+        // now always-visible nav, on the current destination.
+        if (active === mobileNavToggle) {
+            (primaryNavigation?.querySelector('[aria-current="page"]')
+                ?? primaryNavigation?.querySelector('a'))?.focus();
+        }
+    } else if (primaryNavigation?.contains(active)) {
+        // Crossing to mobile hides the (closed) nav list; a link
+        // inside it must not keep focus while display:none.
+        mobileNavToggle?.focus();
+    }
 });
 window.addEventListener('pfo:cashflow-updated', () => { renderFinancialHealth(); scheduleDatabaseAutoSave(); });
 // Server-backed workspaces (ledger import sessions, reconciliation
