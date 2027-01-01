@@ -16,13 +16,14 @@
  * white, 4.64:1 on the app background), pinned by non-text
  * contrast pairs below so the suite catches a regression.
  *
- * This module deliberately touches no shell file (`index.html`,
- * `app.js`, `styles.css`): the shell is owned by the open mobile-nav
- * work (PR #672). The shell adopts these tokens by rendering
- * `renderDesignTokenCss()` (or the equivalent custom properties)
- * once that ownership clears; until then this registry plus its
- * tests are the contract new views code against. See
- * `docs/product/DESIGN-SYSTEM-AND-IA.md`.
+ * WP30-05A shell adoption: `styles.css` carries the
+ * `renderDesignTokenCss()` output as a checked-in static block
+ * (between `wp30-05a:design-tokens` markers, drift-tested in
+ * `design-tokens.test.js`), legacy muted text resolves through
+ * `var(--muted)` and the focus outline through
+ * `var(--pfo-color-focus-ring)`. The seven-destination IA regroup
+ * of the sidebar is the separate WP30-05B slice and is not done
+ * here. See `docs/product/DESIGN-SYSTEM-AND-IA.md`.
  *
  * Pure data and pure functions only — no DOM access — so the module
  * is unit-testable and reusable by print/report rendering later.

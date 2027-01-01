@@ -1,12 +1,12 @@
 # Design system & information architecture (WP30-05)
 
 30-Day Transformation Programme, Mission 1. Baseline: main `4649cbaa`.
-Status: **implemented + tested as a registry/spec slice; shell adoption pending.**
-The shell files (`apps/dashboard/index.html`, `app.js`, `styles.css`) are owned
-by the open mobile-nav work (PR #672) and are deliberately untouched here, so
-this slice cannot conflict with it. When that ownership clears, the shell
-adopts the registries below; no route hash changes and no rendered colour
-changes except the one contrast correction noted.
+Status: **registry implemented + tested (WP30-05, PR #684); shell token
+adoption implemented in WP30-05A; IA regroup (WP30-05B) pending.**
+WP30-05A adopts the tokens in `apps/dashboard/styles.css` only — no route
+hash changes, no nav regrouping, and no rendered colour changes except the
+muted-text and focus-ring contrast corrections noted below. WP30-05 is
+complete only when 05-A and 05-B are merged and read back on main.
 
 ## Canonical registries
 
@@ -37,9 +37,12 @@ no-visual-change refactor:
   later `:root` block in `styles.css` already declares as `--muted`. Every
   text foreground/background pair in `CONTRAST_PAIRS` must meet 4.5:1 and the
   focus ring must meet 3:1 (WCAG 1.4.11) on panel/background/accent-soft; the
-  test suite enforces both. Note: until shell adoption, `styles.css` still
-  hard-codes the legacy values, so no rendered pixel changes from this slice;
-  320px here is a pinned token, not a rendered-overflow result.
+  test suite enforces both. WP30-05A replaces every hard-coded `#78857e`
+  in `styles.css` with `var(--muted)` and the legacy `#7cb8a0` focus
+  outline with `var(--pfo-color-focus-ring)`; a source-pin test asserts
+  neither legacy hex remains in `styles.css`/`index.html`/`app.js`.
+  320px here is a pinned token, not a rendered-overflow result — the
+  mobile-nav journey (step 1M, CI-only) is the behavioural proof.
 - **Type:** Inter/system stack, 14px base, 12px small, 11px caption,
   17px heading, 30px page title; weights 550 / 700 / 750.
 - **Space:** 4px base scale `0,4,8,12,16,20,24,32,40,48` (strictly
@@ -49,11 +52,20 @@ no-visual-change refactor:
   WP30-03 journey), 680px mobile switch (bottom bar / disclosure nav),
   1024px tablet, 1280px desktop. Sidebar 242px, content max 1800px,
   minimum touch target 40px.
-- **CSS adoption:** `renderDesignTokenCss()` emits `--pfo-*` custom
-  properties plus the legacy aliases the shell already consumes (`--green`,
-  `--green-dark`, `--ink`, `--muted`, `--line`, `--panel`, `--radius`,
-  `--radius-small`, `--shadow`, `--shadow-lift`), so the shell can swap its
-  hand-written `:root` for the rendered block verbatim.
+- **CSS adoption (WP30-05A):** `renderDesignTokenCss()` emits `--pfo-*`
+  custom properties plus the legacy aliases the shell already consumes
+  (`--green`, `--green-dark`, `--ink`, `--muted`, `--line`, `--panel`,
+  `--radius`, `--radius-small`, `--shadow`, `--shadow-lift`). The rendered
+  block is checked in verbatim at the top of `styles.css` between
+  `wp30-05a:design-tokens` markers (static CSS, no build step), and
+  `design-tokens.test.js` asserts it byte-equals the renderer output so
+  the two cannot drift. The hand-written `:root` variable declarations
+  are removed. Legacy aliases are transitional for existing consumers;
+  new code uses `--pfo-*` names, and alias removal is a later cleanup
+  once no consumer remains. Exact-value hard-coded hexes in `styles.css`
+  were replaced with token variables (no rendered change); `#fff`/`white`
+  (panel vs on-accent is ambiguous by value alone), alpha-variant hexes
+  and non-token palette colours were left as-is.
 
 ## View states
 
@@ -84,11 +96,12 @@ exactly one destination; hashes do not change, so deep links keep working:
 | Protection & reports     | `#monthly-report`                | obligations-register, monthly-report, reports (3)                                                                                                                                                                                  |
 | Family & settings        | `#family-setup`                  | family-setup, audit-backup, settings (3)                                                                                                                                                                                           |
 
-Shell adoption (after PR #672 ownership clears), in order:
+Shell adoption, in order:
 
-1. Replace the hand-written `:root` in `styles.css` with
-   `renderDesignTokenCss()` output; replace hard-coded `#78857e` text with
-   `var(--muted)`.
+1. **Done in WP30-05A:** replace the hand-written `:root` in `styles.css`
+   with checked-in `renderDesignTokenCss()` output; replace hard-coded
+   `#78857e` text with `var(--muted)` and the `#7cb8a0` focus outline
+   with `var(--pfo-color-focus-ring)`.
 2. Render the sidebar from `IA_DESTINATIONS` (7 destinations, grouped
    sub-navigation, active destination from `destinationForRoute(location.hash)`);
    drop the duplicate `#import-management` nav item.
