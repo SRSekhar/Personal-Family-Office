@@ -429,17 +429,25 @@ export function evaluateRenewalLookahead(
         );
     }
     const windowEndMs = asOfMs + observation.windowDays * 86_400_000;
-    const dated = (rawEvents as readonly RenewalLookaheadEvent[]).map((event, index) => {
-        if (typeof event.label !== 'string' || event.label.trim().length === 0) {
+    const dated = (rawEvents as readonly RenewalLookaheadEvent[]).map((rawEvent, index) => {
+        const event: unknown = rawEvent;
+        if (typeof event !== 'object' || event === null || Array.isArray(event)) {
+            throw new AutomationError(
+                'invalid-definition',
+                `events[${String(index)}] must be an object with date and label.`,
+            );
+        }
+        const { date, label } = event as RenewalLookaheadEvent;
+        if (typeof label !== 'string' || label.trim().length === 0) {
             throw new AutomationError(
                 'invalid-definition',
                 `events[${String(index)}].label must be a non-empty string.`,
             );
         }
         return {
-            date: event.date,
-            label: event.label.trim(),
-            ms: calendarDateMs(event.date, `events[${String(index)}].date`),
+            date,
+            label: label.trim(),
+            ms: calendarDateMs(date, `events[${String(index)}].date`),
         };
     });
     dated.sort((a, b) => a.ms - b.ms || a.label.localeCompare(b.label));

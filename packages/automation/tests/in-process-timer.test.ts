@@ -613,3 +613,76 @@ describe('renewal-lookahead evaluator', () => {
         });
     });
 });
+
+describe('WP30-17 timer failure isolation (independent review)', () => {
+    it('a broken host clock at fire time is recorded, never thrown into the host', () => {
+        const automation = createDurableAutomation({
+            store: createInMemoryDurableAutomationStore(),
+            handlers: { freshness: ok },
+            now: () => at(-30),
+        });
+        let clockBroken = false;
+        let callback: (() => void) | null = null;
+        const timer = createAutomationTimer({
+            automation,
+            now: () => (clockBroken ? 'not-a-timestamp' : at(-30)),
+            setIntervalFn: (fn) => {
+                callback = fn;
+                return { unref: (): void => undefined };
+            },
+            clearIntervalFn: () => undefined,
+            onError: () => {
+                throw new Error('host callback fault');
+            },
+        });
+        defineAllowlistedTimerJob(automation, job(), { at: at(-30) });
+        timer.start();
+        clockBroken = true;
+        expect(() => callback?.()).not.toThrow();
+        const status = timer.status();
+        expect(status.state).toBe('running');
+        expect(status.lastError).toMatch(/canonical UTC timestamp/);
+        // Boundary advanced by exactly one hour from the scheduled tick.
+        expect(status.nextTickAt).toBe(at(90));
+        timer.stop();
+    });
+
+    it('a scheduling throw leaves the timer stopped, so a later start can succeed', () => {
+        const automation = createDurableAutomation({
+            store: createInMemoryDurableAutomationStore(),
+            handlers: { freshness: ok },
+            now: () => at(-30),
+        });
+        let attempts = 0;
+        const timer = createAutomationTimer({
+            automation,
+            now: () => at(-30),
+            setIntervalFn: () => {
+                attempts += 1;
+                if (attempts === 1) {
+                    throw new Error('host timer unavailable');
+                }
+                return { unref: (): void => undefined };
+            },
+            clearIntervalFn: () => undefined,
+        });
+        expect(() => timer.start()).toThrow(/host timer unavailable/);
+        expect(timer.status().state).toBe('stopped');
+        expect(timer.status().nextTickAt).toBeNull();
+        expect(timer.start().state).toBe('running');
+        timer.stop();
+    });
+
+    it('renewal evaluator refuses null/non-object events with a named error, not a TypeError', () => {
+        expect(() =>
+            evaluateRenewalLookahead(
+                {
+                    asOfDate: '2027-01-01',
+                    windowDays: 30,
+                    events: [null] as never,
+                },
+                T0,
+            ),
+        ).toThrow(/events\[0\] must be an object/);
+    });
+});

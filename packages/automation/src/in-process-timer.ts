@@ -462,7 +462,13 @@ export function createAutomationTimer(options: AutomationTimerOptions): Automati
         lastTickAt = asOf;
         lastTick = summary;
         lastError = null;
-        options.onTick?.(summary);
+        // A host callback fault must not reclassify a completed tick
+        // as failed (or crash the interval path below).
+        try {
+            options.onTick?.(summary);
+        } catch {
+            // Recorded tick state above stands; callback is host code.
+        }
         return summary;
     }
 
@@ -470,7 +476,27 @@ export function createAutomationTimer(options: AutomationTimerOptions): Automati
         if (state !== 'running') {
             return;
         }
-        const firedAt = timestamp();
+        let firedAt: string;
+        try {
+            firedAt = timestamp();
+        } catch (error) {
+            // A broken host clock must not throw out of the interval
+            // callback into the host process. Record it, keep the
+            // anchored boundary advancing, and let the next hourly
+            // firing retry with a (presumably repaired) clock.
+            lastError = error instanceof Error ? error.message : String(error);
+            if (nextTickAt !== null) {
+                nextTickAt = new Date(
+                    Date.parse(nextTickAt) + AUTOMATION_TIMER_INTERVAL_MS,
+                ).toISOString();
+            }
+            try {
+                options.onError?.(error);
+            } catch {
+                // Host callback fault; the recorded error stands.
+            }
+            return;
+        }
         // Boundaries stay anchored to start/resume + k * 1h.
         nextTickAt = new Date(
             Date.parse(nextTickAt ?? firedAt) + AUTOMATION_TIMER_INTERVAL_MS,
@@ -486,7 +512,11 @@ export function createAutomationTimer(options: AutomationTimerOptions): Automati
                 // Includes job-conflict from a racing manual tick:
                 // recorded, never fatal, next boundary still fires.
                 lastError = error instanceof Error ? error.message : String(error);
-                options.onError?.(error);
+                try {
+                    options.onError?.(error);
+                } catch {
+                    // Host callback fault; never an unhandled rejection.
+                }
             })
             .finally(() => {
                 tickInFlight = false;
@@ -541,19 +571,32 @@ export function createAutomationTimer(options: AutomationTimerOptions): Automati
                 );
             }
             const at = timestamp();
+            // Schedule before committing state: if the host timer
+            // throws, the timer must not claim to be running with no
+            // interval behind it (a later start() would no-op).
+            state = 'running';
+            try {
+                schedule(at);
+            } catch (error) {
+                state = 'stopped';
+                handle = null;
+                nextTickAt = null;
+                throw error;
+            }
             startedAt = at;
             pausedAt = null;
             reportMissed(at, 'timer-start');
-            state = 'running';
-            schedule(at);
             return status();
         },
         pause(): AutomationTimerStatus {
             if (state !== 'running') {
                 fail('invalid-state', `Automation timer is ${state}; only a running timer pauses.`);
             }
+            // Timestamp first: a broken clock must not strand a
+            // running-labelled timer with its interval already cleared.
+            const at = timestamp();
             unschedule();
-            pausedAt = timestamp();
+            pausedAt = at;
             state = 'paused';
             return status();
         },
@@ -562,10 +605,17 @@ export function createAutomationTimer(options: AutomationTimerOptions): Automati
                 fail('invalid-state', `Automation timer is ${state}; only a paused timer resumes.`);
             }
             const at = timestamp();
+            state = 'running';
+            try {
+                schedule(at);
+            } catch (error) {
+                state = 'paused';
+                handle = null;
+                nextTickAt = null;
+                throw error;
+            }
             pausedAt = null;
             reportMissed(at, 'timer-resume');
-            state = 'running';
-            schedule(at);
             return status();
         },
         stop(): AutomationTimerStatus {
